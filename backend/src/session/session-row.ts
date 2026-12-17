@@ -85,6 +85,11 @@ type SessionEntityView = Pick<
   | 'firstUserMessage'
   | 'boundKeyHashPrefix'
   | 'boundAt'
+  | 'rootSessionId'
+  | 'agentRole'
+  | 'parentSessionId'
+  | 'agentId'
+  | 'placeholder'
 >;
 
 /** Whitelist projection of a live session entity. Never spread the entity. */
@@ -98,6 +103,11 @@ export function projectSessionEntity(s: ConversationSession): SessionEntityView 
     firstUserMessage: s.firstUserMessage,
     boundKeyHashPrefix: s.boundKeyHashPrefix,
     boundAt: s.boundAt,
+    rootSessionId: s.rootSessionId,
+    agentRole: s.agentRole,
+    ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+    ...(s.agentId ? { agentId: s.agentId } : {}),
+    ...(s.placeholder ? { placeholder: true } : {}),
   };
 }
 

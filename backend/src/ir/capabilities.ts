@@ -3,7 +3,13 @@ import type { GenerationParams, ProtocolId } from './types.js';
 export type PartKind = 'text' | 'image' | 'file' | 'audio' | 'refusal';
 export type SourceKind = 'url' | 'base64' | 'file';
 export type ResponseFormatKind = 'json_object' | 'json_schema';
-export type CacheKind = 'key' | 'retention' | 'options' | 'part_breakpoint' | 'tool_breakpoint' | 'item_breakpoint';
+// `system_breakpoint` is the client's marker on the system prompt as a whole (Anthropic's
+// `system[].cache_control`). It rides no part and no item: a carrier either has a slot for it
+// or absorbs it, which is why it is its own kind instead of reusing `item_breakpoint`
+// (ADR-0052 / ADR-0053).
+export type CacheKind =
+  | 'key' | 'retention' | 'options'
+  | 'system_breakpoint' | 'part_breakpoint' | 'tool_breakpoint' | 'item_breakpoint';
 export type ToolKind = 'function' | 'custom' | 'builtin';
 export type GenerationKind = keyof GenerationParams;
 
@@ -21,11 +27,64 @@ export interface ProtocolCapabilities {
   reasoningBudget: boolean;
   reasoningSummary: boolean;
   responseFormat: Readonly<Partial<Record<ResponseFormatKind, true>>>;
+  /**
+   * How a tool_result's error status reaches the wire.
+   * 'field'  — a lossless carrier field (Anthropic `is_error`);
+   * 'inband' — re-encoded into the rendered payload (Chat text prefix, Gemini
+   *            `error` key; see ir/adapters/tool-error.ts);
+   * 'none'   — no representation at all: the gate refuses (`tool_result_error`).
+   *            No CORE wire is at this tier: Responses re-encodes in band after
+   *            ADR-0054 §1 retired the refusal, so it survives only as a tier a
+   *            plugin wire may declare.
+   */
+  toolResultError: 'field' | 'inband' | 'none';
+  /**
+   * What a `tool_result`'s CONTENT slot can carry.
+   * 'native'    — the wire's tool-result carrier accepts non-text content parts
+   *               (Anthropic `tool_result` blocks, Responses `function_call_output`
+   *               parts).
+   * 'text-only' — the slot carries text only (chat `role:"tool"` message text,
+   *               Gemini `functionResponse.response`), so non-text parts degrade
+   *               in band to a `[<kind> omitted]` placeholder
+   *               (ir/adapters/tool-error.ts) instead of failing the request
+   *               (ADR-0054 §4 amendment). The gate ADMITS every non-text part
+   *               inside a `tool_result` on this slot, regardless of the
+   *               wire-level `parts`/`sources` table, because the encoder
+   *               replaces the part wholesale; a plain message part keeps the
+   *               wire-level checks.
+   */
+  toolResultContent: 'native' | 'text-only';
+  /**
+   * Whether this wire can carry an instruction AFTER the first user turn at the position
+   * the client sent it — the vendor name for the feature is a MID-CONVERSATION SYSTEM
+   * TURN (Anthropic beta `mid-conversation-system-2026-04-07`; the fallback is folding it
+   * into the prompt-level `system` / `instructions` / `systemInstruction` field).
+   * true  — Chat (a `system` message at any index), Messages (a standalone `system`
+   *         turn between turns) and Responses (an `input` message item whose role is
+   *         `system` / `developer` at its own index — the carrier already emits one
+   *         whenever a cache breakpoint must ride the item);
+   * false — Gemini's `systemInstruction` is ONE prompt-level field and no per-turn slot, so
+   *         the fold is the only mapping. That is a documented degradation, never a silent
+   *         drop; an expired `clear_at` instruction is still withheld.
+   * `compatibility.foldMidConversationSystem` overrides this to the fold for a host that
+   * rejects a mid-list system message even though the wire can carry one.
+   */
+  midConversationSystem: boolean;
   textVerbosity: boolean;
   toolStrict: boolean;
   parallelToolCalls: boolean;
   allowedToolChoice: boolean;
   cache: Readonly<Partial<Record<CacheKind, true>>>;
+  /**
+   * Marker kinds this wire DROPS deliberately because it caches the stable prefix
+   * on its own (ADR-0053). Declaring a kind here is a claim that dropping it costs
+   * no bytes and no position — an auto-cached, prefix-stable wire, never a wire
+   * without caching. `cache` still wins where both are declared; a kind in
+   * NEITHER stays a gate refusal, because the client paid for caching this wire
+   * cannot provide. The count of absorbed markers rides the trace so a silent drop
+   * never happens; see ir/cache-markers.ts.
+   */
+  cacheAbsorb?: Readonly<Partial<Record<CacheKind, true>>>;
   annotations: boolean;
   logprobs: boolean;
   candidates: boolean;
@@ -69,8 +128,10 @@ const OPENAI_CHAT: ProtocolCapabilities = {
   parallelToolCalls: true,
   allowedToolChoice: false,
   // Chat adapters can carry Anthropic/Responses cache extensions explicitly;
-  // generic upstreams opt into the request gate's strip policy instead.
-  cache: { key: true, part_breakpoint: true, tool_breakpoint: true, item_breakpoint: true },
+  // generic upstreams opt into the request gate's strip policy instead. The system
+  // prompt is a merged `system` message here, which has a `cache_control` slot, so
+  // `system_breakpoint` is a native placement on this wire.
+  cache: { key: true, system_breakpoint: true, part_breakpoint: true, tool_breakpoint: true, item_breakpoint: true },
   annotations: false,
   logprobs: true,
   candidates: true,
@@ -83,6 +144,10 @@ const OPENAI_CHAT: ProtocolCapabilities = {
   safetyIdentifier: true,
   user: true,
   streamOptions: true,
+  toolResultError: 'inband',
+  // `role:"tool"` message content is text only; non-text parts degrade in band.
+  toolResultContent: 'text-only',
+  midConversationSystem: true,
   nativeStreaming: true,
 };
 
@@ -93,12 +158,28 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
   reasoningSignature: true,
   reasoningBudget: true,
   reasoningSummary: true,
+  // No `is_error` field exists on this wire, so the status rides the rendered
+  // output as the shared `[tool error] ` marker (adapters/tool-error.ts) — the
+  // same in-band tier the chat wires use, not a refusal (ADR-0054 §1).
+  toolResultError: 'inband',
+  // `function_call_output.output` carries input_text/input_image/input_file parts.
+  toolResultContent: 'native',
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: true,
   toolStrict: true,
   parallelToolCalls: true,
   allowedToolChoice: true,
-  cache: { key: true, retention: true, options: true, part_breakpoint: true },
+  // `item_breakpoint` is true because an item-level marker IS expressible: it rides the
+  // wire item that ENDS at the declared boundary (`function_call`, `function_call_output`,
+  // `message`), which is the exact token position the client marked (ADR-0052).
+  cache: { key: true, retention: true, options: true, part_breakpoint: true, item_breakpoint: true },
+  // Two breakpoint kinds have no carrier item to ride: a marker ON A TOOL DEFINITION
+  // (ADR-0052 places item markers on the item that ENDS at the boundary; a tool definition
+  // precedes the conversation) and a marker ON THE SYSTEM PROMPT (`instructions` is a plain
+  // string with no breakpoint slot, and the adapter folds the marked system block into it).
+  // Responses caches the stable prefix automatically, so both declared boundaries are
+  // satisfied without a marker — absorbed and COUNTED, never silently dropped.
+  cacheAbsorb: { system_breakpoint: true, tool_breakpoint: true },
   annotations: true,
   logprobs: true,
   candidates: false,
@@ -111,6 +192,9 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
   safetyIdentifier: true,
   user: true,
   streamOptions: false,
+  // A `system` / `developer` message ITEM inside `input`, at the index the client sent it.
+  // Top-level `instructions` is the leading prompt slot, not the only slot.
+  midConversationSystem: true,
   nativeStreaming: true,
 };
 
@@ -121,12 +205,18 @@ const ANTHROPIC: ProtocolCapabilities = {
   reasoningSignature: true,
   reasoningBudget: true,
   reasoningSummary: false,
+  toolResultError: 'field',
+  // `tool_result` content blocks carry text/image/document natively.
+  toolResultContent: 'native',
+  midConversationSystem: true,
   responseFormat: { json_schema: true },
   textVerbosity: false,
   toolStrict: true,
   parallelToolCalls: true,
   allowedToolChoice: false,
-  cache: { part_breakpoint: true, tool_breakpoint: true, item_breakpoint: true },
+  // Anthropic renders the system-prompt marker natively (`system[].cache_control`),
+  // so the breakpoint kind it rides is declared, not absorbed (ADR-0052).
+  cache: { system_breakpoint: true, part_breakpoint: true, tool_breakpoint: true, item_breakpoint: true },
   annotations: true,
   logprobs: false,
   candidates: false,
@@ -151,12 +241,35 @@ const GOOGLE: ProtocolCapabilities = {
   reasoningSignature: true,
   reasoningBudget: true,
   reasoningSummary: false,
+  toolResultError: 'inband',
+  // `functionResponse.response` is a text/JSON Struct; non-text parts degrade in band.
+  toolResultContent: 'text-only',
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: false,
   toolStrict: false,
   parallelToolCalls: false,
   allowedToolChoice: false,
+  // Gemini has no request-level marker field at all; it caches the longest stable
+  // prefix implicitly and reports the hits as `cachedContentTokenCount`, which the
+  // usage mapping already forwards (AGENTS.md cache-integrity gate). Every marker
+  // kind is therefore absorbed rather than refused — refusing one would cost the
+  // client the whole request to protect a hint the wire satisfies anyway.
+  //
+  // The breakpoint kinds are ONE decision: `system`/`part`/`item`/`tool` breakpoints
+  // are pure boundary hints, so absorbing a subset would make admission depend on
+  // WHERE the marker landed — the position-dependent refusal ADR-0051 forbids.
+  //
+  // A LIFETIME is not in that set. `retention` (and a per-marker `ttl`) states how long
+  // the prefix stays cached, and Gemini's implicit cache has its own lifetime measured in
+  // minutes — absorbing a declared 24h window silently shortens it. Absorbing a lifetime
+  // buys a fraction of a cached bill and risks the whole one, so it is refused (ADR-0053).
   cache: {},
+  cacheAbsorb: {
+    system_breakpoint: true,
+    part_breakpoint: true,
+    tool_breakpoint: true,
+    item_breakpoint: true,
+  },
   // Grounding metadata and token probabilities need carrier-native mappings;
   // do not advertise them while the adapter cannot preserve their semantics.
   annotations: false,
@@ -173,6 +286,8 @@ const GOOGLE: ProtocolCapabilities = {
   safetyIdentifier: false,
   user: false,
   streamOptions: false,
+  // ONE prompt-level `systemInstruction` field: no slot for a later instruction.
+  midConversationSystem: false,
   nativeStreaming: true,
 };
 

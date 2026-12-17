@@ -197,6 +197,15 @@ export interface VersionEvidence {
  */
 export const RESERVED_PROVIDER_IDS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor']);
 
+/**
+ * Provider ids a CREDENTIAL row must never carry. `local` is the core-owned
+ * local-model provider (ADR-0044, `local/local-provider.ts`): it is
+ * credential-less by construction (loopback, no auth), and a stored row under
+ * this id would strand a fake provider in the credential store the def-file
+ * guard (RESERVED_DEF_PROVIDER_IDS, user-config.ts) refuses to define.
+ */
+export const CREDENTIAL_FORBIDDEN_PROVIDER_IDS: ReadonlySet<string> = new Set(['local']);
+
 export interface CredentialStore {
   /** Diagnostic label only — callers MUST branch on capabilities. */
   readonly kind: StoreKind;

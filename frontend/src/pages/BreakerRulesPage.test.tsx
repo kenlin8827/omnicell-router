@@ -68,13 +68,13 @@ describe('breaker-rules classifier reference', () => {
     // must still be absent from the page at that point.
     await screen.findByText('A · When upstream fails this way');
     expect(dialogEl()).toBeNull();
-    expect(screen.queryByText('Default radius (auto)')).toBeNull();
+    expect(screen.queryByText('Default radius (Automatic)')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Error classifier reference' }));
 
     const dialog = dialogEl();
     expect(dialog).not.toBeNull();
-    expect(dialog!.textContent).toContain('Default radius (auto)');
+    expect(dialog!.textContent).toContain('Default radius (Automatic)');
   });
 
   it('shows the blast radius only — no disposition column to argue with block A', async () => {
@@ -83,7 +83,7 @@ describe('breaker-rules classifier reference', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Error classifier reference' }));
 
     const heads = Array.from(dialogEl()!.querySelectorAll('thead th')).map((th) => th.textContent);
-    expect(heads).toEqual(['Error class', 'Trigger', 'Default radius (auto)']);
+    expect(heads).toEqual(['Error class', 'Trigger', 'Default radius (Automatic)']);
     // Six classes, one row each — the reference is the whole taxonomy, not a subset.
     expect(dialogEl()!.querySelectorAll('tbody tr')).toHaveLength(CLASSIFIER.length);
   });

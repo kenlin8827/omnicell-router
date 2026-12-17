@@ -57,6 +57,9 @@ const DETAIL_CLAMP: React.CSSProperties = {
   color: 'var(--text-dim)',
   lineHeight: 'var(--leading-normal)',
 };
+/** Manifest plugin types (ADR-0017 / ADR-0028) accepted by the `?type=`
+ *  deep link. An unknown value is ignored instead of hiding every row. */
+const PLUGIN_TYPE_VALUES = new Set(['model-service', 'client-gateway', 'client-adapter', 'local-engine']);
 
 export function PluginsManagePage(): React.ReactElement {
   const { t, lang } = useI18n();
@@ -180,7 +183,7 @@ export function PluginsManagePage(): React.ReactElement {
     void runEnvironment(false);
   }, [loadedKey, runEnvironment]);
 
-  /** Dismiss one advisory (or re-arm the package's whole list with `codes: []`).
+  /** Dismiss one advisory (or re-trigger the package's whole list with `codes: []`).
    *  SOFT by contract: the acknowledgement touches the badge only — the package
    *  stays loaded and usable, which is why this is not the disable switch. The
    *  answer carries the refreshed environment, so the row updates without a
@@ -324,7 +327,7 @@ export function PluginsManagePage(): React.ReactElement {
   // refresh and bookmark keep it, the chip's clear button removes it) and
   // opens its settings drawer ONCE per jump. `openedFor` keeps those two
   // roles compatible: closing the drawer must not re-fire the effect while
-  // the filter stays armed. A param naming a plugin the list no longer
+  // the filter stays active. A param naming a plugin the list no longer
   // knows (uninstalled since the jump) filters to an empty table and opens
   // nothing.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -341,6 +344,20 @@ export function PluginsManagePage(): React.ReactElement {
   const clearPluginFilter = (): void => {
     const next = new URLSearchParams(searchParams);
     next.delete('plugin');
+    setSearchParams(next, { replace: true });
+  };
+
+  // `?type=local-engine` is the "more engines" deep link from /local-engines.
+  // Kept in the URL (not component state) so the filtered view is bookmarkable
+  // and a browser Back returns to the unfiltered list.
+  const requestedType = searchParams.get('type') ?? '';
+  const typeFilter = PLUGIN_TYPE_VALUES.has(requestedType) ? requestedType : '';
+  const setTypeFilter = (value: string): void => {
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set('type', value);
+    else next.delete('type');
+    // Drop only the filter: a simultaneous `?plugin=` drawer deep link keeps
+    // its parameter, and other bookmarks keep theirs.
     setSearchParams(next, { replace: true });
   };
 
@@ -424,6 +441,20 @@ export function PluginsManagePage(): React.ReactElement {
             </button>
           </span>
         )}
+        <div style={{ width: 150 }}>
+          <Combobox
+            value={typeFilter}
+            onChange={setTypeFilter}
+            clearable
+            options={[
+              { value: '', label: t('pluginPage.typeAll') },
+              { value: 'model-service', label: t('pluginPage.typeModelService') },
+              { value: 'client-gateway', label: t('pluginPage.typeClientGateway') },
+              { value: 'client-adapter', label: t('pluginPage.typeClientAdapter') },
+              { value: 'local-engine', label: t('pluginPage.typeLocalEngine') },
+            ]}
+          />
+        </div>
       </div>
       <ScrollTable
         columns={[
@@ -440,7 +471,7 @@ export function PluginsManagePage(): React.ReactElement {
           { key: 'actions', label: t('pluginPage.colActions'), align: 'center', width: 480 },
         ]}
         minWidth={1160}
-        empty={loading ? t('common.loading') : (query || statusFilter || pluginParam) ? t('pluginPage.noMatch') : t('pluginPage.empty')}
+        empty={loading ? t('common.loading') : (query || statusFilter || pluginParam || typeFilter) ? t('pluginPage.noMatch') : t('pluginPage.empty')}
       >
         {plugins
           .filter((p) => {
@@ -451,6 +482,10 @@ export function PluginsManagePage(): React.ReactElement {
             const d = p.description;
             const desc = typeof d === 'string' ? d : Object.values(d ?? {}).join(' ');
             if (q && !`${p.name} ${p.version} ${desc}`.toLowerCase().includes(q)) return false;
+            // A package can occupy several extension axes (ADR-0028): matching
+            // the primary `type` alone would miss a multi-part plugin whose
+            // local-engine half is what the deep link asked for.
+            if (typeFilter && !(p.types?.length ? p.types : [p.type]).includes(typeFilter)) return false;
             // `incompatible` rows are ALSO disabled, so the disabled bucket must
             // exclude them or the same row answers two filters.
             if (statusFilter === 'incompatible' && !p.incompatible) return false;
@@ -506,7 +541,16 @@ export function PluginsManagePage(): React.ReactElement {
                 </div>
               </div>
             </td>
-            <td style={{ ...CELL, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)' }}>{p.version}</td>
+            <td style={{ ...CELL, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)' }}>
+              {/* Two facts, two lines: the package release and the contract it
+                  targets. Sharing one line read as a single version string. */}
+              <div>{p.version}</div>
+              {p.apiVersion !== undefined && (
+                <div style={{ color: 'var(--text-dim)', marginTop: 2 }} title={t('pluginPage.apiVersionTip', { apiVersion: p.apiVersion })}>
+                  {t('pluginPage.apiVersionLabel', { apiVersion: p.apiVersion })}
+                </div>
+              )}
+            </td>
             <td style={CELL}>
               {/* One label per part (ADR-0028): a package that is both an
                   ingress hook and a gateway must say so here, because the two
@@ -518,7 +562,9 @@ export function PluginsManagePage(): React.ReactElement {
                     ? t('pluginPage.typeClientGateway')
                     : type === 'client-adapter'
                       ? t('pluginPage.typeClientAdapter')
-                      : t('pluginPage.typeModelService')}
+                      : type === 'local-engine'
+                        ? t('pluginPage.typeLocalEngine')
+                        : t('pluginPage.typeModelService')}
                 </span>
               ))}
               {/* Folded in from its own column: `wires` is set for model-service plugins

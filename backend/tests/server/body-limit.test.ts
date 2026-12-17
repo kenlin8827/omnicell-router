@@ -137,6 +137,14 @@ describe('native-transport request body cap (GATEWAY_MAX_BODY_BYTES)', () => {
     await app.close();
   });
 
+  it('does not mount Gemini client inference routes', async () => {
+    const body = JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'gateway contract' }] }] });
+    for (const operation of ['generateContent', 'streamGenerateContent?alt=sse']) {
+      const result = await post('/v1beta/models/gemini-test:' + operation, body);
+      assert.equal(result.status, 404);
+    }
+  });
+
   it('admits a body above the 1 MiB framework default on the chat wire', async () => {
     const raw = chatBody(2 * 1024 * 1024);
     assert.ok(raw.length > 1024 * 1024, 'fixture must exceed the framework default');

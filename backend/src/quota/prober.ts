@@ -50,7 +50,7 @@ export interface QuotaRegistryView {
    * CREDENTIALS, never the routing model registry): every credential the store
    * holds for `name`, regardless of whether the provider has a registered
    * model. Model registration is a routing concern; a provider whose model
-   * list is still empty may still hold keys, and those keys must arm quota
+   * list is still empty may still hold keys, and those keys must activate quota
    * probing. Optional so registry-only consumers (tests, mock boot) stay
    * valid — the chain/baked fallbacks below then apply.
    */
@@ -59,7 +59,7 @@ export interface QuotaRegistryView {
    * `'none'` is among the plugin's declared methods: this provider may run on the
    * login the plugin owns, so quota carries a machine-login row — beside the OCR
    * keys when the plugin also declares a key door, in place of them when it does
-   * not. See `credentiallessOnly`. The row arms only once the operator CLAIMED the
+   * not. See `credentiallessOnly`. The row activates only once the operator CLAIMED the
    * login (the machine-login row the connect door writes into the bound store);
    * a loaded plugin alone is a capability, not a credential.
    */
@@ -75,7 +75,7 @@ export interface QuotaRefreshReport {
   probed: number;
   /** Pairs the budget (or a mid-cycle 429) left due for the next tick. */
   pending: number;
-  /** A 429 arrived mid-cycle — the engine-level gate is now armed. */
+  /** A 429 arrived mid-cycle — the engine-level gate is now active. */
   rateLimited: boolean;
   /** The live kill switch (`quota.enabled: false`) refused the cycle. */
   disabled: boolean;
@@ -218,7 +218,7 @@ export class QuotaProber {
     if (this.timer) return;
     this.timer = setInterval(() => {
       this.tick().catch((err) => {
-        // Background probe cycles never arm a retry from here — the next tick
+        // Background probe cycles never schedule a retry from here — the next tick
         // comes on its own schedule. But a crash must not be invisible: this is
         // the ONE line that proves the cycle ran, and a silently dead prober
         // looks exactly like a vendor that never answers.
@@ -236,8 +236,8 @@ export class QuotaProber {
   }
 
   /**
-   * Decide this tick's probes WITHOUT executing or arming anything (the
-   * health-prober split: plan is pure and assertable; arming happens in
+   * Decide this tick's probes WITHOUT executing or activating anything (the
+   * health-prober split: plan is pure and assertable; activating happens in
    * runOne, so inspecting a plan never consumes a schedule slot). Honors:
    * the global 429 gate, per-pair due dates, and a small per-tick cap
    * (pairs never probe the world all at once).
@@ -284,14 +284,14 @@ export class QuotaProber {
    *  then the registry chain, then the config-baked inference key (chain-less
    *  degeneracy). The machine login follows the same principle with one twist:
    *  it exists in the store only as the MARKER row the connect door writes, so
-   *  that row's presence — not the loaded plugin — is what arms the pair. */
+   *  that row's presence — not the loaded plugin — is what activates the pair. */
   private pairsOf(providerId: string): QuotaPairCandidate[] {
     const hasMachineLogin = (this.registry.listStoredCredentials?.(providerId) ?? []).some((c) =>
       isMachineLoginValue(c.key)
     );
     // One machine login is one account, and one the operator must CLAIM (the
     // machine-login row the connect door writes) before it is monitored: a loaded
-    // plugin alone arms nothing. A plugin that ignores OCR credentials entirely
+    // plugin alone activates nothing. A plugin that ignores OCR credentials entirely
     // keeps that login as its only row; a plugin with two doors adds it beside
     // the credentials, because both really are separate accounts.
     if (this.registry.credentiallessOnly?.(providerId)) {
@@ -368,7 +368,7 @@ export class QuotaProber {
     } else if (result.outcome.ok) {
       this.rateLimitStreak = 0;
       const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
-      // Arm the next due date with jitter (spread, never a stampede).
+      // Set the next due date with jitter (spread, never a stampede).
       const jitter = 1 + (Math.random() * 2 - 1) * JITTER_FRACTION;
       this.state.set(key, { nextDueAtMs: now + Math.round(ttl * jitter), consecutiveFailures: 0 });
     } else {
@@ -417,7 +417,7 @@ export class QuotaProber {
    *
    * Bounded on purpose (a manual refresh is not a second scheduler): a total
    * wall-clock budget plus a per-probe timeout; pairs the budget cannot reach
-   * stay due for the next tick. The 429 rule still wins — an armed global gate
+   * stay due for the next tick. The 429 rule still wins — an active global gate
    * refuses the cycle, and a mid-cycle 429 stops it instead of hammering
    * shared quota endpoints.
    *
@@ -426,7 +426,7 @@ export class QuotaProber {
    * probing again. Without it the button is an unbounded upstream poller (a
    * script or a stuck click loop would call every pair at request speed);
    * with it, the only way to exceed the tick's own cadence is at most one extra
-   * cycle per window. A `disabled`/`rateLimited`/`busy` answer never arms the
+   * cycle per window. A `disabled`/`rateLimited`/`busy` answer never activates the
    * cooldown, because nothing was probed.
    */
   public async refreshNow(
@@ -460,8 +460,8 @@ export class QuotaProber {
       }
 
       // Invalidate only once the slot is OURS: doing it under a running cycle
-      // would let that cycle re-arm due dates on top of the reset. Due dates
-      // only — an armed 429 gate must survive a human pressing refresh
+      // would let that cycle reset due dates on top of the reset. Due dates
+      // only — an active 429 gate must survive a human pressing refresh
       // (clearing it here would defeat the anti-hammer rule above).
       if (opts.providerId && opts.keyHashPrefix) {
         this.invalidatePair(opts.providerId, opts.keyHashPrefix);
@@ -474,7 +474,7 @@ export class QuotaProber {
           ? { providerId: opts.providerId, keyHashPrefix: opts.keyHashPrefix }
           : undefined;
       const candidates = this.duePairs(now, scope);
-      // Arm the cooldown BEFORE the probes: a cycle that fails halfway still
+      // Set the cooldown BEFORE the probes: a cycle that fails halfway still
       // performed upstream work, and re-clicking must not repeat it. The 429
       // path is stricter anyway (the global gate outlives this window).
       this.refreshCooldownUntil.set(scopeKey, now + MANUAL_REFRESH_COOLDOWN_MS);
@@ -499,7 +499,7 @@ export class QuotaProber {
       const res = await this.runOne(pair, now, Math.min(REFRESH_PROBE_TIMEOUT_MS, remaining));
       probed++;
       pending--;
-      // A 429 mid-cycle armed the global gate — stop, never keep hammering.
+      // A 429 mid-cycle activated the global gate — stop, never keep hammering.
       if (res.rateLimited) return { probed, pending, rateLimited: true, disabled: false, busy: false };
     }
     return { probed, pending: Math.max(0, pending), rateLimited: false, disabled: false, busy: false };

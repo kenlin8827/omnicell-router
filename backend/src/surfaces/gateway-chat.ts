@@ -316,6 +316,7 @@ export function buildGatewayChatServices(
         },
         endSse: () => terminal(() => sink.onEnd()),
         isClientGone: () => signal?.aborted === true,
+        clientAbortSignal: () => signal,
         logError: (err, message) => {
           console.error(`[OCR] gateway-chat: ${message}`, err instanceof Error ? err.message : String(err));
         },

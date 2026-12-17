@@ -1,12 +1,15 @@
 import { LLMProvider, type UpstreamEventContext, type CallCredential } from './base.js';
 import { pickDialWire } from './dial-wire.js';
+import { createHash } from 'node:crypto';
+import { isCompactionTrigger } from '../session/resp-store.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { OpenAIChatProvider } from './executors/openai-chat.js';
 import { AnthropicMessagesProvider } from './executors/anthropic-messages.js';
 import { OpenAIResponsesProvider } from './executors/openai-responses.js';
 import { GoogleGeminiProvider } from './executors/google-gemini.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { ModelRegistration, ModelVariant, ProviderConfig, RouterConfig, TiersConfig, TierMemberRule, ComboConfig, ComboModelRef } from '../config/types.js';
-import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, downgradeReasoning, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, EFFORT_LADDER, matchEffortToSupport, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
@@ -18,9 +21,10 @@ import type { StreamRelay } from '../utils/stream-relay.js';
 import { createPluginProvider } from './executors/plugin-adapter.js';
 import { isPluginWire } from './plugin-wires.js';
 import { canonicalProtocol } from './protocol.js';
-import { CircuitBreakerManager, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
+import { CircuitBreakerManager, ClientAbortedError, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
+import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
 import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
@@ -136,9 +140,13 @@ export class ProviderRegistry {
   private mockMode = false;
   private autoRefreshMembers = true;
   private lastMembersRefreshAt = 0;
+  /** Live config object (the hot-reload target): read per call so a
+   *  `routing.effortFallback` save takes effect without a restart. */
+  private config: RouterConfig;
 
   constructor(config: RouterConfig, mockMode = false, providerConfigs: ProviderConfig[] = []) {
     this.mockMode = mockMode;
+    this.config = config;
     this.tierPolicies = config.tiers || {};
     // The breaker rules resolver borrows trip.rateLimit.hardTripAboveMs's
     // default from retry.inplace.maxRateLimitWaitMs (spec: the breaker-side
@@ -162,7 +170,7 @@ export class ProviderRegistry {
         this.providers.set(pConfig.name, new OpenAIChatProvider(pConfig));
       } else if (wire === 'systemone') {
         // Decision-wire providers have NO chat executor (ADR-0008 §7) — the
-        // native decision limb calls them through protocols/systemone/native.ts.
+        // native decision path calls them through protocols/systemone/native.ts.
         // Register a placeholder that fails any chat dispatch honestly.
         this.providers.set(pConfig.name, {
           name: pConfig.name,
@@ -257,7 +265,7 @@ export class ProviderRegistry {
     credentialChain?: CallCredential[],
     /** Boot config for the provider (baseUrl/headers/…). Required for wires
      *  whose executors read provider config at CALL time — the native System
-     *  One decision limb reads baseUrl + custom headers from here. Chat-wire
+     *  One decision path reads baseUrl + custom headers from here. Chat-wire
      *  executors bake their config into the LLMProvider instance, so for them
      *  this is informational (still recorded for the host index). */
     config?: ProviderConfig
@@ -311,6 +319,15 @@ export class ProviderRegistry {
 
   public getCircuitBreakerManager(): CircuitBreakerManager {
     return this.circuitBreakerManager;
+  }
+
+  /**
+   * True when every dial is answered locally (see {@link execute}): there is no
+   * outbound wire to scan for encodability, so a structural refusal would
+   * describe a wire that is never used.
+   */
+  public get isMockMode(): boolean {
+    return this.mockMode;
   }
 
   /**
@@ -906,46 +923,59 @@ export class ProviderRegistry {
   }
 
   /**
-   * Best candidate for `requested` under the translation contract:
-   * each candidate is first TRANSLATED by its pool entry's effortMap, then
-   * clamped by its declared capability (downgradeReasoning). Candidates whose
-   * clamp yields `'none'` while the mapped target was a real level are
+   * Best candidate for `requested` under the translation contract: each
+   * candidate is first TRANSLATED by its pool entry's effortMap, then matched
+   * against its declared capability under `routing.effortFallback`. Candidates
+   * whose match yields `'none'` while the mapped target was a real level are
    * skipped — the honesty contract still forbids silently dropping requested
-   * thinking. Ordering: smallest gap = rank(requested) − rank(actual) first (a
-   * mapped-UP candidate has a negative gap and wins; a mapped-down one loses
-   * to a native server); ties fall to pool order.
+   * thinking. Ordering follows the policy: `down` keeps the historical signed
+   * gap (rank(requested) − rank(actual); a mapped-UP candidate has a negative
+   * gap and wins); `up` prefers the nearest declared rung ABOVE the ask, then
+   * the nearest below; `nearest` takes the smallest absolute distance, a tie
+   * preferring the lower rung. Ties fall to pool order.
    */
   private bestEffortMatch(
     pool: { model: ModelRegistration; effortMap?: EffortMap }[],
     requested: ReasoningEffort,
   ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean } | null {
     const reqRank = EFFORT_LADDER.indexOf(requested);
-    let best: { model: ModelRegistration; actualEffort: ReasoningEffort; gap: number } | null = null;
+    const fallback = this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK;
+    const scoreOf = (actualRank: number): number => {
+      const diff = actualRank - reqRank;
+      if (fallback === 'up') return diff >= 0 ? diff : reqRank - actualRank + EFFORT_LADDER.length;
+      if (fallback === 'nearest') return Math.abs(diff) * 2 + (diff > 0 ? 1 : 0);
+      return -diff;
+    };
+    let best: { model: ModelRegistration; actualEffort: ReasoningEffort; score: number } | null = null;
     for (const { model: m, effortMap } of pool) {
       const target = applyEffortMap(effortMap, requested);
       if (target === 'none') {
         // Explicit translation to none (or an unmapped `none` request):
         // serves without thinking. NOT skipped on requested !== 'none' —
         // mapping TO none is an explicit operator choice.
-        const gap = reqRank;
-        if (best === null || gap < best.gap) best = { model: m, actualEffort: 'none', gap };
+        const score = scoreOf(0);
+        if (best === null || score < best.score) best = { model: m, actualEffort: 'none', score };
         continue;
       }
       const supported = modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable);
       if (!supported) continue; // no explicit effort control → cannot serve a mapped level
-      // Deliberately the 2-arg form: this is ROUTING, where an unreachable ask
-      // means SKIP the candidate (never serve above what was asked). The
-      // always-think floor belongs to the sites that must serve one fixed model
+      // Routing deliberately passes no always-think floor: this is where an
+      // unreachable ask means SKIP the candidate. The always-think floor
+      // belongs to the sites that must serve one fixed model
       // (orchestrator / directives), not here.
-      const actual = downgradeReasoning(target, supported);
+      const actual = matchEffortToSupport(target, supported, false, fallback);
       if (actual === 'none') continue; // capability can't reach any real level → skip
-      const gap = reqRank - EFFORT_LADDER.indexOf(actual);
-      if (best === null || gap < best.gap) {
-        best = { model: m, actualEffort: actual, gap };
+      const score = scoreOf(EFFORT_LADDER.indexOf(actual));
+      if (best === null || score < best.score) {
+        best = { model: m, actualEffort: actual, score };
       }
     }
     if (!best) return null;
-    return { model: best.model, actualEffort: best.actualEffort, degraded: best.gap > 0 };
+    return {
+      model: best.model,
+      actualEffort: best.actualEffort,
+      degraded: EFFORT_LADDER.indexOf(best.actualEffort) < reqRank,
+    };
   }
 
   public getModelForTier(tier: TierLevel, healthyOnly = true, costOrder = false): ModelRegistration {
@@ -1047,7 +1077,7 @@ export class ProviderRegistry {
    *  - explicit syntax form `<baseId>#<variantId>`.
    * Callers check exact registered models FIRST — a real id always wins.
    * Returns null when nothing matches; the caller decides whether that means
-   * a hard error (`#` syntax must not silently degrade) or plain classifier
+   * a hard error (`#` syntax must not silently degrade) or plain auto-routing
    * fallback (unregistered names keep the existing contract).
    */
   public resolveVariantRef(modelId: string): { base: ModelRegistration; variant: ModelVariant } | null {
@@ -1240,6 +1270,18 @@ export class ProviderRegistry {
     return { pool, excluded };
   }
 
+  public compactionEndpointFingerprint(model: ModelRegistration): string | undefined {
+    const endpoint = this.providers.get(model.provider)?.dialBaseFor?.(model);
+    return endpoint ? createHash('sha256').update(endpoint).digest('hex') : undefined;
+  }
+
+  public compactionCredentialFingerprint(provider: string, prefix?: string): string | undefined {
+    const key = prefix
+      ? this.getCredentialChain(provider)?.find(entry => entry.keyHashPrefix === prefix)?.key
+      : this.providerConfigs.get(provider)?.apiKey;
+    return key ? createHash('sha256').update(key).digest('hex') : undefined;
+  }
+
   /**
    * Outbound egress the CORE transport will take for `model`, resolved from
    * the same `resolveEgress` the executors dial with (ADR-0018 / ADR-0022).
@@ -1286,6 +1328,8 @@ export class ProviderRegistry {
     sessionId?: string,
     /** Inbound client surface protocol — prefer-native dial (ADR-0033). */
     inboundWire?: string,
+    /** Client abort signal (client disconnect → cancel upstream). */
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     if (this.mockMode) {
       relay?.onTransport?.('buffered');
@@ -1294,6 +1338,10 @@ export class ProviderRegistry {
     const provider = this.providers.get(model.provider);
     if (!provider) throw new Error(`Provider '${model.provider}' not found for model '${model.id}'`);
     const dialWire = pickDialWire(model.protocols ?? (model.wire ? [model.wire] : undefined), inboundWire, request);
+    if (inboundWire === 'systemone' && usesGatewayContextBudget(request, dialWire)) {
+      request = await compactCrossProtocolContext(request, crossProtocolContextBudget(request, model),
+        this.config.compression, model.upstreamModel, dialWire);
+    }
     const dialModel: ModelRegistration =
       dialWire === model.wire ? model : { ...model, wire: dialWire };
     const chain = this.credentialChains.get(model.provider);
@@ -1304,20 +1352,45 @@ export class ProviderRegistry {
         throw new Error(`Unknown credential selector '${credentialKeyHashPrefix}' for provider '${model.provider}'`);
       }
     }
+    const prefixUsed = credential?.keyHashPrefix ?? chain?.[0]?.keyHashPrefix;
+    const origin = dialWire === 'openai-responses' ? {
+      model: model.id, provider: model.provider, upstreamModel: model.upstreamModel,
+      endpointFingerprint: this.compactionEndpointFingerprint(dialModel),
+      credentialFingerprint: this.compactionCredentialFingerprint(model.provider, prefixUsed),
+      credentialPrefix: prefixUsed,
+    } : undefined;
+    const expected = request.responsesCompactionOrigin;
+    if (expected && (!origin || origin.model !== expected.model || origin.provider !== expected.provider ||
+      origin.upstreamModel !== expected.upstreamModel || origin.credentialPrefix !== expected.credentialPrefix ||
+      (expected.endpointFingerprint !== undefined && origin.endpointFingerprint !== expected.endpointFingerprint) ||
+      (expected.credentialFingerprint !== undefined && origin.credentialFingerprint !== expected.credentialFingerprint))) {
+      throw new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original Responses deployment and credential.', dialWire);
+    }
     try {
       const recovery = toolMarkupRecoveryFor(request, dialModel, this.providerConfigs.get(model.provider));
       if (relay) {
-        const streams = provider.supportsStreaming
+        const bufferedCompaction = request.responsesCompact || request.input.some(isCompactionTrigger);
+        const streams = !bufferedCompaction && (provider.supportsStreaming
           ? provider.supportsStreaming(dialModel)
-          : typeof provider.createStream === 'function';
+          : typeof provider.createStream === 'function');
         if (streams) {
           const accumulate = createEventAccumulator();
           const scanner = recovery ? null : createToolMarkupScanner();
           const rewrite = recovery ? createToolMarkupStreamRecovery(request) : null;
           relay.onTransport?.('sse');
-          const stream = await provider.createStream!(request, dialModel, upstreamEventContext, credential, sessionId);
-          // Drain for terminal usage even if the client disconnected. Relay and
-          // accounting consume the same event objects without history copies.
+          const stream = await provider.createStream!(request, dialModel, upstreamEventContext, credential, sessionId, signal);
+          // The executor's own dial merges `signal` into its fetch controller, so a
+          // mid-stream client abort tears down the upstream connection (the
+          // API-level cancel that stops provider-side generation). The loop below
+          // is the transport-independent second line of defense for providers that
+          // ignore the signal: it throws ClientAbortedError the moment an event
+          // surfaces after the abort, instead of draining a dead client's turn to
+          // completion. The throw deliberately precedes the accounting path — an
+          // interrupted upstream produces NO usage (ADR-0057 §5's zero-accounting
+          // invariant), so accumulated-but-unsettled usage is discarded, never
+          // partially reported. A stream whose iterator ends NORMALLY completed
+          // upstream and settles its usage — no post-loop abort re-check exists to
+          // take a finished stream away from that accounting.
           for await (const event of stream) {
             const outgoing = rewrite ? rewrite.push(event) : [event];
             if (scanner && event.type === 'response.output_text.delta') scanner.push(event.text);
@@ -1325,6 +1398,7 @@ export class ProviderRegistry {
               accumulate.push(item);
               await relay.onChunk(item);
             }
+            if (signal?.aborted) throw new ClientAbortedError();
           }
           for (const item of rewrite?.finish() ?? []) {
             accumulate.push(item);
@@ -1333,16 +1407,16 @@ export class ProviderRegistry {
           const accumulated = accumulate.finish();
           const finished = rewrite ? rewrite.finishResponse(accumulated) : accumulated;
           reportToolMarkupLeak(rewrite ? finished.toolMarkupLeak ?? null : scanner!.leak(), dialModel);
-          return finished;
+          return origin ? { ...finished, responsesCompactionOrigin: origin } : finished;
         }
         relay.onTransport?.('buffered');
       }
-      const buffered = await provider.createCompletion(request, dialModel, upstreamEventContext, credential, sessionId);
+      const buffered = await provider.createCompletion(request, dialModel, upstreamEventContext, credential, sessionId, signal);
       const finished = recovery ? recoverToolMarkupInResponse(buffered, request) : buffered;
       const leak = recovery ? finished.toolMarkupLeak ?? null : detectToolMarkupLeak(finished);
-      if (!leak) return finished;
-      reportToolMarkupLeak(leak, dialModel);
-      return { ...finished, toolMarkupLeak: leak };
+      if (leak) reportToolMarkupLeak(leak, dialModel);
+      const result = leak ? { ...finished, toolMarkupLeak: leak } : finished;
+      return origin ? { ...result, responsesCompactionOrigin: origin } : result;
     } catch (err) {
       const used = credential ?? chain?.[0];
       if (used && err && (typeof err === 'object' || typeof err === 'function')) {

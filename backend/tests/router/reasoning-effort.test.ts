@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { downgradeReasoning, EFFORT_LADDER, ReasoningEffort, modelSupportsEfforts } from '../../src/types/router.js';
+import { matchEffortToSupport, EFFORT_LADDER, ReasoningEffort, modelSupportsEfforts } from '../../src/types/router.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { RouterConfig } from '../../src/config/types.js';
 
@@ -8,57 +8,57 @@ import { RouterConfig } from '../../src/config/types.js';
 // Pure helpers
 // ---------------------------------------------------------------------------
 
-describe('downgradeReasoning — pure ranking', () => {
+describe('matchEffortToSupport — pure ranking', () => {
   it('returns the requested effort unchanged when the model supports it', () => {
-    assert.strictEqual(downgradeReasoning('high', ['low', 'medium', 'high']), 'high');
+    assert.strictEqual(matchEffortToSupport('high', ['low', 'medium', 'high']), 'high');
   });
 
   it('downgrades to the highest supported level ≤ requested', () => {
-    assert.strictEqual(downgradeReasoning('xhigh', ['high']), 'high');
-    assert.strictEqual(downgradeReasoning('xhigh', ['low', 'medium', 'high']), 'high');
-    assert.strictEqual(downgradeReasoning('high', ['low', 'medium']), 'medium');
+    assert.strictEqual(matchEffortToSupport('xhigh', ['high']), 'high');
+    assert.strictEqual(matchEffortToSupport('xhigh', ['low', 'medium', 'high']), 'high');
+    assert.strictEqual(matchEffortToSupport('high', ['low', 'medium']), 'medium');
   });
 
   it('returns "none" when model supports no effort at all', () => {
-    assert.strictEqual(downgradeReasoning('high', undefined), 'high');
-    assert.strictEqual(downgradeReasoning('low', undefined), 'low');
+    assert.strictEqual(matchEffortToSupport('high', undefined), 'high');
+    assert.strictEqual(matchEffortToSupport('low', undefined), 'low');
   });
 
   it('returns "none" when model only supports "none" itself', () => {
     // A model that only declares "explicit no thinking" can't serve any
     // level request — honesty contract forces downgrade to `none` (and
     // the registry will refuse the model entirely for level requests).
-    assert.strictEqual(downgradeReasoning('xhigh', ['none']), 'none');
+    assert.strictEqual(matchEffortToSupport('xhigh', ['none']), 'none');
   });
 
   it('never upgrades above the requested level', () => {
     // Critical honesty contract: a `low` request must never silently become `high`.
-    assert.strictEqual(downgradeReasoning('low', ['high', 'xhigh']), 'none');
+    assert.strictEqual(matchEffortToSupport('low', ['high', 'xhigh']), 'none');
   });
 
   it('serves the declared floor ONLY to an always-think model (ADR-0035)', () => {
     // The third argument is the vendor's own "cannot turn thinking off" fact.
     // With it, a below-floor ask lands on the lowest declared rung — the one
     // level the vendor will answer — instead of the `none` it rejects with 400.
-    assert.strictEqual(downgradeReasoning('low', ['high', 'max'], true), 'high');
-    assert.strictEqual(downgradeReasoning('none', ['minimal', 'low'], true), 'minimal');
+    assert.strictEqual(matchEffortToSupport('low', ['high', 'max'], true), 'high');
+    assert.strictEqual(matchEffortToSupport('none', ['minimal', 'low'], true), 'minimal');
     // Without it, the never-upgrade contract above stands unchanged.
-    assert.strictEqual(downgradeReasoning('low', ['high', 'max'], false), 'none');
+    assert.strictEqual(matchEffortToSupport('low', ['high', 'max'], false), 'none');
     // An empty resolved ladder has no floor to serve: stays `none` (the caller
     // mirrors the ask instead of inventing a level).
-    assert.strictEqual(downgradeReasoning('low', [], true), 'none');
-    assert.strictEqual(downgradeReasoning('low', undefined, true), 'low');
+    assert.strictEqual(matchEffortToSupport('low', [], true), 'none');
+    assert.strictEqual(matchEffortToSupport('low', undefined, true), 'low');
     // A reachable level is untouched by the flag — it never upgrades a serve
     // that already satisfies the ask.
-    assert.strictEqual(downgradeReasoning('high', ['low', 'high'], true), 'high');
-    assert.strictEqual(downgradeReasoning('max', ['low', 'medium'], true), 'medium');
+    assert.strictEqual(matchEffortToSupport('high', ['low', 'high'], true), 'high');
+    assert.strictEqual(matchEffortToSupport('max', ['low', 'medium'], true), 'medium');
   });
 
   it('handles full ladder requests correctly', () => {
     // Every tier in the ladder served by a model that supports the full
     // ladder: request passes through unchanged.
     for (const req of EFFORT_LADDER) {
-      assert.strictEqual(downgradeReasoning(req, EFFORT_LADDER), req, `request=${req}`);
+      assert.strictEqual(matchEffortToSupport(req, EFFORT_LADDER), req, `request=${req}`);
     }
   });
 
@@ -69,8 +69,8 @@ describe('downgradeReasoning — pure ranking', () => {
     // → 'none'. The registry's normalizeEfforts collapses empty arrays
     // to `undefined`-or-legacy before this runs, so `[]` only reaches
     // here from the orchestrator's pinned-model path.
-    assert.strictEqual(downgradeReasoning('high', undefined), 'high');
-    assert.strictEqual(downgradeReasoning('high', []), 'none');
+    assert.strictEqual(matchEffortToSupport('high', undefined), 'high');
+    assert.strictEqual(matchEffortToSupport('high', []), 'none');
   });
 
   it('EFFORT_LADDER is the 7-level cross-protocol vocabulary', () => {
@@ -89,6 +89,43 @@ describe('downgradeReasoning — pure ranking', () => {
     }
     assert.strictEqual(EFFORT_LADDER[0], 'none');
     assert.strictEqual(EFFORT_LADDER[EFFORT_LADDER.length - 1], 'max');
+  });
+});
+
+describe('effort fallback policy — routing.effortFallback', () => {
+  it('down is the default and keeps the ask a ceiling', () => {
+    assert.strictEqual(matchEffortToSupport('medium', ['low', 'high'], false), 'low');
+    assert.strictEqual(matchEffortToSupport('medium', ['low', 'high'], false, 'down'), 'low');
+  });
+
+  it('up serves the nearest declared level above the ask', () => {
+    assert.strictEqual(matchEffortToSupport('medium', ['low', 'high', 'max'], false, 'up'), 'high');
+    assert.strictEqual(matchEffortToSupport('low', ['high', 'max'], false, 'up'), 'high');
+  });
+
+  it('up falls back below only when nothing sits above the ask', () => {
+    assert.strictEqual(matchEffortToSupport('xhigh', ['none', 'low'], false, 'up'), 'low');
+    assert.strictEqual(matchEffortToSupport('max', ['low', 'medium'], false, 'up'), 'medium');
+  });
+
+  it('nearest takes the smallest absolute distance; a tie goes down', () => {
+    assert.strictEqual(matchEffortToSupport('medium', ['low', 'xhigh'], false, 'nearest'), 'low');
+    assert.strictEqual(matchEffortToSupport('low', ['minimal', 'medium'], false, 'nearest'), 'minimal');
+    assert.strictEqual(matchEffortToSupport('high', ['minimal', 'max', 'xhigh'], false, 'nearest'), 'xhigh');
+  });
+
+  it('an exact declared level is served unchanged in every mode', () => {
+    for (const mode of ['down', 'up', 'nearest'] as const) {
+      assert.strictEqual(matchEffortToSupport('high', ['low', 'high', 'max'], false, mode), 'high');
+    }
+  });
+
+  it('never raises an explicit none ask', () => {
+    for (const mode of ['up', 'nearest'] as const) {
+      assert.strictEqual(matchEffortToSupport('none', ['low', 'high'], false, mode), 'none');
+      // The always-think floor still applies: the vendor cannot answer none.
+      assert.strictEqual(matchEffortToSupport('none', ['minimal', 'low'], true, mode), 'minimal');
+    }
   });
 });
 
@@ -155,13 +192,13 @@ describe('modelSupportsEfforts — always-think withholding (ADR-0035)', () => {
     assert.equal(modelSupportsEfforts([], undefined), undefined);
   });
 
-  it('downgradeReasoning can never emit none for an always-think resolved set', () => {
+  it('matchEffortToSupport can never emit none for an always-think resolved set', () => {
     const supported = modelSupportsEfforts(undefined, true, false)!;
     // A `none` ASK short-circuits before the support set on every generic
     // path (documented in router.ts) — the wire-side clamp / qoder replay is
     // the net there. For every real level the clamp must stay on the ladder.
     for (const ask of EFFORT_LADDER.filter((e) => e !== 'none')) {
-      const served = downgradeReasoning(ask, supported);
+      const served = matchEffortToSupport(ask, supported);
       assert.notStrictEqual(served, 'none', `ask=${ask} must not serve thinking-off`);
     }
   });

@@ -219,7 +219,7 @@ function normalizeDistribution(raw: unknown, keys: string[]): Record<string, num
   const byLower = new Map<string, number>();
   for (const [key, value] of Object.entries(raw)) {
     const n = asNumber(value);
-    // Keep the raw magnitude until renormalization — models sometimes emit
+    // Keep the raw value until renormalization — models sometimes emit
     // counts or scores > 1 (e.g. { billing: 9, technical: 1 }); only
     // negatives are floored.
     if (n !== undefined) byLower.set(key.trim().toLowerCase(), n > 0 ? n : 0);
@@ -393,12 +393,16 @@ export function synthesizeSystemoneResponse(
   }
   if (problems.length > 0) return { ok: false, reason: problems.join('; ') };
 
-  const usage = {
-    input_tokens: response.usage.inputTokens,
-    output_tokens: response.usage.outputTokens,
-  };
+  // Usage is echoed only when the upstream reported it — never a fabricated
+  // zero (ADR-0050 §2.5): an absent upstream usage must stay absent on the wire.
   return {
     ok: true,
-    response: { model: modelId, answers, ...(usage ? { usage } : {}) },
+    response: {
+      model: modelId,
+      answers,
+      ...(response.usage
+        ? { usage: { input_tokens: response.usage.inputTokens, output_tokens: response.usage.outputTokens } }
+        : {}),
+    },
   };
 }

@@ -229,13 +229,21 @@ client could not address. That split is the reason this rule is automatic:
   error path) and stops being reachable once every record is named.
 - **A rename is loud, never silent-rewriting.** The rename route scans the
   config for references to the OLD gateway id (tier members and excludes,
-  combos, API-key model access, classifier and default-model settings) and
+  combos, API-key model access, judge and default-model settings) and
   returns them as `references[]` in the response; the operator rewrites them
   deliberately. Nothing is patched in place, because a silently retargeted tier
   member is exactly the "the router quietly decided" failure mode §1 exists to
   prevent.
 - **The pool refresh rides §6**: a rename rebuilds registrations through the
   same `buildDirectPool` path, so `/v1/models` shows the new id immediately.
+
+**2026-12-14 amendment — a checkpoint anchor names nothing.** A Hugging Face
+checkpoint install (ADR-0045 §5, the `checkpoint` layout) anchors on
+`config.json`, a container file whose stem would name the record "config". The
+base selection gained one rule and nothing else changed: when the anchor
+basename is `config.json`, the REPO tail is the name base (`Qwen/Qwen3-8B` →
+`Qwen3-8B`); sanitize, dedupe, persistence, backfill and rename behave exactly
+as above.
 
 ## Consequences
 

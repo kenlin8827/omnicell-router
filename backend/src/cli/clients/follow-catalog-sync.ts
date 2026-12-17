@@ -439,6 +439,32 @@ async function syncGatewayPlugin(
     run.skipped += 1;
     return;
   }
+  const linkedAdapters = getAllClientAdapters().filter((a) => a.catalogPlugin === pluginId);
+  if (linkedAdapters.length > 0) {
+    let anyHooked = false;
+    let statusErr: string | undefined;
+    for (const adapter of linkedAdapters) {
+      try {
+        if ((await adapter.getStatus()).hooked) {
+          anyHooked = true;
+          break;
+        }
+      } catch (err) {
+        statusErr ??= err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (!anyHooked) {
+      if (statusErr !== undefined) {
+        run.failed += 1;
+        run.errors.push({ target: pluginId, reason: statusErr });
+        noteIssue('gateway', pluginId, 'failed', statusErr, apiKeyId);
+        return;
+      }
+      clearIssue('gateway', pluginId);
+      run.skipped += 1;
+      return;
+    }
+  }
   const keys = listApiKeys(false);
   const key = keys.find((k) => k.id === apiKeyId);
   if (!key || !isApiKeyUsable(key)) {

@@ -7,6 +7,7 @@ import fastify from 'fastify';
 import { skillDirs } from '../../src/harness/tree.js';
 import { normalizeName } from '../../src/harness/spi.js';
 import { githubAdapter } from '../../src/harness/host/resolvers/github.js';
+import { configureGitHubMirrors, resetGitHubSourcesForTests } from '../../src/utils/github.js';
 import { applySkill } from '../../src/harness/host/writers/skill.js';
 import { installArtifact } from '../../src/harness/host/install.js';
 import { scanInventory } from '../../src/harness/host/inventory.js';
@@ -147,6 +148,29 @@ describe('github adapter resolve', () => {
       expect(outcome.payload.files.map((f) => f.path).sort()).toEqual(['SKILL.md', 'help.txt']);
       expect(outcome.pin).toEqual({ git: { commitSha: SHA } });
       expect(outcome.storeKey).toBe(`owner__repo@${SHA.slice(0, 7)}__docs`);
+    }
+  });
+
+  it('routes the skill tarball through a configured anonymous mirror', async () => {
+    const tarball = buildTar([
+      { name: `repo-${SHA}/docs/SKILL.md`, data: Buffer.from('# mirrored') },
+    ]);
+    configureGitHubMirrors(['https://gh-proxy.com/']);
+    try {
+      const calls: string[] = [];
+      const inner = fakeGithubFetch([{ path: 'docs/SKILL.md', type: 'blob' }], tarball);
+      const recording = (async (input: unknown) => {
+        const url = String(input);
+        calls.push(url);
+        return inner(url.replace(/^https:\/\/gh-proxy\.com\//, ''));
+      }) as typeof fetch;
+      const outcome = await githubAdapter.resolve('owner/repo#docs', 'skill', { fetchImpl: recording });
+      expect(outcome.ok).toBe(true);
+      expect(calls).toContain(`https://gh-proxy.com/https://api.github.com/repos/owner/repo/tarball/${SHA}`);
+      expect(calls.every((url) => url.startsWith('https://gh-proxy.com/https://api.github.com/'))).toBe(true);
+    } finally {
+      resetGitHubSourcesForTests();
+      configureGitHubMirrors([]);
     }
   });
 });

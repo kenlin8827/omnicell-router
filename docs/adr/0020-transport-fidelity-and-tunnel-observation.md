@@ -59,7 +59,7 @@ is observable, because "a tunnel was opened" answers nothing:
   so any "close after N idle minutes" default is a regression waiting for the
   first IMAP client. What still has to be reclaimed is the peer that vanished
   without FIN/RST — the half-dead SSE stream that holds two descriptors forever.
-  `splice` therefore arms TCP keepalive on both sockets
+  `splice` therefore enables TCP keepalive on both sockets
   (`FORWARD_PROXY_KEEPALIVE_MS`, 60 s), as do the h1/h2 upstream sides; the OS
   default idle is two hours, which is longer than the leak lives. A live but
   quiet stream is never touched: keepalive only fails a connection when the

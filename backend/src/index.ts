@@ -10,15 +10,18 @@ import { PipelineOrchestrator } from './pipeline/orchestrator.js';
 
 import { catalogRepository } from './opencode/catalog/repository.js';
 import { initProxyConfig } from './utils/proxy.js';
+import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
-import { migrateModelNames } from './local/model-store.js';
+import { backfillModelSources, migrateLegacyModelFields, migrateModelNames, rescanInstalledModels } from './local/model-store.js';
+import { importSourceForPath } from './local/library-import.js';
 import { LOCAL_PROVIDER_ID } from './local/local-provider.js';
 import { isRestartSupervisorProcess, runRestartSupervisor, takeRestartSelfRegisterFlag, writeDaemonFiles } from './cli/daemon.js';
 import { openFinOpsStore } from './trace/persist.js';
 import { openRateLimitEventStore, getRateLimitEventLog } from './ratelimit/event-log.js';
 import { openRateLimitWindowStore } from './ratelimit/window-store.js';
 import { getRateLimiter } from './ratelimit/rate-limiter.js';
+import { flushResponsesRecoveryLog } from './surfaces/responses.js';
 import { RATE_LIMIT_CHECKPOINT_INTERVAL_MS, SNAPSHOT_SHUTDOWN_FLUSH_MS } from './config/index.js';
 import { openQuotaEventStore, getQuotaEventLog } from './quota/events.js';
 import { openFailureEventStore, getFailureEventLog } from './observability/failure-events.js';
@@ -140,6 +143,7 @@ async function main() {
 
   const config = loadConfig();
   initProxyConfig(config.proxy);
+  configureGitHubMirrors(config.github?.mirrors);
 
   // Mihomo sidecar (ADR-0022): reconcile by `autoStart` — NOT by the outbound
   // mode — so "core runs while outbound is direct" (and "stopped stays
@@ -229,10 +233,10 @@ async function main() {
     }
 
     // 0.5b-bis Window checkpoints — rehydrate last lifetime's sliding windows
-    //     (must run AFTER the boot reload armed the constraints) and arm the
+    //     (must run AFTER the boot reload activated the constraints) and activate the
     //     periodic 30s checkpoint. A `1d` cost/token budget now survives a
     //     restart instead of resetting. Memory-only without bun:sqlite.
-    //     Boot ordering matters: reload() HERE arms the constraint table
+    //     Boot ordering matters: reload() HERE activates the constraint table
     //     before attachWindowStore, or every persisted row is skipped at
     //     rehydrate and the first checkpoint's deleteStale([]) would wipe
     //     them all. createServer reloads again later (idempotent swap).
@@ -278,7 +282,7 @@ async function main() {
   // 0.6 Bind the credential store (ALWAYS the OCR file) and initialize the
   //     credential-sync engine BEFORE the direct pool builds —
   //     a one-shot migration pulls opencode-v2-db-only keys into the OCR file
-  //     so the store flip never breaks routing, auto-sync timers arm, and the
+  //     so the store flip never breaks routing, auto-sync timers are set, and the
   //     auto-write hook attaches to the bound store. Never crashes boot:
   //     sync failures land as recorded outcomes on credential-sync.json.
   //     The handle is kept for the quota prober's activation source (below):
@@ -306,6 +310,13 @@ async function main() {
         `[OCR] Plugins: ${loaded.length}/${plugins.length} loaded (${plugins.map((p) => `${p.id}${p.loaded ? '' : ': ' + p.error}`).join(', ')})`
       );
     }
+    // Retired engine-package fields re-keyed before anything reads a record
+    // (ADR-0049): the pre-package single-engine profile spelling moves into
+    // `profiles` under the engine's own registry id.
+    const legacy = migrateLegacyModelFields();
+    if (legacy.error) {
+      console.warn(`[OCR] local model legacy-field migration failed (records keep their old spelling): ${legacy.error}`);
+    }
     // Every installed local model carries a name before the pool is built
     // (ADR-0044 §7): the console's display name, the registered id tail and
     // the served alias are ONE token, so a record cannot be shown under a
@@ -320,6 +331,19 @@ async function main() {
     if (renamed.error) {
       console.warn(`[OCR] local model name backfill failed (records keep their current ids): ${renamed.error}`);
     }
+    // Provenance for rows written before `source` existed (ADR-0043): an
+    // imported row is classified by the library its file lives in, a download
+    // by its repo id. New rows are stamped at creation; this pass only covers
+    // the registry as it was found.
+    const sources = backfillModelSources(importSourceForPath);
+    if (sources.error) {
+      console.warn(`[OCR] local model source backfill failed (rows keep no source): ${sources.error}`);
+    }
+    // Cached per-model engine verdicts were derived against whatever plugins
+    // were on disk at the last scan; a plugin upgraded offline (zip replaced
+    // while the gateway was stopped) would otherwise keep its stale refusal
+    // forever. One header-only pass after plugins are loaded heals that.
+    rescanInstalledModels();
     const boot = await buildDirectPool();
     config.models = boot.models;
 
@@ -444,7 +468,7 @@ async function main() {
 
   const { app } = createServer(config, false, registry, orchestrator);
 
-  // Plugin-market REGISTRY pull (ADR-0037 §12): one unref'd timer, armed unless
+  // Plugin-market REGISTRY pull (ADR-0037 §12): one unref'd timer, set unless
   // the operator opted out. It re-pulls the OFFICIAL list (a constant URL — this
   // repository's own plugins/registry.json) on an interval so an idle gateway
   // still has a fresh list for the update badge and upgrades; with the pull off
@@ -454,6 +478,16 @@ async function main() {
       startRegistrySyncScheduler();
     })
     .catch((err: any) => console.warn(`[OCR] plugin registry sync not started: ${err?.message ?? err}`));
+
+  // Known-library auto-import (ADR-0043): one unref'd beat, a no-op until the
+  // operator switches a source on. The first pass is delayed so a large cache
+  // walk never competes with boot; settings are read on every beat, so a
+  // console toggle needs no restart.
+  void import('./local/library-sync.js')
+    .then(({ startLibrarySync }) => {
+      startLibrarySync();
+    })
+    .catch((err: unknown) => console.warn(`[OCR] library auto-sync not started: ${err instanceof Error ? err.message : String(err)}`));
 
   try {
     await app.listen({ port: config.port, host: config.host });
@@ -527,19 +561,23 @@ async function main() {
     // Rate-limit windows: flush the last checkpoint so a controlled restart
     // (console restart route included) rehydrates with zero under-count, then
     // stop the periodic timer and close the SQLite handle — explicit teardown
-    // of the durability machinery this process armed at boot.
+    // of the durability machinery this process started at boot.
     getRateLimiter().checkpoint();
     getRateLimiter().stopCheckpointing();
     getRateLimiter().closeWindowStore();
-    // Snapshot turns are assembled in the write WORKER, so a fire-and-forget
-    // flush cannot outlive `process.exit()` — the awaits below would never get
-    // an event-loop turn. Await it, bounded: a stalled disk must not turn a
-    // restart into a hang, and the plane fails open by contract.
-    await Promise.race([
-      orchestrator.getSnapshotStore().flush(),
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, SNAPSHOT_SHUTDOWN_FLUSH_MS).unref?.();
-      }),
+    // Snapshot turns are assembled in the write WORKER and the Responses
+    // recovery log holds queued appends, so a fire-and-forget flush cannot
+    // outlive `process.exit()` — the awaits below would never get an
+    // event-loop turn. Await both, bounded: a stalled disk must not turn a
+    // restart into a hang, and both planes fail open by contract.
+    await Promise.all([
+      flushResponsesRecoveryLog(),
+      Promise.race([
+        orchestrator.getSnapshotStore().flush(),
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, SNAPSHOT_SHUTDOWN_FLUSH_MS).unref?.();
+        }),
+      ]),
     ]);
     // Graceful-shutdown observability: print a one-line summary for every
     // deduped warn key when the process is asked to exit. Operators get a

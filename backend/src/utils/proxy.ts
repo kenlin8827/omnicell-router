@@ -1,4 +1,5 @@
 import { ProxyConfig } from '../config/types.js';
+import { applyOutboundIdentity } from './client-identity.js';
 import { globMatch } from './glob.js';
 import { nodeProxiedFetch } from './proxy-node.js';
 
@@ -357,8 +358,14 @@ export async function proxiedFetch(
   match?: { provider?: string; model?: string },
   egress?: PluginEgressMode
 ): Promise<Response> {
+  // Outbound client identity shaping (ADR-0052). The INBOUND request is
+  // untouched — routing, capture and client-profile memory still see exactly
+  // what the harness sent; this is the last hop before an upstream dial, and
+  // it is the only place the identity headers are shaped. Headers only: the
+  // body is the operator's prompt and a gateway never edits it.
+  const outbound = applyOutboundIdentity(init);
   const verdict = resolveEgress(url, match, egress);
-  if (verdict.mode === 'proxy') return fetchViaProxy(url, init, verdict.url);
+  if (verdict.mode === 'proxy') return fetchViaProxy(url, outbound, verdict.url);
   // `no-endpoint` — the operator asked for the proxy on this provider and there
   // is nothing to dial. REFUSE: a direct dial would leak the real IP on exactly
   // the traffic they tried to protect. Every other direct reason (disabled /
@@ -374,7 +381,7 @@ export async function proxiedFetch(
   // model-scoped split did not select the proxy" — never a claim about the
   // machine's own IP. A proxy-bypass guarantee needs an explicit `fetchViaProxy`
   // or a scrubbed child, not a direct verdict.
-  return fetch(url, init);
+  return fetch(url, outbound);
 }
 
 /**

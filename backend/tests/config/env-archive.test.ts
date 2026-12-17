@@ -10,7 +10,6 @@ import {
   ENVELOPE_FORMAT,
   ENVELOPE_VERSION,
   EnvArchiveError,
-  ZIP_MAX_ENTRY_BYTES,
   buildEncryptedZipArchive,
   buildEnvelope,
   buildZipArchive,
@@ -18,6 +17,7 @@ import {
   parseZipArchiveAsync,
   safeResolveWithin,
 } from '../../src/config/env-archive.js';
+import { ZIP_MAX_ENTRY_BYTES } from '../../src/config/defaults.js';
 import {
   DEFAULT_ENV_NAME,
   __resetEnvResolutionForTests,
@@ -85,7 +85,7 @@ async function seedAlpha(): Promise<void> {
     'utf8'
   );
   fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'data', 'layer2-decisions.jsonl'), '{"v":1}\n{"v":2}\n', 'utf8');
+  fs.writeFileSync(path.join(dir, 'data', 'judge-decisions.jsonl'), '{"v":1}\n{"v":2}\n', 'utf8');
   fs.mkdirSync(path.join(dir, 'catalog'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'catalog', 'custom.json'), '{"version":1}', 'utf8');
 }
@@ -130,11 +130,11 @@ describe('buildEnvelope', () => {
     expect(cfg.webAuth.username).toBe('admin'); // non-secret fields ride along
 
     // The retired custom store file is NOT exported (ADR-0010 unification
-    // amendment) — overrides.json is absent only because it does not exist.
-    expect(Object.keys(env.payload).sort()).toEqual(['data/layer2-decisions.jsonl']);
-    expect(env.payload['data/layer2-decisions.jsonl']).toContain('{"v":2}');
+    // amendment), and NEITHER is the judge decision dataset (ADR-0001 §5:
+    // machine-local training material) — the seed on disk must not ride along.
+    expect(Object.keys(env.payload)).toEqual([]);
     expect(env.checksums.config).toBe(sha(env.config));
-    expect(env.checksums['data/layer2-decisions.jsonl']).toBe(sha(env.payload['data/layer2-decisions.jsonl']));
+    expect(env.checksums['data/judge-decisions.jsonl']).toBeUndefined();
     expect(env.checksums['catalog/overrides.json']).toBeUndefined(); // only files that exist
     expect(env.checksums['catalog/custom.json']).toBeUndefined(); // retired store: not a payload key at all
   });
@@ -193,7 +193,8 @@ describe('parseAndValidateEnvelope — happy + sanitizing', () => {
     expect(cfg.apiKeys[0].key).toBeUndefined(); // key removed, not imported as literal
     expect(cfg.webAuth.username).toBe('admin');
     expect(v.configWasSanitized).toBe(true);
-    expect(v.payload['data/layer2-decisions.jsonl']).toContain('{"v":1}');
+    // Machine-local: the dataset is NOT a payload entry, so it never rides an export.
+    expect(v.payload['data/judge-decisions.jsonl']).toBeUndefined();
   });
 
   it('an envelope carrying the retired custom-store payload is REFUSED (no migration surface)', () => {
@@ -216,6 +217,37 @@ describe('parseAndValidateEnvelope — happy + sanitizing', () => {
       expect(v.error).toMatch(/Unsupported payload key/);
       expect(v.error).toContain('catalog/overrides.json'); // the allowed set is echoed
     }
+  });
+
+  it('a pre-rename archive restores its dataset under the current key', () => {
+    const v = parseAndValidateEnvelope(sign({
+      format: ENVELOPE_FORMAT,
+      version: 1,
+      name: 'legacy-book',
+      payload: { 'data/layer2-decisions.jsonl': '{"v":1}\n' },
+      config: 'port: 3000\n',
+    }));
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(v.payload['data/judge-decisions.jsonl']).toBe('{"v":1}\n');
+    expect(v.payload['data/layer2-decisions.jsonl']).toBeUndefined();
+  });
+
+  it('a hand-merged archive carrying both dataset spellings keeps the current one', () => {
+    const v = parseAndValidateEnvelope(sign({
+      format: ENVELOPE_FORMAT,
+      version: 1,
+      name: 'merged-book',
+      payload: {
+        'data/layer2-decisions.jsonl': '{"v":1}\n',
+        'data/judge-decisions.jsonl': '{"v":2}\n',
+      },
+      config: 'port: 3000\n',
+    }));
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(v.payload['data/judge-decisions.jsonl']).toBe('{"v":2}\n');
+    expect(v.payload['data/layer2-decisions.jsonl']).toBeUndefined();
   });
 
   it('clean (included-secrets) envelope keeps its exact config text', async () => {
@@ -252,7 +284,7 @@ describe('parseAndValidateEnvelope — guards', () => {
     format: ENVELOPE_FORMAT,
     version: 1,
     name: 'bravo',
-    payload: { 'data/layer2-decisions.jsonl': 'row\n' },
+    payload: { 'data/judge-decisions.jsonl': 'row\n' },
     config: 'port: 3000\n',
   });
 
@@ -277,10 +309,10 @@ describe('parseAndValidateEnvelope — guards', () => {
 
   it('tampered payload → checksum mismatch naming the entry', () => {
     const env = sign(good());
-    env.payload['data/layer2-decisions.jsonl'] = 'row\nEXTRA\n';
+    env.payload['data/judge-decisions.jsonl'] = 'row\nEXTRA\n';
     const v = parseAndValidateEnvelope(env);
     expect(v.ok).toBe(false);
-    if (!v.ok) expect(v.error).toMatch(/data\/layer2-decisions.jsonl/);
+    if (!v.ok) expect(v.error).toMatch(/data\/judge-decisions.jsonl/);
   });
 
   it('tampered config → checksum mismatch on config', () => {
@@ -313,7 +345,7 @@ describe('parseAndValidateEnvelope — guards', () => {
       expect(v.ok).toBe(false);
     }
     // a legitimate nested key passes
-    const env = sign({ ...good(), payload: { 'data/layer2-decisions.jsonl': 'x' } });
+    const env = sign({ ...good(), payload: { 'data/judge-decisions.jsonl': 'x' } });
     expect(parseAndValidateEnvelope(env).ok).toBe(true);
   });
 });
@@ -323,7 +355,7 @@ describe('parseAndValidateEnvelope — guards', () => {
 describe('safeResolveWithin', () => {
   it('accepts env-relative keys, rejects escaping ones, re-verifies prefix', () => {
     const dir = path.resolve(HOME, 'envs', 'x');
-    expect(safeResolveWithin(dir, 'data/layer2-decisions.jsonl')).toBe(path.join(dir, 'data', 'layer2-decisions.jsonl'));
+    expect(safeResolveWithin(dir, 'data/judge-decisions.jsonl')).toBe(path.join(dir, 'data', 'judge-decisions.jsonl'));
     expect(safeResolveWithin(dir, '../evil')).toBeNull();
     expect(safeResolveWithin(dir, '..')).toBeNull();
     expect(safeResolveWithin(dir, 'a/../../evil')).toBeNull();
@@ -357,7 +389,7 @@ describe('parseAndValidateEnvelope — payload key whitelist', () => {
     // dedicated case above: such an archive is refused)
     const config = 'port: 3000\n';
     const payload = {
-      'data/layer2-decisions.jsonl': 'a\n',
+      'data/judge-decisions.jsonl': 'a\n',
       'catalog/overrides.json': '{}',
     };
     const v = parseAndValidateEnvelope({
@@ -509,8 +541,8 @@ describe('zip transport — buildZipArchive / parseZipArchiveAsync', () => {
   it('build → parse round-trips through the SAME envelope validation', async () => {
     await createEnv({ name: 'zipper' });
     fs.writeFileSync(getEnvPaths('zipper').configPath, 'adminApiKey: sk-live\n', 'utf8');
-    fs.mkdirSync(getEnvPaths('zipper').dataDir, { recursive: true });
-    fs.writeFileSync(path.join(getEnvPaths('zipper').dataDir, 'layer2-decisions.jsonl'), 'row\n', 'utf8');
+    fs.mkdirSync(getEnvPaths('zipper').catalogDir, { recursive: true });
+    fs.writeFileSync(path.join(getEnvPaths('zipper').catalogDir, 'overrides.json'), '{"models":{}}\n', 'utf8');
 
     const bytes = buildZipArchive('zipper', { includeSecrets: false });
     // The archive itself carries the redacted form...
@@ -522,7 +554,9 @@ describe('zip transport — buildZipArchive / parseZipArchiveAsync', () => {
     expect(v.name).toBe('rezipped'); // override honored over the source name
     // ...while import strips the sentinel wholesale (never a literal value).
     expect(v.config).not.toContain('__REDACTED__');
-    expect(v.payload['data/layer2-decisions.jsonl']).toBe('row\n');
+    // The payload that DOES ride along survives verbatim; the dataset never does.
+    expect(v.payload['catalog/overrides.json']).toBe('{"models":{}}\n');
+    expect(v.payload['data/judge-decisions.jsonl']).toBeUndefined();
   });
 
   it('includePayload subsets the payload (manifest checksums follow)', async () => {
@@ -567,12 +601,12 @@ describe('zip transport — buildZipArchive / parseZipArchiveAsync', () => {
       source: { name: 'a', type: 'regular', appVersion: 'x' },
       secrets: 'redacted',
       redactedPaths: [],
-      checksums: { config: sha('port: 1\n'), 'data/layer2-decisions.jsonl': sha(big) },
+      checksums: { config: sha('port: 1\n'), 'data/judge-decisions.jsonl': sha(big) },
     };
     const bytes = zipSync({
       'manifest.json': strToU8(JSON.stringify(manifest)),
       'config.yaml': strToU8('port: 1\n'),
-      'data/layer2-decisions.jsonl': strToU8(big),
+      'data/judge-decisions.jsonl': strToU8(big),
     });
     const v = await parseZipArchiveAsync(bytes);
     expect(v.ok).toBe(false);
@@ -636,15 +670,15 @@ describe('encrypted archive — buildEncryptedZipArchive / parseZipArchiveAsync'
   it('round-trips through the SAME envelope validation; override honored; sentinels stripped on import', async () => {
     await createEnv({ name: 'encrt' });
     fs.writeFileSync(getEnvPaths('encrt').configPath, 'adminApiKey: sk-live\n', 'utf8');
-    fs.mkdirSync(getEnvPaths('encrt').dataDir, { recursive: true });
-    fs.writeFileSync(path.join(getEnvPaths('encrt').dataDir, 'layer2-decisions.jsonl'), 'row\n', 'utf8');
+    fs.mkdirSync(getEnvPaths('encrt').catalogDir, { recursive: true });
+    fs.writeFileSync(path.join(getEnvPaths('encrt').catalogDir, 'overrides.json'), '{"models":{}}\n', 'utf8');
     const bytes = await buildEncryptedZipArchive('encrt', { includeSecrets: false, password: 'pw-12345' });
     const v = await parseZipArchiveAsync(bytes, 'enc-override', 'pw-12345');
     expect(v.ok).toBe(true);
     if (!v.ok) return;
     expect(v.name).toBe('enc-override');
     expect(v.config).not.toContain('__REDACTED__'); // sentinel stripped wholesale on import
-    expect(v.payload['data/layer2-decisions.jsonl']).toBe('row\n');
+    expect(v.payload['catalog/overrides.json']).toBe('{"models":{}}\n');
   });
 
   it('refuses an empty password at build time', async () => {

@@ -55,6 +55,14 @@ describe('defaultConfigYaml — the template ships EMPTY pools', () => {
   });
 });
 
+describe('Responses persistence config', () => {
+  it('omits the retired opt-out from templates and runtime config', () => {
+    expect(parse(defaultConfigYaml()).protocol?.responses).toBeUndefined();
+    const config = writeConfig('retired-responses.yaml', 'protocol:\n  responses:\n    persist: false\n');
+    expect('responses' in loadConfig(config)).toBe(false);
+  });
+});
+
 describe('loadConfig tiers fallback — absent section restores the empty shells', () => {
   it('no `tiers:` section at all → four empty shells, no members anywhere', () => {
     const p = writeConfig('no-tiers.yaml', 'schemaVersion: 3\nclient:\n  port: 3999\n  host: 127.0.0.1\n');

@@ -12,6 +12,7 @@
  */
 import '../helpers/sandbox-home.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -32,6 +33,7 @@ const save = (payload: Record<string, unknown>) =>
   app.inject({ method: 'PUT', url: '/api/admin/local-models/settings', payload });
 
 beforeAll(async () => {
+  installStrataForTests();
   // A bare app: the route's own contract is what is under test, not the admin
   // auth preHandler (pinned separately by the server suites).
   app = Fastify();
@@ -40,6 +42,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  uninstallStrataForTests();
   await app.close();
 });
 
@@ -280,5 +283,197 @@ describe('engine console switches', () => {
 
     fs.rmSync(filePath, { force: true });
     fs.rmSync(path.join(dir, 'installed.json'), { force: true });
+  });
+});
+
+describe('engine preference order', () => {
+  const catalogIds = async (): Promise<string[]> => {
+    const body = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/local-models/engines' })).body);
+    return body.engines.map((e: { id: string }) => e.id);
+  };
+
+  test('a saved order leads the catalog and round-trips through settings', async () => {
+    const res = await save({ engineOrder: ['strata', 'llamacpp'] });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(['strata', 'llamacpp']);
+    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+    const view = JSON.parse((await getSettings()).body);
+    expect(view.engineOrder).toEqual(['strata', 'llamacpp']);
+  });
+
+  test('a partial list trims, puts the named engines first and keeps the rest in catalog order', async () => {
+    const res = await save({ engineOrder: [' strata '] });
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(['strata']);
+    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+  });
+
+  test('the catalog order (and an empty list) is stored by absence', async () => {
+    let res = await save({ engineOrder: ['llamacpp', 'strata'] });
+    expect(res.statusCode).toBe(200);
+    expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
+    expect(await catalogIds()).toEqual(['llamacpp', 'strata']);
+
+    res = await save({ engineOrder: [] });
+    expect(res.statusCode).toBe(200);
+    expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
+    expect(JSON.parse((await getSettings()).body).engineOrder).toEqual([]);
+  });
+
+  test('unknown ids, a bare string and a non-string entry are refused and write nothing', async () => {
+    for (const payload of [
+      { engineOrder: ['nope'] },
+      { engineOrder: ['strata', 7] },
+      { engineOrder: 'strata' },
+    ]) {
+      const res = await save(payload);
+      expect(res.statusCode).toBe(400);
+    }
+    expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
+  });
+
+  test('a hand-edited file is cleaned on read: junk dropped, duplicates collapsed, unknown ids kept', () => {
+    fs.writeFileSync(localSettingsFile(), `${JSON.stringify({
+      engineOrder: ['strata', '', 'strata', 7, 'ghost-engine', 'llamacpp'],
+    })}\n`);
+    // An id whose engine is currently unregistered is KEPT — a package engine
+    // must regain its position on reinstall — while the sorter skips it.
+    expect(readLocalModelSettings().engineOrder).toEqual(['strata', 'ghost-engine', 'llamacpp']);
+  });
+
+  test('an unregistered id in the stored order never hides the real rows', async () => {
+    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+  });
+});
+
+describe('library sync switches', () => {
+  test('a sync with no source enabled is refused before any scan', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/admin/local-models/libraries/sync' });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).code).toBe('no-sources');
+  });
+
+  test('stores explicit true rows only; false deletes the row', async () => {
+    let res = await save({ librarySync: { lmstudio: true } });
+    expect(res.statusCode).toBe(200);
+    let stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toEqual({ lmstudio: true });
+    let view = JSON.parse((await getSettings()).body);
+    expect(view.librarySync).toEqual({ lmstudio: true });
+
+    res = await save({ librarySync: { huggingface: true, ollama: true } });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toEqual({ lmstudio: true, huggingface: true, ollama: true });
+
+    res = await save({ librarySync: { lmstudio: false } });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toEqual({ huggingface: true, ollama: true });
+
+    res = await save({ librarySync: { huggingface: false, ollama: false } });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toBeUndefined();
+    view = JSON.parse((await getSettings()).body);
+    expect(view.librarySync).toEqual({});
+  });
+
+  test('unknown sources (including path) and non-boolean values are refused', async () => {
+    let res = await save({ librarySync: { nope: true } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("unknown library 'nope'");
+
+    res = await save({ librarySync: { path: true } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("unknown library 'path'");
+
+    res = await save({ librarySync: { lmstudio: 'on' } });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body).message).toContain("library 'lmstudio' needs an explicit boolean");
+    // Refusals write nothing.
+    const stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.librarySync).toBeUndefined();
+  });
+});
+
+describe('downloadConnections (ADR-0059)', () => {
+  test('defaults to 6, stores a valid integer, and stores the default by absence', async () => {
+    let view = JSON.parse((await getSettings()).body);
+    expect(view.downloadConnections).toBe(6);
+    expect(view.downloadConnectionsSource).toBe('default');
+
+    let res = await save({ downloadConnections: 8 });
+    expect(res.statusCode).toBe(200);
+    let stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.downloadConnections).toBe(8);
+    view = JSON.parse((await getSettings()).body);
+    expect(view.downloadConnections).toBe(8);
+    expect(view.downloadConnectionsSource).toBe('setting');
+
+    res = await save({ downloadConnections: 6 });
+    expect(res.statusCode).toBe(200);
+    stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.downloadConnections).toBeUndefined();
+    view = JSON.parse((await getSettings()).body);
+    expect(view.downloadConnections).toBe(6);
+    expect(view.downloadConnectionsSource).toBe('default');
+  });
+
+  test('refuses non-integers and out-of-range values without touching the file', async () => {
+    await save({ downloadConnections: 4 });
+    for (const value of [0, 17, 2.5, '4', null]) {
+      const res = await save({ downloadConnections: value });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).message).toContain('between 1 and 16');
+    }
+    const stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.downloadConnections).toBe(4);
+  });
+});
+
+describe('pipIndex (spawned pip installs)', () => {
+  test('round-trips a normalized index URL, clears by absence, and resolves setting → env → default', async () => {
+    const savedEnv = process.env.PIP_INDEX_URL;
+    try {
+      let res = await save({ pipIndex: ' https://mirror.example/simple/// ' });
+      expect(res.statusCode).toBe(200);
+      let stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+      expect(stored.pipIndex).toBe('https://mirror.example/simple');
+      let view = JSON.parse((await getSettings()).body);
+      expect(view.pipIndex).toBe('https://mirror.example/simple');
+      expect(view.pipIndexStored).toBe('https://mirror.example/simple');
+      expect(view.pipIndexSource).toBe('setting');
+
+      res = await save({ pipIndex: '' });
+      expect(res.statusCode).toBe(200);
+      stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+      expect(stored.pipIndex).toBeUndefined();
+      delete process.env.PIP_INDEX_URL;
+      view = JSON.parse((await getSettings()).body);
+      expect(view.pipIndex).toBe('https://pypi.org/simple');
+      expect(view.pipIndexStored).toBe('');
+      expect(view.pipIndexSource).toBe('default');
+
+      process.env.PIP_INDEX_URL = 'https://env.example/simple/';
+      view = JSON.parse((await getSettings()).body);
+      expect(view.pipIndex).toBe('https://env.example/simple');
+      expect(view.pipIndexSource).toBe('env');
+    } finally {
+      if (savedEnv === undefined) delete process.env.PIP_INDEX_URL;
+      else process.env.PIP_INDEX_URL = savedEnv;
+    }
+  });
+
+  test('refuses a non-http(s) URL without touching the stored value', async () => {
+    await save({ pipIndex: 'https://keep.example/simple' });
+    for (const value of ['ftp://bad.example/simple', 'not a url']) {
+      const res = await save({ pipIndex: value });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body).message).toContain('http:// or https://');
+    }
+    const stored = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8'));
+    expect(stored.pipIndex).toBe('https://keep.example/simple');
+    await save({ pipIndex: '' });
   });
 });

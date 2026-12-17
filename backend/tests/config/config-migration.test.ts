@@ -65,11 +65,11 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(flat.rateLimit?.inboundGraceMs, 1200);
     assert.equal(flat.routing?.mode, 'cost');
     assert.deepEqual(flat.tiers?.exclude, ['blocked/*']);
-    assert.equal(flat.classifier?.layer2?.enabled, true);
+    assert.equal(flat.judge?.enabled, true);
     assert.equal(flat.session?.strategy, 'sticky');
     assert.equal(flat.routeEntries?.maxEntries, 900);
     assert.equal(flat.systemone?.defaultModel, 'openai/gpt-4o-mini');
-    assert.equal(flat.responses?.persist, true);
+    assert.equal('responses' in flat, false);
     assert.equal(flat.combos?.[0].id, 'daily-driver');
     // The model-profile bookkeeping (`profile`/`bindings`) is stripped by the
     // v1→v2 step — the entry keeps only the live form-memory fields.
@@ -98,6 +98,12 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(fromVersion, SCHEMA_VERSION + 1);
   });
 
+  it('removes the v17 Responses persistence opt-out and keeps System One', () => {
+    const systemone = { defaultModel: 'openai/gpt-4o-mini' };
+    const { disk } = migrateConfig({ schemaVersion: 17, protocol: { responses: { persist: false }, systemone } });
+    assert.deepEqual(disk.protocol, { systemone });
+  });
+
   it('round-trip: toDiskConfig ∘ toRuntimeConfig is the identity on the migrated v1 view', () => {
     const { disk } = migrateConfig(parse(V0_FLAT_YAML));
     const flat = toRuntimeConfig(disk) as unknown as RouterConfig;
@@ -111,9 +117,13 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(disk.schemaVersion, SCHEMA_VERSION);
     assert.ok(warnings.length > 0);
     // The legacy master key is RENAMED and survives under client.adminKey;
-    // every other unmapped key never re-persists.
-    assert.deepEqual(Object.keys(disk).sort(), ['client', 'schemaVersion']);
+    // every other unmapped key never re-persists. `upstream` is the one
+    // section a migration MATERIALISES (v18→v19 writes the shipped
+    // clientIdentity defaults, because the runtime has no fallback).
+    assert.deepEqual(Object.keys(disk).sort(), ['client', 'schemaVersion', 'upstream']);
     assert.equal((disk as Record<string, Record<string, string>>).client.adminKey, 'x');
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: ['x-anthropic-*'], appendRequestHeaders: [] });
   });
 
   it('toRuntimePath translates disk field paths to runtime comment keys', () => {
@@ -305,5 +315,145 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal('routing' in once, false);
     const twice = migrateConfig(structuredClone(once)).disk as Record<string, unknown>;
     assert.deepEqual(twice, once);
+  });
+
+  it('v14 → v15: routing.auto.starter is retired; starter:false becomes judge.adoptThreshold 0', () => {
+    const legacy = {
+      schemaVersion: 14,
+      routing: { auto: { starter: true, allowedTiers: [] }, learning: { mode: 'shadow' } },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(legacy));
+    assert.equal(fromVersion, 14);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing as Record<string, unknown>;
+    assert.deepEqual(routing.auto, { allowedTiers: [] });
+    assert.ok(warnings.some((w) => w.includes('routing.auto.starter')));
+
+    // `starter: false` meant full judge adoption, which exists only as the
+    // adoption threshold; an explicit threshold the old flag ignored is
+    // overwritten because that is what the file actually produced.
+    const off = migrateConfig({
+      schemaVersion: 14,
+      routing: { auto: { starter: false }, judge: { adoptThreshold: 0.9 } },
+    }).disk as unknown as { routing?: Record<string, unknown> };
+    const offRouting = (off.routing ?? {}) as { auto?: unknown; judge?: Record<string, unknown> };
+    assert.equal('auto' in offRouting, false);
+    assert.equal(offRouting.judge?.adoptThreshold, 0);
+    const offFlat = toRuntimeConfig(off as never) as RouterConfig;
+    assert.equal(offFlat.judge?.adoptThreshold, 0);
+
+    // Idempotent: a stamped v15 re-save is unchanged.
+    const once = migrateConfig(structuredClone(legacy)).disk;
+    assert.deepEqual(migrateConfig(structuredClone(once)).disk, once);
+  });
+
+  it('v15 → v16: routing.learning and routing.judge.priorWeight are retired', () => {
+    const legacy = {
+      schemaVersion: 15,
+      routing: {
+        auto: { allowedTiers: ['plus', 'pro'] },
+        learning: { mode: 'on', minObservations: 10 },
+        judge: { adoptThreshold: 0.7, priorWeight: 0.5 },
+      },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(legacy));
+    assert.equal(fromVersion, 15);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    const routing = (disk as Record<string, Record<string, unknown>>).routing as Record<string, unknown>;
+    assert.equal('learning' in routing, false);
+    assert.deepEqual(routing.auto, { allowedTiers: ['plus', 'pro'] });
+    assert.deepEqual(routing.judge, { adoptThreshold: 0.7 });
+    assert.ok(warnings.some((w) => w.includes('routing.learning')));
+
+    // Runtime view carries neither retired key.
+    const flat = toRuntimeConfig(disk as never) as unknown as RouterConfig & { learning?: unknown; judge?: Record<string, unknown> };
+    assert.equal(flat.learning, undefined);
+    assert.equal(flat.judge?.priorWeight, undefined);
+
+    // Idempotent: a stamped v16 re-save is unchanged.
+    const once = migrateConfig(structuredClone(legacy)).disk;
+    assert.deepEqual(migrateConfig(structuredClone(once)).disk, once);
+  });
+
+  it('v16 → v17 is an identity that exposes routing.effortFallback', () => {
+    const raw = {
+      schemaVersion: 16,
+      routing: { strategy: 'smart', costEscalation: 'never', auto: { allowedTiers: ['plus'] } },
+    };
+    const { disk, fromVersion, warnings } = migrateConfig(structuredClone(raw));
+    assert.equal(fromVersion, 16);
+    assert.equal(disk.schemaVersion, SCHEMA_VERSION);
+    assert.ok(warnings.some((w) => w.includes('routing.effortFallback')));
+    assert.deepEqual(migrateConfig(structuredClone(disk)).disk, disk);
+
+    // The layout row makes the new key survive BOTH directions.
+    const back = toDiskConfig({ routing: { mode: 'smart', effortFallback: 'nearest' } });
+    assert.equal(back.routing?.effortFallback, 'nearest');
+  });
+});
+
+describe('v18 → v19: outbound client identity is MATERIALISED, not defaulted at runtime', () => {
+  const v18 = (upstream?: Record<string, unknown>) => ({
+    schemaVersion: 18,
+    client: { port: 4000 },
+    ...(upstream ? { upstream } : {}),
+  });
+
+  it('writes the shipped defaults into a file that has no section', () => {
+    const { disk } = migrateConfig(v18());
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+  });
+
+  it('writes them into an upstream group that exists but lacks the section', () => {
+    const { disk } = migrateConfig(v18({ proxy: { mode: 'manual' } }));
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+    assert.deepEqual(upstream.proxy, { mode: 'manual' }, 'the sibling section is untouched');
+  });
+
+  it('NEVER overwrites an operator section that already exists', () => {
+    const { disk } = migrateConfig(v18({ clientIdentity: { stripRequestHeaders: ['x-mine-*'] } }));
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: ['x-mine-*'] });
+  });
+
+  it('preserves an explicitly empty list — "I turned it off" survives the upgrade', () => {
+    const { disk } = migrateConfig(v18({ clientIdentity: { stripRequestHeaders: [] } }));
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: [] });
+  });
+
+  it('is idempotent — re-running the step changes nothing', () => {
+    const once = migrateConfig(v18()).disk as Record<string, unknown>;
+    const twice = migrateConfig(once).disk as Record<string, unknown>;
+    assert.deepEqual(twice, once);
+  });
+
+  it('leaves a malformed upstream node alone instead of destroying it', () => {
+    for (const bad of ['not-an-object', ['array'], 42]) {
+      const { disk } = migrateConfig({ schemaVersion: 18, client: { port: 4000 }, upstream: bad });
+      assert.equal((disk as Record<string, unknown>).upstream, bad);
+    }
+  });
+
+  it('the materialised section round-trips through the runtime shape', () => {
+    const { disk } = migrateConfig(v18());
+    const flat = toRuntimeConfig(disk as never) as Record<string, unknown>;
+    assert.deepEqual(flat.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+    const redisk = { schemaVersion: SCHEMA_VERSION, ...toDiskConfig(flat as never) };
+    assert.deepEqual((redisk as Record<string, Record<string, unknown>>).upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
   });
 });

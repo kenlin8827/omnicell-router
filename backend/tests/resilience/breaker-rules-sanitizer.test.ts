@@ -204,12 +204,12 @@ describe('persistence.debounceMs reaches the breaker-state store', () => {
     expect(builds).toBe(1);
   });
 
-  it('the first mutation arms the timer; later mutations only replace the snapshot thunk', async () => {
+  it('the first mutation starts the timer; later mutations only replace the snapshot thunk', async () => {
     const paths = sandboxPaths();
     const store = new BreakerStateStore({ paths, debounceMs: 30 });
     let latest = 0;
     store.requestSave(() => ({ version: 1, savedAt: latest, models: [], pairs: [] }) as BreakerStateFile);
-    latest = 42; // coalesced storm: the thunk is replaced, the timer is NOT re-armed
+    latest = 42; // coalesced storm: the thunk is replaced, the timer is NOT re-triggered
     store.requestSave(() => ({ version: 1, savedAt: latest, models: [], pairs: [] }) as BreakerStateFile);
     for (let i = 0; i < 50 && !fs.existsSync(store.filePath); i++) await sleep(20);
     const written = JSON.parse(fs.readFileSync(store.filePath, 'utf8'));

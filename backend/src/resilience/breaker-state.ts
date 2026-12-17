@@ -196,7 +196,7 @@ export class BreakerStateStore {
   }
 
   /**
-   * Coalesce saves: the FIRST mutation arms a debounce timer, later ones just
+   * Coalesce saves: the FIRST mutation starts a debounce timer, later ones just
    * replace the snapshot thunk. The thunk is evaluated at flush time, so the
    * written file always reflects the state machine's latest truth.
    */
@@ -251,7 +251,7 @@ export class BreakerStateStore {
       // The gateway keeps running on in-memory breakers; only persistence
       // degrades. Loud so an operator on a read-only HOME notices the gap.
       console.warn(`[resilience] breaker memory save failed (${this.filePath}): ${e instanceof Error ? e.message : String(e)}`);
-      // Re-arm the snapshot: the failure may be transient (AV holding the
+      // Reset the snapshot: the failure may be transient (AV holding the
       // rename target for a second, a momentary ENOSPC). Dropping it here
       // would mean the NEXT shutdown flush is a no-op and a manual trip is
       // permanently lost even though the disk recovered. The next mutation

@@ -56,5 +56,21 @@
       repo: 'omnicell-router-plugins/qoder-cli-models',
       method: 'code',
     },
+    {
+      repo: 'omnicell-router-plugins/strata-engine',
+      method: 'code',
+    },
+    {
+      repo: 'omnicell-router-plugins/poly-strata-engine',
+      method: 'code',
+    },
+    {
+      repo: 'omnicell-router-plugins/llm-asm-engine',
+      method: 'code',
+    },
+    {
+      repo: 'omnicell-router-plugins/seppia-engine',
+      method: 'code',
+    },
   ],
 }

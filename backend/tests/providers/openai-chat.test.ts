@@ -294,7 +294,7 @@ describe('OpenAIChatProvider payload shaping', () => {
    * system/developer blocks into ONE system message (text preserved), so the
    * `supportsDeveloperRole` opt-out is inert; see the assertions below.
    */
-  test('createCompletion rewrites developer role to system by default, passthrough when opted in', async () => {
+  test('createCompletion rewrites developer role to system and keeps a mid-conversation instruction in place', async () => {
     let received: any = null;
     const server = serve({
       port: 0,
@@ -330,18 +330,32 @@ describe('OpenAIChatProvider payload shaping', () => {
         ],
       } as ChatCompletionRequest;
 
-      // IR folds every system/developer block into ONE system message (prompt /
-      // cache integrity: cross-provider failover must not duplicate the prompt).
-      // developer → system rewrite is therefore a no-op on the already-folded
-      // system role; supportsDeveloperRole only matters when a future adapter
-      // emits developer parts that still need a vendor that accepts them.
+      // Each developer block reaches the wire where the client sent it: the one before
+      // the first user turn becomes the head system message, and one sent AFTER it
+      // stays in that position (relocating it would promote a turn-scoped rule to a
+      // permanent one, and the prompt bytes of earlier turns must not change).
+      // developer → system is the role this wire understands: supportsDeveloperRole is
+      // documented INERT (src/config/types.ts), so no host is promised that role.
       await provider.createCompletion(toIR(request), makeModel());
       expect(received.messages).toEqual([
-        { role: 'system', content: 'instructions\n\nmore instructions' },
+        { role: 'system', content: 'instructions' },
         { role: 'user', content: 'hi' },
+        { role: 'system', content: 'more instructions' },
       ]);
 
       await provider.createCompletion(toIR(request), { ...makeModel(), supportsDeveloperRole: true });
+      expect(received.messages).toEqual([
+        { role: 'system', content: 'instructions' },
+        { role: 'user', content: 'hi' },
+        { role: 'system', content: 'more instructions' },
+      ]);
+
+      // The declared opt-out restores the single-message fold for a host that rejects
+      // a system message anywhere but index 0 — the text survives either way.
+      await provider.createCompletion(toIR(request), {
+        ...makeModel(),
+        compatibility: { foldMidConversationSystem: true },
+      });
       expect(received.messages).toEqual([
         { role: 'system', content: 'instructions\n\nmore instructions' },
         { role: 'user', content: 'hi' },

@@ -49,7 +49,8 @@ export interface GgufMeta {
   arch?: string;
   /** `general.name` when the author set one. */
   name?: string;
-  /** `general.file_type` (GGML quant enum), informational. */
+  /** `general.file_type` (llama.cpp's `llama_ftype`), informational. The
+   *  marketplace reads it to label a GGUF whose filename carries no quant. */
   fileType?: number;
   /** `<arch>.block_count` — transformer layer count. */
   layers?: number;
@@ -67,6 +68,22 @@ export interface GgufMeta {
   kvHeads?: number;
   /** Per-head width (`key_length`, falling back to embedding/heads). */
   headDim?: number;
+  /** `<arch>.feed_forward_length` — dense FFN width. */
+  feedForward?: number;
+  /** `<arch>.expert_feed_forward_length` — MoE expert FFN width. */
+  expertFeedForward?: number;
+  /** `<arch>.expert_shared_feed_forward_length` — shared-expert width. */
+  expertSharedFeedForward?: number;
+  /** `<arch>.rope.dimension_count` — rotary width. */
+  ropeDim?: number;
+  /** `<arch>.ssm.state_size` — recurrent state size (Qwen3.5 / Qwen4). */
+  ssmStateSize?: number;
+  /** `<arch>.ssm.conv_kernel` — short-conv width. */
+  ssmConvKernel?: number;
+  /** `<arch>.ssm.group_count` — grouped DeltaNet key width. */
+  ssmGroupCount?: number;
+  /** `<arch>.ssm.time_step_rank` — DeltaNet time-step rank. */
+  ssmTimeStepRank?: number;
   /** Token count of `tokenizer.ggml.tokens` (the vocabulary). A drafter must
    *  share the target's tokenizer: llama.cpp refuses a mismatch at load, and
    *  the gateway can refuse it earlier by comparing this number. Absent when
@@ -77,6 +94,22 @@ export interface GgufMeta {
   /** The file carries llama.cpp's merged tensors (`attn_qkv_gate` and friends).
    *  Present only when the read was asked to walk the tensor directory. */
   mergedTensors?: boolean;
+  /** Whether `tokenizer.chat_template` is present. Present only when the read
+   *  was asked for it — the key is emitted AFTER the token/merges arrays, so the
+   *  ordinary scan stops before reaching it. A file without a template is not
+   *  broken, but its server answers in whatever format the client guesses. */
+  chatTemplate?: boolean;
+  /** `general.type = adapter` — the file patches a model instead of being one.
+   *  `lora` when `adapter.type` names the one kind every build can apply;
+   *  `other` for an adapter this build has no flag for. Absent on weights. */
+  adapter?: 'lora' | 'other';
+  /** `general.architecture = controlvector` — a `--control-vector` input. It is
+   *  a `.gguf` carrying no weights, so a ladder row would install a file that
+   *  can never be served. `layers`/`hint` let a launch check it against the
+   *  model it would steer; `dims` is the rank of its `direction.*` tensors,
+   *  because llama.cpp loads ONLY 1-D directions (a 2-D vector is skipped and
+   *  the server runs unsteered — verified against a real binary). */
+  control?: { layers?: number; hint?: string; dims?: number; streams?: number };
 }
 
 /** Scalar kv pairs collected during the scan (arrays are skipped). */
@@ -84,14 +117,21 @@ type ScalarMap = Map<string, number | string | boolean>;
 
 /** How a header read is asked for. */
 export interface GgufReadOptions {
+  /** Read general.file_type even when a writer appends it after tokenizer
+   *  arrays and chat_template. Arrays are skipped by length, never decoded. */
+  fileType?: boolean;
   /** Report `vocab` by walking `tokenizer.ggml.tokens`. Off by default (the
    *  walk is megabytes of strings; only the drafter pairing needs it). */
   vocab?: boolean;
   /** Walk the tensor directory looking for llama.cpp's merged-tensor names.
    *  Off by default: the tensor records sit between the metadata section and
-   *  the data section, so the walk costs one more header pass — only the
-   *  Strata pack gate needs it. */
+   *  the data section, so the walk costs one more header pass — only a
+   *  pack gate needs it. */
   mergedTensors?: boolean;
+  /** Report `chatTemplate` by continuing past the token/merges arrays (skipped
+   *  by length) to `tokenizer.chat_template`. Off by default: that walk covers
+   *  megabytes of string lengths no other field needs. */
+  chatTemplate?: boolean;
 }
 
 /** The small tokenizer keys a writer emits BEFORE the `tokens` array, so a
@@ -190,6 +230,16 @@ class HeaderReader {
     this.pos += count;
     return true;
   }
+
+  /** Advance past a length-prefixed string WITHOUT decoding it. The token and
+   *  merges arrays are gigabytes-to-megabytes of text whose bytes nothing reads
+   *  when the walk only needs to reach the key that follows them; decoding
+   *  250k strings made a template probe cost seconds. */
+  skipStr(): boolean {
+    const len = this.u64();
+    if (len == null || len > MAX_HEADER_BYTES) return false;
+    return this.skip(len);
+  }
 }
 
 /** Fixed byte width of a scalar element type; null for strings (walked). */
@@ -246,8 +296,10 @@ function readScalar(reader: HeaderReader, type: number): number | string | boole
   }
 }
 
-/** Walk an array payload without keeping it (vocab/merges can be MBs). */
-function skipArray(reader: HeaderReader, onCount?: (count: number) => void): boolean {
+/** Walk an array payload without keeping it (vocab/merges can be MBs). When
+ *  `lengthOnly`, string elements are skipped by their length prefix instead of
+ *  being decoded — the caller only wants the key that follows the array. */
+function skipArray(reader: HeaderReader, onCount?: (count: number) => void, lengthOnly = false): boolean {
   const elemType = reader.u32();
   const count = reader.u64();
   if (elemType == null || count == null) return false;
@@ -256,7 +308,8 @@ function skipArray(reader: HeaderReader, onCount?: (count: number) => void): boo
   if (onCount) onCount(count);
   if (elemType === T_STRING) {
     for (let i = 0; i < count; i++) {
-      if (reader.str() == null) return false;
+      const ok = lengthOnly ? reader.skipStr() : reader.str() != null;
+      if (!ok) return false;
     }
     return true;
   }
@@ -270,14 +323,14 @@ function skipArray(reader: HeaderReader, onCount?: (count: number) => void): boo
 const MERGED_TENSOR_RE = /attn_qkv_gate|ssm_beta_alpha|hc_.*_down_inject/;
 
 /**
- * Walk a GGUF's kv section positionally and scan the tensor directory that
- * follows it for merged-tensor names. Streams with positional reads and no
+ * One pass over a GGUF's tensor directory, handing each record to `visit`.
+ * `visit` returns true to stop the walk. Streams with positional reads and no
  * buffer cap: the tokenizer arrays sit between the metadata section and the
  * tensor records and run past MAX_HEADER_BYTES, so the buffered header reader
- * cannot reach the directory. Unknown (undefined) on any malformed structure —
- * never a guess.
+ * cannot reach the directory. `undefined` on any malformed structure — never a
+ * guess.
  */
-function probeMergedTensors(filePath: string): boolean | undefined {
+function walkTensorDir(filePath: string, visit: (name: string, dims: number[]) => boolean): 'stopped' | 'end' | undefined {
   let fd: number;
   try {
     fd = fs.openSync(filePath, 'r');
@@ -321,7 +374,7 @@ function probeMergedTensors(filePath: string): boolean | undefined {
         const count = u64();
         if (elemType == null || count == null || count > 100_000_000) return false;
         if (elemType === T_STRING) {
-          for (let i = 0; i < count; i++) if (skipStr() == null) return false;
+          for (let i = 0; i < count; i++) if (!skipStr()) return false;
           return true;
         }
         const width = scalarWidth(elemType);
@@ -343,16 +396,22 @@ function probeMergedTensors(filePath: string): boolean | undefined {
     for (let i = 0; i < kvCount; i++) {
       if (str() == null || !skipKv()) return undefined;
     }
-    // The tensor directory: names only — dims/type/offset are parsed to
-    // advance and discarded. A merged tensor ends the walk at the first hit.
     for (let i = 0; i < tensorCount; i++) {
       const name = str();
       if (name == null) return undefined;
-      if (MERGED_TENSOR_RE.test(name)) return true;
-      const dims = u32();
-      if (dims == null || dims > 8 || !fixed(dims * 8 + 4 + 8)) return undefined;
+      const rank = u32();
+      if (rank == null || rank > 8) return undefined;
+      const dims: number[] = [];
+      for (let d = 0; d < rank; d++) {
+        const dim = u64();
+        if (dim == null) return undefined;
+        dims.push(dim);
+      }
+      // type (4) + offset (8)
+      if (!fixed(4 + 8)) return undefined;
+      if (visit(name, dims)) return 'stopped';
     }
-    return false;
+    return 'end';
   } catch {
     return undefined;
   } finally {
@@ -362,6 +421,40 @@ function probeMergedTensors(filePath: string): boolean | undefined {
       // A close failure changes nothing.
     }
   }
+}
+
+/**
+ * Scan a GGUF's tensor directory for llama.cpp's merged-tensor names.
+ */
+function probeMergedTensors(filePath: string): boolean | undefined {
+  const walk = walkTensorDir(filePath, (name) => MERGED_TENSOR_RE.test(name));
+  if (walk == null) return undefined;
+  return walk === 'stopped';
+}
+
+/**
+ * The rank of a control vector's `direction.*` tensors.
+ *
+ * llama.cpp's loader takes ONLY 1-D directions (`common_contr` rejects anything
+ * else and then serves the model unsteered, which looks like a working launch).
+ * A vector written by a newer tool can be `[n_embd, n_streams]`, so the fact is
+ * read from the file and carried into the attach/launch warnings instead of
+ * being discovered as a silent no-op.
+ */
+function probeControlDirections(filePath: string): { dims: number; streams?: number } | undefined {
+  let seen: { dims: number; streams?: number } | undefined;
+  const walk = walkTensorDir(filePath, (name, dims) => {
+    if (!name.startsWith('direction.')) return false;
+    if (seen == null) {
+      seen = {
+        dims: dims.length,
+        ...(dims.length > 1 ? { streams: dims.slice(1).reduce((a, b) => a * b, 1) } : {}),
+      };
+    }
+    return false;
+  });
+  if (walk == null) return undefined;
+  return seen;
 }
 
 /**
@@ -389,6 +482,24 @@ export function fileLooksLikeGguf(filePath: string): boolean {
     } catch {
       // Ignore close failures after a probe.
     }
+  }
+}
+
+/**
+ * A directory entry that is a regular `.gguf` file, or a symlink resolving to
+ * one. The HuggingFace hub cache stores snapshot files as symlinks into
+ * `blobs/` on POSIX, so `Dirent.isFile()` alone would report every GGUF in
+ * that library as absent. Symlinked DIRECTORIES are deliberately not followed:
+ * following them costs a whole-tree walk and can loop.
+ */
+export function isGgufFileEntry(dir: string, entry: fs.Dirent): boolean {
+  if (!entry.name.toLowerCase().endsWith('.gguf')) return false;
+  if (entry.isFile()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return fs.statSync(path.join(dir, entry.name)).isFile();
+  } catch {
+    return false;
   }
 }
 
@@ -441,6 +552,8 @@ export function readGgufMetaFromBytes(buf: Buffer, opts?: GgufReadOptions): Gguf
  *  code the local scan already proved in the field. */
 function parseGgufHeader(reader: HeaderReader, opts?: GgufReadOptions & { filePath?: string }): GgufMeta {
   const wantVocab = opts?.vocab === true;
+  const wantChatTemplate = opts?.chatTemplate === true;
+  const wantFileType = opts?.fileType === true;
   const magic = reader.u32();
   if (magic == null) return { ok: false, reason: 'unreadable' };
   if (magic !== GGUF_MAGIC) return { ok: false, reason: 'not-gguf' };
@@ -453,6 +566,7 @@ function parseGgufHeader(reader: HeaderReader, opts?: GgufReadOptions & { filePa
   const scalars: ScalarMap = new Map();
   let hasNextn = false;
   let vocab: number | undefined;
+  let chatTemplate: boolean | undefined;
   for (let i = 0; i < kvCount; i++) {
     const key = reader.str();
     if (key == null) return { ok: false, reason: 'truncated' };
@@ -461,24 +575,33 @@ function parseGgufHeader(reader: HeaderReader, opts?: GgufReadOptions & { filePa
     if (type == null) return { ok: false, reason: 'truncated' };
     if (type === T_ARRAY) {
       const isTokens = wantVocab && key === 'tokenizer.ggml.tokens';
-      if (!skipArray(reader, isTokens ? (count) => { vocab = count; } : undefined)) return { ok: false, reason: 'truncated' };
+      if (!skipArray(reader, isTokens ? (count) => { vocab = count; } : undefined, wantChatTemplate || wantFileType)) return { ok: false, reason: 'truncated' };
     } else {
       const value = readScalar(reader, type);
       if (value == null) return { ok: false, reason: 'truncated' };
       scalars.set(key, value);
+      if (key === 'tokenizer.chat_template') chatTemplate = typeof value === 'string' && value.trim().length > 0;
     }
-    // The tokenizer section is emitted last by every writer in the wild and
-    // is the bulk of the section; nothing the console needs lives past it.
-    // A vocab read must reach `tokenizer.ggml.tokens` first, so it continues
-    // through the few small keys that precede that array.
+    // Some writers append file_type after chat_template. Requested trailing
+    // fields keep the bounded walk alive, skipping tokenizer payloads by length.
+    // Lightweight reads retain the early tokenizer stop.
     if (key.startsWith('tokenizer.') && scalars.has('general.architecture')) {
+      if (wantFileType && !scalars.has('general.file_type')) continue;
+      if (wantChatTemplate && chatTemplate == null) continue;
       if (!(wantVocab && vocab == null && PRE_TOKENS_KEYS.has(key))) break;
     }
   }
   return finishGgufMeta(
     scalars,
-    { hasNextn, ...(vocab != null ? { vocab } : {}) },
+    {
+      hasNextn,
+      ...(vocab != null ? { vocab } : {}),
+      ...(wantChatTemplate ? { chatTemplate: chatTemplate === true } : {}),
+    },
     opts?.mergedTensors === true && opts?.filePath ? probeMergedTensors(opts.filePath) : undefined,
+    // The direction rank needs a tensor-directory walk (the buffered header
+    // reader cannot reach it), so it is probed only when a path is available.
+    scalars.get('general.architecture') === 'controlvector' && opts?.filePath ? probeControlDirections(opts.filePath) : undefined,
   );
 }
 
@@ -486,8 +609,9 @@ function parseGgufHeader(reader: HeaderReader, opts?: GgufReadOptions & { filePa
  *  points share). */
 function finishGgufMeta(
   scalars: ScalarMap,
-  extra: { hasNextn: boolean; vocab?: number },
+  extra: { hasNextn: boolean; vocab?: number; chatTemplate?: boolean },
   mergedTensors?: boolean,
+  directions?: { dims: number; streams?: number },
 ): GgufMeta {
   const arch = typeof scalars.get('general.architecture') === 'string'
     ? (scalars.get('general.architecture') as string)
@@ -519,13 +643,97 @@ function finishGgufMeta(
     ...(heads != null ? { heads } : {}),
     ...(arch && first(`${prefix}attention.head_count_kv`) != null ? { kvHeads: first(`${prefix}attention.head_count_kv`) } : {}),
   };
+  const setNum = (key: string, field: keyof GgufMeta) => {
+    if (!arch) return;
+    const value = first(`${prefix}${key}`);
+    if (value != null) (meta as unknown as Record<string, unknown>)[field] = value;
+  };
+  setNum('feed_forward_length', 'feedForward');
+  setNum('expert_feed_forward_length', 'expertFeedForward');
+  setNum('expert_shared_feed_forward_length', 'expertSharedFeedForward');
+  setNum('rope.dimension_count', 'ropeDim');
+  setNum('ssm.state_size', 'ssmStateSize');
+  setNum('ssm.conv_kernel', 'ssmConvKernel');
+  setNum('ssm.group_count', 'ssmGroupCount');
+  setNum('ssm.time_step_rank', 'ssmTimeStepRank');
   const keyLen = arch ? first(`${prefix}attention.key_length`) : undefined;
   if (keyLen != null) meta.headDim = keyLen;
   else if (heads != null && embedding != null && heads > 0) meta.headDim = Math.round(embedding / heads);
   if (extra.hasNextn) meta.hasNextn = true;
   if (extra.vocab != null && extra.vocab > 0) meta.vocab = extra.vocab;
+  if (extra.chatTemplate !== undefined) meta.chatTemplate = extra.chatTemplate;
   if (mergedTensors !== undefined) meta.mergedTensors = mergedTensors;
+  // Identity of an attachment: an adapter patches a model (and llama.cpp can
+  // apply exactly one kind — `adapter.type: lora`), a control vector carries
+  // `general.architecture = controlvector` and only `direction.*` tensors. Both
+  // ship as `.gguf`, so without these two flags a market row or a launch treats
+  // them as weights: the file installs and then can never be served.
+  if (scalars.get('general.type') === 'adapter') {
+    meta.adapter = scalars.get('adapter.type') === 'lora' ? 'lora' : 'other';
+  }
+  if (arch === 'controlvector') {
+    const layers = num('controlvector.layer_count');
+    const hint = scalars.get('controlvector.model_hint');
+    meta.control = {
+      ...(layers != null ? { layers } : {}),
+      ...(typeof hint === 'string' && hint.trim() ? { hint: hint.trim() } : {}),
+      ...(directions ? { dims: directions.dims } : {}),
+      ...(directions?.streams != null ? { streams: directions.streams } : {}),
+    };
+  }
   return meta;
+}
+
+/**
+ * `general.file_type` (llama.cpp's `llama_ftype` in llama.h) → the quant tag
+ * filenames conventionally carry. Removed enum members (4-6, 33-35) and
+ * `GUESSED` (1024, "not specified in the model file") are deliberately absent:
+ * a header that declares no type leaves the row unlabeled, never guessed — the
+ * tag is what an operator picks a download size by.
+ */
+const FILE_TYPE_TAGS: Readonly<Record<number, string>> = {
+  0: 'F32',
+  1: 'F16',
+  2: 'Q4_0',
+  3: 'Q4_1',
+  7: 'Q8_0',
+  8: 'Q5_0',
+  9: 'Q5_1',
+  10: 'Q2_K',
+  11: 'Q3_K_S',
+  12: 'Q3_K_M',
+  13: 'Q3_K_L',
+  14: 'Q4_K_S',
+  15: 'Q4_K_M',
+  16: 'Q5_K_S',
+  17: 'Q5_K_M',
+  18: 'Q6_K',
+  19: 'IQ2_XXS',
+  20: 'IQ2_XS',
+  21: 'Q2_K_S',
+  22: 'IQ3_XS',
+  23: 'IQ3_XXS',
+  24: 'IQ1_S',
+  25: 'IQ4_NL',
+  26: 'IQ3_S',
+  27: 'IQ3_M',
+  28: 'IQ2_S',
+  29: 'IQ2_M',
+  30: 'IQ4_XS',
+  31: 'IQ1_M',
+  32: 'BF16',
+  36: 'TQ1_0',
+  37: 'TQ2_0',
+  38: 'MXFP4',
+  39: 'NVFP4',
+  40: 'Q1_0',
+  41: 'Q2_0',
+  42: 'F8_E4M3',
+};
+
+/** The quant tag a GGUF header declares, or null when it declares none. */
+export function ggufFileTypeTag(fileType: number | undefined): string | null {
+  return fileType == null ? null : FILE_TYPE_TAGS[fileType] ?? null;
 }
 
 /** Bounded memo of header reads. A header read is the only expensive part of
@@ -544,7 +752,7 @@ export function readGgufMetaCached(filePath: string, opts?: GgufReadOptions): Gg
   } catch {
     return readGgufMeta(filePath, opts);
   }
-  const cacheKey = `${abs}|${opts?.vocab === true ? 'v' : '-'}|${stamp}`;
+  const cacheKey = `${abs}|${opts?.vocab === true ? 'v' : '-'}${opts?.chatTemplate === true ? 't' : '-'}${opts?.fileType === true ? 'q' : '-'}${opts?.mergedTensors === true ? 'm' : '-'}|${stamp}`;
   const hit = metaCache.get(cacheKey);
   if (hit) return hit;
   const meta = readGgufMeta(filePath, opts);

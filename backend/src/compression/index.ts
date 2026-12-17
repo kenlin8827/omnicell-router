@@ -1,10 +1,11 @@
-import type { CanonicalRequest } from '../ir/types.js';
+import type { CanonicalRequest, InputItem, MessageItem } from '../ir/types.js';
 import type { CompressionConfig } from '../config/types.js';
 import type { ChatMessage } from '../types/openai.js';
 import { compressToolOutputs, formatCompressionLog, CompressionStats } from './tool-output.js';
 import { compressWithHeadroom, formatHeadroomLog, HeadroomResult } from './headroom.js';
 import { injectCaveman } from './caveman.js';
 import { chatRequestToIR, irToChatRequest } from '../ir/adapters/openai-chat.js';
+import { planSystemPlacement, isSystemItem, isUserTurn } from '../ir/system-placement.js';
 
 /** Text of the system message `irToChatRequest` built from `instructions`. */
 function instructionText(message: ChatMessage): string | undefined {
@@ -12,6 +13,38 @@ function instructionText(message: ChatMessage): string | undefined {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return undefined;
   return content.map((part) => (part.type === 'text' ? part.text ?? '' : '')).filter(Boolean).join('\n\n');
+}
+
+/** Restore instruction metadata only when every mid-turn echo matches in order. */
+export function restoreSystemItems(original: InputItem[], restored: InputItem[]): InputItem[] {
+  const plan = planSystemPlacement(original);
+  const body: InputItem[] = [];
+  let next = 0;
+  let inConversation = false;
+  for (const item of restored) {
+    if (isUserTurn(item)) inConversation = true;
+    if (!isSystemItem(item)) {
+      body.push(item);
+      continue;
+    }
+    const source = plan.midConversation[next];
+    if (!inConversation || !source || instructionItemText(source) !== instructionItemText(item)) {
+      throw new Error('headroom changed a mid-conversation instruction');
+    }
+    body.push(source);
+    next++;
+  }
+  if (next !== plan.midConversation.length) {
+    throw new Error('headroom dropped a mid-conversation instruction');
+  }
+  return [...plan.leading, ...body];
+}
+
+function instructionItemText(item: MessageItem): string {
+  return item.content.map(part => {
+    if (part.type !== 'text') throw new Error('headroom cannot restore a non-text instruction');
+    return part.text;
+  }).join('\n\n');
 }
 
 export interface CompressionOutcome {
@@ -40,33 +73,22 @@ export async function applyCompression(
       const projected = irToChatRequest(request, request.model);
       const result = await compressWithHeadroom(projected.messages, request.model, config.headroom, sessionId);
       if (result) {
+        if (result.messages.some((message, index) => message.role !== projected.messages[index]?.role)) {
+          throw new Error('headroom changed message roles or instruction placement');
+        }
         // `irToChatRequest` folds `instructions` + input system/developer text
         // into ONE leading system message. Only the instructions-owned slot may
         // be rewritten: `request.input` is the canonical payload and must stay
         // untouched, otherwise its system/developer items (and cache breakpoints)
         // vanish from every downstream adapter while the response stays 200.
         if (!request.instructions) {
-          // No instructions slot: preserve original input-owned system/developer
-          // items (including per-part cache breakpoints) if the leading system
-          // message was not rewritten by the sidecar, while still applying
-          // compressed conversation history.
-          const origSystemItems = request.input.filter(
-            (item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer'),
-          );
-          const folded = projected.messages[0];
-          const compressedFirst = result.messages[0];
-          const systemUnchanged =
-            origSystemItems.length > 0 &&
-            folded?.role === 'system' &&
-            compressedFirst?.role === 'system' &&
-            instructionText(folded) === instructionText(compressedFirst);
-          if (systemUnchanged) {
-            const restoredBody = chatRequestToIR({ ...projected, messages: result.messages.slice(1) });
-            request.input = [...origSystemItems, ...restoredBody.input];
-          } else {
-            const restored = chatRequestToIR({ ...projected, messages: result.messages });
-            request.input = restored.input;
-          }
+          // All instructions belong to the input. Restore their original
+          // roles and scopes even when the transcript starts with a user.
+          const messages = projected.messages[0]?.role === 'system' && result.messages[0]?.role === 'system'
+            ? result.messages.slice(1)
+            : result.messages;
+          const restored = chatRequestToIR({ ...projected, messages });
+          request.input = restoreSystemItems(request.input, restored.input);
         } else {
           const folded = projected.messages[0];
           const foldedText = folded && folded.role === 'system' ? instructionText(folded) : undefined;
@@ -79,9 +101,6 @@ export async function applyCompression(
             // into instructions vs input would silently drop prompt text.
             throw new Error('headroom returned a non-system leading message');
           }
-          const origSystemItems = request.input.filter(
-            (item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer'),
-          );
           const suffix = inputSuffix ? `\n\n${inputSuffix}` : '';
           const keptInputSuffix = Boolean(suffix && compressedText.endsWith(suffix));
           const nextInstructions = keptInputSuffix
@@ -92,8 +111,9 @@ export async function applyCompression(
           // system/developer items verbatim. Restore before mutating `request` so
           // a conversion failure fails open without partial writes.
           const restoredBody = chatRequestToIR({ ...projected, messages: result.messages.slice(1) });
+          const nextInput = restoreSystemItems(request.input, restoredBody.input);
           request.instructions = nextInstructions;
-          request.input = [...origSystemItems, ...restoredBody.input];
+          request.input = nextInput;
         }
         outcome.headroom = result;
         const log = formatHeadroomLog(result);

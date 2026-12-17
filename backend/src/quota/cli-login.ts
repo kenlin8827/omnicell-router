@@ -6,7 +6,7 @@ import { getProviderNodeById } from '../opencode/user-config.js';
 /**
  * One quota pair for a provider whose plugin owns login (`authTypes` containing
  * `none`). There is no OCR key to hash, so the pair identity is this fixed prefix —
- * the console renders it as the machine CLI login. The pair arms only when the
+ * the console renders it as the machine CLI login. The pair activates only when the
  * operator CLAIMED the login (the machine-login row the connect door writes into
  * the bound store) — a loaded plugin alone is a capability, not a credential
  * (ADR-0009 amendment 2026-12-09). The same account is emitted only once: a stored

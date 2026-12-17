@@ -6,7 +6,9 @@ import path from 'node:path';
 import { SessionManager } from '../../src/session/session-manager.js';
 import { ChatCompletionRequest } from '../../src/types/openai.js';
 import { RoutingDecision, TierLevel, TierModelConfig } from '../../src/types/router.js';
-import { registerTurn, resolveIR, inputOf } from '../helpers/ir.js';
+import { registerTurn, resolveIR, inputOf, outputOf, toIR } from '../helpers/ir.js';
+import type { InputItem, OutputItem } from '../../src/ir/types.js';
+import { classifyRequestPurpose } from '../../src/session/session-purpose.js';
 
 describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
   let sessionManager: SessionManager;
@@ -181,7 +183,7 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     };
 
     const resolve = resolveIR(sessionManager, req, {
-      headers: { 'x-grok-session-id': 'conv_abc123' },
+      headers: { 'x-acme-session-id': 'conv_abc123' },
     });
 
     assert.strictEqual(resolve.lookupType, 'header_fallback');
@@ -190,7 +192,7 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     // Same harness conversation resends turn 1 (retry / re-fork): the header
     // is deterministic per conversation, so it re-attaches instead of split.
     const resend = resolveIR(sessionManager, req, {
-      headers: { 'x-grok-session-id': 'conv_abc123' },
+      headers: { 'x-acme-session-id': 'conv_abc123' },
     });
     assert.strictEqual(resend.lookupType, 'header_fallback');
     assert.strictEqual(resend.sessionId, 'conv_abc123', 'Turn-1 resend under the same vendor header must re-attach');
@@ -270,7 +272,7 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
       messages: [{ role: 'user', content: 'Q' }],
     };
     const resolved = resolveIR(sessionManager, req1, {
-      headers: { 'x-grok-session-id': 'conv_abc123' },
+      headers: { 'x-acme-session-id': 'conv_abc123' },
     });
     assert.strictEqual(resolved.lookupType, 'header_fallback');
     registerTurn(sessionManager, resolved.sessionId, req1.messages, assistantReply);
@@ -286,15 +288,15 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
       ],
     };
     const turn2 = resolveIR(sessionManager, req2, {
-      headers: { 'x-grok-session-id': 'conv_abc123' },
+      headers: { 'x-acme-session-id': 'conv_abc123' },
     });
     assert.strictEqual(turn2.lookupType, 'prefix_chain');
     assert.strictEqual(turn2.sessionId, resolved.sessionId);
   });
 
   it('ambiguity-split mint (step 8) re-attaches through the vendor header claim', () => {
-    const identityA = { headers: { 'x-grok-session-id': 'conv_aaa' } };
-    const identityB = { headers: { 'x-grok-session-id': 'conv_bbb' } };
+    const identityA = { headers: { 'x-acme-session-id': 'conv_aaa' } };
+    const identityB = { headers: { 'x-acme-session-id': 'conv_bbb' } };
     const req1: ChatCompletionRequest = {
       model: 'auto',
       messages: [{ role: 'user', content: '继续' }],
@@ -879,7 +881,390 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     assert.strictEqual(resolve.lookupType, 'cold_start', 'Deleted session must not be re-anchorable');
     assert.notStrictEqual(resolve.sessionId, sid);
   });
+
+  it('reconciles divergent client ids into ONE conversation and remembers every loser', () => {
+    const header = 'cc_header-owner';
+    const embedded = '9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a';
+    const both = {
+      model: 'auto' as const,
+      user: JSON.stringify({ session_id: embedded }),
+      messages: [{ role: 'user' as const, content: 'one conversation, two ids' }],
+    };
+
+    const first = resolveIR(sessionManager, both, {
+      headers: { 'x-session-id': header },
+    });
+    assert.strictEqual(first.sessionId, header, 'header claim wins when neither id exists');
+
+    // A later request carrying only the loser must attach to the winner through
+    // the alias table, never cold-start a split.
+    const loserOnly = resolveIR(sessionManager, both, {});
+    assert.strictEqual(loserOnly.sessionId, header, 'embedded loser redirects to the reconciled session');
+    assert.strictEqual(loserOnly.lookupType, 'explicit_header');
+  });
+
+  it('scopes a client-named id by API key: same id, two applications, two ratchets', () => {
+    const id = 'shared-conversation-id';
+    const decision: RoutingDecision = {
+      targetTier: 'plus',
+      confidence: 0.9,
+      reason: 'scope test',
+      needsSchemaValidation: false,
+    };
+
+    const a = sessionManager.applyRatchet(id, decision, mockModelFinder, { keyId: 'key-A' });
+    const b = sessionManager.applyRatchet(id, decision, mockModelFinder, { keyId: 'key-B' });
+    assert.strictEqual(a.session.keyId, 'key-A');
+    assert.strictEqual(b.session.keyId, 'key-B');
+    assert.notStrictEqual(a.session, b.session, 'two key scopes never share session state');
+    assert.strictEqual(sessionManager.getSession(id, 'key-A')?.keyId, 'key-A');
+    assert.strictEqual(sessionManager.getSession(id, 'key-B')?.keyId, 'key-B');
+  });
+
+  it('never adopts a request-scoped utility id back as a conversation', () => {
+    // The response header echoes `sess_util_<request>`; a client replaying it
+    // as its own session id must still cold-start a real session.
+    const resolved = resolveIR(sessionManager, {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'echoed helper scope' }],
+    }, {
+      headers: { 'x-session-id': 'sess_util_deadbeef' },
+    });
+    assert.strictEqual(resolved.lookupType, 'cold_start');
+    assert.notStrictEqual(resolved.sessionId, 'sess_util_deadbeef');
+  });
+
+  it('derives a subagent session from parent + agent id and keeps the parent as a placeholder', () => {
+    const req: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'spawn a subagent' }],
+    };
+    const child = resolveIR(sessionManager, req, {
+      keyId: 'app-1',
+      headers: {
+        'x-session-id': 'parent-conversation',
+        'x-agent-id': 'reviewer-1',
+      },
+    });
+    assert.strictEqual(child.lookupType, 'agent_scope');
+    assert.strictEqual(child.parentSessionId, 'parent-conversation');
+    assert.strictEqual(child.rootSessionId, 'parent-conversation');
+    assert.strictEqual(child.agentId, 'reviewer-1');
+    assert.match(child.sessionId, /^sess_[0-9a-f]{16}$/);
+
+    const parentPlaceholder = sessionManager.getSession('parent-conversation', 'app-1');
+    assert.strictEqual(parentPlaceholder?.placeholder, true);
+    assert.strictEqual(parentPlaceholder?.requestCount, 0);
+
+    const childRatchet = sessionManager.applyRatchet(child.sessionId, {
+      targetTier: 'ultra',
+      confidence: 0.9,
+      reason: 'child work',
+      needsSchemaValidation: false,
+    }, mockModelFinder, {
+      keyId: 'app-1',
+      parentSessionId: child.parentSessionId,
+      rootSessionId: child.rootSessionId,
+      agentId: child.agentId,
+      agentRole: 'subagent',
+    });
+    assert.strictEqual(childRatchet.session.maxTier, 'ultra');
+    assert.strictEqual(childRatchet.session.agentRole, 'subagent');
+    assert.strictEqual(
+      sessionManager.getSession('parent-conversation', 'app-1')?.maxTier,
+      'lite',
+      'child escalation never touches the parent ceiling'
+    );
+  });
+
+  it('links declared subagent threads across harness header conventions', () => {
+    const openai = { model: 'auto' as const, messages: [{ role: 'user' as const, content: 'spawn' }] };
+    const cases: Array<{
+      harness: string;
+      request: ChatCompletionRequest;
+      headers: Record<string, string>;
+      sessionId: string | RegExp;
+      parent: string;
+    }> = [
+      {
+        harness: 'claude-code',
+        request: openai,
+        headers: {
+          'x-claude-code-session-id': 'cc_main_thread',
+          'x-claude-code-agent-id': 'explore-1',
+          'x-claude-code-parent-agent-id': 'lead-1',
+        },
+        sessionId: /^sess_[0-9a-f]{16}$/,
+        parent: 'cc_main_thread',
+      },
+      {
+        harness: 'codex',
+        request: openai,
+        headers: {
+          'thread-id': 'codex_child_thread',
+          'x-codex-parent-thread-id': 'codex_parent_thread',
+        },
+        sessionId: 'codex_child_thread',
+        parent: 'codex_parent_thread',
+      },
+      {
+        harness: 'codex-metadata',
+        request: openai,
+        headers: {
+          'thread-id': 'codex_meta_child',
+          'x-codex-turn-metadata': JSON.stringify({ parent_thread_id: 'codex_meta_parent' }),
+        },
+        sessionId: 'codex_meta_child',
+        parent: 'codex_meta_parent',
+      },
+      {
+        harness: 'opencode',
+        request: openai,
+        headers: {
+          'x-opencode-session-id': 'ses_opencode_child',
+          'x-opencode-parent-session-id': 'opencode_parent',
+          'x-parent-session-id': 'opencode_parent',
+          'x-session-id': 'opencode_parent',
+          'x-opencode-session': 'opencode_parent',
+        },
+        sessionId: 'ses_opencode_child',
+        parent: 'opencode_parent',
+      },
+      {
+        harness: 'dsh',
+        request: openai,
+        headers: {
+          'x-deepseek-harness-session-id': 'dsh_child_session',
+          'x-deepseek-harness-session-type': 'subagent',
+          'x-deepseek-harness-subagent-parent-session-id': 'dsh_parent_session',
+        },
+        sessionId: 'dsh_child_session',
+        parent: 'dsh_parent_session',
+      },
+    ];
+
+    for (const c of cases) {
+      const child = resolveIR(sessionManager, c.request, { keyId: 'harness-key', headers: c.headers });
+      assert.strictEqual(child.agentRole, 'subagent', `${c.harness}: child role`);
+      assert.strictEqual(child.parentSessionId, c.parent, `${c.harness}: parent link`);
+      if (typeof c.sessionId === 'string') assert.strictEqual(child.sessionId, c.sessionId, c.harness);
+      else assert.match(child.sessionId, c.sessionId, `${c.harness}: derived child id`);
+      assert.strictEqual(
+        sessionManager.getSession(c.parent, 'harness-key')?.placeholder,
+        true,
+        `${c.harness}: parent kept as placeholder`
+      );
+      // A later turn carrying the same declaration reattaches to the branch.
+      const again = resolveIR(sessionManager, c.request, { keyId: 'harness-key', headers: c.headers });
+      assert.strictEqual(again.sessionId, child.sessionId, `${c.harness}: sticky identity`);
+    }
+  });
+
+  it('keeps main conversations main across harness id headers', () => {
+    const request: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'main conversation' }],
+    };
+    const cases: Array<[string, Record<string, string>, string]> = [
+      ['claude-code', { 'x-claude-code-session-id': 'cc_main' }, 'cc_main'],
+      ['opencode', { 'x-opencode-session-id': 'ses_opencode_main', 'x-session-id': 'opencode_main', 'x-opencode-session': 'opencode_main' }, 'ses_opencode_main'],
+      ['cline', { 'x-task-id': 'cline_task' }, 'cline_task'],
+      ['zed', { 'thread-id': 'zed_thread' }, 'zed_thread'],
+      ['pi', { 'x-session-affinity': 'pi_conversation' }, 'pi_conversation'],
+      ['grok', { 'x-grok-session-id': 'grok_main', 'x-grok-conv-id': 'grok_main', 'x-grok-agent-id': 'grok_turn_agent' }, 'grok_main'],
+      ['codex', { 'thread-id': 'codex_main' }, 'codex_main'],
+      ['dsh', { 'x-deepseek-harness-session-id': 'dsh_session-1' }, 'dsh_session-1'],
+      ['goose', { 'agent-session-id': 'goose_main' }, 'goose_main'],
+      ['mcode', { 'x-mavis-session-id': 'mcode_main' }, 'mcode_main'],
+      ['copilot', { 'x-agent-task-id': 'copilot_task' }, 'copilot_task'],
+      ['iflow', { 'session-id': 'iflow_session', 'conversation-id': 'iflow_conv' }, 'iflow_session'],
+      ['workbuddy', { 'x-conversation-id': 'workbuddy_conv' }, 'workbuddy_conv'],
+    ];
+    for (const [harness, headers, expected] of cases) {
+      const resolved = resolveIR(sessionManager, request, { headers });
+      assert.strictEqual(resolved.sessionId, expected, harness);
+      assert.strictEqual(resolved.agentRole, 'main', `${harness}: no agent header means main`);
+      assert.strictEqual(resolved.parentSessionId, undefined, `${harness}: main has no parent`);
+      // The same wire claim on the next turn is the same conversation.
+      const again = resolveIR(sessionManager, request, { headers });
+      assert.strictEqual(again.sessionId, resolved.sessionId, `${harness}: sticky identity`);
+      assert.strictEqual(again.agentRole, 'main', `${harness}: still main`);
+    }
+  });
+
+
+  it('marks a dsh subagent from its class header without inventing a parent', () => {
+    const request: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'child work without a creator id' }],
+    };
+    const headers = {
+      'x-deepseek-harness-session-id': 'dsh_class_only_child',
+      'x-deepseek-harness-session-type': 'subagent',
+    };
+    const resolved = resolveIR(sessionManager, request, { keyId: 'dsh-key', headers });
+    assert.strictEqual(resolved.sessionId, 'dsh_class_only_child');
+    assert.strictEqual(resolved.agentRole, 'subagent', 'class header marks the branch');
+    assert.strictEqual(resolved.parentSessionId, undefined, 'no creator id means no guessed parent');
+    const again = resolveIR(sessionManager, request, { keyId: 'dsh-key', headers });
+    assert.strictEqual(again.sessionId, resolved.sessionId, 'class-marked child stays sticky');
+  });
+
+  it('treats Grok session and conv as one conversation, with no false parent link', () => {
+    const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: 'grok turn' }] };
+    // A Grok turn sends session and conv alike, plus a per-request agent id.
+    const turn = resolveIR(sessionManager, request, {
+      keyId: 'grok-key',
+      headers: {
+        'x-grok-session-id': 'grok_lead',
+        'x-grok-conv-id': 'grok_lead',
+        'x-grok-agent-id': 'grok_request_agent',
+        'x-grok-turn-idx': '1',
+      },
+    });
+    assert.strictEqual(turn.sessionId, 'grok_lead');
+    assert.strictEqual(turn.agentRole, 'main', 'the agent id is not a branch marker');
+    assert.strictEqual(turn.parentSessionId, undefined);
+
+    // A subagent is its own session, not a child of the lead on the wire.
+    const child = resolveIR(sessionManager, request, {
+      keyId: 'grok-key',
+      headers: { 'x-grok-session-id': 'grok_child', 'x-grok-conv-id': 'grok_child' },
+    });
+    assert.strictEqual(child.sessionId, 'grok_child');
+    assert.strictEqual(child.agentRole, 'main');
+    assert.strictEqual(child.parentSessionId, undefined, 'Grok sends no parent signal');
+
+    // The post-turn summary names the lead but its own conv id; it is a
+    // helper call, never a turn of the conversation.
+    const summaryHeaders = {
+      'x-grok-session-id': 'grok_lead',
+      'x-grok-conv-id': 'turn-summary-13e02e3a',
+    };
+    const summary = resolveIR(sessionManager, request, { keyId: 'grok-key', headers: summaryHeaders });
+    assert.strictEqual(summary.sessionId, 'grok_lead');
+    assert.strictEqual(summary.agentRole, 'main');
+    assert.strictEqual(summary.parentSessionId, undefined);
+    const purpose = classifyRequestPurpose(toIR(request), summaryHeaders, 'grok');
+    assert.strictEqual(purpose.purpose, 'other');
+    assert.strictEqual(purpose.stateful, false, 'a Grok summary allocates no turn and touches no ratchet');
+  });
+
+  it('keeps headerless Kimi conversations sticky through the content ladder', () => {
+    const first: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'Kimi opens a conversation with no wire identity.' }],
+    };
+    const opened = resolveIR(sessionManager, first);
+    assert.strictEqual(opened.lookupType, 'cold_start');
+    const reply = 'Kimi answers on the same conversation.';
+    registerTurn(sessionManager, opened.sessionId, first.messages, reply);
+    const second: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [
+        ...first.messages,
+        { role: 'assistant', content: reply },
+        { role: 'user', content: 'And the next question.' },
+      ],
+    };
+    const continued = resolveIR(sessionManager, second);
+    assert.strictEqual(continued.lookupType, 'prefix_chain');
+    assert.strictEqual(continued.sessionId, opened.sessionId, 'Kimi sticks by content, not a header');
+  });
+  it('links a client-named child thread to its declared parent even without an agent id', () => {
+    const resolved = resolveIR(sessionManager, {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'delegated work' }],
+    }, {
+      headers: {
+        session_id: 'codex_named_child',
+        'x-codex-parent-thread-id': 'codex_named_parent',
+      },
+    });
+    assert.strictEqual(resolved.sessionId, 'codex_named_child');
+    assert.strictEqual(resolved.agentRole, 'subagent');
+    assert.strictEqual(resolved.parentSessionId, 'codex_named_parent');
+  });
+
+  it('adopts the OMP body prompt-cache key when no header names the conversation', () => {
+    const request: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'omp main turn' }],
+      prompt_cache_key: 'omp_session_cache_1',
+    };
+    const resolved = resolveIR(sessionManager, request, { headers: {} });
+    assert.strictEqual(resolved.sessionId, 'omp_session_cache_1');
+    assert.strictEqual(resolved.agentRole, 'main');
+    const again = resolveIR(sessionManager, request, { headers: {} });
+    assert.strictEqual(again.sessionId, resolved.sessionId, 'cache key is sticky across turns');
+  });
+
+  it('classifies helper prompts as non-stateful and lets tools veto a template match', () => {
+    const title = toIR({
+      model: 'auto',
+      messages: [
+        { role: 'system', content: 'Generate a concise sentence-case title for this conversation.' },
+        { role: 'user', content: 'fix the cache bug' },
+      ],
+    });
+    const verdict = classifyRequestPurpose(title, undefined, 'claude-code');
+    assert.strictEqual(verdict.purpose, 'title');
+    assert.strictEqual(verdict.stateful, false);
+
+    // Wire-level helper signals do not depend on prompt text.
+    const dshCompact = classifyRequestPurpose(title, { 'x-deepseek-harness-compact': '1' }, 'dsh');
+    assert.strictEqual(dshCompact.purpose, 'compaction');
+    assert.strictEqual(dshCompact.stateful, false);
+    const claudeSide = classifyRequestPurpose(title, { 'x-claude-code-request-class': 'side_reply' }, 'claude-code');
+    assert.strictEqual(claudeSide.purpose, 'other');
+    assert.strictEqual(claudeSide.stateful, false);
+    const claudeMain = classifyRequestPurpose(title, { 'x-claude-code-request-class': 'main' }, 'claude-code');
+    assert.strictEqual(claudeMain.stateful, true, 'main is still a conversation turn');
+
+    const claudeGuard = toIR({
+      model: 'plus',
+      messages: [
+        { role: 'system', content: 'You are the stage-1 blocking guard.' },
+        {
+          role: 'user',
+          content: 'Err on the side of blocking. Stage 1 does NOT apply user intent or ALLOW exceptions.',
+        },
+      ],
+    });
+    const guardVerdict = classifyRequestPurpose(claudeGuard, undefined, 'claude-code');
+    assert.strictEqual(guardVerdict.purpose, 'classification');
+    assert.strictEqual(guardVerdict.stateful, false, 'a blocking guard allocates no turn');
+
+    const ompTitle = toIR({
+      model: 'auto',
+      messages: [
+        {
+          role: 'system',
+          content: 'You name coding-agent sessions. Write a 3-6 word title for the task in the next message.',
+        },
+        { role: 'user', content: '<user>\nfix the cache bug\n</user>' },
+      ],
+    });
+    const ompVerdict = classifyRequestPurpose(ompTitle, undefined, 'omp');
+    assert.strictEqual(ompVerdict.purpose, 'title');
+    assert.strictEqual(ompVerdict.stateful, false, 'an omp title call allocates no turn');
+
+    const toolTurn = toIR({
+      model: 'auto',
+      messages: [
+        { role: 'system', content: 'Generate a concise sentence-case title for this conversation.' },
+        { role: 'user', content: 'fix the cache bug' },
+      ],
+      tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }],
+    });
+    assert.strictEqual(
+      classifyRequestPurpose(toolTurn, undefined, 'claude-code').stateful,
+      true,
+      'a request offering tools is an agent turn even with a title-shaped prompt'
+    );
+  });
 });
+
 
 describe('pinsModels — whether a ratchet pin is actually served', () => {
   it('is true only when sessions are enabled and not stateless', () => {
@@ -892,6 +1277,489 @@ describe('pinsModels — whether a ratchet pin is actually served', () => {
   it('is false for the defaults only when sessions are disabled', () => {
     assert.strictEqual(new SessionManager().pinsModels(), true);
     assert.strictEqual(new SessionManager({ enabled: false }).pinsModels(), false);
+  });
+});
+
+describe('Content-epoch prefix tracking & monotonic ratchet reset', () => {
+  const mkModel = (tier: TierLevel, suffix = 'default'): TierModelConfig => ({
+    id: `mock-${tier}-${suffix}`,
+    provider: `provider-${tier}`,
+    realModel: `real-${tier}-${suffix}`,
+    pricing: { input: 1, cacheRead: 0.1, output: 2 },
+    supportsStreaming: true,
+    supportsTools: true,
+    supportsJsonSchema: true,
+  });
+
+  const decisionFor = (tier: TierLevel, reasonCode = 'auto.default'): RoutingDecision => ({
+    targetTier: tier,
+    confidence: 0.9,
+    reason: `Proposed ${tier}`,
+    reasonCode,
+    needsSchemaValidation: false,
+  });
+
+  const startAndComplete = (
+    mgr: SessionManager,
+    sid: string,
+    tier: TierLevel,
+    items: InputItem[],
+    assistantReply: string | Parameters<typeof outputOf>[0] | OutputItem[],
+    modelFinder: (t: TierLevel) => TierModelConfig = (t) => mkModel(t),
+    opts: { allowIntercept?: boolean; resetRatchet?: boolean } = {},
+  ) => {
+    const epochItems = SessionManager.serializeEpochInput(items);
+    const epochDigest = SessionManager.epochPrefixDigest(epochItems);
+    const res = mgr.applyRatchet(sid, decisionFor(tier), modelFinder, {
+      ...opts,
+      epochRequestDigest: epochDigest,
+    });
+    const out = Array.isArray(assistantReply) ? assistantReply : outputOf(assistantReply);
+    mgr.registerCompletedTurn(
+      sid,
+      SessionManager.serializeInput(items),
+      out,
+      undefined,
+      epochDigest,
+    );
+    return res;
+  };
+
+  it('normal multi-turn growth, tool loops, and <=10-turn rollbacks stay on the same epoch without reset', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-normal';
+
+    // Turn 1: escalates to pro
+    const turn1Items = inputOf([{ role: 'user', content: 'Design a Raft store' }]);
+    const r1 = startAndComplete(mgr, sid, 'pro', turn1Items, 'Here is the design');
+    assert.strictEqual(r1.session.maxTier, 'pro');
+
+    // Turn 2: prefix grows normally
+    const turn2Items = inputOf([
+      { role: 'user', content: 'Design a Raft store' },
+      { role: 'assistant', content: 'Here is the design' },
+      { role: 'user', content: 'Add snapshotting' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(turn2Items)),
+      false,
+      'growing history matches recorded prefix',
+    );
+    const r2 = startAndComplete(mgr, sid, 'plus', turn2Items, {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'read_file', arguments: '{"p":"raft.ts"}' } }],
+    });
+    assert.strictEqual(r2.finalDecision.targetTier, 'pro');
+
+    // Turn 3: tool loop with re-serialized arguments (dropped type, formatted JSON)
+    const turn3Items = inputOf([
+      { role: 'user', content: 'Design a Raft store' },
+      { role: 'assistant', content: 'Here is the design' },
+      { role: 'user', content: 'Add snapshotting' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'tc_1', function: { name: 'read_file', arguments: '{ "p": "raft.ts" }' } }] },
+      { role: 'tool', tool_call_id: 'tc_1', content: 'export const raft = 1;' },
+      { role: 'user', content: 'continue' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(turn3Items)), false);
+
+    // Turn 4: rollback / branch within 10 completed turns (drops turn 3)
+    const rollbackItems = inputOf([
+      { role: 'user', content: 'Design a Raft store' },
+      { role: 'assistant', content: 'Here is the design' },
+      { role: 'user', content: 'Actually try Paxos instead' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(rollbackItems)), false);
+  });
+
+  it('Turn-1 retry, Turn-1 assistant regeneration, and Turn-2+ assistant regeneration do not reset', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-regen';
+
+    const t1 = inputOf([{ role: 'user', content: 'Explain CRDTs' }]);
+    startAndComplete(mgr, sid, 'pro', t1, 'Initial answer v1');
+
+    // Turn 1 retry (same request)
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t1)), false);
+
+    // Turn 1 assistant regenerated (different assistant text after t1)
+    const t1Regen = inputOf([
+      { role: 'user', content: 'Explain CRDTs' },
+      { role: 'assistant', content: 'Completely regenerated v2 answer' },
+      { role: 'user', content: 'Give an example' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t1Regen)),
+      false,
+      'Turn-1 prefix [u1] hits before regenerated assistant',
+    );
+    startAndComplete(mgr, sid, 'plus', t1Regen, 'Example answer');
+
+    // Turn 2+ assistant regenerated
+    const t2Regen = inputOf([
+      { role: 'user', content: 'Explain CRDTs' },
+      { role: 'assistant', content: 'Completely regenerated v2 answer' },
+      { role: 'user', content: 'Give an example' },
+      { role: 'assistant', content: 'Rewritten example answer' },
+      { role: 'user', content: 'Thanks' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t2Regen)), false);
+  });
+
+  it('ignores system/developer prompt drift, sliding cache breakpoints, reasoning items, and in-place tool_result micro-compaction', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-benign-drift';
+
+    const t1: InputItem[] = [
+      { type: 'message', role: 'system', content: [{ type: 'text', text: 'Date: 2026-12-16 10:00' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Inspect logs', cache: { type: 'ephemeral' } }] },
+    ];
+    startAndComplete(mgr, sid, 'pro', t1, {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call_micro', type: 'function', function: { name: 'grep', arguments: '{"q":"err"}' } }],
+    });
+
+    // Next request: updated system clock, developer reminder, reasoning omitted,
+    // cache breakpoint slid to later turn, AND old tool_result cleared in-place (micro-compaction)
+    const t2: InputItem[] = [
+      { type: 'message', role: 'system', content: [{ type: 'text', text: 'Date: 2026-12-16 10:05' }] },
+      { type: 'message', role: 'developer', content: [{ type: 'text', text: 'Reminder: be concise' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Inspect logs' }] },
+      { type: 'tool_call', id: 'call_micro', callId: 'call_micro', name: 'grep', arguments: '{"q":"err"}' },
+      { type: 'tool_result', callId: 'call_micro', content: [{ type: 'text', text: '[Cleared old tool output]' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Summarize', cache: { type: 'ephemeral' } }] },
+    ];
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t2)),
+      false,
+      'benign harness/micro-compaction drift must not reset the ratchet',
+    );
+  });
+
+  it('detects full compaction (Claude Code summary rewrite) and resets pro/ultra down to plus', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-epoch-compact';
+
+    const t1 = inputOf([{ role: 'user', content: 'Architect multi-region failover' }]);
+    const r1 = startAndComplete(mgr, sid, 'ultra', t1, 'Detailed architecture...');
+    assert.strictEqual(r1.session.maxTier, 'ultra');
+    assert.strictEqual(r1.session.pinnedModel, 'mock-ultra-default');
+
+    // Client compacts entire transcript into a handover summary
+    const compacted = inputOf([
+      { role: 'user', content: 'This session is being continued from a previous conversation. Summary: ...' },
+    ]);
+    const epochItems = SessionManager.serializeEpochInput(compacted);
+    const compactedDigest = SessionManager.epochPrefixDigest(epochItems);
+    assert.strictEqual(mgr.isContentEpochNew(sid, epochItems), true);
+
+    const reset = mgr.applyRatchet(sid, decisionFor('plus'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: compactedDigest,
+    });
+    assert.strictEqual(reset.ratchetReset, true);
+    assert.strictEqual(reset.ratchetApplied, false, 'reset must not set ratchetApplied (prevents mislabeling as Ratchet up)');
+    assert.strictEqual(reset.session.maxTier, 'plus');
+    assert.strictEqual(reset.session.pinnedModel, 'mock-plus-default');
+    assert.strictEqual(reset.finalDecision.targetTier, 'plus');
+    assert.strictEqual(reset.finalDecision.reasonCode, 'session.ratchet_reset');
+    assert.deepStrictEqual(reset.finalDecision.reasonParams, {
+      from: 'ultra',
+      to: 'plus',
+      fromModel: 'mock-ultra-default',
+      toModel: 'mock-plus-default',
+    });
+
+    // Follow-up on the new epoch locks onto the reset tier (plus), and an out-of-order
+    // retry of Turn 1 still matches the rolling 10-slot FIFO without double-resetting.
+    mgr.registerCompletedTurn(sid, SessionManager.serializeInput(compacted), outputOf('Ready'), undefined, compactedDigest);
+    const followUp = inputOf([
+      { role: 'user', content: 'This session is being continued from a previous conversation. Summary: ...' },
+      { role: 'assistant', content: 'Ready' },
+      { role: 'user', content: 'Rename variable foo' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(followUp)), false);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(t1)), false);
+    const locked = mgr.applyRatchet(sid, decisionFor('lite'), (t) => mkModel(t));
+    assert.strictEqual(locked.finalDecision.targetTier, 'plus');
+    assert.strictEqual(locked.finalDecision.reasonCode, 'session.ratchet');
+  });
+
+  it('detects Codex compaction preserving <environment_context> and Cline compaction keeping <task> after >10 turns (strict FIFO without refresh)', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+
+    // Codex: Turn 1 carries <environment_context> + user task -> digest hashes BOTH, not <environment_context> alone
+    const codexSid = 'sess-codex-compact';
+    const codexTurn1 = inputOf([
+      { role: 'user', content: '<environment_context>cwd=/repo</environment_context>' },
+      { role: 'user', content: 'Fix race condition in queue' },
+    ]);
+    startAndComplete(mgr, codexSid, 'pro', codexTurn1, 'Fixed.');
+    const codexCompacted = inputOf([
+      { role: 'user', content: '<environment_context>cwd=/repo</environment_context>' },
+      { role: 'user', content: 'Compacted checkpoint summary of previous work' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(codexSid, SessionManager.serializeEpochInput(codexCompacted)),
+      true,
+      'Codex compaction retaining leading environment_context must still miss',
+    );
+
+    // Cline: Turn 1 is ONLY <task>...</task> (1st FIFO slot), which survives 10 more
+    // completed turns (Turns 2..11 evict Turn 1's standalone [taskMsg]) and then compacts keeping <task> + summary
+    const clineSid = 'sess-cline-compact';
+    const taskMsg = { role: 'user' as const, content: '<task>Implement billing pipeline</task>' };
+    const history: Parameters<typeof inputOf>[0] = [taskMsg];
+    for (let i = 1; i <= 11; i++) {
+      startAndComplete(mgr, clineSid, 'pro', inputOf(history), `Step ${i} reply`);
+      history.push({ role: 'assistant', content: `Step ${i} reply` });
+      history.push({ role: 'user', content: `Step ${i + 1}` });
+    }
+    // Now 11 prefixes were recorded (1 per turn) without refreshing Turn-1's hash:
+    // Turn 1's standalone [taskMsg] digest has aged out of the 10-slot FIFO.
+    const clineCompacted = inputOf([
+      taskMsg,
+      { role: 'user', content: 'Conversation summary after truncation...' },
+    ]);
+    assert.strictEqual(
+      mgr.isContentEpochNew(clineSid, SessionManager.serializeEpochInput(clineCompacted)),
+      true,
+      'Cline compaction after >10 completions must miss even when initial <task> is kept',
+    );
+  });
+
+  it('handles equal-tier resets (same vs rotated model), upward resets, sticky mode, and explicit mode', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-equal-and-up';
+
+    // Equal tier + same model -> preserves original reasonCode cleanly without spurious reset noise
+    const t1 = inputOf([{ role: 'user', content: 'Topic 1' }]);
+    startAndComplete(mgr, sid, 'plus', t1, 'Answer 1');
+    const t2 = inputOf([{ role: 'user', content: 'Topic 2' }]);
+    const t2Epoch = SessionManager.serializeEpochInput(t2);
+    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), true);
+    const sameModelReset = mgr.applyRatchet(sid, decisionFor('plus', 'judge.system_one'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t2Epoch),
+    });
+    assert.strictEqual(sameModelReset.ratchetReset, false);
+    assert.strictEqual(sameModelReset.finalDecision.reasonCode, 'judge.system_one');
+    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), false, 'new epoch prefix was recorded');
+
+    // Equal tier + rotated model (e.g. round_robin picks a new model) -> emits session.ratchet_reset with model change
+    const t3 = inputOf([{ role: 'user', content: 'Topic 3' }]);
+    const t3Epoch = SessionManager.serializeEpochInput(t3);
+    const rotatedReset = mgr.applyRatchet(sid, decisionFor('plus'), (t) => mkModel(t, 'rotated'), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t3Epoch),
+    });
+    assert.strictEqual(rotatedReset.ratchetReset, true);
+    assert.strictEqual(rotatedReset.ratchetApplied, false);
+    assert.strictEqual(rotatedReset.finalDecision.reasonCode, 'session.ratchet_reset');
+    assert.deepStrictEqual(rotatedReset.finalDecision.reasonParams, {
+      from: 'plus',
+      to: 'plus',
+      fromModel: 'mock-plus-default',
+      toModel: 'mock-plus-rotated',
+    });
+
+    // Upward proposal on reset -> emits session.escalated (not session.ratchet_reset)
+    const t4 = inputOf([{ role: 'user', content: 'Topic 4 hard math' }]);
+    const t4Epoch = SessionManager.serializeEpochInput(t4);
+    const upReset = mgr.applyRatchet(sid, decisionFor('pro'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t4Epoch),
+    });
+    assert.strictEqual(upReset.ratchetReset, false);
+    assert.strictEqual(upReset.ratchetApplied, true);
+    assert.strictEqual(upReset.finalDecision.reasonCode, 'session.escalated');
+
+    // Explicit mode (allowIntercept: false) never resets
+    const explicitIgnored = mgr.applyRatchet(sid, decisionFor('lite'), (t) => mkModel(t), {
+      allowIntercept: false,
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(SessionManager.serializeEpochInput(inputOf([{ role: 'user', content: 'Topic 5' }]))),
+    });
+    assert.strictEqual(explicitIgnored.ratchetReset, undefined);
+    assert.strictEqual(mgr.getSession(sid)?.maxTier, 'pro', 'explicit mode never drops session ceiling');
+
+    // Sticky strategy never resets
+    const stickyMgr = new SessionManager({ enabled: true, strategy: 'sticky' });
+    const stickySid = 'sess-sticky-no-reset';
+    startAndComplete(stickyMgr, stickySid, 'pro', t1, 'Sticky answer');
+    assert.strictEqual(stickyMgr.isContentEpochNew(stickySid, t2Epoch), false);
+    const stickyRes = stickyMgr.applyRatchet(stickySid, decisionFor('plus'), (t) => mkModel(t), {
+      resetRatchet: true,
+      epochRequestDigest: SessionManager.epochPrefixDigest(t2Epoch),
+    });
+    assert.strictEqual(stickyRes.finalDecision.targetTier, 'pro');
+    assert.strictEqual(stickyRes.finalDecision.reasonCode, 'session.sticky');
+  });
+
+  it('ignores empty assistant messages beside tool_calls on client resend and handles failed Turn-1 retry vs rephrase', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-empty-asst-and-fail';
+
+    // Failed Turn 1 (applyRatchet ran, registerCompletedTurn never did)
+    const t1 = inputOf([{ role: 'user', content: 'Initial attempt' }]);
+    const t1Epoch = SessionManager.serializeEpochInput(t1);
+    mgr.applyRatchet(sid, decisionFor('pro'), (t) => mkModel(t), {
+      epochRequestDigest: SessionManager.epochPrefixDigest(t1Epoch),
+    });
+
+    // Exact retry of failed Turn 1 hits without resetting
+    assert.strictEqual(mgr.isContentEpochNew(sid, t1Epoch), false);
+
+    // Rephrasing failed Turn 1 misses and can reset cleanly
+    const t1Rephrased = inputOf([{ role: 'user', content: 'Completely different prompt after failed turn 1' }]);
+    const t1RephrasedEpoch = SessionManager.serializeEpochInput(t1Rephrased);
+    assert.strictEqual(mgr.isContentEpochNew(sid, t1RephrasedEpoch), true);
+
+    // Complete a tool_call turn where assistant output has only tool_call (no assistant text item)
+    const turn2 = startAndComplete(mgr, sid, 'plus', t1Rephrased, {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'tc_empty', type: 'function', function: { name: 'ls', arguments: '{}' } }],
+    }, (t) => mkModel(t), { resetRatchet: true });
+    assert.strictEqual(turn2.session.maxTier, 'plus');
+
+    // Client resends with an explicit empty assistant MessageItem ([]) and empty text ([{type:'text',text:''}]) before tool_call
+    const resendEmptyArray: InputItem[] = [
+      ...t1Rephrased,
+      { type: 'message', role: 'assistant', content: [] },
+      { type: 'tool_call', id: 'tc_empty', callId: 'tc_empty', name: 'ls', arguments: '{}' },
+      { type: 'tool_result', callId: 'tc_empty', content: [{ type: 'text', text: 'ok' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'next' }] },
+    ];
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(resendEmptyArray)),
+      false,
+      'empty assistant message item beside tool_call must not cause false prefix miss',
+    );
+
+    const resendEmptyText: InputItem[] = [
+      ...t1Rephrased,
+      { type: 'message', role: 'assistant', content: [{ type: 'text', text: '' }] },
+      { type: 'tool_call', id: 'tc_empty', callId: 'tc_empty', name: 'ls', arguments: '{}' },
+      { type: 'tool_result', callId: 'tc_empty', content: [{ type: 'text', text: 'ok' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'next' }] },
+    ];
+    assert.strictEqual(
+      mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(resendEmptyText)),
+      false,
+      'empty assistant text part beside tool_call must not cause false prefix miss',
+    );
+  });
+
+  it('survives >10 turns with Anthropic multi-text-block response-vs-resend asymmetry and stripped trailing user metadata', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-multiblock-15-turns';
+
+    const history: InputItem[] = [
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Build multi-region router' }] },
+    ];
+
+    for (let turn = 1; turn <= 15; turn++) {
+      const reqItems: InputItem[] =
+        turn === 1
+          ? [...history]
+          : [
+              ...history,
+              {
+                type: 'message',
+                role: 'user',
+                content: [{ type: 'text', text: `Step ${turn}\n<environment_details>ephemeral-${turn}</environment_details>` }],
+              },
+            ];
+
+      const epochItems = SessionManager.serializeEpochInput(reqItems);
+      if (turn > 1) {
+        assert.strictEqual(
+          mgr.isContentEpochNew(sid, epochItems),
+          false,
+          `Turn ${turn} must stay on same epoch even after Turn 1 ages out of 10-slot FIFO`,
+        );
+      }
+
+      // Simulate AnthropicMessagesStreamDecoder / anthropicResponseToIR emitting
+      // TWO separate MessageItems for one assistant turn (e.g. split around thinking).
+      const upstreamMultiBlockOutput: OutputItem[] = [
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: `Part A ${turn}` }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: `Part B ${turn}` }] },
+      ];
+      startAndComplete(mgr, sid, turn === 1 ? 'pro' : 'plus', reqItems, upstreamMultiBlockOutput);
+
+      if (turn > 1) {
+        // Harness strips transient <environment_details> from Turn k's user message before Turn k+1
+        history.push({ type: 'message', role: 'user', content: [{ type: 'text', text: `Step ${turn}` }] });
+      }
+      // Client's anthropicRequestToIR (`itemsFromMessage`) merges consecutive text blocks into ONE MessageItem on resend!
+      history.push({
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'text', text: `Part A ${turn}` },
+          { type: 'text', text: `Part B ${turn}` },
+        ],
+      });
+    }
+
+    // Turn 16: client compacts conversation -> must miss and trigger reset
+    const compacted = inputOf([
+      { role: 'user', content: 'Compacted summary of the 15 turns' },
+    ]);
+    assert.strictEqual(mgr.isContentEpochNew(sid, SessionManager.serializeEpochInput(compacted)), true);
+  });
+
+  it('leaves session state intact if resolveModelForTier throws during reset or escalation in applyRatchet', () => {
+    const mgr = new SessionManager({ enabled: true, strategy: 'monotonic' });
+    const sid = 'sess-exception-safety';
+
+    const t1 = inputOf([{ role: 'user', content: 'Initial work' }]);
+    const r1 = startAndComplete(mgr, sid, 'plus', t1, 'ok');
+    const initialPrefixes = [...(r1.session.recentPrefixes ?? [])];
+
+    // Escalation failure must not leave session.maxTier bumped past pinnedModel
+    assert.throws(() => {
+      mgr.applyRatchet(
+        sid,
+        decisionFor('pro'),
+        () => {
+          throw new Error('empty pro pool');
+        },
+      );
+    }, /empty pro pool/);
+    const afterEscFail = mgr.getSession(sid)!;
+    assert.strictEqual(afterEscFail.maxTier, 'plus');
+    assert.strictEqual(afterEscFail.pinnedModel, 'mock-plus-default');
+    assert.strictEqual(afterEscFail.pinnedProvider, 'provider-plus');
+    assert.strictEqual(afterEscFail.requestCount, 1);
+    assert.deepStrictEqual(afterEscFail.historyTiers, ['plus']);
+
+    // Reset failure must not mutate maxTier, requestCount, or recentPrefixes
+    const compacted = inputOf([{ role: 'user', content: 'Compacted topic' }]);
+    const compactedEpoch = SessionManager.serializeEpochInput(compacted);
+    assert.throws(() => {
+      mgr.applyRatchet(
+        sid,
+        decisionFor('lite'),
+        () => {
+          throw new Error('empty lite pool');
+        },
+        {
+          resetRatchet: true,
+          epochRequestDigest: SessionManager.epochPrefixDigest(compactedEpoch),
+        },
+      );
+    }, /empty lite pool/);
+    const afterResetFail = mgr.getSession(sid)!;
+    assert.strictEqual(afterResetFail.maxTier, 'plus');
+    assert.strictEqual(afterResetFail.pinnedModel, 'mock-plus-default');
+    assert.strictEqual(afterResetFail.pinnedProvider, 'provider-plus');
+    assert.strictEqual(afterResetFail.requestCount, 1);
+    assert.deepStrictEqual(afterResetFail.historyTiers, ['plus']);
+    assert.deepStrictEqual(afterResetFail.recentPrefixes, initialPrefixes);
   });
 });
 

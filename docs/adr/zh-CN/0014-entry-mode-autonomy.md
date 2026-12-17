@@ -2,7 +2,7 @@
 
 - **状态**：已实现
 - **日期**：2026-10-21
-- **关联**：ADR-0001（路由管线）、ADR-0002（会话/棘轮）、ADR-0003（模型寻址）、ADR-0011（升档指令）、ADR-0012（决策层思考级别）
+- **关联**：ADR-0001（路由管线）、ADR-0002（会话/棘轮）、ADR-0003（模型寻址）、ADR-0011（升档指令）、ADR-0012（路由判官思考级别）
 
 ## 背景
 
@@ -17,7 +17,7 @@
 
 | 入口模式 | 梯队可被网关判定移动？ | 思考级别可被推断？ | 会话交互 |
 | :--- | :--- | :--- | :--- |
-| `auto`（裸别名）/ 未注册名（按 ADR-0003 §1 第 7 步落至 `auto`） | **可以**——完全自治 | 可以（决策层、经验表、`@ocr-*` 指令） | `'ratchet'`——升级、降级拦截、pin 读写 |
+| `auto`（裸别名）/ 未注册名（按 ADR-0003 §1 第 7 步落至 `auto`） | **可以**——完全自治 | 可以（路由判官、经验表、`@ocr-*` 指令） | `'ratchet'`——升级、降级拦截、pin 读写 |
 | 强制梯队：梯队别名（`lite/plus/pro/ultra`）、`routing.mode` 杠杆、`router_options.force_tier` | **不可以**——强制梯队即契约 | 不推断（仅客户端值 / 变体钉扎 / 模型规格） | `'explicit'`——记录轮次、提案**绝不向下改写**；强制梯队**高于**峰值时是合法的天花板上调（与其他升级一样重钉会话）；不高于峰值时，其他梯队的 pin 既不跟随也不改写（留给后续 auto 轮次）；僵尸 id 修复为强制梯队的健康头；空梯队降级落点仍然跟随 |
 | 显式模型（完整 id / `#变体` / 裸名） | **不可以**——所命名模型执行；仅在自身梯队内故障转移 | 不推断（同强制梯队） | `'explicit'`——所命名模型执行成功时回写 pin |
 | 组合（combo） | **不可以**——组合即权威 | 不可以 | `'bypass'`——无会话实体、无 pin、无天花板 |
@@ -30,13 +30,13 @@
   `directive.effort_down`（ADR-0011）：只对 auto 家族适用（`sessionMode === 'ratchet'`）；显式
   客户端选择优先于指令，并在台账中留痕。它们也是唯一合法的降档来源。
 - **schema 断言 lite 抢跑级联**——5A/5B：lite 先行、断言、失败升入 `fallback.escalateTier`。
-  仅 auto 家族武装；两个方向都是梯队移动（lite 抢跑会服务到强制 plus 之下；升级调用会服务到
+  仅 auto 家族启用；两个方向都是梯队移动（lite 抢跑会服务到强制 plus 之下；升级调用会服务到
   强制 lite 之上）。可级联的轮次会**跳过**执行前的 auto 抽取：级联按实际服务的每个阶段各抽
   一次，绝不为请求最终丢弃的模型抽签。会话 pin 不会压制级联。在 `cost` 模式钉下，升档目标被
   向下夹紧到 `COST_MODE_TIER_CEILING`（`plus`，ADR-0001 §2）；`routing.costEscalation: 'never'`
   则直接拒绝 lite 抢跑。
 - **跨级池升级尾**——`executeCandidatePool({ allowEscalate })` 在 lite 链耗尽后追加 plus 候选。
-  仅 auto 家族武装（`!explicitModel ∧ !force_tier ∧ tierCrossPolicy='allow_escalate' ∧ tier='lite'`）。
+  仅 auto 家族启用（`!explicitModel ∧ !force_tier ∧ tierCrossPolicy='allow_escalate' ∧ tier='lite'`）。
   在 cost 钉下它的追加目标是夹紧后的 `plus` 天花板，`routing.costEscalation: 'never'` 会完全压制
   这条尾（ADR-0001 §2）。
 
@@ -63,7 +63,7 @@
 ## 实现锚点
 
 - `orchestrator.ts` §4A `directivesApplicable`（显式选择门禁）；`routeAutoDecision` 经验表门禁（`!force_tier`）；
-  `RouterEngine.routeAsync` forced 早退（强制梯队到不了决策层）。
+  `RouterEngine.routeAsync` forced 早退（强制梯队到不了路由判官）。
 - `orchestrator.ts` §4 `sessionMode` 决议——`explicitModel || force_tier → 'explicit'`。
 - `orchestrator.ts` §5 级联门禁（`!explicitModel ∧ !comboId ∧ !force_tier`）；直连路径
   `allowEscalate` 尾门禁；combo `needsSchemaValidation: false`。

@@ -58,7 +58,7 @@ describe('resolveModel', () => {
     assert.equal(r.kind, 'variant');
   });
 
-  it('fails loud on a #variant typo instead of classifier-routing', () => {
+  it('fails loud on a #variant typo instead of auto-routing', () => {
     const r = resolveModel('claude-sonnet#nope', fakeRegistry());
     assert.equal(r.kind, 'error');
     if (r.kind === 'error') {

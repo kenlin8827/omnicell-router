@@ -21,7 +21,7 @@ import { processIR } from '../helpers/ir.js';
  * The lite-lead schema cascade draws EXACTLY ONCE per tier it serves.
  *
  * A JSON-contract request routed to a tier (here via an experience-table hit)
- * arms the cascade: a lite lead runs first, and on an assertion failure the
+ * triggers the cascade: a lite lead runs first, and on an assertion failure the
  * request escalates to `fallback.escalateTier`. Before the hoisted predicate,
  * the pre-execution auto leader was drawn BEFORE the cascade was chosen, so
  * every cascade-eligible request advanced the tier cursor twice and discarded

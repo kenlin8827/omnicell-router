@@ -20,6 +20,7 @@ import {
   pruneSourceIndexForRemovedSource,
   removeMarketSource,
   updateMarketSource,
+  prepareMarketPackage,
   describeMarketSources,
   readMarketSettings,
   registryCandidates,
@@ -27,6 +28,7 @@ import {
   syncRemoteRegistry,
   writeMarketSettings,
 } from '../../src/plugins/market.js';
+import { configureGitHubMirrors, resetGitHubSourcesForTests } from '../../src/utils/github.js';
 import { loadInstalledPlugins, pluginsRoot } from '../../src/plugins/host.js';
 import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 
@@ -326,6 +328,49 @@ describe('market rows', () => {
     // would send a customer with a mis-scoped token hunting the wrong problem.
     expect(row.error).toContain('no such repository, or it is PRIVATE');
     expect(row.repo).toBe(REPO);
+  });
+
+  it('reads a PUBLIC repository from the raw host when the GitHub API is rate limited', async () => {
+    writeRegistry(`export const plugins = ['${REPO}'];`);
+    const rateLimited = () =>
+      new Response(JSON.stringify({ message: 'API rate limit exceeded for 203.0.113.7.' }), {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '0' },
+      });
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.github.com/')) return rateLimited();
+      if (url === `https://raw.githubusercontent.com/${REPO}/HEAD/plugin.json`) {
+        return response(JSON.stringify(MANIFEST), { type: 'application/json' });
+      }
+      if (url === `https://raw.githubusercontent.com/${REPO}/HEAD/logo.svg`) return response(SVG, { type: 'image/svg+xml' });
+      return response('not found', { status: 404 });
+    }) as typeof fetch;
+    const snapshot = await loadMarket({ refresh: true, fetchImpl } as never);
+    const row = snapshot.rows[0]!;
+    // The anonymous 60/hour API budget is exhausted; the card still reads from
+    // raw instead of telling the operator a public repo is private.
+    expect(row.error).toBeUndefined();
+    expect(row.id).toBe('widget-models');
+    expect(row.version).toBe('1.4.2');
+  });
+
+  it('names a GitHub API rate limit as a rate limit when the raw fallback fails too', async () => {
+    writeRegistry(`export const plugins = ['${REPO}'];`);
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith('https://api.github.com/repos/')) {
+        return new Response(JSON.stringify({ message: 'API rate limit exceeded for 203.0.113.7.' }), {
+          status: 403,
+          headers: { 'x-ratelimit-remaining': '0' },
+        });
+      }
+      return response('not found', { status: 404 });
+    }) as typeof fetch;
+    const snapshot = await loadMarket({ refresh: true, fetchImpl } as never);
+    const row = snapshot.rows[0]!;
+    expect(row.error).toContain('rate limit');
+    expect(row.error).not.toContain('PRIVATE');
   });
 
   it('is served from the disk cache on a second read, then reports STALE when upstream fails', async () => {
@@ -852,6 +897,35 @@ describe('official registry sync', () => {
     expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toContain(REPO);
   });
 
+  it('falls back to the origin when a mirror serves a non-registry page', async () => {
+    writeRegistry(`{ plugins: ['${REPO}'] }`);
+    writeMarketSettings({ egress: 'direct', registrySync: true });
+    let mirrorCalls = 0;
+    let originCalls = 0;
+    configureGitHubMirrors('https://mirror.example/');
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('mirror.example')) {
+        mirrorCalls += 1;
+        return new Response('<html>blocked</html>', { headers: { 'content-type': 'text/html' } });
+      }
+      if (url === OFFICIAL_REGISTRY_URL) {
+        originCalls += 1;
+        return new Response(REMOTE);
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+    try {
+      const state = await syncRemoteRegistry({ force: true, fetchImpl } as never);
+      expect(state.lastError).toBeUndefined();
+      expect(mirrorCalls).toBe(1);
+      expect(originCalls).toBe(1);
+      expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toBe(REMOTE);
+    } finally {
+      configureGitHubMirrors([]);
+    }
+  });
+
   it('revalidates with If-None-Match and keeps the file on a 304', async () => {
     writeMarketSettings({ egress: 'direct', registrySync: true });
     await syncRemoteRegistry({ force: true, fetchImpl: registryFetch(REMOTE, { etag: 'W/"v1"' }) } as never);
@@ -893,6 +967,56 @@ describe('official registry sync', () => {
     expect(snapshot.registrySync).toBeUndefined();
     expect(snapshot.rows[0]!.repo).toBe(REPO);
     expect(fs.readFileSync(path.join(pluginsRoot(), 'registry.json'), 'utf8')).toBe(before);
+  });
+});
+
+describe('package download through GitHub mirrors (ADR-0048)', () => {
+  it('demotes a mirror that answers an HTML challenge and reads the origin instead', async () => {
+    const asset = `https://github.com/${REPO}/releases/download/v1.4.2/widget-models.zip`;
+    const mirror = `https://mirror.example/${asset}`;
+    const zip = zipSync({ 'plugin.json': strToU8(JSON.stringify(MANIFEST)) });
+    const row = {
+      key: REPO,
+      repo: REPO,
+      url: `https://github.com/${REPO}`,
+      stars: null,
+      method: 'release' as const,
+      package: { url: asset, version: MANIFEST.version, kind: 'release' as const },
+    };
+    let mirrorHits = 0;
+    let originHits = 0;
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === mirror) {
+        mirrorHits += 1;
+        return response('<!doctype html><title>not the package</title>', { type: 'text/html' });
+      }
+      if (url === asset) {
+        originHits += 1;
+        return response(zip);
+      }
+      return response('not found', { status: 404 });
+    }) as typeof fetch;
+
+    configureGitHubMirrors(['https://mirror.example/']);
+    try {
+      const first = await prepareMarketPackage(row, { fetchImpl });
+      if ('error' in first) throw new Error(first.error);
+      expect(first.bytes.byteLength).toBe(zip.byteLength);
+      expect(mirrorHits).toBe(1);
+      expect(originHits).toBe(1);
+
+      // The mirror answered with content this consumer cannot use, so the source
+      // is demoted and the NEXT install goes straight to the origin.
+      const second = await prepareMarketPackage(row, { fetchImpl });
+      if ('error' in second) throw new Error(second.error);
+      expect(second.bytes.byteLength).toBe(zip.byteLength);
+      expect(mirrorHits).toBe(1);
+      expect(originHits).toBe(2);
+    } finally {
+      configureGitHubMirrors([]);
+      resetGitHubSourcesForTests();
+    }
   });
 });
 

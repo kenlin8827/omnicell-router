@@ -7,8 +7,8 @@ import { RespNode, RespStore } from '../../src/session/resp-store.js';
 
 /**
  * L2 recovery-log tests for RespStore:
- * restart round-trip, TTL/malformed/oversized replay filters, fail-soft
- * writes, compaction budgets, clear non-resurrection. Every store here is a
+ * restart round-trip, TTL/malformed replay filters, oversized-node chain
+ * integrity, fail-soft writes, compaction budgets, clear non-resurrection. Every store here is a
  * standalone instance — the surface singleton is untouched.
  */
 
@@ -63,7 +63,7 @@ describe('RespStore L2 recovery log', () => {
   it('replay drops TTL-expired nodes', async () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const fresh = JSON.stringify(node('r1', null, 'ok'));
-    const stale = JSON.stringify(node('r2', 'r1', 'old', Date.now() - 25 * 60 * 60 * 1000));
+    const stale = JSON.stringify(node('r2', 'r1', 'old', Date.now() - 8 * 24 * 60 * 60 * 1000));
     fs.writeFileSync(file, `${fresh}\n${stale}\n`);
 
     const s = new RespStore();
@@ -71,6 +71,114 @@ describe('RespStore L2 recovery log', () => {
     assert.strictEqual(stats.loaded, 1);
     assert.strictEqual(stats.expired, 1);
     assert.strictEqual(s.get('r2'), undefined);
+  });
+
+  it('warms the latest 100 nodes and replays cold ancestors after log compaction', async () => {
+    const filePath = path.join(tmpDir(), 'chain.jsonl');
+    const old = Date.now() - 6 * 24 * 60 * 60 * 1000;
+    const records = Array.from({ length: 105 }, (_, index) =>
+      node(`r${index}`, index === 0 ? null : `r${index - 1}`, `第 ${index} 条`, old + index));
+    fs.writeFileSync(filePath, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    const store = new RespStore();
+    assert.equal(store.enablePersistence({ filePath }).loaded, 105);
+    assert.equal(store.size, 100);
+    await store.compact();
+    const rebuilt = store.buildInput('r104');
+    assert.ok(rebuilt);
+    assert.equal(rebuilt.input.length, 210);
+    assert.equal(texts(rebuilt.input)[0], '第 0 条');
+    // Resolving a chain makes it resident: the cold ancestors are not evicted
+    // the moment the rebuild finishes.
+    assert.equal(store.size, 105);
+    assert.equal(store.deleteBySession('sess_t'), 105);
+    await store.flushPersistence();
+    assert.equal(new RespStore().enablePersistence({ filePath }).loaded, 0);
+  });
+
+  it('keeps a resolved chain resident: continuations stop reading the log', async () => {
+    const filePath = path.join(tmpDir(), 'chain.jsonl');
+    const count = 260;
+    const records = Array.from({ length: count }, (_, index) =>
+      node(`r${index}`, index === 0 ? null : `r${index - 1}`, `turn ${index}`, Date.now() - 60_000 + index));
+    fs.writeFileSync(filePath, records.map((record) => JSON.stringify(record)).join('\n') + '\n');
+    const store = new RespStore();
+    store.enablePersistence({ filePath });
+
+    const mutableFs = fs as unknown as { openSync: (...args: any[]) => number };
+    const origOpen = mutableFs.openSync;
+    let opens = 0;
+    mutableFs.openSync = (...args: any[]) => {
+      opens += 1;
+      return origOpen(...args);
+    };
+    try {
+      assert.ok(store.buildInput(`r${count - 1}`));
+      assert.ok(opens > 0, 'boot warms only the newest window, so the first rebuild reads cold ancestors');
+      opens = 0;
+      assert.ok(store.buildInput(`r${count - 1}`));
+      assert.equal(opens, 0, 'a resolved chain must stay resident instead of being re-read every turn');
+      store.append(node(`r${count}`, `r${count - 1}`, 'next turn'));
+      assert.ok(store.buildInput(`r${count}`));
+      assert.equal(opens, 0);
+    } finally {
+      mutableFs.openSync = origOpen;
+    }
+  });
+
+  it('cuts a failed append back to the last published boundary', async () => {
+    const filePath = path.join(tmpDir(), 'chain.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath });
+
+    const promisesFs = fs.promises as unknown as {
+      appendFile: (...args: any[]) => Promise<void>;
+    };
+    const origAppend = promisesFs.appendFile;
+    let torn = true;
+    promisesFs.appendFile = async (target: any, data: any, opts: any) => {
+      if (!torn) return origAppend(target, data, opts);
+      torn = false;
+      await origAppend(target, String(data).slice(0, 40), opts);
+      throw new Error('simulated partial write');
+    };
+    try {
+      store.append(node('r1', null, 'torn'));
+      await store.flushPersistence();
+      store.append(node('r2', 'r1', 'kept'));
+      await store.flushPersistence();
+    } finally {
+      promisesFs.appendFile = origAppend;
+    }
+
+    const restarted = new RespStore();
+    const stats = restarted.enablePersistence({ filePath });
+    assert.equal(stats.malformed, 0, 'the partial line is cut back, never merged into the next record');
+    assert.equal(stats.loaded, 1);
+    assert.equal(restarted.get('r2')?.id, 'r2');
+  });
+
+  it('an unreadable log disables persistence instead of appending behind a blind index', async () => {
+    const store = new RespStore();
+    const boot = store.enablePersistence({ filePath: tmpDir() });
+    assert.equal(boot.recoveryDisabled, true);
+
+    const promisesFs = fs.promises as unknown as {
+      appendFile: (...args: any[]) => Promise<void>;
+    };
+    const origAppend = promisesFs.appendFile;
+    let appends = 0;
+    promisesFs.appendFile = (...args: any[]) => {
+      appends += 1;
+      return origAppend(...args);
+    };
+    try {
+      store.append(node('r1', null, 'memory only'));
+      await store.flushPersistence();
+    } finally {
+      promisesFs.appendFile = origAppend;
+    }
+    assert.equal(appends, 0);
+    assert.equal(store.get('r1')?.id, 'r1');
   });
 
   it('torn or corrupt lines are skipped, never block boot', () => {
@@ -85,7 +193,7 @@ describe('RespStore L2 recovery log', () => {
     assert.ok(s.get('r1'));
   });
 
-  it('oversized nodes: runtime skip (L1 keeps them) and replay skip', async () => {
+  it('oversized nodes are persisted: a restart keeps the chain intact (ADR-0050 §5)', async () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const s = new RespStore();
     s.enablePersistence({ filePath: file, maxNodeBytes: 400 });
@@ -95,13 +203,29 @@ describe('RespStore L2 recovery log', () => {
 
     const raw = fs.readFileSync(file, 'utf8');
     assert.ok(raw.includes('"small"'));
-    assert.ok(!raw.includes('"big"'));
-    assert.ok(s.buildInput('small')); // L1 unaffected by the skip
+    assert.ok(raw.includes('"big"'), 'the oversized node is written, never skipped');
+    assert.ok(s.buildInput('small')); // L1 unaffected
 
     const t = new RespStore();
     const stats = t.enablePersistence({ filePath: file, maxNodeBytes: 400 });
-    assert.strictEqual(stats.loaded, 1);
-    assert.strictEqual(stats.oversized, 0); // line never made it to disk
+    assert.strictEqual(stats.loaded, 2);
+    assert.strictEqual(stats.oversized, 1, 'counted as a stat, not filtered');
+    const rebuilt = t.buildInput('big');
+    assert.ok(rebuilt, 'the chain survives the restart');
+    assert.strictEqual(texts(rebuilt.input)[2], 'x'.repeat(5000));
+  });
+
+  it('compaction never empties the log over one node larger than the whole budget', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const s = new RespStore();
+    // Budget far below the single node's serialized size.
+    s.enablePersistence({ filePath: file, maxTotalMB: 0.0001 });
+    s.append(node('big', null, 'y'.repeat(5000)));
+    await s.flushPersistence();
+    await s.compact();
+
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"big"'), 'chain integrity beats the budget trim');
   });
 
   it('a failing disk write never fails the request path', async () => {
@@ -180,5 +304,70 @@ describe('RespStore L2 recovery log', () => {
       [1, 'r9'],
       'the purged conversation is not replayed on the next boot',
     );
+  });
+});
+
+describe('RespStore compaction boundaries', () => {
+  it('rejects idle expired history and removes it from the recovery log', async () => {
+    const filePath = path.join(tmpDir(), 'expires-idle.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath });
+    const now = Date.now();
+    store.append(node('expiring', null, 'expired secret', now - 7 * 24 * 60 * 60 * 1000 + 20_000));
+    await store.flushPersistence();
+    const realNow = Date.now;
+    try {
+      Date.now = () => now + 21_000;
+      assert.equal(store.get('expiring'), undefined);
+      assert.equal(store.buildInput('expiring'), null);
+      store.purgeExpired();
+    } finally {
+      Date.now = realNow;
+    }
+    await store.flushPersistence();
+    assert.equal(fs.readFileSync(filePath, 'utf8'), '');
+  });
+
+  it('refuses a retained tail whose ancestor is missing', () => {
+    const store = new RespStore();
+    store.append(node('tail', 'evicted', 'tail'));
+    assert.equal(store.buildInput('tail'), null);
+  });
+
+  it('keeps a foreign extension whose payload happens to be called compaction', () => {
+    const store = new RespStore();
+    const root = node('root', null, 'before');
+    root.input.push({ type: 'extension', protocol: 'anthropic-messages', payload: { type: 'compaction' } });
+    store.append(root);
+    assert.deepEqual(store.buildInput('root')?.input, [...root.input, ...root.output]);
+  });
+
+  it('restores encrypted compaction provenance through the recovery log', async () => {
+    const filePath = path.join(tmpDir(), 'origins.jsonl');
+    const origin = { model: 'model', provider: 'original', upstreamModel: 'deployment', credentialPrefix: 'key' };
+    const first = new RespStore();
+    first.enablePersistence({ filePath });
+    const root = node('secure-root', null, 'old');
+    root.output = [{ type: 'compaction', encrypted_content: 'test-opaque', payload: {} }];
+    root.compactionOrigin = origin;
+    first.append(root);
+    first.append(node('secure-tail', root.id, 'new'));
+    await first.flushPersistence();
+    const restarted = new RespStore();
+    restarted.enablePersistence({ filePath });
+    const chain = restarted.buildInput('secure-tail');
+    assert.deepEqual(chain?.compactionOrigin, origin);
+    assert.deepEqual(restarted.compactionOriginOf(root.output), origin);
+  });
+
+  it('rebuilds from a retained compaction without reading older ancestors', () => {
+    const store = new RespStore();
+    const compacted = node('compacted', 'evicted', 'old');
+    compacted.output = [{ type: 'compaction', id: 'checkpoint', payload: {} }];
+    store.append(compacted);
+    store.append(node('tail', 'compacted', 'new'));
+    const rebuilt = store.buildInput('tail');
+    assert.deepEqual(rebuilt?.input.map(item => item.type), ['compaction', 'message', 'message']);
+    assert.deepEqual(texts(rebuilt!.input), ['', 'new', 'a-new']);
   });
 });

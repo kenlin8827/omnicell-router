@@ -10,7 +10,17 @@
  * with no word characters comes back untouched (never an empty heading).
  */
 import { describe, expect, it } from 'vitest';
-import { humanizeKey } from './format';
+import { fmtGiB, humanizeKey } from './format';
+
+describe('fmtGiB', () => {
+  // The disk guard emits the same 1024^3 unit and label. Mislabelling this as
+  // GB made a 128.7 GB (119.9 GiB) three-shard install read as "needs 130 GB"
+  // beside a 119.9 row, which the operator reasonably took for a false alarm.
+  it('labels binary units GiB, not GB', () => {
+    expect(fmtGiB(128735204448)).toBe('119.9 GiB');
+    expect(fmtGiB(1024 ** 3)).toBe('1.0 GiB');
+  });
+});
 
 describe('humanizeKey', () => {
   it('spaces camelCase and capitalizes the head', () => {

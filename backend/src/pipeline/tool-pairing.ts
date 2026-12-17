@@ -1,4 +1,5 @@
 import type { InputItem } from '../ir/types.js';
+import { isCompactionBarrier } from '../session/resp-store.js';
 
 export const UNANSWERED_TOOL_CONTENT = 'Tool call was cancelled before returning a result.';
 
@@ -23,6 +24,10 @@ export function repairToolCallPairing(input: InputItem[]): ToolPairingRepair {
       out.push({
         type: 'tool_result', callId,
         content: [{ type: 'text', text: UNANSWERED_TOOL_CONTENT }],
+        // A cancelled call is a FAILED result in every carrier's semantics;
+        // marking it keeps the synthetic placeholder on the same error tier
+        // (field / inband) as a client-sent cancellation.
+        isError: true,
       });
       synthesized += 1;
     }
@@ -38,6 +43,7 @@ export function repairToolCallPairing(input: InputItem[]): ToolPairingRepair {
       }
       if (next.type === 'reasoning' || next.type === 'tool_call') continue;
       if (next.type === 'message' && next.role === 'assistant') continue;
+      if (isCompactionBarrier(next)) break;
       break;
     }
     return false;
@@ -79,6 +85,17 @@ export function repairToolCallPairing(input: InputItem[]): ToolPairingRepair {
       // reasoning block, but preserve pending calls when interleaved thinking
       // within the same assistant turn still has its matching tool_result ahead.
       if (pending.length > 0 && (seenToolResult || !hasPendingResultInTurn(i + 1))) flush();
+      out.push(item);
+      continue;
+    }
+    if (isCompactionBarrier(item)) {
+      // ADR-0050 §3: a barrier ends every open tool turn WITHOUT synthesis —
+      // the opaque blob replaces the history it summarizes, and inventing
+      // isError tool_results after it would be replayed upstream and refused.
+      // Discard pending, reset turn state, and pass the barrier through.
+      pending = [];
+      seenToolResult = false;
+      declared.clear();
       out.push(item);
       continue;
     }

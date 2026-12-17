@@ -1,4 +1,5 @@
 import { capabilitiesFor, type ProtocolCapabilities } from './capabilities.js';
+import { cacheTierFor, systemCacheMarkers, type CacheTier } from './cache-markers.js';
 import { IrUnsupportedError } from './errors.js';
 import type {
   CacheBreakpoint,
@@ -94,21 +95,43 @@ export function withDialContext(
 function validateCache(
   cache: CacheBreakpoint,
   protocol: ProtocolId,
-  supported: boolean,
+  tier: CacheTier,
   code: string,
   feature: string,
   strip: boolean,
   hint: string = GENERIC_HINT,
 ): void {
   if (strip) return;
-  if (!supported) fail(protocol, code, feature, hint);
+  // A LIFETIME is refused first, at every tier. A ttl is not a boundary hint: it states how
+  // long the prefix stays cached, and no tier makes dropping it free — `absorb` means the wire
+  // caches the same prefix on its own, not that it keeps it for as long as the client asked
+  // (Gemini's implicit cache lives minutes, not the 24h a `retention` window declares). Only a
+  // carrier that renders the ttl field keeps it (Anthropic natively, chat as its carrier
+  // extension); everything else must refuse rather than shorten the client's window (ADR-0053).
+  const carriesTtl = protocol === 'anthropic-messages' || protocol === 'openai-chat';
+  if (cache.ttl !== undefined && !cache.raw && !carriesTtl) {
+    fail(
+      protocol,
+      'cache_ttl',
+      'Per-breakpoint cache TTL',
+      'This carrier has no per-breakpoint lifetime; Responses keeps it at request level (prompt_cache_retention)',
+    );
+  }
+  // `absorb` = the wire caches the same stable prefix on its own, so the marker is a
+  // hint it satisfies without a field (ADR-0053). Only `none` is a refusal.
+  if (tier === 'absorb') return;
+  if (tier === 'none') fail(protocol, code, feature, hint);
   // Responses breakpoints are opaque objects; Anthropic only accepts its own
   // typed cache_control marker. Replaying a foreign marker is not passthrough.
   if (protocol === 'anthropic-messages' && cache.raw && !cache.type) {
     fail(protocol, code, 'Foreign raw cache breakpoints', 'Use an Anthropic cache_control marker');
   }
-  if (protocol === 'openai-responses' && cache.type && !cache.raw) {
-    fail(protocol, code, 'Anthropic cache_control breakpoints', 'Use a Responses prompt_cache breakpoint');
+  // On Responses a typed marker has exactly ONE meaning the carrier can express: Anthropic's
+  // `ephemeral`, which becomes the explicit breakpoint object `{ mode: 'explicit' }` at the
+  // same token boundary (ADR-0052). Any other kind has no target field. Chat keeps its
+  // passthrough: a marker there is the host's own carrier extension, not a translation.
+  if (protocol === 'openai-responses' && cache.type && !cache.raw && cache.type !== 'ephemeral') {
+    fail(protocol, code, `Cache breakpoint kind '${cache.type}'`, 'Use an ephemeral cache_control marker');
   }
 }
 
@@ -127,7 +150,7 @@ function validatePart(
   if (!caps.parts[part.type]) fail(protocol, `${part.type}_part`, `${part.type} content parts`);
   if ('cache' in part && part.cache) {
     validateCache(
-      part.cache, protocol, caps.cache.part_breakpoint === true,
+      part.cache, protocol, cacheTierFor(caps, 'part_breakpoint'),
       'cache_part_breakpoint', 'Content cache breakpoints', stripCarrierExtensions,
     );
   }
@@ -170,6 +193,12 @@ export function assertCanonicalRequestSupported(
 ): void {
   const caps = capabilitiesFor(protocol);
   const strip = options.stripCarrierExtensions === true;
+  if (ir.responsesCompact && protocol !== 'openai-responses') {
+    fail(protocol, 'responses_compact', 'Responses compact operation');
+  }
+  if (ir.contextManagement && protocol !== 'openai-responses') {
+    fail(protocol, 'context_management', 'context_management (server-side compaction)');
+  }
   for (const item of ir.input) validateItem(item, protocol, caps, strip, 'request');
   for (const tool of ir.tools ?? []) {
     if (tool.type === 'extension') {
@@ -187,7 +216,7 @@ export function assertCanonicalRequestSupported(
     const cache = tool.type === 'function' ? tool.function.cache : tool.type === 'custom' ? tool.cache : undefined;
     if (cache) {
       validateCache(
-        cache, protocol, caps.cache.tool_breakpoint === true,
+        cache, protocol, cacheTierFor(caps, 'tool_breakpoint'),
         'cache_tool_breakpoint', 'Tool cache breakpoints', strip,
       );
     }
@@ -231,15 +260,16 @@ export function assertCanonicalRequestSupported(
   if (ir.user && !caps.user) fail(protocol, 'user', 'End-user attribution');
   // streamOptions controls the northbound Chat encoder; it is not an upstream field.
   for (const key of ['key', 'retention', 'options'] as const) {
-    if (ir.cache?.[key] !== undefined && !caps.cache[key] && !(strip && key !== 'key')) {
+    if (ir.cache?.[key] !== undefined && cacheTierFor(caps, key) === 'none' && !(strip && key !== 'key')) {
       fail(protocol, `cache_${key}`, `cache.${key}`);
     }
   }
-  if (!strip && ir.vendor?.anthropic?.systemCache && typeof ir.vendor.anthropic.systemCache === 'object') {
+  // The system slot has a separate tier from item breakpoints.
+  for (const marker of strip ? [] : systemCacheMarkers(ir)) {
     validateCache(
-      ir.vendor.anthropic.systemCache as CacheBreakpoint,
+      marker,
       protocol,
-      caps.cache.item_breakpoint === true,
+      cacheTierFor(caps, 'system_breakpoint'),
       'cache_system_breakpoint',
       'Anthropic system cache breakpoints',
       strip,
@@ -262,6 +292,21 @@ function validateItem(
   stripCarrierExtensions = false,
   direction: ValidationDirection = 'request',
 ): void {
+  if (item.type === 'compaction') {
+    // ADR-0050 §7: first-class compaction makes adapter switches a compile-time
+    // obligation — every adapter that never renders it must reject it here, so
+    // the opaque blob can never be silently dropped or mis-rendered. Only the
+    // Responses carrier knows the format; crossing protocols is refused.
+    if (protocol !== 'openai-responses') {
+      fail(
+        protocol,
+        'input_item',
+        'Responses context compaction items',
+        'Compaction state cannot cross protocols; stay on Responses or drop the compaction',
+      );
+    }
+    return;
+  }
   if (item.type === 'extension') {
     if (item.protocol !== protocol) {
       fail(protocol, 'extension_item', `${item.protocol} extension items`, 'Keep same-carrier extensions only');
@@ -314,22 +359,39 @@ function validateItem(
     }
     if (item.cache) {
       validateCache(
-        item.cache, protocol, caps.cache.item_breakpoint === true,
+        item.cache, protocol, cacheTierFor(caps, 'item_breakpoint'),
         'cache_item_breakpoint', 'Item-level cache breakpoints', stripCarrierExtensions,
       );
     }
     return;
   }
-  if (item.type === 'tool_result' && item.isError && protocol !== 'anthropic-messages') {
+  if (item.type === 'tool_result' && item.isError && caps.toolResultError === 'none') {
     fail(protocol, 'tool_result_error', 'Tool-result error markers');
   }
   if ('cache' in item && item.cache) {
     validateCache(
-      item.cache, protocol, caps.cache.item_breakpoint === true,
+      item.cache, protocol, cacheTierFor(caps, 'item_breakpoint'),
       'cache_item_breakpoint', 'Item-level cache breakpoints', stripCarrierExtensions,
     );
   }
-  for (const part of item.content) validatePart(part, protocol, caps, stripCarrierExtensions);
+  for (const part of item.content) {
+    // ADR-0054 §4: on a text-only tool-result slot every non-text part has a
+    // decided in-band representation (`[<kind> omitted]`, adapters/tool-error.ts),
+    // so the wire-level part table (`parts` / `sources` / `extension`) must not
+    // refuse it — the encoder replaces the whole part before rendering. The
+    // carve-out is scoped to the tool_result slot: a plain message carrying a
+    // file part on chat still refuses `file_part`.
+    if (item.type === 'tool_result' && part.type !== 'text' && caps.toolResultContent === 'text-only') {
+      if ('cache' in part && part.cache) {
+        validateCache(
+          part.cache, protocol, cacheTierFor(caps, 'part_breakpoint'),
+          'cache_part_breakpoint', 'Content cache breakpoints', stripCarrierExtensions,
+        );
+      }
+      continue;
+    }
+    validatePart(part, protocol, caps, stripCarrierExtensions);
+  }
 }
 
 function validateOutputPart(part: ContentPart, protocol: ProtocolId, caps: ProtocolCapabilities): void {

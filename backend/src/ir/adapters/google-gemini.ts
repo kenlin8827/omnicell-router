@@ -1,7 +1,9 @@
 import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_TO_BUDGET } from '../../types/router.js';
 import { IrUnsupportedError } from '../errors.js';
+import { toolResultOmittedMarker } from './tool-error.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { planSystemPlacement } from '../system-placement.js';
 import type {
   CanonicalCandidate,
   CanonicalRequest,
@@ -276,15 +278,23 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
         ...(item.signature ? { thoughtSignature: item.signature } : {}),
       }]);
     } else if (item.type === 'tool_result') {
-      if (!item.content.every((part) => part.type === 'text')) {
-        fail('tool_result_content', 'Gemini functionResponse carries textual structured results only.');
-      }
+      // Non-text parts degrade in band ('[<kind> omitted]', tool-error.ts) — the
+      // `functionResponse.response` slot carries text/JSON only
+      // (`toolResultContent: 'text-only'`), while the wire-level `parts` table
+      // admitted image/file/audio, so refusing here was the gate/encoder
+      // divergence ADR-0054 §4 names (same class as the 2026-12-15
+      // Anthropic-protocol tool-result-image 400s). The gate now admits every
+      // non-text part on a text-only tool-result slot; the count stays visible
+      // and the payload does not travel.
       const name = nameByCall.get(item.callId);
       if (!name) fail('tool_call_pairing', `No Gemini function call found for tool result "${item.callId}".`);
+      const text = item.content.map((part) => part.type === 'text' ? part.text : toolResultOmittedMarker(part)).join('\n');
       append('user', [{
         functionResponse: {
           name,
-          response: wrapToolResponse(item.content.map((part) => part.type === 'text' ? part.text : '').join('\n')),
+          // 'inband' tier: a failed result renders as an error-shaped
+          // functionResponse, never through the {result:'ok'} fallback.
+          response: item.isError ? { error: text } : wrapToolResponse(text),
         },
       }]);
     } else {
@@ -292,7 +302,12 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
     }
   }
   flush();
-  const systemText = [ir.instructions, ...ir.input.flatMap((item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer')
+  // Gemini has ONE prompt-level `systemInstruction` slot and no system turn inside
+  // `contents`, so leading and mid instructions both fold into it (a documented
+  // degradation, never a silent drop of live content). An instruction whose `clear_at`
+  // scope has already passed is still not replayed: it expired with its turn.
+  const expiredSystem = planSystemPlacement(ir.input).expired;
+  const systemText = [ir.instructions, ...ir.input.flatMap((item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer') && !expiredSystem.includes(item)
     ? [item.content.map((part) => part.type === 'text' ? part.text : fail('system_part', 'Gemini system instructions carry text only.')).join('\n\n')]
     : [])].filter(Boolean).join('\n\n');
   const generation: Wire = {};
@@ -357,7 +372,8 @@ function audioTokens(raw: unknown): number | undefined {
   return total > 0 ? total : undefined;
 }
 
-function usageFromWire(raw: unknown): Usage {
+function usageFromWire(raw: unknown): Usage | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const usage = record(raw);
   const audioInputTokens = audioTokens(usage.promptTokensDetails);
   const audioOutputTokens = audioTokens(usage.candidatesTokensDetails);
@@ -379,7 +395,8 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
   if (!rawCandidates.length) {
     const blocked = record(body.promptFeedback);
     return {
-      status: 'incomplete', reason: 'content_filter', output: [], usage: usageFromWire(body.usageMetadata),
+      status: 'incomplete', reason: 'content_filter', output: [],
+      ...(body.usageMetadata ? { usage: usageFromWire(body.usageMetadata) } : {}),
       vendor: { google: { blockReason: blocked.blockReason ?? 'EMPTY_CANDIDATES' } },
     };
   }
@@ -424,7 +441,7 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
     reason: primary.reason,
     output: primary.output,
     ...(candidates.length > 1 ? { candidates } : {}),
-    usage: usageFromWire(body.usageMetadata),
+    ...(body.usageMetadata ? { usage: usageFromWire(body.usageMetadata) } : {}),
   };
 }
 

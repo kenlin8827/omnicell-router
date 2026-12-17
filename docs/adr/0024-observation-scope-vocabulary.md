@@ -59,13 +59,13 @@ Two honesty rules ship with the ladder. First, `session`, `request`,
 pair, never a container: `client ↔ gateway` and `gateway ↔ upstream` are two
 different HTTP requests and therefore two different exchanges. A request owns
 2–N exchanges: the client pair, every upstream failover attempt, and the
-Layer-2 decision pair (`purpose: 'l2-decision'`, routed in the upstream direction).
+routing-judge pair (`purpose: 'judge'`, routed in the upstream direction).
 
 ### 2. The id column is the authority
 
 `exchangeId` connects exactly one request event to its response event on the
 same side. `requestId` connects ALL exchanges of one inbound call: the client pair,
-the upstream pair, every failover attempt and the Layer-2 decision pair. This
+the upstream pair, every failover attempt and the routing-judge pair. This
 is the same shape as the OpenTelemetry HTTP retry convention, where one
 inbound SERVER span owns a CLIENT span per send attempt. `requestId` is not a
 trace: a caller's `traceparent` may cover a whole conversation, so a trace is a
@@ -105,7 +105,7 @@ boundary: an image- or attachment-only user prompt IS a new turn.
 - A client resending the same prompt after a timeout is a NEW turn. The gateway
   does not guess intent; idempotency is the client's option, not a heuristic.
 - No user message at all: `no_prompt`, `turnIndex: null`.
-- Failover hops, internal retries, re-entries and the Layer-2 decision call are
+- Failover hops, internal retries, re-entries and the routing-judge call are
   the SAME request and never allocate.
 
 ### 5. One writer, observation only
@@ -243,6 +243,96 @@ collision requires BOTH to be lost for the same session.
 | `direction: 'gateway'` | Would fabricate HTTP events that have no network side |
 | bare `event` outside the capture plane | The three observation ledgers (failure / rate-limit / quota) hold `ledger events`; an unqualified `event` means a capture phase record and only that |
 | new `round*` read-plane symbols | `roundNumber` / `totalRounds` / `CaptureRoundIndexEntry` are DELETED; a turn is keyed by write-time `turnIndex`. Do not reintroduce window-local renumbering |
+
+## Amendment (2026-12) — a helper call is not a turn, and the baseline belongs to a stream
+
+Measured on a production Claude Code session (372 client requests, one
+`x-claude-code-session-id`): the boundary rule above allocated **42 turns for
+~10 typed prompts**, and turns 1/4/7/9/12/15/17/19/21/23/25/28 were a session
+title namer, a security monitor, ghost-text suggestions and a compaction
+summarizer. Replaying the same archive through the rules below gives 33 turns
+and pushes every helper call out of the counter (91 calls: title 14, monitor 51,
+suggestion/recap 11, compaction summarizer 15).
+
+Two independent causes, both fixed at the write-time gate:
+
+1. **Purpose, not position decides whether a call is a turn.** One client mints
+   several request families on ONE session id — a title namer, a security
+   monitor before every tool action, a ghost-text suggester, a "stepped away"
+   recap, a compaction summarizer, and the agent loop itself. None of the
+   helpers is a turn of the conversation, and most of them re-send the whole
+   history (so their message count is huge and then collapses), which poisoned
+   the baseline of the real loop. `SessionManager.allocateTurnIndex()` is now
+   reached only for `purpose: "chat"` — `classifyRequestPurpose()` grew the
+   Claude Code templates that name these helpers, and a template may declare
+   `allowTools` because the suggester, the recap and the summarizer DO send the
+   agent's tool list (a tools-are-present veto left all three stateful).
+   Templates read the LAST user message plus `instructions`, never the whole
+   history: the client keeps its compaction request in the resumed transcript,
+   so a history-wide match would reclassify the real agent loop forever after
+   one compaction and stop allocating turns altogether.
+2. **A message-count baseline belongs to a conversation STREAM.** A helper call
+   that is not a turn still transported a message count; writing it reset the
+   counter the real loop compares against. `turnCounters` therefore holds
+   `highWater` per (apiKey, sessionId) — the turn sequence is one monotone
+   number for the session, unchanged — plus one `cursors: familyKey → count`
+   per stream, where the family key is `sha256` of the DECLARED `instructions`
+   (`turnFamilyKey`, `capture/turn-boundary.ts`). Declared instructions are the
+   one structural fact fixed per family; mid-conversation items (dated
+   reminders, compaction hand-over notes) change over time and would split one
+   stream into many. A `no_prompt` verdict never writes a cursor, because a
+   request with no user message says nothing about how far a stream got. The
+   snapshot carries `cursors` as an object (bounded per session); a pre-amendment
+   scalar `lastMessageCount` loads onto the empty-instructions family, and old
+   stamps are never rewritten.
+
+`turnDecision` was NOT widened — `new_prompt` / `continuation` /
+`ambiguous_compaction` / `no_prompt` keep their meaning, and a compaction
+resume still records `ambiguous_compaction` because the history really was
+rewritten. Nothing here is a read-time heuristic: readers still copy the stamp.
+
+## Amendment (2026-12) — a DECLARED compaction hand-over resumes the turn it left
+
+Supersedes the last paragraph of the amendment above: `turnDecision` IS widened,
+for one value, and a compaction resume no longer records
+`ambiguous_compaction`. The reason is a fact the gateway can now read instead of
+infer.
+
+Replaying the same production archive showed the residue of the two fixes above:
+of 32 remaining turns, **14 were compaction cycles** — every one an
+`ambiguous_compaction`, because the shrink they reported was the client's own
+rewrite, not a new user prompt. The client had said so, in band, and nobody was
+reading it: a post-compaction request opens with a fixed preamble
+(`"This session is being continued from a previous conversation that ran out of
+context…"`) as its FIRST user message.
+
+- **The recognizer is a closed table, not a heuristic**
+  (`capture/compaction-handover.ts`): one regex per client wording, matched
+  against the first 200 characters of the FIRST `user` message, after
+  `trimStart`. It never searches the body, so a transcript or a summary that
+  quotes the sentence cannot trip it. A new client is a new table entry.
+- **It is consulted only where the structural rule already saw a shrink** —
+  `verdict.turnDecision === 'ambiguous_compaction' && isCompactionHandover(input)`
+  — so it can never invent a boundary that the structure did not question.
+  Recognition turns that verdict into `compaction_handover` and **mints no
+turn**: the resume belongs to the turn the history belonged to.
+- **`isPromptStart` is untouched.** It feeds `RoutingDecision.isPrimary`
+  (bandit attribution, `pipeline/orchestrator.ts`) and the archive's body
+  retention set (`capture/recorder.ts`), so a turn-counter fix must not move
+  either. The counter is the only thing that learns from the preamble.
+- **The asymmetry is deliberate.** A missed match keeps today's behaviour — a
+  turn is minted, so the count over-reports. A false match would hide a user's
+  prompt inside the previous turn, which is the one error a reader cannot
+  detect. Unknown wording therefore costs a number in a column, never data.
+- **The v1→v2 step is NOT widened.** It replays the schema-1 structural rule
+  over archives that never carried a `turnDecision` at all; `compaction_handover`
+  is a v2 WRITE-TIME value. Re-migrating an old archive must not retroactively
+  rewrite what its gate could have known, so the two rules differ on purpose.
+
+Reopen when a client compacts without declaring it (then the value is
+unreachable for that client and the structural over-count is the honest
+answer), or when a preamble wording changes (a table entry, never a looser
+pattern).
 
 ## Consequences
 

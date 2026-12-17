@@ -1,4 +1,4 @@
-import type { ReasoningEffort } from '../types/router.js';
+import type { EffortFallback, ReasoningEffort } from '../types/router.js';
 import type { IngressProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
 
 /**
@@ -199,6 +199,22 @@ export const DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES = 1_048_576;
  */
 export const DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES = 262_144;
 export const DEFAULT_TRAFFIC_BODY_PREVIEW_BYTES = 1_048_576;
+
+/** Observation-plane retention (requestCapture, tracePersist, sessionSnapshots;
+ *  the factory default is 30 days — a 7-day window read as "restart lost my
+ *  history", while the config key itself stays operator-tunable).
+ *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_RETENTION_DAYS. */
+export const DEFAULT_RETENTION_DAYS = 30;
+
+/** `tracePersist.maxTotalMB` budget (30 d of per-request trace rows).
+ *  Mirrors frontend `frontend/src/lib/defaults.ts` DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB. */
+export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+
+/** TraceTracker in-memory ring capacity (backend/src/trace/tracker.ts). The ring
+ *  feeds the console session/traces lists before the SQLite replay; 20 000 rows
+ *  cover the 30-day retention window without evicting a busy day. Boot replay
+ *  loads this many newest persisted traces. */
+export const TRACE_RING_CAPACITY = 20_000;
 /** Day-file retention clamp bounds (config input is clamped into this range). */
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MIN = 1;
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MAX = 365;
@@ -346,6 +362,12 @@ export const DEFAULT_LOCAL_RUN_PORT = 4800;
  *  minutes, so this is a hang guard, not a responsiveness budget. */
 export const LOCAL_RUN_READY_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** Wall-clock an engine's post-start configuration step (`afterReady`) may take
+ *  once its endpoint answers. It runs between "healthy" and "ready", inside
+ *  the load window rather than after it: an engine that hangs here costs a log
+ *  line and the run serves with the engine's own defaults. */
+export const LOCAL_RUN_AFTER_READY_TIMEOUT_MS = 30_000;
+
 /** Local run auto-restart budget: at most this many restarts inside the
  *  window before the run is declared failed (a crash-looping engine stops
  *  being restarted rather than being nursed forever). */
@@ -369,12 +391,33 @@ export const LOCAL_RUN_LOG_KEEP_RUNS = 30;
 /**
  * The context a launch resolves to when the model's header declares no trained
  * ceiling AND the engine owns ctx (so the gateway's ladder never runs). Every
- * engine-owned resolver (`StrataProfile.maxContext` default, the runner's
- * fallback, the plan preview's, the tuner's) reads THIS one value — four copies
+ * engine-owned resolver (a maxContext default, the runner's fallback, the
+ * plan preview's, the tuner's) reads THIS one value — four copies
  * of `32768` is exactly the drift twin AGENTS.md forbids, and the console's ctx
  * picker would climb past a ceiling no launch honours.
  */
 export const LOCAL_DEFAULT_CTX = 32768;
+
+/**
+ * System RAM the launch gate leaves to the OS and everything else running
+ * before it believes an engine's own resident plan fits (ADR-0055). The gate
+ * compares the machine's TOTAL RAM with `plan + headroom` — a Windows
+ * `freemem()` reading excludes reclaimable standby and would refuse a
+ * configuration the same machine demonstrably runs, so the preflight uses the
+ * robust fact and the free-RAM floor below watches the live window.
+ */
+export const LOCAL_HOST_RAM_HEADROOM_MB = 4096;
+
+/** Free-RAM floor of the running-model guard (ADR-0055): a machine that stays
+ *  below this for `LOCAL_HOST_RAM_GUARD_SAMPLES` consecutive beats is paging
+ *  itself into a freeze, and the run that is loading is stopped before the OS
+ *  becomes unusable. 1 GiB is the floor the OS and the gateway itself need. */
+export const LOCAL_HOST_RAM_FLOOR_MB = 1024;
+export const LOCAL_HOST_RAM_GUARD_SAMPLES = 2;
+/** Beat of the guard while any run is starting/ready. Faster than the vendor's
+ *  own multi-second allocation spike but slow enough that a transient cache
+ *  flush never trips it (two consecutive samples ≈ 10 s below the floor). */
+export const LOCAL_HOST_RAM_GUARD_TICK_MS = 5000;
 
 /** Headroom call timeout when `compression.headroom.timeoutMs` is unset. */
 export const DEFAULT_HEADROOM_TIMEOUT_MS = 3000;
@@ -490,7 +533,7 @@ export const INGRESS_PROXY_HANG_TIMEOUT_MS = 60_000;
  *
  * `REQUEST_BODY_IDLE_TIMEOUT_MS` is the bound the server-level timeouts cannot
  * express: `requestTimeout` measures the WHOLE request, so a client that trickles
- * one byte per minute never trips it on either runtime. This one is armed per chunk
+ * one byte per minute never trips it on either runtime. This one is reset per chunk
  * in `readRequestBody`, so a stalled upload is refused with 408 while the ceiling
  * still guards the size axis.
  */
@@ -499,7 +542,7 @@ export const SERVER_HEADERS_TIMEOUT_MS = 60_000;
 export const SERVER_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 export const REQUEST_BODY_IDLE_TIMEOUT_MS = 60_000;
 
-/** Ingress-proxy tunnel keepalive: TCP probe interval armed on both sides of
+/** Ingress-proxy tunnel keepalive: TCP probe interval set on both sides of
  * every relayed connection (blind tunnels and `Upgrade:` relays). There is no
  * application-level idle timeout — a tunnel may legitimately carry a silent
  * protocol (IMAP IDLE) — so this is what reaps a peer that vanished without
@@ -538,16 +581,32 @@ export const INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000;
  * only ever closes a connection that has already outlived it. */
 export const INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000;
 
-/** Layer-2 decision layer timeout when `classifier.layer2.timeoutMs` is unset. */
-export const DEFAULT_LAYER2_TIMEOUT_MS = 5000;
+/** Routing judge timeout when `judge.timeoutMs` is unset. */
+export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
 
 /**
- * Lowest thinking level the L2 decision layer may assign when
- * `classifier.layer2.effortDecision` is on (ADR-0011). A client-explicit ask is
- * never overridden at all; this floor only bounds the model's OWN choice, so a
- * classifier mistake can never silently strip thinking from a turn.
+ * Judge adoption floor when `judge.adoptThreshold` is unset: a judge answer
+ * below this confidence is traced but never served (ADR-0001 §2b).
  */
-export const DEFAULT_LAYER2_EFFORT_FLOOR: ReasoningEffort = 'low';
+export const DEFAULT_JUDGE_ADOPT_THRESHOLD = 0.65;
+
+/**
+ * Lowest thinking level the routing judge may assign when
+ * `judge.effortDecision` is on (ADR-0011). A client-explicit ask is never
+ * overridden at all; this floor only bounds the model's OWN choice, so a
+ * judge mistake can never silently strip thinking from a turn.
+ */
+export const DEFAULT_JUDGE_EFFORT_FLOOR: ReasoningEffort = 'low';
+
+/**
+ * Capability-matching policy when a model does not declare the requested
+ * thinking level (ADR-0011). `down` keeps the ask a ceiling — the historical
+ * degraded-or-equal contract; `up` takes the nearest declared rung above the
+ * ask (falling back below only when nothing sits above); `nearest` takes the
+ * smallest absolute rank distance, tie to the lower rung. An explicit `none`
+ * is never raised.
+ */
+export const DEFAULT_ROUTING_EFFORT_FALLBACK: EffortFallback = 'down';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;
@@ -574,6 +633,18 @@ export const CREDENTIAL_WEIGHT_MAX = 100;
 /** Plugin package (.zip) upload cap — route bodyLimit and the handler's
  *  413 check both read this so they can never desync. */
 export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Environment-archive zip caps (ADR-0007 §6). The per-entry number is the
+ * zip-bomb defense — checked against the central directory BEFORE inflation —
+ * so it is never raised to fit a payload. Nothing else derives from it: the
+ * judge decision dataset left the payload set (ADR-0001 §5) and carries its
+ * own corpus ceiling, so a large training corpus can never make a book-set
+ * un-importable.
+ */
+export const ZIP_MAX_ENTRY_BYTES = 32 * 1024 * 1024;
+/** Total decompressed budget across all entries (2× the 64 MB compressed body limit). */
+export const ZIP_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
 /** Cap on the OFFICIAL plugin registry document (ADR-0037 §12). A registry is a
  *  list of `owner/repo` strings plus comments — kilobytes in practice — so the
@@ -604,6 +675,28 @@ export const PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS = 5_000;
 export const PLUGIN_ENVIRONMENT_TTL_MS = 10 * 60 * 1000;
 
 /**
+ * How long an engine model catalog snapshot is served before the next console
+ * read re-runs the engine's `catalogRefresh()`, stale-while-revalidate
+ * (ADR-0056). Thirty minutes: an engine's upstream sources publish new sizes
+ * over days, so a shorter window would only spend Hub requests re-learning an
+ * unchanged list, while a console refresh forces a pass at any moment.
+ */
+export const ENGINE_CATALOG_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * Wall-clock bound on ONE engine `catalogRefresh()` pass (ADR-0056). A refresh
+ * dials the engine's declared Hub sources — unlike the ADR-0042 environment
+ * probe, which may only read local facts — so it gets a longer, still ONE,
+ * deadline the engine owns. A timed-out pass answers a failure; the previous
+ * snapshot keeps serving.
+ */
+export const ENGINE_CATALOG_REFRESH_TIMEOUT_MS = 45_000;
+
+/** The retry window after a FAILED catalog refresh: an offline box must not
+ *  re-dial on every console read, yet must recover long before the TTL. */
+export const ENGINE_CATALOG_RETRY_MS = 5 * 60 * 1000;
+
+/**
  * How long a completed registry sync's answer is reused before the next read
  * re-fetches it (ADR-0037 §12).
  *
@@ -631,3 +724,33 @@ export const FOLLOW_CATALOG_POOL_DEBOUNCE_MS = 2_000;
 /** Default for `client.autoResyncFollowCatalogs` — lazy-operator default ON. */
 export const DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS = true;
 
+
+/**
+ * Anonymous public GitHub mirror sources (ADR-0048). Declared once because the
+ * config validator, the fetch wrapper and the resumable asset downloader all
+ * shape the same behaviour:
+ *
+ * - at most 8 mirrors (each costs a socket in a race and one fallback slot);
+ * - a small request may race only after this many bytes arrived (256 KiB is
+ *   enough for a version resolver to answer and small enough that one losing
+ *   socket per mirror is bounded);
+ * - an 8 s race deadline chooses the source with the most bytes instead of
+ *   letting one trickling mirror hold the install forever;
+ * - a mirror below 32 KiB/s sustained for 60 s is treated as stalled (the
+ *   origin NEVER aborts on low throughput: being slow is not being wrong);
+ * - transport/5xx failures demote a source for 10 minutes, 403/408/429 for
+ *   one minute; 401/404/410 are about the RESOURCE, not the source, and
+ *   demote nothing;
+ * - a clone-URL capability probe is cached for 10 minutes, served stale for
+ *   30 minutes while one background probe refreshes it.
+ */
+export const GITHUB_MIRRORS_MAX = 8;
+export const GITHUB_RACE_BYTES = 262_144;
+export const GITHUB_RACE_DEADLINE_MS = 8_000;
+export const GITHUB_LOW_THROUGHPUT_BYTES_PER_SEC = 32 * 1024;
+export const GITHUB_LOW_THROUGHPUT_WINDOW_MS = 60_000;
+export const GITHUB_TRANSPORT_DEMOTE_MS = 10 * 60_000;
+export const GITHUB_RATE_LIMIT_DEMOTE_MS = 60_000;
+export const GITHUB_CLONE_CAPABILITY_TTL_MS = 10 * 60_000;
+export const GITHUB_CLONE_CAPABILITY_STALE_MS = 30 * 60_000;
+export const GITHUB_CLONE_PROBE_TIMEOUT_MS = 8_000;

@@ -205,7 +205,7 @@ describe('importProviderDefsAtBoot', () => {
     expect(node.options).toBeUndefined();
   });
 
-  it('records the port version so a newer port re-arms on the next boot', () => {
+  it('records the port version so a newer port re-triggers on the next boot', () => {
     writeJsonc('{ "model": "x" }');
     const rec = importProviderDefsAtBoot();
     expect(rec!.version).toBe(PROVIDER_DEFS_IMPORT_VERSION);

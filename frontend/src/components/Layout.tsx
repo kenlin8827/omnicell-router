@@ -339,8 +339,20 @@ export const Layout: React.FC = () => {
 
   useEffect(() => {
     refreshStatus();
-    const interval = setInterval(refreshStatus, 3000);
-    return () => clearInterval(interval);
+    // A hidden window has no reader for the header lamp: skip the beat, and
+    // catch up immediately when the operator comes back.
+    const interval = setInterval(() => {
+      if (document.hidden) return;
+      void refreshStatus();
+    }, 3000);
+    const onVisible = () => {
+      if (!document.hidden) void refreshStatus();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [refreshStatus]);
 
   /** The console re-reads the gateway's cached update snapshot on a cadence

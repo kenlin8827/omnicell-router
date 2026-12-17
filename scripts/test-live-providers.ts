@@ -22,6 +22,7 @@ import { OpenAIResponsesProvider } from '../backend/src/providers/executors/open
 import { AnthropicMessagesProvider } from '../backend/src/providers/executors/anthropic-messages.js';
 import { GoogleGeminiProvider } from '../backend/src/providers/executors/google-gemini.js';
 import { createEventAccumulator } from '../backend/src/ir/stream.js';
+import { compactCrossProtocolContext } from '../backend/src/compression/cross-protocol.js';
 
 type Protocol = 'chat' | 'responses' | 'anthropic' | 'google';
 type CheckStatus = 'pass' | 'fail' | 'skipped';
@@ -174,6 +175,58 @@ async function drain(stream: AsyncIterable<StreamEvent>): Promise<CanonicalRespo
   return accumulator.finish();
 }
 
+function compactionProbeRequest(): CanonicalRequest {
+  const history = 'INFO synthetic health check passed.\n'.repeat(480) +
+    '\nERROR incident code is OCR_LIVE_COMPACTION_OK.';
+  return {
+    model: 'live-contract', stream: false,
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'text', text: history }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Keep the incident code for later.' }] },
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'Reply with the exact incident code from the logs, without explanation.' }] },
+    ],
+    generation: { maxOutputTokens: 256 },
+  };
+}
+
+function assertCompactionRecall(response: CanonicalResponse): void {
+  assertTerminal(response);
+  if (!textOf(response).includes('OCR_LIVE_COMPACTION_OK')) throw new Error('The incident code did not survive compaction.');
+}
+
+function inputUsage(response: CanonicalResponse): string {
+  return `input ${response.usage?.inputTokens ?? 'not reported'}, cached ${response.usage?.cachedInputTokens ?? 'not reported'}`;
+}
+
+async function verifyGatewayCompaction(provider: LLMProvider, model: ModelRegistration, url: string): Promise<string> {
+  const original = compactionProbeRequest();
+  const compacted = await compactCrossProtocolContext(original, 2_000,
+    { headroom: { enabled: true, url } }, model.upstreamModel, model.wire ?? 'openai-chat');
+  const baseline = await provider.createCompletion(original, model);
+  assertCompactionRecall(baseline);
+  const resumed = await provider.createCompletion(compacted, model);
+  assertCompactionRecall(resumed);
+  return `baseline ${inputUsage(baseline)}; compacted ${inputUsage(resumed)}`;
+}
+
+async function verifyNativeCompaction(provider: LLMProvider, model: ModelRegistration): Promise<string> {
+  const original = compactionProbeRequest();
+  const history = original.input.slice(0, -1);
+  const baseline = await provider.createCompletion({ ...original, store: false }, model);
+  assertCompactionRecall(baseline);
+  const compacted = await provider.createCompletion({ ...original, input: history, responsesCompact: {} }, model);
+  const raw = compacted.vendor?.['openai-responses']?.compactedResponse as { output?: unknown } | undefined;
+  if (!Array.isArray(raw?.output)) throw new Error('The native compact endpoint did not return a context window.');
+  const window = raw.output.map(payload => ({
+    type: 'extension' as const, protocol: 'openai-responses', wireExact: true as const, payload,
+  }));
+  const resumed = await provider.createCompletion({
+    ...original, store: false, input: [...window, ...original.input.slice(-1)],
+  }, model);
+  assertCompactionRecall(resumed);
+  return `baseline ${inputUsage(baseline)}; compaction ${inputUsage(compacted)}; resumed ${inputUsage(resumed)}`;
+}
+
 function safeError(error: unknown): string {
   let message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
   for (const protocol of protocols) {
@@ -205,6 +258,18 @@ for (const protocol of [...new Set(selected)] as Protocol[]) {
     { name: 'buffered-tool', run: async () => assertTool(await target.provider.createCompletion(toolRequest(false), target.model)) },
     { name: 'native-stream-tool', run: async () => assertTool(await drain(await target.provider.createStream!(toolRequest(true), target.model))) },
   ];
+  if (process.env.OCR_LIVE_COMPACTION === '1') {
+    if (protocol === 'responses') {
+      cases.push({ name: 'native-compact-resume', run: () => verifyNativeCompaction(target!.provider, target!.model) });
+    }
+    const headroom = process.env.OCR_LIVE_HEADROOM_URL?.trim();
+    if (headroom) {
+      cases.push({ name: 'gateway-compact-resume', run: () => verifyGatewayCompaction(target!.provider, target!.model, headroom) });
+    } else {
+      results.push({ protocol, check: 'gateway-compact-resume', status: 'skipped', elapsedMs: 0,
+        detail: 'Set OCR_LIVE_HEADROOM_URL to enable local compaction.' });
+    }
+  }
   for (const test of cases) {
     const started = performance.now();
     try {

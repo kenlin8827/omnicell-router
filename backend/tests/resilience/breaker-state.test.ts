@@ -157,7 +157,7 @@ describe('BreakerStateStore — restart continuity', () => {
     expect(second.manager.getPairBreaker(X, 'k1')?.getState()).toBe('CLOSED');
   });
 
-  it('credential-scoped resetByScope arms the debounced snapshot like every other mutation entry point', () => {
+  it('credential-scoped resetByScope schedules the debounced snapshot like every other mutation entry point', () => {
     const paths = sandboxPaths('credential-reset');
     const clock = makeClock();
     const boot = bootManager(clock, paths, [model(X)]);
@@ -166,10 +166,10 @@ describe('BreakerStateStore — restart continuity', () => {
     const m = bootManager(clock, paths, [model(X)]);
     m.manager.restoreState();
 
-    let armed = 0;
+    let active = 0;
     const original = m.store.requestSave.bind(m.store);
     m.store.requestSave = (build: () => unknown) => {
-      armed++;
+      active++;
       return original(build as () => BreakerStateFile);
     };
 
@@ -177,8 +177,8 @@ describe('BreakerStateStore — restart continuity', () => {
     expect(res.resetCount).toBe(1);
     expect(m.manager.canExecuteScoped(X, 'K1').allowed).toBe(true);
     // The credential branch calls breaker.reset() directly, bypassing the hooked
-    // reset/resetScoped entry points — so it must arm the save itself.
-    expect(armed).toBeGreaterThan(0);
+    // reset/resetScoped entry points — so it must schedule the save itself.
+    expect(active).toBeGreaterThan(0);
   });
 
   it('a failed save keeps the snapshot for retry — one transient write error must not lose memory', () => {
@@ -396,7 +396,7 @@ describe('OPEN absorbs evidence (ADR-0004 §2 accounting contract)', () => {
     expect(tripped.consecutiveFailures).toBe(3);
     // Traffic keeps hammering the dead upstream during the cooldown. Before
     // the OPEN guard every one of these fed the ladder — a 5 h outage
-    // re-armed at threshold 3 on the first post-recovery blip. Now the OPEN
+    // re-triggered at threshold 3 on the first post-recovery blip. Now the OPEN
     // guard absorbs them entirely: classified and event-logged upstream, but
     // the breaker's counters stay frozen at the trip that priced the outage.
     for (let i = 0; i < 5; i++) manager.recordFailureScoped(X, { ...outageDiag, tripScope: 'pair' }, 'anthropic', 'k1');

@@ -329,7 +329,7 @@ d?.('Cursor adapter status', () => {
 if (process.platform !== 'win32') {
   d?.('Cursor adapter setup (POSIX)', () => {
     /** Point the adapter at a sandboxed ingress proxy; returns the restore fn. */
-    const armSandbox = (): (() => void) => {
+    const setupSandbox = (): (() => void) => {
       const configPath = getEnvPaths().configPath;
       const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-cursor-setup-'));
       const caDir = path.join(home, 'ingress-proxy');
@@ -368,8 +368,8 @@ if (process.platform !== 'win32') {
       };
     };
 
-    it('re-arms the exec bit and sweeps the retired CLI launcher', async () => {
-      const restore = armSandbox();
+    it('re-applies the exec bit and sweeps the retired CLI launcher', async () => {
+      const restore = setupSandbox();
       try {
         const target = launcher();
         fs.mkdirSync(path.dirname(target), { recursive: true });

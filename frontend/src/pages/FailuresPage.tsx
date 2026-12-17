@@ -20,7 +20,7 @@ import { copyToClipboard } from '../lib/clipboard';
  * list itself. The pair is the attribution unit the breaker tuples and the
  * quota ledger already use, so a dead credential inside a healthy pool stays
  * a distinct row instead of reading as "the model failed". The ledger records
- * every failed upstream model call from the serving pool and the L2 decision
+ * every failed upstream model call from the serving pool and the judge decision
  * layer; it is a bounded ring durably mirrored in traces.db, so it survives
  * restarts.
  */
@@ -40,7 +40,7 @@ const CLASS_COLORS: Record<FailureErrorClass, string> = {
 
 const ROLE_COLORS: Record<FailureEventRole, string> = {
   serving: 'var(--accent)',
-  'l2-decision': '#a855f7',
+  'judge': '#a855f7',
   probe: 'var(--text-dim)',
 };
 
@@ -348,8 +348,8 @@ export const FailuresPage: React.FC = () => {
   const roleLabel = (r: FailureEventRole): string =>
     r === 'serving'
       ? t('failuresPage.roleServing')
-      : r === 'l2-decision'
-        ? t('failuresPage.roleL2Decision')
+      : r === 'judge'
+        ? t('failuresPage.roleJudge')
         : t('failuresPage.roleProbe');
 
   const presentClasses = useMemo(() => {
@@ -500,7 +500,7 @@ export const FailuresPage: React.FC = () => {
             options={[
               { value: '', label: t('failuresPage.roleAll') },
               { value: 'serving', label: t('failuresPage.roleServing') },
-              { value: 'l2-decision', label: t('failuresPage.roleL2Decision') },
+              { value: 'judge', label: t('failuresPage.roleJudge') },
             ]}
           />
           <Combobox

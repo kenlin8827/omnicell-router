@@ -11,7 +11,7 @@ slow path turned out to be two independent layers:
 | Layer | Symptom | Status |
 |---|---|---|
 | **Admission cap leaking** | `[IngressProxy] connection cap reached (512) — refusing new exchanges`, ~70 refusals/min, ~50 % of Qoder CONNECTs rejected in the last minutes | **FIXED + deployed** (this handoff) |
-| Client/model layer | Qoder re-sends 0.4–1.9 MB per turn, `route ocr` adds an L2 classifier round-trip (p50 702 ms / p90 977 ms, 56× `402`), tier pinned to a depleted account (`qoder-cli-cn/dfmodel`, 2310/2310 credits, 403, resets 2026-12-16) | **NOT touched** — config/quota, not gateway code |
+| Client/model layer | Qoder re-sends 0.4–1.9 MB per turn, `route ocr` adds a routing-judge round-trip (p50 702 ms / p90 977 ms, 56× `402`), tier pinned to a depleted account (`qoder-cli-cn/dfmodel`, 2310/2310 credits, 403, resets 2026-12-16) | **NOT touched** — config/quota, not gateway code |
 
 The leak mattered because a refusal is not just "slower": the client retries the
 whole request body (measured: same 372 944-byte body re-sent 4× at 15:23:19 /
@@ -157,7 +157,7 @@ should be ≤ the number of `netstat` ESTABLISHED sockets on the proxy port.
    `admission ledger: X/C slots held — reclaiming before the cap refuses traffic`; the refusal itself
    logs one line per dedupe window. The live numbers are on `/api/admin/status`
    (`connections` / `originCalls` / `maxConnections`), so the `netstat` comparison needs no code change.
-4. **Qoder latency itself is untouched.** Real knobs: turn off `routing.classifier.layer2` (~700 ms/turn,
+4. **Qoder latency itself is untouched.** Real knobs: turn off the routing judge (`routing.judge.enabled: false`, ~700 ms/turn,
    and its 402s), move tiers off the depleted `qoder-cli-cn/dfmodel` account, and consider whether
    `interceptChat` is worth the 0.4–1.9 MB re-send. Measure per-turn wall clock afterwards, not the proxy.
 

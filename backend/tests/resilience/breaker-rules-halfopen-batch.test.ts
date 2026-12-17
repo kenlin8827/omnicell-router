@@ -68,7 +68,7 @@ function makeBreaker(rules: BreakerRulesConfig, clock: () => number, over: Parti
 function toHalfOpen(b: CircuitBreaker, clock: ReturnType<typeof makeClock>, waitMs = 1001) {
   b.trip('outage', 'SERVICE_UNAVAILABLE', 1000, 'breaker.network');
   clock.advance(waitMs);
-  expect(b.getState()).toBe('HALF_OPEN'); // poll arms halfOpenEnteredAt
+  expect(b.getState()).toBe('HALF_OPEN'); // poll sets halfOpenEnteredAt
 }
 
 describe('multi-probe trial budget', () => {
@@ -109,7 +109,7 @@ describe('multi-probe trial budget', () => {
     b.recordSuccess();
     const done = b.getSnapshot();
     expect(done.state).toBe('CLOSED'); // threshold reached — full recovery
-    expect(done.consecutiveFailures).toBe(0); // ladder + window re-armed as today
+    expect(done.consecutiveFailures).toBe(0); // ladder + window re-triggered as today
     expect(done.currentCooldownMs).toBe(1000); // back to the initial rung
     expect(done.halfOpenSuccesses).toBe(0);
     expect(done.halfOpenEnteredAt).toBeUndefined();
@@ -211,7 +211,7 @@ describe('maxWaitMs (R4J maxWaitDurationInHalfOpenState)', () => {
     const optimistic = makeBreaker({ recovery: { ...cfg.recovery, onCanaryFailure: 'close' } }, clock.now);
     optimistic.trip('outage', 'SERVICE_UNAVAILABLE', 1000, 'breaker.network');
     clock.advance(1000);
-    optimistic.getState(); // OPEN -> HALF_OPEN arms the wait clock HERE (enteredAt = now)
+    optimistic.getState(); // OPEN -> HALF_OPEN starts the wait clock HERE (enteredAt = now)
     clock.advance(5000);
     optimistic.peekExecute(); // wait budget spent without any probe dispatched
     expect(optimistic.getState()).toBe('CLOSED');
@@ -220,7 +220,7 @@ describe('maxWaitMs (R4J maxWaitDurationInHalfOpenState)', () => {
     const manual = makeBreaker({ recovery: { ...cfg.recovery, onCanaryFailure: 'close' } }, manualClock.now);
     manual.trip('operator takedown', 'MANUAL', 1000, 'breaker.manual');
     manualClock.advance(1000);
-    manual.getState(); // arm HALF_OPEN
+    manual.getState(); // set HALF_OPEN
     manualClock.advance(5000);
     manual.peekExecute();
     expect(manual.getState()).toBe('OPEN'); // never defeat an operator takedown
@@ -241,7 +241,7 @@ describe('maxWaitMs (R4J maxWaitDurationInHalfOpenState)', () => {
 });
 
 describe('restore refresh of the trial batch (rule #10 persistence)', () => {
-  it('applyRecord re-arms probes, successes, and halfOpenEnteredAt for a HALF_OPEN record', () => {
+  it('applyRecord re-triggers probes, successes, and halfOpenEnteredAt for a HALF_OPEN record', () => {
     const clock = makeClock(1_000_000);
     const b = makeBreaker({ recovery: { halfOpen: { maxProbes: 2, successThreshold: 2 } } }, clock.now);
     // A snapshot flushed mid-canary: one slot spent, one success booked, the
@@ -258,9 +258,9 @@ describe('restore refresh of the trial batch (rule #10 persistence)', () => {
 
     const snap = b.getSnapshot();
     expect(snap.state).toBe('HALF_OPEN');
-    expect(snap.halfOpenProbes).toBe(0); // probes re-armed (exactly like today's quota refresh)
-    expect(snap.halfOpenSuccesses).toBe(0); // successes re-armed
-    expect(snap.halfOpenEnteredAt).toBe(1_000_000); // maxWait clock re-arms from now
+    expect(snap.halfOpenProbes).toBe(0); // probes re-triggered (exactly like today's quota refresh)
+    expect(snap.halfOpenSuccesses).toBe(0); // successes re-triggered
+    expect(snap.halfOpenEnteredAt).toBe(1_000_000); // maxWait clock re-activates from now
 
     // Worst case one extra canary round — the gate is never stranded.
     expect(b.canExecute().allowed).toBe(true);
@@ -290,7 +290,7 @@ describe('tuple trial batch (successThreshold on the tuple itself)', () => {
     expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
 
     clock.advance(1000);
-    expect(manager.getSnapshot('p/x')?.state).toBe('HALF_OPEN'); // the snapshot poll arms the trial
+    expect(manager.getSnapshot('p/x')?.state).toBe('HALF_OPEN'); // the snapshot poll starts the trial
 
     manager.recordSuccessScoped('p/x', 'K1', 'p');
     const mid = manager.getSnapshot('p/x');

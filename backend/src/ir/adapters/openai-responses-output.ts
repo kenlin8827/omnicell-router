@@ -8,7 +8,7 @@ import type {
   Usage,
 } from '../types.js';
 import { assertCanonicalResponseSupported, assertCanonicalStreamEventSupported } from '../validate.js';
-import { responsesPartToWire, responsesToolItemId, toolItemPrefix } from './openai-responses.js';
+import { messageMetadataToWire, responsesPartToWire, responsesToolItemId, toolItemPrefix } from './openai-responses.js';
 
 const PROTOCOL = 'openai-responses';
 
@@ -125,6 +125,7 @@ function outputItemToWire(item: OutputItem, anchor?: string): Record<string, unk
       id: item.id || anchor || shortId('msg_'),
       status: item.status ?? 'completed',
       role: 'assistant',
+      ...messageMetadataToWire(item),
       content: item.content.map(outputPartToWire),
     };
   }
@@ -159,6 +160,24 @@ function outputItemToWire(item: OutputItem, anchor?: string): Record<string, unk
       ...(item.text ? { content: [{ type: 'reasoning_text', text: item.text }] } : {}),
       ...(item.signature ? { signature: item.signature } : {}),
       ...(item.encrypted ? { encrypted_content: item.encrypted } : {}),
+    };
+  }
+  if (item.type === 'compaction') {
+    // ADR-0050 §3: the blob is opaque — the four known fields are typed, every
+    // other field passes through untouched. The payload is a COPY with the id
+    // stamped from a settled name (never minted into the operator's record):
+    // the `id` key is placed LAST so it wins over a stray payload.id.
+    const payload = { ...item.payload };
+    const payloadId = typeof payload.id === 'string' && payload.id ? payload.id : undefined;
+    return {
+      type: 'compaction',
+      ...(item.id ? { id: item.id } : {}),
+      ...(item.encrypted_content !== undefined ? { encrypted_content: item.encrypted_content } : {}),
+      ...(item.internal_chat_message_metadata_passthrough !== undefined
+        ? { internal_chat_message_metadata_passthrough: item.internal_chat_message_metadata_passthrough }
+        : {}),
+      ...payload,
+      id: payloadId ?? item.id ?? anchor ?? shortId('item_'),
     };
   }
   if (item.protocol !== PROTOCOL) {
@@ -217,7 +236,7 @@ export function canonicalToResponsesObject(
     prompt: echo.prompt ?? null,
     conversation: echo.conversation ?? null,
     safety_identifier: echo.safety_identifier ?? null,
-    usage: responsesUsage(response.usage),
+    ...(response.usage ? { usage: responsesUsage(response.usage) } : {}),
   };
 }
 
@@ -368,7 +387,7 @@ export class OpenAIResponsesEventEncoder {
       this.terminal = true;
       const failed: CanonicalResponse = {
         status: 'failed', reason: 'error', output: [],
-        usage: { inputTokens: 0, outputTokens: 0 }, error: { code: event.code, message: event.message },
+        error: { code: event.code, message: event.message },
       };
       return [this.sequenced({ type: 'response.failed', response: this.responseObject(failed, model, 'failed', false) })];
     }
@@ -391,7 +410,9 @@ export class OpenAIResponsesEventEncoder {
     // validated HERE, before the anchor is cached: checking it only at render time left a
     // cached name behind for an item that then failed mid-stream, so a retry of the same
     // output index could inherit an id from a request that never completed.
-    const payloadId = item.type === 'extension' ? extensionPayloadOf(item).id : undefined;
+    const payloadId = item.type === 'extension' ? extensionPayloadOf(item).id
+      : item.type === 'compaction' ? item.payload.id
+        : undefined;
     const custom = item.type === 'tool_call' && item.vendor?.[PROTOCOL]?.itemType === 'custom_tool_call';
     const callAnchor = item.type === 'tool_call'
       ? (typeof item.callId === 'string' && item.callId ? item.callId : undefined)
@@ -412,7 +433,9 @@ export class OpenAIResponsesEventEncoder {
     const wire = outputItemToWire(source, this.itemId(index, source));
     wire.id = this.itemId(index, source);
     if (opening) {
-      wire.status = 'in_progress';
+      // A compaction blob is opaque state, not a lifecycle item: never stamp
+      // `in_progress` into it (ADR-0050 §3 — the payload re-renders verbatim).
+      if (source.type !== 'compaction') wire.status = 'in_progress';
       if (source.type === 'message') wire.content = [];
       if (source.type === 'tool_call') {
         if (wire.type === 'custom_tool_call') wire.input = '';
@@ -437,7 +460,7 @@ export class OpenAIResponsesEventEncoder {
     opening: boolean,
   ): Record<string, unknown> {
     const base: CanonicalResponse = response ?? {
-      status: 'completed', output: [], usage: { inputTokens: 0, outputTokens: 0 },
+      status: 'completed', output: [],
     };
     const object = canonicalToResponsesObject(base, {
       respId: this.respId, messageId: this.messageId,

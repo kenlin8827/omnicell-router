@@ -236,9 +236,9 @@ describe('the mode pin decides which member actually serves (end-to-end)', () =>
     expect(await serve('cost', 'lite')).toBe('lite-pricey');
   });
 
-  it('smart mode with no entry/L2 decision lands on the plus baseline', async () => {
-    // Smart carries no tier pin: without an experience-table hit or a Layer 2
-    // model the router keeps its documented plus baseline (never the lite pool).
+  it('smart mode with no entry/judge decision lands on the default plus tier', async () => {
+    // Smart carries no tier pin: without an experience-table hit or a judge
+    // model the router keeps its documented default plus tier (never the lite pool).
     expect(await serve('smart')).toBe('plus-1');
   });
 });
@@ -392,7 +392,7 @@ describe('cost mode survives a session ratchet (the birth pin is price-ordered t
     expect(await serve('cost', undefined, { enabled: true, strategy: 'sticky' })).toBe('lite-cheap');
   });
 
-  it('smart mode under a ratchet still serves the plus baseline (no price redirect)', async () => {
+  it('smart mode under a ratchet still serves the default plus tier (no price redirect)', async () => {
     expect(await serve('smart', undefined, { enabled: true, strategy: 'monotonic' })).toBe('plus-1');
   });
 });

@@ -8,7 +8,8 @@
  * are one token.
  */
 import '../helpers/sandbox-home.js';
-import { describe, expect, test, beforeAll } from 'bun:test';
+import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -67,11 +68,13 @@ describe('deriveModelName', () => {
     expect(split.name).toBe('Llama-3-8B-Q4_K_M');
   });
 
-  test('a Strata shape-pack anchor drops the extension too', () => {
+  test('a shape-pack anchor drops the extension too', () => {
+    installStrataForTests();
     const state: Record<string, InstalledModel> = {};
     const pack = recordOf({ id: 'repo/Qwen4-35B-A3B-Compact.strata', filename: 'Qwen4-35B-A3B-Compact.strata' });
     state[pack.id] = pack;
     expect(deriveModelName(state, pack)).toBe('Qwen4-35B-A3B-Compact');
+    uninstallStrataForTests();
   });
 
   test('a clash appends -2 and the result stays unique case-insensitively', () => {

@@ -3,7 +3,7 @@
  * evaluated from are an EXPLICIT download, because the core exits fatally when
  * it has to fetch them itself and the fetch fails.
  */
-import { afterEach, describe, expect, test } from 'bun:test';
+import { beforeEach, afterEach, describe, expect, test } from 'bun:test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import {
   MIHOMO_GEO_ASSETS,
   rulesNeedGeo,
 } from '../../src/egress-proxy/mihomo-geo.js';
+import { configureGitHubMirrors, resetGitHubSourcesForTests } from '../../src/utils/github.js';
 
 const dirs: string[] = [];
 
@@ -24,6 +25,11 @@ function tempDir(): string {
   dirs.push(dir);
   return dir;
 }
+
+beforeEach(() => {
+  resetGitHubSourcesForTests();
+  configureGitHubMirrors([]);
+});
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
@@ -257,6 +263,80 @@ describe('mihomo geo databases', () => {
     expect(third.ok).toBe(false);
     expect(third.code).toBe('checksum-failed');
     expect(fs.readFileSync(path.join(dir, asset.file)).length).toBe(body.length);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a mirror HTML digest answer falls back to the origin before the bytes are trusted', async () => {
+    configureGitHubMirrors(['https://gh-proxy.com/']);
+    const dir = tempDir();
+    const bodies = new Map(
+      MIHOMO_GEO_ASSETS.map((asset) => [asset.file, new Uint8Array(2048).fill(asset.key === 'geoip' ? 3 : 4)]),
+    );
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      const u = String(url);
+      requested.push(u);
+      if (u.endsWith('.sha256sum')) {
+        if (u.startsWith('https://gh-proxy.com/')) {
+          return new Response('<html>challenge</html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+          });
+        }
+        const asset = MIHOMO_GEO_ASSETS.find(
+          (candidate) => u.toLowerCase() === `${candidate.url}.sha256sum`.toLowerCase(),
+        );
+        if (!asset) return new Response('', { status: 404 });
+        const digest = crypto.createHash('sha256').update(bodies.get(asset.file)!).digest('hex');
+        return new Response(`${digest}  ${asset.file}\n`, { status: 200 });
+      }
+      const asset = MIHOMO_GEO_ASSETS.find((candidate) => u.toLowerCase().endsWith(`/${candidate.file.toLowerCase()}`));
+      return new Response(asset ? bodies.get(asset.file)! : '', { status: asset ? 200 : 404 });
+    }) as unknown as typeof fetch;
+
+    const result = await downloadMihomoGeoAssets(dir, { fetchImpl });
+    expect(result.ok).toBe(true);
+    // The mirror's HTML answer is not a digest: the wrapper must demote it and
+    // ask the origin before the asset download can be verified.
+    expect(requested).toContain(`https://gh-proxy.com/${MIHOMO_GEO_ASSETS[0]!.url}.sha256sum`);
+    expect(requested).toContain(`${MIHOMO_GEO_ASSETS[0]!.url}.sha256sum`);
+    expect(geoAssetsPresent(dir)).toBe(true);
+  });
+  test('restart discards the staged geo prefix and fetches from byte zero', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-mihomo-geo-restart-'));
+    const asset = MIHOMO_GEO_ASSETS[0];
+    const body = new Uint8Array(2500).fill(9);
+    const digest = crypto.createHash('sha256').update(body).digest('hex');
+    const half = 1000;
+    const requested: Array<{ url: string; range: string | null }> = [];
+    let assetPasses = 0;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('.sha256sum')) return new Response(`${digest}  ${asset.file}\n`, { status: 200 });
+      const range = new Headers(init?.headers).get('range');
+      requested.push({ url: u, range });
+      if (u === asset.url && ++assetPasses === 1) {
+        return new Response(new ReadableStream<Uint8Array>({
+          start(c) {
+            c.enqueue(body.subarray(0, half));
+            c.close();
+          },
+        }), { status: 200, headers: { 'content-length': String(body.length), etag: '"geo-etag"' } });
+      }
+      return new Response(body, { status: 200, headers: { 'content-length': String(body.length), etag: '"geo-etag"' } });
+    }) as unknown as typeof fetch;
+
+    const first = await downloadMihomoGeoAssets(dir, { fetchImpl });
+    expect(first.ok).toBe(false);
+    expect(fs.readFileSync(path.join(dir, `${asset.file}.part`)).length).toBe(half);
+
+    const restarted = await downloadMihomoGeoAssets(dir, { fetchImpl, restart: true });
+    expect(restarted.ok).toBe(true);
+    expect(restarted.present).toBe(true);
+    // The second attempt asked for the whole file again, never a Range tail.
+    expect(requested.filter((r) => r.url === asset.url).map((r) => r.range)).toEqual([null, null]);
+    expect(fs.readFileSync(path.join(dir, asset.file)).length).toBe(body.length);
+    expect(fs.existsSync(path.join(dir, `${asset.file}.part`))).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });

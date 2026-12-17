@@ -12,16 +12,17 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileLooksLikeGguf } from './gguf.js';
+import { fileLooksLikeGguf, isGgufFileEntry } from './gguf.js';
 import {
   importLocalModelEntries,
   importLocalModels,
+  type ImportModelSource,
   type ImportLocalResult,
 } from './model-store.js';
 import { resolveModelsDir } from './settings.js';
 
 /** Sources the import dialog can pick. `path` is the escape hatch. */
-export type LibrarySourceId = 'path' | 'huggingface' | 'lmstudio' | 'ollama';
+export type LibrarySourceId = ImportModelSource;
 
 export interface LibrarySourceInfo {
   id: Exclude<LibrarySourceId, 'path'>;
@@ -62,7 +63,7 @@ function countGgufFiles(root: string): number {
       if (count >= 200) return;
       const child = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(child, depth + 1);
-      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.gguf')) count += 1;
+      else if (isGgufFileEntry(dir, entry)) count += 1;
     }
   };
   walk(root, 0);
@@ -126,6 +127,30 @@ export function resolveOllamaModelsRoot(): string | null {
   }
   const fallback = path.join(os.homedir(), '.ollama', 'models');
   return dirExists(fallback) ? fallback : null;
+}
+
+/**
+ * Which known library an on-disk path belongs to. This is the evidence used
+ * ONCE at boot for records written before `source` existed (ADR-0043); rows
+ * created now carry the source the import was made with, so a later move of a
+ * library never rewrites their history. Windows paths fold case — the same
+ * folder is routinely spelled two ways.
+ */
+export function importSourceForPath(filePath: string): ImportModelSource {
+  const fold = (p: string): string => {
+    const abs = path.resolve(p);
+    return process.platform === 'win32' ? abs.toLowerCase() : abs;
+  };
+  const under = (root: string | null): boolean => {
+    if (!root) return false;
+    const base = fold(root);
+    const prefix = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
+    return fold(filePath).startsWith(prefix);
+  };
+  if (under(resolveHuggingFaceHubRoot())) return 'huggingface';
+  if (under(resolveLmStudioRoot())) return 'lmstudio';
+  if (under(resolveOllamaModelsRoot())) return 'ollama';
+  return 'path';
 }
 
 function blobPathForDigest(modelsRoot: string, digest: string): string | null {
@@ -264,24 +289,36 @@ export function listLibrarySources(): LibrarySourceInfo[] {
 
 /**
  * Import every GGUF unit visible under a known library. `path` is refused —
- * the Path source keeps calling `importLocalModels` directly.
+ * the Path source keeps calling `importLocalModels` directly. A root that
+ * exists but holds no GGUF is a CLEAN zero-result: the probe already says
+ * "found, no models", and a background beat must not raise an error badge on
+ * a fresh install (only a missing root or real read failure is an error).
  */
 export function importFromLibrary(source: Exclude<LibrarySourceId, 'path'>): ImportLocalResult {
   if (source === 'huggingface') {
     const root = resolveHuggingFaceHubRoot();
     if (!root) return { imported: [], skipped: 0, errors: ['HuggingFace hub cache not found on this machine'] };
-    return importLocalModels(root);
+    return withoutEmptyTreeError(importLocalModels(root, 'huggingface'), root);
   }
   if (source === 'lmstudio') {
     const root = resolveLmStudioRoot();
     if (!root) return { imported: [], skipped: 0, errors: ['LM Studio library not found on this machine'] };
-    return importLocalModels(root);
+    return withoutEmptyTreeError(importLocalModels(root, 'lmstudio'), root);
   }
   const root = resolveOllamaModelsRoot();
   if (!root) return { imported: [], skipped: 0, errors: ['Ollama library not found on this machine'] };
   const entries = resolveOllamaGgufEntries(root);
-  if (entries.length === 0) {
-    return { imported: [], skipped: 0, errors: [`${root}: no GGUF models found in Ollama manifests`] };
-  }
-  return importLocalModelEntries(entries);
+  if (entries.length === 0) return { imported: [], skipped: 0, errors: [] };
+  return importLocalModelEntries(entries, 'ollama');
+}
+
+/** Fold `importLocalModels`'s "no .gguf files found" into a clean empty run.
+ *  Any other error (a read failure, a broken shard group) still surfaces. */
+function withoutEmptyTreeError(result: ImportLocalResult, root: string): ImportLocalResult {
+  const emptyTree =
+    result.imported.length === 0 &&
+    result.skipped === 0 &&
+    result.errors.length === 1 &&
+    result.errors[0] === `${root}: no .gguf files found`;
+  return emptyTree ? { imported: [], skipped: 0, errors: [] } : result;
 }

@@ -6,13 +6,21 @@
  *   llama.cpp → CPU threads + extra arguments. Its draft select is NOT here:
  *               the run page's spec block owns `localModels.runSpec`
  *               (and the draft-file field) so the list is filtered once.
- *   Strata    → pack / native / PLE / expert-profile / vision …
+ *   (packed / native / PLE / expert-profile / vision engines …)
  *               The drafting select is the same run-page block, not a second copy.
  *   <future>  → whatever its descriptor declares; this file needs no edit.
  *
  * The schema (labels, kinds, groups, required flags) comes from the backend's
  * engine catalog — the engine's own `EngineProfileSpec` — so a new engine ships
  * its form as data. Dotted keys (`vision.exe`) address nested profile objects.
+ *
+ * A field's `hint` renders as an InfoTip beside its label, never as a
+ * paragraph under the control: the drawer is an override surface, its copy
+ * explains WHY a row exists ("written into the generated config", "leave
+ * empty unless…"), and a form of one-line hints per row is tall for no
+ * gained comprehension. Syntax an operator types AGAINST stays in the label
+ * itself ("space-separated, passed through as-is"), because a tooltip cannot
+ * be read while typing.
  *
  * Deliberately NOT repeated here, because the run options already own them:
  *   ctx        → the page's context ladder (a run option overrides the profile)
@@ -22,14 +30,19 @@
  *                (ADR-0044 §4), the gateway is the only outward face
  *   port       → gateway-allocated per launch, never operator input
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FolderOpen, Loader2 } from 'lucide-react';
 import { Field, FormSection, FieldRow } from './Form';
 import { Combobox } from './Combobox';
 import { FilePickerModal } from './FilePickerModal';
+import { InfoTip } from './InfoTip';
 import { api, type LocalEngineProfileGroup, type LocalInstalledModel } from '../lib/api';
 import { engineProfileOf } from '../lib/local-profile';
 import { useI18n } from '../i18n/I18nContext';
+import { pickLocaleText } from '../lib/plugin-config';
+import type { LocalEngineText as EngineText } from '../lib/api';
+import { engineText } from '../lib/engine-text';
+import type { LocalEngineText } from '../lib/api';
 import { useToast } from './ToastProvider';
 
 /** Sentinel option value of a `customizable` select: swaps the dropdown for
@@ -40,10 +53,12 @@ const CUSTOM_VALUE = '__custom__';
  *  leftover literal `auto` is the same sentinel from a gateway that has not
  *  started sending `placeholderKey` yet. Anything else stays a literal. */
 function ghostText(
-  field: { placeholder?: string; placeholderKey?: string },
+  field: { placeholder?: string; placeholderKey?: EngineText },
   t: (key: string) => string,
+  lang: string,
 ): string | undefined {
-  if (field.placeholderKey) return t(field.placeholderKey);
+  if (typeof field.placeholderKey === 'string') return t(field.placeholderKey);
+  if (field.placeholderKey) return pickLocaleText(field.placeholderKey, lang) ?? field.placeholder ?? '';
   if (field.placeholder === 'auto') return t('localModels.runSpecAuto');
   return field.placeholder;
 }
@@ -52,8 +67,8 @@ interface Props {
   model: LocalInstalledModel;
   engine: string;
   engineName: string;
-  /** i18n key of the intro paragraph. */
-  intro: string;
+  /** Intro paragraph: i18n KEY or locale MAP (ADR-0049). */
+  intro: LocalEngineText;
   groups: LocalEngineProfileGroup[];
   onSaved: (model: LocalInstalledModel) => void;
 }
@@ -116,37 +131,98 @@ function toFormText(value: unknown): string {
   return String(value);
 }
 
+function seedFieldValues(
+  existing: Record<string, unknown>,
+  groups: LocalEngineProfileGroup[],
+): { next: FormState; custom: Record<string, boolean> } {
+  const next: FormState = {};
+  const custom: Record<string, boolean> = {};
+  for (const group of groups) {
+    for (const field of group.fields) {
+      const stored = getPath(existing, field.key);
+      // An unset field starts from the launch's default so the form shows
+      // what will run (`flashAttn` is on even when the profile omits it).
+      next[field.key] = stored === undefined || stored === null
+        ? toFormText(field.defaultValue)
+        : toFormText(stored);
+      // A stored value the dropdown does not know IS a custom path — open
+      // the typed input directly, or the pick would misread it as unset.
+      if (field.kind === 'select' && field.customizable) {
+        const value = next[field.key];
+        custom[field.key] = !!value && !(field.options ?? []).some((option) => option.value === value);
+      }
+    }
+  }
+  return { next, custom };
+}
+
 const mono: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' };
 
 export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName, intro, groups, onSaved }) => {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const i18n = { t, lang };
   const toast = useToast();
   const existing = useMemo(() => engineProfileOf(model, engine) ?? {}, [model, engine]);
-  const [form, setForm] = useState<FormState>({});
+  const existingJson = useMemo(() => JSON.stringify(existing), [existing]);
+  const targetKey = `${model.id}\0${engine}`;
+  const schemaKey = useMemo(
+    () =>
+      groups
+        .map((g) => `${g.id}:${g.fields.map((f) => `${f.key}=${f.kind}:${String(f.defaultValue ?? '')}`).join(',')}`)
+        .join('|'),
+    [groups],
+  );
+  const lastTargetKeyRef = useRef<string>(targetKey);
+  const lastSeededRef = useRef<FormState | null>(null);
+  const [form, setForm] = useState<FormState>(() => {
+    const seeded = seedFieldValues(existing, groups).next;
+    lastSeededRef.current = seeded;
+    return seeded;
+  });
   const [saving, setSaving] = useState(false);
   /** A `customizable` select currently showing its typed input, per field key. */
-  const [customMode, setCustomMode] = useState<Record<string, boolean>>({});
-  const [pathPicker, setPathPicker] = useState<null | { key: string; mode: 'dir' | 'file' }>(null);
+  const [customMode, setCustomMode] = useState<Record<string, boolean>>(() => seedFieldValues(existing, groups).custom);
+  const [pathPicker, setPathPicker] = useState<null | { key: string; mode: 'dir' | 'file'; role?: string }>(null);
 
-  // Re-seed whenever the record or the engine changes (switch model/engine, or
-  // a save round-trips).
+  // Re-seed everything when switching model or engine. Within the same
+  // model+engine, only update fields that are newly added or whose stored
+  // value actually changed — so saving a run-page capability (like vision or
+  // speculative draft) never clobbers unsaved edits in unrelated fields.
   useEffect(() => {
-    const next: FormState = {};
-    const custom: Record<string, boolean> = {};
-    for (const group of groups) {
-      for (const field of group.fields) {
-        next[field.key] = toFormText(getPath(existing, field.key));
-        // A stored value the dropdown does not know IS a custom path — open
-        // the typed input directly, or the pick would misread it as unset.
-        if (field.kind === 'select' && field.customizable) {
-          const value = next[field.key];
-          custom[field.key] = !!value && !(field.options ?? []).some((option) => option.value === value);
+    const { next, custom } = seedFieldValues(existing, groups);
+    if (lastTargetKeyRef.current !== targetKey) {
+      lastTargetKeyRef.current = targetKey;
+      lastSeededRef.current = next;
+      setForm(next);
+      setCustomMode(custom);
+      return;
+    }
+    const prevSeeded = lastSeededRef.current ?? {};
+    lastSeededRef.current = { ...prevSeeded, ...next };
+    setForm((prev) => {
+      let changed = false;
+      const merged: FormState = { ...prev };
+      for (const [key, value] of Object.entries(next)) {
+        if (!(key in merged) || !(key in prevSeeded) || value !== prevSeeded[key]) {
+          merged[key] = value;
+          changed = true;
         }
       }
-    }
-    setForm(next);
-    setCustomMode(custom);
-  }, [existing, groups]);
+      return changed ? merged : prev;
+    });
+    setCustomMode((prev) => {
+      let changed = false;
+      const merged: Record<string, boolean> = { ...prev };
+      for (const [key, value] of Object.entries(custom)) {
+        if (!(key in merged) || !(key in prevSeeded) || next[key] !== prevSeeded[key]) {
+          merged[key] = value;
+          changed = true;
+        }
+      }
+      return changed ? merged : prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey, existingJson, schemaKey]);
 
   const configured = Object.keys(existing).length > 0;
   const missingRequired = groups
@@ -193,6 +269,12 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
         toast.error(result.message || t('localModels.engineProfileSaveFailed', { engine: engineName }));
         return;
       }
+      const savedExisting = engineProfileOf(result.model, engine) ?? {};
+      const { next, custom } = seedFieldValues(savedExisting, groups);
+      lastTargetKeyRef.current = `${result.model.id}\0${engine}`;
+      lastSeededRef.current = next;
+      setForm(next);
+      setCustomMode(custom);
       toast.success(t('localModels.engineProfileSaved', { engine: engineName }));
       onSaved(result.model);
     } catch (err) {
@@ -211,6 +293,12 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
         toast.error(result.message || t('localModels.engineProfileSaveFailed', { engine: engineName }));
         return;
       }
+      const clearedExisting = engineProfileOf(result.model, engine) ?? {};
+      const { next, custom } = seedFieldValues(clearedExisting, groups);
+      lastTargetKeyRef.current = `${result.model.id}\0${engine}`;
+      lastSeededRef.current = next;
+      setForm(next);
+      setCustomMode(custom);
       toast.success(t('localModels.engineProfileCleared', { engine: engineName }));
       onSaved(result.model);
     } catch (err) {
@@ -222,123 +310,139 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.6 }}>{t(intro)}</p>
+      <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.6 }}>{engineText(intro, i18n)}</p>
 
       {groups.map((group) => {
         const rows: typeof group.fields[] = [];
         for (let i = 0; i < group.fields.length; i += 2) rows.push(group.fields.slice(i, i + 2));
         return (
-          <FormSection key={group.id} title={t(group.label)}>
+          <FormSection key={group.id} title={engineText(group.label, i18n)}>
             {rows.map((row, index) => (
               <FieldRow key={`${group.id}-${index}`} columns={row.length}>
-                {row.map((field) => (
-                  <Field key={field.key} label={t(field.label)} {...(field.hint ? { hint: t(field.hint) } : {})}>
-                    {field.kind === 'select' ? (
-                      field.customizable && customMode[field.key] ? (
-                        /* The typed override (a path discovery cannot see). The
-                           sentinel never reaches the form value — this input
-                           owns it, and "presets" swaps back to the dropdown. */
+                {row.map((field) => {
+                  const hint = field.hint ? engineText(field.hint, i18n) : undefined;
+                  const defaultText = toFormText(field.defaultValue);
+                  const hasExplicitDefault = field.kind === 'select'
+                    && defaultText !== ''
+                    && (field.options ?? []).some((option) => option.value === defaultText);
+                  return (
+                    <Field
+                      key={field.key}
+                      label={
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          {engineText(field.label, i18n)}
+                          {hint ? <InfoTip text={hint} /> : null}
+                        </span>
+                      }
+                    >
+                      {field.kind === 'select' ? (
+                        field.customizable && customMode[field.key] ? (
+                          /* The typed override (a path discovery cannot see). The
+                             sentinel never reaches the form value — this input
+                             owns it, and "presets" swaps back to the dropdown. */
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <input
+                              className="input"
+                              value={form[field.key] ?? ''}
+                              placeholder={ghostText(field, t, lang)}
+                              spellCheck={false}
+                              onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                              style={{ ...mono, flex: 1, minWidth: 0 }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ flexShrink: 0 }}
+                              onClick={() => setCustomMode((prev) => ({ ...prev, [field.key]: false }))}
+                            >
+                              {t('localModels.engineFieldPresets')}
+                            </button>
+                          </div>
+                        ) : (
+                          <Combobox
+                            options={[
+                              ...(!hasExplicitDefault ? [{ value: '', label: ghostText(field, t, lang) ?? '—' }] : []),
+                              ...(field.options ?? []).map((option) => ({
+                                value: option.value,
+                                label: option.labelKey ? (typeof option.labelKey === 'string' ? t(option.labelKey) : pickLocaleText(option.labelKey, lang) ?? '') : option.label ?? '',
+                              })),
+                              ...(field.customizable ? [{ value: CUSTOM_VALUE, label: t('localModels.engineFieldCustom') }] : []),
+                            ]}
+                            value={form[field.key] || (hasExplicitDefault ? defaultText : '')}
+                            onChange={(v) => {
+                              if (v === CUSTOM_VALUE) {
+                                setCustomMode((prev) => ({ ...prev, [field.key]: true }));
+                                return;
+                              }
+                              setForm((prev) => ({ ...prev, [field.key]: v }));
+                            }}
+                          />
+                        )
+                      ) : field.kind === 'boolean' ? (
+                        <Combobox
+                          options={[
+                            { value: '', label: t('localModels.engineFieldUnset') },
+                            { value: 'true', label: t('localModels.engineFieldOn') },
+                            { value: 'false', label: t('localModels.engineFieldOff') },
+                          ]}
+                          value={form[field.key] ?? ''}
+                          onChange={(v) => setForm((prev) => ({ ...prev, [field.key]: v }))}
+                        />
+                      ) : field.kind === 'list' ? (
+                        <input
+                          className="input"
+                          value={form[field.key] ?? ''}
+                          placeholder={ghostText(field, t, lang)}
+                          spellCheck={false}
+                          onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
+                          style={mono}
+                        />
+                      ) : field.picker ? (
                         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                           <input
                             className="input"
+                            type="text"
                             value={form[field.key] ?? ''}
-                            placeholder={ghostText(field, t)}
+                            placeholder={ghostText(field, t, lang)}
                             spellCheck={false}
                             onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                            style={{ ...mono, flex: 1, minWidth: 0 }}
+                            style={{ ...(field.mono ? mono : {}), flex: 1, minWidth: 0 }}
                           />
                           <button
                             type="button"
                             className="btn btn-sm"
-                            style={{ flexShrink: 0 }}
-                            onClick={() => setCustomMode((prev) => ({ ...prev, [field.key]: false }))}
+                            style={{ flexShrink: 0, placeContent: 'center' }}
+                            title={t('localModels.browse')}
+                            onClick={() => setPathPicker({
+                              key: field.key,
+                              mode: field.picker === 'file' ? 'file' : 'dir',
+                              ...(field.pickerRole ? { role: field.pickerRole } : {}),
+                            })}
                           >
-                            {t('localModels.engineFieldPresets')}
+                            <FolderOpen size={13} />
                           </button>
                         </div>
                       ) : (
-                        <Combobox
-                          options={[
-                            { value: '', label: ghostText(field, t) ?? '—' },
-                            ...(field.options ?? []).map((option) => ({
-                              value: option.value,
-                              label: option.labelKey ? t(option.labelKey) : option.label,
-                            })),
-                            ...(field.customizable ? [{ value: CUSTOM_VALUE, label: t('localModels.engineFieldCustom') }] : []),
-                          ]}
-                          value={form[field.key] ?? ''}
-                          onChange={(v) => {
-                            if (v === CUSTOM_VALUE) {
-                              setCustomMode((prev) => ({ ...prev, [field.key]: true }));
-                              return;
-                            }
-                            setForm((prev) => ({ ...prev, [field.key]: v }));
-                          }}
-                        />
-                      )
-                    ) : field.kind === 'boolean' ? (
-                      <Combobox
-                        options={[
-                          { value: '', label: t('localModels.engineFieldUnset') },
-                          { value: 'true', label: t('localModels.engineFieldOn') },
-                          { value: 'false', label: t('localModels.engineFieldOff') },
-                        ]}
-                        value={form[field.key] ?? ''}
-                        onChange={(v) => setForm((prev) => ({ ...prev, [field.key]: v }))}
-                      />
-                    ) : field.kind === 'list' ? (
-                      <input
-                        className="input"
-                        value={form[field.key] ?? ''}
-                        placeholder={ghostText(field, t)}
-                        spellCheck={false}
-                        onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                        style={mono}
-                      />
-                    ) : field.picker ? (
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                         <input
                           className="input"
-                          type="text"
+                          type={field.kind === 'number' ? 'number' : 'text'}
                           value={form[field.key] ?? ''}
-                          placeholder={ghostText(field, t)}
+                          placeholder={ghostText(field, t, lang)}
                           spellCheck={false}
+                          {...(field.kind === 'number'
+                            ? {
+                                ...(field.min !== undefined ? { min: field.min } : {}),
+                                ...(field.max !== undefined ? { max: field.max } : {}),
+                                ...(field.step !== undefined ? { step: field.step } : {}),
+                              }
+                            : {})}
                           onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                          style={{ ...(field.mono ? mono : {}), flex: 1, minWidth: 0 }}
+                          {...(field.mono ? { style: mono } : {})}
                         />
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, placeContent: 'center' }}
-                          title={t('localModels.browse')}
-                          onClick={() => setPathPicker({
-                            key: field.key,
-                            mode: field.picker === 'file' ? 'file' : 'dir',
-                          })}
-                        >
-                          <FolderOpen size={13} />
-                        </button>
-                      </div>
-                    ) : (
-                      <input
-                        className="input"
-                        type={field.kind === 'number' ? 'number' : 'text'}
-                        value={form[field.key] ?? ''}
-                        placeholder={ghostText(field, t)}
-                        spellCheck={false}
-                        {...(field.kind === 'number'
-                          ? {
-                              ...(field.min !== undefined ? { min: field.min } : {}),
-                              ...(field.max !== undefined ? { max: field.max } : {}),
-                              ...(field.step !== undefined ? { step: field.step } : {}),
-                            }
-                          : {})}
-                        onChange={(e) => setForm((prev) => ({ ...prev, [field.key]: e.target.value }))}
-                        {...(field.mono ? { style: mono } : {})}
-                      />
-                    )}
-                  </Field>
-                ))}
+                      )}
+                    </Field>
+                  );
+                })}
               </FieldRow>
             ))}
           </FormSection>
@@ -348,6 +452,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
       <FilePickerModal
         open={pathPicker !== null}
         mode={pathPicker?.mode ?? 'dir'}
+        role={pathPicker?.role}
         initialPath={pathPicker ? (form[pathPicker.key] || model.filePath) : ''}
         onPick={(picked) => {
           if (pathPicker) setForm((prev) => ({ ...prev, [pathPicker.key]: picked }));

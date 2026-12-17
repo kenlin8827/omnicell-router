@@ -105,7 +105,7 @@ every row keeps its own URL in `ResolvedRelease.assetUrls` and its digest in
 `ResolvedRelease.digests`, so the installer never guesses
 `releases/download/<tag>/<asset>` and never installs unverified bytes. There is
 no runtime release walk to fall back to: the table is regenerated from the
-GitHub releases API (`scripts/gen-strata-index.ts --write`) instead, so an
+GitHub releases API (`plugins/strata-engine/gen-catalog.ts --write`) instead, so an
 install reads no network at all. The control bundle is versioned independently
 of the engine (0.1.75.2 next to 0.1.73), so its companion lookup takes an exact
 engine-version archive when the release has one and the newest matching
@@ -223,10 +223,22 @@ restart never loses sight of a live server:
   load is not a server.
 - Crash auto-restart is bounded (`LOCAL_RUN_MAX_RESTARTS` = 3 per
   `LOCAL_RUN_RESTART_WINDOW_MS` = 5 min, the counter resets after stable
-  serving), and only when the run asked for it. A restart re-arms the readiness
+  serving), and only when the run asked for it. A restart re-triggers the readiness
   window (`startedAt` = now, `readyAt` cleared): the 10-minute load guard
   measures from the NEW load, or a model that had served for hours before
   crashing would be killed as "load timed out" the moment it came back.
+  Amendment (2026-12-17): an unexpected exit is any exit the operator did not
+  request — `stopLocalRun` closes the row `stopping` before killing, so even
+  exit code 0 from a serving process is a crash for restart purposes. An
+  adopted survivor has no child handle a gateway can wait on, so
+  `listLocalRuns()` polls its pid and feeds its death into the SAME
+  crash-restart policy instead of silently closing the row. A pending respawn
+  timer is cancelled by stop/delete/gateway teardown, and the dead pid is
+  cleared before respawning so a recycled pid is never acted on. When an
+  engine is a process wrapper (the llm.asm adapter), the wrapper is the watched
+  child: it propagates its engine's failure as a nonzero exit, stops its
+  engine's whole process group (backend workers included) during cleanup, and
+  survives a second termination signal while cleaning up.
 
 Ports allocate from `DEFAULT_LOCAL_RUN_PORT` (4800) upward through a
 `net.createServer` probe — never a fixed port, never a random one the console
@@ -252,6 +264,13 @@ with them. Only files this module mints are candidates — an unexpected name in
 `run-logs/` is never deleted. The run RECORD is not part of the window: it is
 the console's history (a few hundred bytes, cleared explicitly by prune /
 delete), and a transcript that aged out reads as empty rather than as a lie.
+
+An explicit per-run CLEAR (amended 2026-12-10) applies the same two-part rule
+on demand: the ring and the snapshot go TOGETHER, while the run record and its
+counters stay and the engine keeps running (a live run starts a fresh ring on
+its next line). It is confirmed in the console because the snapshot is the
+only forensic copy of a failed launch — after a clear, a restart cannot replay
+that transcript.
 Build jobs carry the same discipline inside their own registry: finished jobs
 beyond `FINISHED_JOBS_KEPT` lose both the job entry and its ring when the next
 job finishes, instead of being hidden by a list filter that never freed them.
@@ -458,7 +477,9 @@ reach the probe/apply rows. Read-side tolerance covers the interim URL-string sh
 missing label: such a row keeps its mirror and takes a host-derived chip (the hostname,
 or its leading label when the host outgrows the budget); an overlong label is truncated
 to the budget. The built-in presets are not stored: they are the product's own list, and
-only the operator's additions round-trip.
+only the operator's additions round-trip. As of 2026-12-09 the built-in list is the public
+hub, `hf-mirror.com` and `hf-mirror.net` (the latter shares the China badge — the probe,
+not the badge, decides which mirror wins).
 
 Custom rows get the same affordances as the built-ins — the latency probe endpoint
 already accepts any URL and rides the market's `egress` side, so a saved row is probed
@@ -470,7 +491,7 @@ URL-string legacy shape, and "a preset never changes the effective mirror").
 
 ## Amendment — 2026-12-06: import source switch (known libraries)
 
-The Installed-models import strip gains a source switch — **Path** (the
+The Installed-models import dialog gains a source switch — **Path** (the
 existing absolute file/folder escape hatch) / **HuggingFace** / **LM Studio**
 / **Ollama**. Product and cache sources are DISCOVERY only (never a Hub or
 runtime dial):
@@ -490,3 +511,109 @@ runtime dial):
 Pinned by `backend/tests/local/library-import.test.ts` and the
 `GET /api/admin/local-models/libraries` + `source` field on
 `POST .../models/import` routes.
+
+## Amendment — 2026-12-11: installed-row provenance and source filter
+
+Every registry row now records **where it came from** as `source`:
+`download` (the gateway's own Hub download), or the import source it was
+created with — `huggingface` (the local hub cache, which also covers Unsloth),
+`lmstudio`, `ollama`, or `path` (the operator's own file/folder). The field is
+stamped at row creation, so moving a library, renaming a folder or switching
+the import dialog's default later never rewrites the provenance of a row that
+already exists.
+
+The Installed-models page offers a **source filter** beside the status chips,
+as a `Combobox` with per-source counts, and an imported row's provenance cell
+names its library instead of a generic "Imported". The control is hidden while
+the registry spans a single source — a pure-download install gets no dead
+filter. Filtering is client-side over the loaded registry, the same plane as
+the existing search and status filters: the list is one registry read, not a
+per-filter query.
+
+The same plane carries **pagination**: the filtered list pages client-side at
+12 rows per page (selector 12 / 24 / 48), and any filter change resets to
+page 1. A page is a display slice of the one registry read — never a
+per-page server query — and the pager self-heals when a deletion or refresh
+shrinks the list under the current page. The **row list is the page's scroll
+container**: the header and filter toolbar above it and the pager below it
+stay put (the pager pinned at the pane's bottom edge, never scrolled away),
+and a page or filter change scrolls the list back to its top.
+
+Records written before the field existed are backfilled **once at boot**
+(`backfillModelSources`): a row carrying the import repo marker is classified
+by where its file currently lives (the library roots the import module
+resolves, reusing `importSourceForPath`), and every other row is a `download`.
+The pass is idempotent, and a failed write is reported without hiding rows —
+the console falls back to the repo marker for an unstamped record. Persisting
+at import time is the point: read-time inference would reclassify history
+whenever a library root moves.
+
+Pinned by `backend/tests/local/library-import.test.ts` (provenance stamped by
+each library import and by the Path import, plus the legacy-row backfill).
+
+## Amendment — 2026-12-11: the import UI is a dialog
+
+"Import local model" opens a modal (`components/Dialog.tsx`) instead of
+expanding an inline strip above the list. The source switch, library status,
+path field and Browse picker are unchanged in content and wording; only the
+container moved. Dismissal is layered: an import in flight (`closeDisabled`)
+keeps the dialog up until the request answers, and while the file-picker
+layer is open Escape closes only the picker (`closeImportDialog` yields to
+it), so a nested dismissal never loses the operator's source/selection
+state. A successful import closes the dialog and resets the form, exactly
+as the strip did.
+
+
+## Amendment — 2026-12-11: opt-in library auto-sync
+
+Known-library discovery is no longer only a manual dialog. `local-settings.json`
+carries `librarySync`, a per-source opt-in map (`huggingface` / `lmstudio` /
+`ollama`); only `true` rows are stored, so absence is off, and a source is
+scanned only while its row is on. Every beat re-reads the settings file: a
+console toggle needs no restart.
+
+The beat is ONE unref'd timer, first pass delayed 5 s after boot and every
+10 min afterwards. Sources run sequentially, never in parallel, and a source
+is skipped when its root is absent. The walk is the same bounded one the
+import dialog uses (depth ≤ 4); the library import stamps the row with its
+source, an already registered file is skipped, and nothing is copied. Known
+partial spellings
+never qualify because they do not end in `.gguf` (`*.incomplete`, Ollama's
+`sha256-…-partial`); any other file caught mid-write is reported as a
+per-file error and retried on the next beat. The scan is **add-only**: it
+removes nothing, because a file the other tool deleted may still be the
+operator's; rows stay until removed by hand. Missing roots and per-file
+errors are reported in the run result, never thrown at the caller, so the
+timer keeps its beat.
+An existing root that holds no GGUF is a clean zero-result, not an error: a
+fresh Ollama or LM Studio install must not show an error badge every beat.
+
+The HuggingFace hub cache stores snapshot files as symlinks into `blobs/`.
+The entry check therefore follows a link with `statSync` (`isGgufFileEntry`)
+instead of trusting `Dirent.isFile()`: a snapshot that resolves to a regular
+file is a model, while a broken link is false. Without this, a scan over a
+healthy cache would count zero models.
+
+`POST /api/admin/local-models/libraries/sync` runs the same pass on demand:
+`409 sync-running` while one is in flight, `400 no-sources` when nothing is
+enabled. `GET .../libraries` returns the per-source last-run fact
+(`running`, `lastRunAt`, `lastRunMs`, per-source imported/skipped/errors)
+beside the existing probe. That state is process-local and resets on
+restart; the registry is the durable truth. Enabling a source from the
+console immediately runs one scan, so the first import is visible without
+waiting for the beat.
+
+Pinned by `backend/tests/local/library-sync.test.ts`,
+`backend/tests/local/library-import.test.ts` (symlink targets) and
+`backend/tests/local/settings-route.test.ts` (`librarySync` validation).
+
+### Amendment 2026-12-15 — trailing GGUF quantization metadata
+
+The official Qwen3-0.6B Q8_0 GGUF appends `general.file_type` after its token
+arrays and chat template. The lightweight tokenizer stop is retained, but an
+explicit `GgufReadOptions.fileType` read continues through those arrays by length
+within the existing byte cap. Engine verdict scans, launch resolution and the
+engine Host SDK request this fact; the cache key includes the option and
+`META_SCAN_VERSION` advances to 21. A missing declaration stays unknown and is
+never inferred from a filename. Regression fixtures preserve the actual field
+ordering encountered during the RTX 4090 remote deployment test.

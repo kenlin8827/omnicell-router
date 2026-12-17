@@ -12,7 +12,7 @@ import {
   pluginsRoot,
   setPluginDisabled,
 } from '../../src/plugins/host.js';
-import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
+import { MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
 
 /**
  * A package refused on ENGINE compatibility (ADR-0036 §4–5). Three properties
@@ -155,5 +155,25 @@ describe('engine compatibility: a refused package at LOAD', () => {
     const cfg = getPluginConfig(ID);
     assert.ok(cfg, 'a refused row still has a readable schema');
     assert.equal(cfg.schema[0].key, 'endpoint');
+  });
+});
+
+describe('engine compatibility: the compatibility floor (ADR-0036 Amendment 5)', () => {
+  it('loads a package declaring the PREVIOUS contract — no incompatible row, no republish', async () => {
+    // Engine 3 still implements everything contract 2 could see: the new
+    // `local-engine` axis is additive and no old axis moved. Refusing an
+    // apiVersion-2 package here would turn a gateway upgrade into a
+    // mass-disable of every plugin the operator already installed.
+    assert.ok(MIN_SUPPORTED_PLUGIN_API < SUPPORTED_PLUGIN_API);
+    placePackage('1.0.0', { apiVersion: MIN_SUPPORTED_PLUGIN_API });
+
+    const loaded = await loadInstalledPlugins();
+    assert.ok(loaded.some((p) => p.id === ID), 'an old-contract package must still load');
+
+    const row = listInstalledPlugins().find((p) => p.id === ID);
+    assert.equal(row?.loaded, true);
+    assert.equal(row?.incompatible, undefined);
+    assert.notEqual(row?.disabled, true, 'the old contract is not an operator-disable state');
+    assert.ok(existsSync(join(pluginsRoot(), `${ID}.zip`)), 'bytes are untouched');
   });
 });

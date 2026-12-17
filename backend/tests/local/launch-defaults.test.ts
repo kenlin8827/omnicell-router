@@ -72,7 +72,7 @@ beforeAll(() => {
     resolveRelease: async () => ({ tag: 'v0', assets: [] }),
     runtime: {
       placement: 'engine',
-      accepts: { ngl: false, threads: false, flashAttn: false, kv: false, reasoning: false, spec: false, vision: false },
+      accepts: { ngl: false, kv: false, spec: false, vision: false },
       serves: ({ modelPath }) => (
         modelPath.endsWith('.stub')
           ? { serves: true, family: true }
@@ -126,12 +126,9 @@ describe('launchDefaults', () => {
     expect(normalizeLaunchDefaults({ ctx: 8192.9, ngl: -2, headroom: false, extraArgs: ['a', 1, 'b'] })).toEqual({
       ctx: 8192,
       ngl: -1,
-      flashAttn: true,
       kvCacheQ8: true,
-      reasoning: false,
       autoRestart: true,
       headroom: false,
-      threads: 0,
       extraArgs: ['a', 'b'],
     });
   });
@@ -153,14 +150,14 @@ describe('launchDefaults', () => {
     const started = await startLocalRun({
       modelId,
       engine: ENGINE,
-      options: { ...DEFAULT_RUN_OPTIONS, ctx: 8192, headroom: false, flashAttn: false },
+      options: { ...DEFAULT_RUN_OPTIONS, ctx: 8192, headroom: false, kvCacheQ8: false },
     });
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     const remembered = launchDefaultsFor(readInstalledModels()[modelId]!, ENGINE);
     expect(remembered?.ctx).toBe(8192);
     expect(remembered?.headroom).toBe(false);
-    expect(remembered?.flashAttn).toBe(false);
+    expect(remembered?.kvCacheQ8).toBe(false);
     stopLocalRun(started.run.id);
   });
 
@@ -201,11 +198,11 @@ describe('launchDefaults', () => {
 
     // LRU eviction: stuffing past the cap drops the least recently used tail.
     for (let i = 0; i < LAUNCH_HISTORY_MAX + 10; i++) {
-      recordLaunchHistory(modelId, ENGINE, 'cpu', { ctx: 100_000 + i, threads: 1 });
+      recordLaunchHistory(modelId, ENGINE, 'cpu', { ctx: 100_000 + i, ngl: 1 });
     }
     const capped = readInstalledModels()[modelId]!.launchHistory!;
     expect(capped.length).toBe(LAUNCH_HISTORY_MAX);
-    expect(capped.some((e) => e.ctx === 4096 && e.threads === 0)).toBe(false); // evicted
+    expect(capped.some((e) => e.ctx === 4096)).toBe(false); // evicted
     expect(capped[0]!.ctx).toBe(100_000 + LAUNCH_HISTORY_MAX + 9); // newest survives
   });
 
@@ -214,7 +211,7 @@ describe('launchDefaults', () => {
     const started = await startLocalRun({
       modelId,
       engine: ENGINE,
-      options: { ...DEFAULT_RUN_OPTIONS, ctx: 7777, threads: 4 },
+      options: { ...DEFAULT_RUN_OPTIONS, ctx: 7777, ngl: 4 },
       rememberDefaults: false,
     });
     expect(started.ok).toBe(true);
@@ -223,7 +220,7 @@ describe('launchDefaults', () => {
     // The list was already at the cap from the eviction test above — a new
     // entry evicts the LRU tail, so the length stays at LAUNCH_HISTORY_MAX.
     expect(history.length).toBe(LAUNCH_HISTORY_MAX);
-    expect(history[0]).toMatchObject({ engine: ENGINE, ctx: 7777, threads: 4 });
+    expect(history[0]).toMatchObject({ engine: ENGINE, ctx: 7777, ngl: 4 });
     stopLocalRun(started.run.id);
   });
 });

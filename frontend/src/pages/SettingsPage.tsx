@@ -1,18 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Sliders, Save, Check, Globe, Archive, Database, ShieldCheck, LogOut, ChevronDown, ChevronRight, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare } from 'lucide-react';
+import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, ChevronUp, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github, Plus, X, Gauge } from 'lucide-react';
 import { api } from '../lib/api';
 import { sortModelOptions, modelOption } from '../lib/model-options';
-import type { WebAuthConfigView } from '../lib/api';
+import type { WebAuthConfigView, GithubTokenView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Switch } from '../components/Switch';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
+import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
-import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS } from '../lib/defaults';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
+import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
 
 // UI mirror of the backend's resolveDirectivePrefix (backend/src/pipeline/
 // directives.ts) — the console must display the SAME fallback the gateway
@@ -38,6 +40,18 @@ export const SettingsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const sectionParam = searchParams.get('section');
   const [config, setConfig] = useState<any>(null);
+  // GitHub mirror list — presets + custom input append to this ordered list
+  // (strongest first); the whole list rides the header save. `mirrorDraft` is
+  // the custom-entry box only, cleared as soon as the entry is added.
+  const [mirrorDraft, setMirrorDraft] = useState('');
+  // Per-mirror probe results from the explicit test button (ADR-0048): never
+  // auto-run on load; each click re-measures every preset and enabled mirror.
+  const [mirrorProbing, setMirrorProbing] = useState(false);
+  const [mirrorProbes, setMirrorProbes] = useState<Record<string, { ok: boolean; ms: number; error?: string; code?: number }>>({});
+  // Raw text of the two outbound-identity lists — a derived value would eat
+  // the newline the operator just pressed and make the editor unusable.
+  const [ciStripText, setCiStripText] = useState('');
+  const [ciAppendText, setCiAppendText] = useState('');
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
   // Archive-policy collapsible — set-once values, collapsed by default
@@ -68,12 +82,23 @@ export const SettingsPage: React.FC = () => {
   const [waPassword, setWaPassword] = useState('');
   const [waPassword2, setWaPassword2] = useState('');
   const [waSaving, setWaSaving] = useState(false);
+  // GitHub integration credential — a neutral API secret stored by its own
+  // endpoint on the header save (the typed draft rides saveGithubToken inside
+  // handleSave; never part of the config payload; display-safe view only).
+  const [ghToken, setGhToken] = useState<GithubTokenView | null>(null);
+  const [ghTokenDraft, setGhTokenDraft] = useState('');
+  const [ghTokenSaving, setGhTokenSaving] = useState(false);
 
   useEffect(() => {
     api.getConfig().then(data => {
       setConfig(data);
+      // The migration materialises the shipped defaults on disk, so whatever
+      // is here IS what the gateway does — no hidden fallback to pre-fill.
+      setCiStripText((Array.isArray(data?.clientIdentity?.stripRequestHeaders) ? data.clientIdentity.stripRequestHeaders : []).join('\n'));
+      setCiAppendText((Array.isArray(data?.clientIdentity?.appendRequestHeaders) ? data.clientIdentity.appendRequestHeaders : []).join('\n'));
       setLoading(false);
     }).catch(console.error);
+    api.getGithubToken().then(setGhToken).catch(console.error);
     api.getWebAuthConfig().then(res => {
       setWaConfig(res.webAuth);
       setWaEnabled(res.webAuth.enabled);
@@ -171,6 +196,78 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const clearGithubToken = async () => {
+    setGhTokenSaving(true);
+    try {
+      setGhToken(await api.updateGithubToken(''));
+      setGhTokenDraft('');
+      toast.success(t('settings.savedNotice'));
+    } catch (err: any) {
+      toast.error(t('common.failed') + (err?.message || ''));
+    } finally {
+      setGhTokenSaving(false);
+    }
+  };
+
+  // Ordered GitHub mirror list (strongest first). Presets and custom entries
+  // are just UI conveniences over `config.github.mirrors`; nothing is enabled
+  // until the operator adds it, and the header save persists the whole list.
+  const ghMirrors: string[] = Array.isArray(config?.github?.mirrors)
+    ? config.github.mirrors.filter((m: unknown): m is string => typeof m === 'string')
+    : [];
+  const setGithubMirrors = (next: string[]) => {
+    setConfig((prev: any) => (prev ? { ...prev, github: { ...(prev.github ?? {}), mirrors: next } } : prev));
+  };
+  const addGithubMirror = (raw: string): boolean => {
+    const normalized = normalizeGithubMirrorInput(raw);
+    if (!normalized) {
+      toast.error(t('settings.githubMirrorsInvalid'));
+      return false;
+    }
+    if (ghMirrors.includes(normalized)) return true;
+    if (ghMirrors.length >= GITHUB_MIRRORS_MAX) {
+      toast.error(t('settings.githubMirrorsMax'));
+      return false;
+    }
+    setGithubMirrors([...ghMirrors, normalized]);
+    return true;
+  };
+  const removeGithubMirror = (url: string) => {
+    setGithubMirrors(ghMirrors.filter(m => m !== url));
+  };
+  const moveGithubMirror = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= ghMirrors.length) return;
+    const next = [...ghMirrors];
+    [next[index], next[target]] = [next[target], next[index]];
+    setGithubMirrors(next);
+  };
+  /** Server-side latency/availability probe for presets + enabled mirrors. */
+  const testGithubMirrors = async () => {
+    const targets = Array.from(new Set([...GITHUB_MIRROR_PRESETS, ...ghMirrors]));
+    setMirrorProbing(true);
+    setMirrorProbes(prev => {
+      const next = { ...prev };
+      for (const url of targets) delete next[url];
+      return next;
+    });
+    await Promise.all(targets.map(async url => {
+      try {
+        const r = await api.probeGithubMirror(url);
+        setMirrorProbes(prev => ({
+          ...prev,
+          [url]: { ok: !!r.ok, ms: r.ms ?? 0, error: r.error, code: r.code },
+        }));
+      } catch (err) {
+        setMirrorProbes(prev => ({
+          ...prev,
+          [url]: { ok: false, ms: 0, error: err instanceof Error ? err.message : 'probe failed' },
+        }));
+      }
+    }));
+    setMirrorProbing(false);
+  };
+
   const handleSave = async () => {
     if (waDirty) {
       const ok = await confirmDialog({
@@ -192,6 +289,20 @@ export const SettingsPage: React.FC = () => {
       const payload: Record<string, unknown> = { ...config };
       delete payload.webAuth;
       await api.saveConfig(payload);
+      // The GitHub token is a neutral secret in its own store (github.json),
+      // not a config key — a typed draft rides this same header save through
+      // its dedicated endpoint instead of a per-field button. An empty box
+      // means "keep current" (same contract as the HuggingFace token field).
+      const draft = ghTokenDraft.trim();
+      if (draft) {
+        setGhTokenSaving(true);
+        try {
+          setGhToken(await api.updateGithubToken(draft));
+          setGhTokenDraft('');
+        } finally {
+          setGhTokenSaving(false);
+        }
+      }
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 3000);
     } catch (err: any) {
@@ -205,10 +316,21 @@ export const SettingsPage: React.FC = () => {
 
   // The capture master (requestCapture.enabled) is the SINGLE gate: on =
   // full-chain capture everywhere, including /v1/systemone (client pair +
-  // the gateway's upstream pair, plus the L2 decision pair). Subordinate
+  // the gateway's upstream pair, plus the judge decision pair). Subordinate
   // sections render ONLY while the master is on — the off state stays a
   // single compact row.
   const captureOn = config.requestCapture?.enabled ?? false;
+  // Global thinking-level matching (ADR-0011): a serving model that does not
+  // declare the requested level is matched by this policy — for EVERY request
+  // (direct model ids included), not only auto routing. Lives here because it
+  // is gateway-wide model behavior, not an auto-only routing knob.
+  const effortFallback = config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK;
+  const effortFallbackHint =
+    effortFallback === 'up'
+      ? 'settings.effortFallbackHintUp'
+      : effortFallback === 'nearest'
+        ? 'settings.effortFallbackHintNearest'
+        : 'settings.effortFallbackHintDown';
 
   // saveConfig posts the whole config and the backend shallow-merges each
   // top-level section, so every write rebuilds the COMPLETE requestCapture
@@ -219,7 +341,7 @@ export const SettingsPage: React.FC = () => {
   const patchRequestCapture = (patch: Record<string, unknown>) => setConfig({
     ...config,
     requestCapture: {
-      retentionDays: 7,
+      retentionDays: DEFAULT_RETENTION_DAYS,
       maxTotalMB: 2048,
       maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
       maxSessionMB: 512,
@@ -239,6 +361,17 @@ export const SettingsPage: React.FC = () => {
       maxTotalMB: 1024,
       maxTurnMB: 8,
       ...(config.sessionSnapshots || {}),
+      ...patch,
+    },
+  });
+  // Outbound client identity (ClientIdentityConfig, ADR-0052). Whole-node
+  // discipline again. An empty list is written as an empty array, never
+  // omitted: there is no runtime fallback, so "strip nothing" must be a value
+  // the operator can actually save.
+  const patchClientIdentity = (patch: Record<string, unknown>) => setConfig({
+    ...config,
+    clientIdentity: {
+      ...(config.clientIdentity || {}),
       ...patch,
     },
   });
@@ -309,14 +442,6 @@ export const SettingsPage: React.FC = () => {
       setProbing(false);
     }
   };
-  // Same whole-node discipline for `responses`: the
-  // section is one flat boolean today, spread-preserve it so future keys
-  // survive a save round-trip. Restart-scoped — the surface reads it lazily
-  // once per process.
-  const patchResponses = (patch: Record<string, unknown>) => setConfig({
-    ...config,
-    responses: { ...(config.responses || {}), ...patch },
-  });
   // Same whole-node discipline for `routeEntries` (ADR-0011 experience table
   // gate) — hot-applied server-side via applyRouteEntriesConfig on every save.
   // Same whole-node discipline for `directives` (ADR-0011 escalation surface):
@@ -378,11 +503,12 @@ export const SettingsPage: React.FC = () => {
   // visible without any sticky/fixed hacks.
   const NAV = [
     { key: 'net', label: t('settings.navNet'), icon: Globe, color: 'var(--accent)' },
+    { key: 'github', label: t('settings.navGithub'), icon: Github, color: 'var(--accent)' },
     { key: 'capture', label: t('settings.navCapture'), icon: Archive, color: 'var(--accent)' },
     { key: 'snapshots', label: t('settings.navSnapshots'), icon: MessagesSquare, color: 'var(--accent)' },
-    { key: 'responses', label: t('settings.navResponses'), icon: Database, color: 'var(--accent-emerald)' },
     { key: 'defaults', label: t('settings.navDefaults'), icon: Cpu, color: 'var(--accent-violet)' },
-    { key: 'routeentries', label: t('settings.navRouteEntries'), icon: Waypoints, color: 'var(--accent-violet)' },
+    { key: 'route', label: t('settings.routingTitle'), icon: Sliders, color: 'var(--accent-violet)' },
+    { key: 'routeentries', label: t('settings.reTitle'), icon: Waypoints, color: 'var(--accent-violet)' },
     { key: 'webauth', label: t('settings.navWebAuth'), icon: ShieldCheck, color: 'var(--accent)' },
     { key: 'menu', label: t('settings.navMenu'), icon: LayoutGrid, color: 'var(--accent-violet)' },
   ];
@@ -434,7 +560,7 @@ export const SettingsPage: React.FC = () => {
 
       {/* Internal scroll region (TiersPage pattern): only the cards scroll. */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
+        <div className="settings-cards" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
           {/* Section 1: Server & Network */}
           <div id="settings-net" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -471,6 +597,227 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
+          {/* GitHub integration — anonymous mirror prefixes (ADR-0048) plus the
+              shared API token. Mirrors ride the whole-config save; the token
+              rides the same header save through its own endpoint (a typed
+              draft is flushed by handleSave; clear is its own action). */}
+          <div id="settings-github" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Github size={14} />
+              {t('settings.githubTitle')}
+            </div>
+            <div>
+              <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
+                <Waypoints size={13} />
+                {t('settings.githubMirrorsTitle')}
+                <InfoTip text={t('settings.githubMirrorsHint')} />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrors')}</label>
+                {ghMirrors.length === 0 ? (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', padding: '10px 12px', border: '1px dashed var(--divider)', borderRadius: '8px' }}>
+                    {t('settings.githubMirrorsEmpty')}
+                  </div>
+                ) : (
+                  <div className="sub-card" style={{ padding: '2px 12px' }}>
+                    {ghMirrors.map((mirror, index) => (
+                      <div
+                        key={mirror}
+                        style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '7px 0', borderTop: index === 0 ? undefined : '1px dashed var(--divider)' }}
+                      >
+                        <span style={{ width: '18px', flexShrink: 0, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>{index + 1}</span>
+                        <span title={mirror} style={{ flex: '1 1 auto', minWidth: 0, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{mirror}</span>
+                        {mirrorProbes[mirror] && (
+                          <span
+                            title={mirrorProbes[mirror].error}
+                            style={{
+                              flexShrink: 0,
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: 'var(--text-xs)',
+                              color: mirrorProbes[mirror].ok ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+                            }}
+                          >
+                            {mirrorProbes[mirror].ok ? `${mirrorProbes[mirror].ms} ms` : t('settings.githubMirrorsProbeFail')}
+                          </span>
+                        )}
+                        <button
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          disabled={index === 0}
+                          onClick={() => moveGithubMirror(index, -1)}
+                          title={t('settings.githubMirrorsMoveUp')}
+                        >
+                          <ChevronUp size={13} />
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          disabled={index === ghMirrors.length - 1}
+                          onClick={() => moveGithubMirror(index, 1)}
+                          title={t('settings.githubMirrorsMoveDown')}
+                        >
+                          <ChevronDown size={13} />
+                        </button>
+                        <button
+                          className="btn btn-sm"
+                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          onClick={() => removeGithubMirror(mirror)}
+                          title={t('settings.githubMirrorsRemove')}
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrorsPresets')}</span>
+                    <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
+                      <Gauge size={13} />
+                      <span>{mirrorProbing ? t('settings.githubMirrorsTesting') : t('settings.githubMirrorsTest')}</span>
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                    {GITHUB_MIRROR_PRESETS.map(preset => {
+                      const added = ghMirrors.includes(preset);
+                      const full = !added && ghMirrors.length >= GITHUB_MIRRORS_MAX;
+                      const probe = mirrorProbes[preset];
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className="chip"
+                          aria-pressed={added}
+                          title={probe ? (probe.ok ? preset : `${preset} — ${probe.error ?? ''}`) : added ? t('settings.githubMirrorsRemove') : preset}
+                          onClick={() => (added ? removeGithubMirror(preset) : addGithubMirror(preset))}
+                          disabled={full}
+                        >
+                          {added ? <Check size={12} /> : <Plus size={12} />}
+                          <span>{preset.replace(/^https:\/\//, '').replace(/\/$/, '')}</span>
+                          {probe && (
+                            <span style={{ marginLeft: '2px', fontWeight: 'var(--font-semibold)', color: added ? 'inherit' : probe.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
+                              {probe.ok ? `${probe.ms}ms` : '✗'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    className="input"
+                    style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
+                    spellCheck={false}
+                    placeholder={t('settings.githubMirrorsPlaceholder')}
+                    value={mirrorDraft}
+                    onChange={e => setMirrorDraft(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
+                      }
+                    }}
+                    disabled={ghMirrors.length >= GITHUB_MIRRORS_MAX}
+                  />
+                  <button
+                    className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
+                    disabled={!mirrorDraft.trim() || ghMirrors.length >= GITHUB_MIRRORS_MAX}
+                    onClick={() => {
+                      if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
+                    }}
+                  >
+                    <Plus size={13} />
+                    <span>{t('settings.githubMirrorsAdd')}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px' }}>
+              <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  {t('settings.githubTokenLabel')}
+                  <InfoTip text={t('settings.githubHint')} />
+                </span>
+                {ghToken && (
+                  <span style={{ fontWeight: 'var(--font-regular)', fontSize: 'var(--text-xs)', color: ghToken.githubTokenSet ? 'var(--accent-emerald)' : 'var(--text-dim)' }}>
+                    {ghToken.githubTokenSet
+                      ? `${t('localModels.tokenSetPrefix')} ${ghToken.githubTokenHint}` +
+                        (ghToken.githubTokenSource === 'env' ? ` (${t('localModels.sourceEnv')})` : '')
+                      : t('settings.githubTokenUnset')}
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  className="input"
+                  type="password"
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
+                  value={ghTokenDraft}
+                  onChange={e => setGhTokenDraft(e.target.value)}
+                  placeholder="ghp_..."
+                  autoComplete="new-password"
+                  disabled={ghTokenSaving}
+                />
+                {ghToken?.githubTokenSet && (
+                  <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={ghTokenSaving} onClick={() => void clearGithubToken()} title={t('localModels.tokenClear')}>
+                    {t('localModels.tokenClear')}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Section 1b: Outbound client identity (gateway-level, hot-applied) */}
+          <div id="settings-identity" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={14} />
+              {t('settings.ciTitle')}
+              <InfoTip text={t('settings.ciHint')} />
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.ciStrip')}
+                <InfoTip text={t('settings.ciStripHint')} />
+              </label>
+              <textarea
+                className="input"
+                rows={2}
+                spellCheck={false}
+                placeholder={t('settings.ciStripPlaceholder')}
+                value={ciStripText}
+                onChange={e => {
+                  setCiStripText(e.target.value);
+                  patchClientIdentity({ stripRequestHeaders: e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) });
+                }}
+                style={{ resize: 'vertical', minHeight: '48px', fontFamily: 'var(--font-mono)' }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.ciAppend')}
+                <InfoTip text={t('settings.ciAppendHint')} />
+              </label>
+              <textarea
+                className="input"
+                rows={2}
+                spellCheck={false}
+                placeholder={t('settings.ciAppendPlaceholder')}
+                value={ciAppendText}
+                onChange={e => {
+                  setCiAppendText(e.target.value);
+                  patchClientIdentity({ appendRequestHeaders: e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) });
+                }}
+                style={{ resize: 'vertical', minHeight: '48px', fontFamily: 'var(--font-mono)' }}
+              />
+            </div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+              {t('settings.ciNoFallback')}
+            </div>
+          </div>
+
           {/* Section 2: Request Capture (hot-applied — no restart needed) */}
           <div id="settings-capture" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -478,7 +825,7 @@ export const SettingsPage: React.FC = () => {
               {t('settings.capTitle')}
             </div>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-              <span>{t('settings.capEnable')}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.capEnable')}<InfoTip text={t('settings.capPrivacyHint')} /></span>
               <Switch
                 checked={config.requestCapture?.enabled ?? false}
                 onChange={v => patchRequestCapture({ enabled: v })}
@@ -512,7 +859,7 @@ export const SettingsPage: React.FC = () => {
                   // the group title above never wraps (no orphan second line).
                   <span style={{ marginLeft: 'auto', fontWeight: 'var(--font-regular)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
                     {t('settings.capPolicySummary', {
-                      days: config.requestCapture?.retentionDays ?? 7,
+                      days: config.requestCapture?.retentionDays ?? DEFAULT_RETENTION_DAYS,
                       mb: config.requestCapture?.maxTotalMB ?? 2048,
                       ses: config.requestCapture?.maxSessionMB ?? 512,
                       bytes: config.requestCapture?.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
@@ -527,8 +874,8 @@ export const SettingsPage: React.FC = () => {
                     <input
                       type="number"
                       min="1"
-                      value={config.requestCapture?.retentionDays ?? 7}
-                      onChange={e => patchRequestCapture({ retentionDays: parseInt(e.target.value) || 7 })}
+                      value={config.requestCapture?.retentionDays ?? DEFAULT_RETENTION_DAYS}
+                      onChange={e => patchRequestCapture({ retentionDays: parseInt(e.target.value) || DEFAULT_RETENTION_DAYS })}
                       className="input"
                     />
                   </div>
@@ -576,10 +923,50 @@ export const SettingsPage: React.FC = () => {
             </div>
             </>)}
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.capPrivacyHint')}
-              <br />
               {t('settings.capHotHint')}
             </div>
+          {/* Body admission caps (ADR-0008) — one inference ceiling for all wires, one admin ceiling. */}
+          <div id="settings-bodylimits" style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={13} />
+              {t('settings.bodyLimits')}
+              <InfoTip text={t('settings.bodyLimitsHint')} />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+              <div>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capGatewayBytes')}</label>
+                <input
+                  type="number"
+                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
+                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
+                  step="1"
+                  value={Math.round((config.bodyLimits?.maxBytes ?? DEFAULT_GATEWAY_MAX_BODY_BYTES) / 1048576)}
+                  onChange={e => {
+                    const mib = parseInt(e.target.value) || 0;
+                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
+                    patchBodyLimits({ maxBytes: bytes });
+                  }}
+                  className="input"
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capAdminBytes')}</label>
+                <input
+                  type="number"
+                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
+                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
+                  step="1"
+                  value={Math.round((config.bodyLimits?.adminMaxBytes ?? DEFAULT_ADMIN_MAX_BODY_BYTES) / 1048576)}
+                  onChange={e => {
+                    const mib = parseInt(e.target.value) || 0;
+                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
+                    patchBodyLimits({ adminMaxBytes: bytes });
+                  }}
+                  className="input"
+                />
+              </div>
+            </div>
+          </div>
           </div>
 
           {/* Section 2b: Session snapshots — the conversation HANDOFF plane
@@ -592,7 +979,7 @@ export const SettingsPage: React.FC = () => {
               {t('settings.snapTitle')}
             </div>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-              <span>{t('settings.snapEnable')}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.snapEnable')}<InfoTip text={t('settings.snapPrivacyHint')} /></span>
               <Switch
                 checked={config.sessionSnapshots?.enabled ?? true}
                 onChange={v => patchSessionSnapshots({ enabled: v })}
@@ -633,115 +1020,43 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.snapPrivacyHint')}
-              <br />
               {t('settings.snapHotHint')}
             </div>
           </div>
 
-          {/* Section 3: Responses wire stateful chain */}
-          <div id="settings-responses" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-emerald)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Database size={14} />
-              {t('settings.respTitle')}
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-              <span>{t('settings.respPersistEnable')}</span>
-              <Switch
-                checked={config.responses?.persist ?? false}
-                onChange={v => patchResponses({ persist: v })}
-              />
-            </label>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.respPersistHint')}
-              <br />
-              {t('settings.respRestartHint')}
-            </div>
-          </div>
-
-          {/* Body admission caps (ADR-0008) — the two numbers a 413 names. The
-              inference cap is ONE ceiling for all four wires on both transports (native
-              listener + the agent-CLI side through the ingress proxy), so it cannot
-              be set per wire; the console cap covers /api/admin/* except the two
-              upload routes, which declare larger caps of their own. MiB in the
-              field, bytes on disk; clamped server-side to BODY_LIMIT_*. */}
-          <div id="settings-bodylimits" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-emerald)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ShieldCheck size={14} />
-              {t('settings.bodyLimits')}
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
-              <div>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capGatewayBytes')}</label>
-                <input
-                  type="number"
-                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
-                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
-                  step="1"
-                  value={Math.round((config.bodyLimits?.maxBytes ?? DEFAULT_GATEWAY_MAX_BODY_BYTES) / 1048576)}
-                  onChange={e => {
-                    const mib = parseInt(e.target.value) || 0;
-                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
-                    patchBodyLimits({ maxBytes: bytes });
-                  }}
-                  className="input"
-                />
-              </div>
-              <div>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.capAdminBytes')}</label>
-                <input
-                  type="number"
-                  min={Math.ceil(BODY_LIMIT_MIN_BYTES / 1048576)}
-                  max={Math.floor(BODY_LIMIT_MAX_BYTES / 1048576)}
-                  step="1"
-                  value={Math.round((config.bodyLimits?.adminMaxBytes ?? DEFAULT_ADMIN_MAX_BODY_BYTES) / 1048576)}
-                  onChange={e => {
-                    const mib = parseInt(e.target.value) || 0;
-                    const bytes = Math.min(Math.max(Math.round(mib * 1048576), BODY_LIMIT_MIN_BYTES), BODY_LIMIT_MAX_BYTES);
-                    patchBodyLimits({ adminMaxBytes: bytes });
-                  }}
-                  className="input"
-                />
-              </div>
-            </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.bodyLimitsHint')}
-            </div>
-          </div>
-
-          <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={config.autoResyncFollowCatalogs ?? DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS}
-                onChange={(e) => setConfig({ ...config, autoResyncFollowCatalogs: e.target.checked })}
-              />
-              <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)' }}>
-                {t('settings.autoResyncFollowCatalogs')}
-              </span>
-            </label>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.autoResyncFollowCatalogsHint')}
-            </div>
-          </div>
-
-          {/* Default models — the picks the gateway itself spends on, in one
-              group: the System One protocol surface's fallback
-              (`systemone.defaultModel` — it backs /v1/systemone requests sent
-              without a model and doubles as the L2 decision layer's fallback
-              decision model when classifier.layer2.model is unset; it is a
-              protocol-surface default, NOT a routing default-model container)
-              and the console's internal translation spend
-              (`defaultModels.translation` — the `lite` alias is the tail and
-              `auto` never enters the chain unsolicited, ADR-0015). */}
+          {/* Model settings — the auto-resync switch plus the picks the
+              gateway itself spends on, in one group: the System One protocol
+              surface's fallback (`systemone.defaultModel` — it backs
+              /v1/systemone requests sent without a model and doubles as the
+              routing judge's fallback decision model when `judge.model` is
+              unset; it is a protocol-surface
+              default, NOT a routing default-model container) and the console's
+              internal translation spend (`defaultModels.translation` — the
+              `lite` alias is the tail and `auto` never enters the chain
+              unsolicited, ADR-0015). */}
           <div id="settings-defaults" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Cpu size={14} />
               {t('settings.defaultsTitle')}
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={config.autoResyncFollowCatalogs ?? DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS}
+                  onChange={(e) => setConfig({ ...config, autoResyncFollowCatalogs: e.target.checked })}
+                />
+                <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                  {t('settings.autoResyncFollowCatalogs')}
+                  <InfoTip text={t('settings.autoResyncFollowCatalogsHint')} />
+                </span>
+              </label>
+            </div>
+            <div style={{ borderTop: '1px solid var(--divider)' }} />
+            <div>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 {t('settings.sysoneModelLabel')}
+                <InfoTip text={t('settings.sysoneModelHint')} />
               </label>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -763,13 +1078,11 @@ export const SettingsPage: React.FC = () => {
                   <span>{t('settings.probeBtn')}</span>
                 </button>
               </div>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.sysoneModelHint')}
-              </div>
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 {t('settings.translationModelLabel')}
+                <InfoTip text={t('settings.translationModelHint')} />
               </label>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -791,12 +1104,74 @@ export const SettingsPage: React.FC = () => {
                   <span>{t('settings.probeBtn')}</span>
                 </button>
               </div>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.translationModelHint')}
+            </div>
+          </div>
+          {/* Routing semantics — effort fallback and the directive namespace. */}
+          <div id="settings-route" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Sliders size={14} />
+              {t('settings.routingTitle')}
+            </div>
+            <div>
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.effortFallbackLabel')}
+                <InfoTip text={t('settings.effortFallbackScope')} />
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {(['down', 'up', 'nearest'] as const).map(v => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={effortFallback === v ? 'btn btn-primary' : 'btn'}
+                    style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                    onClick={() => setConfig({ ...config, routing: { ...(config.routing || {}), effortFallback: v } })}
+                  >
+                    {t(v === 'down' ? 'settings.effortFallbackDown' : v === 'up' ? 'settings.effortFallbackUp' : 'settings.effortFallbackNearest')}
+                  </button>
+                ))}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '8px' }}>
+                <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(effortFallbackHint)}</div>
+              </div>
+            </div>
+            <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <AtSign size={13} />
+                  {t('settings.dirTitle')}
+                  <InfoTip text={`${t('settings.dirEnableHint')}\n${t('settings.dirPrefixHint')}\n${t('settings.reDirectiveHint', { prefix: directivePrefix })}`} />
+                </div>
+                <button className="btn btn-sm" onClick={() => setShowDirCheat(true)}>
+                  <BookOpen size={13} />
+                  <span>{t('settings.dirCheatBtn')}</span>
+                </button>
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                <span>{t('settings.dirEnable')}</span>
+                <Switch
+                  checked={config.directives?.enabled ?? true}
+                  onChange={v => patchDirectives({ enabled: v })}
+                />
+              </label>
+              <div>
+                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.dirPrefix')}</label>
+                <input
+                  value={config.directives?.prefix ?? DEFAULT_DIRECTIVE_PREFIX}
+                  onChange={e => patchDirectives({ prefix: e.target.value })}
+                  placeholder={DEFAULT_DIRECTIVE_PREFIX}
+                  className="input"
+                  spellCheck={false}
+                />
+                {prefixInvalid && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
+                    {t('settings.dirPrefixInvalid', { prefix: directivePrefix })}
+                  </div>
+                )}
               </div>
             </div>
           </div>
-          {/* Route experience table (routeEntries.*) — hot-applied on save. */}
+
+          {/* Route experience table (routeEntries.*) — prompt-memory facts. */}
           <div id="settings-routeentries" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Waypoints size={14} />
@@ -804,30 +1179,24 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.reEnable')}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.reEnable')}<InfoTip text={t('settings.reEnableHint')} /></span>
                 <Switch
                   checked={config.routeEntries?.enabled ?? true}
                   onChange={v => patchRouteEntries({ enabled: v })}
                 />
               </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.reEnableHint')}
-              </div>
             </div>
             <div>
               <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.reSnippet')}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.reSnippet')}<InfoTip text={t('settings.reSnippetHint')} /></span>
                 <Switch
                   checked={config.routeEntries?.snippetEnabled ?? true}
                   onChange={v => patchRouteEntries({ snippetEnabled: v })}
                 />
               </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.reSnippetHint')}
-              </div>
             </div>
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.reMaxEntries')}</label>
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>{t('settings.reMaxEntries')}<InfoTip text={t('settings.reMaxEntriesHint')} /></label>
               <input
                 type="number"
                 min="1"
@@ -835,56 +1204,8 @@ export const SettingsPage: React.FC = () => {
                 onChange={e => patchRouteEntries({ maxEntries: parseInt(e.target.value, 10) || 5000 })}
                 className="input"
               />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.reMaxEntriesHint')}
-              </div>
             </div>
           </div>
-        {/* `@ocr-*` directive namespace (directives.*) — a GLOBAL surface, not a
-            routeEntries knob: the prefix and the master switch govern EVERY
-            directive token on BOTH axes (tier + effort) and stay independent of
-            the experience table (directives work with it off). */}
-        <div id="settings-directives" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AtSign size={14} />
-              {t('settings.dirTitle')}
-            </div>
-            <button className="btn btn-sm" onClick={() => setShowDirCheat(true)}>
-              <BookOpen size={13} />
-              <span>{t('settings.dirCheatBtn')}</span>
-            </button>
-          </div>
-          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-            <span>{t('settings.dirEnable')}</span>
-            <Switch
-              checked={config.directives?.enabled ?? true}
-              onChange={v => patchDirectives({ enabled: v })}
-            />
-          </label>
-          <div>
-            <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('settings.dirPrefix')}</label>
-            <input
-              value={config.directives?.prefix ?? DEFAULT_DIRECTIVE_PREFIX}
-              onChange={e => patchDirectives({ prefix: e.target.value })}
-              placeholder={DEFAULT_DIRECTIVE_PREFIX}
-              className="input"
-              spellCheck={false}
-            />
-            {prefixInvalid && (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('settings.dirPrefixInvalid', { prefix: directivePrefix })}
-              </div>
-            )}
-          </div>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-            {t('settings.dirPrefixHint')}
-            <br />
-            {t('settings.dirEnableHint')}
-            <br />
-            {t('settings.reDirectiveHint', { prefix: directivePrefix })}
-          </div>
-        </div>
         {showDirCheat && (
           <Dialog
             title={t('settings.dirCheatTitle')}
@@ -957,6 +1278,7 @@ export const SettingsPage: React.FC = () => {
             </table>
           </Dialog>
         )}
+
         {/* Console Access (webAuth) — narrow group like the siblings; keeps a
             DEDICATED save flow (it is not hot-applied by the header save), see
             handleWebAuthSave. The dirty badge exists because a pending change
@@ -1074,7 +1396,11 @@ export const SettingsPage: React.FC = () => {
           {/* Menu & navigation. A browser-local preference (theme tier): it
               applies the moment it changes and is deliberately outside the
               config save, because nothing here reaches the gateway. */}
-          <div id="settings-menu" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          {/* The card gap separates GROUPS, so each setting's label+control+hint
+              is wrapped as one column with its own tight gap: a flat 12px stack
+              put a hint exactly as far from its own label as from the next
+              setting, so nothing read as grouped once the switch grew to 30px. */}
+          <div id="settings-menu" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <LayoutGrid size={14} />
               {t('settings.menuTitle')}
@@ -1084,7 +1410,7 @@ export const SettingsPage: React.FC = () => {
                 {t('settings.menuStyleLabel')}
               </label>
               <SegGroup
-                size="sm"
+                size="lg"
                 value={navPreference.style}
                 onChange={(value) => applyNavPreference({ style: value as NavStyleId })}
                 options={[
@@ -1098,39 +1424,45 @@ export const SettingsPage: React.FC = () => {
             </div>
             {/* Only the selected style's sub-options are rendered: a control that
                 does nothing in this style would be a puzzle, not a choice. */}
-            {navPreference.style === 'rail' && <>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.menuRailLabels')}</span>
-                <Switch
-                  checked={navPreference.railLabels}
-                  onChange={(value) => applyNavPreference({ railLabels: value })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t('settings.menuRailLabelsHint')}
+            {navPreference.style === 'rail' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.menuRailLabels')}</span>
+                  <Switch
+                    checked={navPreference.railLabels}
+                    onChange={(value) => applyNavPreference({ railLabels: value })}
+                  />
+                </label>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.menuRailLabelsHint')}
+                </div>
               </div>
-            </>}
+            )}
 
             {navPreference.style === 'flat' && <>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.menuDensity')}</span>
-                <Switch
-                  checked={navPreference.density === 'compact'}
-                  onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t('settings.menuDensityHint')}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.menuDensity')}</span>
+                  <Switch
+                    checked={navPreference.density === 'compact'}
+                    onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
+                  />
+                </label>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.menuDensityHint')}
+                </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                <span>{t('settings.menuCollapsible')}</span>
-                <Switch
-                  checked={navPreference.collapsible}
-                  onChange={(value) => applyNavPreference({ collapsible: value })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                {t('settings.menuCollapsibleHint')}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
+                  <span>{t('settings.menuCollapsible')}</span>
+                  <Switch
+                    checked={navPreference.collapsible}
+                    onChange={(value) => applyNavPreference({ collapsible: value })}
+                  />
+                </label>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  {t('settings.menuCollapsibleHint')}
+                </div>
               </div>
             </>}
 
@@ -1139,15 +1471,12 @@ export const SettingsPage: React.FC = () => {
                 rows, and hiding it is a deliberate declutter rather than the
                 first-run state. */}
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-              <span>{t('settings.menuLocalGroup')}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>{t('settings.menuLocalGroup')}<InfoTip text={t('settings.menuLocalGroupHint')} /></span>
               <Switch
                 checked={navPreference.localGroupVisible}
                 onChange={(value) => applyNavPreference({ localGroupVisible: value })}
               />
             </label>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {t('settings.menuLocalGroupHint')}
-            </div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', borderTop: '1px solid var(--divider)', paddingTop: '10px' }}>
               {t('settings.menuStorageHint')}
             </div>

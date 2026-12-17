@@ -332,7 +332,7 @@ describe('systemone capture master-OFF guard (requestCapture.enabled: false keep
       const FASTIFY_MARKER = `SYSCTL-FASTIFY-${stamp}`;
       const MITM_MARKER = `SYSCTL-MITM-${stamp}`;
       // The decision conversion is a REAL registry.execute call now (no native
-      // limb to bypass it), so every provider dials the fake upstream for
+      // path to bypass it), so every provider dials the fake upstream for
       // real — chat-dummy rides the same createServer provider-config seam
       // (test-only; production chat providers enter via registerProvider).
       const config = makeConfig(providers, models, {
@@ -451,7 +451,7 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
   // exchange (the native passthrough call), sharing the turn's trace/session.
   // (The upstream-side exclusion was lifted by the chain-completeness mandate
   // — the capture contract now reads: client+upstream exchanges captured; FinOps/trace/
-  // breaker-outcome/caching limbs still excluded.)
+  // breaker-outcome/caching branches still excluded.)
   function assertClientExchangePair(events: EventRow[], marker: string): { req: EventRow; resp: EventRow } {
     const exchange = events.filter((e) => e.eventType === 'http-exchange');
     const reqs = exchange.filter((e) => e.direction === 'client' && e.phase === 'request' && (e.wire?.requestBody ?? '').includes(marker));
@@ -478,7 +478,7 @@ describe('systemone full-chain capture opt-in (requestCapture.enabled)', () => {
 
     // Upstream side: the native passthrough POST {base}/systemone — absolute-
     // form request line (host visible), span-paired, same trace/session as
-    // the client side, provider credential redacted. No 'l2-decision' purpose:
+    // the client side, provider credential redacted. No 'judge' purpose:
     // within this surface's own turn the upstream side is unambiguous.
     const upReqs = exchange.filter((e) => e.direction === 'upstream' && e.phase === 'request' && (e.wire?.requestBody ?? '').includes(marker));
     const upResps = exchange.filter((e) => e.direction === 'upstream' && e.phase === 'response');

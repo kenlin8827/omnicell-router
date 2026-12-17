@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { FastifyRequest } from 'fastify';
 import { anthropicSurface } from '../../src/surfaces/anthropic.js';
 import { chatSurface } from '../../src/surfaces/chat.js';
-import { responsesSurface } from '../../src/surfaces/responses.js';
+import { responsesCompactSurface, responsesSurface } from '../../src/surfaces/responses.js';
 import { systemoneSurface } from '../../src/surfaces/systemone.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
 import { SURFACES, detectSurface } from '../../src/surfaces/table.js';
@@ -307,7 +307,7 @@ describe('chat surface — frozen §1.3 order', () => {
     assert.equal((send.args[1] as any).model, 'mock-1');
     const headers = send.args[2] as Record<string, string>;
     for (const key of [
-      'X-OCR-Tier', 'X-OCR-Layer', 'X-OCR-Model', 'X-OCR-Failover', 'X-OCR-Failover-Attempts',
+      'X-OCR-Tier', 'X-OCR-Routing-Source', 'X-OCR-Model', 'X-OCR-Failover', 'X-OCR-Failover-Attempts',
       'X-OCR-Failover-Path', 'X-OCR-InPlace-Retries', 'X-OCR-Breaker-State', 'X-OCR-Session-ID',
       'X-OCR-Session-Ratchet', 'X-OCR-Session-Lookup', 'X-OCR-Request-ID',
       'X-OCR-Latency-MS',
@@ -384,12 +384,13 @@ describe('chat surface — frozen §1.3 order', () => {
 });
 
 describe('surface table (step 4 contents)', () => {
-  it('SURFACES holds chat + anthropic + responses + systemone; detectSuffix routes all four', () => {
-    assert.equal(SURFACES.length, 4);
+  it('SURFACES routes chat, Anthropic, both Responses operations, and SystemOne', () => {
+    assert.equal(SURFACES.length, 5);
     assert.equal(SURFACES[0], chatSurface);
     assert.equal(SURFACES[1], anthropicSurface);
     assert.equal(SURFACES[2], responsesSurface);
-    assert.equal(SURFACES[3], systemoneSurface);
+    assert.equal(SURFACES[3], responsesCompactSurface);
+    assert.equal(SURFACES[4], systemoneSurface);
     assert.equal(detectSurface('/v1/chat/completions'), chatSurface);
     assert.equal(detectSurface('/v1/chat/completions?x=1'), chatSurface);
     assert.equal(detectSurface('/V1/Chat/Completions'), chatSurface);

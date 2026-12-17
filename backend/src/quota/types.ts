@@ -164,7 +164,7 @@ export interface QuotaProbeFailure {
 // presence ONLY), name template (pure interpolation + enumMap, plus the
 // opaque i18n identity codes enumCode/code/argPath/nameCode), a static
 // headers block, successIf (single equality), unlimited (literal or boolean
-// path), source:headers, and time parsing (sec/ms magnitude detection, ISO,
+// path), source:headers, and time parsing (sec/ms unit detection, ISO,
 // date-only strings).
 //
 // The five banned classes are rejected AT LOAD time, whole entry, never
@@ -193,7 +193,7 @@ export interface QuotaFieldSpec {
    *  (percent-used -> percent-left with invertOf 100). Clamped at 0. */
   invertOf?: number;
   /** Interpret the resolved value as a reset TIME (epoch seconds/millis by
-   *  magnitude, ISO datetime, date-only string) -> epoch ms. */
+   *  range, ISO datetime, date-only string) -> epoch ms. */
   time?: boolean;
 }
 

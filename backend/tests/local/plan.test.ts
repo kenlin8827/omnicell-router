@@ -5,7 +5,7 @@
  * are pinned here.
  */
 import { describe, expect, test } from 'bun:test';
-import { autoCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0, type PlanInput } from '../../src/local/plan.js';
+import { autoCtx, engineOwnedCtx, nglForPlan, planPlacement, KV_ELEM_Q8_0, type PlanInput } from '../../src/local/plan.js';
 import type { GgufMeta } from '../../src/local/gguf.js';
 
 const GB = 1024 ** 3;
@@ -227,5 +227,21 @@ describe('autoCtx', () => {
     const smallCtx = autoCtx(seed({ meta: small }));
     expect(wideCtx).toBeLessThan(smallCtx);
     expect(wideCtx).toBeGreaterThanOrEqual(8192);
+  });
+});
+
+describe('engineOwnedCtx', () => {
+  test('an engine without resolveCtx loads its ceiling, never the request', () => {
+    // The launch has no ctx flag to carry (Magnitude): echoing the ladder pick
+    // in /plan would show a context the run never loads (ADR-0043).
+    expect(engineOwnedCtx({}, { requested: 65536, profile: {}, meta: LLAMA32 })).toBe(32768);
+    expect(engineOwnedCtx({}, { requested: 65536, profile: {}, meta: { ...LLAMA32, maxCtx: 8192 } })).toBe(8192);
+    expect(engineOwnedCtx({}, { requested: 0, profile: {}, meta: null })).toBe(32768);
+  });
+
+  test('an engine with resolveCtx maps the request through its own hook', () => {
+    const runtime = { resolveCtx: ({ requested }: { requested: number }) => (requested > 0 ? Math.min(requested, 4096) : 2048) };
+    expect(engineOwnedCtx(runtime, { requested: 8192, profile: {}, meta: LLAMA32 })).toBe(4096);
+    expect(engineOwnedCtx(runtime, { requested: 0, profile: {}, meta: LLAMA32 })).toBe(2048);
   });
 });

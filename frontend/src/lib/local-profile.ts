@@ -1,12 +1,9 @@
 /**
  * Reading one engine's launch profile off a model record.
  *
- * ADR-0045 stores profiles per engine in `model.profiles[engineId]`. Records
- * written before it kept a single top-level `strata` field; the backend folds
- * that in on read and migrates it on the first write, but a console that is
- * merely DISPLAYING an untouched record still sees the old spelling. Doing the
- * fold here — once — is why no page or form has to know which engines are old
- * (ADR-0045: the console names no engine).
+ * ADR-0045 stores profiles per engine in `model.profiles[engineId]`. The
+ * pre-package single-engine field was re-keyed by the gateway's boot
+ * migration, so the console reads exactly one shape.
  *
  * `launchDefaults` is a SEPARATE host-owned store (last successful Start /
  * tune winner). Pages that seed the run form read it through
@@ -14,7 +11,7 @@
  */
 import type { LocalInstalledModel, LocalLaunchDefaults } from './api';
 
-/** One engine's stored profile, legacy single-engine spelling folded in. */
+/** One engine's stored profile. */
 export function engineProfileOf(
   model: LocalInstalledModel,
   engineId: string
@@ -22,9 +19,6 @@ export function engineProfileOf(
   const stored = model.profiles?.[engineId];
   if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
     return stored as Record<string, unknown>;
-  }
-  if (engineId === 'strata' && model.strata) {
-    return model.strata as unknown as Record<string, unknown>;
   }
   return null;
 }

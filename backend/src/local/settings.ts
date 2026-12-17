@@ -8,6 +8,9 @@
  * - hfEndpoint: the HuggingFace base URL (a mirror such as hf-mirror.com).
  *   Env: HF_ENDPOINT / OCR_HF_ENDPOINT; default: the public hub.
  * - hfToken: bearer token for gated repos. Env: HF_TOKEN / OCR_HF_TOKEN.
+ * GitHub API token (raises the anonymous 60/h limit) is NOT here — it is a
+ * NEUTRAL integration credential owned by `integrations/github.ts`, read by
+ * the harness, plugin market and engine releases alike (ADR-0037).
  * - modelsDir: where GGUF weights are stored; default `<ocrHome>/models`.
  *
  * `hfEndpointPresets` is the operator's own mirror list (console-only): extra
@@ -26,6 +29,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
+/**
+ * Known on-disk model libraries the background sync can watch. The ids match
+ * the import source switch (`path` is never a sync source: an operator path is
+ * a one-off choice, not a library root).
+ */
+export const LIBRARY_SYNC_SOURCE_IDS = ['huggingface', 'lmstudio', 'ollama'] as const;
+export type LibrarySyncSourceId = (typeof LIBRARY_SYNC_SOURCE_IDS)[number];
+
+/** Per-source opt-in for automatic library import. Only `true` rows are
+ *  stored — absence is the one spelling of "off", exactly like the engine
+ *  switches below. */
+export type LocalLibrarySyncSettings = Partial<Record<LibrarySyncSourceId, boolean>>;
 
 export interface LocalModelSettings {
   /** HuggingFace base URL override (mirror). Absent = env/default. */
@@ -39,11 +54,15 @@ export interface LocalModelSettings {
   hfToken?: string;
   /** GGUF storage directory override. Absent = `<ocrHome>/models`. */
   modelsDir?: string;
+  /** Python package index URL override (pip), used by pip installs the
+   *  gateway spawns (the poly-strata front-end). Absent = env PIP_INDEX_URL /
+   *  the interpreter's own pip config / public PyPI. */
+  pipIndex?: string;
   /** The egress the market's reads and downloads take (ADR-0022 / ADR-0044).
    *  Absent = `direct`. */
   egress?: LocalEgress;
   /** Engine-level setup values, per engine id (ADR-0045 §10) — optional pins
-   *  over the directories the gateway owns (Strata: workspace/dataRoot/python).
+   *  over the directories the gateway owns (workspace / dataRoot / python).
    *  Keys and values are validated by the owning engine's `setup.normalize`;
    *  this store keeps only string maps. */
   engineSetup?: Record<string, Record<string, string>>;
@@ -54,7 +73,28 @@ export interface LocalModelSettings {
    *  are stored — the flag mirrors `InstalledModel.enabled`, and absence is
    *  the one spelling of "enabled". */
   engines?: Record<string, { enabled?: boolean }>;
+  /** Operator engine preference order (`/local-settings` engine card): engine
+   *  ids, highest priority first. Listed engines lead the console catalog (the
+   *  run picker included) and are the default pick ahead of unlisted engines,
+   *  which keep the catalog order after them (ADR-0045 amendment 2026-12-13).
+   *  Absent = catalog order alone. */
+  engineOrder?: string[];
+  /** Opt-in automatic import from known model libraries (ADR-0043). A source
+   *  is watched only while its row is `true`; sync registers NEW GGUF files
+   *  in place and never removes a row whose file disappeared. */
+  librarySync?: LocalLibrarySyncSettings;
+  /** Parallel range connections per large download (ADR-0059): 1 = sequential,
+   *  2..MAX_DOWNLOAD_CONNECTIONS = split the file across that many connections.
+   *  Absent = DEFAULT_DOWNLOAD_CONNECTIONS. */
+  downloadConnections?: number;
 }
+
+/** Parallel range connections for a single-source transfer (ADR-0059). The
+ *  default is deliberately modest — a single CDN connection is often capped
+ *  around 11 MB/s while the host link allows far more, and six streams clear
+ *  that cap without hammering the origin. */
+export const DEFAULT_DOWNLOAD_CONNECTIONS = 6;
+export const MAX_DOWNLOAD_CONNECTIONS = 16;
 
 /** The market's egress: `direct` uses the runtime's own fetch, `proxy` the
  *  operator's outbound endpoint — never a third "guess" egress. */
@@ -125,7 +165,7 @@ export function readLocalModelSettings(): LocalModelSettings {
     const parsed = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return {};
     const out: LocalModelSettings = {};
-    for (const key of ['hfEndpoint', 'hfToken', 'modelsDir'] as const) {
+    for (const key of ['hfEndpoint', 'hfToken', 'modelsDir', 'pipIndex'] as const) {
       const value = parsed[key];
       if (typeof value === 'string' && value.trim()) out[key] = value.trim();
     }
@@ -166,20 +206,54 @@ export function readLocalModelSettings(): LocalModelSettings {
       }
       if (Object.keys(clean).length > 0) out.engineSetup = clean;
     }
-    // Engine console switches: a row stores an explicit boolean that DIVERGES
-    // from the engine's default state (see ENGINES_DISABLED_BY_DEFAULT). Any
-    // other value (junk, a string) reads as the default so a hand-edited file
-    // can never hide an engine by accident.
+    // Engine console switches: a row holds an explicit boolean; which value is
+    // the DIVERGENT one depends on the engine's own `enabledByDefault`, which
+    // this module cannot know (engines.ts imports settings.ts). Any other
+    // value (junk, a string) reads as the default so a hand-edited file can
+    // never hide an engine by accident.
     const engines = parsed.engines;
     if (engines && typeof engines === 'object' && !Array.isArray(engines)) {
       const clean: Record<string, { enabled?: boolean }> = {};
       for (const [engineId, blob] of Object.entries(engines as Record<string, unknown>)) {
         if (!blob || typeof blob !== 'object' || Array.isArray(blob)) continue;
         const enabled = (blob as { enabled?: unknown }).enabled;
-        if (enabled === false) clean[engineId] = { enabled: false };
-        else if (enabled === true && ENGINES_DISABLED_BY_DEFAULT.includes(engineId)) clean[engineId] = { enabled: true };
+        if (typeof enabled === 'boolean') clean[engineId] = { enabled };
       }
       if (Object.keys(clean).length > 0) out.engines = clean;
+    }
+    // Operator engine preference order: strings only, trimmed and deduped.
+    // Unknown ids are KEPT — a package engine can be unregistered for a while,
+    // and its position must survive to the reinstall; the sorter skips ids no
+    // registry row carries.
+    if (Array.isArray(parsed.engineOrder)) {
+      const order: string[] = [];
+      for (const raw of parsed.engineOrder) {
+        if (typeof raw !== 'string') continue;
+        const id = raw.trim();
+        if (id && !order.includes(id)) order.push(id);
+      }
+      if (order.length > 0) out.engineOrder = order;
+    }
+    // Library auto-sync opt-ins: only an explicit `true` turns a source on.
+    // `false`/junk read as off and are dropped on the next write, so a
+    // hand-edited file can never activate a background scan by accident.
+    const librarySync = parsed.librarySync;
+    if (librarySync && typeof librarySync === 'object' && !Array.isArray(librarySync)) {
+      const clean: LocalLibrarySyncSettings = {};
+      for (const source of LIBRARY_SYNC_SOURCE_IDS) {
+        if ((librarySync as Record<string, unknown>)[source] === true) clean[source] = true;
+      }
+      if (Object.keys(clean).length > 0) out.librarySync = clean;
+    }
+    // Parallel connections: a hand-edited junk value falls back to the default
+    // rather than breaking downloads; only a bounded integer is honoured.
+    if (
+      typeof parsed.downloadConnections === 'number' &&
+      Number.isInteger(parsed.downloadConnections) &&
+      parsed.downloadConnections >= 1 &&
+      parsed.downloadConnections <= MAX_DOWNLOAD_CONNECTIONS
+    ) {
+      out.downloadConnections = parsed.downloadConnections;
     }
     return out;
   } catch {
@@ -201,6 +275,16 @@ export function resolveHfEndpoint(): { url: string; source: SettingsSource } {
   const env = process.env.HF_ENDPOINT?.trim() || process.env.OCR_HF_ENDPOINT?.trim();
   if (env) return { url: normalizeMirrorUrl(env), source: 'env' };
   return { url: 'https://huggingface.co', source: 'default' };
+}
+
+/** Effective pip index URL (trailing slashes stripped). The origin is the
+ *  simple-index root pip expects (`--index-url`). */
+export function resolvePipIndex(): { url: string; source: SettingsSource } {
+  const stored = readLocalModelSettings().pipIndex;
+  if (stored) return { url: normalizeMirrorUrl(stored), source: 'setting' };
+  const env = process.env.PIP_INDEX_URL?.trim();
+  if (env) return { url: normalizeMirrorUrl(env), source: 'env' };
+  return { url: 'https://pypi.org/simple', source: 'default' };
 }
 
 /** Effective bearer token ('' when anonymous). */
@@ -228,26 +312,34 @@ export function resolveLocalEgress(): { egress: LocalEgress; source: 'setting' |
   return { egress: 'direct', source: 'default' };
 }
 
-/** Engines switched OFF unless the operator explicitly enables them.
- *  llm-asm is a niche combination (Linux x64 + Ampere/Blackwell NVIDIA,
- *  source-built): out of the box it costs every operator a catalog entry and
- *  a verdict pass it will almost never answer. The literal id, not the
- *  engines.ts constant — this module is imported BY engines.ts, and importing
- *  back would close a load-time cycle. */
-const ENGINES_DISABLED_BY_DEFAULT = ['llm-asm'];
-
-/** The engine's OUT-OF-BOX state: enabled, except ENGINES_DISABLED_BY_DEFAULT.
- *  The settings PUT stores a row only when the operator's choice diverges from
- *  this, so absence always reads as the default — never a stale override. */
-export function isEngineEnabledByDefault(engineId: string): boolean {
-  return !ENGINES_DISABLED_BY_DEFAULT.includes(engineId);
+/** The engine's OUT-OF-BOX state: enabled unless its `EngineDef` declares
+ *  `enabledByDefault: false` (ADR-0045 §10). Core holds no engine-id list —
+ *  the declaration travels with the engine, so a package states its own
+ *  default. The settings PUT stores a row only when the operator's choice
+ *  diverges from this, so absence always reads as the default. */
+export function isEngineEnabledByDefault(enabledByDefault = true): boolean {
+  return enabledByDefault !== false;
 }
 
 /** The per-engine console switch: a disabled engine stays registered but
- *  refuses to install/build/launch (ADR-0045 §10). Absent = the engine's
- *  default state (enabled, except ENGINES_DISABLED_BY_DEFAULT). */
-export function resolveEngineEnabled(engineId: string): boolean {
+ *  refuses to install/build/launch (ADR-0045 §10). `enabledByDefault` is the
+ *  engine's OWN declaration; a stored operator row always wins. */
+export function resolveEngineEnabled(engineId: string, enabledByDefault = true): boolean {
   const stored = readLocalModelSettings().engines?.[engineId]?.enabled;
   if (typeof stored === 'boolean') return stored;
-  return !ENGINES_DISABLED_BY_DEFAULT.includes(engineId);
+  return enabledByDefault !== false;
+}
+
+/** Effective parallel download connections (ADR-0059). */
+export function resolveDownloadConnections(): { connections: number; source: SettingsSource } {
+  const stored = readLocalModelSettings().downloadConnections;
+  if (typeof stored === 'number') return { connections: stored, source: 'setting' };
+  return { connections: DEFAULT_DOWNLOAD_CONNECTIONS, source: 'default' };
+}
+
+/** Enabled library sources, in the console's fixed order. Reads the store on
+ *  every call: the scheduler has no cached copy, so a console toggle applies
+ *  on the next tick without a gateway restart. */
+export function resolveLibrarySyncSources(settings: LocalModelSettings = readLocalModelSettings()): LibrarySyncSourceId[] {
+  return LIBRARY_SYNC_SOURCE_IDS.filter((source) => settings.librarySync?.[source] === true);
 }

@@ -18,6 +18,7 @@
      it merges into the page background. */
   --term-bg: #10161c;
   --accent: #2dd4bf;
+  --accent-blue: #60a5fa;
   --accent-glow: rgba(45, 212, 191, 0.2);
   --accent-star: #fbbf24;
   --accent-emerald: #4ade80;
@@ -67,6 +68,7 @@
      slab into a paper console. */
   --term-bg: #eef1f3;
   --accent: #0f766e;
+  --accent-blue: #1d4ed8;
   --accent-glow: rgba(15, 118, 110, 0.18);
   --accent-star: #b45309;
   --accent-emerald: #047857;
@@ -236,6 +238,392 @@ td, th {
   box-shadow: var(--card-shadow-hover);
 }
 
+/* Sessions filter strip (SessionsPage toolbar): recency chips, then the three
+   entity selectors + the free-text search, then the body-layout toggle pinned
+   right. It is a SIZE CONTAINER because the layout below is decided by the
+   STRIP's width, not the window's — the sidebar takes ~380px of a narrow
+   window, so a viewport query would switch layouts at the wrong moment.
+
+   `.session-filter-group` exists to stop the row from breaking BETWEEN the last
+   selector and the search. As loose siblings the three selectors filled the
+   first row (with ~200px left over) and the search was pushed down alone: the
+   toolbar read as two half-rows and the search box — the control people reach
+   for most — looked like an afterthought. As ONE flex item the group moves down
+   whole, and inside it the search keeps the selectors company.
+
+   Three width bands:
+   - wide (≥1100px): one row — chips | selectors + search | toggle.
+   - narrow (600–1100px): the recency chips take the whole first row, so the
+     group gets a full row of its own and the search is roomy instead of a
+     ~150px stub beside the chips; the toggle rides the group's row, right
+     aligned. Inside the group nothing wraps — the selectors shrink to their
+     110px floor first, so the search keeps its 150px.
+   - very narrow (≤600px): three pickers at their floor plus a usable search no
+     longer fit beside the toggle, so the group wraps internally — reflow beats
+     pushing a control outside the card (or under the toggle). */
+.session-filter-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 0 12px 0;
+  container-type: inline-size;
+}
+.session-filter-head {
+  flex: 0 0 auto;
+}
+.session-filter-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px 12px;
+  /* 320px base keeps the group on the SAME line as the toggle down to a ~400px
+     strip; a larger base pushes the toggle onto a row of its own, which is a
+     whole wasted line for a 67px control. */
+  flex: 1 1 320px;
+  /* The group itself may shrink below its content: the floors that matter are
+     the items' own min-widths (110 / 150), and at ≤600px the group wraps
+     instead. Without this the group's automatic minimum size (the search
+     input's intrinsic width plus three full pickers) pins it wider than the
+     panel and the search box spills outside the card. */
+  min-width: 0;
+}
+/* The selectors give way BEFORE the search does: a truncated picker label is a
+   cosmetic loss, a search box squeezed to a stub is a functional one. 110px is
+   the floor that still shows `全部客户端` + the chevron. */
+.session-filter-group > .input {
+  flex: 0 1 auto;
+  min-width: 110px;
+}
+.session-filter-search {
+  position: relative;
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 420px;
+}
+@container (max-width: 1100px) {
+  .session-filter-head {
+    flex-basis: 100%;
+  }
+}
+@container (max-width: 600px) {
+  .session-filter-group {
+    flex-wrap: wrap;
+  }
+  /* A wrapped row packs better from a 130px base: three pickers still share
+     the first row (and stretch back toward 180px when there is room) instead
+     of two pickers + a stranded third. */
+  .session-filter-group > .input {
+    flex: 1 1 130px;
+    max-width: 180px;
+    min-width: 0;
+  }
+  .session-filter-search {
+    flex: 1 1 150px;
+    min-width: 120px;
+    max-width: none;
+  }
+}
+/* Container queries are Chrome 105 / Safari 16 / Firefox 110. Without them the
+   strip would stay on its wide one-row shape at ANY width and the search would
+   be squeezed to its floor beside the chips. Approximate with viewport cuts
+   (strip ≈ window − ~380px sidebar; the sidebar collapses under ~1000px). */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1480px) {
+    .session-filter-head {
+      flex-basis: 100%;
+    }
+  }
+  @media (max-width: 980px) {
+    .session-filter-group {
+      flex-wrap: wrap;
+    }
+    .session-filter-group > .input {
+      flex: 1 1 130px;
+      max-width: 180px;
+      min-width: 0;
+    }
+    .session-filter-search {
+      flex: 1 1 150px;
+      min-width: 120px;
+      max-width: none;
+    }
+  }
+}
+
+/* The card list mirrors ScrollTable's shape: a framed box that OWNS the
+   scrolling. `.session-card-list` is the frame (border, radius, clipped
+   corners — exactly what ScrollTable's wrapper draws around its body) and
+   `.session-card-scroll` is the body inside it.
+
+   Without this the list simply grew past the panel, so the whole PAGE
+   scrolled: the scrollbar landed on the window (outside the page card) and the
+   filter strip and pager scrolled away with the rows. `overflow-x: hidden` on
+   purpose — every card row wraps (prompt breaks anywhere, meta wraps, tiles are
+   minmax(0,1fr)), so a horizontal bar here would only ever be a layout
+   accident. The body also carries `.scroll-table-viewport`, so its bar is the
+   same resting-thin / hover-fat rail the table view has. */
+.session-card-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  border: 1px solid var(--divider);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.session-card-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 10px 14px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+/* Session cards (SessionsPage card view): one full-width panel per session.
+   Same token discipline as .card — the panel is the nested-card level
+   (--bg-elev) and lifts to the hover border on hover.
+
+   The card is built around HIERARCHY, not density: identity on top (id, then
+   the prompt), one quiet meta row, then a KPI band of four headline figures.
+   Two earlier shapes failed here — stretched multi-column fact grids (half
+   the card blank, ~330px tall) and a flat strip of twelve equal-weight stats
+   (dense but with nothing for the eye to land on). */
+.session-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 14px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--card-bg);
+  transition: border-color 0.15s ease;
+  /* Size container: the 2-column fallback below answers the CARD's width, not
+     the window's (the sidebar takes a third of a narrow window). */
+  container-type: inline-size;
+}
+.session-card:hover {
+  border-color: var(--card-border-hover);
+}
+/* Subagent branches render INSIDE the parent card: one rail joins the sibling
+   child cards, and the nested panels sit on the elevated surface so the
+   hierarchy reads at a glance instead of as sibling cards offset to the right. */
+.session-card-children {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+  padding-left: 14px;
+}
+.session-card-children::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: -2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent-violet) 42%, transparent);
+  pointer-events: none;
+}
+.session-card-children > .session-card {
+  background: var(--bg-elev);
+}
+
+/* Table view tree: every row's first cell hosts vertical guide rails (one per
+   ancestor depth) that span the full cell height — padding and row rule
+   included — so adjacent sibling rows join into one continuous branch line. */
+.session-tree-cell {
+  position: relative;
+}
+.session-tree-rail {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  width: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--accent-violet) 42%, transparent);
+  pointer-events: none;
+}
+.session-card-header {
+  margin: -10px -14px 0;
+  padding: 8px 14px 7px;
+  background: var(--chip-bg);
+  border-bottom: 1px solid var(--divider);
+  border-radius: 7px 7px 0 0;
+}
+.session-card-label {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+/* KPI band: four equal columns carrying ONE headline figure each. Exactly four
+   tracks (not auto-fit) — auto-fit drops to three columns over a wide middle
+   range and strands the fourth figure alone on a second row, which is the one
+   shape this band must never take.
+
+   NO boxes and NO column rules: the figures are the loudest thing in an
+   otherwise text-only card, so a bordered well around each one read as four
+   dashboard widgets, and a hairline BETWEEN them boxed their uneven content
+   lengths (cost is one line, tokens is two) into four half-empty cells.
+   Hierarchy comes from SIZE and the amber cost — not from weight (see
+   `.session-card-tile-value`); a hairline ABOVE the band plus gaps between
+   columns is all the separation it needs.
+
+   The 720px cut is set by the LONGEST figure, not by taste: a four-column band
+   under it gives each column ~140px, and an unpriced cost (`≥ $12,345.6789`)
+   at 16px mono needs ~135px — below that the headline ellipsizes, hiding the
+   one number the tile exists for. */
+.session-card-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px 24px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+@container (max-width: 720px) {
+  .session-card-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 24px;
+  }
+}
+/* Container queries are Chrome 105 / Safari 16 / Firefox 110. Without them the
+   band would stay four columns at ANY width, so a narrow window would squeeze
+   every figure into an ellipsis. Approximate the cut with a viewport query —
+   less precise (it cannot see the sidebar), but it degrades instead of breaking. */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1180px) {
+    .session-card-tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 24px;
+    }
+  }
+  @media (max-width: 1000px) {
+    .session-card-recency-label {
+      display: none;
+    }
+  }
+}
+/* The header's non-shrinkable parts — source badge, internal badge, recency,
+   five action icons — sum to roughly 300px, and the session id is the only
+   thing that can give way (it ellipsizes down to nothing). Below ~420px of
+   CARD width that is no longer enough, and what overflows is the action row:
+   an icon pushed outside the card is unreachable, the one failure this row
+   must never have. So recency sheds its label first, then steps aside
+   entirely — the exact stamp stays in the tooltip. */
+@container (max-width: 420px) {
+  .session-card-recency-label {
+    display: none;
+  }
+}
+@container (max-width: 340px) {
+  .session-card-recency {
+    display: none;
+  }
+}
+.session-card-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.session-card-tile-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-xl);
+  /* Regular weight keeps numerical figures quiet beside the prompt and model. */
+  font-weight: var(--font-regular);
+  line-height: var(--leading-title);
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Two lines at most: a sub-line that ellipsizes on a mid-width card hides the
+   very number the reader came for, and the tiles stretch to the tallest in the
+   row anyway, so a second line costs nothing. */
+.session-card-tile-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  color: var(--text-dim);
+}
+/* Identity facts on ONE wrapping line: each fact is a dim label plus its
+   content, and the row wraps between facts rather than stretching them into
+   equal columns. */
+.session-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 22px;
+  min-width: 0;
+}
+/* The prompt is the card's CONTENT, not metadata: one step above the 12px
+   chrome around it so the first thing a reader lands on is what was asked.
+
+   NO accent bar, NO indent: a left rule plus 10px of padding made it read as a
+   QUOTE BLOCK dropped into the card rather than as the card's own title — it
+   was the one row that broke the shared left edge (id / meta / KPI labels all
+   start at the same x), and on a short prompt ("ping") the rule plus a lone
+   word looked like a stray element. Flush with everything else it reads as the
+   title it is. */
+.session-card-prompt {
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+  color: var(--text-main);
+  cursor: copy;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* Shared per-session action icons (table sticky column + card header). A real
+   <button> so keyboard focus/activation and screen-reader labels work; the
+   dim resting colour lifts to accent on hover/focus, rose for the destructive
+   delete action. */
+.session-row-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.session-row-action:hover,
+.session-row-action:focus-visible {
+  color: var(--accent);
+}
+.session-row-action-danger:hover,
+.session-row-action-danger:focus-visible {
+  color: var(--accent-rose);
+}
+/* Switch-count affordance (opens the model-switch trail): same text-button
+   treatment in both views, underline on hover. Colour is set inline (accent
+   only when switches actually happened). */
+.session-switch-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: var(--font-regular);
+}
+.session-switch-count:hover {
+  text-decoration: underline;
+}
 /* Nested card inside a .card panel (provider cards, settings blocks).
    The old inline pattern used a white overlay invisible on the white card
    surface of light themes; --bg-elev carries the theme tint. Pages must use
@@ -366,6 +754,14 @@ td, th {
   padding: 16px;
 }
 
+/* Settings cards: one hairline under every card title, so the body reads as
+   a section instead of floating directly beneath the heading. */
+.settings-cards > .sub-card > :first-child {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--divider);
+}
+
+
 /* ── Model catalog tab (ModelMarketPage, engine-catalog) ─────────────────
    ONE alignment system, in three parts, so nothing floats between gutters:
 
@@ -383,6 +779,7 @@ td, th {
 .catalog-filter-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .catalog-toolbar {
@@ -401,24 +798,92 @@ td, th {
   flex: 0 0 auto;
   font-size: var(--text-2xs);
 }
+/* Catalog SWR provenance (ADR-0056): seed vs revalidated snapshot, and the
+   newest pass failure. Sits beside the version chip; the hint text keeps the
+   row's flexible width. */
+.catalog-toolbar-swr {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.catalog-toolbar-swr[data-state='error'] {
+  color: var(--danger, #e5484d);
+}
 
 .catalog-families {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
 /* Compounds on purpose (`.form-section-card …`): the shared
    `.form-section-toggle` / `.form-section-card-body` rules sit LATER in this file,
    so equal-specificity selectors here would lose their padding to them — the
-   header would indent 16px instead of 10, and the rows would drift 24px left of
+   header would indent 16px instead of 12, and the rows would drift left of
    the family title they belong under. */
 .form-section-card .catalog-family-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 6px 16px 6px 10px;
+  gap: 10px;
+  min-height: 60px;
+  padding: 12px 16px 12px 12px;
+}
+
+/* The Hub search rows pair the full-width toggle with a source-site icon in
+   the SAME header band. The anchor cannot live inside the toggle (nested
+   interactive content is invalid and the click would fold the row on its way
+   to the browser), so it is a flex sibling: the button keeps the width, the
+   link carries the header's right cap. */
+.catalog-family-head-wrap {
+  display: flex;
+  align-items: stretch;
+  border-radius: 9px 9px 0 0;
+  transition: background 0.15s ease;
+}
+/* ONE hover band for the toggle and the source cap: painting each child on
+   its own leaves the right cap unfilled and shows a seam at the divider. */
+.catalog-family-head-wrap:hover {
+  background: var(--surface-hover);
+}
+.form-section-card .catalog-family-head-wrap .catalog-family-head {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  border-radius: 9px 0 0 0;
+}
+.form-section-card-closed .catalog-family-head-wrap .catalog-family-head {
+  border-radius: 9px 0 0 9px;
+}
+.form-section-card-closed .catalog-family-head-wrap {
+  border-radius: 9px;
+}
+.catalog-family-source {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 0 16px;
+  color: var(--text-dim);
+  border-radius: 0 9px 0 0;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.form-section-card-closed .catalog-family-source {
+  border-radius: 0 9px 9px 0;
+}
+.catalog-family-source:hover {
+  color: var(--accent);
+  background: var(--surface-hover);
+}
+/* The wrapper paints the band, so the children must not paint it again: the
+   token is translucent and a double fill would darken the toggle half. */
+.catalog-family-head-wrap .catalog-family-head:hover,
+.catalog-family-head-wrap .catalog-family-source:hover {
+  background: transparent;
+}
+.catalog-family-source:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 .catalog-chevron {
   display: inline-flex;
@@ -433,9 +898,10 @@ td, th {
 .catalog-family-title {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: var(--text-sm);
+  font-size: var(--text-base);
   font-weight: var(--font-semibold);
-  letter-spacing: var(--tracking-wide);
+  line-height: var(--leading-title);
+  letter-spacing: var(--tracking-normal);
   color: var(--text-main);
   white-space: nowrap;
   overflow: hidden;
@@ -447,54 +913,46 @@ td, th {
 .catalog-family-head .catalog-use-tags {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex: 0 0 auto;
 }
 .catalog-family-head .catalog-use-tags .badge {
   font-size: var(--text-2xs);
   line-height: var(--leading-16);
-  padding: 1px 6px;
+  padding: 2px 7px;
   white-space: nowrap;
 }
-/* The by-line takes the slack: it is the one field whose truncation loses
-   nothing an operator needs, so every header keeps one line and the count
-   stays pinned to the card's inner right edge. */
+/* The glyph inside a use-case tag: one 11px box that inherits the badge tone
+   through currentColor. Fixed so a squeezed header clips the byline instead
+   of squashing the icon out of shape. */
+.catalog-family-head .catalog-use-tags .cat-tag-icon {
+  flex: 0 0 auto;
+}
+
+/* The by-line takes the slack, so every header keeps one line and the count
+   stays pinned to the card's inner right edge. It may ellipsize under a long
+   title, but it is no longer the field a narrow header DROPS: with several labs
+   publishing one model name, the owner is what the row is being chosen by. */
 .catalog-family-by {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The layout badge is a RUN ATTRIBUTE, not a warning: it names what the engine
-   will do with these weights (pack them / read them in place / they are its own
-   format), never whether they may be installed. */
-/* Two classes on purpose: the shared `.badge` rule sits LATER in this file and
-   uppercases every badge. A layout string is a flag/arch name, so it must read as
-   written (`--compat-bf16`, `qwen35moe`). */
-.catalog-family-head .catalog-layout-badge {
-  flex: 0 0 auto;
-  font-size: var(--text-2xs);
-  line-height: var(--leading-16);
-  padding: 1px 6px;
-  font-family: var(--font-mono);
-  text-transform: none;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 320px;
-}
 /* Compatibility tag (general GGUF vs the engine's own pack) beside the family
    title. Outline badge via `badge-tone`: it is a fact about the weights, not a
-   status, and it must not compete with the layout badge's mono typeface. */
-.catalog-family-head .catalog-kind-badge {
+   status, and it must not compete with the family title. */
+
+/* The header's one optional run attribute: layout / required parts stay one
+   hover (or focus / tap) away instead of becoming a second title line. */
+.catalog-family-head-info {
+  display: inline-flex;
+  align-items: center;
   flex: 0 0 auto;
-  font-size: var(--text-2xs);
-  line-height: var(--leading-16);
-  padding: 1px 6px;
-  white-space: nowrap;
+  padding: 0 4px;
 }
 /* The warning glyph that opens a gate note: amber, never shrinkable (a squeezed
    icon reads as a bullet, which is the opposite of "something is missing"). */
@@ -534,8 +992,11 @@ td, th {
   white-space: nowrap;
 }
 .catalog-family-count {
+  /* The engine catalog has no byline: the figures take the slack and stay on
+     the card's inner right edge. */
+  margin-left: auto;
   flex: 0 0 auto;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   color: var(--text-dim);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -543,14 +1004,14 @@ td, th {
 
 /* Compound on purpose: the generic `.form-section-card-body { padding: 16px }`
    sits LATER in this file, so a bare `.catalog-family-body` would lose the
-   padding to it and the rows would drift 24px left of the family title. */
+   padding to it and the rows would drift left of the family title. */
 .form-section-card .catalog-family-body {
   display: flex;
   flex-direction: column;
-  /* Left inset = the header's indicator column (10 + 16 + 8), so the first size
+  /* Left inset = the header's indicator column (12 + 16 + 10), so the first size
      row's name lines up with the family title above it. Right matches the
      header's, so the Download buttons sit under the family's size figures. */
-  padding: 2px 16px 8px 34px;
+  padding: 4px 16px 10px 38px;
 }
 .catalog-family-about {
   font-size: var(--text-xs);
@@ -560,60 +1021,26 @@ td, th {
   padding-bottom: 4px;
 }
 
-.catalog-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 12px;
-  min-height: 44px;
-  padding: 8px;
-  /* The hover band reaches into the body's inset without moving the content. */
-  margin: 0 -8px;
-  border-radius: 8px;
-  transition: background 0.12s ease;
+/* A plain provenance label INSIDE one expanded model — curated quant codes
+   above, Hub-scan path ids below. Not a button: the two-level accordion stays
+   model → size, this only names which naming system the rows use. */
+.catalog-size-group + .catalog-size-group {
+  margin-top: 6px;
 }
-.catalog-row:hover {
-  background: var(--surface-hover);
-}
-.catalog-ident {
+.catalog-size-group-head {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-.catalog-name {
-  display: flex;
-  align-items: center;
-  gap: 6px 10px;
-  flex-wrap: wrap;
-}
-.catalog-size-name {
-  font-size: var(--text-sm);
-  font-weight: var(--font-semibold);
-  color: var(--text-main);
-}
-/* The two metrics are one flex line of their own: when a pane is too narrow
-   they wrap as a BLOCK under the name instead of leaving one badge on line two. */
-.catalog-metrics {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.catalog-action {
-  flex: 0 0 auto;
-}
-/* The action cell is ONE line: the download control, then — when a part is
-   missing — the amber note and its jump. */
-.catalog-action-line {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
+  align-items: baseline;
   gap: 8px;
-  flex-wrap: wrap;
-  min-width: 0;
+  padding: 4px 8px;
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
+.catalog-size-group-count {
+  font-variant-numeric: tabular-nums;
+}
+
 /* The size's own sentence and its provenance WRAP — never ellipsized. These
    lines carry the "why this size" and the pin (repo@commit, engine floor), so a
    clamp hides exactly the half a chooser needs; the row grows instead. */
@@ -635,153 +1062,691 @@ td, th {
   opacity: 0.95;
 }
 /* Narrow panes: the action drops under the identity instead of squeezing the
-   badges into a second line each, and the family header gives up its by-line —
-   never its refusal flag (that one explains a missing action). */
+   badges into a second line each, and the family header gives up its USE-CASE
+   TAGS before its by-line — the owner is the only thing separating two repos
+   that publish the same model name, while a tag repeats what the size ladder
+   below already proves. Never the refusal flag (that one explains a missing
+   action). */
 @media (max-width: 720px) {
-  .catalog-row {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 8px;
-  }
-  .catalog-family-by {
+  .catalog-family-head .catalog-use-tags {
     display: none;
   }
 }
 
-/* ── Installed-model row (InstalledModelsPage) ──────────────────────────
-   ONE card per row (the list is a single column). Three columns: identity ·
-   provenance · actions, with the flexible column first so every row's
-   provenance and buttons land on the SAME x — a row-scanned list reads as a
-   table, and the eye can compare size/date down the column.
-   (`minmax(0, max-content)` + `justify-content: start` packed the content
-   left, but then each row's buttons sat at a different x depending on its
-   title length; the ragged right edge read as broken.)
-   The action column is a tray of up to THREE buttons per line, wrapped in JSX;
-   it is sized by its content (see `.installed-row-actions`) so it never leaves
-   an empty band between the provenance facts and the buttons.
-   Narrow (≤1080px): provenance and actions drop under the identity, sharing
-   the text column's left margin, and all actions share one line.
-   Very narrow (≤620px): the tray goes full width. */
+/* ── Hub repo versions: the quant table ────────────────────────────────
+   The expanded search card's body: one line per GGUF version, the
+   mainstream download-page anatomy — bit class · quant + file · size ·
+   estimated speed · that size's own Download button. The footer holds the
+   extra-files picker (drafters / vision projector), never the download. */
+/* One scrollbar per view: the ladder flows inside the tab's single scrolling
+   list (a capped inner pane read as a second, competing scroller); the count
+   rides the row header above it. */
+.hf-quant-table {
+  display: flex;
+  flex-direction: column;
+}
+.hf-quant-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) 84px 112px minmax(150px, auto);
+  align-items: center;
+  column-gap: 10px;
+  min-height: 40px;
+  padding: 4px;
+  border-top: 1px solid var(--divider);
+  transition: background 0.12s ease;
+}
+.hf-quant-row:first-child {
+  border-top: none;
+}
+.hf-quant-row:hover {
+  background: var(--surface-hover);
+}
+.hf-quant-bits {
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hf-quant-ident {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.hf-quant-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hf-quant-badge {
+  flex: 0 0 auto;
+}
+/* A badge that is a real button: the PLE / shard pills open the file list.
+   Resets the browser button chrome so it still reads as the same pill. */
+.badge-btn {
+  appearance: none;
+  font-family: inherit;
+  cursor: pointer;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.badge-btn:hover {
+  background: var(--surface-hover);
+  box-shadow: inset 0 0 0 1px var(--divider);
+}
+.catalog-files-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+}
+.catalog-file-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--divider);
+  font-size: var(--text-sm);
+}
+.catalog-file-row:first-child {
+  border-top: none;
+}
+.catalog-file-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.catalog-file-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+.catalog-file-hash {
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  word-break: break-all;
+}
+.catalog-file-size {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hf-quant-file {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hf-quant-size {
+  text-align: right;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hf-quant-speed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.hf-quant-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-dim);
+}
+.hf-quant-dot[data-tone='smooth'] {
+  background: var(--accent-emerald);
+}
+.hf-quant-dot[data-tone='run'] {
+  background: var(--accent-amber);
+}
+/* Each row carries its own action; progress replaces the button in place. */
+.hf-quant-action {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+/* Repo-wide extra-files control, pinned while a long ladder scrolls past:
+   the selection applies to every size's download, so it stays reachable
+   without a second scroll. */
+.hf-quant-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px -16px 0 -34px;
+  padding: 10px 16px 10px 34px;
+  background: var(--bg-elev);
+  border-top: 1px solid var(--divider);
+}
+.hf-quant-companions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.hf-quant-total {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* ── Extra-files dialog (drafters / vision projector) ─────────────── */
+.hf-companion-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.hf-companion-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+}
+.hf-companion-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hf-companion-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-dim);
+}
+.hf-companion-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+}
+.hf-companion-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--divider);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.hf-companion-row:first-child {
+  border-top: none;
+}
+.hf-companion-row:hover {
+  background: var(--surface-hover);
+}
+.hf-companion-row input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.hf-companion-name {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hf-companion-size {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The row's trailing cell: an "on disk" badge (when the file needs no
+   transfer) beside the size it annotates. */
+.hf-companion-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+/* Narrow panes drop the speed column: the estimate is a hint, the size and
+   the action are the decisions. */
+@media (max-width: 900px) {
+  .hf-quant-row {
+    grid-template-columns: 40px minmax(0, 1fr) 84px minmax(150px, auto);
+  }
+  .hf-quant-speed {
+    display: none;
+  }
+}
+
+/* Installed models: a stable header and toolbar above the scrolling list. */
+.installed-models-card {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 16px;
+}
+.installed-models-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.installed-models-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.installed-models-storage,
+.installed-models-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.installed-models-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--divider);
+}
+.installed-models-status {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.installed-models-status .btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 8%, var(--card-bg));
+}
+.installed-models-view {
+  flex-shrink: 0;
+  padding-left: 10px;
+  border-left: 1px solid var(--divider);
+}
+.installed-models-results {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.installed-models-empty {
+  grid-column: 1 / -1;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+}
+
+.installed-models-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.installed-models-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+/* Cards fill the library at their natural height; only this grid scrolls. */
+.installed-models-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  align-items: stretch;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 2px 2px 8px;
+}
 .installed-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: 'main facts actions';
-  align-items: center;
-  gap: 16px;
-  padding: 12px 16px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr auto auto auto auto;
+  grid-template-areas: 'main' 'facts' 'details' 'engines' 'actions';
+  gap: 14px;
+  min-width: 0;
+  padding: 20px 20px 0;
+  border-radius: 14px;
+  background: var(--card-bg);
+  box-shadow: 0 2px 4px color-mix(in srgb, var(--text-main) 3%, transparent);
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.installed-row:hover,
+.installed-row:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--card-border));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--text-main) 6%, transparent);
+}
+.installed-row[data-live='true'] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border));
+}
+.installed-row[data-disabled='true'] {
+  background: var(--bg-elev);
+}
+.installed-row[data-disabled='true'] .installed-row-main {
+  opacity: 0.65;
 }
 .installed-row-main {
   grid-area: main;
   min-width: 0;
   display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.installed-row-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--bg-elev);
+}
+.installed-row-body {
+  display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+}
+.installed-row-name {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.5;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.installed-row-engines {
+  grid-area: engines;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--card-border);
+}
+.installed-row-engines .installed-row-chips {
+  margin-top: 0;
 }
 .installed-row-chips {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 2px;
-  /* The first chip is a PILL: its 8px horizontal padding pushes the visible
-     label 8px right of the column, while the "Drafts:" row below starts with
-     plain text at the column edge — so the chip row looked indented against
-     it. Pulling the strip back by exactly one pill padding lines the chip
-     LABELS up with the text lines above and below; the pill's rounded edge
-     bleeds 8px left, which is the standard way pill rows hang off a text
-     column. */
-  margin-left: -8px;
+  margin-top: 3px;
 }
-.installed-row-facts {
-  grid-area: facts;
+.installed-row-chips .badge {
+  background: var(--bg-elev);
+  border: 1px solid var(--card-border);
+  border-radius: 5px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+.installed-row-chips .badge-success {
+  background: color-mix(in srgb, var(--accent) 6%, var(--card-bg));
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--card-border));
+}
+.installed-row-details {
+  grid-area: details;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 1px;
-  text-align: right;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.installed-model-extras {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
   font-size: var(--text-2xs);
   color: var(--text-dim);
-  white-space: nowrap;
 }
-.installed-row-size {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  color: var(--text-main);
-}
-.installed-row-actions {
-  grid-area: actions;
-  /* A COLUMN of lines, sized by its CONTENT: a fixed width left a wide empty
-     band inside the column (Chinese labels are ~70px, German ~110px), and the
-     same band separated actions from the facts column. Line chunking happens in
-     JSX (three per line on a wide layout, one line when stacked), so flex-wrap
-     here would re-introduce the width-based cap that locales disagree about. */
+/* Height follows the controls and at most two preview lines. The library grid
+   equalizes cards within each row; empty previews reserve no blank slots. */
+.installed-model-extras-main {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  /* Line-to-line gap: 8px, not the 6px used BETWEEN buttons. A vertical gap is
-     compared against a 30px button height, while the horizontal one is compared
-     against 70–110px button widths, so the same 6px reads as a tight grid
-     vertically. 8px separates the wrapped line without costing height: the
-     tray stays 68px, under the ~69px the text block already occupies. */
-  gap: 8px;
-  width: max-content;
-  max-width: 100%;
-  /* Hug the row's right edge; the facts column then sits 16px away instead of
-     being pushed apart by a fixed box. */
-  justify-self: end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
 }
-.installed-row-action-line {
+.installed-model-extras-rows {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.installed-model-extras-summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  justify-content: flex-start;
-  /* Safety valve for locales whose three labels exceed the row: they wrap
-     inside their own line instead of overflowing the card. */
+  min-width: 0;
+  min-height: 20px;
+}
+.installed-model-extras-summary > :first-child { flex-shrink: 0; }
+.installed-model-extras-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.installed-model-extras-draft {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.installed-model-extras-draft:hover { color: var(--accent); }
+.installed-model-extras-main .btn {
+  min-height: 20px;
+  padding: 2px 6px;
+  gap: 4px;
+  line-height: var(--leading-tight);
+  flex-shrink: 0;
+}
+.installed-model-extras-open { color: var(--accent); }
+.installed-model-extras-add { margin-left: auto; }
+.installed-model-extras-preview { display: grid; grid-auto-rows: max(18px, 1.8em); gap: 4px; min-width: 0; }
+.installed-model-extras-preview:empty { display: none; }
+.installed-model-extras-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: max(18px, 1.8em);
+}
+.installed-model-extras-file > :first-child { flex-shrink: 0; }
+.installed-model-extras-file > :last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  font-family: var(--font-mono);
+}
+.installed-model-extras-dialog { display: grid; gap: 20px; min-width: 0; }
+.installed-model-extras-dialog h4 { margin: 0 0 10px; font-size: var(--text-sm); }
+.installed-model-extras-drafts { display: flex; flex-wrap: wrap; gap: 6px; }
+.installed-model-extras-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--divider);
+}
+.installed-model-extras-item > div { display: grid; justify-items: start; gap: 6px; flex: 1; min-width: 0; }
+.installed-model-extras-item > button { flex-shrink: 0; }
+.installed-model-extras-item-name { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.installed-model-extras-item-path { font-size: var(--text-2xs); color: var(--text-dim); overflow-wrap: anywhere; }
+.installed-row-facts {
+  grid-area: facts;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.installed-row-size {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: var(--text-base);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+.installed-row-size svg { color: var(--text-dim); }
+.installed-row-facts > :not(.installed-row-size) { grid-column: 1; }
+.installed-row-facts > a { text-decoration: none; }
+.installed-row-facts > a:hover { text-decoration: underline; }
+/* A single primary action, quieter management, and an icon-only delete. */
+.installed-row-actions {
+  grid-area: actions;
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 -20px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--divider);
+  background: color-mix(in srgb, var(--bg-elev) 50%, var(--card-bg));
 }
-/* The wrapped line is a continuation of the trio above, so it CENTERS under it:
-   a lone Pack button flushed left reads as a separate column, and the three
-   slots it continues are already a self-contained block. */
-.installed-row-action-line-wrapped {
-  justify-content: center;
+.installed-row-actions > button[title]:not(.btn-primary):not(.installed-row-remove) {
+  background: transparent;
 }
-/* Buttons keep their NATURAL width: the tray is content-sized and right
-   aligned, so a wider label grows the tray leftwards instead of padding the
-   buttons. Only the destructive action carries extra styling. */
-.installed-row-action-line > .installed-row-remove {
+.installed-row-actions > .installed-row-toggle {
+  margin-left: auto;
+}
+.installed-row-actions > .installed-row-remove {
+  color: var(--text-dim);
+  background: transparent;
+  border-color: transparent;
+  padding: 7px;
+}
+.installed-row-actions > .installed-row-remove:hover,
+.installed-row-actions > .installed-row-remove:focus-visible {
   color: var(--accent-rose);
+  border-color: color-mix(in srgb, var(--accent-rose) 25%, var(--card-border));
+  background: color-mix(in srgb, var(--accent-rose) 6%, var(--card-bg));
 }
-@media (max-width: 1080px) {
-  .installed-row {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas:
-      'main'
-      'facts'
-      'actions';
-    row-gap: 6px;
-  }
-  /* Dropped onto its own line: the three facts reflow to ONE line separated
-     by middots, so the stacked card stays compact (three extra lines made the
-     narrow card read as a paragraph). */
-  .installed-row-facts {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: flex-start;
-    text-align: left;
-    gap: 0 6px;
-  }
-  .installed-row-facts > span + span::before {
-    content: '·';
-    margin-right: 6px;
-    opacity: 0.55;
-  }
-  /* Stacked layout: the tray spans the card and its single line starts at the
-     text block's left margin, so the actions read as a footer under the row
-     (content sizing is only needed to pin the column on the wide grid). */
-  .installed-row-actions {
-    width: 100%;
-    justify-self: stretch;
-  }
+/* Shared row content keeps every action available in the comparison table. */
+.installed-table-row > td {
+  padding: 14px 12px;
+  vertical-align: middle;
+  border-bottom: 1px solid var(--divider);
+}
+.installed-table-row:hover > td {
+  background: var(--bg-elev);
+}
+.installed-table-row[data-disabled='true'] .installed-row-main {
+  opacity: 0.65;
+}
+.installed-table-row .installed-row-logo {
+  width: 32px;
+  height: 32px;
+  border: none;
+  background: transparent;
+}
+.installed-table-row .installed-row-logo img { max-width: 28px; max-height: 28px; }
+.installed-table-row .installed-row-main { gap: 10px; }
+.installed-table-row .installed-row-name { font-size: var(--text-sm); }
+.installed-table-row .installed-row-chips { margin: 0; }
+.installed-table-row .installed-row-facts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  gap: 4px;
+}
+.installed-table-row .installed-row-size { font-size: var(--text-xs); }
+.installed-table-row .installed-row-details {
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0;
+  border: none;
+}
+.installed-table-row .installed-row-actions {
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  gap: 6px;
+}
+.installed-table-row .installed-row-actions > .installed-row-toggle { margin-left: 0; }
+@media (max-width: 620px) {
+  .installed-models-card { padding: 14px; }
+  .installed-models-toolbar > :first-child { flex-basis: 100% !important; }
+  .installed-models-toolbar > [role='combobox'] { flex: 1 1 120px; min-width: 0; }
+  .installed-models-status { margin-left: 0; }
+  .installed-models-view { margin-left: auto; }
+  .installed-models-list { gap: 12px; }
+  .installed-row { padding: 16px 16px 0; gap: 12px; }
+  .installed-row-logo { width: 40px; height: 40px; border-radius: 10px; }
+  .installed-row-main { gap: 10px; }
+  .installed-row-actions { margin: 0 -16px; padding: 12px 16px; }
 }
 
 /* Provider grid cards: interactive feedback lives on the container (the card
@@ -1319,6 +2284,10 @@ details.tool-call > summary::-webkit-details-marker {
 .chip-row {
   display: flex;
   flex-wrap: wrap;
+  /* A select/input sharing the row is taller than a pill; without this the
+     chips stretched to that height instead of their own padding. Each
+     control keeps its own box, centred on the row. */
+  align-items: center;
   gap: 6px;
 }
 /* Sub-label inside a field block (e.g. the input/output column headings of
@@ -1364,10 +2333,17 @@ details.tool-call > summary::-webkit-details-marker {
   border: 1px solid var(--card-border);
   border-radius: 10px;
   background: var(--bg-elev);
-  transition: border-color 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .form-section-card:hover {
   border-color: color-mix(in srgb, var(--text-main) 22%, var(--card-border));
+}
+/* The open accordion is the page's active context: frame it in the accent so
+   the expanded card does not read as just a taller row. The extra ring keeps
+   the frame crisp without a 2px border shifting the layout. */
+.form-section-card.is-open {
+  border-color: color-mix(in srgb, var(--accent) 65%, var(--card-border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 .form-section-toggle {
   display: flex;
@@ -1508,6 +2484,20 @@ details.tool-call > summary::-webkit-details-marker {
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease, box-shadow 0.15s ease;
   /* Same elevation language as .btn — chips are buttons too. */
   box-shadow: var(--card-shadow);
+}
+/* Use-case glyph inside a filter chip: inherits the chip's state colour
+   (muted at rest, primary text when pressed) and never squeezes on a tight
+   row. */
+.cat-chip-icon {
+  flex: 0 0 auto;
+}
+/* The same fixed box for the compatibility badge's glyph. */
+.cat-kind-icon {
+  flex: 0 0 auto;
+}
+/* The featured badge's flame: same fixed box as the other badge glyphs. */
+.market-pin-icon {
+  flex: 0 0 auto;
 }
 .chip:hover {
   background: var(--btn-bg-hover);
@@ -1975,8 +2965,8 @@ input[type='number'] {
 .switch {
   appearance: none;
   -webkit-appearance: none;
-  width: 36px;
-  height: 20px;
+  width: 48px;
+  height: 30px;
   border-radius: 999px;
   background: var(--btn-bg);
   border: 1px solid var(--card-border);
@@ -1992,8 +2982,8 @@ input[type='number'] {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   background: var(--text-dim);
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease;
@@ -2007,7 +2997,7 @@ input[type='number'] {
   box-shadow: 0 0 10px var(--accent-glow);
 }
 .switch:checked::before {
-  transform: translateX(16px);
+  transform: translateX(18px);
   background: #fff;
 }
 .switch:focus-visible {
@@ -2382,6 +3372,59 @@ tbody tr.is-current,
 @keyframes ocr-flash {
   from { background: color-mix(in srgb, var(--accent) 22%, transparent); border-color: var(--accent); }
   to { background: transparent; }
+}
+
+/* ---- Live model-download progress: moving shimmer + pulsing dot ---- */
+.model-transfer-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--divider);
+  overflow: hidden;
+}
+.model-transfer-fill {
+  height: 100%;
+  border-radius: inherit;
+  transition: width 0.2s ease;
+}
+.model-transfer-shimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(100deg, transparent 25%, color-mix(in srgb, #fff 42%, transparent) 50%, transparent 75%);
+  background-size: 45% 100%;
+  background-repeat: no-repeat;
+  animation: ocr-transfer-shimmer 1.15s linear infinite;
+}
+@keyframes ocr-transfer-shimmer {
+  from { background-position: -60% 0; }
+  to { background-position: 160% 0; }
+}
+.model-transfer-live {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  animation: ocr-transfer-live 0.9s ease-in-out infinite;
+}
+@keyframes ocr-transfer-live {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.22; transform: scale(0.7); }
+}
+.model-progress-indeterminate {
+  width: 35%;
+  animation: ocr-progress-indeterminate 1.2s ease-in-out infinite alternate;
+}
+@keyframes ocr-progress-indeterminate {
+  from { margin-left: 0; }
+  to { margin-left: 65%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-transfer-shimmer { animation: none; display: none; }
+  .model-transfer-live { animation: none; opacity: 0.85; }
+  .model-progress-indeterminate { animation: none; margin-left: 32.5%; }
 }
 
 /* ---- Loading skeleton rows (CapturesPage TurnsSkeleton) ---- */

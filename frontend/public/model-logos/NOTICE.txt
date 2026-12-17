@@ -1,0 +1,119 @@
+Model-family logos in this directory come from two sources, one per family id
+declared in frontend/src/lib/model-families.ts:
+
+LobeHub icon project — pinned at @lobehub/icons-static-svg 1.102.0 and fetched
+by scripts/fetch-model-logos.ts:
+
+  qwen.svg      ← qwen-color.svg
+  deepseek.svg  ← deepseek-color.svg
+  llama.svg     ← meta-color.svg
+  gemma.svg     ← gemma-color.svg
+  mistral.svg   ← mistral-color.svg
+  phi.svg       ← microsoft-color.svg
+  glm.svg       ← zai.svg
+  kimi.svg      ← kimi-color.svg
+  minimax.svg   ← minimax-color.svg
+  gpt-oss.svg   ← openai.svg
+  nemotron.svg  ← nvidia-color.svg
+  granite.svg   ← ibm.svg
+  liquid.svg    ← liquid.svg
+  hunyuan.svg   ← hunyuan-color.svg
+  ling.svg      ← ling-color.svg
+  smollm.svg    ← huggingface-color.svg
+  yi.svg        ← yi-color.svg
+  internlm.svg  ← internlm-color.svg
+  baichuan.svg  ← baichuan-color.svg
+  ernie.svg     ← baidu-color.svg
+  olmo.svg      ← ai2-color.svg
+  falcon.svg    ← tii-color.svg
+  cohere.svg    ← cohere-color.svg
+  dbrx.svg      ← dbrx-color.svg
+  jamba.svg     ← ai21.svg
+  exaone.svg    ← lg-color.svg
+  solar.svg     ← upstage-color.svg
+  stepfun.svg   ← stepfun-color.svg
+  seed.svg      ← bytedance-color.svg
+  stablelm.svg  ← stability-color.svg
+  rwkv.svg      ← rwkv-color.svg
+  arctic.svg    ← snowflake-color.svg
+  megrez.svg    ← infinigence-color.svg
+  grok.svg      ← grok.svg
+  reka.svg      ← reka.svg
+  arcee.svg     ← arcee.svg
+  rnj.svg       ← essentialai.svg
+  cerebras.svg  ← cerebras.svg
+  pangu.svg     ← huawei.svg
+  mimo.svg      ← xiaomimimo.svg
+  longcat.svg   ← longcat.svg
+  dots.svg      ← dotsstudio.svg
+  skywork.svg   ← skywork.svg
+  codegeex.svg  ← codegeex.svg
+  redpajama.svg ← together.svg
+  molmo.svg     ← ai2-color.svg
+  opt.svg       ← meta-color.svg
+  openelm.svg   ← apple.svg
+  index.svg     ← bilibiliindex.svg
+  gpt2.svg      ← openai.svg
+
+Vendored family artwork — not from LobeHub; checked in so the family never
+falls back to a monogram:
+
+  inkling.svg   ← Thinking Machines Lab, Inkling family artwork (shapes-only
+                  hero illustration, retrieved 2026-12-11)
+                  https://thinkingmachines.ai/inkling/
+  minicpm.svg   ← OpenBMB MiniCPM-V favicon (official MiniCPM mark, retrieved
+                  2026-12-11)
+                  https://github.com/OpenBMB/MiniCPM-V/blob/main/web_demos/minicpm-o_2.6/web_server/public/favicon.svg
+                  © OpenBMB. Apache-2.0 repository.
+  starcoder.svg ← BigCode project logo (flower mark, retrieved 2026-12-11)
+                  https://www.bigcode-project.org/logo.png
+                  © BigCode (Hugging Face / ServiceNow collaboration).
+  pythia.svg    ← EleutherAI mark (symbol path from the official wordmark SVG,
+  gptneox.svg     retrieved 2026-12-11)
+                  https://www.eleuther.ai/assets/eleutherai-logo.svg
+                  © EleutherAI.
+  bloom.svg     ← BLOOM flower pair from the official BLOOM announcement
+                  thumbnail, cropped to the flowers (retrieved 2026-12-11)
+                  https://github.com/huggingface/blog/blob/main/assets/86_bloom/thumbnail.png
+                  © BigScience Workshop.
+  mpt.svg       ← MosaicML "M" mark from the Composer project logo, cropped
+                  to the mark (retrieved 2026-12-11)
+                  https://github.com/mosaicml/composer/blob/main/docs/source/_static/logo-light-mode.png
+                  © MosaicML / Databricks.
+  gptj.svg      ← EleutherAI mark (same wordmark source as pythia.svg,
+                  retrieved 2026-12-11)
+                  https://www.eleuther.ai/assets/eleutherai-logo.svg
+                  © EleutherAI.
+
+  © Thinking Machines Lab. Bundled unmodified, solely to identify the Inkling
+  model family; no affiliation with, or endorsement by, Thinking Machines Lab
+  is implied.
+
+Source (LobeHub set): https://github.com/lobehub/lobe-icons
+License (LobeHub set): MIT
+
+The marks are trademarks of their respective owners. They are bundled only to
+identify the model family a local file belongs to; no affiliation with, or
+endorsement by, the trademark owners is implied.
+
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

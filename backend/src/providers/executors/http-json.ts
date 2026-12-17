@@ -69,6 +69,8 @@ export async function postProviderJson(options: {
   label: string;
   timeoutMs: number;
   upstreamEventContext?: UpstreamEventContext;
+  /** Client abort signal (client disconnect → cancel upstream). Merged into the internal timeout controller. */
+  signal?: AbortSignal;
 }): Promise<unknown> {
   const { url, headers, payload, model, provider, label, upstreamEventContext } = options;
   const body = JSON.stringify(payload);
@@ -81,6 +83,12 @@ export async function postProviderJson(options: {
     proxy: resolveProxyUrl(url, { provider, model: model.id }),
   });
   const controller = new AbortController();
+  // The client's abort cancels the dial the same way a timeout does: closing
+  // the connection is the API-level cancel that stops provider-side generation.
+  if (options.signal) {
+    if (options.signal.aborted) controller.abort();
+    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs);
   try {
     const res = await withUpstreamFailureGuard(

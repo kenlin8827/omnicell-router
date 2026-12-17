@@ -2,6 +2,7 @@ import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import type { StreamRelay, StreamRoutingFacts } from '../utils/stream-relay.js';
 import { buildChatOcrHeaders, buildChatOcrRoutingHeaders, buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfacePathContext, TransportContext } from './types.js';
+import { ClientAbortedError } from '../resilience/error-classifier.js';
 import { streamingPosture } from '../pipeline/streaming-posture.js';
 
 /** Preserve synchronous sinks while serializing writes when the transport applies backpressure. */
@@ -88,7 +89,7 @@ export async function runChatSurface(
     );
     return;
   }
-  const wantsStream = clientStreamMode === 'always' ? true : request.stream === true;
+  const wantsStream = !surface.bufferedOnly && (clientStreamMode === 'always' || request.stream === true);
 
   // 5b. Streaming relay — offered when the response is SSE AND the surface
   //    can frame an upstream chunk one-for-one. A surface with `afterResult`
@@ -160,6 +161,11 @@ export async function runChatSurface(
         // Sticky variant for the snapshot plane (ADR-0040): "the client left at
         // some point during this turn" — still true after the upstream drained.
         ...(t.didClientLeave ? { didClientLeave: () => t.didClientLeave!() } : {}),
+        // Client-abort signal (transport-owned controller): aborted = the
+        // orchestrator cancels the upstream dial instead of draining it, so
+        // provider-side generation stops and the spend stops with it. Absent
+        // for transports that offer no signal (legacy drain behavior).
+        ...(t.clientAbortSignal?.() ? { signal: t.clientAbortSignal!() } : {}),
         ...t.captureProcessContext(),
       },
       relay
@@ -215,7 +221,11 @@ export async function runChatSurface(
     if (streamed) {
       // Headers are committed. Do not send a second HTTP response or retry;
       // report the failure in-band when the wire supports it, then close.
-      t.logError(err, 'Streamed chat execution failed after the first byte');
+      // A client abort is client state, not an execution failure — a routine
+      // hang-up must not surface as an operator-visible ERROR with stack.
+      if (!(err instanceof ClientAbortedError)) {
+        t.logError(err, 'Streamed chat execution failed after the first byte');
+      }
       try {
         if (surface.streamError && !t.isClientGone()) {
           const frame = surface.streamError(err);
@@ -229,8 +239,12 @@ export async function runChatSurface(
       return;
     }
     // Execution failure: log loudly, map through the surface's own error
-    // policy, one terminal JSON send.
-    t.logError(err, 'Chat completion execution failed');
+    // policy, one terminal JSON send — except a client abort, which is the
+    // client's own departure, not a failed execution (the socket is usually
+    // already gone; the JSON send is unreachable noise).
+    if (!(err instanceof ClientAbortedError)) {
+      t.logError(err, 'Chat completion execution failed');
+    }
     const mapped = surface.executionError(err);
     t.sendJson(mapped.status, mapped.body);
   }

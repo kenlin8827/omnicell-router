@@ -100,7 +100,7 @@ const pool = new Map<string, PoolEntry>();
  * Without it a burst of first requests for one host opens one TLS session
  * each: every acquire misses the empty pool, and the last `pool.set` overwrites
  * the earlier entries. Those orphans are then unreachable (`releaseStream`
- * cannot match them, so no idle close is armed) — an fd/session leak per burst,
+ * cannot match them, so no idle close is set) — an fd/session leak per burst,
  * plus a TLS handshake per request instead of per session.
  */
 const pending = new Map<string, Promise<http2.ClientHttp2Session | null>>();
@@ -315,7 +315,7 @@ function acquireSession(
   return promise;
 }
 
-/** Decrement the session's live-stream count; arm the idle close at zero. */
+/** Decrement the session's live-stream count; set the idle close at zero. */
 function releaseStream(key: string, session: http2.ClientHttp2Session): void {
   const entry = pool.get(key);
   if (!entry || entry.session !== session) {

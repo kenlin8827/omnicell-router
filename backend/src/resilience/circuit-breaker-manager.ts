@@ -517,9 +517,9 @@ export class CircuitBreakerManager {
    *
    * Usually that prefix is the probe target itself. When the target never
    * failed (the representative-credential pick for a model-scope trip) there
-   * is no tuple to recover — the trial belongs to the model's armed (due)
+   * is no tuple to recover — the trial belongs to the model's active (due)
    * tuple, and the outcome closes THAT one, otherwise a successful probe
-   * would leave the armed breaker HALF_OPEN forever (slot never released,
+   * would leave the active breaker HALF_OPEN forever (slot never released,
    * outcome recorded on a tuple that holds no trial).
    */
   public acquireProbeTrial(
@@ -532,7 +532,7 @@ export class CircuitBreakerManager {
       // recovery (HALF_OPEN / OPEN with an expired cooldown). A CLOSED own
       // tuple must NOT swallow the trial: the probe would execute against the
       // representative credential but record its outcome on the healthy
-      // representative's ladder, leaving the model's ARMED tuple HALF_OPEN
+      // representative's ladder, leaving the model's ACTIVE tuple HALF_OPEN
       // forever (slot never consumed there, verdict never delivered there).
       const ownSnap = own.breaker.getSnapshot();
       const ownDue =
@@ -546,7 +546,7 @@ export class CircuitBreakerManager {
         return own.breaker.canExecute().allowed ? { recordPrefix: keyHashPrefix } : undefined;
       }
       // Own tuple healthy — the trial belongs to whichever model tuple is
-      // armed, resolved by the scan below.
+      // active, resolved by the scan below.
     }
     for (const tuple of this.tuples.values()) {
       if (tuple.modelId !== modelId) continue;
@@ -556,7 +556,7 @@ export class CircuitBreakerManager {
       const due = snap.state === 'HALF_OPEN' || (snap.state === 'OPEN' && snap.remainingCooldownMs <= 0);
       if (!due) continue;
       // Mirror planProbes' SUSPECT rule: a SUSPECT credential must be
-      // reconnected, not probed — arming its tuple here would burn the one
+      // reconnected, not probed — activating its tuple here would burn the one
       // HALF_OPEN trial slot a cycle offers on a target the plan phase would
       // never pick. DISABLED is the same story (a takedown never auto-returns):
       // skip it and let the scan fall through to a healthy sibling tuple.
@@ -663,7 +663,7 @@ export class CircuitBreakerManager {
   }
 
   /**
-   * Arm a debounced snapshot at every public mutation entry point. Lazy
+   * Schedule a debounced snapshot at every public mutation entry point. Lazy
    * internal transitions (OPEN->HALF_OPEN on a gate check, canary-slot
    * accounting) need no hook of their own: a request that consumes a probe
    * slot always ends in recordSuccess/recordFailure, which schedules here.
@@ -776,32 +776,32 @@ export class CircuitBreakerManager {
   }
 
   /**
-   * Record a PROBE verdict: the trial was armed on `armedPrefix`, the ping
+   * Record a PROBE verdict: the trial was started on `duePrefix`, the ping
    * physically ran through `probePrefix`. Two facts, two deliveries:
    *
    *   1. the PHYSICAL fact — recorded against `probePrefix` (the credential
-   *      `registry.execute` actually stamped), never against the armed tuple,
+   *      `registry.execute` actually stamped), never against the active tuple,
    *      which was not the one probed. Attribution is load-bearing: the
    *      credential blast radius (every model of that credential), the SUSPECT
-   *      mark and the `quota_events` row all hang off it, so charging the armed
+   *      mark and the `quota_events` row all hang off it, so charging the active
    *      prefix would cool and possibly mark a HEALTHY credential that never
    *      failed while the credential that did stays CLOSED — and the SUSPECT
    *      token is never set from a probe (§6), which holds only while this
    *      direction is right;
-   *   2. the armed tuple's verdict, when the blast radius in (1) did not
+   *   2. the active tuple's verdict, when the blast radius in (1) did not
    *      already reach it — pair-scoped, never fanned out, because the trial
    *      slot lives on that tuple and an OPEN tuple that took no rung would
    *      strand it (a dead model must re-cool exactly as serving traffic would).
    *
-   * Complementary: (1) alone leaves the armed tuple uncooled whenever the
+   * Complementary: (1) alone leaves the active tuple uncooled whenever the
    * physical answer was narrower than the model, (2) alone leaves the real
-   * culprit uncooled when the representative was not the armed credential.
+   * culprit uncooled when the representative was not the active credential.
    */
   public recordProbeFailure(
     modelId: string,
     diagnosis: ErrorDiagnosis,
     provider: string | undefined,
-    armedPrefix: string | undefined,
+    duePrefix: string | undefined,
     probePrefix: string | undefined
   ): void {
     // A missing probe prefix still resolves to the physical stamp inside
@@ -809,15 +809,15 @@ export class CircuitBreakerManager {
     this.recordFailureScoped(modelId, diagnosis, provider, probePrefix);
     // Mirror applyFailure's branch condition: a model or provider scope (or a
     // chain-less attribution, which degenerates to model) already delivered to
-    // every existing tuple of the model, the armed one included. A '' armed
+    // every existing tuple of the model, the active one included. A '' active
     // prefix is the sentinel tuple, not a credential — anything else here
     // would fan out twice.
     const physicalScope = this.effectiveScope(diagnosis);
     if (physicalScope === 'model' || physicalScope === 'provider') return;
     const attributed = probePrefix ?? diagnosis.usedKeyHashPrefix;
     if (!attributed) return;
-    if (!armedPrefix || armedPrefix === attributed) return;
-    this.deliverScoped(modelId, diagnosis, provider, armedPrefix);
+    if (!duePrefix || duePrefix === attributed) return;
+    this.deliverScoped(modelId, diagnosis, provider, duePrefix);
   }
 
   /** Failure evidence on EXACTLY one (model, credential) tuple. The rule gate
@@ -1130,7 +1130,7 @@ export class CircuitBreakerManager {
       return { resetCount: 0, message: "scope 'credential' requires an credential (keyHashPrefix)." };
     }
     // Direct breaker.reset() calls bypass the hooked reset/resetScoped
-    // entry points, so arm the debounced snapshot here.
+    // entry points, so schedule the debounced snapshot here.
     this.schedulePersist();
     let count = 0;
     for (const tuple of this.tuples.values()) {

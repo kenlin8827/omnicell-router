@@ -11,7 +11,7 @@ import { buildDecisionRequest, validateSystemoneRequest } from '../protocols/sys
 import type { ProviderRegistry } from '../providers/registry.js';
 import { computeRequestCost } from '../metrics/request-cost.js';
 import { getRateLimiter, credentialSubject, apiKeySubject } from '../ratelimit/rate-limiter.js';
-import { UpstreamError } from '../resilience/error-classifier.js';
+import { UpstreamError, ClientAbortedError } from '../resilience/error-classifier.js';
 import { buildSystemoneOcrHeaders } from './ocr-headers.js';
 import { systemoneSurface } from './systemone.js';
 import type { TransportContext } from './types.js';
@@ -33,7 +33,7 @@ import type { TransportContext } from './types.js';
  * so the OFF path still produces zero events, byte-identical to the
  * structural capture exemption.
  * The FULL CHAIN is emitted: the client exchange AND — through the ctx passed
- * to the executor — the upstream call, whichever limb serves it (native
+ * to the executor — the upstream call, whichever path serves it (native
  * vendor passthrough or the synthesized conversion call). FinOps
  * rows and trace records stay excluded.
  */
@@ -171,7 +171,7 @@ export async function runDecisionSurface(
   // conversion chat call, per the model's wire)
   // emits its request/response pair too — the full chain is visible
   // on one turn. No `purpose`: within this surface's own turn the upstream
-  // events are unambiguous (unlike the L2 decision exchange inside a CHAT turn).
+  // events are unambiguous (unlike the judge decision exchange inside a CHAT turn).
   // The gateway-response event is finalized by the transport's terminal send
   // once the client ctx is registered — the same lazy-ctx mechanism the chat
   // path uses on both transports.
@@ -239,7 +239,7 @@ export async function runDecisionSurface(
   // Outbound rate-limit accounting for this pool-free wire. The decision
   // executor bypasses executeCandidatePool (and the breaker) by contract, so
   // the limiter hooks live HERE — at the SURFACE, never in decide.ts (that
-  // executor is shared with the L2 decision layer, and internal calls stay unmetered
+  // executor is shared with the routing judge, and internal calls stay unmetered
   // by policy). Serving identity: the default credential is the credential
   // registry.execute serves with when no selector is passed (registry
   // invariant), so no chain = nothing addressable = pure no-op degeneracy.
@@ -254,6 +254,11 @@ export async function runDecisionSurface(
   try {
     const decision = await runSystemoneDecision(registry, sysBody, model, {
       upstreamEventContext,
+      // Client abort (transport-owned controller): the NATIVE path forwards it
+      // into the upstream dial (real connection teardown), the CONVERTED path
+      // uses it to suppress the post-abort repair retry — a second full chat
+      // call for a client that is already gone is pure wasted spend.
+      ...(t.clientAbortSignal?.() ? { signal: t.clientAbortSignal!() } : {}),
     });
 
     // Terminal usage facts on BOTH subjects (mirrors the chat wire's block).
@@ -295,8 +300,13 @@ export async function runDecisionSurface(
   } catch (err) {
     // Error policy verbatim: integer statusCode in [400,600) passes through,
     // else UpstreamError.status likewise, else 502; the code prefers the
-    // executor's own systemoneCode tag.
-    t.logError(err, 'System One request failed');
+    // executor's own systemoneCode tag. A client abort is the client's own
+    // departure, not a failed decision — no operator-visible ERROR for a
+    // routine hang-up (the JSON send below is usually unreachable noise on a
+    // dead socket, kept for transports whose socket outlives the signal).
+    if (!(err instanceof ClientAbortedError)) {
+      t.logError(err, 'System One request failed');
+    }
     const status = errorStatus(err);
     const e = err as { message?: string; systemoneCode?: string } | null | undefined;
     t.sendJson(

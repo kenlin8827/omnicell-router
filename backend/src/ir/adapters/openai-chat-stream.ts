@@ -37,7 +37,6 @@ export class ChatStreamDecoder {
   private model = '';
   private createdAt = 0;
   private systemFingerprint?: string;
-  private usage: Usage = { inputTokens: 0, outputTokens: 0 };
   private terminalSent = false;
 
   public push(chunk: ChatCompletionChunk): StreamEvent[] {
@@ -54,8 +53,10 @@ export class ChatStreamDecoder {
       });
     }
     if (chunk.usage) {
-      this.usage = usageToIR(chunk.usage);
-      events.push({ type: 'response.usage', usage: this.usage });
+      const usage = usageToIR(chunk.usage);
+      if (usage) {
+        events.push({ type: 'response.usage', usage });
+      }
     }
     for (const choice of chunk.choices ?? []) {
       const candidateIndex = choice.index ?? 0;

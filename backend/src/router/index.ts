@@ -1,11 +1,12 @@
 import type { CanonicalRequest, RouterOptions } from '../ir/types.js';
-import type { RoutingDecision, TierLevel } from '../types/router.js';
-import { Layer2Decision } from './layer2-decision.js';
+import type { DecisionSource, RoutingDecision, TierLevel } from '../types/router.js';
+import { RoutingJudge } from './judge.js';
 import { declaresJsonContract } from './request-traits.js';
-import type { ClassifierConfig, RoutingMode } from '../config/types.js';
+import type { JudgeConfig, RoutingConfig, RoutingMode } from '../config/types.js';
 import { tierFromVirtualEntry } from '../auth/model-access.js';
 import type { ProviderRegistry } from '../providers/registry.js';
 import type { UpstreamEventContext } from '../providers/base.js';
+import { decideAutoTier, type JudgePrior } from './auto-policy.js';
 
 export function routingModeForceTier(
   model: string | undefined,
@@ -17,10 +18,26 @@ export function routingModeForceTier(
   return mode === 'cost' ? 'lite' : 'pro';
 }
 
+/**
+ * Turn-scoped routing context. `isPrimary` is FALSE for every HTTP request of a
+ * user-prompt turn after its first one (tool loop, continuation): those must
+ * never re-classify or re-roll the tier, because a mid-turn model swap throws
+ * away the provider's KV cache and surprises the user mid-answer.
+ */
+export interface AutoRouteContext {
+  isPrimary: boolean;
+  turnIndex: number | null;
+  turnId?: string;
+  /** Session ceiling, used by a continuation when it must name a tier. */
+  sessionTier?: TierLevel;
+  /** Judge adoption floor (`judge.adoptThreshold`). */
+  judgeAdoptThreshold?: number;
+}
+
 export class RouterEngine {
   public static async routeAsync(
     request: CanonicalRequest,
-    classifierConfig?: ClassifierConfig,
+    judgeConfig?: JudgeConfig,
     registry?: ProviderRegistry,
     systemoneDefaultModel?: string,
     decisionCapture?: UpstreamEventContext,
@@ -32,40 +49,89 @@ export class RouterEngine {
     // server's policy and MAY still gain the structured-output quality floor
     // (ADR-0001 §1–§2).
     modeTier?: TierLevel,
+    routing?: RoutingConfig,
+    context: AutoRouteContext = { isPrimary: true, turnIndex: null },
   ): Promise<RoutingDecision> {
     const needsSchemaValidation = declaresJsonContract(request);
+    const isPrimary = context.isPrimary;
+    const turnId = context.turnId;
     if (request.routerOptions?.forceTier) {
       const forced = request.routerOptions.forceTier;
       return {
         targetTier: forced, confidence: 1, reason: `Pinned to ${forced} by request settings`,
-        reasonCode: 'forced', reasonParams: { tier: forced }, layerUsed: 'layer0', needsSchemaValidation,
+        reasonCode: 'forced', reasonParams: { tier: forced }, needsSchemaValidation,
+        isPrimary: isPrimary, turnId, decisionSource: 'forced',
+      };
+    }
+    // A continuation keeps the session pin; it never re-classifies, re-rolls
+    // or changes tier for the rest of the user's turn — including when an
+    // operator flips the global mode mid-loop. Only the client's own
+    // forceTier above may name a different tier for THIS request.
+    if (isPrimary === false) {
+      const tier = context.sessionTier ?? 'plus';
+      return {
+        targetTier: tier,
+        confidence: 1,
+        reason: 'Continuation of the current turn - the session pin is reused, never re-classified',
+        reasonCode: 'session.continuation',
+        needsSchemaValidation,
+        isPrimary: false,
+        turnId,
+        decisionSource: 'session_pinned',
       };
     }
     if (modeTier) {
       return {
-        targetTier: modeTier, confidence: 1,
+        targetTier: modeTier,
+        confidence: 1,
         reason: `Pinned to ${modeTier} by the global routing mode`,
         reasonCode: 'mode',
         reasonParams: { mode: modeTier === 'lite' ? 'cost' : 'quality', tier: modeTier },
-        layerUsed: 'layer0', needsSchemaValidation,
+        needsSchemaValidation,
+        isPrimary: isPrimary, turnId, decisionSource: 'mode',
       };
     }
-    if (classifierConfig?.layer2?.enabled && registry) {
-      const result = await Layer2Decision.evaluate(
-        request, classifierConfig.layer2, registry, systemoneDefaultModel, decisionCapture, sessionId,
+
+    // The judge is a hint, not an oracle. It is called only on the primary
+    // HTTP request of a turn; its tier answer is adopted when confident,
+    // otherwise the default plus tier answers (no evidence ledger).
+    let judge: JudgePrior | undefined;
+    let effort: RoutingDecision['effort'];
+    let effortConfidence: number | undefined;
+    if (judgeConfig?.enabled && registry) {
+      const result = await RoutingJudge.evaluate(
+        request, judgeConfig, registry, systemoneDefaultModel, decisionCapture, sessionId,
       );
       if (result) {
-        return {
-          targetTier: result.targetTier, confidence: result.confidence, layerUsed: 'layer2',
-          reason: result.reason, reasonCode: result.reasonCode, reasonParams: result.reasonParams,
-          needsSchemaValidation, effort: result.effort, effortConfidence: result.effortConfidence,
+        judge = {
+          tier: result.targetTier,
+          confidence: result.confidence,
+          reason: result.reason,
+          reasonCode: result.reasonCode,
         };
+        effort = result.effort;
+        effortConfidence = result.effortConfidence;
       }
     }
+
+    const decision = decideAutoTier({
+      routing,
+      judge,
+      judgeAdoptThreshold: context.judgeAdoptThreshold,
+    });
+    const source: DecisionSource = decision.policy;
     return {
-      targetTier: 'plus', confidence: 1, layerUsed: 'layer0',
-      reason: 'No decision layer decision available — defaulting to the plus quality baseline',
-      reasonCode: 'default', needsSchemaValidation,
+      targetTier: decision.targetTier,
+      confidence: decision.confidence,
+      reason: decision.reason,
+      reasonCode: decision.reasonCode,
+      needsSchemaValidation,
+      isPrimary: true,
+      turnId,
+      decisionSource: source,
+      priorSignal: judge ? { tier: judge.tier, confidence: judge.confidence } : undefined,
+      effort,
+      effortConfidence,
     };
   }
 }

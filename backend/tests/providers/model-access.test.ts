@@ -247,7 +247,7 @@ describe('Per-key model access policy (auth/model-access.ts)', () => {
             key: 'sk-ocr-test-allow-auto',
                 enabled: true,
             createdAt: new Date().toISOString(),
-            // Every tier whitelisted + auto: whichever tier the classifier
+            // Every tier whitelisted + auto: whichever tier the router
             // lands in, the pool has an allowed model → deterministic 200.
             modelAccess: { mode: 'allow', models: ['auto', 'mock-lite', 'mock-plus', 'mock-pro', 'mock-ultra'] },
           },
@@ -266,7 +266,7 @@ describe('Per-key model access policy (auth/model-access.ts)', () => {
       assert.strictEqual(served.statusCode, 200, 'auto routes within the whitelist');
     });
 
-    it('allow mode auto widens across tiers when the classifier tier holds no allowed model', async () => {
+    it('allow mode auto widens across tiers when the routed tier holds no allowed model', async () => {
       const cfg: RouterConfig = {
         ...buildConfig(),
         apiKeys: [
@@ -281,7 +281,7 @@ describe('Per-key model access policy (auth/model-access.ts)', () => {
         ],
       };
       const { app: app2 } = createServer(cfg, true);
-      // Whatever tier the classifier picks for "hi" (lite or plus), the
+      // Whatever tier the router picks for "hi" (lite or plus), the
       // widened pool must serve the whitelisted mock-plus → deterministic 200.
       const served = await app2.inject({
         method: 'POST',

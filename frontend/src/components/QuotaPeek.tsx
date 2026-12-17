@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -68,7 +69,7 @@ export const QuotaPeek: React.FC = () => {
   // Close model follows Radix HoverCard's safe-polygon pattern: while the
   // panel is open, document-level pointermove is the ONLY close trigger.
   // A pointer that moves OUTSIDE both the chip and the panel (each rect
-  // padded, so the chip→panel gap stays traversable) arms a short close
+  // padded, so the chip→panel gap stays traversable) starts a short close
   // timer; any move back inside disarms it. Nothing else closes the panel:
   // a stationary cursor never fires pointermove, so layout shifts (the
   // status-segment swap shrinking this bottom-anchored panel out from under
@@ -406,7 +407,7 @@ export const QuotaPeek: React.FC = () => {
                             <div
                               style={{
                                 height: '100%',
-                                width: `${Math.max(2, Math.min(100, pct))}%`,
+                                width: `${progressPercent(pct) ?? 0}%`,
                                 borderRadius: '3px',
                                 background: pctColor(pct),
                                 transition: 'width 0.3s ease',

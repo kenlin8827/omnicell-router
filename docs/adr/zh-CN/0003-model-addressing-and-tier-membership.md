@@ -11,7 +11,7 @@
 解析顺序，精确（chat 路径 `orchestrator.ts:739-1085`；决策面镜像同一顺序 `surfaces/decision-pipeline.ts:54-137`）：
 
 1. trim 一次；`request.model` 原文上 wire（surface 契约——转发请求的 **model 字符串**永不改写；已文档化的唯一字节改写是工具关联 id，有字段预算的载体做确定性投影，见 ADR-0033）。
-2. 裸梯队别名 `lite|plus|pro|ultra` → `force_tier`（Layer 0，ADR-0001）。这些 id 是 RESERVED——模型与 combo 都不得注册（`RESERVED_IDS`，`member-match.ts`）。历史备注：这些别名最初带前缀（`auto-lite`…`auto-ultra`）；同一次清理中去掉了前缀，并退役了裸 `default` 别名（它是 `auto` 的同义词）——不存在遗留兼容层：旧 id 直接解析失败。
+2. 裸梯队别名 `lite|plus|pro|ultra` → `force_tier`（显式预路由，ADR-0001）。这些 id 是 RESERVED——模型与 combo 都不得注册（`RESERVED_IDS`，`member-match.ts`）。历史备注：这些别名最初带前缀（`auto-lite`…`auto-ultra`）；同一次清理中去掉了前缀，并退役了裸 `default` 别名（它是 `auto` 的同义词）——不存在遗留兼容层：旧 id 直接解析失败。
 3. 精确已注册 id → 透明直通：钉扎该模型并强制其梯队（`:364-373`）。
 4. 变体兄弟 `base-variant` / `base#variant` → 路由到 BASE，钉扎变体的 `reasoningEffort`、压过客户端所发思考级别（`ModelVariant = {id, reasoningEffort}`；`:375-387`）。真实注册 id 永远赢过兄弟名；combo 赢过变体引用；`#` 无匹配变体 → **响亮 404，绝不静默转 auto**（`:388-398`）。
 5. 裸上游名（无 provider 前缀——客户端按其自家目录点名模型的方式）：全部命中返回，按输入价、id 定序（`getModelsByUpstreamName`）；MITM 传输额外按被拦截 host 收窄（`upstreamHost` 取自客户端请求 host——原生传输刻意不信 Host，防伪冒；`:106-124,415-418`）。裸命中**绝不**抢占某个仍是活跃 combo id 的名字（`:425`）——该名字的网关自释义是它公布的 combo；同名物理模型仍可用带 provider 前缀的完整 id 直达。
@@ -33,7 +33,7 @@
 - **选主发生在哪里由会话模式决定，不由策略决定。** 有持久 pin 时（`session.enabled` + `monotonic`/`sticky`，默认值），策略选主只在 pin 诞生与重钉时发生一次；该会话后续每一轮都服务这个 pin（prompt-cache 亲和，ADR-0002），游标不再前进。强制梯队的轮次（ADR-0014）对同梯队的 pin 出于同一亲和理由照常跟随；pin 在强制梯队之外时既不跟随也不改写，该轮就在强制池里抽一次。`stateless` 或 `session.enabled: false` 下不存 pin，所以选主每请求发生一次，落在实际服务链的链首（auto 直连、lite 级联与升档调用都一样）。Combo 绕过会话、按请求轮转（见下 `ComboConfig`）。
 - **可级联轮次只抽将要服务的阶段，不抽被丢弃的预选。** 当 lite 抢跑级联将决定路由时，orchestrator
   **跳过**执行前的 auto 抽取（否则会为一个请求根本不服务的模型推进游标，占位也终被丢弃）；用于
-  effort 预览的占位取池首，永不抽取。级联随后按实际服务的每个阶段各抽一次（lite 冲锋、再升档梯队）。
+  effort 预览的占位取池首，永不抽取。级联随后按实际服务的每个阶段各抽一次（lite 先行、再升档梯队）。
   已持久化的会话 pin 本就提供执行前模型，且不会压制级联。
 - **轮转游标以成员 id 与其声明权重为键。** 组成变化**或**权重变化（同 id、新份额）都会开启新的
   信用向量，池缩到单成员时同样重置，恢复后的池不会沿用变化前累积的信用。权重在每个边界都归一化到

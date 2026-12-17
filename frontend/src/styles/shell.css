@@ -15,7 +15,6 @@
   --shell-sidebar-width: calc(var(--shell-rail-width) + var(--shell-rail-panel-width));
   --shell-sidebar-narrow: 236px;
   --shell-sidebar-compact: 68px;
-  --shell-content-max: 1720px;
   --shell-radius: 14px;
   --shell-control-radius: 9px;
   /* One gutter for everything inside the sidebar panel: search field, section
@@ -669,9 +668,10 @@ kbd {
 }
 .page-canvas {
   width: 100%;
-  max-width: var(--shell-content-max);
   height: 100%;
-  margin: 0 auto;
+  /* No centered max-width column: on wide windows it opened a dead gutter
+     beside the sidebar while the header stayed left-aligned. The canvas fills
+     the workspace (minus .app-main's padding), matching the header's edge. */
   /* ONE page == one canvas column that fills the viewport. A page root that
      forgets `height:100%` (or a page whose only child is a short card) then
      still reaches the bottom edge instead of leaving a dead band under it. The
@@ -735,6 +735,8 @@ kbd {
 .page-intro p.page-intro-source { max-width: 72ch; margin-top: 4px; color: var(--text-dim); font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .page-intro-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; padding-top: 3px; }
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+/* Six-card KPI row (Overview: 4 primary metrics + 2 rate cards) — 3×2. */
+.metric-grid--6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .metric-card { position: relative; min-width: 0; padding: 20px; overflow: hidden; }
 .metric-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--font-medium); }
 .metric-icon { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; color: var(--accent); background: var(--accent-bg); border-radius: 9px; }
@@ -749,13 +751,10 @@ kbd {
 .active-filter button:hover { background: var(--accent-bg); }
 .filter-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: -4px -4px 16px; padding: 4px 4px 16px; border-bottom: 1px solid var(--divider); }
 .table-surface { padding-top: 20px; }
-.pipeline-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.pipeline-grid .sub-card { position: relative; border-color: var(--divider); }
-.pipeline-grid .sub-card > div:first-child { color: var(--text-dim) !important; font-family: var(--font-mono); letter-spacing: var(--tracking-wide); }
 .usage-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .usage-metric { min-width: 0; padding: 16px 18px; }
 .usage-metric-label { overflow: hidden; color: var(--text-muted); font-size: var(--text-sm); white-space: nowrap; text-overflow: ellipsis; }
-.usage-metric-value { margin-top: 7px; overflow: hidden; font-size: var(--text-4xl); font-weight: var(--font-bold); font-variant-numeric: tabular-nums; letter-spacing: var(--tracking-tight); text-overflow: ellipsis; }
+.usage-metric-value { margin-top: 7px; overflow: hidden; font-size: var(--text-4xl); font-weight: var(--font-regular); font-variant-numeric: tabular-nums; letter-spacing: var(--tracking-tight); text-overflow: ellipsis; }
 .usage-metric-sub { margin-top: 4px; color: var(--text-dim); font-size: var(--text-sm); }
 .is-spinning { animation: ocr-spin 0.8s linear infinite; }
 
@@ -819,7 +818,7 @@ kbd {
 @media (max-width: 1080px) {
   .header-search { width: 38px; padding: 0; justify-content: center; }
   .header-search span, .header-search kbd, .header-preferences > svg { display: none; }
-  .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-grid, .metric-grid--6 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 900px) {
   .app-sidebar, .app-sidebar.is-compact {
@@ -841,6 +840,14 @@ kbd {
   .app-header { padding-inline: 16px; }
   .app-main { padding: 20px 16px; }
 }
+/* Settings header: title · quick-nav chips · save share one flex row on wide
+   screens; once the chips fill the row their flex gaps collapse to 0, so the
+   three controls touched. State the minimum spacing explicitly (the <=640px
+   grid below re-declares the same 12px between its two rows). */
+.settings-header {
+  gap: 12px;
+}
+
 @media (max-width: 640px) {
   :root { --shell-header-height: auto; }
   /* The header wraps to auto height on phones, but the rail is a drawer there
@@ -859,7 +866,6 @@ kbd {
   .page-intro { flex-direction: column; gap: 16px; }
   .page-intro-actions { width: 100%; padding-top: 0; }
   .metric-grid, .usage-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pipeline-grid { grid-template-columns: 1fr; }
   .filter-toolbar { align-items: stretch; }
   .filter-toolbar > div:first-child { flex-basis: 100%; }
   .filter-toolbar > .input { flex: 1 1 140px; width: auto !important; }

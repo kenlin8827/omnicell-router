@@ -160,7 +160,7 @@ export const ScrollTable: React.FC<{
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    // `measure` reads refs and the current props through them; re-arm only when the column count
+    // `measure` reads refs and the current props through them; re-trigger only when the column count
     // (the one value it closes over) changes.
     const observer = new ResizeObserver(measure);
     observer.observe(el);

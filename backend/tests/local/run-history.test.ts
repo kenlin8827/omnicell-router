@@ -161,4 +161,21 @@ describe('local run history', () => {
     expect(sweepRunLogs()).toBe(0);
     expect(fs.readdirSync(logsDir()).sort()).toEqual(['notes.txt', 'run-a.json.tmp']);
   });
+
+  test('clearRunLog drops the ring and its snapshot but keeps the run record', async () => {
+    const id = 'run-clear';
+    seed({ [id]: { id, status: 'stopped', startedAt: 1, stoppedAt: 2 } });
+    seedLogs([id]);
+    const { appendRunLog, clearRunLog, runLogs } = await import('../../src/local/runner.js');
+    expect(runLogs(id).map((line) => line.text)).toEqual([`line ${id}`]);
+    clearRunLog(id);
+    expect(runLogs(id)).toEqual([]);
+    expect(fs.existsSync(path.join(logsDir(), `${id}.json`))).toBe(false);
+    expect(Object.keys(readAll())).toContain(id);
+    // A live run keeps capturing: the next line opens a fresh ring with no
+    // replay of the cleared snapshot.
+    appendRunLog(id, 'stdout', 'line after clear');
+    expect(runLogs(id).map((line) => line.text)).toEqual(['line after clear']);
+    clearRunLog(id);
+  });
 });

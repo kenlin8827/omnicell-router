@@ -102,7 +102,7 @@ the hop above it is not always observable:
 - **A half-close that never completes is a dead pair.** Bun delivers `end` (not
   `close`) on a CONNECT socket whose client vanished, and `splice` only destroyed
   the peer from a `close` handler, so the hop stayed ESTABLISHED. `splice` now
-  arms a reap when either side half-closes (`INGRESS_PROXY_STALE_TUNNEL_MS`) and
+  schedules a reap when either side half-closes (`INGRESS_PROXY_STALE_TUNNEL_MS`) and
   also tears the pair down on the first chunk written into a socket the runtime
   already reports closed.
 - **An in-flight response exchange gets a wall-clock ceiling**

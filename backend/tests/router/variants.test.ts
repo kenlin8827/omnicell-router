@@ -208,7 +208,7 @@ describe('Model variants: routing & effort injection', () => {
     assert.equal(result.actualEffort, 'high');
   });
 
-  it('an unknown #variant fails loud (404) instead of silently classifier-routing', async () => {
+  it('an unknown #variant fails loud (404) instead of silently auto-routing', async () => {
     const { orchestrator } = makeOrchestrator(baseConfig);
 
     await assert.rejects(

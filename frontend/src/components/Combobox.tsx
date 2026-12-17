@@ -41,10 +41,18 @@ export interface ComboboxOption {
   badge?: string;
   /** CSS color for the `badge` chip (text + derived border); defaults to dim text. */
   badgeColor?: string;
+  /**
+   * Hover bubble for the `badge` chip itself (placed beside it). The chip is a
+   * short status ("UNAVAILABLE") and the row tip explains the row, not the
+   * verdict — the badge is where the WHY belongs.
+   */
+  badgeTip?: string;
   /** Leading color dot (e.g. theme preview swatch) — rendered in trigger and panel. */
   swatch?: string;
   /** Leading glyph (brand mark, host icon) — rendered in trigger and panel, before the label. */
   icon?: React.ReactNode;
+  /** Shown but not selectable (a capability this build does not offer). */
+  disabled?: boolean;
 }
 
 /** 10px color dot for `swatch` options — a real preview beats an emoji label. */
@@ -132,6 +140,12 @@ type ComboboxBaseProps = {
    * inline and NOT set this.
    */
   hoverMetaOnly?: boolean;
+  /**
+   * Multi-select only: drop the "selected only" filter toggle. Use when every
+   * selected row is guaranteed to stay in the list (e.g. a picker that keeps
+   * chosen values visible), so the filter can only add chrome.
+   */
+  hideSelectedOnly?: boolean;
 };
 
 /**
@@ -164,7 +178,7 @@ export type ComboboxProps = ComboboxBaseProps &
 const FILTER_THRESHOLD = 8;
 
 export const Combobox: React.FC<ComboboxProps> = (props) => {
-  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, allowCustom, multiple, disabled, variant, hideMetaInTrigger, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
+  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, allowCustom, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -239,6 +253,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
   }, []);
 
   const pick = (o: ComboboxOption) => {
+    if (o.disabled) return;
     if (multiple) {
       // Multi-select: toggle in place, panel STAYS open for batch picking.
       const next = values.includes(o.value)
@@ -249,6 +264,19 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     }
     emitValues([o.value]);
     close();
+  };
+
+  /** Move `active` by `delta`, skipping rows that cannot be picked. */
+  const stepActive = (delta: number): void => {
+    if (!visible.length) return;
+    let next = active;
+    for (let tries = 0; tries < visible.length; tries += 1) {
+      next = (next + delta + visible.length) % visible.length;
+      if (!visible[next].disabled) {
+        setActive(next);
+        return;
+      }
+    }
   };
 
   // Focus the filter input when the panel opens.
@@ -315,11 +343,11 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
-      if (visible.length) setActive((a) => (a + 1) % visible.length);
+      stepActive(1);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       e.stopPropagation();
-      if (visible.length) setActive((a) => (a - 1 + visible.length) % visible.length);
+      stepActive(-1);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       e.stopPropagation();
@@ -479,12 +507,12 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
             }}
           >
             {multiple && (
-              // Panel header (multi-select only): "selected only" toggle left,
-              // explicit close × right — the panel stays open across toggles,
-              // so give a clear way to finish.
+              // Panel header (multi-select only): optional "selected only"
+              // filter left, explicit close × right — the panel stays open
+              // across toggles, so give a clear way to finish.
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6, flexShrink: 0 }}>
                 <span>
-                  {values.length > 0 && (
+                  {!hideSelectedOnly && values.length > 0 && (
                     <button
                       type="button"
                       onClick={() => {
@@ -545,6 +573,8 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                 const showBadge = !!o.badge && !(dense && showMeta);
                 const badgeEl = showBadge ? (
                   <span
+                    data-tip={o.badgeTip}
+                    data-tip-side={o.badgeTip ? 'right' : undefined}
                     style={{
                       fontSize: 'var(--text-2xs)',
                       fontWeight: 'var(--font-bold)',
@@ -554,6 +584,10 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                       padding: '0 6px',
                       borderRadius: 999,
                       flexShrink: 0,
+                      // A two-line row aligns its lines to the top; the chip
+                      // must sit on the row's vertical middle, not on the
+                      // sublabel line it used to live in.
+                      alignSelf: 'center',
                       color: o.badgeColor || 'var(--text-dim)',
                       border: `1px solid color-mix(in srgb, ${o.badgeColor || 'var(--text-dim)'} 45%, transparent)`,
                     }}
@@ -561,7 +595,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     {o.badge}
                   </span>
                 ) : null;
-                const checkEl = isSelected ? <Check size={12} color="var(--accent)" style={{ flexShrink: 0 }} /> : null;
+                const checkEl = isSelected ? <Check size={12} color="var(--accent)" style={{ flexShrink: 0, alignSelf: 'center' }} /> : null;
                 // modelOption keeps ONE line (name or id, handle on the hover
                 // tip) so a mixed list does not jump between one- and two-line
                 // row heights — except config-bound rows, where the id is the
@@ -575,14 +609,17 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     key={o.value || `idx-${i}`}
                     role="option"
                     aria-selected={isSelected}
-                    data-tip={showSublabel ? o.tip ?? o.meta : o.tip ?? o.meta ?? o.sublabel}
+                    aria-disabled={o.disabled === true}
+                    data-tip={showSublabel ? o.tip ?? o.badgeTip ?? o.meta : o.tip ?? o.badgeTip ?? o.meta ?? o.sublabel}
                     data-tip-side={hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined}
-                    onMouseEnter={() => setActive(i)}
+                    onMouseEnter={() => { if (!o.disabled) setActive(i); }}
                     onClick={() => pick(o)}
                     style={{
                       ...dropdownOptionStyle,
                       alignItems: showSublabel ? 'flex-start' : 'center',
-                      background: isActive ? 'var(--accent-bg)' : 'transparent',
+                      background: isActive && !o.disabled ? 'var(--accent-bg)' : 'transparent',
+                      opacity: o.disabled ? 0.55 : 1,
+                      cursor: o.disabled ? 'not-allowed' : 'pointer',
                     }}
                   >
                     {o.swatch && <SwatchDot color={o.swatch} />}
@@ -602,7 +639,6 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                           }}
                         >
                           <span style={{ flex: 1, minWidth: 0, ...ellipsisStyle }}>{o.sublabel}</span>
-                          {badgeEl}
                           {showMeta && <span style={{ flexShrink: 1, minWidth: 0, maxWidth: '40%', ...ellipsisStyle }}>{o.meta}</span>}
                         </span>
                       </span>
@@ -611,7 +647,10 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     )}
                     {/* The kind/status chip leads, the owner trails: "RUNNING
                         local" reads as the row's state before its provider,
-                        and the provider stays pinned to the row's right edge. */}
+                        and the provider stays pinned to the row's right edge.
+                        ONE chip per row, on the row's vertical middle — inside
+                        the sublabel line it sat low and read as a second,
+                        phantom row. Its own hover tip carries the WHY. */}
                     {badgeEl}
                     {showMeta && !showSublabel && (
                       <span

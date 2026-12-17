@@ -3,7 +3,7 @@ import { probeProvider, structuredApiError } from '../../src/opencode/probe.js';
 
 /**
  * 404 raw-body policy (product decision 2026-10-14): a 404 never carries a
- * hint limb — the echoed upstream body IS the diagnosis (structured JSON for a
+ * hint branch — the echoed upstream body IS the diagnosis (structured JSON for a
  * business rejection like Ark's ModelNotOpen, gateway HTML for a truly missing
  * mount). The status still splits on modelScoped: structured body = the
  * endpoint answered and rejected only THIS model (provider-level test may
@@ -43,7 +43,7 @@ afterAll(() => {
   server?.stop();
 });
 
-describe('probe 404 machine limbs (i18n contract: no human text on the wire)', () => {
+describe('probe 404 machine fields (i18n contract: no human text on the wire)', () => {
   it('structured upstream 404 (Ark ModelNotOpen): no hintCode — the echoed JSON is the diagnosis', async () => {
     const res = await probeProvider({ baseURL: `${base}/ark/v1`, apiKey: 'k', model: 'glm-x', kind: 'openai' });
     expect(res.ok).toBe(false);

@@ -29,7 +29,7 @@ const MONO: React.CSSProperties = { fontFamily: FONT_MONO, fontSize: 'var(--text
 
 const SOURCE_COLORS: Record<string, string> = {
   human: 'var(--accent-emerald)',
-  l2_confident: 'var(--accent)',
+  judge_confident: 'var(--accent)',
 };
 
 export const RouteEntriesPage: React.FC = () => {

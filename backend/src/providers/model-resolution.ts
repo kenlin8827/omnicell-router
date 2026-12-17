@@ -71,7 +71,7 @@ export function resolveModel(
 
     if (modelName.includes('#')) {
       // `#variant` is explicit syntax — a typo must fail loud instead of
-      // silently classifier-routing (invisible model drift is exactly the
+      // silently auto-routing (invisible model drift is exactly the
       // failure mode variant ids exist to prevent).
       const hash = modelName.indexOf('#');
       return {

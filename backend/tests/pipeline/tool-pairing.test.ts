@@ -43,6 +43,8 @@ describe('tool-pairing: repairToolCallPairing', () => {
       ['user', null],
     ]);
     expect(textOf(repaired.input[2])).toBe(UNANSWERED_TOOL_CONTENT);
+    // The placeholder sits on the SAME error tier as a client-sent cancellation.
+    expect(repaired.input[2]).toMatchObject({ isError: true });
     expect(repaired).toMatchObject({ synthesized: 1, duplicates: 0, orphans: 0 });
   });
 

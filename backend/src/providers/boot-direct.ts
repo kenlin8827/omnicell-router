@@ -266,21 +266,23 @@ function isPlainObj(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Normalize a def's `compatibility` blob into the two facts the chat adapter
+ * Normalize a def's `compatibility` blob into the facts the chat adapter
  * consumes. Anything unrecognized is dropped, so a stale/hand-written def can
  * never smuggle an arbitrary field onto the wire. `reasoningField` is trimmed;
  * `suppressReasoningEffort` is the explicit "this upstream rejects the field"
- * switch.
+ * switch; `foldMidConversationSystem` is the explicit "this upstream cannot
+ * carry an instruction after the first user turn" opt-out.
  */
 function normalizeCompatibility(
   raw: unknown
-): { reasoningField?: string; suppressReasoningEffort?: boolean } | undefined {
+): { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean } | undefined {
   if (!isPlainObj(raw)) return undefined;
-  const out: { reasoningField?: string; suppressReasoningEffort?: boolean } = {};
+  const out: { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean } = {};
   if (typeof raw.reasoningField === 'string' && raw.reasoningField.trim()) {
     out.reasoningField = raw.reasoningField.trim();
   }
   if (raw.suppressReasoningEffort === true) out.suppressReasoningEffort = true;
+  if (raw.foldMidConversationSystem === true) out.foldMidConversationSystem = true;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -531,6 +533,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         id: `${rec.id}/${mid}`,
         provider: rec.id,
         upstreamModel: (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid),
+        contextWindow: catModel?.limit?.context,
         // Absent for machine-derived models: the claim loop at the end of this
         // function assigns the home tier from the member lists.
         tier: configTier,

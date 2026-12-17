@@ -14,6 +14,7 @@ import { ChatStreamDecoder } from '../../src/ir/adapters/openai-chat-stream.js';
 import { AnthropicMessagesStreamDecoder } from '../../src/ir/adapters/anthropic-messages-stream.js';
 import { GoogleGeminiStreamDecoder } from '../../src/ir/adapters/google-gemini-stream.js';
 import { canonicalToGooglePayload } from '../../src/ir/adapters/google-gemini.js';
+import { planCacheMarkers } from '../../src/ir/cache-markers.js';
 import {
   OpenAIResponsesEventEncoder,
   defaultResponsesEcho,
@@ -89,9 +90,20 @@ describe('IR review fixes: confirmed real bugs', () => {
       content: 'System prompt',
       cache_control: { type: 'ephemeral' },
     });
-    // Non-chat/non-Anthropic targets without item_breakpoint must still reject it.
-    expect(() => canonicalToGooglePayload(ir, model)).toThrow(/system cache/);
-    expect(() => canonicalToResponsesPayload(ir, model)).toThrow(/system cache/);
+    // ADR-0053: Gemini has no marker field, but its implicit caching already covers the
+    // stable prefix, so the marker is ABSORBED and counted rather than refused. The load-
+    // bearing clause is the same one a refusal protected: the TEXT survives intact and the
+    // foreign marker never leaks onto the wire.
+    expect(planCacheMarkers(ir, 'google-gemini').absorbed).toBe(1);
+    const google = canonicalToGooglePayload(ir, model) as { systemInstruction?: { parts?: Array<{ text?: string }> } };
+    expect(google.systemInstruction?.parts?.map((part) => part.text).join('')).toContain('System prompt');
+    expect(JSON.stringify(google)).not.toContain('cache');
+    // ADR-0052: Responses CAN place the marker, so it folds with the text it marks
+    // (instructions is a string with no breakpoint slot on the system prompt) instead of
+    // refusing — and the marker never leaks into an input item at a different position.
+    const responses = canonicalToResponsesPayload(ir, model) as { instructions?: string; input: unknown[] };
+    expect(responses.instructions).toContain('System prompt');
+    expect(JSON.stringify(responses.input)).not.toContain('prompt_cache_breakpoint');
   });
 
   test('#5 canonicalResponseToEvents emits empty *.added shells and accumulator does not double-charge', () => {

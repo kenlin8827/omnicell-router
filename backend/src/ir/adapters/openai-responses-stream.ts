@@ -184,7 +184,8 @@ export class OpenAIResponsesStreamDecoder {
           });
         }
         if (response.usage && typeof response.usage === 'object') {
-          events.push({ type: 'response.usage', usage: responsesUsageFromWire(response.usage) });
+          const usage = responsesUsageFromWire(response.usage);
+          if (usage) events.push({ type: 'response.usage', usage });
         }
       }
       if (type === 'response.failed') {

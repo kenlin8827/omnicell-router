@@ -24,6 +24,7 @@ describe('clientFamilyOf (console client filter — client fingerprint)', () => 
     ['anthropic-sdk-typescript/0.30.1', 'anthropic-sdk', 'Anthropic SDK'],
     ['opencode/0.4.2', 'opencode', 'OpenCode'],
     ['claude-cli/1.0.0 (external, cli)', 'claude-code', 'Claude Code'],
+    ['omp/19.4.9', 'omp', 'OMP'],
     ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0', UNKNOWN_CLIENT_FAMILY_ID, 'Mozilla/5.0'],
   ];
   for (const [ua, id, label] of cases) {

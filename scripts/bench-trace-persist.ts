@@ -75,7 +75,7 @@ function mkTrace(i: number, payload: string): ExecutionTrace {
       hasToolsOrSchema: true,
     },
     routing: {
-      layerUsed: 'layer0',
+      decisionSource: 'default',
       targetTier: 'lite',
       confidence: 0.5,
       reason: 'bench',

@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { unzipSync } from 'fflate';
+import { specTypesForBinary } from './engine-capabilities.js';
 import {
   downloadAssetToFile,
   cleanupAssetPart,
@@ -32,7 +33,9 @@ import {
   type ResolvedRelease,
 } from './engines.js';
 import { extractTarGz, safeEntryPath } from './tar.js';
-import { localTransport } from './transport.js';
+import { githubSourcesFor } from '../utils/github.js';
+import { localEgressKey, localGitHubTransport, localTransport } from './transport.js';
+import { resolveDownloadConnections } from './settings.js';
 
 /** A 4GB ceiling: the biggest current engine asset is ~0.8GB compressed. */
 const MAX_ASSET_BYTES = 4 * 1024 * 1024 * 1024;
@@ -43,7 +46,7 @@ export type InstallStage = 'resolve' | 'download' | 'extract' | 'finalize';
 export type InstallEvent =
   | { type: 'stage'; stage: 'resolve' }
   | { type: 'resolve'; tag: string; version: string }
-  | { type: 'stage'; stage: 'download'; asset: string; assetIndex: number; assetTotal: number }
+  | { type: 'stage'; stage: 'download'; asset: string; assetIndex: number; assetTotal: number; indeterminate?: boolean }
   | { type: 'download-start'; asset: string; total: number }
   | { type: 'progress'; asset: string; downloaded: number; total: number }
   | { type: 'stage'; stage: 'extract'; asset: string; assetIndex: number; assetTotal: number }
@@ -58,6 +61,8 @@ export interface InstallEngineOptions {
   /** Specific release tag; absent = newest usable release. */
   version?: string;
   signal?: AbortSignal;
+  /** Discard staged `.part` files and download every asset from byte zero. */
+  restart?: boolean;
   onEvent?: (event: InstallEvent) => void;
 }
 
@@ -97,7 +102,7 @@ function digestFor(release: ResolvedRelease, asset: string): { sha256?: string }
 }
 
 /** Look for the engine's server binaries among the unpacked files. */
-function findBinaries(engine: EngineDef, installDir: string): string[] {
+export function findBinaries(engine: EngineDef, installDir: string): string[] {
   const wanted = new Set(engine.binaryNames.map((name) => name.toLowerCase()));
   const found: string[] = [];
   const visit = (dir: string, depth: number): void => {
@@ -134,8 +139,8 @@ function extractAsset(
     return extractTarGz(partPath, installDir, onProgress).then(() => undefined);
   }
   if (asset.endsWith('.zip')) {
-    // Buffered: Windows archives ship as zip (llama.cpp builds, Strata's
-    // control bundle). A one-shot buffer, not a steady cost.
+    // Buffered: Windows archives ship as zip (an engine's control bundle). A
+    // one-shot buffer, not a steady cost.
     const packed = unzipSync(new Uint8Array(fs.readFileSync(partPath)));
     for (const [name, bytes] of Object.entries(packed)) {
       if (name.endsWith('/')) {
@@ -166,9 +171,9 @@ const BUNDLE_MARKERS = ['serve', 'BUNDLE.json', 'VERSION'] as const;
 
 /**
  * A release archive may wrap its tree in a single top-level folder
- * (`strata-terminal-0.1.69/…` — the vendor's own installer hoists exactly that
- * case). Nothing else in the gateway looks one level down (the front-end is
- * `serve/server.py` at the root of the runtime dir), so the wrapper is HOISTED
+ * (a versioned wrapper folder a vendor's own installer produces — exactly
+ * that case). Nothing else in the gateway looks one level down (each engine's
+ * front-end lives at the root of the runtime dir), so the wrapper is HOISTED
  * after extraction. Only a directory that is the sole entry AND looks like a
  * bundle is hoisted — a stray `bin/` from a real archive is left alone, and a
  * bundle already at the root is untouched.
@@ -197,8 +202,8 @@ export function hoistSingleRoot(dest: string): void {
 
 /**
  * Download and unpack one archive into an arbitrary destination. Used by the
- * shape-engine install (`strata-shapes.ts`) to land a `strata-<arch>` component
- * beside the model it serves.
+ * shape-engine install to land a per-geometry component beside the model it
+ * serves.
  */
 export async function installArchiveToDest(opts: {
   url: string;
@@ -208,46 +213,60 @@ export async function installArchiveToDest(opts: {
   signal?: AbortSignal;
   /** Published digest, verified before the archive is unpacked. */
   sha256?: string;
+  /** Published byte size; a small known archive skips the parallel range probe. */
+  size?: number;
+  /** Discard the staged partial and download from byte zero. */
+  restart?: boolean;
   onProgress?: (downloadedBytes: number, total: number) => void;
 }): Promise<{ ok: true } | { ok: false; code: string; error: string }> {
   const label = opts.label ?? opts.asset;
   const partPath = partPathFor(opts.asset);
-  const downloaded = await downloadAssetToFile({
-    url: opts.url,
-    partPath,
-    fetchImpl: localTransport(),
-    maxBytes: MAX_ASSET_BYTES,
-    headers: { 'User-Agent': USER_AGENT },
-    ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
-    ...(opts.signal ? { signal: opts.signal } : {}),
-    onProgress: (downloadedBytes, total) => {
-      opts.onProgress?.(downloadedBytes, total);
-    },
-  });
-  if (!downloaded.ok) {
-    return { ok: false, code: downloaded.code, error: `${label}: ${downloaded.error}` };
-  }
-  try {
-    fs.rmSync(opts.dest, { recursive: true, force: true });
-    fs.mkdirSync(opts.dest, { recursive: true });
-    await extractAsset(opts.asset, partPath, opts.dest);
-    hoistSingleRoot(opts.dest);
-  } catch (err) {
+  // Serialise on the staged part: a superseded/restarted install must wait for
+  // the old stream to release the file before the restart deletes it.
+  return withAssetLock(partPath, async () => {
+    const egressKey = localEgressKey();
+    const downloaded = await downloadAssetToFile({
+      url: opts.url,
+      sources: githubSourcesFor(opts.url, egressKey),
+      egressKey,
+      partPath,
+      fetchImpl: localTransport(),
+      maxBytes: MAX_ASSET_BYTES,
+      connections: resolveDownloadConnections().connections,
+      discardPartial: opts.restart === true,
+      ...(opts.size != null ? { expectedSize: opts.size } : {}),
+      headers: { 'User-Agent': USER_AGENT },
+      ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+      onProgress: (downloadedBytes, total) => {
+        opts.onProgress?.(downloadedBytes, total);
+      },
+    });
+    if (!downloaded.ok) {
+      return { ok: false, code: downloaded.code, error: `${label}: ${downloaded.error}` };
+    }
+    try {
+      fs.rmSync(opts.dest, { recursive: true, force: true });
+      fs.mkdirSync(opts.dest, { recursive: true });
+      await extractAsset(opts.asset, partPath, opts.dest);
+      hoistSingleRoot(opts.dest);
+    } catch (err) {
+      cleanupAssetPart(partPath);
+      const message = err instanceof Error ? err.message : 'unpack failed';
+      const hint = /ENAMETOOLONG|path too long|too long/i.test(message)
+        ? ` — the path is too long for this system; point OCR_HOME at a shorter folder (for example C:\\OmniCellRouter) and install again`
+        : '';
+      return { ok: false, code: 'unpack-failed', error: `${label}: ${message}${hint}` };
+    }
     cleanupAssetPart(partPath);
-    const message = err instanceof Error ? err.message : 'unpack failed';
-    const hint = /ENAMETOOLONG|path too long|too long/i.test(message)
-      ? ` — the path is too long for this system; point OCR_HOME at a shorter folder (for example C:\\OmniCellRouter) and install again`
-      : '';
-    return { ok: false, code: 'unpack-failed', error: `${label}: ${message}${hint}` };
-  }
-  cleanupAssetPart(partPath);
-  return { ok: true };
+    return { ok: true };
+  });
 }
 
 /**
  * Download and unpack one companion archive — an asset that belongs somewhere
- * OTHER than the engine install directory (Strata's Python front-end lands in
- * the shared runtime directory, versioned with the engine build). Same staging
+ * OTHER than the engine install directory (a Python front-end lands in the
+ * shared runtime directory, versioned with the engine build). Same staging
  * rules as a main asset: resumable `.part`, the destination is cleared only
  * after the download has completed, and an unpack failure drops the part so
  * the next attempt refetches instead of replaying a corrupt archive.
@@ -263,14 +282,20 @@ async function installCompanion(
   emit: (event: InstallEvent) => void,
   digest: { sha256?: string },
   signal?: AbortSignal,
+  restart?: boolean,
 ): Promise<{ ok: false; code: string; error: string } | null> {
   emit({ type: 'stage', stage: 'download', asset, ...position });
   const partPath = partPathFor(asset);
+  const egressKey = localEgressKey();
   const downloaded = await downloadAssetToFile({
     url,
+    sources: githubSourcesFor(url, egressKey),
+    egressKey,
     partPath,
     fetchImpl: localTransport(),
     maxBytes: MAX_ASSET_BYTES,
+    connections: resolveDownloadConnections().connections,
+    discardPartial: restart === true,
     headers: { 'User-Agent': USER_AGENT },
     ...digest,
     ...(signal ? { signal } : {}),
@@ -319,11 +344,20 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     emit({ type: 'stage', stage: 'resolve' });
     let release: ResolvedRelease;
     try {
-      release = await engine.resolveRelease(localTransport(), opts.signal);
+      release = await engine.resolveRelease(localGitHubTransport(), opts.signal);
     } catch (err) {
       const aborted = opts.signal?.aborted;
       const message = err instanceof Error ? err.message : 'release lookup failed';
-      return { ok: false, code: aborted ? 'download-aborted' : 'release-lookup-failed', error: message };
+      // Keep a rate-limited lookup distinct: a 403/429 from the GitHub API is
+      // an exhausted anonymous quota with its own fix (add a token / wait),
+      // not a generic network failure, and the console must not fold both into
+      // one indistinguishable line.
+      const rateLimited = /\((?:403|429)\)|rate.?limit/i.test(message);
+      return {
+        ok: false,
+        code: aborted ? 'download-aborted' : rateLimited ? 'release-lookup-rate-limited' : 'release-lookup-failed',
+        error: message,
+      };
     }
     if (opts.version && opts.version !== release.tag) {
       return { ok: false, code: 'version-missing', error: `${engine.name} ${opts.version} is not the offered release (${release.tag})` };
@@ -340,7 +374,12 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
     }
     emit({ type: 'resolve', tag: release.tag, version: matched.version });
 
-    const installDir = path.join(engineInstallRoot(), engine.id, `${matched.version}-${target.id}`);
+    // A release tag may carry `/` or `\` (npm-style scoped names such as
+    // `@scope/pkg@1.2.3`); `path.join` would fold those into path separators
+    // and NEST the install directory, breaking every reader that expects
+    // `<root>/<engine>/<version>-<target>`. The LAST segment is the identity
+    // a scoped tag actually versions.
+    const installDir = path.join(engineInstallRoot(), engine.id, `${matched.version.split(/[\\/]/).filter(Boolean).pop()!}-${target.id}`);
     let resumedTotal = 0;
     let extractedOnce = false;
     try {
@@ -350,13 +389,18 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
         // cudart): without it the second asset's 0→100% looks like the install
         // restarted.
         const position = { assetIndex: assetIndex + 1, assetTotal: matched.assets.length };
+        const egressKey = localEgressKey();
         emit({ type: 'stage', stage: 'download', asset, ...position });
         const partPath = partPathFor(asset);
         const downloaded = await downloadAssetToFile({
           url: downloadUrl(release, engine.repo, asset),
+          egressKey,
+          sources: githubSourcesFor(downloadUrl(release, engine.repo, asset), egressKey),
           partPath,
           fetchImpl: localTransport(),
           maxBytes: MAX_ASSET_BYTES,
+          connections: resolveDownloadConnections().connections,
+          discardPartial: opts.restart === true,
           headers: { 'User-Agent': USER_AGENT },
           ...digestFor(release, asset),
           ...(opts.signal ? { signal: opts.signal } : {}),
@@ -396,7 +440,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
       const companions = matched.companions ?? [];
       for (let i = 0; i < companions.length; i += 1) {
         const companion = companions[i];
-        // Companion assets extend the SAME position counter, so a strata install
+        // Companion assets extend the SAME position counter, so the install
         // reads "1/2, 2/2" instead of the front-end restarting the bar at 1/1.
         const position = {
           assetIndex: matched.assets.length + i + 1,
@@ -411,6 +455,7 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
           emit,
           digestFor(release, companion.asset),
           opts.signal,
+          opts.restart,
         );
         if (failed) return failed;
       }
@@ -427,6 +472,23 @@ export async function installEngine(opts: InstallEngineOptions): Promise<Install
         for (const binary of findBinaries(engine, installDir)) fs.chmodSync(binary, 0o755);
       } catch {
         // A non-executable binary surfaces at launch, not here.
+      }
+    }
+    // Engine-owned derivation of install-local metadata (ADR-0045): an engine
+    // whose declaration is COMPUTED from the freshly unpacked binary writes it
+    // here, using the exact directory just extracted. This runs AFTER chmod
+    // (the hook may spawn the binary to read its identity) and BEFORE the record
+    // write, so a failure leaves no "installed" row pointing at an undeclared
+    // build. A refusal aborts the install; the extracted dir is disposable and
+    // the next attempt re-derives from scratch.
+    if (engine.runtime?.afterInstall) {
+      const derived = await engine.runtime.afterInstall({
+        installDir,
+        version: matched.version,
+        target: target.id,
+      });
+      if (!derived.ok) {
+        return { ok: false, code: derived.code, error: derived.error };
       }
     }
     const binaries = findBinaries(engine, installDir);
@@ -536,4 +598,30 @@ export function uninstallEngine(engineId: string, target: string): { ok: boolean
     // Directory gone; a failed state write only leaves a stale row.
   }
   return { ok: true };
+}
+
+/** The server binary of the newest install of one engine, if any. */
+export function serverBinaryFor(engineId: string): string | null {
+  const engine = engineById(engineId);
+  if (!engine) return null;
+  const rows = Object.values(readInstalledEngines())
+    .filter((row) => row.engine === engineId)
+    .sort((a, b) => b.installedAt - a.installedAt);
+  for (const row of rows) {
+    for (const binary of row.binaries) {
+      if (binary && fs.existsSync(binary)) return binary;
+    }
+    const found = findBinaries(engine, row.installDir).filter((binary) => fs.existsSync(binary));
+    const wanted = engine.binaryNames.map((name) => name.toLowerCase().replace(/\.(exe|bat|cmd)$/i, ''));
+    const named = found.find((binary) => wanted.includes(path.basename(binary).toLowerCase().replace(/\.(exe|bat|cmd)$/i, '')));
+    if (named) return named;
+    if (found[0]) return found[0];
+  }
+  return null;
+}
+
+/** llama.cpp spec types the installed build advertises; null = no build. */
+export function llamacppSpecTypes(): string[] | null {
+  const binary = serverBinaryFor('llamacpp');
+  return binary ? specTypesForBinary(binary) : null;
 }

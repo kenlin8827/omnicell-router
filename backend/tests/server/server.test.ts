@@ -163,7 +163,7 @@ describe('Fastify Gateway Server & OpenAI Endpoints', () => {
   });
 
   it('POST /v1/chat/completions with a padded " lite " model still force-tiers to lite', async () => {
-    // 'P=NP?' is classifier-plus content (see router.test.ts default-baseline
+    // 'P=NP?' is plus-tier content (see router.test.ts default-baseline
     // case): landing on lite proves the routing fork trimmed the padded
     // auto-alias — the trim tolerance the pre-dispatch server.ts handler had.
     // The surface must still pass `model` into process verbatim

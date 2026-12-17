@@ -8,20 +8,19 @@ import type { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
 /**
  * Single-request ("one-shot") rows on GET /api/admin/sessions.
  *
- * A client helper call — title generation, per-step summary, classification:
- * a fixed template prompt, no tools, no session claim — matches no layer of the
- * ADR-0002 §1 ladder, so it cold-starts at layer 8 and gets its own session.
- * That is CORRECT identity: welding it into the conversation it serves would be
- * the false merge the whole ladder is built to avoid. It is only DISPLAY noise
- * (one agent turn emits dozens), so the console opts out of showing it —
- * `hideOneShot=1` drops rows whose own request count is <= 1.
+ * A one-shot CONVERSATION (a CLI exchanging exactly one turn, no session
+ * claim) cold-starts at layer 8 and legitimately owns a row. Client helper
+ * calls (title / step summary / classification) are NOT in this class: a
+ * known client family with no tools and a template prompt is admitted
+ * stateless and never mints a session (ADR-0002 §1). `hideOneShot=1` still
+ * hides the genuine one-shot rows.
  *
  * Contract under test:
  *   • the API default REPORTS every session (no silent hiding);
  *   • `hideOneShot=1` drops the single-request rows and keeps multi-exchange ones;
  *   • the drop happens BEFORE pagination, so `total` stays truthful (a page never
  *     comes back with fewer rows than `total` promised);
- *   • a helper call never merges into a live conversation (identity is untouched).
+ *   • a known-family helper call stays stateless and adds no row at all.
  */
 
 const authHeaders = (): Record<string, string> => {
@@ -34,8 +33,8 @@ interface SessionsListBody {
   total: number;
 }
 
-/** One client helper call: the shape every title/summary/classifier request has. */
-const helperCall = (prompt: string) => ({
+/** One genuine one-shot conversation: no session claim, no helper template. */
+const oneShotCall = (prompt: string) => ({
   model: 'auto',
   messages: [
     { role: 'system', content: 'You are a terse summarizer.' },
@@ -54,20 +53,20 @@ describe('one-shot session rows (hideOneShot)', () => {
     orchestrator = bundle.orchestrator;
     await app.ready();
 
-    // Two helper calls, each a fresh template prompt => two cold-start sessions.
+    // Two one-shot conversations, each a fresh prompt => two cold-start sessions.
     for (const prompt of [
-      'Summarize the following `observation, action (tool), result` sequence in one short sentence.',
-      'Provide a short, helpful task name of 5-10 words.',
+      'Explain the cache invalidation strategy in one sentence.',
+      'Name three edge cases for a session store.',
     ]) {
       const res = await app.inject({
         headers: authHeaders(),
         method: 'POST',
         url: '/v1/chat/completions',
-        payload: helperCall(prompt),
+        payload: oneShotCall(prompt),
       });
-      assert.strictEqual(res.statusCode, 200, 'helper call must route');
+      assert.strictEqual(res.statusCode, 200, 'one-shot call must route');
       const minted = res.headers['x-ocr-session-id'] as string;
-      assert.ok(minted && minted !== convId, 'helper call mints its own session');
+      assert.ok(minted && minted !== convId, 'one-shot conversation mints its own session');
     }
 
     // One real conversation: two exchanges on a client-named session.
@@ -134,16 +133,22 @@ describe('one-shot session rows (hideOneShot)', () => {
     assert.strictEqual(explicit.total, bare.total, 'hideOneShot=0 equals the unfiltered listing');
   });
 
-  it('the helper calls kept their own identity — nothing was merged', async () => {
-    const sessions = orchestrator.getSessionManager()?.getAllSessions() ?? [];
-    const conv = sessions.find(s => s.id === convId);
-    assert.ok(conv, 'conversation session exists');
-    // The conversation kept its own id; the helper calls minted separate ones.
+  it('a known-family helper call is stateless and adds no session row', async () => {
+    const before = orchestrator.getSessionManager()?.getAllSessions().length ?? 0;
+    const res = await app.inject({
+      headers: { ...authHeaders(), 'user-agent': 'opencode/1.0' },
+      method: 'POST',
+      url: '/v1/chat/completions',
+      payload: oneShotCall('Provide a short, helpful task name of 5-10 words.'),
+    });
+    assert.strictEqual(res.statusCode, 200, 'helper call must route');
+    assert.match(String(res.headers['x-ocr-session-id']), /^sess_util_/);
+    const after = orchestrator.getSessionManager()?.getAllSessions().length ?? 0;
+    assert.strictEqual(after, before, 'helper call mints no session entity');
     const body = await list();
-    const oneShots = body.data.filter(s => (s.traceCount ?? 0) <= 1);
     assert.ok(
-      oneShots.every(s => s.id !== convId),
-      'no single-request row was welded onto the conversation'
+      body.data.every(s => !s.id.startsWith('sess_util_')),
+      'request-scoped utility traces are not listed as sessions'
     );
   });
 });

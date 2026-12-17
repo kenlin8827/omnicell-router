@@ -36,7 +36,7 @@ const baseConfig = loadConfig();
 baseConfig.host = '127.0.0.1';
 // webAuth ACTIVE with credentials: reveal's precondition. The console gate then
 // requires session-or-bearer on every /api/admin route — tests ride the master
-// adminKey Bearer (the gate's sanctioned programmatic limb).
+// adminKey Bearer (the gate's sanctioned programmatic path).
 const testConfig = {
   ...baseConfig,
   adminKey: ADMIN_KEY,

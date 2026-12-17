@@ -13,6 +13,8 @@ import type { ClientLaunchVerb } from './launcher.js';
 export const OCR_DEFAULT_PORT = DEFAULT_GATEWAY_PORT;
 export const OCR_DEFAULT_URL = `http://127.0.0.1:${OCR_DEFAULT_PORT}`;
 export const OCR_DEFAULT_V1_URL = `${OCR_DEFAULT_URL}/v1`;
+import type { ClientAckHandler } from './ack-types.js';
+
 export const OCR_WATERMARK = 'omnicell-router-managed';
 
 /**
@@ -167,6 +169,8 @@ export interface ClientActionResult {
   params?: Record<string, string>;
   /** Advise-only findings from a SUCCESSFUL setup (CA trust, listener state). */
   warnings?: ClientActionWarning[];
+  /** True when the client requires the user to paste the API key into its own SecretStorage UI. */
+  secretStoragePending?: boolean;
 }
 
 /**
@@ -324,6 +328,16 @@ export interface ClientAdapter {
    * hook was never applied — a settings save must never provision a client.
    */
   refreshModelSurface?(): Promise<ClientActionResult>;
+  /**
+   * Optional inbound ack for a bridge/script this adapter wrote INSIDE the
+   * client's own runtime (plugin-contributed adapters use this hook). The
+   * generic `POST /api/client-bootstrap/:client/ack` route dispatches to the
+   * client ack registry; the plugin host registers this method's handler
+   * there at load time (transactionally, alongside the adapter). Core adapters
+   * are mapped in `core-ack-handlers.ts`. Absent = the client
+   * accepts no inbound acks.
+   */
+  handleClientAck?: ClientAckHandler;
 }
 
 /** One version probe's answer: the version (when it could be read) plus what

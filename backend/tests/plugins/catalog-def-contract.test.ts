@@ -32,7 +32,7 @@ describe('toOcrDef — rule 1: an effort TABLE is the only level declaration', (
   });
 
   it('omits none entirely when the model always thinks', () => {
-    // The 1210 fix: with no `none` in the ladder, `downgradeReasoning` can
+    // The 1210 fix: with no `none` in the ladder, `matchEffortToSupport` can
     // never emit "thinking off" for a model whose vendor refuses it.
     const def = toOcrDef({ id: 'm', reasoning: { efforts: ['low', 'high', 'max'], disableable: false } });
     assert.deepEqual(values(def), ['low', 'high', 'max']);
@@ -79,7 +79,7 @@ describe('toOcrDef — rule 1: an effort TABLE is the only level declaration', (
 
   it('claims no level control at all when the vendor declared neither', () => {
     // A level-less toggle resolves to `[]` — an EMPTY ladder — which
-    // `downgradeReasoning` collapses to 'none' for every request. Omitting the
+    // `matchEffortToSupport` collapses to 'none' for every request. Omitting the
     // options leaves the router on its documented boolean expansion.
     const def = toOcrDef({ id: 'm', reasoning: {} });
     assert.equal(def.reasoning, true);

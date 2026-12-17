@@ -36,9 +36,9 @@ export const SegGroup: React.FC<{
   /** `icon` renders before the label; omit `label` for an icon-only switch (the title becomes the
    *  accessible name). `disabled` greys the segment out (e.g. a ctx step above the
    *  planner's ceiling) — the option stays visible but cannot be picked. */
-  options: { value: string; label?: string; /** Second half of a SPLIT segment (`label` = engine, `label2` = build): one
+  options: { value: string; label?: string; /** Second half of a SPLIT segment (`label` = engine, `labejudge` = build): one
    *  option still, rendered as left half │ right half with a thin internal
-   *  divider — a compound fact reads as one button, not two. */ label2?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
+   *  divider — a compound fact reads as one button, not two. */ labejudge?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
   size?: 'sm' | 'md' | 'lg';
   embedded?: 'start' | 'end' | 'none';
   /** Fixed control height (px or CSS length). Only for a row where the NEIGHBOURS are pinned to the
@@ -102,7 +102,9 @@ export const SegGroup: React.FC<{
           /* The current pick never disables itself: greying it out would trap
            * the operator with no way back to another segment. */
           disabled={o.disabled && !active}
-          title={o.disabled && !active ? undefined : o.title}
+          /* A disabled segment is exactly where the reason lives: the tip is
+           * the only channel a disabled button has, so it is NEVER dropped. */
+          title={o.title}
           aria-label={o.label ? undefined : (o.title ?? o.value)}
           onClick={() => onChange(o.value)}
           style={{
@@ -118,10 +120,12 @@ export const SegGroup: React.FC<{
             gap: 6,
             /* Wrapped rows: the container draws no frame, so each segment
              * borders itself; the group's 6px gap keeps them apart as a chip
-             * row that wraps cleanly. */
+             * row that wraps cleanly. The unselected fill is the chip bg —
+             * a transparent segment over the page reads as borderless, the
+             * 9%-alpha divider alone is invisible on both themes. */
             border: wrap ? '1px solid var(--divider)' : 'none',
-            ...(wrap ? { borderRadius: m.radius } : { borderRight: i < options.length - 1 ? '1px solid var(--divider)' : 'none' }),
-            background: active ? 'var(--btn-primary-bg)' : 'transparent',
+            ...(wrap ? { borderRadius: m.radius, background: active ? 'var(--btn-primary-bg)' : 'var(--chip-bg)' }
+              : { borderRight: i < options.length - 1 ? '1px solid var(--divider)' : 'none', background: active ? 'var(--btn-primary-bg)' : 'transparent' }),
             color: active ? 'var(--btn-primary-text)' : 'var(--text-main)',
             cursor: o.disabled ? 'not-allowed' : 'pointer',
             opacity: o.disabled ? 0.4 : 1,
@@ -130,16 +134,16 @@ export const SegGroup: React.FC<{
         >
           {o.icon}
           {o.label}
-          {o.label2 != null && (
+          {o.labejudge != null && (
             /* The split's internal divider: stretches the segment's full height,
              *  tinted from the segment's own text color so it stays visible on
              *  both the active (primary-bg) and inactive fill. */
             <span
               aria-hidden
-              style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px 0 6px' }}
+              style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px' }}
             />
           )}
-          {o.label2}
+          {o.labejudge}
         </button>
       );
     })}

@@ -118,7 +118,7 @@ export class ClaudeClientAdapter implements ClientAdapter {
     // ANTHROPIC_DEFAULT_<ROLE>_MODEL (what /model switching sends).
     // The companion *_NAME vars keep the /model menu showing the stock role
     // label ("Opus") instead of the raw pinned model id.
-    // Concrete id → pin via env; 'auto' → clear (classifier decides).
+    // Concrete id → pin via env; 'auto' → clear (the auto policy decides).
     // Slots absent from the record are left untouched (plain `ocr setup` passes none).
     const pinned: string[] = [];
     const slotEnv: Record<string, { model: string; name?: string; label: string }> = {

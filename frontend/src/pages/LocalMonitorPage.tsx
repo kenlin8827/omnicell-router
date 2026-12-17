@@ -14,6 +14,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { peekLocalEngines, peekLocalModels, readLocalEngines, readLocalModels } from '../lib/local-cache';
 import { Activity, AlertTriangle, ChevronDown, ChevronRight, ChevronUp, Cpu, Gauge, History, Loader2, Play, ScrollText, Server, Trash2 } from 'lucide-react';
 import {
   api,
@@ -32,9 +33,11 @@ import { localRunErrorMessage, localRunStatusLabel } from '../lib/local-run-erro
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
-import { LocalRunLogPane } from '../components/LocalRunLogPane';
+import { ClearRunLogButton, LocalRunLogPane } from '../components/LocalRunLogPane';
 import { fmtDur, fmtGiB, fmtLatency, formatSpeed, lastActiveParts } from '../lib/format';
 import { LOCAL_MONITOR_POLL_MS } from '../lib/defaults';
+import { ResourceProgress } from '../components/ResourceProgress';
+import { resourceUsage } from '../lib/resource-usage';
 
 /** Spinner keyframes (the launcher's own constant; a delete in flight uses it). */
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -170,27 +173,25 @@ interface BarSegment {
 const HostBar: React.FC<{
   label: string;
   value: string;
-  pct?: number;
+  pct?: number | null;
   hint?: string;
-  segments?: BarSegment[];
-}> = ({ label, value, pct, hint, segments }) => {
-  const clamped = Math.max(0, Math.min(100, pct ?? 0));
-  const fillTone = clamped >= 92 ? 'var(--accent-rose, var(--danger))' : clamped >= 80 ? 'var(--accent-amber, var(--accent))' : 'var(--accent)';
+}> = ({ label, value, pct, hint }) => {
+  const usage = resourceUsage(pct == null ? null : pct / 100);
+  const clamped = usage.percent;
   // The percentage is READ, the bar is SEEN: at normal load the reading stays
   // in the body colour while the bar keeps the accent, so three bars compare as
   // lengths instead of three coloured blocks shouting for attention.
-  const readTone = clamped >= 92 ? 'var(--accent-rose, var(--danger))' : clamped >= 80 ? 'var(--accent-amber, var(--accent))' : 'var(--text)';
-  const total = segments?.reduce((sum, seg) => sum + seg.bytes, 0) ?? 0;
+  const readTone = clamped != null && clamped >= 75 ? usage.color : 'var(--text-main)';
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
         <span style={{ ...figureLabel(label), minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{label}</span>
-        {pct != null && (
+        {clamped != null && (
           <span
             style={{
               marginLeft: 'auto',
               fontSize: 'var(--text-sm)',
-              fontWeight: clamped >= 80 ? 'var(--font-semibold)' : 'var(--font-medium)',
+              fontWeight: clamped >= 75 ? 'var(--font-semibold)' : 'var(--font-medium)',
               fontVariantNumeric: 'tabular-nums',
               color: readTone,
               whiteSpace: 'nowrap',
@@ -214,22 +215,7 @@ const HostBar: React.FC<{
       >
         {value}
       </span>
-      <div
-        role="progressbar"
-        aria-label={label}
-        aria-valuenow={Math.round(clamped)}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        style={{ display: 'flex', height: 10, borderRadius: 999, background: 'var(--divider)', overflow: 'hidden' }}
-      >
-        {segments && total > 0 ? (
-          segments.map((seg) => (
-            <div key={seg.key} title={`${seg.label} · ${fmtGiB(seg.bytes)}`} style={{ width: `${(seg.bytes / total) * 100}%`, background: seg.color }} />
-          ))
-        ) : (
-          <div style={{ width: `${clamped}%`, background: fillTone }} />
-        )}
-      </div>
+      <ResourceProgress label={label} value={value} ratio={pct == null ? null : pct / 100} height={10} />
     </div>
   );
 };
@@ -256,13 +242,13 @@ const MachineCard: React.FC<{
 }> = ({ machine, ageMs, segments, hasLiveRuns }) => {
   const { t } = useI18n();
 
-  const ramPct = machine.ramTotalBytes > 0 ? (machine.ramUsedBytes / machine.ramTotalBytes) * 100 : 0;
+  const ramPct = machine.ramTotalBytes > 0 ? (machine.ramUsedBytes / machine.ramTotalBytes) * 100 : null;
   const vram = machine.vram;
   const vramPct = vram && vram.totalBytes > 0 ? (vram.usedBytes / vram.totalBytes) * 100 : null;
   // VRAM is effectively binary for an LLM: at 95% the next allocation spills.
-  const pressureVram = vramPct !== null && vramPct >= 95;
-  const pressureRam = ramPct >= 92;
-  const pressureCpu = machine.cpuPct >= 95;
+  const pressureVram = vramPct !== null && vramPct >= 90;
+  const pressureRam = ramPct !== null && ramPct >= 90;
+  const pressureCpu = machine.cpuPct >= 90;
   const pressure = pressureVram || pressureRam || pressureCpu;
 
   const age = ageMs;
@@ -379,7 +365,6 @@ const MachineCard: React.FC<{
             value={`${fmtGiB(vram.usedBytes)} / ${fmtGiB(vram.totalBytes)}`}
             pct={vramPct}
             hint={vramReadout || gpuName || undefined}
-            segments={segments.length > 0 ? segments : undefined}
           />
         ) : (
           <HostBar
@@ -485,7 +470,7 @@ const RunCard: React.FC<{
   const endAt = live ? Date.now() : (run.stoppedAt ?? run.startedAt);
   const uptime = Math.max(0, endAt - (run.readyAt ?? run.startedAt));
   const errorCount = stats.errors;
-  // Ready only: Strata binds after READY, and a stopped port is already dead.
+  // Ready only: an engine that binds after READY; a stopped port is already dead.
   // Root is the engine's own page (llama.cpp serves its UI there). Loopback
   // debug for this machine; clients still call the gateway.
   const enginePage = run.status === 'ready'
@@ -751,6 +736,14 @@ const HistoryRow: React.FC<{
             <ScrollText size={12} />
             <span>{t('localModels.runLogs')}</span>
           </button>
+          {showLogs && logLines.length > 0 && (
+            <ClearRunLogButton
+              onClear={async () => {
+                await api.clearLocalRunLogs(run.id);
+                setLogLines([]);
+              }}
+            />
+          )}
           <button
             className="btn btn-sm"
             style={{ color: 'var(--accent-rose, var(--danger))' }}
@@ -807,7 +800,16 @@ const HistoryRow: React.FC<{
         </div>
       )}
 
-      {showLogs && <LocalRunLogPane lines={logLines} title={t('localModels.runLogs')} />}
+      {showLogs && (
+        <LocalRunLogPane
+          lines={logLines}
+          title={t('localModels.runLogs')}
+          onClear={async () => {
+            await api.clearLocalRunLogs(run.id);
+            setLogLines([]);
+          }}
+        />
+      )}
     </div>
   );
 };
@@ -820,9 +822,9 @@ export const LocalMonitorPage: React.FC = () => {
   /** Client instant the last payload arrived, paired with the gateway's own
    *  `summary.now` to age host readings without trusting the local clock. */
   const [fetchedAt, setFetchedAt] = useState(0);
-  const [models, setModels] = useState<LocalInstalledModel[]>([]);
-  const [engines, setEngines] = useState<LocalEngineCatalogRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [models, setModels] = useState<LocalInstalledModel[]>(() => peekLocalModels()?.models ?? []);
+  const [engines, setEngines] = useState<LocalEngineCatalogRow[]>(() => peekLocalEngines()?.engines ?? []);
+  const [loading, setLoading] = useState(() => !(peekLocalModels() && peekLocalEngines()));
   /** Set when the gateway predates the monitor route (404) — the page says so
    *  instead of rendering an empty board that looks like "nothing runs". */
   const [unsupported, setUnsupported] = useState(false);
@@ -857,7 +859,7 @@ export const LocalMonitorPage: React.FC = () => {
     let cancelled = false;
     (async () => {
       try {
-        const [m, e] = await Promise.all([api.getLocalModels(), api.getLocalEngines()]);
+        const [m, e] = await Promise.all([readLocalModels(), readLocalEngines()]);
         if (cancelled) return;
         setModels(m.models);
         setEngines(e.engines);

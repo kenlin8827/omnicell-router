@@ -13,8 +13,8 @@ import { renameWithRetry } from '../utils/atomic-write.js';
  * the same row stays visible and deletable there (ADR-0017 §5).
  *
  * Keys are the row identity both sides agree on (`id`, else the feed `ts` for
- * rows written before ids existed). Entries expire with the same order of
- * magnitude as the feed retention so the file stays bounded.
+ * rows written before ids existed). Entries expire on a comparable timescale to
+ * the feed retention so the file stays bounded.
  */
 
 export interface LiveHiddenKey {

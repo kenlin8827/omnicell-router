@@ -78,7 +78,7 @@ describe('credential store factory', () => {
     expect(readLkg(paths)).toMatchObject({ bound: 'ocr', version: '2.0.0', degradedCode: null });
   });
 
-  it('re-arms the client→OCR provider import when the recorded marker predates the importer version', async () => {
+  it('re-triggers the client→OCR provider import when the recorded marker predates the importer version', async () => {
     const paths = sandboxPaths();
     await bindCredentialStore(base({ paths })); // first boot writes the CURRENT marker
     const marker = (readLkg(paths) as any).providerDefsImport;

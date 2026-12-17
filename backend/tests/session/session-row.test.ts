@@ -75,6 +75,11 @@ describe('projectSessionEntity (console whitelist)', () => {
     firstUserMessage: 'hello',
     boundKeyHashPrefix: 'abc123',
     boundAt: 4,
+    rootSessionId: 'sess_root',
+    agentRole: 'subagent',
+    parentSessionId: 'sess_parent',
+    agentId: 'reviewer',
+    placeholder: true,
   } as unknown as ConversationSession;
 
   it('carries the whitelisted entity fields verbatim', () => {
@@ -83,10 +88,15 @@ describe('projectSessionEntity (console whitelist)', () => {
       maxTier: 'plus',
       createdAt: 1,
       lastActiveAt: 2,
-        historyTiers: ['lite', 'plus'],
+      historyTiers: ['lite', 'plus'],
       firstUserMessage: 'hello',
       boundKeyHashPrefix: 'abc123',
       boundAt: 4,
+      rootSessionId: 'sess_root',
+      agentRole: 'subagent',
+      parentSessionId: 'sess_parent',
+      agentId: 'reviewer',
+      placeholder: true,
     });
   });
 
@@ -124,7 +134,7 @@ describe('sessionTitleOf (console title, entity-independent)', () => {
   });
 });
 
-// The classifier moved here with the row contract; one smoke case so a bad
+// The entry-mode derivation moved here with the row contract; one smoke case so a bad
 // re-export in server.ts cannot silently break the console tier column.
 describe('deriveSessionEntryMode (re-exported from the row contract)', () => {
   it('classifies an empty trace list as mixed (safe fallback)', () => {

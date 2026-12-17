@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelRegistration, StreamingClientMode, StreamingUpstreamMode } from '../../src/config/types.js';
-import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../src/ir/types.js';
+import type { CanonicalRequest, CanonicalResponse, InputItem, OutputItem, StreamEvent } from '../../src/ir/types.js';
 import type { ExecutionResult } from '../../src/types/router.js';
 import type { ChatSurface } from '../../src/surfaces/types.js';
 import {
@@ -403,4 +403,190 @@ describe('independent client/upstream streaming posture matrix', () => {
       });
     }
   }
+});
+
+describe('usage omission when the upstream reports none (ADR-0050 §2.5)', () => {
+  function stripUsage(south: Southbound): CanonicalResponse {
+    const body = responseBodies[south]() as Record<string, any>;
+    if (south === 'google') delete body.usageMetadata;
+    else delete body.usage;
+    return responseParsers[south](body);
+  }
+
+  for (const south of Object.keys(responseParsers) as Southbound[]) {
+    it(`buffered ${south} without usage omits the usage field`, () => {
+      const ir = stripUsage(south);
+      assert.equal('usage' in ir, false);
+      assert.equal(ir.usage, undefined);
+    });
+
+    it(`streamed ${south} without any usage event omits the usage field`, () => {
+      const events = decodeNative(south).filter((event) => event.type !== 'response.usage');
+      const ir = accumulate(events);
+      assert.equal('usage' in ir, false);
+      assert.equal(ir.usage, undefined);
+    });
+  }
+
+  it('buffered anthropic with partial usage fills only the reported fields', () => {
+    const ir = anthropicResponseToIR({ ...responseBodies.anthropic(), usage: { input_tokens: 6 } } as any);
+    assert.ok(ir.usage);
+    assert.equal(ir.usage?.inputTokens, 6);
+    assert.equal(ir.usage?.outputTokens, 0);
+    assert.equal(ir.usage?.totalTokens, 6);
+  });
+
+  it('buffered chat with partial usage fills only the reported fields', () => {
+    const ir = chatResponseToIR({ ...responseBodies.chat(), usage: { prompt_tokens: 10 } } as any);
+    assert.ok(ir.usage);
+    assert.equal(ir.usage?.inputTokens, 10);
+    assert.equal(ir.usage?.outputTokens, 0);
+    assert.equal(ir.usage?.totalTokens, undefined);
+  });
+
+  it('accumulator finish without a usage event omits usage', () => {
+    const accumulator = createEventAccumulator();
+    accumulator.push({ type: 'response.created', id: 'resp_1', model: 'upstream-model' });
+    accumulator.push({ type: 'response.completed' });
+    const ir = accumulator.finish();
+    assert.equal('usage' in ir, false);
+    assert.equal(ir.usage, undefined);
+  });
+
+  it('canonicalResponseToEvents emits no response.usage event when usage is absent', () => {
+    const events = canonicalResponseToEvents(stripUsage('chat'));
+    assert.equal(events.some((event) => event.type === 'response.usage'), false);
+  });
+
+  it('northbound wires omit usage when the IR has none (Anthropic carries the placeholder)', () => {
+    const ir = stripUsage('chat');
+    const chatWire = irToChatResponse(ir, 'client_1', 'served-model') as Record<string, any>;
+    assert.equal('usage' in chatWire, false);
+    const anthropicWire = canonicalToAnthropicResponse(ir, 'served-model') as Record<string, any>;
+    // Anthropic's schema types `Message.usage` / `MessageDeltaUsage` as REQUIRED, so the
+    // wire keeps the key with an OPENING PLACEHOLDER (zeros, no cached-token fields) —
+    // a placeholder is not a measurement (ADR-0050 §2.5 forbids fabricating zeros, and
+    // none are claimed: the client reads "not yet known", never "0 tokens billed").
+    assert.ok(anthropicWire.usage);
+    assert.equal(anthropicWire.usage.input_tokens, 0);
+    assert.equal(anthropicWire.usage.output_tokens, 0);
+    assert.equal('cache_read_input_tokens' in anthropicWire.usage, false);
+    assert.equal('cache_creation_input_tokens' in anthropicWire.usage, false);
+    const responsesWire = surfaces.responses.encodeJson(
+      execution(ir),
+      surfaces.responses.parse(requestBodies.responses(false)).state,
+    ) as Record<string, any>;
+    assert.equal('usage' in responsesWire, false);
+  });
+
+  it('northbound wires carry usage when the IR has it', () => {
+    const ir = responseParsers.chat(responseBodies.chat());
+    assert.ok(ir.usage);
+    const chatWire = irToChatResponse(ir, 'client_1', 'served-model') as Record<string, any>;
+    assert.ok(chatWire.usage);
+    const anthropicWire = canonicalToAnthropicResponse(ir, 'served-model') as Record<string, any>;
+    assert.ok(anthropicWire.usage);
+    const responsesWire = surfaces.responses.encodeJson(
+      execution(ir),
+      surfaces.responses.parse(requestBodies.responses(false)).state,
+    ) as Record<string, any>;
+    assert.ok(responsesWire.usage);
+  });
+});
+
+describe('message-level internal_chat_message_metadata_passthrough (ADR-0050 §2 first layer)', () => {
+  const FIELD = 'internal_chat_message_metadata_passthrough';
+  const META = { thread: { id: 't-1', compacted: true }, seq: 7, nested: { keep: ['a', 'b'] } };
+  const msg = (role: string, extra: Record<string, unknown> = {}) => ({
+    type: 'message', role, content: [{ type: 'input_text', text: 'hi' }], ...extra,
+  });
+  const responsesState = () => surfaces.responses.parse(requestBodies.responses(false)).state;
+
+  it('request plane: wire → vendor bag → wire, value identical, no vendor leak', () => {
+    const ir = responsesRequestToIR({ model: 'auto', input: [msg('user', { [FIELD]: META })] });
+    const item = ir.input[0] as Extract<InputItem, { type: 'message' }>;
+    assert.deepEqual(item.vendor?.['openai-responses']?.[FIELD], META);
+    const wireMsg = (canonicalToResponsesPayload(ir, model).input as any[])[0];
+    assert.deepEqual(wireMsg[FIELD], META);
+    assert.equal(JSON.stringify(wireMsg[FIELD]), JSON.stringify(META), 'byte-identical after a JSON hop');
+    assert.equal('vendor' in wireMsg, false, 'the vendor bag never leaks onto the wire');
+    const chatWire = irToChatRequest(ir, model.upstreamModel!) as Record<string, any>;
+    assert.equal(JSON.stringify(chatWire).includes(FIELD), false, 'foreign carriers never see the field');
+  });
+
+  it('response plane: wire → vendor bag → northbound wire, value identical', () => {
+    const ir = responsesResponseToIR({
+      id: 'resp_m', status: 'completed',
+      output: [{
+        type: 'message', id: 'msg_m', role: 'assistant', status: 'completed',
+        content: [{ type: 'output_text', text: 'hello', annotations: [] }], [FIELD]: META,
+      }],
+    });
+    const item = ir.output[0] as Extract<OutputItem, { type: 'message' }>;
+    assert.deepEqual(item.vendor?.['openai-responses']?.[FIELD], META);
+    const wire = surfaces.responses.encodeJson(execution(ir), responsesState()) as Record<string, any>;
+    const wireMsg = wire.output.find((m: any) => m.type === 'message');
+    assert.deepEqual(wireMsg[FIELD], META);
+    assert.equal('vendor' in wireMsg, false);
+  });
+
+  it('absent field stays absent on both planes — no vendor key, no undefined-valued wire key', () => {
+    const req = responsesRequestToIR({ model: 'auto', input: [msg('user')] });
+    assert.equal((req.input[0] as Extract<InputItem, { type: 'message' }>).vendor, undefined);
+    const reqWire = (canonicalToResponsesPayload(req, model).input as any[])[0];
+    assert.equal(FIELD in reqWire, false);
+
+    const res = responsesResponseToIR({
+      id: 'resp_m', status: 'completed',
+      output: [{ type: 'message', id: 'msg_m', role: 'assistant', content: [{ type: 'output_text', text: 'hello', annotations: [] }] }],
+    });
+    assert.equal((res.output[0] as Extract<OutputItem, { type: 'message' }>).vendor, undefined);
+    const resWire = surfaces.responses.encodeJson(execution(res), responsesState()) as Record<string, any>;
+    assert.equal(FIELD in resWire.output.find((m: any) => m.type === 'message'), false);
+  });
+
+  it('system message with metadata survives as an item; its text is not also folded into instructions', () => {
+    const ir = responsesRequestToIR({ model: 'auto', input: [msg('system', { [FIELD]: META }), msg('user')] });
+    const wire = canonicalToResponsesPayload(ir, model);
+    const system = (wire.input as any[]).find((m) => m.type === 'message' && m.role === 'system');
+    assert.ok(system, 'metadata keeps the item whole instead of folding it away');
+    assert.deepEqual(system[FIELD], META);
+    assert.equal(wire.instructions, undefined, 'kept item text must not duplicate into instructions');
+
+    const plain = responsesRequestToIR({ model: 'auto', input: [msg('system'), msg('user')] });
+    const plainWire = canonicalToResponsesPayload(plain, model);
+    assert.equal((plainWire.input as any[]).some((m) => m.role === 'system'), false, 'plain system still folds');
+    assert.equal(plainWire.instructions, 'hi');
+  });
+
+  it('streaming: decoder and northbound encoder both carry the field', () => {
+    const decoder = new OpenAIResponsesStreamDecoder();
+    const events: StreamEvent[] = [];
+    const frames = [
+      { type: 'response.created', response: { id: 'resp_m', model: 'upstream-model', created_at: 1 } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_m', role: 'assistant', status: 'in_progress', content: [], [FIELD]: META } },
+      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'hello' },
+      { type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'hello' },
+      { type: 'response.content_part.done', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'hello', annotations: [] } },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_m', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'hello', annotations: [] }], [FIELD]: META } },
+      { type: 'response.completed', response: { id: 'resp_m', model: 'upstream-model', created_at: 1, status: 'completed' } },
+    ];
+    for (const frame of frames) events.push(...decoder.push(frame as any));
+    events.push(...decoder.finish());
+    const added = events.find((e) => e.type === 'response.output_item.added') as Extract<StreamEvent, { type: 'response.output_item.added' }>;
+    assert.deepEqual((added.item as Extract<OutputItem, { type: 'message' }>).vendor?.['openai-responses']?.[FIELD], META);
+    const ir = accumulate(events);
+    assert.deepEqual((ir.output[0] as Extract<OutputItem, { type: 'message' }>).vendor?.['openai-responses']?.[FIELD], META);
+
+    const state = responsesState();
+    const result = execution(ir);
+    const out = [
+      ...(surfaces.responses.streamStart?.(state, { model: result.modelUsed, includeUsage: true, state }) ?? []),
+      ...(surfaces.responses.streamEnd?.(result, state, { model: result.modelUsed, includeUsage: true, state }) ?? []),
+    ];
+    const completed = ssePayloads(out).find((p) => p.type === 'response.completed');
+    const wireMsg = completed.response.output.find((m: any) => m.type === 'message');
+    assert.deepEqual(wireMsg[FIELD], META);
+  });
 });

@@ -73,6 +73,8 @@ export class OpenAIChatProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const payload = this.payload(request, model, false);
     const data = await postProviderJson({
@@ -84,6 +86,7 @@ export class OpenAIChatProvider implements LLMProvider {
       label: 'chat',
       timeoutMs: this.config.timeoutMs || DEFAULT_PROVIDER_TIMEOUT_MS,
       upstreamEventContext,
+      signal,
     });
     return chatResponseToIR(data as ChatCompletionResponse);
   }
@@ -93,6 +96,8 @@ export class OpenAIChatProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
+    sessionId?: string,
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     return postProviderStream({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`,
@@ -105,6 +110,7 @@ export class OpenAIChatProvider implements LLMProvider {
       idleTimeoutMs: this.config.streamIdleTimeoutMs || DEFAULT_STREAM_IDLE_TIMEOUT_MS,
       ttftTimeoutMs: this.config.ttftTimeoutMs,
       upstreamEventContext,
+      signal,
       createDecoder: () => {
         const decoder = new ChatStreamDecoder();
         let terminated = false;

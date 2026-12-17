@@ -107,6 +107,10 @@ export interface ClientStatus {
   /** Brand asset key for this row's logo; absent = the client id is the asset
    *  name. Declared by the hook, so no client→logo table lives here. */
   icon?: string;
+  /** Browser-extension clients: the browser-assigned extension id discovered
+   *  from the local profile (unpacked ids differ per machine/path). Absent =
+   *  not detected or not a browser extension. */
+  extensionId?: string;
   /** Bare product name where the surface implies the variant; absent =
    *  `displayName`. */
   shortName?: string;
@@ -997,6 +1001,12 @@ export interface TraceRecord {
   request: {
     model: string;
     userPromptSummary: string;
+    systemPromptBytes?: number;
+    toolsSchemaBytes?: number;
+    absorbedCacheMarkers?: number;
+    degradedToolResultParts?: number;
+    midConversationSystemCount?: number;
+    midConversationSystemPlacement?: 'mid-conversation' | 'fold' | 'clear-at-expired';
     messageCount: number;
     hasSystemPrompt: boolean;
     hasToolsOrSchema: boolean;
@@ -1016,7 +1026,6 @@ export interface TraceRecord {
     inboundWire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses';
   };
   routing: {
-    layerUsed: 'layer0' | 'entry' | 'layer2';
     targetTier: 'lite' | 'plus' | 'pro' | 'ultra';
     confidence: number;
     reason: string;
@@ -1024,6 +1033,11 @@ export interface TraceRecord {
     reasonCode?: string;
     reasonParams?: ReasonParams;
     sessionRatchetApplied: boolean;
+    /** Tier provenance (ADR-0001 §1); absent on legacy rows. */
+    decisionSource?: 'forced' | 'mode' | 'route_entry' | 'combo' | 'judge_prior' | 'default' | 'session_pinned';
+    isPrimary?: boolean;
+    turnId?: string;
+    priorSignal?: { tier: 'lite' | 'plus' | 'pro' | 'ultra'; confidence: number };
   };
   execution: {
     modelUsed: string;
@@ -1041,6 +1055,14 @@ export interface TraceRecord {
     failoverOccurred?: boolean;
     failoverAttempts?: number;
     failoverPath?: string[];
+    /**
+     * Chain members stood down WITHOUT a dial (ADR-0033 amendment): the request
+     * could not be encoded on the wire that member would have dialed, which is a
+     * fact about (wire × request) that a retry cannot change — so no attempt,
+     * limiter slot or breaker canary was spent on them. Absent when every member
+     * was dialable (an empty array is never recorded).
+     */
+    structuralSkips?: Array<{ model: string; wire: string; code: string; message: string }>;
     inplaceRetries?: number;
     /**
      * Thinking-effort observability (mirrors backend ExecutionTrace):
@@ -1053,10 +1075,10 @@ export interface TraceRecord {
     actualEffort?: ReasoningEffort;
     reasoningDegraded?: boolean;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
-     *  (l2-decision / entry / directive / model default; legacy rows from the
+     *  (judge / entry / directive / model default; legacy rows from the
      *  retired retry-escalation ladder may still read 'escalation' — display
      *  only). Absent on old rows. */
-    effortSource?: 'client' | 'l2-decision' | 'entry' | 'directive' | 'default' | 'escalation';
+    effortSource?: 'client' | 'judge' | 'entry' | 'directive' | 'default' | 'escalation';
     /**
      * OUTBOUND stream tag of the served attempt: `'sse'` = the upstream SSE
      * reader ran, `'buffered'` = one buffered provider call. `'sse'` with
@@ -1231,7 +1253,12 @@ export interface CaptureEvent {
   /** Write-time turn identity, copied onto EVERY event of the request. */
   turnIndex: number | null;
   isPromptStart: boolean;
-  turnDecision: 'new_prompt' | 'continuation' | 'ambiguous_compaction' | 'no_prompt';
+  turnDecision:
+    | 'new_prompt'
+    | 'continuation'
+    | 'ambiguous_compaction'
+    | 'compaction_handover'
+    | 'no_prompt';
   /** 1-based attempt ordinal within (requestId, direction). */
   attempt: number;
   /** One HTTP request/response pair shares one exchangeId. */
@@ -1254,7 +1281,6 @@ export interface CaptureEvent {
   wire: RawWireCapture;
   routing?: {
     tierUsed?: string;
-    layerUsed?: string;
     modelUsed?: string;
     provider?: string;
     fallbackOccurred?: boolean;
@@ -1265,8 +1291,8 @@ export interface CaptureEvent {
   error?: string;
   /** Redacted proxy origin when the upstream call went through a proxy (upstream events only). */
   proxy?: string;
-  /** Why this exchange happened when it is NOT ordinary turn traffic. 'l2-decision' = the L2 decision layer's decision-model call. Absent = ordinary traffic. */
-  purpose?: 'l2-decision';
+  /** Why this exchange happened when it is NOT ordinary turn traffic. 'judge' = the routing judge's decision-model call. Absent = ordinary traffic. */
+  purpose?: 'judge';
   /**
    * SSE tag for THIS phase (mirrors the backend event). On a REQUEST event:
    * the body asked for a streamed answer (client side: the caller's `stream`
@@ -1300,15 +1326,15 @@ export type CaptureExchangeDirection = 'client' | 'upstream';
 /**
  * ONE HTTP exchange = one request event + its response event, paired by
  * `exchangeId`. A request owns 2-N of these (client, upstream, every failover
- * attempt, the Layer-2 decision pair). `attempt` is 1-based within
+ * attempt, the routing judge decision pair). `attempt` is 1-based within
  * `(requestId, direction, purpose)`; no hop is ever overwritten.
  */
 export interface CaptureExchange {
   direction: CaptureExchangeDirection;
   attempt: number;
   exchangeId: string;
-  /** `l2-decision` marks the Layer-2 decision pair (an upstream-direction exchange). */
-  purpose?: 'l2-decision';
+  /** `judge` marks the routing judge decision pair (an upstream-direction exchange). */
+  purpose?: 'judge';
   request?: CaptureEvent;
   response?: CaptureEvent;
   /** response.ts - request.ts (whole exchange duration). */
@@ -1340,7 +1366,12 @@ export interface CaptureRequest {
   /** Immutable, session-scoped write-time turn ordinal. `null` = no turn. */
   turnIndex: number | null;
   isPromptStart: boolean;
-  turnDecision: 'new_prompt' | 'continuation' | 'ambiguous_compaction' | 'no_prompt';
+  turnDecision:
+    | 'new_prompt'
+    | 'continuation'
+    | 'ambiguous_compaction'
+    | 'compaction_handover'
+    | 'no_prompt';
   /** Display-only prompt text, present on the prompt-start request. */
   promptSummary?: string;
   /** 1-based REQUEST ordinal inside the read window (the pager's unit). */
@@ -1352,12 +1383,12 @@ export interface CaptureRequest {
 
 /**
  * The last exchange of one direction — the one that served the client. Omit
- * `purpose` for the ordinary exchange; pass `'l2-decision'` for the decision pair.
+ * `purpose` for the ordinary exchange; pass `'judge'` for the decision pair.
  */
 export function primaryExchange(
   request: CaptureRequest,
   direction: CaptureExchangeDirection,
-  purpose?: 'l2-decision'
+  purpose?: 'judge'
 ): CaptureExchange | undefined {
   let found: CaptureExchange | undefined;
   for (const ex of request.exchanges ?? []) {
@@ -1372,7 +1403,7 @@ export function exchangeEvent(
   request: CaptureRequest,
   direction: CaptureExchangeDirection,
   phase: 'request' | 'response',
-  purpose?: 'l2-decision'
+  purpose?: 'judge'
 ): CaptureEvent | undefined {
   return primaryExchange(request, direction, purpose)?.[phase];
 }
@@ -1410,12 +1441,12 @@ export function toCaptureRequestView(raw: CaptureRequest): CaptureRequestView {
     clientResponse: exchangeEvent(raw, 'client', 'response'),
     upstreamRequest: exchangeEvent(raw, 'upstream', 'request'),
     upstreamResponse: exchangeEvent(raw, 'upstream', 'response'),
-    decisionRequest: exchangeEvent(raw, 'upstream', 'request', 'l2-decision'),
-    decisionResponse: exchangeEvent(raw, 'upstream', 'response', 'l2-decision'),
+    decisionRequest: exchangeEvent(raw, 'upstream', 'request', 'judge'),
+    decisionResponse: exchangeEvent(raw, 'upstream', 'response', 'judge'),
   };
   const client = primaryExchange(raw, 'client');
   const upstream = primaryExchange(raw, 'upstream');
-  const decision = primaryExchange(raw, 'upstream', 'l2-decision');
+  const decision = primaryExchange(raw, 'upstream', 'judge');
   if (client) {
     view.gatewayLatencyMs = client.latencyMs;
     view.gatewayTtftMs = client.ttftMs;
@@ -1590,6 +1621,16 @@ export interface SessionRecord {
    * type, so the console prints the id alone instead of guessing.
    */
   idSource: 'gateway' | 'client' | null;
+  /** Root conversation id: this id for an ordinary session, the root for a subagent branch. */
+  rootSessionId: string;
+  /** `main` for an ordinary conversation; `subagent` for a gen_ai.agent.id-scoped branch. */
+  agentRole: 'main' | 'subagent';
+  /** Parent conversation of a subagent branch; absent for a root session. */
+  parentSessionId?: string;
+  /** `gen_ai.agent.id` that owns this subagent branch. */
+  agentId?: string;
+  /** Placeholder parent created before its child's first routed turn. */
+  placeholder?: boolean;
   /**
    * Current model = the registered id of the model that actually served this
    * session's last turn, exactly as registered: `provider/model` for
@@ -1681,8 +1722,36 @@ export interface SessionRecord {
    */
   lastRequestedEffort?: ReasoningEffort;
   lastActualEffort?: ReasoningEffort;
-  lastEffortSource?: 'client' | 'l2-decision' | 'entry' | 'directive' | 'default' | 'escalation';
+  lastEffortSource?: 'client' | 'judge' | 'entry' | 'directive' | 'default' | 'escalation';
   lastReasoningDegraded?: boolean;
+  /**
+   * Summed FIXED-PREFIX bytes over the traces that measured one, and how many
+   * traces that was. The prefix is the instruction text plus the tool
+   * definitions — the part a conversation re-sends unchanged on every request.
+   * Divide over `fixedPrefixTurns`, never over `traces`: `0`/`0` means
+   * unmeasured (every trace predates the fields), which is not zero overhead.
+   * See `docs/design/prefix-overhead.md`.
+   */
+  fixedPrefixBytes: number;
+  fixedPrefixTurns: number;
+  fixedPrefixInputTokens: number;
+  /**
+   * Cache breakpoints the CLIENT sent that the served wire cannot place, summed
+   * over the traces that absorbed at least one, plus how many of them there were.
+   * ADR-0053: an unplaceable marker is ABSORBED (dropped, never a 400) because the
+   * carrier caches that prefix on its own — so this pair is the operator's only
+   * evidence that a marker went nowhere. `0`/`0` means no request absorbed any.
+   */
+  absorbedCacheMarkers: number;
+  absorbedCacheTurns: number;
+  /**
+   * Non-text `tool_result` content parts the served wire's text-only tool slot
+   * replaced with a `[<kind> omitted]` placeholder, summed over the traces that
+   * degraded at least one, plus how many requests there were (ADR-0054 §4).
+   * `0`/`0` means nothing was degraded.
+   */
+  degradedToolResultParts: number;
+  degradedToolResultTurns: number;
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
   apiKeys?: CaptureKeyIdentity[];
@@ -1723,6 +1792,19 @@ export interface KeyUsageRow {
   genMsSum: number;
 }
 
+/** One time-bucket of the usage series (sparkline source); mirrors backend UsageBucketRow. */
+export interface UsageBucketRow {
+  /** Epoch-ms start of the bucket, aligned to `floor(t / bucketMs) * bucketMs`. */
+  bucketStartMs: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  latencyMsSum: number;
+  /** Requests that needed resilience: fallback or failover fired. */
+  degraded: number;
+}
+
 export interface UsageStatsResponse {
   status: string;
   totals: {
@@ -1739,8 +1821,12 @@ export interface UsageStatsResponse {
     /** Same streamed-turns-only pairing as KeyUsageRow, window-wide. */
     genOutputTokens: number;
     genMsSum: number;
+    /** Windowed requests that needed resilience (fallback or failover fired). */
+    degradedRequests: number;
   };
   keys: KeyUsageRow[];
+  /** Time series, oldest first, when the request passed `bucketMs`; zero-filled. */
+  buckets?: UsageBucketRow[];
 }
 
 export interface TierPoolModel {
@@ -1817,7 +1903,7 @@ export interface CombosResponse {
 }
 
 /** Result of the combo end-to-end test (POST /api/admin/combos/:id/test).
- * Mirror of the console contract — machine limbs only; the page composes the
+ * Mirror of the console contract — machine fields only; the page composes the
  * display. `ok:false` is a real test outcome (chain exhausted, member
  * rejected); precondition failures (inactive id) throw OcApiError instead. */
 export interface ComboTestResult {
@@ -1834,7 +1920,7 @@ export interface ComboTestResult {
 }
 
 /** Result of the tier end-to-end test (POST /api/admin/tiers/:tier/test).
- * Same limbs as ComboTestResult but keyed by `tier`. ok:false is a real test
+ * Same fields as ComboTestResult but keyed by `tier`. ok:false is a real test
  * outcome (chain exhausted, every member rejected); an unknown tier name is a
  * precondition that throws OcApiError with reasonCode instead. */
 export interface TierTestResult {
@@ -1871,7 +1957,7 @@ export type TierName = 'lite' | 'plus' | 'pro' | 'ultra';
 
 /* ─── Route-entry experience table (ADR-0011, admin API client) ─────────── */
 
-export type RouteEntrySource = 'l2_confident' | 'human';
+export type RouteEntrySource = 'judge_confident' | 'human';
 
 export interface RouteEntryRow {
   promptHash: string;
@@ -3006,9 +3092,10 @@ export class SourceOutcomeError extends Error {
  */
 const MARKET_READ_TIMEOUT_MS = 20_000;
 
-async function fetchWithDeadline(url: string, label: string, timeoutMs = MARKET_READ_TIMEOUT_MS): Promise<Response> {
+async function fetchWithDeadline(url: string, label: string, timeoutMs = MARKET_READ_TIMEOUT_MS, signal?: AbortSignal): Promise<Response> {
+  const deadline = AbortSignal.timeout(timeoutMs);
   try {
-    return await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return await fetch(url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'TimeoutError') {
       throw new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)} s`);
@@ -3114,36 +3201,48 @@ export interface UpdateCheckResponse {
 
 /** ---- Local inference engines (Local Models console) ------------------- */
 
-/** Known ids keep autocomplete; the registry is the source of truth, so any
- *  engine id a newer gateway reports is accepted (ADR-0045). */
-export type LocalEngineId = 'llamacpp' | 'strata' | (string & {});
+/** The registry is the single source of truth (ADR-0045): a plugin registers
+ *  its own id at load, so the console mirrors no list. */
+export type LocalEngineId = string;
+
+/** Mirrors backend `EngineText` (`engine-runtime.ts`): an i18n KEY (core
+ *  engines — the console dictionary translates it) or a locale MAP (plugin
+ *  engines — the package carries its own copy, ADR-0049). */
+export type LocalEngineText = string | Record<string, string>;
 
 /** One operator profile input, as the engine declares it (ADR-0045). */
 export interface LocalEngineProfileField {
   /** Dotted path into the profile (`vision.exe`). */
   key: string;
-  /** i18n key of the label. */
-  label: string;
-  /** i18n key of the hint line. */
-  hint?: string;
+  /** Label: i18n KEY or locale MAP (ADR-0049). */
+  label: LocalEngineText;
+  /** Hint line: i18n KEY or locale MAP. */
+  hint?: LocalEngineText;
   /** The wire shape this input edits: text/number scalars, an enum, a toggle
    *  or an argv list (`string[]`, whitespace-separated in the form). */
   kind: 'text' | 'number' | 'select' | 'boolean' | 'list';
   /** Choices for `kind: 'select'` (labels are literal — flag values — unless
    *  `labelKey` names an i18n key, which wins). */
-  options?: Array<{ value: string; label: string; labelKey?: string; needsModel?: boolean }>;
+  options?: Array<{ value: string; label: string; labelKey?: LocalEngineText; needsModel?: boolean }>;
   /** A select that also accepts a typed value (a path override): the console
    *  appends a "custom…" entry that swaps the dropdown for the text input. */
   customizable?: boolean;
   /** Literal ghost text (a number, a path example). Not translated. */
   placeholder?: string;
-  /** i18n key of the ghost text. Wins over `placeholder`. */
-  placeholderKey?: string;
+  /** i18n key (core) or locale map (plugin) of the ghost text. Wins over
+   *  `placeholder`. */
+  placeholderKey?: LocalEngineText;
   mono?: boolean;
   /** A filesystem path the console can offer a picker for. */
   picker?: 'directory' | 'file';
+  /** The model-file role this file field reads (`ple`, `projector`, …). */
+  pickerRole?: string;
   /** The run page renders this field, so the profile drawer hides its copy. */
   runPageOwned?: boolean;
+  /** This select's engine ALSO takes an operator-picked drafter file (`-md`,
+   *  `--draft-model`): the console appends a "custom…" row after the scanned
+   *  candidates and stores the picked path in the profile's `draftModel`. */
+  draftFile?: boolean;
   /** The resolved value follows another setting: shown as a ghost placeholder,
    *  pinned only when the operator actually edits it. */
   derived?: boolean;
@@ -3151,12 +3250,14 @@ export interface LocalEngineProfileField {
   min?: number;
   max?: number;
   step?: number;
+  /** The value an unset field starts from (the launch's default). */
+  defaultValue?: string | number | boolean;
 }
 
 export interface LocalEngineProfileGroup {
   id: string;
-  /** i18n key of the section title. */
-  label: string;
+  /** Section title: i18n KEY or locale MAP (ADR-0049). */
+  label: LocalEngineText;
   fields: LocalEngineProfileField[];
 }
 
@@ -3170,17 +3271,25 @@ export interface LocalEngineRuntimeInfo {
   /** `resources`: the console's leave-room/full-performance switch reaches this
    *  engine's launch input as real numbers (an engine-owned placement normally
    *  hides the switch; one that maps it keeps it visible). */
-  accepts: { ngl: boolean; threads: boolean; flashAttn: boolean; kv: boolean; reasoning: boolean; spec: boolean; vision: boolean; resources?: boolean };
+  accepts: { ngl: boolean; kv: boolean; spec: boolean; vision: boolean; resources?: boolean };
+  /** Whether the shared context ladder reaches this launch (derived by the
+   *  gateway: a gateway placement plans ctx, an engine-owned one only when it
+   *  maps the request through `resolveCtx`). Absent on an older gateway. */
+  ctxInput?: boolean;
   /** Operator profile inputs; null = this engine needs none. */
-  profile: { intro: string; groups: LocalEngineProfileGroup[] } | null;
+  profile: { intro: LocalEngineText; groups: LocalEngineProfileGroup[] } | null;
   /** Installation-level setup inputs (ADR-0045 §10); absent = nothing to set up. */
-  setup?: { intro: string; fields: LocalEngineProfileField[] };
+  setup?: { intro: LocalEngineText; fields: LocalEngineProfileField[] };
   /** This engine ships its own model catalog; the console offers a catalog tab
    *  fed by `/engines/:id/catalog`. Absent = it does not. */
   catalog?: boolean;
   /** This engine runs on an optional drafter the gateway can fetch (the
    *  engine card's drafter row). Absent = it does not. */
   drafter?: boolean;
+  /** This engine declares Hub-compat vocabulary, so the marketplace's engine
+   *  filter can ask it what a repo proves before download. Absent = it serves
+   *  files without declaring what it serves (llama.cpp accepts any GGUF). */
+  hubCompat?: boolean;
 }
 
 /** One file of an engine-catalog model, exactly as the engine pins it. */
@@ -3192,7 +3301,17 @@ export interface LocalEngineCatalogFile {
   role?: string;
 }
 
-/** One model an engine's own catalog offers (backend/src/local/strata-index.ts). */
+/** A tokenizer a catalog row pins in ANOTHER repository (the base model's
+ *  unpacked snapshot); installed beside the anchor file. */
+export interface LocalEngineCatalogTokenizer {
+  repo: string;
+  revision?: string;
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+/** One model an engine's own catalog offers (the engine's own catalog source). */
 export interface LocalEngineCatalogModel {
   id: string;
   about: string;
@@ -3203,13 +3322,27 @@ export interface LocalEngineCatalogModel {
    *  the install route and this console show the same transfer. */
   anchor?: string;
   mmproj?: LocalEngineCatalogFile;
+  /** The tokenizer the layout reads beside the anchor, when the weights repo
+   *  does not ship it. */
+  tokenizer?: LocalEngineCatalogTokenizer;
   downloadBytes: number;
   /** System RAM the ENGINE plans for, GB. */
   ramGb?: number;
+  /** The ENGINE's own rough decode estimate for this catalog entry, tokens/s.
+   *  Absent = the engine publishes no pre-download estimate; the console shows
+   *  an em dash instead of borrowing another engine's model. */
+  estTokPerSec?: number;
   minEngine?: string;
   /** Machine capabilities this size needs (`nvidia`), declared by the engine's
    *  catalog and resolved by the gateway against this host. */
   requires?: string[];
+  /** `false` = a Hub-scan row the vendor's curated catalog does not declare.
+   *  Curated rows omit it; the console uses it to separate the two naming
+   *  systems inside one repository's size list. */
+  vendor?: boolean;
+  /** Hub repository creation time (ISO 8601), when the engine ships it.
+   *  Display-only sort key for the model cards; not a weight release date. */
+  createdAt?: string;
 }
 
 /** Why one catalog entry cannot be installed on this machine. `code` is the
@@ -3220,7 +3353,9 @@ export type LocalCatalogGate = {
   param?: string;
   /** The installation part the engines page lists — the console links to
    *  `part.asset` for any code, known or not. */
-  part?: { asset: string; name: string };
+  /** `label` is the part row's i18n key (the engine's own noun); absent = show
+   *  `name`. Two engines can declare a `front-end` part and name it differently. */
+  part?: { asset: string; name: string; label?: string | Record<string, string> };
 };
 
 /** `familyId → modelId → gate`; only entries with something to SAY appear — a
@@ -3231,16 +3366,17 @@ export type LocalCatalogGates = Record<string, Record<string, LocalCatalogGate>>
 /**
  * How a family's weights become a launch — the engine's own declaration, one
  * variant per mechanism it implements. The console renders the run attributes
- * from this and never guesses which families "can" be installed: `gguf-pack`
- * downloads GGUFs for the packer, `gguf-inplace` downloads the GGUF the engine
- * reads directly, and `ready-pack` downloads the engine-format files into their
- * declared roles.
+ * from this and never guesses which families "can" be installed: `gguf-inplace`
+ * downloads the GGUF the engine reads directly, `ready-pack` downloads the
+ * engine-format files into their declared roles, `shape-pack` downloads a
+ * pack that needs the matching shape component, and `checkpoint` downloads a
+ * Hugging Face checkpoint directory the engine's build job converts.
  */
 export type LocalEngineCatalogLayout =
-  | { kind: 'gguf-pack'; packArgs?: string[]; packProfile?: string }
   | { kind: 'gguf-inplace'; arch?: string; mtp?: number }
   | { kind: 'ready-pack'; roles: string[] }
-  | { kind: 'shape-pack'; roles: string[]; component: string };
+  | { kind: 'shape-pack'; roles: string[]; component: string }
+  | { kind: 'checkpoint' };
 
 /**
  * What a catalog family is FOR, in the console's use-case vocabulary. `vision`
@@ -3268,12 +3404,31 @@ export interface LocalEngineCatalog {
   families: LocalEngineCatalogFamily[];
 }
 
+/** Provenance and freshness of the served engine catalog (ADR-0056:
+ *  stale-while-revalidate). `source: 'seed'` = the committed table inside the
+ *  package, never revalidated yet; `source: 'snapshot'` = the last verified
+ *  revalidation. `stale` = the store may start a background pass on the next
+ *  read; `lastError` states why the newest pass failed while the previous
+ *  table keeps serving. */
+export interface LocalEngineCatalogMeta {
+  source: 'seed' | 'snapshot';
+  generatedAt: number | null;
+  stale: boolean;
+  refreshing: boolean;
+  lastError: string | null;
+}
+
 /** One build target of an engine catalog row (backend/src/local/engines.ts). */
 export interface LocalEngineTarget {
   id: string;
   backend: string;
   label: string;
   requires: string[];
+  /** One-line fact about THIS target (backend `EngineTarget.note`): i18n KEY
+   *  or locale MAP (ADR-0049). Shown as the chip's tooltip when no dependency
+   *  gate applies. Optional. */
+  note?: string | Record<string, string>;
+  /** Approximate download size in bytes, 0 when unknown (console display only). */
   approxBytes: number;
 }
 
@@ -3285,8 +3440,8 @@ export interface LocalEngineInstall {
   installDir: string;
   binaries: string[];
   installedAt: number;
-  /** Set on a row the engine declares itself (a Strata shape component such as
-   *  `strata-hy4`) rather than on an install of the engine. */
+  /** Set on a row the engine declares itself (a per-geometry shape component)
+   *  rather than on an install of the engine. */
   component?: string;
   /** Declared companion files this build is missing (read-time stat on the
    *  backend; absent = whole). A missing encoder costs a feature, never a
@@ -3297,19 +3452,22 @@ export interface LocalEngineInstall {
 export interface LocalEngineCatalogRow {
   id: LocalEngineId;
   name: string;
+  /** Optional logo URL (`/api/admin/plugins/:id/logo`) or bundled asset path (`engine-logos/…`). */
+  logo?: string;
   repo: string;
   /** The per-engine console switch (ADR-0045 §10): false = disabled — the
    *  engine keeps its card but refuses install/build/launch. */
   enabled: boolean;
   description: string;
-  /** i18n key of the description; the engine supplies its own card text. */
-  descriptionKey?: string;
+  /** Engine-declared card text: i18n KEY (core) or locale MAP (plugin,
+   *  ADR-0049); the engine supplies its own card text. */
+  descriptionKey?: string | Record<string, string>;
   binaryNames: string[];
   targets: LocalEngineTarget[];
   /** Every build target installed for this engine (a CPU fallback beside the
    *  GPU build); the run console offers each as a launch choice. */
   installs: LocalEngineInstall[];
-  /** Launch rows the engine provides WITHOUT owning an install record (Strata's
+  /** Launch rows the engine provides WITHOUT owning an install record (the
    *  per-geometry shape components, ADR-0045 §7); the run picker offers them
    *  beside `installs`, the engine card's own state does not. */
   launchTargets: LocalEngineInstall[];
@@ -3323,14 +3481,15 @@ export interface LocalEngineCatalogRow {
 
 /** One asset an engine keeps beside its installs (backend `EngineAsset`). */
 export interface LocalEngineAsset {
-  /** Opaque id echoed back on install/remove (`front-end`, `shape:strata-hy4`). */
+  description?: LocalEngineText;
+  /** Opaque id echoed back on install/remove (`front-end`, `shape:<component>`). */
   id: string;
   /** `front-end` = one runtime every launch goes through; `shape` = an engine
    *  compiled for one model geometry, installed beside the general one. */
   kind: 'front-end' | 'shape';
-  /** i18n key of the row's title. */
-  label: string;
-  /** Literal name (`serve/server.py`, `strata-hy4`) — never translated. */
+  /** Row title: i18n KEY or locale MAP (ADR-0049). */
+  label: LocalEngineText;
+  /** Literal name (`serve/server.py`, a component id) — never translated. */
   name: string;
   /** The catalog component whose gate this asset clears (shapes). */
   component?: string;
@@ -3346,6 +3505,10 @@ export interface LocalEngineAsset {
   };
   /** The pinned archive this host can install; absent = nothing to offer. */
   offered?: { version: string; target?: string; bytes?: number };
+  /** True = auto-derived from installing the engine itself (e.g. a declaration
+   *  written beside its binary); shown as a status detail with NO install or
+   *  remove action. Restored by reinstalling the engine. */
+  derived?: boolean;
   /** Declared companion files this installation is missing (backend read-time
    *  stat; absent = whole). Shown beside the row, whose reinstall restores them. */
   missing?: string[];
@@ -3369,6 +3532,7 @@ export interface LocalEngineTargetAvailability {
 
 /** The release probe for one engine card (backend/src/local/engines.ts). */
 export interface LocalEngineAvailabilityRow {
+  kind?: 'release' | 'source';
   id: LocalEngineId;
   tag?: string;
   targets?: Record<string, LocalEngineTargetAvailability>;
@@ -3417,6 +3581,9 @@ export type LocalInstallProgress = {
   /** Position in a multi-asset install (1-based); absent on progress events. */
   assetIndex?: number;
   assetTotal?: number;
+  /** Stage has no byte stream of its own (pip installs): show a live
+   *  indeterminate bar instead of the previous asset's finished byte count. */
+  indeterminate?: boolean;
 };
 
 export interface LocalInstallResult {
@@ -3459,6 +3626,46 @@ export interface LocalHfSearchResponse {
   message?: string;
 }
 
+/** Exact Hub metadata for repos the trending snapshot does not carry (the
+ *  Recommended tab's pinned picks). `missing` names repos the Hub refused or
+ *  no longer serves; their cards keep the curated copy without figures. */
+export interface LocalHfModelSummariesResponse {
+  status: 'ok';
+  models: LocalHfModelSummary[];
+  missing?: string[];
+}
+
+export type LocalHfRecommendedCat = 'chat' | 'code' | 'vision' | 'reasoning';
+
+/** One card in the Recommended tab's Hub-trending snapshot. `pinned` and the
+ *  curated copy are frontend concerns, merged in the market hook. */
+export interface LocalHfRecommendedItem {
+  repo: string;
+  name: string;
+  vendor: string;
+  cats: LocalHfRecommendedCat[];
+  downloads: number;
+  likes: number;
+  /** Hub trending score — higher is hotter. Absent on older snapshots. */
+  trendingScore?: number;
+  lastModified?: string;
+  gated?: boolean;
+}
+
+export interface LocalHfRecommendedMeta {
+  fetchedAt: number;
+  stale: boolean;
+  source: 'live' | 'disk' | 'fallback';
+  lastError?: string;
+  nextRetryAt?: number;
+}
+
+export interface LocalHfRecommendedResponse {
+  status: 'ok';
+  items: LocalHfRecommendedItem[];
+  meta: LocalHfRecommendedMeta;
+}
+
 /** One downloadable file in a repo tree (GGUF entries carry quant metadata).
  *  A split-weight model arrives collapsed: the entry is shard 1, `size` is
  *  the whole set, and `parts` lists every shard for the group download. */
@@ -3474,13 +3681,76 @@ export interface LocalHfFileEntry {
   parts?: Array<{ path: string; size: number; sha256?: string }>;
 }
 
+/** A drafter/projector/LoRA the repo ships beside the weights. */
+export interface LocalHfCompanionEntry extends LocalHfFileEntry {
+  role: 'drafter' | 'projector' | 'lora' | 'control';
+  /** llama.cpp `--spec-type` value, for a drafter. */
+  kind?: string;
+}
+
+/** What the download route records for a chosen companion. */
+export interface LocalHfCompanionInput {
+  repo?: string;
+  path: string;
+  size?: number;
+  sha256?: string;
+  role?: 'drafter' | 'projector' | 'lora' | 'control';
+  kind?: string;
+  /** Every shard of a split companion, primary first. */
+  parts?: Array<{ path: string; size?: number; sha256?: string }>;
+}
+
+/** Serializable request recipe for a model download, kept in sessionStorage so
+ *  Pause/Resume survives a page reload that detached the NDJSON stream. */
+export type LocalTransferDescriptor =
+  | {
+    kind: 'hf-model';
+    repo: string;
+    filename: string;
+    size?: number;
+    sha256?: string;
+    companions?: LocalHfCompanionInput[];
+  }
+  | {
+    kind: 'hf-group';
+    repo: string;
+    parts: Array<{ path: string; size?: number; sha256?: string }>;
+    companions?: LocalHfCompanionInput[];
+  }
+  | { kind: 'hf-companions'; repo: string; companions: LocalHfCompanionInput[] }
+  | {
+    kind: 'catalog-model';
+    engineId: string;
+    family: string;
+    model: string;
+    repo: string;
+    includeMmproj?: boolean;
+    attachments?: string[];
+  }
+  | { kind: 'engine-install'; engineId: string; target?: string; version?: string }
+  | { kind: 'engine-asset'; engineId: string; asset: string };
+
+/** One engine's pre-download Hub-compat verdict (backend `HfEngineCompatTier`). */
+export type LocalHfEngineCompatTier = 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported';
+
+export interface LocalHfEngineCompat {
+  /** The strongest evidence any loaded engine proved. */
+  tier: LocalHfEngineCompatTier;
+  /** Per-engine evidence keyed by engine id; an engine that proved nothing is
+   *  absent, and an engine with no declared compat vocabulary never appears. */
+  engines: Record<string, LocalHfEngineCompatTier>;
+}
+
 export interface LocalHfModelFilesResponse {
   status: 'ok';
   repo: string;
   files: LocalHfFileEntry[];
-  /** Strata compatibility tier provable from the tree + config (absent = unknown). */
-  strata?: { tier: 'native' | 'inplace' | 'verified' | 'possible' | 'unsupported' } | null;
+  /** Engine compatibility provable from the tree + config, per engine
+   *  (absent = unknown). */
+  engineCompat?: LocalHfEngineCompat | null;
   message?: string;
+  /** Drafters/projectors in the same tree, separate from the weight picker. */
+  companions?: LocalHfCompanionEntry[];
 }
 
 /** One engine's verdict about one file (ADR-0045): the run console shows a
@@ -3495,7 +3765,7 @@ export interface LocalEngineVerdict {
    *  §9) — the console offers a build action instead of a form. */
   buildable?: boolean;
   /** The model already serves, but the engine can derive something that makes
-   *  it better (Strata: the MTP draft layer, ~2× decode). Same build action. */
+   *  it better (the MTP draft layer, ~2× decode). Same build action. */
   preparable?: boolean;
   /** Capability tags the engine declares for THIS model (ADR-0045): `vision`
    *  means a projector it can pair with these weights is part of the resolved
@@ -3506,11 +3776,43 @@ export interface LocalEngineVerdict {
    *  knows and renders the generic part sentence for one it does not, then links
    *  to the part's row instead of showing `reason`'s English prose. */
   code?: string;
-  /** The part that clears it — the asset id the engines page installs, and the
-   *  literal name to show when this build has no copy for the code. */
-  part?: { asset: string; name: string };
+  /** The part that clears it — the asset id the engines page installs, the
+   *  literal name to show when this build has no copy for the code, and the
+   *  engine-declared i18n label the console prefers when it names the part. */
+  part?: { asset: string; name: string; label?: string | Record<string, string> };
   /** Operator-facing refusal text (English; the fallback for an unknown code). */
   reason?: string;
+}
+
+/** One drafter the run page may offer for a model. */
+export interface LocalDraftCandidate {
+  /** Stable select value (`builtin:...`, `engine:...`, `artifact:<path>`). */
+  id: string;
+  source: 'builtin' | 'engine' | 'artifact';
+  kind: string;
+  label?: string;
+  labelKey?: string;
+  filePath?: string;
+  filename?: string;
+  size?: number;
+  needsFile: boolean;
+  auto: boolean;
+  available: boolean;
+  reasonCode?: string;
+  reason?: string;
+}
+
+/** One projector file the scan proved this model's engine can read. */
+export interface LocalProjectorCandidate {
+  /** Stable select value: `projector:<absolute path>`. */
+  id: string;
+  source: 'model' | 'catalog' | 'scan';
+  filePath: string;
+  filename: string;
+  size?: number;
+  /** On disk. A missing catalog pin stays listed so the operator can fetch it. */
+  available: boolean;
+  reasonCode?: 'missing-file';
 }
 
 /** Header facts the backend caches on a model record after its GGUF scan. */
@@ -3531,47 +3833,21 @@ export interface LocalInstalledModelMeta {
   moe: boolean;
   /** Per-engine verdicts — the console explains blocked engines from here. */
   engines?: Record<string, LocalEngineVerdict>;
-  /** @deprecated ADR-0045: read `engines[id].family` instead. Present only on
-   *  records cached before the migration. */
-  strataFamily?: boolean;
 }
 
-/** The auxiliary vision sidecar of a Strata run (`strata-vision.exe`). */
-export interface LocalStrataVisionProfile {
-  exe: string;
-  mmproj?: string;
-  model?: string;
-  /** Raw argv with `{port}` / `{host}` / `{model}` / `{mmproj}` placeholders. */
-  args?: string[];
-  portFlag?: string;
-}
+/** Where an installed row came from (ADR-0043): a gateway Hub download or the
+ *  on-disk library/path an import was made from. */
+export type LocalModelSource = 'download' | 'huggingface' | 'lmstudio' | 'ollama' | 'path';
 
-/**
- * Operator-supplied Strata launch profile (ADR-0044 §4). None of its inputs can
- * be derived from the GGUF header, so this block is what makes `strata` a
- * runnable engine rather than an informational badge.
- */
-export interface LocalStrataProfile {
-  /** The compiled pack directory — it IS the model for Strata. */
-  pack: string;
-  /** The name the engine answers as `model` (Strata's `model_name`). */
-  modelName?: string;
-  native?: string;
-  pleGguf?: string;
-  expertProfile?: string;
-  expertCache?: string;
-  spec?: number;
-  specMinP?: number;
-  mtp?: string;
-  maxContext?: number;
-  kv?: string;
-  poolWorkers?: number;
-  portFlag?: string;
-  hostFlag?: string;
-  extraArgs?: string[];
-  vision?: LocalStrataVisionProfile;
-}
 
+/** One extra file an installed model ships with (models-root-relative path). */
+export interface LocalInstalledCompanion {
+  role: 'drafter' | 'projector' | 'lora' | 'control';
+  repo: string;
+  path: string;
+  kind?: string;
+  size?: number;
+}
 /** The persisted record for one downloaded model file. */
 export interface LocalInstalledModel {
   id: string;
@@ -3583,6 +3859,9 @@ export interface LocalInstalledModel {
   name?: string;
   repo: string;
   filename: string;
+  /** Provenance stamped when the row was created; absent only on records
+   *  written before the field existed (the backend backfills those at boot). */
+  source?: LocalModelSource;
   filePath: string;
   size: number;
   quant?: string;
@@ -3590,8 +3869,23 @@ export interface LocalInstalledModel {
   resumedFrom?: number;
   downloadedAt: number;
   meta?: LocalInstalledModelMeta;
-  /** Drafters this file can run. Absent until import, download, or Detect. */
-  draftMatch?: { at: number; choices: Record<string, string[]>; files: Record<string, string> };
+  /** Drafter/projector files the operator downloaded with the weights. */
+  companions?: LocalInstalledCompanion[];
+  /** Drafter candidates; `choices`/`files` remain the derived auto view. */
+  draftMatch?: {
+    at: number;
+    /** The scan schema that produced this pairing; rows below the backend's
+     *  current version are re-derived on sight. */
+    scan?: number;
+    candidates?: Record<string, LocalDraftCandidate[]>;
+    choices: Record<string, string[]>;
+    files: Record<string, string>;
+  };
+  /** Projectors this model's engines can read, from the same scan. */
+  projectorMatch?: {
+    at: number;
+    candidates: Record<string, LocalProjectorCandidate[]>;
+  };
   /** Operator launch profiles, keyed by engine id (ADR-0045). */
   profiles?: Record<string, unknown>;
   /**
@@ -3602,8 +3896,6 @@ export interface LocalInstalledModel {
   launchDefaults?: Record<string, LocalLaunchDefaults>;
   /** Recent successful launches, newest first, LRU-capped at 100 (display data). */
   launchHistory?: LocalLaunchHistoryEntry[];
-  /** Strata's profile, when the operator supplied one (legacy spelling). */
-  strata?: LocalStrataProfile;
   /** Operator enable/disable switch: `false` retires the gateway id but keeps
    *  the file and the registry row. Absent means enabled (rows written before
    *  the flag existed). */
@@ -3614,12 +3906,9 @@ export interface LocalInstalledModel {
 export interface LocalLaunchDefaults {
   ctx: number;
   ngl: number;
-  flashAttn: boolean;
   kvCacheQ8: boolean;
-  reasoning: boolean;
   autoRestart: boolean;
   headroom: boolean;
-  threads: number;
   extraArgs: string[];
 }
 
@@ -3651,6 +3940,9 @@ export interface LocalModelDownloadResult {
   message?: string;
   installed?: LocalInstalledModel;
   resumedFrom?: number;
+  /** Standalone companion download: one row per file, `skipped` = the bytes
+   *  were already on disk and nothing was fetched. */
+  files?: Array<{ path: string; size: number; skipped?: boolean }>;
   /** The prepare step the gateway started on its own when the model's launch
    *  input is one the engine derives (a pack, or the in-place tokenizer). A
    *  `refused` start is not a failure of the download: the model stays
@@ -3669,18 +3961,47 @@ export interface LocalImportResponse {
 }
 
 /** Import dialog source: Path escape hatch, or a known on-disk library. */
-export type LocalImportSource = 'path' | 'huggingface' | 'lmstudio' | 'ollama';
+export type LocalImportSource = Exclude<LocalModelSource, 'download'>;
+
+/** Known on-disk library id (`path` is an operator pick, never a sync source). */
+export type LocalLibraryId = Exclude<LocalImportSource, 'path'>;
 
 /** Soft probe of HF cache / LM Studio / Ollama libraries (discovery only). */
 export interface LocalLibrarySource {
-  id: 'huggingface' | 'lmstudio' | 'ollama';
+  id: LocalLibraryId;
   root?: string;
   present: boolean;
   modelCount: number;
 }
 
+/** One source's last background-scan result. */
+export interface LocalLibrarySyncResult {
+  at: number;
+  imported: number;
+  skipped: number;
+  errors: string[];
+}
+
+/** Background library-sync state (process-local; resets on restart). */
+export interface LocalLibrarySyncState {
+  running: boolean;
+  lastRunAt: number | null;
+  lastRunMs: number | null;
+  sources: Partial<Record<LocalLibraryId, LocalLibrarySyncResult>>;
+}
+
 /** Where an effective settings value came from (console setting → env → default). */
 export type LocalSettingSource = 'setting' | 'env' | 'default' | 'none';
+
+/** Display-safe view of the neutral GitHub integration token. The clear
+ *  token is NEVER returned — only presence, effective source and a masked
+ *  hint (`••••` + last 4). */
+export interface GithubTokenView {
+  status: 'ok';
+  githubTokenSet: boolean;
+  githubTokenSource: LocalSettingSource;
+  githubTokenHint: string;
+}
 
 /** The market's egress: direct dial, or through the operator's outbound proxy. */
 export type LocalEgress = 'direct' | 'proxy';
@@ -3708,6 +4029,11 @@ export interface LocalModelSettingsResponse {
   modelsDir: string;
   modelsDirSource: LocalSettingSource;
   defaultModelsDir: string;
+  /** Python package index for spawned pip installs (effective + source), and
+   *  the console-stored override, '' when unset. */
+  pipIndex: string;
+  pipIndexSource: LocalSettingSource;
+  pipIndexStored: string;
   /** The egress the market's reads and downloads take, and where it came from. */
   egress: LocalEgress;
   egressSource: 'setting' | 'default';
@@ -3719,12 +4045,22 @@ export interface LocalModelSettingsResponse {
   /** The per-engine console switch (ADR-0045 §10): only DISABLED rows are
    *  stored (`{ enabled: false }`); an absent engine = enabled. */
   engines: Record<string, { enabled?: boolean }>;
+  /** The operator's engine preference order (ADR-0045 amendment 2026-12-13):
+   *  listed engines lead the catalog (the run picker included) and the default
+   *  picks; empty = catalog order alone. */
+  engineOrder: string[];
+  /** Library auto-sync opt-ins (ADR-0043): only `true` rows are stored. */
+  librarySync: Partial<Record<LocalLibraryId, boolean>>;
+  /** Parallel range connections per large download (ADR-0059): 1 = sequential,
+   *  the default is 6; and where the effective value came from. */
+  downloadConnections: number;
+  downloadConnectionsSource: 'setting' | 'default';
   /** Per-engine auto-discovered setup values (no stored override consulted) —
    *  the setup form pre-fills these so the operator pins a real path. */
   engineSetupResolved: Record<string, Record<string, string>>;
 }
 
-/** DFlash2 drafter fetch started from the Strata engine card. */
+/** DFlash2 drafter fetch started from an engine card. */
 export interface DrafterJob {
   status: 'fetching' | 'done' | 'failed';
   startedAt: number;
@@ -3751,6 +4087,9 @@ export interface FsEntry {
   name: string;
   path: string;
   type: 'dir' | 'file';
+  /** Model-file role classified by the gateway (`ple`, `model`, `projector`,
+   *  `drafter`, `lora`, `control`, `shard`, …). Absent for dirs/unrecognized. */
+  role?: string;
 }
 
 /**
@@ -3796,6 +4135,8 @@ export interface LocalTuneResult {
   drafting?: 'mtp' | 'dflash2' | 'off';
   /** The profile patch this candidate ran with (written only for the winner). */
   patch?: Record<string, unknown>;
+  /** Human-facing variation label (e.g. "PLE SSD", "vision CPU"). */
+  label?: string;
 }
 
 /** "Tune this model" job (backend: local/tune.ts `TuneJob`). */
@@ -3803,6 +4144,8 @@ export interface LocalTuneJob {
   id: string;
   modelId: string;
   engine: string;
+  /** The build target the job measures (absent = the engine's default pick). */
+  target?: string;
   state: 'running' | 'done' | 'failed' | 'cancelled';
   index: number;
   total: number;
@@ -3820,7 +4163,7 @@ export interface LocalTuneJob {
   /** Shapes this machine refused to launch (a context it cannot hold, an
    *  engine that died before READY). The job ranks what it measured and names
    *  these instead of failing outright. */
-  skipped?: Array<{ ctx: number; headroom: boolean; reason: string }>;
+  skipped?: Array<{ ctx: number; headroom: boolean; reason: string; label?: string }>;
   /** The optional axes this job searched (backend: `TuneAxes`). */
   axes?: { drafting?: boolean };
   lines: Array<{ at: number; text: string }>;
@@ -3832,18 +4175,16 @@ export interface LocalTuneJob {
 export interface LocalRunOptions {
   ctx: number;
   ngl: number;
-  flashAttn: boolean;
   kvCacheQ8: boolean;
-  reasoning: boolean;
   autoRestart: boolean;
   /** Resource mode: true reserves VRAM/RAM headroom for the desktop and OS
    *  ("leave room"), false budgets nearly everything ("full performance"). */
   headroom: boolean;
-  threads: number;
   extraArgs: string[];
 }
 
 export interface LocalRun {
+  requestDefaults?: { temperature?: number };
   id: string;
   modelId: string;
   engine: string;
@@ -3947,6 +4288,7 @@ export interface LocalMachineVram {
 /** Host RAM/CPU/VRAM as the gateway host sees them (backend `MachineSnapshot`).
  *  The model runs on the gateway host, so these ARE the machine serving it. */
 export interface LocalMachineSnapshot {
+  processes?: Array<{ pid: number; parentPid: number; rssBytes: number }>;
   sampledAt: number;
   platform: string;
   arch: string;
@@ -4035,7 +4377,7 @@ export interface LocalLaunchProcess {
   aux: boolean;
   port?: number;
   /** Files this process is handed, with the content a preview would write
-   *  (Strata's `--config <file>`). */
+   *  a generated run config). */
   derived?: { path: string; content: string }[];
 }
 
@@ -4053,7 +4395,49 @@ export interface LocalLaunchCommand {
   processes: LocalLaunchProcess[];
 }
 
+export interface LocalStorageInfo {
+  media: 'ssd' | 'hdd' | 'network' | 'unknown';
+  bus?: string;
+  mount?: string;
+  device?: string;
+}
+
+export interface LocalSmartLaunchCandidate {
+  engine: string;
+  engineName: string;
+  target: string;
+  targetLabel: string;
+  backend: string;
+  options: {
+    ctx: number;
+    ngl: number;
+    kvCacheQ8: boolean;
+    headroom: boolean;
+    extraArgs: string[];
+  };
+  profile: Record<string, unknown> | null;
+  summary: LocalEngineText | null;
+  speed: number | null;
+  vram: number | null;
+  ram: number | null;
+  pressure: number | null;
+  disk: boolean;
+  score: number;
+  usable: boolean;
+  error?: string;
+}
+
+export interface LocalSmartRecommendResponse {
+  status: 'ok';
+  mode: 'balanced' | 'performance';
+  best: LocalSmartLaunchCandidate | null;
+  candidates: LocalSmartLaunchCandidate[];
+  profileApplied: boolean;
+  model: LocalInstalledModel;
+}
+
 export interface LocalPlanResponse {
+  resourceEstimate?: { vramBytes: number; detail: LocalEngineText } | null;
   status: 'ok';
   /**
    * `planned` = gateway-owned placement: the estimate below IS the launch
@@ -4078,6 +4462,8 @@ export interface LocalPlanResponse {
   ramBytes: number;
   /** Currently free system RAM in bytes. */
   ramFreeBytes?: number;
+  /** Storage hardware holding the model weights (`ssd`, `hdd`, `network`, `unknown`). */
+  storage?: LocalStorageInfo;
   /** The backend-owned context ladder the ctx picker renders (never a
    *  frontend copy). */
   ctxLadder?: number[];
@@ -4095,7 +4481,7 @@ export interface LocalPlanResponse {
     /** Bytes the engine maps eagerly at load; the console applies its own
      *  first-load rate to this fact. */
     firstLoadBytes?: number;
-    /** Bytes this launch must keep resident in RAM (Strata: the expert arena
+    /** Bytes this launch must keep resident in RAM (the expert arena
      *  the pack declares), what the machine can spend on it, and whether that
      *  holds it. `fits: false` means the experts stream off the drive — the
      *  estimate card says so before the launch instead of after a 400 s
@@ -4105,6 +4491,8 @@ export interface LocalPlanResponse {
      *  resolved), keyed by field key. The run form echoes them so a blank
      *  override shows what will actually be used. */
     resolved?: Record<string, string>;
+    /** Engine-specific advisories for this host + configuration. */
+    warnings?: Array<{ code: string; severity: 'warning' | 'info'; message: LocalEngineText }>;
   };
   /** The exact command(s) the launch would spawn — binary, full argv, cwd — for
    *  both placement modes. `null` when the gateway cannot build it yet (see
@@ -4113,7 +4501,7 @@ export interface LocalPlanResponse {
   /** Why no command could be built (the launch's own refusal, verbatim). */
   commandError?: string;
   /** The shared run controls THIS model's launch honours — one engine may serve
-   *  several load mechanisms whose parameters differ (Strata: a shape family
+   *  several load mechanisms whose parameters differ (a shape family
    *  takes no `--kv`, an own-path family has no drafter). Absent on an older
    *  gateway; the page then falls back to the engine card's `accepts`. */
   accepts?: LocalEngineRuntimeInfo['accepts'];
@@ -4133,7 +4521,6 @@ export interface LocalPlanResponse {
     at: number;
   };
 }
-
 
 export const api = {
   async getStatus(): Promise<GatewayStatusResponse> {
@@ -4418,6 +4805,27 @@ export const api = {
     return json?.outcome ?? null;
   },
 
+  /** Judge decision-sample sink: bytes against its ceiling + pause state. */
+  async getDecisionDataset(): Promise<{
+    enabled: boolean;
+    path: string;
+    sizeBytes: number;
+    capBytes: number;
+    paused: boolean;
+  }> {
+    const res = await fetch('/api/admin/decider/dataset');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()).dataset;
+  },
+
+  /** Archive the sample file aside (never truncate) so collection resumes. */
+  async archiveDecisionDataset(): Promise<{ ok: boolean; archivedAs?: string; error?: string }> {
+    const res = await fetch('/api/admin/decider/dataset', { method: 'DELETE' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    return { ok: json.ok, archivedAs: json.archivedAs, error: json.error };
+  },
+
   /** Comment-dictionary language for config.yaml (re-)annotation: derived
    *  from the UI locale; the backend dictionaries only ship zh-CN and en —
    *  every other UI locale maps to en. */
@@ -4548,12 +4956,12 @@ export const api = {
    */
   async downloadMihomoGeo(
     route: MihomoGeoRoute,
-    opts: { refresh?: boolean; onProgress?: (file: string, downloaded: number, total: number) => void; signal?: AbortSignal } = {},
+    opts: { refresh?: boolean; restart?: boolean; onProgress?: (file: string, downloaded: number, total: number) => void; signal?: AbortSignal } = {},
   ): Promise<MihomoGeoDownloadResult> {
     const res = await fetch('/api/admin/proxy/mihomo/geo', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ route, refresh: opts.refresh === true }),
+      body: JSON.stringify({ route, refresh: opts.refresh === true, ...(opts.restart ? { restart: true } : {}) }),
       signal: opts.signal,
     });
     const contentType = res.headers.get('content-type') || '';
@@ -4621,8 +5029,14 @@ export const api = {
   async installMihomo(
     onProgress?: (downloaded: number, total: number) => void,
     signal?: AbortSignal,
+    opts: { restart?: boolean } = {},
   ): Promise<InstallMihomoResult> {
-    const res = await fetch('/api/admin/proxy/mihomo/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal });
+    const res = await fetch('/api/admin/proxy/mihomo/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts.restart ? { restart: true } : {}),
+      signal,
+    });
     const contentType = res.headers.get('content-type') || '';
     if (!res.body || !contentType.includes('ndjson')) return res.json();
     let out: InstallMihomoResult | null = null;
@@ -4867,7 +5281,7 @@ export const api = {
   /** One-shot combo end-to-end test — a REAL minimal completion through the
    * production pipeline (burns quota, lands in logs). 4xx preconditions
    * (combo_inactive) throw OcApiError with the reasonCode for local
-   * composition; a failed test itself answers 200 with ok:false limbs. */
+   * composition; a failed test itself answers 200 with ok:false results. */
   async testCombo(id: string): Promise<ComboTestResult> {
     const res = await fetch(`/api/admin/combos/${encodeURIComponent(id)}/test`, { method: 'POST' });
     if (!res.ok) {
@@ -4885,7 +5299,7 @@ export const api = {
    * tier via the auto-<tier> virtual entry, the same force_tier path a
    * client's request takes (burns quota, lands in logs). Unknown tier names
    * throw OcApiError with the reasonCode; a failed test answers 200 with
-   * ok:false limbs. */
+   * ok:false results. */
   async testTier(tier: string): Promise<TierTestResult> {
     const res = await fetch(`/api/admin/tiers/${encodeURIComponent(tier)}/test`, { method: 'POST' });
     if (!res.ok) {
@@ -4923,8 +5337,11 @@ export const api = {
    * `sinceMs` (inclusive lower bound on `trace.timestamp`, epoch ms) narrows
    * the window; `undefined` covers the whole in-memory trace ring.
    */
-  async getUsageStats(sinceMs?: number): Promise<UsageStatsResponse> {
-    const qs = sinceMs !== undefined ? `?since=${Math.floor(sinceMs)}` : '';
+  async getUsageStats(sinceMs?: number, bucketMs?: number): Promise<UsageStatsResponse> {
+    const params: string[] = [];
+    if (sinceMs !== undefined) params.push(`since=${Math.floor(sinceMs)}`);
+    if (bucketMs !== undefined && bucketMs > 0) params.push(`bucketMs=${Math.floor(bucketMs)}`);
+    const qs = params.length > 0 ? `?${params.join('&')}` : '';
     const res = await fetch(`/api/admin/usage${qs}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
@@ -4970,7 +5387,7 @@ export const api = {
       /** Selected apiKeys[].id — stamped with modelMode; never the plaintext secret. */
       apiKeyId?: string;
     }
-  ): Promise<{ status: string; message: string; warnings?: ClientActionWarning[] }> {
+  ): Promise<{ status: string; message: string; warnings?: ClientActionWarning[]; secretStoragePending?: boolean }> {
     const res = await fetch(`/api/admin/client/${client}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -5338,9 +5755,13 @@ export const api = {
       tier?: string;
       hideInternal?: boolean;
       hideOneShot?: boolean;
+      hideSubagents?: boolean;
+      hasChildren?: boolean;
+      /** Recency-window cutoff (epoch ms): only sessions active at/after it. */
+      activeAfter?: number;
     } = {}
   ): Promise<{ sessions: SessionRecord[]; total: number }> {
-    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false } = options;
+    const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false, hasChildren = false, activeAfter } = options;
     const qs = new URLSearchParams();
     if (limit !== undefined) qs.set('limit', String(limit));
     qs.set('offset', String(offset));
@@ -5350,10 +5771,14 @@ export const api = {
     if (tier) qs.set('tier', tier);
     // Backend default hides internal rows; send '0' explicitly to include them.
     qs.set('hideInternal', hideInternal ? '1' : '0');
-    // Single-request (client helper) rows: the BACKEND default shows them and
-    // only an explicit '1' filters — this is a console display choice, not an
-    // API-wide hiding rule (ADR-0002 §1), so the flag is never inferred.
+    // Genuine one-shot conversations: the BACKEND default shows them and only
+    // an explicit '1' filters — a console display choice, never an API-wide
+    // hiding rule. Utility/helper calls never mint a session, so this flag no
+    // longer filters them (ADR-0002 §1).
     if (hideOneShot) qs.set('hideOneShot', '1');
+    if (hideSubagents) qs.set('hideSubagents', '1');
+    if (hasChildren) qs.set('hasChildren', '1');
+    if (activeAfter) qs.set('activeAfter', String(activeAfter));
     const res = await fetch(`/api/admin/sessions?${qs.toString()}`);
     if (!res.ok) return { sessions: [], total: 0 };
     const json = await res.json();
@@ -5548,7 +5973,7 @@ export const api = {
     return res.json();
   },
 
-  /** Rate-limiter snapshot — live windows for every armed subject. */
+  /** Rate-limiter snapshot — live windows for every active subject. */
   async getRateLimitWindows(): Promise<{ status: string; windows: RateLimitSnapshotEntry[] }> {
     const res = await fetch('/api/admin/ratelimit');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -6668,7 +7093,7 @@ export const api = {
   /** Manual refresh (POST /api/admin/quota/refresh): one pair, or the whole
    *  schedule when no identity given. The backend invalidates and then runs
    *  ONE bounded probe cycle inside the request — resolving means the next
-   *  GET already carries fresh numbers, unless an armed 429 gate stopped it
+   *  GET already carries fresh numbers, unless an active 429 gate stopped it
    *  (`rateLimited`) or the budget ran out (`pending` left for the next tick). */
   async refreshQuota(target?: { providerId: string; keyHashPrefix: string }): Promise<{
     status: string;
@@ -6690,7 +7115,7 @@ export const api = {
   },
 
   /**
-   * Arm / clear ONE credential's outbound caps (config `credentials:` overlay
+   * Set / clear ONE credential's outbound caps (config `credentials:` overlay
    * write — the credential itself is not touched). `limits: []` or `null`
    * clears the entry. Hot: the gateway reloads the rule table on save.
    */
@@ -6988,15 +7413,16 @@ export const api = {
   },
   /** ---- Local inference engines (Local Models console) ----------------- */
 
-  async getLocalEngines(): Promise<LocalEnginesResponse> {
-    const res = await fetch('/api/admin/local-models/engines');
+  async getLocalEngines(opts: { signal?: AbortSignal } = {}): Promise<LocalEnginesResponse> {
+    const res = await fetch('/api/admin/local-models/engines', { signal: opts.signal });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalEnginesResponse;
   },
 
-  async detectLocalDependencies(): Promise<LocalDetectResponse> {
-    const res = await fetch('/api/admin/local-models/detect', { method: 'POST' });
+  async detectLocalDependencies(opts: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<LocalDetectResponse> {
+    const suffix = opts.refresh ? '?refresh=1' : '';
+    const res = await fetch(`/api/admin/local-models/detect${suffix}`, { method: 'POST', signal: opts.signal });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalDetectResponse;
@@ -7024,12 +7450,16 @@ export const api = {
    */
   async installLocalEngine(
     id: LocalEngineId,
-    opts: { target?: string; version?: string; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { target?: string; version?: string; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalInstallResult> {
     const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(id)}/install`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(opts.target ? { target: opts.target } : {}), ...(opts.version ? { version: opts.version } : {}) }),
+      body: JSON.stringify({
+        ...(opts.target ? { target: opts.target } : {}),
+        ...(opts.version ? { version: opts.version } : {}),
+        ...(opts.restart ? { restart: true } : {}),
+      }),
       signal: opts.signal,
     });
     return readInstallStream(res, opts.onEvent);
@@ -7041,12 +7471,12 @@ export const api = {
   async installLocalEngineAsset(
     id: LocalEngineId,
     asset: string,
-    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalInstallResult> {
     const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(id)}/assets/install`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ asset }),
+      body: JSON.stringify({ asset, ...(opts.restart ? { restart: true } : {}) }),
       signal: opts.signal,
     });
     return readInstallStream(res, opts.onEvent);
@@ -7080,42 +7510,73 @@ export const api = {
    * own Hub deadline (`local/hf.ts` `HF_READ_TIMEOUT_MS`); this is the
    * console-side backstop, one round-trip looser.
    */
-  async searchHfModels(query: string, limit = 24): Promise<LocalHfSearchResponse> {
+  async searchHfModels(query: string, limit = 24, opts: { signal?: AbortSignal } = {}): Promise<LocalHfSearchResponse> {
     const q = new URLSearchParams({ limit: String(limit) });
     if (query.trim()) q.set('q', query.trim());
-    const res = await fetchWithDeadline(`/api/admin/local-models/hf/search?${q}`, 'HuggingFace search');
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/search?${q}`, 'HuggingFace search', MARKET_READ_TIMEOUT_MS, opts.signal);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalHfSearchResponse;
   },
 
-  async getHfModelFiles(repo: string): Promise<LocalHfModelFilesResponse> {
-    const res = await fetchWithDeadline(`/api/admin/local-models/hf/model?id=${encodeURIComponent(repo)}`, 'HuggingFace model tree');
+  /** Exact metadata for a few repos, in one round trip. The pinned picks are
+   *  editorial and need not be trending, so the snapshot alone cannot give
+   *  them downloads/likes; this is that read. */
+  async getHfModelSummaries(repos: string[], opts: { signal?: AbortSignal } = {}): Promise<LocalHfModelSummariesResponse> {
+    const q = new URLSearchParams({ repos: repos.join(',') });
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/summaries?${q}`, 'HuggingFace model summaries', MARKET_READ_TIMEOUT_MS, opts.signal);
+    const body: unknown = await res.json().catch(() => null);
+    if (!res.ok) {
+      const message = body !== null && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
+        ? body.message
+        : `HTTP ${res.status}`;
+      throw new Error(message);
+    }
+    return body as LocalHfModelSummariesResponse;
+  },
+
+  /** The Recommended tab's list: the gateway's persisted Hub-trending snapshot.
+   *  `refresh` re-reads upstream now; `wait` joins that read instead of taking
+   *  the current snapshot. The SWR key around this call supplies caching. */
+  async getHfRecommended(opts: { signal?: AbortSignal; refresh?: boolean; wait?: boolean } = {}): Promise<LocalHfRecommendedResponse> {
+    const q = new URLSearchParams();
+    if (opts.refresh) q.set('refresh', '1');
+    if (opts.wait) q.set('wait', '1');
+    const suffix = q.toString() ? `?${q.toString()}` : '';
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/recommended${suffix}`, 'HuggingFace recommendations', MARKET_READ_TIMEOUT_MS, opts.signal);
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as LocalHfRecommendedResponse;
+  },
+
+  async getHfModelFiles(repo: string, opts: { signal?: AbortSignal } = {}): Promise<LocalHfModelFilesResponse> {
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/model?id=${encodeURIComponent(repo)}`, 'HuggingFace model tree', MARKET_READ_TIMEOUT_MS, opts.signal);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalHfModelFilesResponse;
   },
 
-  async getLocalModels(): Promise<LocalModelsListResponse> {
-    const res = await fetch('/api/admin/local-models/models');
+  async getLocalModels(opts: { signal?: AbortSignal } = {}): Promise<LocalModelsListResponse> {
+    const res = await fetch('/api/admin/local-models/models', { signal: opts.signal });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalModelsListResponse;
   },
 
   /** Local-models settings: effective values + where each came from. */
-  async getLocalModelSettings(): Promise<LocalModelSettingsResponse> {
-    const res = await fetch('/api/admin/local-models/settings');
+  async getLocalModelSettings(opts: { signal?: AbortSignal } = {}): Promise<LocalModelSettingsResponse> {
+    const res = await fetch('/api/admin/local-models/settings', { signal: opts.signal });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalModelSettingsResponse;
   },
 
   /** Partial settings update: omitted keys unchanged, '' clears a field. An
-   *  engineSetup entry replaces that engine's setup ({} clears it), and
+   *  engineSetup entry replaces that engine's setup ({} clears it),
    *  hfEndpointPresets replaces the WHOLE operator preset list (add and
-   *  remove are both a list write). */
-  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }> }): Promise<{ status: string; message?: string }> {
+   *  remove are both a list write), and engineOrder replaces the WHOLE engine
+   *  preference list. */
+  async updateLocalModelSettings(patch: { hfEndpoint?: string; hfEndpointPresets?: HfMirrorPreset[]; hfToken?: string; modelsDir?: string; pipIndex?: string; egress?: LocalEgress; engineSetup?: Record<string, Record<string, string>>; engines?: Record<string, { enabled?: boolean }>; engineOrder?: string[]; librarySync?: Partial<Record<LocalLibraryId, boolean>>; downloadConnections?: number }): Promise<{ status: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -7124,6 +7585,55 @@ export const api = {
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as { status: string };
+  },
+
+  /** GitHub integration token — a NEUTRAL credential shared by the harness,
+   *  plugin market, engine releases and Clash probe (not a local-model field).
+   *  GET/PUT are display-safe: presence + source + masked hint only. */
+  async getGithubToken(): Promise<GithubTokenView> {
+    const res = await fetch('/api/admin/integrations/github-token');
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as GithubTokenView;
+  },
+
+  /** Set (non-empty) or clear (empty string) the GitHub integration token. */
+  async updateGithubToken(token: string): Promise<GithubTokenView> {
+    const res = await fetch('/api/admin/integrations/github-token', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as GithubTokenView;
+  },
+
+  /** Server-side probe of one GitHub mirror prefix/template (ADR-0048): goes
+   *  out over the model-market egress and verifies raw, api, archive and git. */
+  async probeGithubMirror(url: string): Promise<{
+    status: string;
+    ok?: boolean;
+    ms?: number;
+    code?: number;
+    error?: string;
+    checks?: Array<{ kind: string; ok: boolean; ms: number; code?: number; error?: string }>;
+  }> {
+    const res = await fetch('/api/admin/integrations/github-mirror-probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as {
+      status: string;
+      ok?: boolean;
+      ms?: number;
+      code?: number;
+      error?: string;
+      checks?: Array<{ kind: string; ok: boolean; ms: number; code?: number; error?: string }>;
+    };
   },
 
   /** Whether the DFlash2 drafter is on disk, and the fetch in progress if any. */
@@ -7168,15 +7678,17 @@ export const api = {
   },
 
   /** Server-side directory listing for the folder picker (empty path = drives/home).
-   *  `ext` filters files (no dots); omit it with `files: true` to list every file. */
+   *  `ext` filters files (no dots); omit it with `files: true` to list every file.
+   *  `models` asks for model-file roles and hides internal `.sha256`/`.part` sidecars. */
   async listFsDirectory(
     path = '',
-    opts: { files?: boolean; ext?: string[] } | boolean = false,
+    opts: { files?: boolean; ext?: string[]; models?: boolean } | boolean = false,
   ): Promise<FsListingResponse> {
     const normalized = typeof opts === 'boolean' ? { files: opts } : opts;
     const qs = new URLSearchParams();
     if (path) qs.set('path', path);
     if (normalized.files) qs.set('files', '1');
+    if (normalized.models) qs.set('models', '1');
     if (normalized.ext && normalized.ext.length > 0) {
       qs.set('ext', normalized.ext.map((e) => e.replace(/^\./, '').toLowerCase()).join(','));
     }
@@ -7186,23 +7698,115 @@ export const api = {
     return body as FsListingResponse;
   },
 
-  /** Re-pair installed models with the drafters currently on disk. */
-  async detectModelDrafts(): Promise<{ status: 'ok'; models: LocalInstalledModel[] }> {
-    const res = await fetch('/api/admin/local-models/models/drafts/detect', { method: 'POST' });
+  /** Re-pair installed models with the drafters and projectors on disk. */
+  async detectModelCompanions(): Promise<{ status: 'ok'; models: LocalInstalledModel[] }> {
+    const res = await fetch('/api/admin/local-models/models/companions/detect', { method: 'POST' });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as { status: 'ok'; models: LocalInstalledModel[] };
   },
 
-  /** Soft probe of known on-disk libraries (LM Studio / Ollama). */
-  async listLocalLibraries(): Promise<{ status: 'ok'; libraries: LocalLibrarySource[] }> {
+  /** Attach a projector / draft head / LoRA adapter / control vector to an
+   *  installed model. Give EITHER a local path (copied into the models tree
+   *  when it lives elsewhere) OR a Hub repo + file (downloaded through the
+   *  verified pipeline). The backend reads the GGUF header and decides the
+   *  role; `warnings` names the launches that would fail or do nothing. */
+  async attachModelCompanion(
+    modelId: string,
+    input: { path?: string; repo?: string; file?: string; size?: number; sha256?: string },
+  ): Promise<{
+    status: 'ok';
+    model: LocalInstalledModel;
+    role: LocalInstalledCompanion['role'];
+    path: string;
+    already: boolean;
+    warnings: string[];
+  }> {
+    const res = await fetch(`/api/admin/local-models/models/${encodeURIComponent(modelId)}/companions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || (body as { status?: string } | null)?.status === 'error') {
+      const error = new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+      (error as Error & { code?: string }).code = (body as { code?: string } | null)?.code;
+      throw error;
+    }
+    return body as {
+      status: 'ok';
+      model: LocalInstalledModel;
+      role: LocalInstalledCompanion['role'];
+      path: string;
+      already: boolean;
+      warnings: string[];
+    };
+  },
+
+  /** Detach one companion (models-root-relative path) and reclaim its bytes. */
+  async detachModelCompanion(modelId: string, path: string): Promise<{ status: 'ok'; model: LocalInstalledModel }> {
+    const res = await fetch(
+      `/api/admin/local-models/models/${encodeURIComponent(modelId)}/companions?path=${encodeURIComponent(path)}`,
+      { method: 'DELETE' },
+    );
+    const body = await res.json().catch(() => null);
+    if (!res.ok || (body as { status?: string } | null)?.status === 'error') {
+      throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    }
+    return body as { status: 'ok'; model: LocalInstalledModel };
+  },
+
+  /** Inspect a hand-picked drafter before saving it into a model profile. */
+  async inspectLocalDrafter(
+    modelId: string,
+    path: string,
+    engine = 'llamacpp',
+  ): Promise<{
+    status: string;
+    candidate?: LocalDraftCandidate;
+    /** The engine's own profile writes for this pick (a plugin stores a mode
+     *  word beside `draftModel`; llama.cpp keeps its `specType` spelling). */
+    patch?: Record<string, string | null>;
+    code?: string;
+    message?: string;
+  }> {
+    const res = await fetch(`/api/admin/local-models/models/${encodeURIComponent(modelId)}/drafts/inspect`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ engine, path }),
+    });
+    const body = await res.json().catch(() => null);
+    if (body && typeof body === 'object') {
+      return body as { status: string; candidate?: LocalDraftCandidate; patch?: Record<string, string | null>; code?: string; message?: string };
+    }
+    return { status: 'error', message: `HTTP ${res.status}` };
+  },
+
+  /** Soft probe of known on-disk libraries (HuggingFace cache / LM Studio /
+   *  Ollama) plus the background sync's last result. */
+  async listLocalLibraries(): Promise<{ status: 'ok'; libraries: LocalLibrarySource[]; sync: LocalLibrarySyncState }> {
     const res = await fetch('/api/admin/local-models/libraries');
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
-    return body as { status: 'ok'; libraries: LocalLibrarySource[] };
+    return body as { status: 'ok'; libraries: LocalLibrarySource[]; sync: LocalLibrarySyncState };
   },
 
-  /** Import on-disk .gguf files (Path / LM Studio / Ollama) into the registry. */
+  /** Scan every enabled library once. Refused while another run is in flight
+   *  (409 `sync-running`) or when no source is enabled (`no-sources`). */
+  async syncLocalLibraries(): Promise<{ status: 'ok'; sync: LocalLibrarySyncState }> {
+    const res = await fetch('/api/admin/local-models/libraries/sync', { method: 'POST' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      const err = body as { message?: string; code?: string } | null;
+      const error = new Error(err?.message || `HTTP ${res.status}`) as Error & { code?: string };
+      error.code = err?.code;
+      throw error;
+    }
+    return body as { status: 'ok'; sync: LocalLibrarySyncState };
+  },
+
+  /** Import on-disk .gguf files (Path / HuggingFace cache / LM Studio /
+   *  Ollama) into the registry. */
   async importLocalModels(
     path: string,
     source: LocalImportSource = 'path',
@@ -7225,7 +7829,7 @@ export const api = {
   async downloadHfModel(
     repo: string,
     filename: string,
-    opts: { sha256?: string; size?: number; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { sha256?: string; size?: number; companions?: LocalHfCompanionInput[]; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch('/api/admin/local-models/models/download', {
       method: 'POST',
@@ -7235,6 +7839,8 @@ export const api = {
         filename,
         ...(opts.sha256 ? { sha256: opts.sha256 } : {}),
         ...(opts.size ? { size: opts.size } : {}),
+        ...(opts.companions && opts.companions.length > 0 ? { companions: opts.companions } : {}),
+        ...(opts.restart ? { restart: true } : {}),
       }),
       signal: opts.signal,
     });
@@ -7249,22 +7855,66 @@ export const api = {
   async downloadHfModelGroup(
     repo: string,
     parts: Array<{ path: string; size?: number; sha256?: string }>,
-    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    opts: { companions?: LocalHfCompanionInput[]; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch('/api/admin/local-models/models/download', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ repo, files: parts }),
+      body: JSON.stringify({
+        repo,
+        files: parts,
+        ...(opts.companions && opts.companions.length > 0 ? { companions: opts.companions } : {}),
+        ...(opts.restart ? { restart: true } : {}),
+      }),
       signal: opts.signal,
     });
     return readModelDownloadStream(res, opts.onEvent);
   },
 
-  /** An engine's OWN model catalog (Strata: the committed table in
-   *  `strata-index.ts`). `catalog: null` + `no-catalog` = this engine ships
-   *  none. */
+  /**
+   * Download extra files (drafters / projectors / LoRA / control vectors)
+   * ALONE — no weights, no registry row. Same NDJSON contract as a model
+   * download; the bytes land where a later weights install fetches them, so
+   * that install reuses them.
+   */
+  async downloadHfCompanions(
+    repo: string,
+    companions: LocalHfCompanionInput[],
+    opts: { restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+  ): Promise<LocalModelDownloadResult> {
+    const res = await fetch('/api/admin/local-models/models/companions/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, companions, ...(opts.restart ? { restart: true } : {}) }),
+      signal: opts.signal,
+    });
+    return readModelDownloadStream(res, opts.onEvent);
+  },
+
+  /** Which chosen companions are ALREADY on disk (verified) — the picker
+   *  badges these and counts only the rest. Answer only; nothing is written. */
+  async checkHfCompanions(
+    repo: string,
+    companions: Array<{ path: string; size?: number; sha256?: string; parts?: Array<{ path: string; size?: number; sha256?: string }> }>,
+  ): Promise<{ status: 'ok'; files: Array<{ path: string; downloaded: boolean }> }> {
+    const res = await fetch('/api/admin/local-models/models/companions/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repo, companions }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return body as { status: 'ok'; files: Array<{ path: string; downloaded: boolean }> };
+  },
+
+  /** An engine's OWN model catalog (the committed table inside its
+   *  package). `catalog: null` + `no-catalog` = this engine ships
+   *  none. `catalogMeta` states whether the served table is the committed
+   *  seed or a revalidated snapshot, and whether a background pass is due
+   *  (ADR-0056). */
   async getLocalEngineCatalog(
     id: LocalEngineId,
+    refresh?: boolean,
   ): Promise<{
     status: string;
     catalog: LocalEngineCatalog | null;
@@ -7275,8 +7925,12 @@ export const api = {
     code?: 'no-catalog';
     /** Diagnostic text for a genuinely unexpected failure (a thrown read). */
     message?: string;
+    /** A failed forced refresh, reported over the still-served table. */
+    refreshError?: string;
+    /** Provenance and freshness of the served table. */
+    catalogMeta?: LocalEngineCatalogMeta;
   }> {
-    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog`);
+    const res = await fetch(`/api/admin/local-models/engines/${encodeURIComponent(String(id))}/catalog${refresh ? '?refresh=1' : ''}`);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as {
@@ -7285,6 +7939,8 @@ export const api = {
       gates?: LocalCatalogGates;
       code?: 'no-catalog';
       message?: string;
+      refreshError?: string;
+      catalogMeta?: LocalEngineCatalogMeta;
     };
   },
 
@@ -7297,18 +7953,72 @@ export const api = {
     engineId: LocalEngineId,
     family: string,
     model: string,
-    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
+    repo: string,
+    opts: { includeMmproj?: boolean; attachments?: string[]; restart?: boolean; onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal } = {},
   ): Promise<LocalModelDownloadResult> {
     const res = await fetch(
       `/api/admin/local-models/engines/${encodeURIComponent(String(engineId))}/catalog/download`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ family, model }),
+        // `repo` disambiguates size ids that repeat across repositories inside
+        // one family (two `NVFP4` rows, 41.7 GiB vs 119.9 GiB). Sending only
+        // the id used to download whichever row the backend found first.
+        // `mmproj: false` leaves the vision projector on the Hub — the same
+        // extra-file decision the Hub ladder offers. `attachments` carries the
+        // ticked optional files (drafter sidecar, vision pack); absent =
+        // everything pinned, the required roles are never filtered.
+        body: JSON.stringify({
+          family,
+          model,
+          repo,
+          ...(opts.includeMmproj === false ? { mmproj: false } : {}),
+          ...(opts.attachments ? { attachments: opts.attachments } : {}),
+          ...(opts.restart ? { restart: true } : {}),
+        }),
         signal: opts.signal,
       },
     );
     return readModelDownloadStream(res, opts.onEvent);
+  },
+
+  /** Re-run one model download from its persisted descriptor (resume after a
+   *  page reload or explicit Pause). The gateway's Range reader continues the
+   *  kept `.part`; nothing restarts from zero. */
+  async runLocalTransferDescriptor(
+    desc: LocalTransferDescriptor,
+    opts: { onEvent?: (event: LocalInstallProgress) => void; signal?: AbortSignal; restart?: boolean } = {},
+  ): Promise<LocalModelDownloadResult | LocalInstallResult> {
+    switch (desc.kind) {
+      case 'hf-model':
+        return api.downloadHfModel(desc.repo, desc.filename, {
+          ...(desc.size != null ? { size: desc.size } : {}),
+          ...(desc.sha256 ? { sha256: desc.sha256 } : {}),
+          ...(desc.companions && desc.companions.length > 0 ? { companions: desc.companions } : {}),
+          ...opts,
+        });
+      case 'hf-group':
+        return api.downloadHfModelGroup(desc.repo, desc.parts, {
+          ...(desc.companions && desc.companions.length > 0 ? { companions: desc.companions } : {}),
+          ...opts,
+        });
+      case 'hf-companions':
+        return api.downloadHfCompanions(desc.repo, desc.companions, opts);
+      case 'catalog-model':
+        return api.downloadLocalCatalogModel(desc.engineId, desc.family, desc.model, desc.repo, {
+          ...(desc.includeMmproj === false ? { includeMmproj: false } : {}),
+          ...(desc.attachments ? { attachments: desc.attachments } : {}),
+          ...opts,
+        });
+      case 'engine-install':
+        return api.installLocalEngine(desc.engineId as LocalEngineId, {
+          ...(desc.target ? { target: desc.target } : {}),
+          ...(desc.version ? { version: desc.version } : {}),
+          ...opts,
+        });
+      case 'engine-asset':
+        return api.installLocalEngineAsset(desc.engineId as LocalEngineId, desc.asset, opts);
+    }
   },
 
   /** Stop a live model transfer; staged bytes persist. */
@@ -7321,6 +8031,77 @@ export const api = {
     }).catch(() => null);
     if (!res) return { status: 'ok', cancelled: false };
     return (await res.json().catch(() => null)) ?? { status: 'ok', cancelled: false };
+  },
+
+  /** Live gateway-side transfers, for re-attaching progress bars after a page
+   *  reload detached their NDJSON stream. `finished` briefly carries outcomes
+   *  so a reattached bar can settle cleanly. */
+  async activeLocalTransfers(): Promise<{
+    status: string;
+    transfers: Array<{
+      transferId: string;
+      phase: 'active';
+      run: {
+        stage: string;
+        asset: string;
+        downloaded: number;
+        total: number;
+        assetIndex: number;
+        assetTotal: number;
+        indeterminate?: boolean;
+      };
+      startedAt?: number;
+      updatedAt?: number;
+    }>;
+    finished: Array<{
+      transferId: string;
+      phase: 'ok' | 'error' | 'cancelled';
+      run?: {
+        stage: string;
+        asset: string;
+        downloaded: number;
+        total: number;
+        assetIndex: number;
+        assetTotal: number;
+        indeterminate?: boolean;
+      };
+      endedAt?: number;
+    }>;
+  }> {
+    const res = await fetch('/api/admin/local-models/engines/transfers');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json() as {
+      status: string;
+      transfers: Array<{
+        transferId: string;
+        phase: 'active';
+        run: {
+          stage: string;
+          asset: string;
+          downloaded: number;
+          total: number;
+          assetIndex: number;
+          assetTotal: number;
+          indeterminate?: boolean;
+        };
+        startedAt?: number;
+        updatedAt?: number;
+      }>;
+      finished: Array<{
+        transferId: string;
+        phase: 'ok' | 'error' | 'cancelled';
+        run?: {
+          stage: string;
+          asset: string;
+          downloaded: number;
+          total: number;
+          assetIndex: number;
+          assetTotal: number;
+          indeterminate?: boolean;
+        };
+        endedAt?: number;
+      }>;
+    };
   },
 
   async removeLocalModel(id: string): Promise<LocalUninstallResponse> {
@@ -7429,9 +8210,9 @@ export const api = {
   /** The automatic-layer-plan estimate for one model on one engine target. */
   async getLocalPlan(query: {
     modelId: string; engine?: string; target?: string; ctx?: number; kvq8?: boolean; ngl?: number; headroom?: boolean;
-    /** Launch options the command preview must reflect (they change the argv). */
-    flashAttn?: boolean; reasoning?: boolean; threads?: number; extraArgs?: string[];
-  }): Promise<LocalPlanResponse> {
+    /** Shared launch options the command preview must reflect (they change the argv). */
+    extraArgs?: string[];
+  }, signal?: AbortSignal): Promise<LocalPlanResponse> {
     const q = new URLSearchParams({ modelId: query.modelId });
     if (query.engine) q.set('engine', query.engine);
     if (query.target) q.set('target', query.target);
@@ -7439,14 +8220,32 @@ export const api = {
     if (query.ngl != null && query.ngl >= 0) q.set('ngl', String(query.ngl));
     if (query.kvq8 === false) q.set('kvq8', '0');
     if (query.headroom === false) q.set('headroom', '0');
-    if (query.flashAttn === false) q.set('flashAttn', '0');
-    if (query.reasoning === true) q.set('reasoning', '1');
-    if (query.threads != null && query.threads > 0) q.set('threads', String(query.threads));
     if (query.extraArgs?.length) q.set('extraArgs', query.extraArgs.join(' '));
-    const res = await fetch(`/api/admin/local-models/plan?${q}`);
+    const res = await fetch(`/api/admin/local-models/plan?${q}`, { signal });
     const body = await res.json().catch(() => null);
     if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
     return body as LocalPlanResponse;
+  },
+
+  /** Smart launch recommender: asks each eligible engine's recommender for
+   *  optimal inference options + profile, ranks candidates, and optionally
+   *  persists the winning engine's profile atomically. */
+  async recommendLocalLaunch(body: {
+    modelId: string;
+    mode?: 'balanced' | 'performance';
+    engine?: string;
+    target?: string;
+    applyProfile?: boolean;
+  }, signal?: AbortSignal): Promise<LocalSmartRecommendResponse> {
+    const res = await fetch('/api/admin/local-models/recommend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error((data as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    return data as LocalSmartRecommendResponse;
   },
 
   async listLocalRuns(): Promise<LocalRunsResponse> {
@@ -7473,8 +8272,10 @@ export const api = {
   },
 
   /** Launch a model on an installed engine target; readiness is polled via
-   *  listLocalRuns (model load can take minutes for large files). */
-  async startLocalRun(opts: { modelId: string; engine?: string; target?: string } & Partial<LocalRunOptions>): Promise<{ status: string; run?: LocalRun; code?: string; message?: string }> {
+   *  listLocalRuns (model load can take minutes for large files).
+   *  `forceHostRam` overrides the host-RAM gate (ADR-0055) after the console's
+   *  explicit "start anyway" confirmation — never set it on a first attempt. */
+  async startLocalRun(opts: { modelId: string; engine?: string; target?: string; forceHostRam?: boolean } & Partial<LocalRunOptions>): Promise<{ status: string; run?: LocalRun; code?: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/runs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -7490,6 +8291,8 @@ export const api = {
   async startLocalTune(opts: {
     modelId: string;
     engine: string;
+    /** The build target the run form has picked; absent = the engine's default. */
+    target?: string;
     headroom?: boolean;
     /** Opt into the extra single-variable searches (currently the drafter). */
     axes?: { drafting?: boolean };
@@ -7558,6 +8361,16 @@ export const api = {
     return body as { status: string; lines: LocalRunLogLine[] };
   },
 
+  /** Clear ONE run's transcript (ring + snapshot). The record stays; a live
+   *  run keeps capturing new output. */
+  async clearLocalRunLogs(id: string): Promise<void> {
+    const res = await fetch(`/api/admin/local-models/runs/${encodeURIComponent(id)}/logs`, { method: 'DELETE' });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    }
+  },
+
   /** Drop ended run records from the registry (live runs are untouched). */
   async pruneLocalRuns(): Promise<{ status: string; pruned: number }> {
     const res = await fetch('/api/admin/local-models/runs', { method: 'DELETE' });
@@ -7573,7 +8386,7 @@ export const api = {
   },
 
   /** Start an engine build job (ADR-0045 §9) — the engine builds the launch
-   *  input it derives (Strata: the pack) with its own tooling. */
+   *  input it derives (the pack) with its own tooling. */
   async startLocalBuild(opts: { modelId: string; engine: string }): Promise<{ status: string; job?: LocalBuildJob; code?: string; message?: string }> {
     const res = await fetch('/api/admin/local-models/builds', {
       method: 'POST',
@@ -7708,6 +8521,9 @@ export interface PluginViewInfo {
   id: string;
   name: string;
   version: string;
+  /** The plugin contract version the package declares (backend `PluginView.apiVersion`,
+   *  manifest `apiVersion` / ADR-0036). The gateway implements contract 3 with a floor of 2. */
+  apiVersion?: number;
   /** Primary part type (`types[0]`) — keep reading this for a single label. */
   type: string;
   /** Every extension axis this package occupies, manifest order (ADR-0028).
@@ -8268,7 +9084,7 @@ export type ProbeHintCode =
   | 'egressRefused';
 
 /** Result of the one-shot provider/model connectivity probe (POST .../test).
- * Mirror of backend ProbeResult (opencode/probe.ts) — machine limbs only;
+ * Mirror of backend ProbeResult (opencode/probe.ts) — machine fields only;
  * the console composes the localized display via composeProbeError().
  * HTTP failures carry no diagnosis text by design (product decision
  * 2026-10-14): status + echoed upstream body only. */
@@ -8444,7 +9260,7 @@ export type CredentialHealth = CredentialMeta & {
   openPairs: number;
   /** Latest OPEN pair breaker's cooldown end (epoch ms) — only present when openPairs > 0. */
   cooldownUntilMs?: number;
-  /** Outbound rate-limit rules armed for THIS credential (config `credentials:` overlay). */
+  /** Outbound rate-limit rules active for THIS credential (config `credentials:` overlay). */
   limits?: RateLimitRule[];
   /**
    * Quota tracking overlay — present ONLY when the credential's
@@ -8676,7 +9492,7 @@ export interface RateLimitEvent {
  * of the same model+provider+credential+errorClass+role fold into one entry
  * (`count`, `lastTs`) within the 10s coalescing window.
  */
-export type FailureEventRole = 'serving' | 'l2-decision' | 'probe';
+export type FailureEventRole = 'serving' | 'judge' | 'probe';
 
 /** Mirrors backend `FailureErrorClass`: the breaker classifier's category
  *  vocabulary plus TIMEOUT (decision deadline — no HTTP status to classify). */
@@ -9174,7 +9990,7 @@ export const opencodeApi = {
   },
 
   /** Dismiss one package's environment advisories for the installed version, or
-   *  re-arm them by passing no codes (ADR-0042). This is the escape hatch: the
+   *  re-trigger them by passing no codes (ADR-0042). This is the escape hatch: the
    *  verdict is the package's, a package can be wrong, and a soft warning with
    *  no way to silence it is a badge the operator can never clear. */
   async acknowledgePluginEnvironment(id: string, codes: string[]): Promise<{ status: string; acknowledged: string[] }> {

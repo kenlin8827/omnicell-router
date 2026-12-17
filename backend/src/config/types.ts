@@ -1,10 +1,12 @@
-import { EffortMap, ModelPricing, ReasoningEffort, TierLevel } from '../types/router.js';
+import { EffortFallback, EffortMap, ModelPricing, ReasoningEffort, TierLevel } from '../types/router.js';
 
 import { CircuitBreakerConfig, RetryConfig } from '../resilience/types.js';
 
 import type { WireKind } from '../providers/wire.js';
 
 import type { QuotaProbeConfigEntry } from '../quota/types.js';
+
+import type { ClientIdentityConfig } from '../utils/client-identity.js';
 
 /**
  * Chat/decision provider connection record — the INTERNAL construction shape
@@ -68,10 +70,16 @@ export interface ProviderConfig {
    * upstream — that does NOT read `reasoning_effort` — actually controllable
    * instead of silently ignoring or 400-ing. `suppressReasoningEffort: true`
    * drops the field entirely for an upstream that rejects it.
+   *  - `foldMidConversationSystem: true` — collapse instructions that arrive
+   *    AFTER the first user turn into the head system message instead of
+   *    relaying them at their position. The opt-out for a host that 400s (or
+   *    silently misreads) a mid-list `system` message; default OFF, because
+   *    relocating one promotes a per-turn rule to a permanent one.
    */
   compatibility?: {
     reasoningField?: string;
     suppressReasoningEffort?: boolean;
+    foldMidConversationSystem?: boolean;
   };
 }
 
@@ -79,6 +87,8 @@ export interface ModelRegistration {
   id: string; // e.g., 'gpt-4o-mini', 'claude-3-5-haiku-20241022', 'deepseek-chat'
   provider: string; // matches ProviderConfig.name
   upstreamModel: string; // actual model name sent to upstream
+  /** Provider-declared total context window in tokens. */
+  contextWindow?: number;
   /**
    * DERIVED home tier — the first claim in tier order lite→plus→pro→ultra
    * over `tiers[t].members` (recomputed on every commit; hand-configured
@@ -162,10 +172,14 @@ export interface ModelRegistration {
    *    that rejects it. NOT editable in the console model form, so a console
    *    save preserves it from the existing def (only `reasoningField` is
    *    form-managed; a save must not erase the half it cannot edit).
+   *  - `foldMidConversationSystem: true` — fold instructions sent after the
+   *    first user turn into the head system message. The escape hatch for an
+   *    upstream that cannot carry a mid-list system message; absent means the
+   *    position is preserved (see `ir/system-placement.ts`).
    * A per-provider `ProviderConfig.compatibility` is the fallback when the model
    * carries none.
    */
-  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean };
+  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean };
   /**
    * Developer-role capability flag, retained for config forward-compatibility.
    * The OpenAI `developer` role (o1 series) is accepted by OpenAI official
@@ -318,7 +332,7 @@ export interface TierMemberRule {
    * Inline thinking-level translation (client-requested → upstream
    * value), e.g. `{ none: 'high', low: 'high' }`. Missing key = passthrough.
    * Applied per candidate at selection AND at execution; capability clamps
-   * afterwards (downgradeReasoning) keep the honesty contract.
+   * afterwards (`matchEffortToSupport`) keep the honesty contract.
    */
   effortMap?: EffortMap;
   /**
@@ -365,9 +379,34 @@ export type RoutingMode = 'smart' | 'cost' | 'quality';
  */
 export type CostEscalation = 'to_fallback_tier' | 'never';
 
+/**
+ * Zero-config routing policy for `auto` turns (ADR-0001 §1).
+ *
+ * Every auto turn without a judge adoption serves the default plus tier. It
+ * never means "cheapest": a cold gateway keeps the historical plus quality
+ * default, and tool/schema turns are never downgraded below plus.
+ */
+export interface RoutingAutoConfig {
+  /**
+   * Tiers a judge adoption may consider. Absent = all four. A tier excluded
+   * here is never selected, even when its pool has healthy members (e.g. an
+   * operator keeps ultra manual-only).
+   */
+  allowedTiers?: TierLevel[];
+}
+
 export interface RoutingConfig {
-  mode: RoutingMode; // smart = rules/Layer2 decision layer cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
+  mode: RoutingMode; // smart = rules/judge cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
   costEscalation?: CostEscalation; // cost-mode failure escalation; missing = 'to_fallback_tier'
+  /**
+   * Capability matching when the serving model does not declare the requested
+   * thinking level: `down` = highest level at/below the ask (default, the ask
+   * is a ceiling), `up` = nearest level above (else highest below), `nearest`
+   * = smallest absolute distance (tie goes down). An explicit `none` is never
+   * raised. Missing = `down`.
+   */
+  effortFallback?: EffortFallback;
+  auto?: RoutingAutoConfig;
 }
 
 export interface OpenCodeConfig {
@@ -629,7 +668,7 @@ export interface MihomoConfig {
 }
 
 /**
- * Outbound proxy for upstream calls (model providers, Layer2 decision layer, catalog sync).
+ * Outbound proxy for upstream calls (model providers, judge, catalog sync).
  * Resolution order: loopback targets are NEVER proxied → excludes (force direct)
  * → includes (allowlist: an EMPTY list means nothing is proxied) → the effective
  * endpoint → direct.
@@ -654,7 +693,7 @@ export interface MihomoConfig {
  * `egressEndpointUrl()`, which has no list gate (ADR-0018 §4).
  */
 export interface ProxyConfig {
-  enabled?: boolean; // master switch; default false — arms the allowlist, never routes by itself
+  enabled?: boolean; // master switch; default false — activates the allowlist, never routes by itself
   mode?: ProxyMode; // default 'manual' — pre-existing files keep proxy.url
   url?: string; // manual-mode proxy URL, http(s)://[user:pass@]host:port — embedded credentials are sent as Proxy-Authorization (verified on Bun and Node, incl. CONNECT); empty = direct
   includes?: string[]; // allowlist: ONLY matching models/providers go through proxy; empty = all direct
@@ -823,55 +862,54 @@ export interface IngressProxyConfig {
  */
 
 /**
- * Layer 2 decision layer configuration. The decision layer calls a REGISTERED model over the
+ * Routing judge configuration. The judge calls a REGISTERED model over the
  * gateway's own System One protocol — there is no vendor endpoint,
  * credential or wire format to configure: `provider`, `baseUrl` and `apiKey`
  * are gone. Point `model` at any registered id (any chat model serves via
  * protocol conversion); when it is omitted, `systemone.defaultModel` is used.
  */
-export interface Layer2DecisionConfig {
+export interface JudgeConfig {
   enabled: boolean;
   /** Registered model id, or 'auto' to fall back to `systemone.defaultModel`. */
   model?: string;
   timeoutMs?: number;
-  decisionCache?: { // reuse prior decision layer decisions for identical contexts
+  /**
+   * Minimum self-reported confidence for the judge to serve its tier
+   * directly. Below it the default plus tier answers. Default 0.65.
+   */
+  adoptThreshold?: number;
+  decisionCache?: { // reuse prior judge decisions for identical contexts
     enabled?: boolean; // default true
     ttlSeconds?: number; // default 1800
     maxEntries?: number; // default 500
   };
   /**
-   * L2 decision DATASET sampling — single-key gate: records sampled decisions
-   * (state + answer + tier) to data/layer2-decisions.jsonl for future
-   * decision-model distillation. Default OFF (state carries user conversation
-   * content); hot-applied on config save — no restart; writes pause once the
-   * file exceeds 64 MB. NOT to be confused with the requestCapture audit
-   * log, which captures the decision layer's HTTP exchange under the single
-   * capture master instead.
+   * Judge decision DATASET sampling — single-key gate: records sampled
+   * decisions (state + answer + tier) to data/judge-decisions.jsonl for
+   * future decision-model distillation. Default OFF (state carries user
+   * conversation content); hot-applied on config save — no restart; writes
+   * pause once the file exceeds 512 MB. NOT to be confused with the
+   * requestCapture audit log, which captures the judge's HTTP exchange under
+   * the single capture master instead.
    */
   collectEnabled?: boolean;
   /**
-   * L2-decided thinking level (ADR-0012): the decision layer's System One call
-   * also asks for an effort level (7-level ladder) for requests that omit
-   * `reasoning_effort`. Default FALSE — a decision model-decided level spends
-   * thinking tokens nobody explicitly ordered, so it is opt-in. The
-   * decision cache namespaces on this flag, so toggling never resurrects
-   * stale effort answers.
+   * Judge-decided thinking level (ADR-0012): the judge's System One call also
+   * asks for an effort level (7-level ladder) for requests that omit
+   * `reasoning_effort`. Default FALSE — a judge-decided level spends thinking
+   * tokens nobody explicitly ordered, so it is opt-in. The decision cache
+   * namespaces on this flag, so toggling never resurrects stale effort answers.
    */
   effortDecision?: boolean;
   /**
-   * Lowest effort level the decision layer may assign (ADR-0011). Only bounds
-   * the model's own answer — a client-explicit `reasoning_effort` is never
+   * Lowest effort level the judge may assign (ADR-0011). Only bounds the
+   * model's own answer — a client-explicit `reasoning_effort` is never
    * touched (the effort question is not even asked then). Default 'low':
    * automatic machinery never silently strips thinking below that, while
-   * explicit `@ocr-effort-down` remains the user's own lever.
+   * explicit `` remains the user's own lever.
    */
   effortFloor?: ReasoningEffort;
   // Retired keys `decisionCapture` (pre-collectEnabled) are stripped at load.
-}
-
-
-export interface ClassifierConfig {
-  layer2?: Layer2DecisionConfig;
 }
 
 /**
@@ -907,24 +945,6 @@ export interface SessionConfig {
   strategy?: 'monotonic' | 'sticky' | 'stateless';
   ttlSeconds?: number; // default: 3600 (1 hour)
   maxSessions?: number; // default: 10000
-}
-
-/**
- * OpenAI Responses wire (POST /v1/responses) surface settings.
- */
-export interface ResponsesSurfaceConfig {
-  /**
-   * Mirror the gateway-owned `previous_response_id` conversation tree to an
-   * append-only JSONL recovery log.
-   * Default FALSE — off means the in-memory-only posture holds
-   * byte-for-byte (a restart breaks continuation, fail-visible 400 → the
-   * client resends the full input). On: nodes are replayed at boot (24h TTL,
-   * FIFO + byte budgets), file mode 0600, per-environment path. The log holds
-   * raw conversation text — enabling is a conscious disk-privacy choice, same
-   * content class as requestCapture. Disk failure NEVER fails a request.
-   * Restart-scoped (no hot applyConfig).
-   */
-  persist?: boolean;
 }
 
 /**
@@ -1173,7 +1193,7 @@ export interface CompressionConfig {
 export interface RequestCaptureConfig {
   enabled?: boolean; // master switch; default false
   dir?: string; // default: ~/.omnicell-router/capture
-  retentionDays?: number; // default 7; date dirs older than today-N are swept (at boot + hourly)
+  retentionDays?: number; // default 30 (DEFAULT_RETENTION_DAYS); date dirs older than today-N are swept (at boot + hourly)
   maxTotalMB?: number; // default 2048; oldest date dirs are deleted first when exceeded
   maxBodyBytes?: number; // default 16777216 (16 MB) — sized so one 2M-token context body fits untruncated
   maxSessionMB?: number; // default 512; a single session archive seals (stops appending) at this size — guard against O(n²) agent-loop growth
@@ -1200,8 +1220,8 @@ export interface RequestCaptureConfig {
 export interface TracePersistConfig {
   enabled?: boolean; // default true
   dir?: string; // default: ~/.omnicell-router/traces (traces.db)
-  retentionDays?: number; // default 7; rows older than now-N are deleted (at boot + hourly)
-  maxTotalMB?: number; // default 100; oldest rows deleted first when the db exceeds the budget
+  retentionDays?: number; // default 30 (DEFAULT_RETENTION_DAYS); rows older than now-N are deleted (at boot + hourly)
+  maxTotalMB?: number; // default 300; oldest rows deleted first when the db exceeds the budget
 }
 
 /**
@@ -1215,7 +1235,7 @@ export interface TracePersistConfig {
  * wrong shape to hand a conversation on. This plane is incremental (one line per
  * turn, ~O(turns)), content-addressed media, and exportable as a bundle.
  *
- * Default ON — unlike `requestCapture` / `responses.persist`, this plane is the
+ * Default ON — separate from request capture and the Responses recovery log. This plane is the
  * PREREQUISITE for the console's message list/tree view and for handoff, so
  * defaulting it off would ship a feature that looks unimplemented. Turning a
  * log plane off costs a copy; turning this off costs the feature.
@@ -1406,17 +1426,33 @@ export interface DefaultModelsConfig {
   translation?: string;
 }
 
+/**
+ * Operator mirrors for ANONYMOUS public GitHub reads (ADR-0048).
+ *
+ * There is deliberately no shipped mirror: a mirror is a regional workaround,
+ * and a hardcoded one would send every operator's traffic through a third
+ * party. `mirrors` is an ordered list of HTTPS prefixes
+ * (`https://gh-proxy.com/`) or `{url}` templates
+ * (`https://gh-proxy.com/{url}`); the origin stays the final fallback and
+ * authenticated requests never use a mirror.
+ */
+export interface GitHubConfig {
+  mirrors?: string[];
+}
+
 export interface RouterConfig {
   port: number;
   host: string;
   /** Admin key (client.adminKey on disk): full /v1/* access, never metered,
-   *  and the programmatic Bearer limb for /api/admin/* when webAuth is active. */
+   *  and the programmatic Bearer path for /api/admin/* when webAuth is active. */
   adminKey?: string;
   /** Per-client inference keys (client.apiKeys on disk): each sk-ocr-* key has
    *  its own limits / modelAccess / expiry and is metered. */
   apiKeys?: ApiKeyConfig[];
   webAuth?: WebAuthConfig;
   opencode?: OpenCodeConfig;
+  /** Anonymous public GitHub mirror list (ADR-0048). Hot-readable. */
+  github?: GitHubConfig;
   proxy?: ProxyConfig;
   ingressProxy?: IngressProxyConfig;
   compression?: CompressionConfig;
@@ -1430,11 +1466,9 @@ export interface RouterConfig {
   tiers?: TiersConfig;
   routing?: RoutingConfig;
   fallback: FallbackConfig;
-  classifier?: ClassifierConfig;
+  judge?: JudgeConfig;
   /** System One protocol surface (POST /v1/systemone). */
   systemone?: SystemoneSurfaceConfig;
-  /** OpenAI Responses protocol surface (POST /v1/responses). */
-  responses?: ResponsesSurfaceConfig;
   /**
    * Inference streaming posture (see StreamingConfig). Absent = enabled: the
    * upstream SSE body is relayed to the client frame by frame wherever the
@@ -1486,13 +1520,24 @@ export interface RouterConfig {
   quotaProbes?: Record<string, QuotaProbeConfigEntry[]>;
   /** Quota scheduler knobs (enabled default-on; intervalMs default 30s). */
   quota?: QuotaConfig;
+  /**
+   * Outbound client identity shaping (ADR-0052). Read per request through
+   * `getRuntimeConfigRef()`, so a console save takes effect on the next dial.
+   * The gateway keeps SEEING the client's identity — routing, capture and
+   * client-profile memory all read the inbound request — this section only
+   * decides which HEADERS are forwarded to an upstream. Headers only: the
+   * request body is the operator's prompt and a gateway never edits it.
+   * No runtime default: the v18→v19 migration materialises the shipped values
+   * on disk, so config.yaml is the whole truth.
+   */
+  clientIdentity?: ClientIdentityConfig;
 }
 
 /**
  * Quota tracking scheduler knobs. The KNOWLEDGE (probe table +
  * code adapters) ships with the release; this section only tunes scheduling:
  * `enabled` is the kill switch (default ON — activation follows credentials,
- * a covered provider's credential appearing arms its probes), `intervalMs`
+ * a covered provider's credential appearing activates its probes), `intervalMs`
  * is the due-based tick (clamped [10s, 1h] at construction).
  */
 export interface QuotaConfig {

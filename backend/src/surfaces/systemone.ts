@@ -3,7 +3,7 @@ import type { DecisionSurface } from './types.js';
 /**
  * The System One decision surface (wire 'systemone'). Surface DATA only —
  * the execution order lives in decision-pipeline.ts, and the executor
- * (protocols/systemone/decide.ts) is shared with the Layer 2 decision layer.
+ * (protocols/systemone/decide.ts) is shared with the routing judge routing judge.
  *
  * Stateless decision wire: the named model is the model served (tier aliases
  * resolve to the leading model of the access-filtered pool; bare 'auto'/omit falls
@@ -16,7 +16,7 @@ import type { DecisionSurface } from './types.js';
  * is FULL-CHAIN: the client exchange plus its upstream call (the native
  * passthrough or the synthesized conversion call, per the resolved wire)
  * via the ctx handed to the executor; a decision model call inside a routed chat turn is captured
- * under the same master (purpose 'l2-decision').
+ * under the same master (purpose 'judge').
  */
 export const systemoneSurface: DecisionSurface = {
   wire: 'systemone',

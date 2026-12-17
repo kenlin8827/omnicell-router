@@ -170,6 +170,15 @@ describe('OpenCode user-config (provider defs file)', () => {
     const bad = upsertProviderDef({ id: '../evil', baseURL: 'http://x/v1' });
     expect(bad.success).toBe(false);
 
+    // The core-owned `local` provider id (ADR-0044) must never become a custom
+    // def: boot synthesizes an executor under this name and its models share
+    // the `local/<…>` id namespace, so an operator node here would collide in
+    // both the provider map and the model registry.
+    const reserved = upsertProviderDef({ id: 'local', baseURL: 'http://x/v1' });
+    expect(reserved.success).toBe(false);
+    expect(reserved.error).toContain('reserved');
+    expect(getProviderNodeById('local')).toBeUndefined();
+
     stageAuth({ temp: { type: 'api', key: 'sk-temp-1234567890abc' } });
     expect(authSnapshot(resolveDefaultPaths()).read()['temp']).toBeDefined();
 

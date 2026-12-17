@@ -64,8 +64,23 @@ identity: it deletes the key from `forwardProxy` and emits a one-shot warning
 (the absence turns a credential-gated listener into an open one, so it cannot be
 a silent shrink). It adds no disk path, but it RENAMES one: the `forwardProxy`
 section becomes `ingressProxy` (see the amendment below), so `SECTION_MOVES_V10`
-is the v9 table with that one row retargeted. The current layout is therefore
-`migrations/v9-to-v10.ts`.
+is the v9 table with that one row retargeted. Schema v11 (ADR-0038) adds
+`ops.sessionSnapshots`; schema v12 (ADR-0048) adds the top-level `github`
+section; schema v13 (ADR-0001 §2b) adds `routing.auto` and `routing.learning`.
+Those three steps move nothing — identity transforms, the layout row is the
+whole change. Schema v14 (ADR-0001) replaces `routing.classifier.layer2` with
+the flat `routing.judge`, MOVES the old `layer2` block and drops the retired
+classifier wrapper. Schema v15 (ADR-0001 §2b) retires `routing.auto.starter`:
+no section moves (`SECTION_MOVES_V15` equals the v14 table), and a saved
+`starter: false` becomes `judge.adoptThreshold: 0`. Schema v16 (ADR-0001 §2b)
+retires the tier-selection learning layer: `routing.learning` and
+`routing.judge.priorWeight` are dropped (the layout loses its `routing.learning`
+row, so `SECTION_MOVES_V16` is the v15 table minus that row), and
+`data/routing.db` is no longer read. Schema v17 (ADR-0011) adds the
+`routing.effortFallback` disk row — another identity step (the layout row is the
+whole change). Schema v18 (ADR-0008 §8) retires `protocol.responses.persist`:
+the step deletes the retired key (`SECTION_MOVES_V18` is the v17 table minus
+that row), so the current layout is `migrations/v17-to-v18.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -79,14 +94,40 @@ exists only between disk and runtime through ONE declarative mapping table
   (built-in defaults + one warn). The runtime has zero legacy tolerance.
 - **`upgradeConfigFile()` runs once at gateway boot** (before the first
   `loadConfig`): a file older than the current version is migrated and
-  REWRITTEN IN PLACE (`.bak` snapshot first, change list warned once). After
-  boot, the disk file IS the current schema. A file NEWER than this build
-  fails boot ("upgrade OCR") — fail-fast, never silent fallback (same
-  philosophy as ADR-0007's env resolution).
+  REWRITTEN IN PLACE, with the pre-upgrade bytes kept as BOTH
+  `config.yaml.bak` and the per-version snapshot `config.yaml.v<old>`; the
+  change list is warned once. After boot, the disk file IS the current schema.
+  A file NEWER than this build is a downgrade, not corruption: boot restores
+  the newest `config.yaml.v<n>` snapshot with `n <= SCHEMA_VERSION` (a
+  candidate must parse and declare the version its filename names), keeps the
+  newer file as `config.yaml.v<newer>` so a later upgrade can still reach it,
+  and warns that changes made on the newer build are not in the restored file;
+  the one-version shadow (below) narrows that loss to the fields the older
+  schema cannot express.
+  With no recoverable snapshot the boot still fails ("upgrade OCR") — an older
+  build cannot invent a newer schema's semantics, so this is a restore, never
+  a silent load of a newer file.
+- **The downgrade shadow is refreshed on every write.** After a successful
+  save (and once at boot) the current build also rewrites
+  `config.yaml.v<SCHEMA_VERSION - 1>` as a projection of the current disk
+  shape through the PREVIOUS version's layout table
+  (`projectDiskToPreviousVersion`) — a layout projection, not an inverse
+  migration, so it cannot drift from the chain. A one-version downgrade
+  therefore restores the config the operator last saved, not the bytes
+  captured at upgrade time; a path the older layout does not list cannot
+  enter that file, and its value stays in the newer file and its own snapshot.
+  Each build maintains the shadow for ITS immediate predecessor only, so the
+  guarantee is one version deep (which is what a rollout rollback needs);
+  deeper jumps fall back to the older snapshots. Upgrading back from that
+  immediate predecessor carries the paths its layout could not express out of
+  `config.yaml.v<current>` (the file kept when the newer build was replaced),
+  so a downgrade/upgrade round trip keeps the newer-only settings as they
+  were; a deeper source version is never carried, because its layout differs
+  semantically and the migration already chose those values.
 - **Every writer emits the current version** — `saveConfig`,
   `defaultConfigYaml()`, and the raw-YAML editor save (which migrates an
-  older draft; a newer draft is refused). A save upgrades the file; there is
-  no downgrade path. `saveConfig` also snapshots the previous file to
+  older draft; a newer draft is refused). A save upgrades the file and never
+  down-migrates it. `saveConfig` also snapshots the previous file to
   `config.yaml.bak` on every write (best effort, one generation): a console
   save must never be the only copy of the config it replaced.
 
@@ -122,7 +163,7 @@ v0 = every pre-ADR-0016 file (flat, no `schemaVersion`). The step:
 3. renames `adminApiKey` → `adminKey` (disk: `client.adminKey`; env lever
    `ROUTER_API_KEY` stays a legacy fallback for the new `OCR_ADMIN_KEY`):
    the master key keeps its job — full `/v1/*` access (never metered) and
-   the programmatic Bearer limb for `/api/admin/*` when webAuth is active —
+   the programmatic Bearer path for `/api/admin/*` when webAuth is active —
    it just gets a name that matches what it does.
 
 `env-archive` redaction keeps guarding `adminApiKey` in raw (possibly v0)

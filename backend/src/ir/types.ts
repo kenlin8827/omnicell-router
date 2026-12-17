@@ -50,8 +50,6 @@ export interface CacheParams {
   key?: string;
   retention?: string;
   options?: Record<string, unknown>;
-  /** Message- or part-level marker without a dedicated part slot. */
-  breakpoints?: CacheBreakpoint[];
 }
 
 export interface GenerationParams {
@@ -170,6 +168,11 @@ export interface MessageItem {
   content: ContentPart[];
   name?: string;
   cache?: CacheBreakpoint;
+  /** Carrier `clear_at` (`anthropic-messages`): the instruction is scoped to the turn
+   *  it arrived in and expires when the next user message arrives, so it must never
+   *  become a permanent prompt-level rule. Only the literal the vendor defines is
+   *  carried; an unknown value stays absent (treated as "no scope stated"). */
+  clearAt?: 'next_user_message';
   vendor?: VendorBag;
 }
 
@@ -222,6 +225,23 @@ export interface ExtensionItem {
   type: 'extension';
   protocol: string;
   payload: unknown;
+  /** A raw item from a caller-managed Responses context window. */
+  wireExact?: true;
+}
+
+/**
+ * Responses context-compaction item (ADR-0050 §3). The blob is opaque: the
+ * four known fields are typed, every other field stays in `payload` and is
+ * passed through untouched. On readback it is also a BARRIER — readers
+ * truncate history AT it and never cross it.
+ */
+export interface CompactionItem {
+  type: 'compaction';
+  id?: string;
+  encrypted_content?: string;
+  internal_chat_message_metadata_passthrough?: unknown;
+  /** Every field beyond the four known ones, passed through untouched. */
+  payload: Record<string, unknown>;
 }
 
 export type InputItem =
@@ -230,7 +250,8 @@ export type InputItem =
   | ToolResultItem
   | ReasoningItem
   | ItemReferenceItem
-  | ExtensionItem;
+  | ExtensionItem
+  | CompactionItem;
 
 export interface FunctionTool {
   name: string;
@@ -287,6 +308,26 @@ export interface RouterOptions {
   failover?: boolean;
   sessionId?: string;
   clientRef?: { kind?: string; id?: string };
+  /** `gen_ai.agent.id` when the client carries one. A request WITH an agent id
+   *  is a subagent session: its own routing state, linked to the parent. */
+  agentId?: string;
+  /** The conversation a branch was spawned from, when the client names it
+   *  separately from its own id (`x-codex-parent-thread-id`, Grok conv id). */
+  parentSessionId?: string;
+  /** The spawning agent, for nested branches (Claude Code parent agent id). */
+  parentAgentId?: string;
+  /** Explicit request-purpose claim (`x-ocr-purpose` maps here). Omitted =
+   *  let the closed template registry decide, defaulting to `chat`. */
+  purpose?: 'chat' | 'compaction' | 'title' | 'classification' | 'other';
+}
+
+export interface ResponsesCompactionOrigin {
+  model: string;
+  provider: string;
+  upstreamModel: string;
+  endpointFingerprint?: string;
+  credentialFingerprint?: string;
+  credentialPrefix?: string;
 }
 
 export interface CanonicalRequest {
@@ -308,6 +349,12 @@ export interface CanonicalRequest {
   /** Ask the carrier to retain the response for `previousResponseId`. */
   store?: boolean;
   previousResponseId?: string;
+  /** Responses-only server-side compaction configuration. */
+  contextManagement?: { type: 'compaction'; compact_threshold?: number | null }[];
+  /** Additional wire fields for a buffered Responses compact operation. */
+  responsesCompact?: Record<string, unknown>;
+  /** Gateway-owned provenance of a previously stored encrypted context. */
+  responsesCompactionOrigin?: ResponsesCompactionOrigin;
   /** Responses stateful controls; only a stateful carrier may honor them. */
   conversation?: string | { id: string };
   prompt?: { id: string; version?: string; variables?: Record<string, string> };
@@ -365,7 +412,8 @@ export type OutputItem =
   | AssistantMessageItem
   | ToolCallItem
   | ReasoningItem
-  | ExtensionItem;
+  | ExtensionItem
+  | CompactionItem;
 
 export interface CanonicalCandidate {
   index: number;
@@ -375,6 +423,8 @@ export interface CanonicalCandidate {
 }
 
 export interface CanonicalResponse {
+  /** Internal origin of a Responses result, captured at the serving dial. */
+  responsesCompactionOrigin?: ResponsesCompactionOrigin;
   id?: string;
   model?: string;
   createdAt?: number;
@@ -383,7 +433,8 @@ export interface CanonicalResponse {
   output: OutputItem[];
   /** Additional chat candidates; the primary candidate remains in `output`. */
   candidates?: CanonicalCandidate[];
-  usage: Usage;
+  /** Unknown when the upstream reported none; northbound wires then omit it (ADR-0050 §2.5). */
+  usage?: Usage;
   serviceTier?: string;
   systemFingerprint?: string;
   previousResponseId?: string;

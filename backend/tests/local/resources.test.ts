@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } from '../../src/local/resources.js';
+import { ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } from '../../../plugins/strata-engine/src/resources.js';
 
 const GiB = 1_073_741_824;
 
@@ -26,11 +26,24 @@ describe('the resource switch', () => {
 
   test('work mode adds the RAM the engine must keep free; performance does not', () => {
     const work = resourcePlan({ headroom: true, vramMb: 12_288, ramBytes: 32 * GiB });
-    expect(work).toEqual({ mode: 'work', reserveMib: 1536, ramKeepGib: 7 });
+    expect(work).toEqual({ mode: 'work', reserveMib: 1536, host: 'general', ramKeepGib: 7 });
     expect(resourceEnv(work)).toEqual({ STRATA_RAM_KEEP_GIB: '7' });
 
     const perf = resourcePlan({ headroom: false, vramMb: 12_288, ramBytes: 32 * GiB });
-    expect(perf).toEqual({ mode: 'performance', reserveMib: 1536 });
+    expect(perf).toEqual({ mode: 'performance', reserveMib: 1536, host: 'general' });
+    expect(resourceEnv(perf)).toEqual({});
+  });
+
+  test('the q4-lite host keeps its vendor figures and never gets the env channel', () => {
+    // The host tag rides on the plan because the delivery is host-specific:
+    // the general engine reads the figure from `env`, the q4-lite host from
+    // its own `--ram-reserve-mib` flag (registry.ts) — the env variable is a
+    // name its binary does not know.
+    const work = resourcePlan({ headroom: true, host: 'q4-lite', vramMb: 12_288, ramBytes: 64 * GiB });
+    expect(work).toEqual({ mode: 'work', reserveMib: 1536, host: 'q4-lite', ramKeepGib: 13 });
+    expect(resourceEnv(work)).toEqual({});
+    const perf = resourcePlan({ headroom: false, host: 'q4-lite', vramMb: 12_288, ramBytes: 64 * GiB });
+    expect(perf).toEqual({ mode: 'performance', reserveMib: 1536, host: 'q4-lite', ramKeepGib: 2 });
     expect(resourceEnv(perf)).toEqual({});
   });
 
@@ -55,7 +68,7 @@ describe('the resource switch', () => {
       ramAvailableBytes: 36 * GiB,
       ramNeedBytes: 35_454_976_000,
     });
-    expect(plan).toEqual({ mode: 'work', reserveMib: 1536 });
+    expect(plan).toEqual({ mode: 'work', reserveMib: 1536, host: 'general' });
     expect(resourceEnv(plan)).toEqual({});
     expect(ramNeedFits(36 * GiB, 35_454_976_000)).toBe(true);
     // …and the same budget does NOT hold the arena when the machine is smaller.

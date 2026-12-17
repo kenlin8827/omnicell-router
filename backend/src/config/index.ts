@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, Layer2DecisionConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
-import { EFFORT_LADDER } from '../types/router.js';
+import { EFFORT_LADDER, normalizeEffortFallback } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
@@ -25,8 +25,9 @@ import {
   DEFAULT_HEADROOM_TIMEOUT_MS,
   DEFAULT_DIRECTIVE_PREFIX,
   DEFAULT_HEADROOM_URL,
-  DEFAULT_LAYER2_EFFORT_FLOOR,
-  DEFAULT_LAYER2_TIMEOUT_MS,
+  DEFAULT_JUDGE_ADOPT_THRESHOLD,
+  DEFAULT_JUDGE_EFFORT_FLOOR,
+  DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_BODY_BYTES,
   GATEWAY_MAX_BODY_BYTES,
   ADMIN_MAX_BODY_BYTES,
@@ -34,6 +35,7 @@ import {
   BODY_LIMIT_MAX_BYTES,
   DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
   DEFAULT_ROUTE_ENTRIES_MAX,
+  DEFAULT_ROUTING_EFFORT_FALLBACK,
   DEFAULT_GATEWAY_PORT,
   DEFAULT_MIHOMO_CONTROLLER_PORT,
   DEFAULT_MIHOMO_GROUP,
@@ -46,14 +48,50 @@ import {
   DEFAULT_MIHOMO_GROUP_TOLERANCE_MS,
   MIHOMO_GROUP_TOLERANCE_MAX_MS,
   DEFAULT_MIHOMO_TEST_URL,
+  DEFAULT_RETENTION_DAYS,
+  DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
   MIHOMO_LAN_DIRECT_RULES,
 } from './defaults.js';
 import { getRateLimiter } from '../ratelimit/rate-limiter.js';
 import { getQuotaProber } from '../quota/prober.js';
-import { migrateConfig, toDiskConfig, toRuntimeConfig, SCHEMA_VERSION, type DiskConfig } from './schema.js';
+import {
+  carryForwardFromPreviousSnapshot,
+  migrateConfig,
+  projectDiskToPreviousVersion,
+  toDiskConfig,
+  toRuntimeConfig,
+  SCHEMA_VERSION,
+  type DiskConfig,
+  type MigrationResult,
+} from './schema.js';
 import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
+import { DEFAULT_APPEND_REQUEST_HEADERS, DEFAULT_STRIP_REQUEST_HEADERS } from '../utils/client-identity.js';
+import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
 
 export { getRuntimeConfigRef, registerRuntimeConfigRef };
+
+/**
+ * Routing sanitizer: `routing.auto` is a nested object, so a shallow section
+ * merge would drop defaults when an operator edits only `allowedTiers`.
+ */
+function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
+  const raw = input !== null && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
+  const rawAuto = raw.auto !== null && typeof raw.auto === 'object' ? (raw.auto as Record<string, unknown>) : {};
+  const allowedTiers = Array.isArray(rawAuto.allowedTiers)
+    ? [...new Set(rawAuto.allowedTiers.filter((t): t is 'lite' | 'plus' | 'pro' | 'ultra' =>
+        t === 'lite' || t === 'plus' || t === 'pro' || t === 'ultra'))]
+    : undefined;
+  return {
+    mode: raw.mode === 'cost' || raw.mode === 'quality' ? raw.mode : 'smart',
+    costEscalation: raw.costEscalation === 'never' ? 'never' : 'to_fallback_tier',
+    effortFallback: normalizeEffortFallback(raw.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK),
+    auto: {
+      // Preserve an EXPLICIT empty list: it means "no judge adoption", which
+      // is different from omitting the key ("all four").
+      ...(allowedTiers !== undefined ? { allowedTiers } : {}),
+    },
+  };
+}
 // Bootstrap levers (OCR_ENV / OCR_HOME) come from the REAL process environment
 // only — there is no .env loader. A file-based override would be a second,
 // cwd-dependent source of truth next to the envs/current pointer.
@@ -112,23 +150,26 @@ const DEFAULT_CONFIG: RouterConfig = {
     pro: {},
     ultra: {},
   },
-  routing: { mode: 'smart', costEscalation: 'to_fallback_tier' },
+  routing: {
+    mode: 'smart',
+    costEscalation: 'to_fallback_tier',
+    auto: {},
+  },
   fallback: {
     enabled: true,
     maxRetries: 1,
     escalateTier: 'plus',
     injectErrorContext: true,
   },
-  classifier: {
-    layer2: {
-      enabled: false,
-      // No model pinned by default — the decision layer then follows
-      // `systemone.defaultModel`.
-      timeoutMs: DEFAULT_LAYER2_TIMEOUT_MS,
-      collectEnabled: false, // dataset sampling: sampled decisions → data/layer2-decisions.jsonl (single-key gate, opt-in)
-      effortDecision: false, // decision layer also decides the thinking level (ADR-0012) — spends thinking tokens, opt-in
-      effortFloor: DEFAULT_LAYER2_EFFORT_FLOOR, // lowest level L2 may assign (client-explicit asks are never touched)
-    },
+  judge: {
+    enabled: false,
+    // No model pinned by default — the judge then follows
+    // `systemone.defaultModel`.
+    timeoutMs: DEFAULT_JUDGE_TIMEOUT_MS,
+    collectEnabled: false, // dataset sampling: sampled decisions → data/judge-decisions.jsonl (single-key gate, opt-in)
+    effortDecision: false, // judge also decides the thinking level (ADR-0012) — spends thinking tokens, opt-in
+    effortFloor: DEFAULT_JUDGE_EFFORT_FLOOR, // lowest level the judge may assign (client-explicit asks are never touched)
+    adoptThreshold: DEFAULT_JUDGE_ADOPT_THRESHOLD, // below this the judge answer does not override the default tier
   },
   directives: {
     enabled: true, // false = both the scrub and the effect are off (@ocr-* travel as text)
@@ -156,6 +197,9 @@ const DEFAULT_CONFIG: RouterConfig = {
       selectedNodes: {},
     },
   },
+  // Anonymous public GitHub mirrors (ADR-0048). Empty: the origin is the only
+  // source until an operator names a regional mirror.
+  github: { mirrors: [] },
   ingressProxy: {
     enabled: false, // opt-in: full-capture MITM proxy must be enabled consciously
     port: DEFAULT_INGRESS_PROXY_PORT,
@@ -180,7 +224,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   requestCapture: {
     enabled: false, // opt-in: full bodies may contain sensitive data
-    retentionDays: 7,
+    retentionDays: DEFAULT_RETENTION_DAYS,
     // 2048 MB rolling pool; a single session seals at 512 MB (maxSessionMB)
     // so one O(n²) agent loop cannot starve the shared budget; the per-body
     // cap (16 MB) is sized for a fully-loaded 2M-token context (~13 MB worst
@@ -193,15 +237,14 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   tracePersist: {
     enabled: true, // default on: console history survives restarts (pure observability data)
-    retentionDays: 7,
-    maxTotalMB: 100,
+    retentionDays: DEFAULT_RETENTION_DAYS,
+    maxTotalMB: DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
   },
   sessionSnapshots: {
     // ON by default (ADR-0038 amendment): this plane is the PREREQUISITE for the
     // console's message list/tree view and for handoff to another client — not an
-    // optional audit extra. `requestCapture`/`responses.persist` default off
-    // because turning them off costs only a log copy; turning THIS off costs the
-    // feature. The disk/privacy bound is the 30-day retention + 1 GB cap + 8 MB
+    // optional audit extra. Request capture is independently opt-in. The
+    // disk/privacy bound is the 30-day retention + 1 GB cap + 8 MB
     // per-request-record cap below, and an operator who wants nothing on disk
     // turns it off.
     enabled: true,
@@ -334,16 +377,16 @@ function sanitizeCombos(input: unknown): ComboConfig[] {
 }
 
 /**
- * Layer 2 sanitizer: drops the retired vendor-connection keys (`provider`,
- * `baseUrl`, `apiKey`) left over from the pre-System-One decision layer, which talked
- * to a hand-configured vendor endpoint. The decision layer now addresses a REGISTERED
+ * Judge sanitizer: drops the retired vendor-connection keys (`provider`,
+ * `baseUrl`, `apiKey`) left over from the pre-System-One judge, which talked
+ * to a hand-configured vendor endpoint. The judge now addresses a REGISTERED
  * model through the gateway's own System One protocol, so those
  * keys are meaningless — and keeping them would re-persist dead settings on
  * every console save. `decisionCapture` joins the drop list after the
- * dataset-sampling move to classifier.layer2.collectEnabled (old key ignored).
+ * dataset-sampling move to judge.collectEnabled (old key ignored).
  */
-function sanitizeLayer2Input(input: unknown): Layer2DecisionConfig {
-  const merged = { ...DEFAULT_CONFIG.classifier?.layer2, ...(input as Layer2DecisionConfig) } as Layer2DecisionConfig & {
+function sanitizeJudgeInput(input: unknown): JudgeConfig {
+  const merged = { ...DEFAULT_CONFIG.judge, ...(input as JudgeConfig) } as JudgeConfig & {
     provider?: unknown;
     baseUrl?: unknown;
     apiKey?: unknown;
@@ -359,8 +402,13 @@ function sanitizeLayer2Input(input: unknown): Layer2DecisionConfig {
   // A hand-edited/garbage floor must never silently strip thinking: any value
   // outside the ladder falls back to the default.
   if (!EFFORT_LADDER.includes(merged.effortFloor as (typeof EFFORT_LADDER)[number])) {
-    merged.effortFloor = DEFAULT_LAYER2_EFFORT_FLOOR;
+    merged.effortFloor = DEFAULT_JUDGE_EFFORT_FLOOR;
   }
+  const num = (value: unknown, fallback: number, min: number, max: number): number => {
+    const n = Number(value ?? fallback);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  merged.adoptThreshold = num(merged.adoptThreshold, DEFAULT_JUDGE_ADOPT_THRESHOLD, 0, 1);
   return merged;
 }
 
@@ -454,6 +502,27 @@ function resolveSessionSnapshots(parsed: any): SessionSnapshotConfig {
     maxTotalMB: pickPos('maxTotalMB'),
     maxTurnMB: pickPos('maxTurnMB'),
     dir: (raw.dir ?? base.dir) as string | undefined,
+  };
+}
+
+/**
+ * Resolve the `tracePersist:` tree. Numeric caps use the same trust-boundary
+ * clamp as `requestCapture` / `sessionSnapshots`: finite values floor at 1,
+ * garbage falls back to the default — a negative `maxTotalMB` or
+ * `retentionDays` reaching `persist.ts` would delete every trace row.
+ */
+function resolveTracePersistConfig(parsed: any): TracePersistConfig {
+  const base = DEFAULT_CONFIG.tracePersist as TracePersistConfig;
+  const raw = (parsed?.tracePersist ?? {}) as Record<string, unknown>;
+  const pickPos = (key: 'retentionDays' | 'maxTotalMB'): number => {
+    const v = Number(raw[key] ?? base[key]);
+    return Number.isFinite(v) ? Math.max(1, Math.round(v)) : (base[key] as number);
+  };
+  return {
+    enabled: (raw.enabled ?? base.enabled) as boolean,
+    dir: (raw.dir ?? base.dir) as string | undefined,
+    retentionDays: pickPos('retentionDays'),
+    maxTotalMB: pickPos('maxTotalMB'),
   };
 }
 
@@ -1282,20 +1351,18 @@ export function loadConfig(configPath?: string): RouterConfig {
         // warning points at the /tiers page. Cloned so a future in-place
         // edit cannot poison the module template.
         tiers: flat.tiers || structuredClone(DEFAULT_CONFIG.tiers),
-        routing: { ...DEFAULT_CONFIG.routing, ...flat.routing },
+        routing: sanitizeRoutingInput(flat.routing),
         fallback: { ...DEFAULT_CONFIG.fallback, ...flat.fallback },
-        // Retired classifier keys (`localModel` / `layer1` — the Layer 1
-        // micro-classifier is gone) are stripped alongside the retired Layer 2
-        // vendor keys (`provider` / `baseUrl` / `apiKey` — the decision layer now calls
-        // a registered model over the System One protocol) so stale values
-        // don't get re-persisted on the next console save.
-        classifier: {
-          layer2: sanitizeLayer2Input(flat.classifier?.layer2),
-        },
+        // Retired judge vendor keys (`provider` / `baseUrl` / `apiKey` — the
+        // judge now calls a registered model over the System One protocol)
+        // are stripped so stale values don't get re-persisted on the next
+        // console save.
+        judge: sanitizeJudgeInput(flat.judge),
         routeEntries: sanitizeRouteEntriesInput(flat.routeEntries),
         directives: sanitizeDirectivesInput(flat.directives),
         proxy: sanitizeProxyConfig(flat.proxy ?? DEFAULT_CONFIG.proxy),
         ingressProxy: resolveIngressProxyConfig(flat.ingressProxy),
+        github: sanitizeGitHubConfig(flat.github),
         compression: {
           rtk: { ...DEFAULT_CONFIG.compression?.rtk, ...flat.compression?.rtk },
           headroom: { ...DEFAULT_CONFIG.compression?.headroom, ...flat.compression?.headroom },
@@ -1303,7 +1370,10 @@ export function loadConfig(configPath?: string): RouterConfig {
         },
         streaming: resolveStreamingConfig(flat.streaming),
         requestCapture: resolveRequestCapture(flat),
-        tracePersist: { ...DEFAULT_CONFIG.tracePersist, ...flat.tracePersist },
+        // Same trust boundary as requestCapture/sessionSnapshots: a negative
+        // maxTotalMB (or retentionDays) makes the trace sweep delete the ENTIRE
+        // store, irreversibly. The console's number inputs admit negatives.
+        tracePersist: resolveTracePersistConfig(flat),
         sessionSnapshots: resolveSessionSnapshots(flat),
         circuitBreaker: resolveCircuitBreaker(flat),
         rateLimit: resolveRateLimit(flat),
@@ -1343,6 +1413,17 @@ export function defaultConfigYaml(): string {
   // PORT-fed boot (e.g. `bun run dev`) must still name the product default, or
   // that one boot's env value would silently become the env's permanent port.
   template.port = DEFAULT_GATEWAY_PORT;
+  // Outbound client identity (ADR-0052). The template MATERIALISES the shipped
+  // defaults for exactly the reason the v18→v19 migration does: the runtime has
+  // NO fallback, so a fresh install (or a new environment) must not start with a
+  // silently absent section — that would mean "strip nothing" with nothing on
+  // disk to say so. Only the ON-DISK template is touched: DEFAULT_CONFIG stays
+  // free of it, so an unreadable config still resolves to "strip nothing"
+  // rather than a hidden runtime default.
+  template.clientIdentity = {
+    stripRequestHeaders: [...DEFAULT_STRIP_REQUEST_HEADERS],
+    appendRequestHeaders: [...DEFAULT_APPEND_REQUEST_HEADERS],
+  };
   // ZERO-COMMENT disk contract (ADR-0016): config.yaml carries values only —
   // field comments are console-rendered on demand (see comments-zh/en.ts).
   return stringify({ schemaVersion: SCHEMA_VERSION, ...toDiskConfig(template) });
@@ -1378,50 +1459,271 @@ export function ensureDefaultConfigFile(): { created: boolean; path: string } {
 }
 
 /**
+ * Per-version config snapshot (`config.yaml.v<n>`): the file as some build
+ * wrote it, before a LATER build rewrote it. `upgradeConfigFile` leaves one
+ * behind on every schema upgrade, and every successful save refreshes the
+ * PREVIOUS version's file (the downgrade shadow) — together they make a
+ * downgrade recoverable: an older build that meets a newer file restores the
+ * newest snapshot it itself understands instead of being bricked by the
+ * version gate.
+ */
+export function configSnapshotPath(version: number, configPath = getConfigPath()): string {
+  return `${configPath}.v${version}`;
+}
+
+let _shadowDroppedWarned = false;
+let _shadowWriteWarned = false;
+
+/**
+ * Downgrade shadow (ADR-0016 §2): project the CURRENT disk shape onto the
+ * immediately previous schema and keep it in `config.yaml.v<current-1>`. Runs
+ * after every successful save and at boot, so a one-version downgrade
+ * restores the config the operator last saved — not the bytes captured at
+ * upgrade time. The projection is the previous version's own layout table
+ * (`projectDiskToPreviousVersion`), never an inverse migration. Paths the
+ * older schema has no row for cannot enter that file; they are named once and
+ * remain in the newer file and its snapshot.
+ */
+function writeDowngradeShadow(configPath: string, disk: Record<string, unknown>): void {
+  try {
+    const projected = projectDiskToPreviousVersion(disk);
+    if (!projected) return;
+    const target = configSnapshotPath(projected.version, configPath);
+    const body = stringify(projected.disk);
+    try {
+      if (fs.readFileSync(target, 'utf8') === body) return;
+    } catch {
+      /* no shadow yet */
+    }
+    const temp = `${target}.tmp`;
+    fs.writeFileSync(temp, body, 'utf8');
+    fs.renameSync(temp, target);
+    if (!_shadowDroppedWarned && projected.dropped.length > 0) {
+      _shadowDroppedWarned = true;
+      console.warn(
+        `[Config] ${target}: downgrade shadow cannot express ${projected.dropped.join(', ')} ` +
+          `(schemaVersion ${SCHEMA_VERSION} only) — those values live only in the newer file.`
+      );
+    }
+  } catch (err: any) {
+    if (!_shadowWriteWarned) {
+      _shadowWriteWarned = true;
+      console.warn(`[Config] Could not write the downgrade shadow next to ${configPath}: ${err.message}`);
+    }
+  }
+}
+
+/**
+ * Carry-forward source: `config.yaml.v<current>` — the file a newer build
+ * left behind when this one took over. Only a file that declares the CURRENT
+ * version is a valid source; anything else is not this build's own shape.
+ */
+function carryForwardFromNewerSnapshot(configPath: string, disk: Record<string, unknown>): string[] {
+  try {
+    const snapshot: unknown = parse(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION, configPath), 'utf8'));
+    if (snapshot === null || typeof snapshot !== 'object' || Array.isArray(snapshot)) return [];
+    if (!('schemaVersion' in snapshot) || snapshot.schemaVersion !== SCHEMA_VERSION) return [];
+    const record = snapshot as Record<string, unknown>;
+    return carryForwardFromPreviousSnapshot(disk, SCHEMA_VERSION - 1, record);
+  } catch {
+    return []; // absent or corrupt: nothing to carry
+  }
+}
+
+export interface ConfigUpgradeResult {
+  migrated: boolean;
+  fromVersion: number;
+  /** Set when a file from a NEWER build was replaced by a supported snapshot. */
+  recoveredFrom?: number;
+}
+
+interface RestoredSnapshot {
+  version: number;
+  migration: MigrationResult;
+}
+
+/**
+ * Downgrade recovery: swap in the newest per-version snapshot this build can
+ * load, preserving the unreadable newer file as the snapshot for ITS version.
+ * A candidate must parse, declare a version <= SCHEMA_VERSION, and its
+ * declared version must agree with the filename (a mislabelled copy is not a
+ * recovery source). Returns null when nothing can be recovered — the caller
+ * then keeps the fail-fast boot error.
+ */
+function restoreSupportedSnapshot(configPath: string, newerVersion: number): RestoredSnapshot | null {
+  for (let v = SCHEMA_VERSION; v >= 0; v--) {
+    const candidate = configSnapshotPath(v, configPath);
+    if (!fs.existsSync(candidate)) continue;
+    let snapshot: unknown;
+    try {
+      snapshot = parse(fs.readFileSync(candidate, 'utf8'));
+    } catch {
+      continue; // unreadable snapshot — try the next older one
+    }
+    const migration = migrateConfig(snapshot);
+    if (migration.tooNew || migration.fromVersion !== v) continue;
+    // Keep the unreadable newer file as the snapshot for ITS version, so a
+    // later upgrade can still reach the values the operator wrote there.
+    try {
+      fs.copyFileSync(configPath, configSnapshotPath(newerVersion, configPath));
+    } catch {
+      /* best effort: the restore never depends on this copy */
+    }
+    fs.copyFileSync(candidate, configPath);
+    return { version: v, migration };
+  }
+  return null;
+}
+
+/**
  * Boot-time config schema upgrade (ADR-0016): the ONE place a legacy/older
  * config.yaml is migrated. Runs before the first loadConfig of the process;
  * on success the on-disk file IS the current schema — the runtime read path
  * (loadConfig) never migrates, it only asserts the version.
  *   - file version < current  → migrate the chain, rewrite in place
- *     (`.bak` snapshot first — the raw page's rollback promise), warn the
- *     change list once.
- *   - file version > current  → BOOT ERROR ("upgrade OCR"), same contract as
- *     the env-container import gate; fail-fast, never silent fallback.
+ *     (`config.yaml.v<n>` snapshot of the pre-upgrade file plus a `.bak`
+ *     snapshot — the raw page's rollback promise), warn the change list once.
+ *   - file version > current  → restore the newest `config.yaml.v<n>` snapshot
+ *     with n <= SCHEMA_VERSION (downgrade recovery: the newer file is kept as
+ *     its own version's snapshot and the operator is warned that changes made
+ *     by the newer build are not in the restored file). With no recoverable
+ *     snapshot the boot still fails ("upgrade OCR") — never a silent fallback;
+ *     an older build cannot invent the semantics of a newer schema.
+ *   - every successful save refreshes `config.yaml.v<SCHEMA_VERSION-1>` (the
+ *     downgrade shadow, see `writeDowngradeShadow`), so a one-version
+ *     downgrade restores the last saved values rather than upgrade-time bytes.
  * Idempotent: a current-version file is untouched.
  */
-export function upgradeConfigFile(): { migrated: boolean; fromVersion: number } {
+/**
+ * Boot-time READ-ONLY check for the outbound identity policy (ADR-0052).
+ *
+ * The runtime has no fallback by design, so an absent section means "forward
+ * every client header" — and until now that state was SILENT. Three ways to
+ * get there: a hand-edited `upstream` node the v18→v19 step refuses to touch,
+ * a file already at the current schema that never carried the section, or a
+ * section that is not a mapping. None of them is repaired here: writing
+ * defaults at boot would resurrect a policy an operator deliberately removed
+ * ("delete the key = strip nothing" is a documented, intentional state). What
+ * this does is make the hole VISIBLE: it warns on every boot while the hole
+ * persists, and never rewrites the file to heal it.
+ *
+ * Keeping the section with EMPTY lists is the explicit "off" spelling and
+ * silences the warning — silence is a choice, absence is an accident.
+ */
+function warnIfClientIdentityMissing(configPath: string, disk: Record<string, unknown>): void {
+  const upstream = disk.upstream;
+  if (upstream !== undefined && (upstream === null || typeof upstream !== 'object' || Array.isArray(upstream))) {
+    console.warn(
+      `[Config] ${configPath}: \`upstream\` is not a mapping, so \`upstream.clientIdentity\` could not be materialised — ` +
+        `the gateway forwards EVERY client request header upstream. Repair the node, or set the policy in the console ` +
+        `(Settings -> Client identity (outbound)).`
+    );
+    return;
+  }
+  const section = (upstream as Record<string, unknown> | undefined)?.clientIdentity;
+  if (section === undefined) {
+    console.warn(
+      `[Config] ${configPath}: \`upstream.clientIdentity\` is absent — the gateway forwards EVERY client request header ` +
+        `upstream (there is no runtime fallback by design). If that is deliberate, keep the section with empty lists to ` +
+        `silence this; otherwise set it in the console (Settings -> Client identity (outbound)).`
+    );
+    return;
+  }
+  if (section === null || typeof section !== 'object' || Array.isArray(section)) {
+    console.warn(
+      `[Config] ${configPath}: \`upstream.clientIdentity\` is not a mapping — no request header is stripped or appended. ` +
+        `Fix it in the console (Settings -> Client identity (outbound)).`
+    );
+  }
+}
+
+export function upgradeConfigFile(): ConfigUpgradeResult {
   const configPath = getConfigPath();
   if (!fs.existsSync(configPath)) return { migrated: false, fromVersion: SCHEMA_VERSION };
   let parsed: unknown;
   try {
     parsed = parse(fs.readFileSync(configPath, 'utf8'));
-  } catch (err: any) {
+  } catch {
     // Syntax errors are loadConfig's lenient tier — not an upgrade concern.
     return { migrated: false, fromVersion: SCHEMA_VERSION };
   }
-  const { disk, fromVersion, warnings, tooNew } = migrateConfig(parsed);
-  if (tooNew) {
-    throw new Error(
-      `config.yaml schemaVersion ${fromVersion} is NEWER than this build supports (current ${SCHEMA_VERSION}). ` +
-        `Upgrade OmniCellRouter — refusing to start with a newer schema.`
+  let migration = migrateConfig(parsed);
+  let recoveredFrom: number | undefined;
+  if (migration.tooNew) {
+    const newerVersion = migration.fromVersion;
+    const restored = restoreSupportedSnapshot(configPath, newerVersion);
+    if (!restored) {
+      throw new Error(
+        `config.yaml schemaVersion ${newerVersion} is NEWER than this build supports (current ${SCHEMA_VERSION}). ` +
+          `Upgrade OmniCellRouter, or restore a snapshot this build can read ` +
+          `(${configSnapshotPath(SCHEMA_VERSION, configPath)} or another config.yaml.v<n> with n <= ${SCHEMA_VERSION}) — ` +
+          `refusing to start with a newer schema.`
+      );
+    }
+    recoveredFrom = newerVersion;
+    migration = restored.migration;
+    console.warn(
+      `[Config] ${configPath}: schemaVersion ${newerVersion} is newer than this build supports (${SCHEMA_VERSION}) — ` +
+        `restored ${configSnapshotPath(restored.version, configPath)} (schemaVersion ${restored.version}). ` +
+        `The newer file is kept as ${configSnapshotPath(newerVersion, configPath)}; ` +
+        `configuration changes made by the newer build are NOT in the restored file.`
     );
   }
-  if (fromVersion === SCHEMA_VERSION) return { migrated: false, fromVersion };
+  const { disk, fromVersion, warnings } = migration;
+  // Covers every branch below (current-version file, migrated file, restored
+  // downgrade snapshot): the section is never written here, only reported.
+  warnIfClientIdentityMissing(configPath, disk as Record<string, unknown>);
+  if (fromVersion === SCHEMA_VERSION) {
+    // Current file (including a just-restored downgrade snapshot): refresh
+    // the previous version's shadow so a later downgrade starts from what
+    // this build last saw, not from an upgrade-time capture.
+    writeDowngradeShadow(configPath, disk as Record<string, unknown>);
+    return recoveredFrom === undefined
+      ? { migrated: false, fromVersion }
+      : { migrated: true, fromVersion, recoveredFrom };
+  }
+  // Round trip back from the immediate predecessor: the fields that version
+  // could not express are still in `config.yaml.v<current>` from the
+  // downgrade, so return them to the upgraded file. A deeper source is
+  // skipped (its layout differs semantically, see the helper).
+  if (fromVersion === SCHEMA_VERSION - 1) {
+    const carried = carryForwardFromNewerSnapshot(configPath, disk as Record<string, unknown>);
+    if (carried.length > 0) {
+      console.warn(
+        `[Config] ${configPath}: carried ${carried.join(', ')} forward from ` +
+          `${configSnapshotPath(SCHEMA_VERSION, configPath)} (a v${fromVersion} file cannot express them).`
+      );
+    }
+  }
   try {
+    try {
+      fs.copyFileSync(configPath, configSnapshotPath(fromVersion, configPath));
+    } catch {
+      /* best effort: the upgrade itself must not depend on the snapshot */
+    }
     fs.copyFileSync(configPath, `${configPath}.bak`);
     fs.writeFileSync(configPath, stringify(disk), 'utf8');
-  } catch (err: any) {
+    // A one-hop upgrade already captured the exact previous-version file
+    // above; a multi-hop jump additionally materialises the intermediate
+    // version so a downgrade by one still lands on readable, current values.
+    if (fromVersion !== SCHEMA_VERSION - 1) writeDowngradeShadow(configPath, disk as Record<string, unknown>);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
     // Rewrite failure must not brick the boot: loadConfig will see the old
     // version and fall back to defaults with its own warn (same tier as a
     // broken file), and the next boot retries the upgrade.
-    console.warn(`[Config] Could not rewrite ${configPath} at schemaVersion ${SCHEMA_VERSION}: ${err.message}`);
-    return { migrated: false, fromVersion };
+    console.warn(`[Config] Could not rewrite ${configPath} at schemaVersion ${SCHEMA_VERSION}: ${message}`);
+    return recoveredFrom === undefined
+      ? { migrated: false, fromVersion }
+      : { migrated: true, fromVersion, recoveredFrom };
   }
   if (warnings.length > 0) {
     console.warn(`[Config] ${configPath}: config schema upgraded v${fromVersion} → v${SCHEMA_VERSION}:`);
     for (const w of warnings) console.warn(`  - ${w}`);
   }
-  return { migrated: true, fromVersion };
+  return recoveredFrom === undefined
+    ? { migrated: true, fromVersion }
+    : { migrated: true, fromVersion, recoveredFrom };
 }
 
 export function getRawConfig(): string {
@@ -1463,6 +1765,15 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // be written back verbatim (migrateConfig is a no-op for a current-version
     // file). A change forces the canonical regroup write below.
     const canonicalizedSelection = canonicalizeSelectionValues(disk.routing);
+    const parsedGitHub = parseGitHubMirrors(
+      (disk.github as { mirrors?: unknown } | undefined)?.mirrors,
+    );
+    if (parsedGitHub.rejected.length > 0) {
+      return {
+        success: false,
+        error: `github.mirrors must be HTTPS prefixes or {url} templates without credentials (rejected: ${parsedGitHub.rejected.slice(0, 3).join(', ')})`,
+      };
+    }
     if (fs.existsSync(configPath)) {
       fs.copyFileSync(configPath, `${configPath}.bak`);
     }
@@ -1473,6 +1784,7 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     const firstIsVersion = parsed.schemaVersion === SCHEMA_VERSION && Object.keys(parsed)[0] === 'schemaVersion';
     const writeVerbatim = fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection;
     fs.writeFileSync(configPath, writeVerbatim ? yamlContent : stringify(disk), 'utf8');
+    writeDowngradeShadow(configPath, disk as Record<string, unknown>);
     if (warnings.length > 0) {
       console.warn(`[Config] ${configPath}: draft upgraded v${fromVersion} → v${SCHEMA_VERSION}:`);
       for (const w of warnings) console.warn(`  - ${w}`);
@@ -1510,16 +1822,16 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     live.quota = fresh.quota;
     // rateLimit (inbound grace) too: resolveActiveAuthConfig reads the boot
     // snapshot FIRST (`config.rateLimit?.inboundGraceMs ?? disk…` — the disk
-    // arm never fires because loadConfig always resolves the section), so
+    // timer never fires because loadConfig always resolves the section), so
     // without this line the grace knob would silently ignore every save.
     live.rateLimit = fresh.rateLimit;
-    // classifier / routing / systemone hot-apply too (per-request reads only —
-    // the decision layer resolves model/timeout/effortDecision per evaluate, the mode
+    // judge / routing / systemone hot-apply too (per-request reads only —
+    // the judge resolves model/timeout/effortDecision per evaluate, the mode
     // lever per processInternal, the System One defaultModel per decision):
     // the /auto page's "restart to apply" era is over for everything it edits.
     // Sections with boot-time consumers (models, tiers bootstrap, plugin
     // streams) deliberately stay restart-only.
-    live.classifier = fresh.classifier;
+    live.judge = fresh.judge;
     live.routing = fresh.routing;
     live.systemone = fresh.systemone;
     // streaming too: both axes are read PER REQUEST (surfaces/chat-pipeline.ts
@@ -1535,7 +1847,15 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     // the boot snapshot on the same object so a later reader of the live
     // ref does not keep the pre-save endpoint.
     live.proxy = fresh.proxy;
+    live.github = fresh.github;
+    // Outbound identity policy too: applyOutboundIdentity reads the live ref on
+    // EVERY upstream dial, so a save that skipped this line would keep shaping
+    // headers with the boot rules until the next restart.
+    live.clientIdentity = fresh.clientIdentity;
   }
+  // Anonymous GitHub mirrors are read per call through the module snapshot, so
+  // a save (visual or raw) must refresh it with the other hot knobs.
+  configureGitHubMirrors(fresh.github?.mirrors);
   getRateLimiter().reload(fresh);
   // Rebuild the effective quota plan right after the ref sync (the prober
   // reads cfg.quotaProbes through the same live ref).
@@ -1562,6 +1882,16 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     if (bodyRest.proxy && typeof bodyRest.proxy === 'object') {
       merged.proxy = mergeProxyConfig(current.proxy, bodyRest.proxy);
     }
+    const parsedGitHub = parseGitHubMirrors(
+      (merged.github as { mirrors?: unknown } | undefined)?.mirrors,
+    );
+    if (parsedGitHub.rejected.length > 0) {
+      return {
+        success: false,
+        error: `github.mirrors must be HTTPS prefixes or {url} templates without credentials (rejected: ${parsedGitHub.rejected.slice(0, 3).join(', ')})`,
+      };
+    }
+    merged.github = { mirrors: parsedGitHub.mirrors };
     // `PORT` is a bootstrap lever, never a file value (see _diskPort): a save
     // that does not itself name a port keeps the file's own value, so a dev
     // boot's env port cannot relocate an installed gateway on its next restart.
@@ -1589,6 +1919,10 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // hand-built PUT) that still posts an unknown/retired spelling must never
     // reach disk — it resolves to the default `priority`.
     canonicalizeSelectionValues(merged);
+    // `routing.effortFallback` (schema v17) is ladder-validated on read; a
+    // hand-built PUT or a stale tab must not persist an out-of-ladder value
+    // (ADR-0011). Same write-boundary rule as the selection spellings above.
+    merged.routing = sanitizeRoutingInput(merged.routing);
     // Runtime-projection-only rule fields never reach disk: `exact` is derived
     // by markExactFullIds / combo expansion at commit time, so a stale console
     // tab (or a hand-built PUT) that echoes committed rules back must not
@@ -1630,10 +1964,13 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     }
     // Writers ALWAYS emit the CURRENT schema: the flat runtime merge is
     // regrouped through the single mapping table before serialization
-    // (ADR-0016 — a save upgrades the file, there is no downgrade path).
-    // ZERO-COMMENT disk contract: values only — comments are console-rendered
-    // on demand from comments-zh.ts / comments-en.ts.
-    fs.writeFileSync(configPath, stringify({ schemaVersion: SCHEMA_VERSION, ...toDiskConfig(merged) }), 'utf8');
+    // (ADR-0016 — a save upgrades the file; the previous version's shadow is
+    // refreshed, never loaded). ZERO-COMMENT disk contract: values only —
+    // comments are console-rendered on demand from comments-zh.ts /
+    // comments-en.ts.
+    const disk = { schemaVersion: SCHEMA_VERSION, ...toDiskConfig(merged) };
+    fs.writeFileSync(configPath, stringify(disk), 'utf8');
+    writeDowngradeShadow(configPath, disk);
     // Single sync routine for both writers (see syncRuntimeAuthRef doc): the
     // running gateway's key snapshot, the credentials overlay and the limiter
     // rule table follow every save (key CRUD, visual editor, raw YAML — all

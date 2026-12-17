@@ -651,7 +651,7 @@ export function forwardTo(
 }
 
 /**
- * Arm the kernel probe on an upstream socket (see `INGRESS_PROXY_KEEPALIVE_MS`).
+ * Enable the kernel probe on an upstream socket (see `INGRESS_PROXY_KEEPALIVE_MS`).
  * A relayed response has no application-level idle timeout — an SSE stream that has
  * gone quiet is indistinguishable from one between tokens — so the peer that
  * disappeared without FIN/RST is reaped by TCP keepalive instead. Failure is
@@ -668,7 +668,7 @@ function hangGuardError(): Error & { code: string } {
   return err;
 }
 
-function armUpstreamKeepalive(req: http.ClientRequest): void {
+function enableUpstreamKeepalive(req: http.ClientRequest): void {
   req.on('socket', (s) => {
     try {
       s.setKeepAlive(true, INGRESS_PROXY_KEEPALIVE_MS);
@@ -713,7 +713,7 @@ function forwardDirect(
         });
       }
     );
-    armUpstreamKeepalive(upstream);
+    enableUpstreamKeepalive(upstream);
     // Hang protection: a blackholed upstream (packets dropped, no RST — e.g. a
     // blocked host) would otherwise stall the client forever. Applies only
     // until response headers arrive.
@@ -925,7 +925,7 @@ function forwardSecureViaProxy(
             // Bun's plain net.Socket matches neither branch; the relay's
             // first-byte gate (above) is its liveness signal.
           });
-          armUpstreamKeepalive(upstream);
+          enableUpstreamKeepalive(upstream);
           // Bun's https.request does NOT open the connection (or send the TLS
           // ClientHello) until the request stream is written — it only emits
           // 'socket'. With the pump deferred until the handshake is live that is
@@ -1016,7 +1016,7 @@ function forwardPlainViaProxy(
         });
       }
     );
-    armUpstreamKeepalive(upstream);
+    enableUpstreamKeepalive(upstream);
     upstream.setTimeout(INGRESS_PROXY_HANG_TIMEOUT_MS, () => {
       upstream.destroy(hangGuardError());
     });
@@ -1046,7 +1046,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     void handleInnerRequest(req, res, false);
   });
   // Same liveness bounds as the native transport (utils/server-liveness): an intercepted
-  // client is the same kind of client, and "no bound armed" was Bun's default —
+  // client is the same kind of client, and "no bound set" was Bun's default —
   // which is how a stalled request could hold a MITM socket open forever.
   applyInboundLiveness(inner);
   /**
@@ -1099,7 +1099,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   // No HTTP/1-style idle clocks here on purpose: an h2 session is multiplexed and
   // may legitimately sit open between streams, so `keepAliveTimeout`/
   // `headersTimeout` have no meaning on this listener. What DOES bound it: every
-  // gateway-dispatched body is read through `readRequestBody`, which arms
+  // gateway-dispatched body is read through `readRequestBody`, which sets
   // `REQUEST_BODY_IDLE_TIMEOUT_MS` per chunk on both inner transports, and the session is
   // reaped by the CONNECT lifetime (`INGRESS_PROXY_KEEPALIVE_MS`). If a
   // session-level bound is ever wanted it is `sessionTimeout` on this factory —

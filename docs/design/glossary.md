@@ -47,16 +47,33 @@ Two rules outrank any intuition about the words:
 ### turn
 
 - Definition: ONE user prompt plus every request it drove. A tool-result
-  continuation resends history but does NOT open a new turn.
+  continuation resends history but does NOT open a new turn, and neither does a
+  helper call (title namer, security monitor, ghost-text suggestion, recap,
+  compaction summarizer) even when it re-sends the whole history: those carry a
+  non-`chat` `purpose` and never reach the counter (ADR-0024 amendment).
 - Identity: `turnIndex`, 1-based and monotonic within one `sessionId`,
   immutable, allocated once at the admission gate after the final session
   binding; the key is `(sessionId, turnIndex)` and there is no turn id.
   `turnIndex: null` is a first-class value (no user prompt).
 - Provenance: `isPromptStart` (opener flag) and `turnDecision`
-  (`new_prompt` / `continuation` / `ambiguous_compaction` / `no_prompt`).
+  (`new_prompt` / `continuation` / `ambiguous_compaction` /
+  `compaction_handover` / `no_prompt`).
+- Compaction hand-over: a client that rewrites and shrinks its own history says
+  so in band — the first `user` message of the resuming request opens with a
+  fixed preamble. Recognized against a closed table
+  (`capture/compaction-handover.ts`), that verdict becomes
+  `compaction_handover` and mints NO turn: the resume belongs to the turn the
+  history belonged to. `isPromptStart` is unchanged — it feeds bandit
+  attribution and archive retention, which a counter must not move (ADR-0024
+  amendment).
+- Boundary baseline: one message-count cursor per conversation STREAM, keyed by
+  `turnFamilyKey(instructions)`, inside the session's `turnCounters` state — one
+  session id can carry several interleaved streams, and a shared cursor made
+  each stream's count look like a shrink (ADR-0024 amendment).
 - Children: requests.
-- Code: `capture/turn-boundary.ts` (structural boundary),
+- Code: `capture/turn-boundary.ts` (structural boundary, `turnFamilyKey`),
   `session-manager.ts allocateTurnIndex()` (the one writer),
+  `session-purpose.ts classifyRequestPurpose()` (which calls are turns at all),
   `thTurns` / `thTurnsTip` in all eight locales,
   `session-row.ts promptTurnsOf()` (counts `isPromptStart` traces),
   `CaptureTurnIndexEntry` / `totalTurns` (whole-archive index, keyed by
@@ -68,7 +85,7 @@ Two rules outrank any intuition about the words:
 ### request
 
 - Definition: ONE inbound client request and every HTTP exchange it caused (client
-  pair, upstream pair, failover hops, Layer-2 decision pair).
+  pair, upstream pair, failover hops, routing-judge pair).
 - Identity: `requestId` — gateway-minted, unique, immutable, the trace record
   primary key, console row identity, capture join key, `X-OCR-Request-ID`.
 - Children: exchanges.
@@ -94,7 +111,7 @@ Two rules outrank any intuition about the words:
   `emitClientResponse` (client direction), `emitUpstreamRequest` /
   `emitUpstreamResponse` (upstream direction), `mintExchangeId()`.
 - Cardinality: 2-N per request — client, upstream, each failover hop, the
-  Layer-2 decision call. Every hop stays visible: the read plane buckets
+  routing-judge call. Every hop stays visible: the read plane buckets
   `exchanges[]` by `(direction, purpose, attempt)`, never last-write-wins.
 - Never call it: a whole inference call, a container of pairs, a single event.
 
@@ -103,8 +120,8 @@ Two rules outrank any intuition about the words:
 - Definition: which SIDE of ONE HTTP exchange the gateway is on — `client`
   (`client ↔ gateway`) or `upstream` (`gateway ↔ provider`). It names the side,
   not a vector: a response carries its request's value.
-- The gateway has no third direction. The Layer-2 decision call is
-  `purpose: 'l2-decision'` riding the upstream direction, not a third side.
+- The gateway has no third direction. The routing-judge call is
+  `purpose: 'judge'` riding the upstream direction, not a third side.
 - The listener an exchange arrived on is a separate axis: `transport`
   (`native` / `mitm`, `h1` / `h2`). It is never folded into `direction`.
 - Never call it: a subprocess, a build step, a code path, one cascade try, a
@@ -163,7 +180,7 @@ is parsed into `clientRequestId` and never echoed as a key.
 | :--- | :--- | :--- |
 | `direction` | `client` / `upstream` | which SIDE of the exchange, from the gateway's point of view; it names the side, NOT a vector — a response carries its request's value |
 | `phase` | `request` / `response` | which side of the exchange |
-| `purpose` | `l2-decision` (sole value, `ExchangePurpose`) | a gateway-initiated decision call riding the upstream direction |
+| `purpose` | `judge` (sole value, `ExchangePurpose`) | a gateway-initiated routing-judge call riding the upstream direction |
 | `attempt` | 1..N within `(requestId, direction)` | failover / retry ordinal; client side always 1 |
 
 `direction: 'gateway'` is banned. The gateway has no third direction:
@@ -186,7 +203,7 @@ receives is `clientResponse` — named by its side, the same coordinate as
 | `gatewayResponse` | `clientResponse` | retired: the response is named by its side, like `clientRequest` |
 | `gatewayRequest` | `request` | the gateway does not send itself a request |
 | `traceId`, `spanId` | `requestId`, `clientRequestId` | ADR-0021 |
-| `direction: 'gateway'` | `purpose: 'l2-decision'` | no third network direction exists |
+| `direction: 'gateway'` | `purpose: 'judge'` | no third network direction exists |
 | the retired three-letter token (`l` + `e` + `g`, any use) | `direction` / `transport` / `exchange` / `side` / `hop` / `route` / `process` / `sidecar` / `step` / `branch` / `lead` / `call` / `transferId` | retired word: not RFC vocabulary (RFC 3261 §6 retires the SIP term of that spelling), and it was stretched over six unrelated axes. Pick the word the thing actually is. `attempt` stays the HTTP ordinal within `(requestId, direction)` |
 | bare `event` outside the capture plane | `ledger event` | the three observation ledgers hold ledger events |
 | `probe` in user-facing quota text | `sync` / `refresh` | `probe` is the console's health-check word (breaker half-open probes, model test, node latency); the quota mechanism keeps `QuotaProber` internally but renders "sync" (ADR-0009) |

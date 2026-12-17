@@ -67,6 +67,12 @@ export function createPluginProvider(
   config: ProviderConfig,
 ): LLMProvider {
   const provider = plugin.createProvider(config);
+  // The knob is a WIRE-scoped fact, not a core-wire one: `plugin-wires.ts` gives
+  // every plugin wire `PLUGIN_CHAT = OPENAI_CHAT`, whose `midConversationSystem`
+  // promise a plugin host may not honour. Dropping `compatibility` here left
+  // `foldMidConversationSystem` unreachable on exactly the wires that most need it
+  // (ADR-0051 §4). Same precedence as every core executor: model over provider.
+  const compatibility = (model: ModelRegistration) => model.compatibility ?? config.compatibility;
   return {
     name: provider.name,
     supportsStreaming: () => typeof provider.createStream === 'function',
@@ -76,13 +82,18 @@ export function createPluginProvider(
       upstreamEventContext?: UpstreamEventContext,
       credential?: CallCredential,
       sessionId?: string,
+      signal?: AbortSignal,
     ): Promise<CanonicalResponse> {
       const response = await provider.createCompletion(
-        irToChatRequest(toPluginChatRequest(request), model.upstreamModel, { carrierExtensions: false }),
+        irToChatRequest(toPluginChatRequest(request), model.upstreamModel, {
+          carrierExtensions: false,
+          compatibility: compatibility(model),
+        }),
         model,
         upstreamEventContext,
         credential,
         sessionId,
+        signal,
       );
       return chatResponseToIR(response);
     },
@@ -92,14 +103,19 @@ export function createPluginProvider(
       upstreamEventContext?: UpstreamEventContext,
       credential?: CallCredential,
       sessionId?: string,
+      signal?: AbortSignal,
     ): Promise<AsyncIterable<StreamEvent>> {
       if (!provider.createStream) throw new Error(`Plugin provider '${provider.name}' has no stream executor`);
       const stream = await provider.createStream(
-        irToChatRequest(toPluginChatRequest(request), model.upstreamModel, { carrierExtensions: false }),
+        irToChatRequest(toPluginChatRequest(request), model.upstreamModel, {
+          carrierExtensions: false,
+          compatibility: compatibility(model),
+        }),
         model,
         upstreamEventContext,
         credential,
         sessionId,
+        signal,
       );
       return {
         async *[Symbol.asyncIterator]() {

@@ -3,7 +3,7 @@
  *
  * A drafter normally arrives AFTER its target, and the pairing used to refresh
  * only on import/download/Detect: until someone pressed Rescan, an Auto launch
- * silently drafted nothing. `refreshDraftMatchFor` repeats the scan for one
+ * silently drafted nothing. `refreshCompanionMatchFor` repeats the scan for one
  * row — the plan refresh and every launch call it — and rewrites the registry
  * only when the pairing actually changed.
  */
@@ -13,11 +13,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { draftCandidateFiles } from '../../src/local/draft-match.js';
+import { pickLlamaAutoDraft } from '../../src/local/llamacpp.js';
 import {
   draftsDir,
   importLocalModels,
   readInstalledModels,
-  refreshDraftMatchFor,
+  refreshCompanionMatchFor,
 } from '../../src/local/model-store.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
 
@@ -43,6 +44,21 @@ function writeDrafter(filePath: string): void {
   fs.writeFileSync(filePath, buildGguf([{ key: 'general.architecture', type: 'string', value: 'qwen3' }]));
 }
 
+/** A header that carries a tokenizer count, which the Auto gate compares. */
+function writeVocabGguf(filePath: string, vocab: number): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, buildGguf([
+    { key: 'general.architecture', type: 'string', value: 'llama' },
+    { key: 'general.name', type: 'string', value: 'Llama-3.1-8B' },
+    { key: 'tokenizer.ggml.model', type: 'string', value: 'gpt2' },
+    {
+      key: 'tokenizer.ggml.tokens',
+      type: 'array-string',
+      value: Array.from({ length: vocab }, (_, i) => `t${i}`),
+    },
+  ]));
+}
+
 afterEach(() => {
   for (const dir of scratchDirs.splice(0)) {
     try {
@@ -53,7 +69,7 @@ afterEach(() => {
   }
 });
 
-describe('refreshDraftMatchFor', () => {
+describe('refreshCompanionMatchFor', () => {
   test('a drafter that arrives after the import is paired by the next refresh', () => {
     const dir = makeScratch();
     const target = writeTarget(dir);
@@ -67,7 +83,7 @@ describe('refreshDraftMatchFor', () => {
     const late = path.join(draftsDir(), 'Qwen3-8B-eagle3-Q8_0.gguf');
     writeDrafter(late);
 
-    const refreshed = refreshDraftMatchFor(row.id);
+    const refreshed = refreshCompanionMatchFor(row.id);
     expect(refreshed?.draftMatch?.files['draft-eagle3']).toBe(path.resolve(late));
     expect(refreshed?.draftMatch?.choices.llamacpp).toContain('draft-eagle3');
     // The candidate is a suggestion, never an install.
@@ -80,7 +96,7 @@ describe('refreshDraftMatchFor', () => {
     const dir = makeScratch();
     const target = writeTarget(dir);
     const row = importLocalModels(target).imported[0];
-    const first = refreshDraftMatchFor(row.id);
+    const first = refreshCompanionMatchFor(row.id);
     expect(first?.draftMatch).toBeDefined();
     const stamp = first!.draftMatch!.at;
 
@@ -89,13 +105,13 @@ describe('refreshDraftMatchFor', () => {
     // route calls this on every control change; rewriting the file there would
     // be a write per keystroke.
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const again = refreshDraftMatchFor(row.id);
+    const again = refreshCompanionMatchFor(row.id);
     expect(again?.draftMatch?.at).toBe(stamp);
     expect(readInstalledModels()[row.id].draftMatch?.at).toBe(stamp);
   });
 
   test('an unknown model id answers null instead of writing', () => {
-    expect(refreshDraftMatchFor('nope/missing.gguf')).toBeNull();
+    expect(refreshCompanionMatchFor('nope/missing.gguf')).toBeNull();
   });
 
   test('a draft choice this build cannot run is pruned on the refresh', () => {
@@ -110,8 +126,33 @@ describe('refreshDraftMatchFor', () => {
     state[row.id].profiles = { llamacpp: { specType: 'draft-dspine', draftModel: '/gone/x.gguf' } };
     const stateFile = path.join(path.dirname(draftsDir()), 'installed.json');
     fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
-    const refreshed = refreshDraftMatchFor(row.id);
+    const refreshed = refreshCompanionMatchFor(row.id);
     expect((refreshed?.profiles?.llamacpp as Record<string, unknown>).specType).toBeUndefined();
+  });
+
+  test('a drafter trained on another tokenizer never pairs for Auto', () => {
+    const dir = makeScratch();
+    const target = path.join(dir, 'Llama-3.1-8B-Q4_K_M.gguf');
+    writeVocabGguf(target, 32);
+    const row = importLocalModels(target).imported[0];
+    const drafter = path.join(dir, 'Llama-3.1-8B-eagle3.gguf');
+    writeVocabGguf(drafter, 31);
+
+    const mismatched = refreshCompanionMatchFor(row.id);
+    const candidate = mismatched?.draftMatch?.candidates?.llamacpp
+      ?.find((item) => item.filePath === path.resolve(drafter));
+    expect(candidate?.reasonCode).toBe('vocabulary-mismatch');
+    expect(candidate?.available).toBe(false);
+    expect(pickLlamaAutoDraft(mismatched!.draftMatch!)).toBeNull();
+
+    // The gate is a fact about THIS file, not a permanent ban: replacing the
+    // drafter with one whose token count matches makes Auto pick it again.
+    writeVocabGguf(drafter, 32);
+    const fixed = refreshCompanionMatchFor(row.id);
+    expect(pickLlamaAutoDraft(fixed!.draftMatch!)).toEqual({
+      specType: 'draft-eagle3',
+      draftModel: path.resolve(drafter),
+    });
   });
 });
 

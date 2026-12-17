@@ -13,6 +13,7 @@
  * own release host before it reaches the browser.
  */
 import { APP_VERSION } from '../version.js';
+import { githubFetch, proxyKeyFor } from '../utils/github.js';
 import { isNewerVersion } from '../utils/semver.js';
 import { proxiedFetch } from '../utils/proxy.js';
 
@@ -90,6 +91,7 @@ export function createUpdateChecker(options: UpdateCheckerOptions = {}): UpdateC
   const currentVersion = options.currentVersion ?? APP_VERSION;
   const fetchImpl = options.fetchImpl ?? proxiedFetch;
   const now = options.now ?? Date.now;
+  const transport = githubFetch(fetchImpl as typeof fetch, proxyKeyFor(LATEST_RELEASE_API));
 
   let latestVersion: string | null = null;
   let updateAvailable = false;
@@ -117,17 +119,38 @@ export function createUpdateChecker(options: UpdateCheckerOptions = {}): UpdateC
 
   const run = async (): Promise<void> => {
     try {
-      const response = await fetchImpl(LATEST_RELEASE_API, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `OmniCellRouter/${currentVersion}`,
+      let failure: Error | null = null;
+      const payload = await transport.read<ReleasePayload>(
+        LATEST_RELEASE_API,
+        {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `OmniCellRouter/${currentVersion}`,
+          },
+          signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
         },
-        signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
-      });
-      if (!response.ok) throw new Error(`GitHub API HTTP ${response.status}`);
-      const payload = (await response.json()) as ReleasePayload;
+        async (response) => {
+          if (!response.ok) {
+            failure = new Error(`GitHub API HTTP ${response.status}`);
+            return null;
+          }
+          let parsed: ReleasePayload;
+          try {
+            parsed = (await response.json()) as ReleasePayload;
+          } catch (err) {
+            failure = err instanceof Error ? err : new Error(String(err));
+            return null;
+          }
+          const tagName = typeof parsed.tag_name === 'string' ? parsed.tag_name.trim().replace(/^[vV]/, '') : '';
+          if (!tagName) {
+            failure = new Error('GitHub release payload has no tag_name');
+            return null;
+          }
+          return parsed;
+        },
+      );
+      if (!payload) throw failure ?? new Error('GitHub release payload has no tag_name');
       const tag = typeof payload.tag_name === 'string' ? payload.tag_name.trim().replace(/^[vV]/, '') : '';
-      if (!tag) throw new Error('GitHub release payload has no tag_name');
 
       latestVersion = tag;
       updateAvailable = isNewerVersion(tag, currentVersion);

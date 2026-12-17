@@ -1,13 +1,3 @@
 {
-  // Copy to source-load.json (same directory) to filter which SOURCE-TREE
-  // plugins `bun run dev` loads. JSON5: comments and trailing commas are fine.
-  //
-  // Absent / empty object = load every <id>/plugin.json under this tree (default).
-  // Applies ONLY to OCR_PLUGIN_SRC_DIR — never to <ocrHome>/plugins/*.zip installs.
-  // A filtered-out id is invisible (not listed), so a same-id packaged install can win.
-  //
-  // Use ONE of these, or both (only first, then exclude):
-
-  // "only": ["cursor-gateway", "opencode-gateway"],
-  // "exclude": ["qoder-models", "workbuddy-models"]
+  "only": ["strata-engine"],
 }

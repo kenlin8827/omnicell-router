@@ -49,6 +49,8 @@ import React from 'react';
  * google.color.svg is Google's official multicolor "G" mark (Wikimedia Commons,
  *   file `Google_"G"_logo.svg`), vendored because the provider glyph for Google
  *   AI is the Gemini sparkle, not the Google brand mark.
+ * vscode.color.svg is the unmodified Visual Studio Code stable SVG from
+ * code.visualstudio.com/assets/branding/visual-studio-code-icons.zip.
  *
  * Client marks with official COLOR are `.color.svg`, so the roster draws the
  * vendor's own artwork instead of a theme-tinted silhouette:
@@ -61,6 +63,10 @@ import React from 'react';
  *   circle — a different product — and is replaced, not kept as a fallback.
  *   kimi.color.svg — Kimi's own favicon: black tile, white K, brand-blue
  *   (#1783FF) dot; the earlier generic crescent moon was not the vendor mark.
+ *   browserkitten.color.svg — BrowserKitten's official app icon (`icons/icon.svg`,
+ *   the vector source of icon-128.png): dark rounded tile, cream mark, orange ear.
+ *     The earlier monochrome cat-ear mark was only the in-app brand glyph, not
+ *     the extension's app icon.
  * The remaining client marks ARE monochrome in the vendor's own identity
  * (ChatGPT/Codex, Cursor, Grok/xAI, OpenCode, Pi, Cline, Windsurf, Factory,
  * Zed, the JetBrains family), so they stay `<name>.svg` and follow

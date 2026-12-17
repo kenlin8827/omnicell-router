@@ -62,6 +62,12 @@ export interface ClientHookStatus {
   /** Brand asset key for the console's logo (`ClientAdapter.icon`); absent =
    *  the client id is the asset name. */
   icon?: string;
+  /** Browser-extension clients: the browser-assigned extension id, DISCOVERED
+   *  from the local profile's extension settings at status time. Unpacked
+   *  extensions derive it from the extension folder path, so it differs per
+   *  machine/path — never hardcode it. Absent = not detected or not a browser
+   *  extension. */
+  extensionId?: string;
   /** Bare product name for a context that implies the variant
    *  (`ClientAdapter.shortName`); absent = `displayName`. */
   shortName?: string;

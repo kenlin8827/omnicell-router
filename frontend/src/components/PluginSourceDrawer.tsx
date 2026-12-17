@@ -136,7 +136,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
   /** The one add/edit form. `null` = no dialog. */
   const [form, setForm] = useState<SourceForm | null>(null);
   /** A token-bearing edit REPLACES it: the old value is never shown,
-   *  so the operator has to say so explicitly before the box is armed. */
+   *  so the operator has to say so explicitly before the box is enabled. */
   const [replacingToken, setReplacingToken] = useState(false);
 
   const scanByTarget = useMemo(() => {

@@ -416,3 +416,25 @@ describe('applyCompression', () => {
     expect(messagesOf(req)[0].role).toBe('system');
   });
 });
+
+test('Headroom echo preserves scoped developer turns without leading instructions', async () => {
+  const server = Bun.serve({
+    port: 0, hostname: '127.0.0.1',
+    async fetch(req) { return Response.json(await req.json()); },
+  });
+  try {
+    const rule = { type: 'message', role: 'developer', clearAt: 'next_user_message',
+      content: [{ type: 'text', text: 'temporary' }] } as const;
+    const req: import('../../src/ir/types.js').CanonicalRequest = {
+      model: 'm', stream: false, input: [
+        { type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        { ...rule, content: [...rule.content] },
+      ],
+    };
+    const result = await applyCompression(req, { headroom: { enabled: true, url: 'http://127.0.0.1:' + server.port } });
+    expect(result.headroom).toBeTruthy();
+    expect(req.input[1]).toEqual(rule);
+  } finally {
+    server.stop(true);
+  }
+});

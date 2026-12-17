@@ -42,7 +42,7 @@ describe('probe error-body echo containment (security P3-5)', () => {
   it('openai wire: 400 echo of the submitted key never reaches the probe result', async () => {
     const res = await probeProvider({ baseURL: url, apiKey: KEY, model: 'm1', kind: 'openai' });
     expect(res.ok).toBe(false);
-    expect(res.httpStatus).toBe(400); // diagnostic limb survives
+    expect(res.httpStatus).toBe(400); // diagnostic detail survives
     expect(containsKeyWindow(res.upstreamBody ?? '')).toBe(false);
     expect(JSON.stringify(res)).not.toContain(KEY);
   });

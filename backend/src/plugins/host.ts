@@ -1,6 +1,7 @@
 import { unzipSync } from 'fflate';
 import JSON5 from 'json5';
 import { bundlePluginDir } from './pack.js';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -39,7 +40,22 @@ import type {
   PluginView,
 } from './types.js';
 import type { ClientAdapter } from '../cli/clients/base.js';
+import { ENGINES, engineById, registerEngine, unregisterEngine, installedEnginesFor } from '../local/engines.js';
+import type { EngineDef } from '../local/engines.js';
+import { readGgufMetaCached } from '../local/gguf.js';
+import { readLocalModelSettings, resolveHfEndpoint, resolveHfToken, resolveModelsDir } from '../local/settings.js';
+import { installArchiveToDest } from '../local/install.js';
+import { localProxyEnv } from '../local/transport.js';
+import { killTree, type LocalRunChildLike } from '../local/runner.js';
+import { pipeChildLines, type EngineHostSdk } from '../local/engine-runtime.js';
+import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
+
 import { beginPluginClientAdapterRebuild, commitPluginClientAdapterRebuild, registerPluginClientAdapter } from '../cli/clients/plugin-adapters.js';
+import {
+  beginPluginAckHandlerRebuild,
+  commitPluginAckHandlerRebuild,
+  registerPluginAckHandler,
+} from '../cli/clients/ack-registry.js';
 import { commitGateways, removeGateway, retainStagedGateways, setGatewayOperatorEgress, stageGateway, getGatewayById, WILDCARD_HOST_CLAIM } from './gateways.js';
 import { getGatewayChatServices } from '../surfaces/gateway-chat.js';
 import { invalidatePluginConfigCache, mergedPluginConfig, pluginConfigPath, readStoredConfig, writePluginConfig } from './config.js';
@@ -229,6 +245,57 @@ export const pluginsReady: Promise<void> = new Promise((resolve) => {
  *  by ``pluginPullServices()``. */
 export function buildHostSdkForTests(manifest: PluginManifest, dir: string): ModelServicePluginHost {
   return buildHostSdk(manifest, dir);
+}
+
+/**
+ * The LOCAL-ENGINE host SDK (ADR-0049 §4): the core capabilities a package
+ * engine reads, injected — never imported. Built once per local-engine part,
+ * handed to `createPlugin`. Facts cross as data (paths, settings, GGUF
+ * headers); execution crosses as the shared pump/spawn/kill the runner
+ * already owns, so a package engine cancels children with the SAME
+ * identity-checked kill and never grows a second one.
+ */
+/** Memoized: `loadInstalledPlugins()` is re-runnable (enable/disable, install,
+ *  console reload), and the engine seam forbids a second DIFFERENT instance
+ *  (a second `setHost` with a different instance throws). Every member is a
+ *  live closure, so re-handing the
+ *  same object across loads is behavior-identical. */
+let engineHostSdk: EngineHostSdk | undefined;
+export function buildEngineHostSdk(): EngineHostSdk {
+  return (engineHostSdk ??= {
+    ocrHome: () => getOcrHomeDir(),
+    defaultCtx: () => LOCAL_DEFAULT_CTX,
+    readGgufMeta: (path) => readGgufMetaCached(path, { fileType: true }),
+    readLocalModelSettings: () => readLocalModelSettings(),
+    hfCredentials: () => ({ endpoint: resolveHfEndpoint().url, ...(resolveHfToken().token ? { token: resolveHfToken().token } : {}) }),
+    modelsDir: () => resolveModelsDir().dir,
+    proxyEnv: () => localProxyEnv(),
+    installedEngines: (engineId) => installedEnginesFor(engineId).map((row) => ({ target: row.target })),
+    engineInstallRoot: () => engineInstallRootPath(),
+    installArchive: async (input) => {
+      const landed = await installArchiveToDest({
+        url: input.url,
+        asset: input.url.split('/').pop() ?? 'archive',
+        dest: input.dest,
+        sha256: input.sha256,
+        ...(input.size ? { size: input.size } : {}),
+        ...(input.restart ? { restart: true } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        onProgress: (done, total) => input.onEvent?.({ phase: 'progress', done, total }),
+      });
+      return landed.ok ? { ok: true, dir: input.dest } : { ok: false, code: landed.code, error: landed.error };
+    },
+    pipeChildLines: (pipe, onLine) => pipeChildLines(pipe, onLine),
+    spawnChild: (cmd, args, opts) => spawn(cmd, args, opts as never) as unknown as LocalRunChildLike,
+    killChild: (child) => {
+      if (child.exitCode == null && child.pid != null) killTree(child.pid);
+    },
+  });
+}
+
+/** `<ocrHome>/engines` — the install records root the shape state lives beside. */
+function engineInstallRootPath(): string {
+  return join(getOcrHomeDir(), 'engines');
 }
 
 function buildHostSdk(manifest: PluginManifest, dir: string): ModelServicePluginHost {
@@ -447,12 +514,18 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
 export async function buildMultiPartHostSdk(
   manifest: PluginManifest,
   dir: string
-): Promise<ModelServicePluginHost & ClientGatewayHost & ClientAdapterHost> {
+): Promise<ModelServicePluginHost & ClientGatewayHost & ClientAdapterHost & Partial<EngineHostSdk>> {
   const [adapterHost, pull] = await Promise.all([buildClientAdapterHostSdk(manifest, dir), pluginPullServices()]);
+  // A multi-part package that declares a `local-engine` half gets the engine
+  // host too (ADR-0049 §4): the union is additive, and handing the other three
+  // seam sets without it made `createPlugin` receive an SDK whose engine
+  // members were `undefined` — a package engine that threw on first use.
+  const declaresEngine = normalizePluginParts(manifest).some((part) => part.type === 'local-engine');
   return {
     ...buildHostSdk(manifest, dir),
     ...buildGatewayHostSdk(manifest, dir),
     ...adapterHost,
+    ...(declaresEngine ? buildEngineHostSdk() : {}),
     pull,
     log: (...args: unknown[]) => console.log(`[OCR] plugin ${manifest.id}:`, ...args),
   };
@@ -475,6 +548,7 @@ function asEntryResult(raw: unknown): PluginEntryResult {
     provider: r.provider as PluginEntryResult['provider'],
     gateway: r.gateway as PluginEntryResult['gateway'],
     clientAdapter: r.clientAdapter as PluginEntryResult['clientAdapter'],
+    engine: r.engine as PluginEntryResult['engine'],
   };
 }
 
@@ -564,6 +638,7 @@ async function importPlugin(
   provider?: ModelServicePlugin;
   gateway?: ClientGatewayPlugin;
   clientAdapter?: ClientAdapter;
+  engine?: EngineDef;
   view: PluginView;
 }> {
   const manifest = readManifest(dir);
@@ -595,7 +670,7 @@ async function importPlugin(
   // which restarts the process and rebuilds the module graph) — ADR-0017 §6.
   const mod = (await import(pluginEntrySpecifier(entry, statSync(entry).mtimeMs, isBunRuntime()))) as {
     createPlugin?: (
-      host: ModelServicePluginHost | ClientGatewayHost | ClientAdapterHost
+      host: ModelServicePluginHost | ClientGatewayHost | ClientAdapterHost | EngineHostSdk | Record<string, never>
     ) =>
       | PluginEntryResult
       | ModelServicePlugin
@@ -613,10 +688,12 @@ async function importPlugin(
   const gatewayPart = parts.find((p) => p.type === 'client-gateway');
   const adapterPart = parts.find((p) => p.type === 'client-adapter');
   const modelPart = parts.find((p) => p.type === 'model-service');
+  const enginePart = parts.find((p) => p.type === 'local-engine');
   const view: PluginView = {
     id: manifest.id,
     name: manifest.name,
     version: manifest.version,
+    apiVersion: manifest.apiVersion,
     type: parts[0]?.type ?? 'model-service',
     types: parts.map((p) => p.type),
     wires: modelPart?.wires ?? manifest.wires ?? [],
@@ -645,6 +722,12 @@ async function importPlugin(
       ...buildHostSdk(manifest, dir),
       pull: await pluginPullServices(),
     })) as ModelServicePlugin;
+  } else if (single?.type === 'local-engine') {
+    // The engine host SDK (ADR-0049 §4): facts cross as data (paths, settings,
+    // GGUF headers, the install archive pump), execution as the shared
+    // spawn/pump/kill the runner owns — a package engine never imports core
+    // implementation modules and never grows a second kill.
+    returned = (await mod.createPlugin(buildEngineHostSdk())) as PluginEntryResult;
   } else {
     returned = (await mod.createPlugin(await buildMultiPartHostSdk(manifest, dir))) as PluginEntryResult;
   }
@@ -701,7 +784,35 @@ async function importPlugin(
   // the package (a built-in/retired/duplicate client id throws). Staging the
   // gateway before it would leave a package that failed to load still owning
   // its hosts — "broken row, traffic still intercepted", the worst of both.
-  if (loaded.clientAdapter) registerPluginClientAdapter(manifest.id, loaded.clientAdapter, manifest.clientRank);
+  if (loaded.clientAdapter) {
+    registerPluginClientAdapter(manifest.id, loaded.clientAdapter, manifest.clientRank);
+    const ack = loaded.clientAdapter.handleClientAck;
+    if (typeof ack === 'function') {
+      registerPluginAckHandler(manifest.id, loaded.clientAdapter.name, ack.bind(loaded.clientAdapter));
+    }
+  }
+  if (enginePart) {
+    const declared = loaded.engine;
+    if (!declared || typeof declared !== 'object' || typeof declared.id !== 'string' || !isValidPluginId(declared.id)) {
+      throw new Error("part 'local-engine' declared but createPlugin returned no engine (or one without a slug id)");
+    }
+    // ADR-0017's id rule binds the PACKAGE identity (manifest id = directory
+    // name), not the engine's registration: the engine id is the plugin's own
+    // vocabulary — install dirs, profile keys and shape state are keyed by it
+    // (ADR-0045 §5), and a package may register an engine whose id differs
+    // from its own package id). What core guards is that a package can never
+    // SHADOW a built-in: replacing a `'core'` row would destroy it for the
+    // process lifetime, because the unload sweep unregisters whatever a
+    // package registered. A same-id row registered by another PACKAGE is
+    // allowed to replace here — reload order picks the winner, exactly as it
+    // does for package ids.
+    const existing = engineById(declared.id);
+    if (existing && existing.source !== 'plugin') {
+      throw new Error(`engine id '${declared.id}' is already owned by a built-in engine`);
+    }
+    const logoUrl = manifest.logo ? `/api/admin/plugins/${encodeURIComponent(manifest.id)}/logo` : declared.logo;
+    registerEngine({ ...declared, source: 'plugin', ...(logoUrl ? { logo: logoUrl } : {}) });
+  }
   // The claim's outbound-egress tiers (ADR-0018 Revision 5) travel with the registration,
   // not with the module object: `plugin.json` is the manifest truth, the stored
   // config is the operator's word, and the gateway's own `egressFor()` is the
@@ -750,6 +861,7 @@ function failedView(
     id,
     name: declared?.name ?? id,
     version: declared?.version ?? '?',
+    apiVersion: declared?.apiVersion,
     type: parts[0]?.type ?? 'model-service',
     types: parts.map((p) => p.type),
     wires: [],
@@ -794,6 +906,7 @@ function incompatibleView(
     id: declared.id || id,
     name: declared.name,
     version: declared.version,
+    apiVersion: declared.apiVersion,
     type: parts[0]?.type ?? 'model-service',
     types: parts.map((p) => p.type),
     // No wire: an incompatible package answers nothing, and the console's wire
@@ -851,6 +964,10 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   // adapter set live instead of leaving the Client Hub blind (ADR-0027). Core
   // adapters live in the other registry and are never touched.
   beginPluginClientAdapterRebuild();
+  // The inbound ack-handler registry rebuilds in lockstep with the
+  // adapters: a plugin's `handleClientAck` is registered into its staging
+  // map here and swapped in at the same commit point.
+  beginPluginAckHandlerRebuild();
   invalidatePluginConfigCache();
   const views: PluginView[] = [];
   // Rows refused by the engine gate (ADR-0036). Kept in their own list because
@@ -861,6 +978,12 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   const disabled = readDisabled();
   disabledViews = [];
   const seenIds = new Set<string>();
+  // Engine ids REGISTERED by this rebuild. The sweep at the end must not key
+  // on `seenIds`: that set holds PACKAGE ids, and an engine's id is its own
+  // vocabulary (ADR-0049 §2 — a package and the engine it registers need not
+  // share a name), so keying the sweep on package ids unregistered every
+  // engine whose id differs from its package id the instant it was registered.
+  const engineIds = new Set<string>();
 
   if (devRoot && existsSync(devRoot)) {
     const sourceFilter = readSourceLoadFilter(devRoot);
@@ -903,6 +1026,7 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
         // The gateway is staged inside importPlugin (after the adapter half
         // registered); only the model-service registry is committed here.
         if (loaded.provider) nextRegistry.set(viewWireKey(loaded.view), { plugin: loaded.provider, view: loaded.view });
+        if (loaded.engine) engineIds.add(loaded.engine.id);
         views.push(loaded.view);
       } catch (err) {
         let declared: PluginManifest | undefined;
@@ -983,6 +1107,7 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
         const loaded = await importPlugin(dir, 'packaged');
         loaded.view.loadedAt = Date.now();
         if (loaded.provider) nextRegistry.set(viewWireKey(loaded.view), { plugin: loaded.provider, view: loaded.view });
+        if (loaded.engine) engineIds.add(loaded.engine.id);
         seenIds.add(id);
         views.push(loaded.view);
       } catch (err) {
@@ -1012,6 +1137,17 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   registry.clear();
   for (const [k, v] of nextRegistry) registry.set(k, v);
   nextRegistry.clear();
+  // Package engines ride the same commit (ADR-0049 §2): an engine contributed
+  // by a package that is gone is unregistered here, atomically with the views
+  // the console shows. Built-in tree modules are never touched — their rows
+  // carry `source: 'core'`, and this sweep removes only what a package
+  // registered as `'plugin'` and this rebuild no longer lists.
+  // Snapshot: `unregisterEngine` splices the live registry, and iterating it
+  // while removing contiguous plugin rows skipped every engine after the first
+  // removal (the stale row stayed registered and launchable).
+  for (const engine of [...ENGINES]) {
+    if (engine.source === 'plugin' && !engineIds.has(engine.id)) unregisterEngine(engine.id);
+  }
   // Environment probes swap at the same commit point (ADR-0042). Answers for
   // packages that are gone are dropped so a stale badge cannot outlive its
   // package; one that merely lost its `environment()` loses its probe with it.
@@ -1046,6 +1182,7 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   noteQuotaCoverageInputsChanged();
   commitGateways();
   commitPluginClientAdapterRebuild();
+  commitPluginAckHandlerRebuild();
   hostInitialized = true;
   signalPluginsReady?.();
   signalPluginsReady = undefined;
@@ -1251,7 +1388,7 @@ export async function refreshPluginEnvironment(
  *
  * Applied at READ time, never stored: an acknowledgement is a statement about
  * the operator, and the probe's answer is a statement about the machine — folding
- * one into the other would make a re-armed probe inherit an old dismissal, and
+ * one into the other would make a re-triggered probe inherit an old dismissal, and
  * would lose which is which. Acknowledged reports stay in `reports` (the panel
  * lists them as ignored); the badge is what stops counting them.
  */
@@ -1291,7 +1428,7 @@ export function acknowledgePluginEnvironment(id: string, codes: readonly string[
   };
 }
 
-/** Re-arm every advisory for one package (forget its acknowledgements). */
+/** Re-trigger every advisory for one package (forget its acknowledgements). */
 export function clearPluginEnvironmentAcks(id: string): void {
   clearEnvironmentAcks(environmentAckPath(), id);
 }

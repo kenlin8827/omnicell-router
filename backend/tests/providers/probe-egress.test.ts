@@ -10,7 +10,7 @@ import type { ProxyConfig } from '../../src/config/types.js';
  * table that governs upstream calls, while `ingressProxy.rules` is host-scoped
  * and never touches gateway-originated traffic. Both mistakes — rules written in
  * the wrong table, or an exclude-only config, which proxies nothing — produce a
- * perfectly healthy-looking test that silently went direct. The `egress` limb is
+ * perfectly healthy-looking test that silently went direct. The `egress` branch is
  * what turns "it works" into "it works VIA the split I configured".
  *
  * Loopback targets stay direct by rule, so the proxy egress is asserted through the

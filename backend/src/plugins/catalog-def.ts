@@ -8,7 +8,7 @@
  * money and behaviour — `reasoningOptions`. qoder wrote a bare
  * `[{type:'toggle'}]` for every reasoning model ("the catalog publishes no tier
  * table"), `effortLadderFor` resolves `toggle` to `[]`, and `[]` makes
- * `downgradeReasoning` collapse every requested level to `'none'` — so a
+ * `matchEffortToSupport` collapse every requested level to `'none'` — so a
  * client asking for `high` on GLM-5.4 silently got the cheapest level. The
  * vendor had in fact declared `thinking_config.enabled.efforts` all along; the
  * plugin just never read it. One mapper means one place to be wrong, one place
@@ -111,7 +111,7 @@ export interface VendorCapabilities {
  *  - ON/OFF ONLY (`disableable: true` and no efforts) → the one case a bare
  *    `{type:'toggle'}` is the truth;
  *  - THINKS ALWAYS (efforts but `disableable: false`) → the table with NO
- *    `none` member, which is exactly what makes `downgradeReasoning` refuse to
+ *    `none` member, which is exactly what makes `matchEffortToSupport` refuse to
  *    emit `'none'` and what makes the wire stop sending "turn thinking off".
  */
 export interface VendorReasoning {

@@ -4,6 +4,7 @@ import JSON5 from 'json5';
 
 import { safeWriteJson } from '../cli/clients/base.js';
 import { compiledSnapshotExe } from '../cli/paths.js';
+import { resolveGithubToken } from '../integrations/github.js';
 import { githubHeaders } from '../harness/common/github.js';
 import { DEFAULT_REGISTRY_SYNC_INTERVAL_MS, PLUGIN_REGISTRY_MAX_BYTES, REGISTRY_SYNC_RETRY_MS } from '../config/defaults.js';
 import {
@@ -15,6 +16,7 @@ import {
   type SourceIndexEntry,
   type SourceScanOutcome,
 } from './source-index.js';
+import { githubFetch, type GitHubTransport } from '../utils/github.js';
 import { egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
 import { compareVersions } from '../utils/semver.js';
 import { PLUGIN_PACKAGE_MAX_BYTES } from '../config/defaults.js';
@@ -486,11 +488,59 @@ async function fetchRepoFile(
     marketAuthHeaders(token),
     FETCH_TIMEOUT_MS
   );
-  if (!api.ok) return { ok: false, status: api.status, error: api.error };
+  if (!api.ok) {
+    // API first (ADR-0037): one host, one 60/hour budget. When the API refuses
+    // — most often an ANONYMOUS rate limit (60 requests/hour shared per egress
+    // IP), or a network that cannot reach api.github.com — fall back to the raw
+    // host for THIS file. Raw is not on the API's budget, and it is the same
+    // host the registry itself is pulled from, so a gateway that shows cards at
+    // all can usually read them. The fallback only runs AFTER an API REFUSAL: a
+    // 200 with a malformed body is not a transport problem, and a 401 is an
+    // invalid credential that raw would refuse with the same token.
+    const refused = api.status === undefined
+      || api.status === 403
+      || api.status === 404
+      || api.status === 429
+      || api.status >= 500;
+    if (refused) {
+      const raw = await fetchRawRepoFile(entry, path, transport, ref, limit, token);
+      if (raw.ok) return raw;
+    }
+    // Raw answering 404 must not overwrite the API's own diagnosis: a 403 rate
+    // limit stays a rate limit, a 404 missing-manifest stays the private hint.
+    return { ok: false, status: api.status, error: api.error, ...(api.rateLimited ? { rateLimited: true } : {}) };
+  }
   if (typeof api.value.content !== 'string') return { ok: false, error: 'no content in the GitHub answer' };
   const bytes = Buffer.from(api.value.content, 'base64');
   if (bytes.byteLength > limit) return { ok: false, error: `the file exceeds the ${Math.round(limit / 1024)} KiB cap` };
   return { ok: true, value: bytes };
+}
+
+/** One repository file straight from `raw.githubusercontent.com` — the fallback
+ *  when the GitHub API refuses a read (see `fetchRepoFile`). `HEAD` resolves the
+ *  repository's default branch without spending an API call to learn its name. */
+async function fetchRawRepoFile(
+  entry: NormalizedRegistryEntry,
+  repoPath: string,
+  transport: typeof fetch,
+  ref: string | undefined,
+  limit: number,
+  token?: string | null
+): Promise<FetchResult<Uint8Array>> {
+  const refSegment = encodeURIComponent(ref ?? 'HEAD').replace(/%2F/g, '/');
+  const url = `https://raw.githubusercontent.com/${entry.repo}/${refSegment}/${repoPath}`;
+  try {
+    const res = await transport(url, {
+      headers: { ...marketAuthHeaders(token), 'User-Agent': 'OmniCellRouter/plugin-market' },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) return { ok: false, status: res.status, ...(await failureInfo(res)) };
+    const bytes = await readCapped(res, limit);
+    if (!bytes) return { ok: false, error: `the file exceeds the ${Math.round(limit / 1024)} KiB cap` };
+    return { ok: true, value: bytes };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 /** Where a market read goes out. `direct` is the default: this console action
@@ -792,7 +842,7 @@ export async function syncRemoteRegistry(
   if (!deps.force && lastAttempt && now - lastAttempt < wait) return state;
 
   registrySyncInFlight = (async (): Promise<RegistrySyncState> => {
-    let transport: typeof fetch;
+    let transport: GitHubTransport;
     try {
       transport = marketTransport(settings, deps.fetchImpl);
     } catch (err) {
@@ -808,17 +858,47 @@ export async function syncRemoteRegistry(
       return { ...next, file: registryFilePath() };
     }
     try {
-      const res = await transport(url, {
-        // The registry is a curated list, not a per-repo card: it rides the
-        // ENV token tier (a public registry needs none), never a source's PAT.
-        headers: {
-          ...marketAuthHeaders(undefined),
-          'User-Agent': 'OmniCellRouter/plugin-market',
-          ...(etag ? { 'If-None-Match': etag } : {}),
+      type RegistryRead =
+        | { kind: 'not-modified' }
+        | { kind: 'registry'; text: string; etag?: string };
+      let rejection = '';
+      let httpStatus = 0;
+      const outcome = await transport.read<RegistryRead>(
+        url,
+        {
+          // The registry is a curated list, not a per-repo card: it rides the
+          // ENV token tier (a public registry needs none), never a source's PAT.
+          headers: {
+            ...marketAuthHeaders(undefined),
+            'User-Agent': 'OmniCellRouter/plugin-market',
+            ...(etag ? { 'If-None-Match': etag } : {}),
+          },
+          signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-      if (res.status === 304) {
+        async (res) => {
+          if (res.status === 304) return { kind: 'not-modified' };
+          if (!res.ok) {
+            httpStatus = res.status;
+            return null;
+          }
+          const text = await res.text();
+          if (Buffer.byteLength(text, 'utf8') > PLUGIN_REGISTRY_MAX_BYTES) {
+            rejection = `the registry document exceeds the ${Math.round(PLUGIN_REGISTRY_MAX_BYTES / 1024)} KiB cap`;
+            return null;
+          }
+          if (!validateRemoteRegistry(text)) {
+            rejection = 'the registry document has no usable plugin entry';
+            return null;
+          }
+          return {
+            kind: 'registry',
+            text,
+            ...(res.headers.get('etag') ? { etag: res.headers.get('etag') as string } : {}),
+          };
+        },
+      );
+      if (!outcome) throw new Error(rejection || (httpStatus ? `HTTP ${httpStatus}` : 'the registry answer is unusable'));
+      if (outcome.kind === 'not-modified') {
         const next: RegistrySyncState = {
           ...state,
           url,
@@ -829,16 +909,7 @@ export async function syncRemoteRegistry(
         writeRegistrySyncState(next);
         return { ...next, file: registryFilePath() };
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const text = await res.text();
-      if (Buffer.byteLength(text, 'utf8') > PLUGIN_REGISTRY_MAX_BYTES) {
-        throw new Error(`the registry document exceeds the ${Math.round(PLUGIN_REGISTRY_MAX_BYTES / 1024)} KiB cap`);
-      }
-      if (!validateRemoteRegistry(text)) {
-        throw new Error('the registry document has no usable plugin entry');
-      }
-      // Atomic in place: the reader must never observe a half-written registry
-      // (a torn file would read as `malformed-registry` and blank the market).
+      const text = outcome.text;
       const target = registryFilePath();
       fs.mkdirSync(path.dirname(target), { recursive: true });
       const tmp = `${target}.tmp.${process.pid}.${now}`;
@@ -848,7 +919,7 @@ export async function syncRemoteRegistry(
         url,
         file: target,
         syncedAt: new Date(now).toISOString(),
-        ...(res.headers.get('etag') ? { etag: res.headers.get('etag') as string } : {}),
+        ...(outcome.etag ? { etag: outcome.etag } : {}),
       };
       writeRegistrySyncState(next);
       return next;
@@ -1199,13 +1270,14 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  * traffic off their real address, and a silent direct dial is the leak that
  * choice was meant to prevent.
  */
-function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): typeof fetch {
-  if (settings.egress !== 'proxy') return fetchImpl ?? fetch;
+function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): GitHubTransport {
+  if (settings.egress !== 'proxy') return githubFetch(fetchImpl ?? fetch, 'direct');
   const endpoint = marketEgressProxy(settings);
-  return ((input: string | URL | Request, init?: RequestInit) => {
+  const transport = ((input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     return fetchViaProxy(url, init ?? {}, endpoint);
   }) as typeof fetch;
+  return githubFetch(transport, `proxy:${endpoint}`);
 }
 
 /**
@@ -1251,7 +1323,37 @@ export function rowAuthToken(key: string, settings?: MarketSettings): string | u
   return resolved ?? envGithubToken();
 }
 
-type FetchResult<T> = { ok: true; value: T } | { ok: false; status?: number; error: string };
+type FetchResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; status?: number; error: string; rateLimited?: boolean };
+
+/** Turn a non-2xx GitHub answer into a one-line reason AND say whether it is a
+ *  RATE LIMIT. GitHub answers 403 for BOTH a permission refusal and an exhausted
+ *  request budget, and the fix differs completely (grant Contents: Read-only vs
+ *  configure a token / wait). Reading the headers and the JSON `message` is the
+ *  only way to tell them apart — the status alone cannot. */
+async function failureInfo(res: Response): Promise<{ error: string; rateLimited?: boolean }> {
+  let message = '';
+  try {
+    const raw = (await res.text()).slice(0, 1000);
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown };
+      if (typeof parsed.message === 'string') message = parsed.message.trim();
+    } catch {
+      // A plain-text 404 ("missing") carries no message worth surfacing.
+    }
+  } catch {
+    // Body unreadable: the status is still the answer.
+  }
+  const limited = res.status === 429
+    || res.headers.get('x-ratelimit-remaining') === '0'
+    || (res.status === 403 && /rate limit|secondary rate|abuse detection/i.test(message));
+  const clean = message.replace(/\s+/g, ' ').slice(0, 200);
+  return {
+    error: clean ? `HTTP ${res.status}: ${clean}` : `HTTP ${res.status}`,
+    ...(limited ? { rateLimited: true } : {}),
+  };
+}
 
 async function readCapped(res: Response, cap: number): Promise<Uint8Array | undefined> {
   const declared = Number(res.headers.get('content-length') ?? '');
@@ -1305,11 +1407,12 @@ function marketAuthHeaders(token?: string | null): Record<string, string> {
   return { ...base, Authorization: `Bearer ${resolved}` };
 }
 
-/** The env tier, kept out of the source model: `GITHUB_TOKEN` is ambient
- *  configuration for the REGISTRY's own reads, not a stored credential. */
+/** The ambient tier for the REGISTRY's own reads (a registry entry has no
+ *  source to borrow a token from). Resolved through the shared chain so the
+ *  Local Settings githubToken field is honored too: console setting →
+ *  GITHUB_TOKEN env → anonymous. Source-level tokens still outrank it. */
 function envGithubToken(): string | undefined {
-  const env = process.env.GITHUB_TOKEN?.trim();
-  return env || undefined;
+  return resolveGithubToken().token || undefined;
 }
 
 async function fetchText(
@@ -1325,7 +1428,7 @@ async function fetchText(
       headers: marketAuthHeaders(token),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    if (!res.ok) return { ok: false, status: res.status, ...(await failureInfo(res)) };
     return { ok: true, value: await res.text() };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1356,17 +1459,34 @@ async function fetchJsonWithHeaders<T>(
   headers: Record<string, string>,
   timeoutMs = FETCH_TIMEOUT_MS
 ): Promise<FetchResult<T>> {
+  let res: Response;
   try {
-    const res = await transport(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    return { ok: true, value: (await res.json()) as T };
+    res = await transport(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+  if (!res.ok) return { ok: false, status: res.status, ...(await failureInfo(res)) };
+  try {
+    return { ok: true, value: (await res.json()) as T };
+  } catch {
+    // A 2xx with a non-JSON body is a CONTENT problem, not a transport one — it
+    // answers 200 so callers do not mistake it for a failed connection.
+    return { ok: false, status: 200, error: 'the answer is not JSON' };
+  }
+}
+
+/** Every caller of `fetchBytes` in this module expects a ZIP archive. */
+function isZip(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)
+  );
 }
 
 /**
- * Read a BINARY body (a release asset, a committed zip, a logo).
+ * Read a BINARY body (a release asset or a committed zip).
  *
  * Authentication here is not symmetric with the JSON reads, and getting it wrong
  * is silent: GitHub redirects a private release asset to
@@ -1377,7 +1497,7 @@ async function fetchJsonWithHeaders<T>(
  * would replay our headers, token included, onto the storage host.
  */
 async function fetchBytes(
-  transport: typeof fetch,
+  transport: GitHubTransport,
   url: string,
   cap: number,
   timeoutMs = FETCH_TIMEOUT_MS,
@@ -1388,36 +1508,58 @@ async function fetchBytes(
 ): Promise<FetchResult<Uint8Array>> {
   const auth = marketAuthHeaders(token);
   const hasAuth = typeof auth.Authorization === 'string';
+  // A mirror can answer 200 with an HTML challenge instead of the archive; that
+  // is a CONTENT failure of the source, so the parser returns null and
+  // `githubFetch` demotes that mirror and retries the origin once.
+  let rejection = 'the answer is not a zip package';
+  let failure: FetchResult<Uint8Array> | undefined;
   try {
-    let res = await transport(url, {
-      headers: { ...auth, 'User-Agent': 'OmniCellRouter/plugin-market' },
-      // MANUAL so the redirect can be followed without replaying the token.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    // Follow exactly one redirect chain, dropping the token from the first
-    // hop that leaves the GitHub API host.
-    let hops = 0;
-    while (res.status >= 300 && res.status < 400 && hops < 5) {
-      const location = res.headers.get('location');
-      if (!location) break;
-      const next = new URL(location, url);
-      const sameHost = next.hostname === new URL(url).hostname;
-      const headers: Record<string, string> = {
-        ...(hasAuth && sameHost ? { Authorization: auth.Authorization! } : {}),
-        'User-Agent': 'OmniCellRouter/plugin-market',
-      };
-      res = await transport(next.toString(), {
-        headers,
+    const outcome = await transport.read<FetchResult<Uint8Array>>(
+      url,
+      {
+        headers: { ...auth, 'User-Agent': 'OmniCellRouter/plugin-market' },
+        // MANUAL so the redirect can be followed without replaying the token.
         redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs),
-      });
-      hops += 1;
-    }
-    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
-    const bytes = await readCapped(res, cap);
-    if (!bytes) return { ok: false, error: `the answer exceeds the ${Math.round(cap / 1024)} KiB cap` };
-    return { ok: true, value: bytes };
+      },
+      async (first) => {
+        let res = first;
+        // Follow exactly one redirect chain, dropping the token from the first
+        // hop that leaves the GitHub API host.
+        let hops = 0;
+        while (res.status >= 300 && res.status < 400 && hops < 5) {
+          const location = res.headers.get('location');
+          if (!location) break;
+          const next = new URL(location, url);
+          const sameHost = next.hostname === new URL(url).hostname;
+          const headers: Record<string, string> = {
+            ...(hasAuth && sameHost ? { Authorization: auth.Authorization! } : {}),
+            'User-Agent': 'OmniCellRouter/plugin-market',
+          };
+          res = await transport(next.toString(), {
+            headers,
+            redirect: 'manual',
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          hops += 1;
+        }
+        if (!res.ok) {
+          failure = { ok: false, status: res.status, error: `HTTP ${res.status}` };
+          return failure;
+        }
+        const bytes = await readCapped(res, cap);
+        if (!bytes) {
+          failure = { ok: false, error: `the answer exceeds the ${Math.round(cap / 1024)} KiB cap` };
+          return failure;
+        }
+        if (!isZip(bytes)) {
+          rejection = 'the answer is not a zip package';
+          return null;
+        }
+        return { ok: true, value: bytes };
+      }
+    );
+    return outcome ?? failure ?? { ok: false, error: rejection };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -1641,8 +1783,8 @@ export function forgetPluginSource(id: string): void {
  * opens the market page — while the update badge, an upgrade, and an install all
  * read the same row set. One process-level timer closes that gap.
  *
- * It is armed only while the operator has NOT opted out (`registrySync`), so a
- * gateway told to phone nowhere opens no connection and arms no timer.
+ * It is set only while the operator has NOT opted out (`registrySync`), so a
+ * gateway told to phone nowhere opens no connection and sets no timer.
  * `unref()`s so it can never hold the process open, and calls the SAME
  * `syncRemoteRegistry` the read path calls — so a tick, a Refresh and a boot read
  * are one operation, one ETag, one in-flight guard.
@@ -1657,7 +1799,7 @@ export class RegistrySyncScheduler {
     this.reconcile();
   }
 
-  /** Arm or disarm to match the CURRENT setting. Idempotent; call it after the
+  /** Enable or disable to match the CURRENT setting. Idempotent; call it after the
    *  operator flips the switch so a running gateway reacts without a restart. */
   reconcile(): void {
     const configured = readMarketSettings().registrySync;
@@ -1775,7 +1917,7 @@ interface ReleasePayload {
 async function resolvePackage(
   entry: NormalizedRegistryEntry,
   manifest: PluginManifest,
-  transport: typeof fetch,
+  transport: GitHubTransport,
   defaultBranch: string | undefined,
   token?: string | null
 ): Promise<{ pkg?: MarketPackage; error?: string }> {
@@ -1882,6 +2024,23 @@ function privateRepoHint(key: string): string {
   return 'no such repository, or it is private and the source token cannot read it — a fine-grained token must list this repository explicitly';
 }
 
+/** The tail for a GitHub read refused by a RATE LIMIT, not by visibility or
+ *  permissions. GitHub answers 403 for both, but the fix is different: this one
+ *  is a wait-or-configure-a-token answer, never "grant Contents: Read-only". */
+function rateLimitHint(key: string): string {
+  const token = tokenForRowKey(key);
+  if (token === null) {
+    return 'GitHub API rate limit reached — this source carries no token, so its reads are anonymous (60 requests/hour per IP); add a token to the source or retry later';
+  }
+  if (typeof token === 'string') {
+    return "GitHub API rate limit reached for this source's token — retry later or use a token with a higher limit";
+  }
+  if (envGithubToken()) {
+    return 'GitHub API rate limit reached for the configured GitHub token — retry later';
+  }
+  return 'GitHub API rate limit reached — anonymous reads share 60 requests/hour per IP; configure GITHUB_TOKEN (or the local GitHub token) or retry later';
+}
+
 /** Read one repository into a market row. Never throws. `staleFallback` is true
  *  when an upstream read failed and the LAST GOOD cached row answered instead —
  *  the caller reports it as `stale`, which is a different sentence from "the
@@ -1890,7 +2049,7 @@ async function fetchRow(
   entry: NormalizedRegistryEntry,
   installed: PluginView[],
   fetchedAt: number,
-  transport: typeof fetch,
+  transport: GitHubTransport,
   sources: Record<string, PluginSourceRecord>
 ): Promise<{ row: PluginMarketRow; logoFile?: string; staleFallback?: boolean }> {
   const base: PluginMarketRow = {
@@ -1946,8 +2105,13 @@ async function fetchRow(
     return {
       row: {
         ...base,
-        error:
-          manifestBytes.status === 404 || manifestBytes.status === 403
+        error: manifestBytes.rateLimited
+          ? // A 403 from GitHub may be a permission refusal OR an exhausted
+            // request budget (anonymous: 60/hour shared per IP). Saying
+            // "PRIVATE or does not exist" for a rate limit sends the operator
+            // hunting for a repo that is public and fine.
+            `cannot read ${entry.repo} — ${rateLimitHint(base.key)}`
+          : manifestBytes.status === 404 || manifestBytes.status === 403
             ? // GitHub answers 404 (not 403) for a PRIVATE repository the token
               // cannot see, so the two are one sentence with an actionable tail:
               // without this, a customer's mis-scoped token reads as "this plugin
@@ -2156,7 +2320,7 @@ export async function loadMarket(deps: MarketDeps & { refresh?: boolean } = {}):
     : undefined;
   // A `proxy` setting with no endpoint refuses the whole read with its own
   // sentence, instead of showing an empty market that reads as "no plugins".
-  let transport: typeof fetch;
+  let transport: GitHubTransport;
   try {
     transport = marketTransport(settings, deps.fetchImpl);
   } catch (err) {
@@ -2356,7 +2520,7 @@ export async function prepareMarketPackage(
   if (!row.package) return { error: row.packageError ?? 'this repository publishes no installable package' };
   // The SAME egress the rows were read over: an install must not leave the machine
   // on a route the operator did not choose for this feature.
-  let transport: typeof fetch;
+  let transport: GitHubTransport;
   try {
     transport = marketTransport(readMarketSettings(), deps.fetchImpl);
   } catch (err) {

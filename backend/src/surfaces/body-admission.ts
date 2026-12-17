@@ -26,20 +26,30 @@
  *   2. an encoding we cannot decode is an explicit 415, never a silent
  *      pass-through that surfaces as a misleading "Invalid JSON body" 400.
  */
+import { promisify } from 'node:util';
 import {
-  brotliDecompressSync,
+  brotliDecompress,
   createBrotliDecompress,
   createGunzip,
   createInflate,
-  gunzipSync,
-  inflateRawSync,
-  inflateSync,
+  gunzip,
+  inflate,
+  inflateRaw,
+  type ZlibOptions,
 } from 'node:zlib';
 import type { Duplex, Readable } from 'node:stream';
 import type http from 'node:http';
 import type { FastifyError, FastifyReply, FastifyRequest, RouteShorthandOptions } from 'fastify';
 import { ADMIN_MAX_BODY_BYTES, GATEWAY_MAX_BODY_BYTES, REQUEST_BODY_IDLE_TIMEOUT_MS } from '../config/defaults.js';
 import type { BodyLimitsConfig } from '../config/types.js';
+
+/* Buffered (MITM) decompression runs on the zlib threadpool: a multi-MB inflate
+ * is the largest single CPU block a request can ask for, and it must not sit on
+ * the event loop (the ingress access log follows the same rule). */
+const brotliDecompressAsync = promisify(brotliDecompress);
+const gunzipAsync = promisify(gunzip);
+const inflateAsync = promisify(inflate);
+const inflateRawAsync = promisify(inflateRaw);
 
 /** Bytes per MiB — declared once so no consumer writes `1024 * 1024` inline. */
 export const BYTES_PER_MIB = 1024 * 1024;
@@ -324,7 +334,7 @@ export function settleContinuationExpectation(
   // expectation.
   const declared = declaredBodyBytes(req.headers);
   const err =
-    preflightBodyAdmission(req.headers, route.capBytes) ??
+    preflightBodyAdmission(req.headers) ??
     (declared !== undefined && declared > route.capBytes ? payloadTooLarge(route.capBytes) : undefined);
   if (!err) {
     res.writeContinue();
@@ -387,6 +397,11 @@ function unsupportedEncoding(encoding: string): BodyAdmissionError {
   );
 }
 
+/** Header-only coding check — the 415 both transports answer before any decode. */
+function assertDecodableCoding(encoding: string): void {
+  if (!DECODABLE_ENCODINGS.has(encoding)) throw unsupportedEncoding(encoding);
+}
+
 /**
  * Media types whose body this gateway reads as JSON. `application/json` (and any
  * `+json` structured type) is the rule and `text/plain` is tolerated, because real
@@ -445,9 +460,9 @@ export function assertJsonMediaType(headers: http.IncomingHttpHeaders): void {
  * Decide from the HEADERS alone whether this request could ever be admitted:
  * framing first (an ambiguous `Content-Length` is not a message we may forward,
  * RFC 9112 6.3), then media type (cheap, and independent of size), then the
- * content coding, by asking the same decoder table `decompressBody` uses against
- * an empty buffer -- an undecodable coding throws there and here, with the same
- * 415, so the two checks cannot disagree about which codings exist. Also the
+ * content coding, by consulting the same decoder table `decompressBody` uses —
+ * an undecodable coding throws the same 415 without paying for a decode, so the
+ * two checks cannot disagree about which codings exist. Also the
  * header-only half of `settleContinuationExpectation`, which is why it returns
  * the error instead of throwing it.
  *
@@ -456,10 +471,7 @@ export function assertJsonMediaType(headers: http.IncomingHttpHeaders): void {
  * for its own upload (the counterpart of the `Expect: 100-continue` guard, which
  * cannot help a chunked body or a client that ignores the expectation).
  */
-export function preflightBodyAdmission(
-  headers: http.IncomingHttpHeaders,
-  capBytes: number = bodyLimitFor('gateway')
-): BodyAdmissionError | undefined {
+export function preflightBodyAdmission(headers: http.IncomingHttpHeaders): BodyAdmissionError | undefined {
   // FRAMING FIRST (RFC 9112 6.3): when `Content-Length` cannot be determined
   // unambiguously the message must be rejected, never processed and never
   // forwarded. Node's parser refuses a duplicated CL on its own, but BUN ACCEPTS
@@ -473,7 +485,8 @@ export function preflightBodyAdmission(
   }
   try {
     assertJsonMediaType(headers);
-    if (requestContentEncoding(headers)) decompressBody(Buffer.alloc(0), headers, capBytes);
+    const encoding = requestContentEncoding(headers);
+    if (encoding) assertDecodableCoding(encoding);
     return undefined;
   } catch (err) {
     return isBodyAdmissionError(err) ? err : undefined;
@@ -526,7 +539,7 @@ export function normalizeNativeBody(body: unknown): unknown {
 export function createBodyDecompressor(headers: http.IncomingHttpHeaders, payload: Readable): Readable {
   const encoding = requestContentEncoding(headers);
   if (!encoding) return payload;
-  if (!DECODABLE_ENCODINGS.has(encoding)) throw unsupportedEncoding(encoding);
+  assertDecodableCoding(encoding);
 
   const decoder: Duplex =
     encoding === 'br'
@@ -556,31 +569,32 @@ export function createBodyDecompressor(headers: http.IncomingHttpHeaders, payloa
 }
 
 /** Buffer decoder for the MITM transport, which already holds the whole body.
- *  `maxOutputLength` is the bomb guard: zlib aborts with ERR_BUFFER_TOO_LARGE
- *  rather than inflating past the cap, and that is reported as the SAME 413 the
- *  native transport produces. */
-export function decompressBody(
+ *  Runs on the zlib threadpool so a multi-MB inflate never blocks the event
+ *  loop. `maxOutputLength` is the bomb guard: zlib aborts with
+ *  ERR_BUFFER_TOO_LARGE rather than inflating past the cap, and that is
+ *  reported as the SAME 413 the native transport produces. */
+export async function decompressBody(
   raw: Buffer,
   headers: http.IncomingHttpHeaders,
   capBytes: number = bodyLimitFor('gateway')
-): Buffer {
+): Promise<Buffer> {
   const encoding = requestContentEncoding(headers);
   if (!encoding) return raw;
-  if (!DECODABLE_ENCODINGS.has(encoding)) throw unsupportedEncoding(encoding);
+  assertDecodableCoding(encoding);
 
-  const opts = { maxOutputLength: capBytes };
+  const opts: ZlibOptions = { maxOutputLength: capBytes };
   try {
     switch (encoding) {
       case 'br':
-        return brotliDecompressSync(raw, opts);
+        return await brotliDecompressAsync(raw, opts);
       case 'gzip':
       case 'x-gzip':
-        return gunzipSync(raw, opts);
+        return await gunzipAsync(raw, opts);
       default:
         // HTTP `deflate` is the zlib format (RFC 1950). Raw deflate (RFC 1951)
         // has no valid zlib header but is sent in the wild, so sniff instead of
         // rejecting: a 400 for a body we can actually read would be a lie.
-        return looksLikeZlibStream(raw) ? inflateSync(raw, opts) : inflateRawSync(raw, opts);
+        return await (looksLikeZlibStream(raw) ? inflateAsync(raw, opts) : inflateRawAsync(raw, opts));
     }
   } catch (err) {
     const code = (err as { code?: string }).code;
@@ -648,7 +662,7 @@ export function isBodyAdmissionError(err: unknown): err is BodyAdmissionError {
  *  alternative is an answer the client never sees. */
 const REFUSAL_DRAIN_BEFORE_ANSWER_MS = 2000;
 /** The idle window a refusal waits for the NEXT chunk before it gives up on the
- *  sender. Re-armed per chunk, so a continuous upload is read to its end while a
+ *  sender. Re-reset per chunk, so a continuous upload is read to its end while a
  *  client that stopped (or never started) is answered promptly — a client with
  *  `Expect: 100-continue` declares a length and then waits for US. */
 const REFUSAL_DRAIN_IDLE_MS = 250;
@@ -698,7 +712,7 @@ function startRefusalDrain(
     const onData = (chunk: Buffer | string): void => {
       // Bytes are flowing: this client really is mid-upload, so finish reading
       // its body (bounded) — that is what keeps the refusal readable. The idle
-      // timer is re-armed on every chunk, so a client that STOPS is answered
+      // timer is re-reset on every chunk, so a client that STOPS is answered
       // within one idle window instead of waiting out the whole budget.
       clearTimeout(idle);
       idle = setTimeout(() => stop(), REFUSAL_DRAIN_IDLE_MS);

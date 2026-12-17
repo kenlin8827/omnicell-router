@@ -75,3 +75,22 @@ frontend/.vite/
 /credential-sync.json
 /providers.json
 /envs/
+
+# Ruflo local secrets and runtime data
+.env.local
+.env.*.local
+.claude-flow/data/
+.claude-flow/logs/
+.claude-flow/sessions/
+/.agents/skills/ruflo/
+/.claude/
+/.claude-flow/
+/.swarm/
+/.mcp.json
+/CLAUDE.md
+
+# Local scratch / probe artifacts (screenshots, downloaded bundles, bun cache, IDE extensions)
+/tmp/
+/shots/
+/.bun-cache/
+/.github/extensions/

@@ -57,6 +57,25 @@ export class UpstreamError extends Error {
 }
 
 /**
+ * The CLIENT aborted the turn (closed the connection before the answer
+ * completed) and the gateway cancelled the upstream dial because of it. This
+ * is not upstream evidence: the provider never failed, so recording it would
+ * cool a healthy model, and retrying it would re-spend tokens on an answer
+ * nobody will read (the cost-safety reason the dial is cancelled at all).
+ * Carries `breakerExempt` so any resilience path that still sees it — including
+ * the classifier's callers that check the flag before recording — treats it as
+ * operator/client state, never model health (same pattern as the ADR-0038
+ * operator-state errors).
+ */
+export class ClientAbortedError extends Error {
+  readonly breakerExempt = true as const;
+  constructor(cause?: unknown) {
+    super('Client aborted the request — upstream call cancelled', { cause });
+    this.name = 'ClientAbortedError';
+  }
+}
+
+/**
  * 429 wording that means "this credential burned its
  * budget" instead of "this MODEL/KEY hit its RPM window". Only consulted when
  * the diagnosis is attributable to one credential; anything goes

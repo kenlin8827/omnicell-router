@@ -3,15 +3,20 @@ import { RESPONSES_CALL_ID_MAX_LEN, RESPONSES_TOOL_ITEM_ID_MAX_LEN } from '../..
 import type { ModelRegistration } from '../../config/types.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
+import { planSystemPlacement, systemPlacementFor } from '../system-placement.js';
+import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
 import type {
   Annotation,
+  CacheBreakpoint,
   CanonicalRequest,
   CanonicalResponse,
+  CompactionItem,
   ContentPart,
   InputItem,
   OutputItem,
   ToolDef,
   Usage,
+  VendorBag,
 } from '../types.js';
 import { assertCanonicalRequestSupported } from '../validate.js';
 import { CALL_ID_PREFIX, upstreamToolCallId } from '../tool-identity.js';
@@ -20,6 +25,51 @@ const PROTOCOL = 'openai-responses' as const;
 
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' ? value as Record<string, any> : {};
+}
+
+/** ADR-0050 §3: parse a compaction item — the four known fields are typed,
+ * every other field is kept verbatim in `payload` (a COPY, never the client's
+ * own object) so the item re-renders byte-identical on the wire. */
+function compactionFromWire(raw: Record<string, any>): CompactionItem {
+  const { id, encrypted_content, internal_chat_message_metadata_passthrough } = raw;
+  const payload: Record<string, unknown> = { ...raw };
+  delete payload.type;
+  delete payload.id;
+  delete payload.encrypted_content;
+  delete payload.internal_chat_message_metadata_passthrough;
+  return {
+    type: 'compaction',
+    ...(typeof id === 'string' ? { id } : {}),
+    ...(typeof encrypted_content === 'string' ? { encrypted_content } : {}),
+    ...(internal_chat_message_metadata_passthrough !== undefined
+      ? { internal_chat_message_metadata_passthrough }
+      : {}),
+    payload,
+  };
+}
+
+/** ADR-0050 §2 first layer: Codex threads compaction state through
+ * `internal_chat_message_metadata_passthrough` on MESSAGE items too, not only
+ * on the compaction blob. A vendor-neutral item never carries a carrier field
+ * top-level (ir/types.ts header), so it rides in the vendor bag: byte-identical
+ * on both planes, and invisible to other carriers, which ignore foreign bags. */
+function messageMetadataVendor(raw: Record<string, any>): VendorBag | undefined {
+  const value = raw.internal_chat_message_metadata_passthrough;
+  return value !== undefined
+    ? { [PROTOCOL]: { internal_chat_message_metadata_passthrough: value } }
+    : undefined;
+}
+
+function hasMessageMetadata(item: { vendor?: VendorBag }): boolean {
+  return item.vendor?.[PROTOCOL]?.internal_chat_message_metadata_passthrough !== undefined;
+}
+
+/** Render side of `messageMetadataVendor` — empty when the client sent nothing,
+ * so the wire never grows an `undefined`-valued key. Shared by the request
+ * renderer and the buffered/streaming output encoder (openai-responses-output.ts). */
+export function messageMetadataToWire(item: { vendor?: VendorBag }): Record<string, unknown> {
+  const value = item.vendor?.[PROTOCOL]?.internal_chat_message_metadata_passthrough;
+  return value !== undefined ? { internal_chat_message_metadata_passthrough: value } : {};
 }
 
 function dataUrl(mediaType: string, data: string): string {
@@ -125,6 +175,27 @@ function partFromWire(raw: unknown): ContentPart {
   return { type: 'extension', protocol: PROTOCOL, payload: raw };
 }
 
+/**
+ * A canonical breakpoint → the Responses `prompt_cache_breakpoint` object.
+ *
+ * `raw` already IS a Responses breakpoint and passes through untouched. Anthropic's
+ * `ephemeral` kind maps to the only explicit form this carrier declares, `{mode:'explicit'}`.
+ * A `ttl` is refused rather than dropped: Responses keeps cache lifetime at request level
+ * (`prompt_cache_retention`), so a per-marker lifetime would silently shorten or lengthen
+ * what the client asked for. The gate refuses both cases before this runs; the throws here
+ * keep a direct adapter call from inventing a translation the gate would have rejected.
+ */
+function responsesBreakpoint(cache: CacheBreakpoint | undefined): Record<string, unknown> | undefined {
+  if (!cache) return undefined;
+  if (cache.raw) return cache.raw;
+  if (cache.ttl) {
+    fail('cache_ttl', 'Responses keeps cache lifetime at request level (prompt_cache_retention), not per breakpoint.');
+  }
+  if (cache.type === 'ephemeral') return { mode: 'explicit' };
+  if (cache.type) fail('cache_part_breakpoint', `Responses cannot express cache breakpoint kind '${cache.type}'.`);
+  return undefined;
+}
+
 export function responsesPartToWire(part: ContentPart, role: 'user' | 'assistant'): Record<string, unknown> {
   if (part.type === 'extension') {
     if (part.protocol !== PROTOCOL) throw new IrUnsupportedError('content_part', `Cannot convert ${part.protocol} content.`, PROTOCOL);
@@ -135,11 +206,12 @@ export function responsesPartToWire(part: ContentPart, role: 'user' | 'assistant
     return { ...record(part.payload) };
   }
   if (part.type === 'text') {
+    const breakpoint = responsesBreakpoint(part.cache);
     return {
       type: role === 'assistant' ? 'output_text' : 'input_text', text: part.text,
       ...(part.annotations ? { annotations: part.annotations.map(annotationToWire) } : {}),
       ...(part.logprobs ? { logprobs: part.logprobs } : {}),
-      ...(part.cache?.raw ? { prompt_cache_breakpoint: part.cache.raw } : {}),
+      ...(breakpoint ? { prompt_cache_breakpoint: breakpoint } : {}),
     };
   }
   if (part.type === 'refusal') return { type: 'refusal', refusal: part.text };
@@ -353,10 +425,27 @@ function withNormalizedCallId(payload: Record<string, unknown>): Record<string, 
   return { ...payload, call_id: responsesCallId(callId) };
 }
 
-function itemToWire(item: InputItem): Record<string, unknown> | Record<string, unknown>[] | null {
+function itemToWire(
+  item: InputItem,
+  keepSystem = false,
+): Record<string, unknown> | Record<string, unknown>[] | null {
+  if (item.type === 'compaction') {
+    // ADR-0050 §3: the opaque blob goes out exactly as it came in — typed
+    // fields first, then every unknown field from `payload`. No id is minted
+    // on the request plane: this names nothing the client did not name.
+    return {
+      type: 'compaction',
+      ...(item.id !== undefined ? { id: item.id } : {}),
+      ...(item.encrypted_content !== undefined ? { encrypted_content: item.encrypted_content } : {}),
+      ...(item.internal_chat_message_metadata_passthrough !== undefined
+        ? { internal_chat_message_metadata_passthrough: item.internal_chat_message_metadata_passthrough }
+        : {}),
+      ...item.payload,
+    };
+  }
   if (item.type === 'extension') {
     if (item.protocol !== PROTOCOL) throw new IrUnsupportedError('input_item', `Cannot convert ${item.protocol} item.`, PROTOCOL);
-    return withNormalizedCallId(record(item.payload));
+    return item.wireExact ? record(item.payload) : withNormalizedCallId(record(item.payload));
   }
   if (item.type === 'item_reference') return { type: 'item_reference', id: item.id };
   if (item.type === 'reasoning') {
@@ -373,36 +462,59 @@ function itemToWire(item: InputItem): Record<string, unknown> | Record<string, u
   if (item.type === 'tool_call') {
     if (item.signature) throw new IrUnsupportedError('tool_call_signature', 'Responses cannot replay a foreign tool-call signature.', PROTOCOL);
     const custom = item.vendor?.[PROTOCOL]?.itemType === 'custom_tool_call';
+    // The item id is OPTIONAL in canonical state while `responsesToolItemId` indexes
+    // it, so a call that carries only a correlation id used to die with a TypeError
+    // (a 500 out of a malformed-but-parseable body, ADR-0054 §4). It falls back to
+    // the correlation id, which is what keeps the pair's one anchor: deterministic
+    // (a client resending its history gets the same bytes, so the prefix stays
+    // cacheable) and, with neither id present, the SAME `tool_call_id` verdict the
+    // sibling tool-RESULT shape already answers instead of a crash.
+    const callId = responsesCallId(item.callId, item.id);
     return {
       type: custom ? 'custom_tool_call' : 'function_call',
-      id: responsesToolItemId(item.id, custom),
-      call_id: responsesCallId(item.callId, item.id),
+      id: responsesToolItemId(item.id || callId, custom),
+      call_id: callId,
       name: item.name,
       ...(custom ? { input: item.arguments } : { arguments: item.arguments }),
       ...(item.status ? { status: item.status } : {}),
     };
   }
   if (item.type === 'tool_result') {
-    if (item.isError) throw new IrUnsupportedError('tool_result_error', 'Responses has no lossless is_error field for tool output.', PROTOCOL);
     const parts = item.content.map((p) => responsesPartToWire(p, 'user'));
-    const textOnly = parts.every((p) => p.type === 'input_text');
+    const textOnly = parts.every((p) => p.type === 'input_text' && p.prompt_cache_breakpoint === undefined);
+    // Responses has no `is_error` field and no vendor convention, so the status is
+    // re-encoded INTO the rendered output — the same in-band tier the chat wires use
+    // (caps `toolResultError: 'inband'`, `adapters/tool-error.ts`). A failed tool
+    // result is ordinary agent traffic, not a shape to refuse: the refusal used to
+    // cost 96 requests in one production session (ADR-0054 §1).
+    const marker = item.isError ? TOOL_RESULT_ERROR_MARKER : '';
+    const rendered = textOnly
+      ? marker + parts.map((p) => String(p.text ?? '')).join('\n')
+      : marker
+        ? [{ type: 'input_text', text: marker.trimEnd() }, ...parts]
+        : parts;
     return {
       type: item.vendor?.[PROTOCOL]?.itemType === 'custom_tool_call_output' ? 'custom_tool_call_output' : 'function_call_output',
       call_id: responsesCallId(item.callId),
-      output: textOnly ? parts.map((p) => String(p.text ?? '')).join('\n') : parts,
+      output: rendered,
     };
   }
   if (item.role === 'system' || item.role === 'developer') {
-    // Plain system/developer text folds into top-level `instructions`. Keep the
-    // input message only when a cache breakpoint must survive on a part/item.
+    // Plain system/developer text folds into top-level `instructions`. Keep the input
+    // message when a cache breakpoint or opaque client metadata (ADR-0050 §2 first layer)
+    // must survive on the item itself — or when the placement regime says this wire carries
+    // a mid-conversation item at its own index (`keepSystem`): `input` accepts a
+    // system/developer message item at any position, so an instruction the client put after a
+    // turn is expressible where it put it.
     const hasCache = Boolean(item.cache)
       || item.content.some((part) => 'cache' in part && Boolean(part.cache));
-    if (!hasCache) return null;
+    if (!keepSystem && !hasCache && !hasMessageMetadata(item)) return null;
     return {
       type: 'message',
       role: item.role,
       ...(item.id ? { id: item.id } : {}),
       ...(item.status ? { status: item.status } : {}),
+      ...messageMetadataToWire(item),
       content: item.content.map((p) => responsesPartToWire(p, 'user')),
     };
   }
@@ -411,6 +523,7 @@ function itemToWire(item: InputItem): Record<string, unknown> | Record<string, u
     type: 'message', role,
     ...(item.id ? { id: item.id } : {}),
     ...(item.status ? { status: item.status } : {}),
+    ...messageMetadataToWire(item),
     content: item.content.map((p) => responsesPartToWire(p, role)),
   };
 }
@@ -420,25 +533,67 @@ export function canonicalToResponsesPayload(
   ir: CanonicalRequest,
   model: ModelRegistration,
   stream = false,
+  compatibility?: { foldMidConversationSystem?: boolean },
 ): Record<string, any> {
   assertCanonicalRequestSupported(ir, PROTOCOL);
+  // Position is part of the prompt: only the LEADING run folds into `instructions` and a mid
+  // turn instruction keeps its own `input` message item at its own index. `systemPlacementFor`
+  // owns that decision (capability table + the declared `compatibility.foldMidConversationSystem`
+  // opt-out for a host behind this wire that rejects the shape Gemini cannot carry at all).
+  // An instruction whose `clear_at` scope already passed is withheld on BOTH paths: it expired
+  // with its turn and is not replayed as a permanent rule.
+  // The system-prompt CACHE BREAKPOINT folds with the text it marks when the text folds, for the
+  // same reason and with no loss of intent: `instructions` is a string with no breakpoint slot,
+  // this carrier caches the request prefix automatically, and the only expressible alternative —
+  // a marker on the first input item — would cache a strictly LONGER prefix than the client
+  // declared (ADR-0052 §system). A mid item that keeps its place carries its marker itself.
+  const systemPlan = planSystemPlacement(ir.input);
+  const expiredSystem = systemPlan.expired;
+  const placement = systemPlacementFor(PROTOCOL, compatibility);
+  const midSystem = placement === 'fold' ? new Set<InputItem>() : new Set(systemPlan.midConversation);
+  // A fold wire — and a declared `compatibility.foldMidConversationSystem` on this one — puts a
+  // mid item's text into the prompt-level slot: the instruction still reaches the model, it only
+  // loses its position. Expired items are withheld on both paths (`clear_at` said so).
+  const foldTargets = placement === 'fold'
+    ? [...systemPlan.leading, ...systemPlan.midConversation]
+    : systemPlan.leading;
   const instructions = [
     ...(ir.instructions ? [ir.instructions] : []),
-    ...ir.input.flatMap((item) => {
+    ...foldTargets.flatMap((item) => {
       if (item.type !== 'message' || (item.role !== 'system' && item.role !== 'developer')) return [];
       const hasCache = Boolean(item.cache)
         || item.content.some((part) => 'cache' in part && Boolean(part.cache));
-      if (hasCache) return [];
+      // An item kept for its cache breakpoint or opaque metadata renders whole;
+      // folding its text here too would duplicate it (itemToWire keeps in sync).
+      if (hasCache || hasMessageMetadata(item)) return [];
       return item.content.map((p) => p.type === 'text'
         ? p.text
         : fail('system_part', 'Responses system/developer instructions carry text only.'));
     }),
   ].filter(Boolean).join('\n\n');
-  const input = ir.input.flatMap((item) => {
-    const converted = itemToWire(item);
-    if (!converted) return [];
-    return Array.isArray(converted) ? converted : [converted];
-  });
+  const input: Record<string, unknown>[] = [];
+  // An item-level breakpoint means "cache everything up to the END of this item". The
+  // marker rides the wire item that ends at that boundary, which keeps the declared token
+  // position exactly — never the previous item's last text part, which would cache a SHORTER
+  // prefix than the client asked for and re-write the tail on every turn. A marker the client
+  // already declared on a content part of that same item wins (`??=`), so one boundary never
+  // carries two breakpoints (ADR-0052).
+  for (const item of ir.input) {
+    if (item.type === 'message' && expiredSystem.includes(item)) continue;
+    const converted = itemToWire(item, midSystem.has(item));
+    if (!converted) continue;
+    const emitted = Array.isArray(converted) ? converted : [converted];
+    input.push(...emitted);
+    const itemBreakpoint = 'cache' in item ? responsesBreakpoint(item.cache) : undefined;
+    if (!itemBreakpoint) continue;
+    // The item's own last wire object: a system/developer message that was folded into
+    // `instructions` produced no item (so `emitted` is non-empty only when it survived).
+    const anchor = emitted[emitted.length - 1];
+    if (!anchor) {
+      fail('cache_item_breakpoint', 'Responses has no position for this cache breakpoint.');
+    }
+    anchor.prompt_cache_breakpoint ??= itemBreakpoint;
+  }
   const include = [...(ir.include ?? [])];
   if (ir.reasoning?.include && !include.includes('reasoning.encrypted_content')) include.push('reasoning.encrypted_content');
   if ((ir.logprobs === true || ir.topLogprobs !== undefined) && !include.includes('message.output_text.logprobs')) {
@@ -448,6 +603,7 @@ export function canonicalToResponsesPayload(
     model: model.upstreamModel,
     input,
     stream,
+    ...(ir.contextManagement ? { context_management: ir.contextManagement } : {}),
     ...(ir.logprobs === true || ir.topLogprobs !== undefined ? { top_logprobs: ir.topLogprobs ?? 0 } : {}),
     ...(instructions ? { instructions } : {}),
     ...(ir.generation?.maxOutputTokens !== undefined ? { max_output_tokens: ir.generation.maxOutputTokens } : {}),
@@ -610,6 +766,12 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
   return raw.flatMap((entry): InputItem[] => {
     const item = record(entry);
     const type = item.type ?? 'message';
+    // Item-level explicit breakpoint readback (ADR-0052). The write side stamps
+    // `prompt_cache_breakpoint` on the wire item that ENDS at the declared boundary, so the
+    // reader must recognize the same slot: a Responses-native client's item marker is a cache
+    // control, and dropping it silently is what the cache-integrity gate forbids. An item kind
+    // with no canonical `cache` slot keeps the whole item verbatim in `extension` instead.
+    const itemLevelCache = item.prompt_cache_breakpoint ? { cache: { raw: item.prompt_cache_breakpoint } } : {};
     if (type === 'message') {
       const role = item.role ?? 'user';
       if (role !== 'system' && role !== 'developer' && role !== 'user' && role !== 'assistant') {
@@ -620,15 +782,25 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
         : Array.isArray(item.content)
           ? item.content.map(partFromWire)
           : fail('content', 'Responses message content must be a string or part array.');
+      const vendor = messageMetadataVendor(item);
       return [{
         type: 'message', role,
         ...(typeof item.id === 'string' ? { id: item.id } : {}),
         ...(typeof item.status === 'string' ? { status: item.status as 'in_progress' | 'completed' | 'incomplete' } : {}),
+        ...(vendor ? { vendor } : {}),
+        ...itemLevelCache,
         content,
       }];
     }
-    if (type === 'item_reference' && typeof item.id === 'string') return [{ type: 'item_reference', id: item.id }];
+    if (type === 'item_reference' && typeof item.id === 'string') {
+      if (!item.prompt_cache_breakpoint) return [{ type: 'item_reference', id: item.id }];
+      return [{ type: 'extension', protocol: PROTOCOL, payload: entry }];
+    }
     if (type === 'reasoning') {
+      // A breakpoint on a reasoning item has no canonical slot; `extension` preserves the
+      // item and its marker verbatim, and a cross-carrier hop then reports the marker instead
+      // of losing it.
+      if (item.prompt_cache_breakpoint) return [{ type: 'extension', protocol: PROTOCOL, payload: entry }];
       const summary = Array.isArray(item.summary)
         ? item.summary.flatMap((part: unknown) => typeof record(part).text === 'string' ? [record(part).text as string] : [])
         : undefined;
@@ -662,9 +834,11 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
         name: String(item.name ?? ''),
         arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
         ...(typeof item.status === 'string' ? { status: item.status as 'in_progress' | 'completed' | 'incomplete' } : {}),
+        ...itemLevelCache,
         ...(type === 'custom_tool_call' ? { vendor: { [PROTOCOL]: { itemType: type } } } : {}),
       }];
     }
+    if (type === 'compaction') return [compactionFromWire(item)];
     if (type === 'function_call_output' || type === 'custom_tool_call_output') {
       if (typeof item.call_id !== 'string') fail('tool_result', 'Responses tool outputs require call_id.');
       const content = typeof item.output === 'string'
@@ -674,6 +848,7 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
           : fail('tool_result', 'Responses tool output must be a string or content-part array.');
       return [{
         type: 'tool_result', callId: item.call_id, content,
+        ...itemLevelCache,
         ...(type === 'custom_tool_call_output' ? { vendor: { [PROTOCOL]: { itemType: type } } } : {}),
       }];
     }
@@ -682,10 +857,29 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
 }
 
 /** OpenAI Responses request → Canonical IR. No Chat-shaped intermediate. */
+function contextManagementFromWire(raw: unknown): CanonicalRequest['contextManagement'] {
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    fail('context_management', 'context_management requires a non-empty array of compaction entries.');
+  }
+  return raw.map((entry: unknown) => {
+    const config = record(entry);
+    if (config.type !== 'compaction' || Object.keys(config).some(key => key !== 'type' && key !== 'compact_threshold')) {
+      fail('context_management', 'context_management only supports compaction entries with compact_threshold.');
+    }
+    const threshold = config.compact_threshold;
+    if (threshold != null && (!Number.isSafeInteger(threshold) || threshold < 1000)) {
+      fail('context_management', 'context_management.compact_threshold must be an integer of at least 1000.');
+    }
+    return { type: 'compaction', ...(threshold !== undefined ? { compact_threshold: threshold } : {}) };
+  });
+}
+
 export function responsesRequestToIR(body: unknown): CanonicalRequest {
   const req = record(body);
   if (req.input === undefined || req.input === null) fail('input', 'Invalid request: "input" is required.');
   const input = responsesInputToIR(req.input);
+  const contextManagement = contextManagementFromWire(req.context_management);
   if (input.length === 0) fail('input', 'Invalid request: "input" resolved to an empty item list.');
   const format = record(record(req.text).format);
   let text: CanonicalRequest['text'];
@@ -748,6 +942,7 @@ export function responsesRequestToIR(body: unknown): CanonicalRequest {
     } : {}),
     ...(typeof req.top_logprobs === 'number' ? { topLogprobs: req.top_logprobs } : {}),
     ...(typeof req.store === 'boolean' ? { store: req.store } : {}),
+    ...(contextManagement ? { contextManagement } : {}),
     ...(typeof req.previous_response_id === 'string' ? { previousResponseId: req.previous_response_id } : {}),
     ...(req.conversation !== undefined ? { conversation: req.conversation as CanonicalRequest['conversation'] } : {}),
     ...(req.prompt !== undefined ? { prompt: req.prompt as CanonicalRequest['prompt'] } : {}),
@@ -761,7 +956,8 @@ export function responsesRequestToIR(body: unknown): CanonicalRequest {
   };
 }
 
-function usageFromWire(raw: unknown): Usage {
+function usageFromWire(raw: unknown): Usage | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const u = record(raw);
   return {
     inputTokens: u.input_tokens ?? 0,
@@ -817,12 +1013,16 @@ export function responsesResponseToIR(data: unknown): CanonicalResponse {
         ...(item.type === 'custom_tool_call' ? { vendor: { [PROTOCOL]: { itemType: item.type } } } : {}),
       });
     } else if (item.type === 'message') {
+      const vendor = messageMetadataVendor(item);
       output.push({
         type: 'message', role: 'assistant',
         ...(item.id ? { id: item.id } : {}),
         ...(item.status ? { status: item.status } : {}),
+        ...(vendor ? { vendor } : {}),
         content: (Array.isArray(item.content) ? item.content : []).map(partFromWire),
       });
+    } else if (item.type === 'compaction') {
+      output.push(compactionFromWire(item));
     } else {
       output.push({ type: 'extension', protocol: PROTOCOL, payload: raw });
     }
@@ -839,7 +1039,7 @@ export function responsesResponseToIR(data: unknown): CanonicalResponse {
     status: failed ? 'failed' : incomplete ? 'incomplete' : 'completed',
     reason,
     output,
-    usage: usageFromWire(body.usage),
+    ...(body.usage !== undefined ? { usage: usageFromWire(body.usage) } : {}),
     ...(body.service_tier ? { serviceTier: body.service_tier } : {}),
     ...(body.previous_response_id ? { previousResponseId: body.previous_response_id } : {}),
     ...(body.error ? { error: { code: body.error.code, message: body.error.message ?? 'Responses turn failed.' } } : {}),

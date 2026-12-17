@@ -1,35 +1,49 @@
 import path from 'node:path';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent, InputItem, MessageItem } from '../ir/types.js';
-import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TIER_RANK, TierLevel, COST_MODE_TIER_CEILING, clampTierToCeiling, downgradeReasoning, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, clampTierToCeiling, matchEffortToSupport, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
 import { applyCompression } from '../compression/index.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget, withoutNativeContextManagement } from '../compression/cross-protocol.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
-import { declaresJsonContract, hasToolsOrSchema } from '../router/request-traits.js';
+import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
   getRouteEntryStore,
   routeEntriesGate,
   promptHashOf,
   normalizePrompt,
-  L2_CONFIDENT_THRESHOLD,
+  JUDGE_CONFIDENT_THRESHOLD,
 } from '../router/route-entries.js';
 import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDirectives, type DirectiveScan } from './directives.js';
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
-import { DEFAULT_LAYER2_EFFORT_FLOOR } from '../config/defaults.js';
+import { DEFAULT_JUDGE_EFFORT_FLOOR, DEFAULT_ROUTING_EFFORT_FALLBACK, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
 import { ProviderRegistry, type AttemptEgress } from '../providers/registry.js';
 import { resolveModel } from '../providers/model-resolution.js';
-import { pickDialWire } from '../providers/dial-wire.js';
+import { pickDialWire, pickDialWireDecision, type StructuralSkip } from '../providers/dial-wire.js';
 import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
 import { protocolForWire } from '../providers/vocabulary.js';
 import { capabilitiesFor } from '../ir/capabilities.js';
 import { IrUnsupportedError } from '../ir/errors.js';
+import { withDialContext } from '../ir/validate.js';
+import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
+import { planCacheMarkers } from '../ir/cache-markers.js';
+import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
+
+/**
+ * Gate codes a LATER step of the candidate loop can still cure for the same
+ * candidate, so a refusal carrying them must stay attempt-bound and must never
+ * authorise a structural skip: the encrypted/signed-reasoning strip only runs
+ * once the chain has already failed over, and skipping on the refusal that strip
+ * exists to remove would withhold the very candidate it rescues.
+ */
+const STRUCTURAL_SKIP_DEFERRED_CODES = new Set<string>(['reasoning_signature']);
 import { computeRequestCost } from '../metrics/request-cost.js';
 import {
   getRateLimiter,
@@ -55,8 +69,9 @@ interface ForcedPassRecord {
   noteCode: RateLimitNoteCode;
 }
 import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event-log.js';
-import { NO_TURN, type TurnIdentity } from '../capture/turn-boundary.js';
-import { CLIENT_HINT_HEADER } from '../utils/client-families.js';
+import { NO_TURN, turnFamilyOf, hasUserPromptWithoutTrailingToolResult, type TurnIdentity } from '../capture/turn-boundary.js';
+import { isCompactionHandover } from '../capture/compaction-handover.js';
+import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
 
 /**
  * One inbound request's identity plus its WRITE-TIME turn boundary. `turn` is
@@ -68,7 +83,8 @@ interface RequestIdentity {
   clientRequestId?: string;
   turn: TurnIdentity;
 }
-import { SessionManager, SessionResolveResult } from '../session/session-manager.js';
+import { classifyRequestPurpose, type RequestPurposeVerdict } from '../session/session-purpose.js';
+import { SessionManager, SessionResolveResult, UTILITY_SESSION_PREFIX } from '../session/session-manager.js';
 import { getEnvPaths } from '../config/env.js';
 import { TraceTracker } from '../trace/tracker.js';
 import { CaptureRecorder } from '../capture/recorder.js';
@@ -84,7 +100,13 @@ import { recordFailureEvent } from '../observability/failure-events.js';
 import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
 import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js';
 import { harnessProfileOf, type HarnessProfile } from '../utils/harness-profiles.js';
-import { ActiveHealthProber, CircuitBreakerManager, ErrorClassifier } from '../resilience/index.js';
+import {
+  ActiveHealthProber,
+  CircuitBreakerManager,
+  ClientAbortedError,
+  ErrorClassifier,
+  UpstreamError,
+} from '../resilience/index.js';
 import { ModelAccessConfig, isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import {
   DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS,
@@ -165,6 +187,20 @@ export interface ProcessContext {
    * outcome; otherwise `isClientGone` is used.
    */
   didClientLeave?: () => boolean;
+  /**
+   * Client abort signal (client disconnect → cancel upstream). When the client
+   * leaves, the turn's upstream dial is ABORTED instead of drained: providers
+   * stop generating when the connection closes, so tearing it down is the
+   * API-level cancel that keeps long-reasoning spend bounded. An aborted turn
+   * never retries, never fails over, never records breaker failures — the
+   * provider did not fail, and re-dialing would re-spend on an answer nobody
+   * reads. Zero accounting: an aborted turn records usage {0,0} by design
+   * (ADR-0057 §5 — the snapshot plane records the conversation fact, not a
+   * billing fact), and the usage block on the success path is unreachable.
+   * Absent = the transport
+   * offers no signal and the legacy drain-for-usage behavior applies.
+   */
+  signal?: AbortSignal;
 }
 
 /** Key attribution: the in-process binding wins, else the request's authInfo. */
@@ -390,8 +426,9 @@ const PROMPT_HINT_HEADER = 'x-ocr-prompt-hint';
 
 /**
  * Envelope resolution inputs for ONE request: the harness profile scoped from
- * the User-Agent (layer 2, vocabulary) and the self-declared prompt (layer 0,
- * authoritative). Resolved once per request on the display path.
+ * the User-Agent (ADR-0025's vocabulary rung) and the self-declared prompt
+ * (the declared-prompt rung, authoritative). Resolved once per request on the
+ * display path.
  */
 interface EnvelopeHints {
   readonly profile?: HarnessProfile;
@@ -448,6 +485,16 @@ function extractClientHeaders(
   };
 }
 
+/**
+ * Trace-scope id for a helper call that could not attach to an existing
+ * conversation. Request-scoped by construction: it never joins the session
+ * map, the snapshot tree or the ratchet.
+ */
+function utilitySession(requestId: string): SessionResolveResult {
+  const id = `${UTILITY_SESSION_PREFIX}${requestId.replace(/^req_/, '')}`;
+  return { sessionId: id, lookupType: 'request_scope', rootSessionId: id, agentRole: 'main' };
+}
+
 export class PipelineOrchestrator {
   private config: RouterConfig;
   private registry: ProviderRegistry;
@@ -473,7 +520,7 @@ export class PipelineOrchestrator {
     this.sessionManager =
       sessionManager ||
       new SessionManager(config.session, path.join(getEnvPaths().dataDir, 'sessions.json'));
-    this.traceTracker = new TraceTracker(5000, config.tracePersist);
+    this.traceTracker = new TraceTracker(TRACE_RING_CAPACITY, config.tracePersist);
     this.captureRecorder = new CaptureRecorder(config.requestCapture);
     // Session-snapshot handoff plane (ADR-0038) — separate from capture: an
     // incremental, semantic transcript written for conversation MOVES, not a
@@ -530,22 +577,34 @@ export class PipelineOrchestrator {
   }
 
   /**
-   * Auto-request routing with the experience table in front of the decision layer
-   * (ADR-0011): an entry hit short-circuits L2 entirely — the table IS a
+   * Auto-request routing with the experience table in front of the judge
+   * (ADR-0011): an entry hit short-circuits the judge entirely — the table IS a
    * prior judgment. Explicit request tiers (`forceTier`) and the global
-   * routing mode's tier pin (`modeTier`) skip the table: both are layer0
-   * decisions by definition. On an L2 judgment the router behaves exactly as
-   * before (decision layer → plus baseline).
+   * routing mode's tier pin (`modeTier`) skip the table: both are
+   * deterministic decisions by definition. A table miss falls through to the
+   * judge, then the plus default tier (ADR-0001 §2b).
    */
   private async routeAutoDecision(
     request: CanonicalRequest,
     decisionCapture: UpstreamEventContext | undefined,
     sessionId: string,
     promptHash: string | undefined,
-    modeTier?: TierLevel
+    modeTier: TierLevel | undefined,
+    context: {
+      isPrimary: boolean;
+      turnIndex: number | null;
+      turnId?: string;
+      sessionTier?: TierLevel;
+    },
   ): Promise<RoutingDecision> {
     const gate = routeEntriesGate();
-    if (gate.enabled !== false && promptHash && !request.routerOptions?.forceTier && !modeTier) {
+    if (
+      context.isPrimary &&
+      gate.enabled !== false &&
+      promptHash &&
+      !request.routerOptions?.forceTier &&
+      !modeTier
+    ) {
       const entry = getRouteEntryStore().hit(promptHash, sessionId);
       if (entry) {
         // The entry's effort is part of the experience; a client-explicit
@@ -565,24 +624,34 @@ export class PipelineOrchestrator {
           reason: `Experience table hit — this prompt previously served at ${entry.tier}`,
           reasonCode: 'entry.hit',
           reasonParams: { tier: entry.tier, source: entry.source, hits: entry.hitCount },
-          layerUsed: 'entry',
           needsSchemaValidation: declaresJsonContract(request),
+          isPrimary: true,
+          turnId: context.turnId,
+          decisionSource: 'route_entry',
         };
       }
     }
     return RouterEngine.routeAsync(
       request,
-      this.config.classifier,
+      this.config.judge,
       this.registry,
       this.config.systemone?.defaultModel,
       // Archive label for the decision wire, present only while capture is on.
       // The conversation id itself is `sessionId` above; the decision exchange
       // copies it onto events and does not own the session.
       decisionCapture,
-      // Failure attribution: decision layer wire failures land in the failure_events
+      // Failure attribution: judge wire failures land in the failure_events
       // ledger tagged with THIS conversation, whatever the capture switch.
       sessionId,
-      modeTier
+      modeTier,
+      this.config.routing,
+      {
+        isPrimary: context.isPrimary,
+        turnIndex: context.turnIndex,
+        turnId: context.turnId,
+        sessionTier: context.sessionTier,
+        judgeAdoptThreshold: this.config.judge?.adoptThreshold,
+      },
     );
   }
 
@@ -600,13 +669,20 @@ export class PipelineOrchestrator {
   }
 
   /** One-shot allocation of the write-time turn identity (ADR-0024). */
-  private allocateTurn(sessionId: string, input: readonly InputItem[]): TurnIdentity {
-    // Retained traces seed the counter for sessions that predate the v3
-    // snapshot; the counter itself is authoritative once present.
+  private allocateTurn(sessionId: string, request: CanonicalRequest, keyId?: string): TurnIdentity {
+    // Retained traces seed the counter for sessions that predate the scoped
+    // snapshot; the scoped counter itself is authoritative once present.
     const seed = this.traceTracker
       .getTracesBySession(sessionId)
       .reduce((max, t) => Math.max(max, t.turnIndex ?? 0), 0);
-    const a = this.sessionManager.allocateTurnIndex(sessionId, input, seed);
+    // The boundary baseline is per conversation STREAM, identified by the
+    // declared instructions: one session id carries interleaved streams (title
+    // namer, security monitor, the agent loop) whose message counts are
+    // unrelated, and one shared baseline let a 2-message side call reset the
+    // agent's count (ADR-0024 amendment).
+    const a = this.sessionManager.allocateTurnIndex(
+      sessionId, request.input, seed, keyId, turnFamilyOf(request),
+    );
     return {
       turnIndex: a.turnIndex,
       isPromptStart: a.isPromptStart,
@@ -684,15 +760,35 @@ export class PipelineOrchestrator {
     const addressed = this.resolveAddressedModel(snapshotRequest, context);
     const keyIdentity = keyIdentityOf(context);
     const admissionRef = SessionManager.clientRefOf(snapshotRequest);
-    const preResolvedSession = this.sessionManager.resolveSessionId(snapshotRequest, {
-      keyId: keyIdentity?.id,
-      headers: admissionHeaders,
-      clientRef: admissionRef ?? undefined,
-    });
+    // Helper calls (compaction, titles, classification) are not conversation
+    // turns: they may attach to an EXISTING session for trace correlation but
+    // never mint one, allocate a turn, touch the ratchet or bind credentials.
+    const purpose = classifyRequestPurpose(
+      snapshotRequest,
+      admissionHeaders,
+      clientFamiliesOf([{
+        hint: pickHeaderValue(admissionHeaders, CLIENT_HINT_HEADER),
+        userAgent: pickHeaderValue(admissionHeaders, 'user-agent'),
+      }])[0]?.id
+    );
+    const preResolvedSession = purpose.stateful
+      ? this.sessionManager.resolveSessionId(snapshotRequest, {
+        keyId: keyIdentity?.id,
+        headers: admissionHeaders,
+        clientRef: admissionRef ?? undefined,
+      })
+      : this.sessionManager.resolveExistingSessionId(snapshotRequest, {
+        keyId: keyIdentity?.id,
+        headers: admissionHeaders,
+        clientRef: admissionRef ?? undefined,
+      }) ?? utilitySession(turnIdentity.requestId);
     const admissionSessionId = preResolvedSession.sessionId;
     // ADR-0024: one turn boundary, after the session is bound, before any
-    // event. Retries, failover and the decision exchange copy it.
-    turnIdentity.turn = this.allocateTurn(admissionSessionId, snapshotRequest.input);
+    // event. Retries, failover and the decision exchange copy it. A helper
+    // call has no turn.
+    turnIdentity.turn = purpose.stateful
+      ? this.allocateTurn(admissionSessionId, snapshotRequest, preResolvedSession.keyId)
+      : NO_TURN;
 
     let upstreamEventContext: UpstreamEventContext | undefined;
     if (captureEnabled) {
@@ -761,6 +857,7 @@ export class PipelineOrchestrator {
         preResolvedSession,
         upstreamEventContext,
         turnIdentity,
+        purpose,
         upstreamRelay
       );
     } catch (err) {
@@ -768,7 +865,7 @@ export class PipelineOrchestrator {
       // record it. Record it as terminated with its reason so the transcript does
       // not silently lose where a conversation was interrupted. `processInternal`
       // records on the success path itself, so this only fires on a throw.
-      if (this.snapshotStore.isEnabled()) {
+      if (this.snapshotStore.isEnabled() && purpose.stateful) {
         const committed = upstreamRelay?.committed === true;
         const clientGone = this.isClientAborted(context);
         const outcome = committed ? 'aborted' : 'failed';
@@ -814,6 +911,10 @@ export class PipelineOrchestrator {
   private isClientAborted(context?: ProcessContext): boolean {
     try {
       if (context?.isClientGone?.() === true) return true;
+      // The abort signal IS the disconnect fact when the transport owns a
+      // controller for it (it aborts only on a client leave, never on its own
+      // timeouts — those have their own error paths).
+      if (context?.signal?.aborted === true) return true;
       const raw = context?.fastifyRequest?.raw;
       return raw !== undefined && raw.destroyed === true && raw.readableEnded === false;
     } catch {
@@ -884,6 +985,13 @@ export class PipelineOrchestrator {
       case 'unresolved':
         break;
     }
+    const origin = request.responsesCompactionOrigin;
+    if (origin && (resolved.kind === 'auto' || resolved.kind === 'tier')) {
+      explicitModel = this.registry.getModel(origin.model);
+      if (!explicitModel || (resolved.kind === 'tier' && !this.registry.tiersOf(explicitModel).includes(resolved.tier))) {
+        throw new IrUnsupportedError('compaction_origin', 'The original Responses deployment is unavailable for this route.');
+      }
+    }
     const comboId = resolved.kind === 'combo' ? resolved.comboId : undefined;
 
     // An explicitly named model outside the key's model policy fails loud
@@ -916,6 +1024,7 @@ export class PipelineOrchestrator {
     preResolvedSession: SessionResolveResult,
     upstreamEventContext: UpstreamEventContext | undefined,
     turnIdentity: RequestIdentity,
+    purpose: RequestPurposeVerdict,
     relay?: StreamRelay
   ): Promise<ExecutionResult> {
     const clientRequestId = turnIdentity.clientRequestId;
@@ -958,12 +1067,37 @@ export class PipelineOrchestrator {
     // clientRef is read again only so the trace row names the ref that was bound.
     const clientRef = SessionManager.clientRefOf(normalizedRequest);
     const sessionId = preResolvedSession.sessionId;
+    // Scoped operations (ratchet, pins, turn counters, credential affinity)
+    // must carry the id's API-key scope; the external id alone is ambiguous.
+    const sessionKeyId = preResolvedSession.keyId;
     const requestTurn = turnIdentity.turn;
 
     // 2B. Snapshot canonical strings before pairing/compression. Session
     // anchors must describe the bytes the client sent, not a compressed or
     // repaired upstream projection. Serialization avoids a deep content clone.
     const fingerprintItems = SessionManager.serializeInput(normalizedRequest.input);
+    const epochItems = SessionManager.serializeEpochInput(normalizedRequest.input);
+    const epochRequestDigest = SessionManager.epochPrefixDigest(epochItems);
+    const canTriggerEpochReset = hasUserPromptWithoutTrailingToolResult(normalizedRequest.input);
+
+    // Resolve session-interaction mode before routing so a monotonic session
+    // seeing a brand-new content epoch (client compaction or fresh topic on a
+    // reused session id) re-evaluates tier from scratch instead of short-
+    // circuiting as a continuation or staying locked at the old peak.
+    const sessionMode: 'ratchet' | 'explicit' | 'bypass' | 'stateless' = !purpose.stateful
+      ? 'stateless'
+      : comboId
+        ? 'bypass'
+        : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
+          ? 'explicit'
+          : 'ratchet';
+    const shouldResetRatchet =
+      sessionMode === 'ratchet' &&
+      canTriggerEpochReset &&
+      this.sessionManager.isContentEpochNew(sessionId, epochItems, sessionKeyId);
+    const compactionHandoverPrompt =
+      requestTurn.turnDecision === 'compaction_handover' ||
+      (shouldResetRatchet && isCompactionHandover(normalizedRequest.input));
 
     // Repair unmatched/duplicate tool results after fingerprinting and before
     // any carrier renders the request. Unchanged histories keep their array.
@@ -991,21 +1125,27 @@ export class PipelineOrchestrator {
     // path, which is why the abort seam can safely assume "a throw means nothing
     // was recorded yet".
     let snapshotRecorded = false;
-    await applyCompression(normalizedRequest, this.config.compression, sessionId);
+    // Responses compression depends on the selected carrier and model budget.
+    const optionalCompression = context?.wire && this.config.compression
+      ? { caveman: this.config.compression.caveman }
+      : this.config.compression;
+    await applyCompression(normalizedRequest, optionalCompression, sessionId);
 
     // 2C. Route-entry experience (ADR-0011). One normalized prompt hash feeds
     // the experience-table lookup and write. Directives were scrubbed above, so
     // a directive-bearing turn hashes exactly like its directive-free twin —
     // no double rows, no prefix drift.
     const routeGate = routeEntriesGate();
-    const routeEntriesOn = routeGate.enabled !== false;
+    const routeEntriesOn = routeGate.enabled !== false && purpose.stateful;
     const lastUserText = messageText(lastUserMessage(normalizedRequest.input)).trim();
     const normalizedPrompt = normalizePrompt(lastUserText);
     // A directive-only ("just continue") turn carries no prompt of its own:
     // hashing the previous user message would attribute this turn's outcome to
     // the OLD prompt and let it rewrite that prompt's experience row.
+    // Compaction hand-over resumes open with client summary boilerplate, so
+    // skip global route-entries lookup and write-back for them as well.
     const promptHash =
-      routeEntriesOn && normalizedPrompt && !directiveScan.lastUserDropped
+      routeEntriesOn && normalizedPrompt && !directiveScan.lastUserDropped && !compactionHandoverPrompt
         ? promptHashOf(normalizedPrompt)
         : undefined;
 
@@ -1023,18 +1163,24 @@ export class PipelineOrchestrator {
       });
     }
 
-    // 3. Multi-Layer Hierarchical Router (Layer 0 rules -> experience table ->
-    // Layer 2 System One decision -> plus baseline)
-    // Combo requests bypass the classifier entirely: the combo id IS the
+    // 3. Automatic router (explicit choices -> experience table -> judge ->
+    // plus default tier).
+    // Combo requests bypass the judge entirely: the combo id IS the
     // explicit routing decision; targetTier here is a placeholder — the
     // executed member's real tier overwrites it after the pool run.
     //
     // ADR-0012 honesty snapshot: the CLIENT's wire value is captured before
-    // ANY gateway injection (routeAutoDecision's entry hit, the decision layer
+    // ANY gateway injection (routeAutoDecision's entry hit, the judge
     // injection below, the `@ocr-effort-*` directive, model defaultEffort). The
     // local `requestedEffort` read later is the EFFECTIVE ask the machinery
     // served against; `effortSource` says whose ask it was.
     const clientEffort = effortOf(normalizedRequest);
+    const turnIndex = requestTurn.turnIndex;
+    const isPrimaryTurn = (requestTurn.isPromptStart || shouldResetRatchet) && turnIndex !== null;
+    const turnId = turnIndex !== null ? `${sessionId}:${turnIndex}` : undefined;
+    const sessionTier = shouldResetRatchet
+      ? undefined
+      : this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
     const initialDecision: RoutingDecision = comboId
       ? {
         targetTier: 'plus',
@@ -1042,10 +1188,17 @@ export class PipelineOrchestrator {
         reason: `Using custom combo '${comboId}' — your chosen models, no automatic routing`,
         reasonCode: 'combo',
         reasonParams: { combo: comboId },
-        layerUsed: 'layer0',
         needsSchemaValidation: false,
+        isPrimary: isPrimaryTurn,
+        turnId,
+        decisionSource: 'combo',
       }
-      : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier);
+      : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier, {
+        isPrimary: isPrimaryTurn,
+        turnIndex,
+        turnId,
+        sessionTier,
+      });
 
     // Explicit-model honesty: the engine's 'forced' code here reflects the
     // forceTier address resolution INJECTED from the named model's registration
@@ -1061,19 +1214,20 @@ export class PipelineOrchestrator {
       initialDecision.reasonParams = { model: explicitModel.id, ...(explicitModel.tier ? { tier: explicitModel.tier } : {}) };
     }
 
-    // ADR-0012 §1 + ADR-0011 floor: L2-decided effort joins the request
+    // ADR-0012 §1 + ADR-0011 floor: judge-decided effort joins the request
     // exactly like a route-entry hit — only into an omitted field (the
-    // decision layer is only ASKED when the client omitted it, so the guard is
-    // belt-and-braces), and it is floored at `classifier.layer2.effortFloor`.
+    // judge is only ASKED when the client omitted it, so the guard is
+    // belt-and-braces), and it is floored at `judge.effortFloor`.
     // Automatic machinery never strips thinking below that on its own; the
-    // only lever below the floor is the user's `@ocr-effort-down`.
+    // only lever below the floor is the user's own explicit effort request
+    // (client field or directive).
     if (
       !comboId &&
-      initialDecision.layerUsed === 'layer2' &&
+      initialDecision.decisionSource === 'judge_prior' &&
       initialDecision.effort &&
       effortOf(normalizedRequest) === undefined
     ) {
-      const floor = this.config.classifier?.layer2?.effortFloor ?? DEFAULT_LAYER2_EFFORT_FLOOR;
+      const floor = this.config.judge?.effortFloor ?? DEFAULT_JUDGE_EFFORT_FLOOR;
       const floorRank = EFFORT_LADDER.indexOf(floor);
       const servedEffort =
         EFFORT_LADDER.indexOf(initialDecision.effort) < floorRank ? floor : initialDecision.effort;
@@ -1084,14 +1238,14 @@ export class PipelineOrchestrator {
         ...(initialDecision.effortConfidence !== undefined ? { effortConfidence: initialDecision.effortConfidence } : {}),
       };
       if (servedEffort !== initialDecision.effort) {
-        // Floor clamp is the one silent-quality-loss risk in the L2 effort
+        // Floor clamp is the one silent-quality-loss risk in the judge effort
         // path — ledger it so the operator can see whose judgement landed.
         appendRoutingLedger({
           kind: 'effort_change',
           sessionId,
           promptHash,
           detail: {
-            source: 'l2-decision',
+            source: 'judge',
             baseline: 'floor',
             from: initialDecision.effort,
             to: servedEffort,
@@ -1103,21 +1257,21 @@ export class PipelineOrchestrator {
 
     // Provenance (ADR-0012 §2): whoever first filled the field after the
     // snapshot owns the ask. The entry hit mutates the request INSIDE
-    // routeAutoDecision; the decision layer injection lands just above.
+    // routeAutoDecision; the judge injection lands just above.
     // Directive and model-default writes re-attribute at their own sites below.
     let effortSource: EffortSource | undefined =
       clientEffort !== undefined
         ? 'client'
         : effortOf(normalizedRequest) !== undefined
-          ? initialDecision.layerUsed === 'entry'
+          ? initialDecision.decisionSource === 'route_entry'
             ? 'entry'
-            : 'l2-decision'
+            : 'judge'
           : undefined;
 
-    // 4. Apply Monotonic Session Ratchet — three session-interaction modes,
-    // resolved once here (the unified policy seam for all entry modes):
+    // 4. Apply Monotonic Session Ratchet — sessionMode was resolved before
+    // routing (step 2B):
     // - 'ratchet'  : auto routing — full monotonic ratchet (upgrade allowed,
-    //                downgrade intercepted, pin honored)
+    //                downgrade intercepted, pin honored; released on new content epoch)
     // - 'explicit' : a client-authored choice — a named model, a forced tier
     //                (tier aliases / `router_options.forceTier`), or the global
     //                mode's tier pin (`modeTier`). Turn recorded, a higher
@@ -1127,21 +1281,28 @@ export class PipelineOrchestrator {
     //                mid-conversation at a plus peak (ADR-0014).
     // - 'bypass'   : combo — no pin read/write, no ceiling raise, the combo
     //                composition IS the decision
-    const sessionMode: 'ratchet' | 'explicit' | 'bypass' = comboId
-      ? 'bypass'
-      : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
-        ? 'explicit'
-        : 'ratchet';
+    // - 'stateless': a helper call (title / compaction / classification) —
+    //                never a conversation turn: no ratchet, no pin, no
+    //                credential binding, no experience-table write.
     let decision: RoutingDecision;
     let ratchetApplied = false;
+    let ratchetRewroteTier = false;
     let sessionRequestCount: number;
-    if (sessionMode === 'bypass') {
+    if (sessionMode === 'stateless') {
+      decision = {
+        ...initialDecision,
+        sessionId,
+        sessionRatchetApplied: false,
+        sessionLookupType: preResolvedSession.lookupType,
+      };
+      sessionRequestCount = 0;
+    } else if (sessionMode === 'bypass') {
       decision = { ...initialDecision, sessionId, sessionRatchetApplied: false, sessionLookupType: preResolvedSession.lookupType };
       // Bypass never mints a session entity, so getSession reads undefined
       // every turn and stamped every combo request #1 in the console's
       // request-detail table. Dedicated counter instead — display-only
       // bookkeeping, no pin/tier state (ADR-0002).
-      sessionRequestCount = this.sessionManager.recordBypassTurn(sessionId);
+      sessionRequestCount = this.sessionManager.recordBypassTurn(sessionId, sessionKeyId);
     } else {
       // The birth pin IS served: ratchet turns serve it, and a forced-tier
       // turn follows a same-tier pin for KV affinity (below), so its pick is
@@ -1172,14 +1333,48 @@ export class PipelineOrchestrator {
           }
           return this.registry.getModelForTier(tier, true, costOrder);
         },
-        { allowIntercept: sessionMode === 'ratchet' }
+        {
+          allowIntercept: sessionMode === 'ratchet',
+          resetRatchet: shouldResetRatchet,
+          epochRequestDigest,
+          keyId: sessionKeyId,
+          parentSessionId: preResolvedSession.parentSessionId,
+          rootSessionId: preResolvedSession.rootSessionId,
+          agentId: preResolvedSession.agentId,
+          parentAgentId: preResolvedSession.parentAgentId,
+          agentRole: preResolvedSession.agentRole,
+        }
       );
       decision = ratchetResult.finalDecision;
       decision.sessionId = sessionId;
       decision.sessionRatchetApplied = ratchetResult.ratchetApplied;
       decision.sessionLookupType = preResolvedSession.lookupType;
       ratchetApplied = ratchetResult.ratchetApplied;
+      // A rewrite (downgrade intercept, or sticky keeping its peak) makes the
+      // served tier SESSION evidence, not this prompt's evidence: it must never
+      // become a global RouteEntry row. A monotonic upgrade keeps the judge's
+      // own proposed tier, so it stays writable.
+      ratchetRewroteTier =
+        ratchetResult.ratchetApplied &&
+        ratchetResult.finalDecision.targetTier !== initialDecision.targetTier;
       sessionRequestCount = ratchetResult.session.requestCount;
+      if (ratchetResult.ratchetReset) {
+        appendRoutingLedger({
+          kind: 'ratchet_reset',
+          sessionId,
+          promptHash,
+          detail: {
+            from: ratchetResult.finalDecision.reasonParams?.from,
+            to: ratchetResult.finalDecision.reasonParams?.to,
+            ...(ratchetResult.finalDecision.reasonParams?.fromModel
+              ? { fromModel: ratchetResult.finalDecision.reasonParams.fromModel }
+              : {}),
+            ...(ratchetResult.finalDecision.reasonParams?.toModel
+              ? { toModel: ratchetResult.finalDecision.reasonParams.toModel }
+              : {}),
+          },
+        });
+      }
     }
 
     // Traces already recorded for this session (this turn's trace is written
@@ -1239,14 +1434,17 @@ export class PipelineOrchestrator {
     // Birth metadata: attach once per session (first-write-wins inside the
     // manager), recording the inbound wire, the layer that resolved the id,
     // the client ip and the first-message snippet for UI identification.
-    const bornSession = this.sessionManager.getSession(sessionId);
-    if (bornSession && bornSession.requestCount === 1) {
-      this.sessionManager.attachOrigin(
-        sessionId,
-        { wire: context?.wire, lookupType: preResolvedSession.lookupType },
-        context?.clientIp,
-        firstUserSummary
-      );
+    if (purpose.stateful) {
+      const bornSession = this.sessionManager.getSession(sessionId, sessionKeyId);
+      if (bornSession && bornSession.requestCount === 1) {
+        this.sessionManager.attachOrigin(
+          sessionId,
+          { wire: context?.wire, lookupType: preResolvedSession.lookupType },
+          context?.clientIp,
+          firstUserSummary,
+          sessionKeyId
+        );
+      }
     }
 
     // 4A. Directives (`<prefix>tier-up` / `<prefix>tier-down`, ADR-0011
@@ -1354,7 +1552,7 @@ export class PipelineOrchestrator {
     // block also skips pin eviction/repin for this single turn — the pin is
     // re-evaluated on the next, non-directive turn.
     if (sessionMode === 'ratchet' && !tierDirectiveChanged) {
-      const pinnedId = this.sessionManager.getSession(sessionId)?.pinnedModel;
+      const pinnedId = this.sessionManager.getSession(sessionId, sessionKeyId)?.pinnedModel;
       preferredModel = pinnedId ? this.registry.getModel(pinnedId) ?? null : null;
       // Session-pin eviction — the unified hard-switch seam. A pin is evicted
       // by exactly two orthogonal forces, checked here (before pool assembly)
@@ -1410,7 +1608,7 @@ export class PipelineOrchestrator {
           healthyReplacement.id !== pinnedId &&
           this.registry.modelAvailable(healthyReplacement).available
         ) {
-          this.sessionManager.repinModel(sessionId, healthyReplacement);
+          this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
           preferredModel = healthyReplacement;
           // Observability: repin attribution rides in reasonParams — this
           // turn's reasonCode belongs to applyRatchet's session.* vocabulary
@@ -1440,7 +1638,7 @@ export class PipelineOrchestrator {
       // rewritten (a forced lite must not be dragged to a plus/ultra pin,
       // and the session's own pin state stays untouched for later auto
       // turns); a zombie id repairs to the forced tier's healthy head.
-      const pinnedId = this.sessionManager.getSession(sessionId)?.pinnedModel;
+      const pinnedId = this.sessionManager.getSession(sessionId, sessionKeyId)?.pinnedModel;
       preferredModel = pinnedId ? this.registry.getModel(pinnedId) ?? null : null;
       // Follow gates: a same-tier pin (pure KV affinity — serving it cannot
       // cross the contract), a pin with NO home tier (nothing to compare
@@ -1476,7 +1674,7 @@ export class PipelineOrchestrator {
             healthyReplacement.id !== pinnedId &&
             this.registry.modelAvailable(healthyReplacement).available
           ) {
-            this.sessionManager.repinModel(sessionId, healthyReplacement);
+            this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
             preferredModel = healthyReplacement;
             decision.reasonParams = {
               ...(decision.reasonParams ?? {}),
@@ -1548,6 +1746,7 @@ export class PipelineOrchestrator {
       this.registry.getCandidateModelsForTier(actualTier, true, { costOrder })[0] ||
       this.registry.getCandidateModelsForTier(actualTier, false, { costOrder })[0] ||
       this.registry.getModelForTier(actualTier, true, costOrder);
+
     // Reasoning-effort matching. `requestedEffort` is the
     // literal value the client sent (undefined if the field was omitted —
     // distinct from `'none'`, which is the client EXPLICITLY asking for no
@@ -1597,7 +1796,7 @@ export class PipelineOrchestrator {
     // Effort directives (`<prefix>effort-up` / `<prefix>effort-down`,
     // ADR-0011 rewrite) — EFFORT axis.
     // Baseline = the effective ask already in play (client value, else the
-    // entry/L2 injection, else the model default pinned just above), so the
+    // entry/judge injection, else the model default pinned just above), so the
     // step is relative to what this turn WOULD have served — symmetric with the
     // tier axis, which steps from the post-ratchet decision. Capability handling
     // belongs to the SERVING model, exactly like a client field: a STEP is
@@ -1620,7 +1819,13 @@ export class PipelineOrchestrator {
           ? declared
           : modelSupportsEfforts(declared, actualModel.supportsReasoningEffort, actualModel.reasoningDisableable);
       const before = effortOf(normalizedRequest);
-      const effortDirective = applyEffortDirectives(directiveActions, before, supportedEfforts, actualModel.reasoningDisableable === false);
+      const effortDirective = applyEffortDirectives(
+        directiveActions,
+        before,
+        supportedEfforts,
+        actualModel.reasoningDisableable === false,
+        this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK
+      );
       effortDirectiveChanged = effortDirective.changed;
       if (effortDirective.applied) {
         const suffix = effortDirective.suffix ?? (effortDirective.delta > 0 ? 'effort-up' : 'effort-down');
@@ -1764,7 +1969,7 @@ export class PipelineOrchestrator {
         actualEffort = target === 'none' ? undefined : requestedEffort;
         reasoningDegraded = requestedEffort !== undefined && requestedEffort !== 'none';
       } else {
-        let recomputed = downgradeReasoning(target, supported, alwaysThink);
+        let recomputed = matchEffortToSupport(target, supported, alwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
         // Same contradictory-data rule as resolveServedEffort: an empty resolved
         // ladder on an always-think model never rewrites to the forbidden `none`.
         if (recomputed === 'none' && alwaysThink && supported.length === 0) recomputed = target;
@@ -1785,6 +1990,10 @@ export class PipelineOrchestrator {
     let failoverAttempts = 1;
     let failoverPath: string[] = [];
     let inplaceRetries = 0;
+    // Candidates that could not even ENCODE this request (a verdict about the
+    // pair wire × request shape, never a failed attempt): reported on the trace
+    // so a chain member that stood down is explained, ADR-0033 amendment.
+    let structuralSkips: StructuralSkip[] = [];
     // the credential (keyHash prefix) that actually served;
     // undefined = legacy no-prefix path (chain-less provider or single key).
     let servedCredentialPrefix: string | undefined = undefined;
@@ -1846,6 +2055,10 @@ export class PipelineOrchestrator {
           modelAccess: context?.modelAccess,
           requestedEffort,
           sessionId,
+          sessionKeyId,
+          bindAffinity: sessionMode !== 'stateless',
+          inboundWire: context?.wire,
+          signal: context?.signal,
         },
         upstreamEventContext
       );
@@ -1876,6 +2089,7 @@ export class PipelineOrchestrator {
           failoverOccurred = liteResult.failoverOccurred;
           failoverAttempts = liteResult.failoverAttempts;
           failoverPath = liteResult.failoverPath;
+          structuralSkips = liteResult.structuralSkips ?? [];
           inplaceRetries += liteResult.inplaceRetries;
           servedCredentialPrefix = liteResult.servedCredentialPrefix;
           upstreamStream = liteResult.transport;
@@ -1883,6 +2097,11 @@ export class PipelineOrchestrator {
         } else {
           assertionError = validation.error || 'Schema validation assertion failed';
         }
+      } else if (liteResult.clientAborted) {
+        // CLIENT ABORT on the lite lead: not assertion evidence — escalating
+        // would treat a dead client's turn as a lead failure (fallbackReason
+        // pollution, a second pool walk). Rethrow the exempt typed error.
+        throw new ClientAbortedError(liteResult.lastError);
       } else {
         assertionError = `Lite Tier Execution Error: ${liteResult.lastError?.message}`;
       }
@@ -1916,11 +2135,13 @@ export class PipelineOrchestrator {
             modelAccess: context?.modelAccess,
             requestedEffort,
             sessionId,
+            sessionKeyId,
+            bindAffinity: sessionMode !== 'stateless',
             // The escalation response is final (no re-assertion below), so it
             // streams under the same commit-point contract as the direct path.
             relay,
             streamRouting: {
-              layerUsed: decision.layerUsed || 'layer0',
+              decisionSource: decision.decisionSource,
               sessionId,
               sessionRatchetApplied: ratchetApplied,
               sessionLookupType: preResolvedSession.lookupType,
@@ -1929,11 +2150,18 @@ export class PipelineOrchestrator {
               variantUsed,
             },
             inboundWire: context?.wire,
+            signal: context?.signal,
           },
           upstreamEventContext
         );
 
         if (!plusResult.success || !plusResult.response) {
+          // CLIENT ABORT on the escalation pool: exhaustion framing would
+          // misattribute the turn; the typed error keeps the abort seam and
+          // the breaker paths blind to it.
+          if (plusResult.clientAborted) {
+            throw new ClientAbortedError(plusResult.lastError);
+          }
           if (plusResult.policyDenied) {
             throw Object.assign(
               new Error(`API key model policy denies every '${escalateTier}' candidate model for fallback`),
@@ -1948,6 +2176,7 @@ export class PipelineOrchestrator {
             .filter(
               (m) =>
                 !plusResult.failoverPath.includes(m.id) &&
+                !plusResult.structuralSkips?.some((skip) => skip.model === m.id) &&
                 (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
             );
           throw routeExhaustedError(`escalation tier '${escalateTier}'`, plusResult.failoverPath, escErr, escRemaining);
@@ -1966,6 +2195,7 @@ export class PipelineOrchestrator {
         failoverOccurred = plusResult.failoverOccurred;
         failoverAttempts = plusResult.failoverAttempts;
         failoverPath = plusResult.failoverPath;
+        structuralSkips = plusResult.structuralSkips ?? [];
         inplaceRetries += plusResult.inplaceRetries;
         servedCredentialPrefix = plusResult.servedCredentialPrefix;
         poolTiming = plusResult.timing;
@@ -2020,7 +2250,7 @@ export class PipelineOrchestrator {
           // preserved on the first candidate.
           let pool = this.registry.getCandidateModelsForTier(actualTier, true, { costOrder });
           if (pool.length === 0) pool = this.registry.getCandidateModelsForTier(actualTier, false, { costOrder });
-          // Bare-auto under a model-access policy: the classifier may land in a
+          // Bare-auto under a model-access policy: the judge may land in a
           // tier that holds no admissible model (allow: none whitelisted in that
           // tier; deny: every model of that tier tier-denied) — widen the pool
           // to every allowed model across tiers (chosen tier first, then by
@@ -2110,6 +2340,8 @@ export class PipelineOrchestrator {
           modelAccess: context?.modelAccess,
           requestedEffort,
           sessionId,
+          sessionKeyId,
+          bindAffinity: sessionMode !== 'stateless',
           // Streaming here and on the cascade's escalation call (whose response
           // is final). The cascade's LITE lead stays relay-less: it must inspect
           // the full `message.content` before its verdict, and that verdict can
@@ -2117,7 +2349,7 @@ export class PipelineOrchestrator {
           // output the cascade is about to throw away.
           relay,
           streamRouting: {
-            layerUsed: decision.layerUsed || 'layer0',
+            decisionSource: decision.decisionSource,
             sessionId,
             sessionRatchetApplied: ratchetApplied,
             sessionLookupType: preResolvedSession.lookupType,
@@ -2126,11 +2358,20 @@ export class PipelineOrchestrator {
             variantUsed,
           },
           inboundWire: context?.wire,
+          signal: context?.signal,
         },
         upstreamEventContext
       );
 
       if (!execResult.success || !execResult.response) {
+        // CLIENT ABORT: the pool stopped on the abort signal, not on upstream
+        // evidence. Route-exhaustion framing here would misattribute the turn
+        // (and the cascade would treat it as a lead failure to escalate);
+        // ClientAbortedError carries breakerExempt, so the abort seam records
+        // `client-abort` and no breaker/ledger path sees a model failure.
+        if (execResult.clientAborted) {
+          throw new ClientAbortedError(execResult.lastError);
+        }
         if (execResult.policyDenied) {
           throw Object.assign(
             new Error(
@@ -2152,7 +2393,10 @@ export class PipelineOrchestrator {
             ),
             {
               statusCode: statusCodeOf(lastErr) ?? 502,
-              ...(unsupported ? { name: 'IrUnsupportedError', code: 'unsupported_parameter' } : {}),
+              ...(unsupported ? {
+                name: 'IrUnsupportedError',
+                code: lastErr.code === 'context_length_exceeded' ? lastErr.code : 'unsupported_parameter',
+              } : {}),
             }
           );
         }
@@ -2180,6 +2424,7 @@ export class PipelineOrchestrator {
         const remaining = chain.filter(
           (m) =>
             !execResult.failoverPath.includes(m.id) &&
+            !execResult.structuralSkips?.some((skip) => skip.model === m.id) &&
             this.getCircuitBreakerManager().isAvailable(m.id) &&
             (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
         );
@@ -2208,6 +2453,7 @@ export class PipelineOrchestrator {
       failoverOccurred = execResult.failoverOccurred;
       failoverAttempts = execResult.failoverAttempts;
       failoverPath = execResult.failoverPath;
+      structuralSkips = execResult.structuralSkips ?? [];
       inplaceRetries = execResult.inplaceRetries;
       servedCredentialPrefix = execResult.servedCredentialPrefix;
 
@@ -2220,9 +2466,9 @@ export class PipelineOrchestrator {
         execResult.modelUsed?.id === explicitModel.id &&
         sessionMode === 'explicit'
       ) {
-        const sess = this.sessionManager.getSession(sessionId);
+        const sess = this.sessionManager.getSession(sessionId, sessionKeyId);
         if (sess && sess.maxTier === explicitModel.tier && sess.pinnedModel !== explicitModel.id) {
-          this.sessionManager.repinModel(sessionId, explicitModel);
+          this.sessionManager.repinModel(sessionId, explicitModel, sessionKeyId);
         }
       }
     }
@@ -2238,12 +2484,15 @@ export class PipelineOrchestrator {
     // persisted the bind/rebind right after the successful call (this point
     // would only ever see a still-unbound session when no multi-credential chain
     // was in play — nothing to bind).
-    this.sessionManager.registerCompletedTurn(
-      sessionId,
-      fingerprintItems,
-      finalResponse.output,
-    );
-
+    if (purpose.stateful) {
+      this.sessionManager.registerCompletedTurn(
+        sessionId,
+        fingerprintItems,
+        finalResponse.output,
+        sessionKeyId,
+        epochRequestDigest,
+      );
+    }
     // 7. Post-turn observability
     const latencyMs = Date.now() - startTime;
 
@@ -2324,10 +2573,10 @@ export class PipelineOrchestrator {
     this.tracker.record({
       tier: actualTier,
       fallbackOccurred,
-      inputTokens: usage.inputTokens,
+      inputTokens: usage?.inputTokens ?? 0,
       cachedTokens,
-      outputTokens: usage.outputTokens,
-      reasoningTokens: usage.reasoningTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+      reasoningTokens: usage?.reasoningTokens ?? 0,
       latencyMs,
     });
 
@@ -2338,11 +2587,11 @@ export class PipelineOrchestrator {
     // above), so failed turns carry usage: 0 without a second ledger write.
     // Cached tokens are included in input; reasoning tokens in output.
     const rlUsage = {
-      tokens: usage.inputTokens + usage.outputTokens,
+      tokens: (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0),
       // A vendor-reported committed cost (plugin wires whose upstream bills
       // itself, e.g. qoder credits) is the invoice; the catalog table is only
       // an estimate and exists as the fallback for wires that report none.
-      costUsd: usage.vendorCostUsd ?? computeRequestCost(usage, actualModel.pricing),
+      costUsd: usage?.vendorCostUsd ?? computeRequestCost(usage, actualModel.pricing),
     };
     let usageCredentialPrefix: string | undefined;
     {
@@ -2361,28 +2610,33 @@ export class PipelineOrchestrator {
     }
 
     // 7B. Experience-table write (ADR-0011) — post-success only: a failed turn
-    // leaves no trace, so only served truth is learned. The l2_confident write
+    // leaves no trace, so only served truth is learned. The judge_confident write
     // records what ACTUALLY served (failover/cascade truth), skipping
     // schema-cascade turns where the lite lead owns the tier decision.
     // Directives deliberately write NOTHING back: a manual override is an
     // operator/user decision, not statistical experience to bake into routing.
     // A NO-OP directive changed nothing, so the ordinary observation stays
     // learnable; a directive that CHANGED an axis skips the write entirely.
+    // A session-ratchet REWRITE is also skipped: persisting the session ceiling
+    // under a prompt hash would turn one conversation's peak into every future
+    // conversation's starting tier (ADR-0011 §2). A monotonic upgrade still
+    // writes the judge's own tier.
     if (routeEntriesOn && promptHash) {
       const entryStore = getRouteEntryStore();
       if (
-        decision.layerUsed === 'layer2' &&
-        (decision.confidence ?? 0) >= L2_CONFIDENT_THRESHOLD &&
+        decision.decisionSource === 'judge_prior' &&
+        (decision.confidence ?? 0) >= JUDGE_CONFIDENT_THRESHOLD &&
         !decision.needsSchemaValidation &&
         !tierDirectiveChanged &&
-        !effortDirectiveChanged
+        !effortDirectiveChanged &&
+        !ratchetRewroteTier
       ) {
         entryStore.upsert(
           {
             promptHash,
             tier: actualTier,
             effort: actualEffort,
-            source: 'l2_confident',
+            source: 'judge_confident',
             confidence: decision.confidence,
             // Display aid only: client metadata envelopes (Cursor's
             // `<timestamp>`, Claude Code's `<system-reminder>`) are dropped so
@@ -2405,7 +2659,7 @@ export class PipelineOrchestrator {
           kind: 'entry_write',
           sessionId,
           promptHash,
-          detail: { source: 'l2_confident', tier: actualTier, confidence: decision.confidence },
+          detail: { source: 'judge_confident', tier: actualTier, confidence: decision.confidence },
         });
       }
     }
@@ -2419,6 +2673,14 @@ export class PipelineOrchestrator {
     // prompt in its history and must not render a duplicate header. Text is
     // never consulted to DECIDE that boundary — `isPromptStart` is.
     const lastUserTextForSummary = messageText(lastUserMessage(normalizedRequest.input));
+    // ADR-0051: one placement plan for the observability pair below — the SAME
+    // boundary the encoders consume, so a trace row cannot disagree with the
+    // payload that went out.
+    const systemPlanForTrace = planSystemPlacement(normalizedRequest.input);
+    // Fixed-prefix size (instructions + tool definitions) for the console's
+    // overhead advisory. Reported, never acted on: `prefixBytesOf` explains why
+    // the gateway hands these bytes to every model unchanged.
+    const prefixBytes = prefixBytesOf(normalizedRequest);
     const userPromptSummary = requestTurn.isPromptStart
       ? (envelopeHints.declaredPrompt ??
         clipDisplayText(displayPromptText(lastUserTextForSummary, { profile: envelopeHints.profile })))
@@ -2428,6 +2690,18 @@ export class PipelineOrchestrator {
       requestId,
       ...(clientRequestId ? { clientRequestId } : {}),
       sessionId,
+      ...(preResolvedSession.agentRole === 'subagent'
+        ? {
+          sessionTree: {
+            ...(preResolvedSession.parentSessionId
+              ? { parentSessionId: preResolvedSession.parentSessionId }
+              : {}),
+            rootSessionId: preResolvedSession.rootSessionId,
+            ...(preResolvedSession.agentId ? { agentId: preResolvedSession.agentId } : {}),
+            agentRole: 'subagent' as const,
+          },
+        }
+        : {}),
       requestNumber: sessionRequestCount,
       turnIndex: requestTurn.turnIndex,
       isPromptStart: requestTurn.isPromptStart,
@@ -2444,6 +2718,18 @@ export class PipelineOrchestrator {
         hasSystemPrompt: Boolean(normalizedRequest.instructions)
           || normalizedRequest.input.some((item) => item.type === 'message' && (item.role === 'system' || item.role === 'developer')),
         hasToolsOrSchema: hasToolsOrSchema(normalizedRequest),
+        // Bytes of the repeated prefix this request carried; `0` is a measured
+        // zero, absent means the trace predates the fields.
+        systemPromptBytes: prefixBytes.systemBytes,
+        toolsSchemaBytes: prefixBytes.toolsBytes,
+        // ADR-0053: counted against the wire that actually served, on the same IR the
+        // encoder received, so the reported number describes this response and not a
+        // candidate that was planned and skipped.
+        absorbedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).absorbed,
+        // ADR-0054 §4: non-text tool_result parts the served wire's text-only tool
+        // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
+        // encoder received, so a lossy degradation is countable and never silent.
+        degradedToolResultParts: degradedToolResultParts(normalizedRequest, servedWire),
         // Response shape actually written to the client (surface-owned: the
         // C-3-normalized ask, or `client.mode: always` forcing SSE).
         clientStream: context?.clientStream === true,
@@ -2452,9 +2738,16 @@ export class PipelineOrchestrator {
         inboundWire: context?.wire as 'openai-chat' | 'anthropic-messages' | 'openai-responses' | undefined,
         clientHeaders: extractClientHeaders(context?.headers),
         ...(clientRef ? { clientRef } : {}),
+        // ADR-0051: how many instructions arrived mid-conversation, and which
+        // placement regime the served wire put them under. Counted on the
+        // normalized inbound IR, so it names what the client sent even when the
+        // encoder folded it away.
+        midConversationSystemCount: systemPlanForTrace.midConversation.length,
+        midConversationSystemPlacement: systemPlanForTrace.midConversation.length === 0 && systemPlanForTrace.expired.length > 0
+          ? 'clear-at-expired'
+          : systemPlacementFor(servedWire, actualModel.compatibility),
       },
       routing: {
-        layerUsed: (decision.layerUsed || 'layer0') as any,
         targetTier: actualTier,
         confidence: decision.confidence,
         reason: decision.reason,
@@ -2462,6 +2755,10 @@ export class PipelineOrchestrator {
         reasonParams: decision.reasonParams,
         sessionRatchetApplied: ratchetApplied,
         sessionLookupType: preResolvedSession.lookupType,
+        decisionSource: decision.decisionSource,
+        isPrimary: decision.isPrimary,
+        turnId: decision.turnId ?? turnId,
+        priorSignal: decision.priorSignal,
       },
       execution: {
         modelUsed: actualModel.id,
@@ -2493,6 +2790,9 @@ export class PipelineOrchestrator {
         failoverOccurred,
         failoverAttempts,
         failoverPath,
+        // Members of the chain this turn could not even encode — reported apart
+        // from failover because nothing was dialed on them (ADR-0033 amendment).
+        ...(structuralSkips.length > 0 ? { structuralSkips } : {}),
         inplaceRetries,
         // Thinking-effort observability — the same values ExecutionResult
         // carries onto the X-OCR-Thinking-* headers; recorded per turn so
@@ -2504,8 +2804,8 @@ export class PipelineOrchestrator {
         effortSource,
       },
       finops: {
-        inputTokens: usage.inputTokens,
-        outputTokens: usage.outputTokens,
+        inputTokens: usage?.inputTokens ?? 0,
+        outputTokens: usage?.outputTokens ?? 0,
         cachedTokens,
         costUsd: rlUsage.costUsd,
       },
@@ -2515,7 +2815,7 @@ export class PipelineOrchestrator {
     // so the two observation planes name the same turn identically; the canonical
     // response is only co-scoped with the ids HERE, which is why the store cannot
     // be fed from the transport's serialized bytes. Fail-open inside `recordTurn`.
-    if (snapshotRequest && !snapshotRecorded) {
+    if (purpose.stateful && snapshotRequest && !snapshotRecorded) {
       snapshotRecorded = true;
       // A COMPLETED upstream request over a client that had already gone away is
       // NOT a completed conversation record: the response was drained into a dead
@@ -2556,13 +2856,18 @@ export class PipelineOrchestrator {
       response: finalResponse!,
       tierUsed: actualTier,
       modelUsed: actualModel.id,
-      layerUsed: decision.layerUsed || 'layer0',
+      decisionSource: decision.decisionSource,
+      isPrimary: decision.isPrimary ?? isPrimaryTurn,
+      turnId: decision.turnId ?? turnId,
+      priorSignal: decision.priorSignal,
       protocolUsed: protocolForWire(actualModel.wire ?? 'openai-chat'),
+      responsesCompactionOrigin: finalResponse!.responsesCompactionOrigin,
       fallbackOccurred,
       fallbackReason,
       failoverOccurred,
       failoverAttempts,
       failoverPath,
+      ...(structuralSkips.length > 0 ? { structuralSkips } : {}),
       inplaceRetries,
       breakerState,
       servedCredentialPrefix,
@@ -2649,10 +2954,10 @@ export class PipelineOrchestrator {
     // or an effortMap that translates to none. It clamps to its lowest rung.
     const forbidsNone = alwaysThink && supported.length > 0;
     if (target === 'none' && ask === 'none' && !forbidsNone) return { actualEffort: effectiveRequested, degraded: false };
-    // `downgradeReasoning` carries the always-think floor: a below-floor ask on
-    // a model whose vendor forbids thinking-off serves its lowest declared rung,
-    // never the `none` that earns a 400 (ADR-0035).
-    let actual = target === 'none' && !forbidsNone ? 'none' : downgradeReasoning(target, supported, alwaysThink);
+    // `matchEffortToSupport` carries the always-think floor: a below-floor ask
+    // on a model whose vendor forbids thinking-off serves its lowest declared
+    // rung, never the `none` that earns a 400 (ADR-0035).
+    let actual = target === 'none' && !forbidsNone ? 'none' : matchEffortToSupport(target, supported, alwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
     // Contradictory data: the vendor says always-think but the resolved ladder
     // is EMPTY (e.g. an operator override of only `none`, stripped to []).
     // There is no declared rung to clamp to; minting `none` would write the
@@ -2760,6 +3065,10 @@ export class PipelineOrchestrator {
        * pre-P3 execution path, kept for non-conversational callers).
        */
       sessionId?: string;
+      /** API-key scope of `sessionId`; absent for gateway-minted global ids. */
+      sessionKeyId?: string;
+      /** False for helper calls: trace under the session, bind nothing. */
+      bindAffinity?: boolean;
       /**
        * Progressive-output relay from `process()`, already gated for
        * eligibility (config switch, non-assertion path). Present = the client
@@ -2774,6 +3083,12 @@ export class PipelineOrchestrator {
       streamRouting?: StreamRoutingFacts;
       /** Inbound client surface protocol for prefer-native dial. */
       inboundWire?: string;
+      /**
+       * Client abort signal. Aborted = the pool stops immediately: no breaker
+       * record, no in-place retry, no failover (a re-dial would re-spend on a
+       * dead client's turn — the cost reason the upstream is cancelled at all).
+       */
+      signal?: AbortSignal;
     },
     upstreamEventContext?: UpstreamEventContext
   ): Promise<{
@@ -2788,6 +3103,24 @@ export class PipelineOrchestrator {
     lastError?: any;
     /** True when the key's model policy left zero admissible candidates. */
     policyDenied?: boolean;
+    /**
+     * Candidates skipped WITHOUT spending an attempt because the dialed wire can
+     * never encode this request. They are absent from `failoverPath` and from
+     * `failoverAttempts` on purpose (ADR-0033 amendment: a structural refusal is
+     * a verdict about the pair wire × request shape, so retrying cannot change
+     * it and it must not shrink a combo's finite attempt budget). Callers exclude
+     * them from the "still available" set.
+     */
+    structuralSkips?: StructuralSkip[];
+    /**
+     * The turn ended because the CLIENT aborted: the upstream was cancelled for
+     * cost safety, no breaker record was made and no retry/failover ran. The
+     * caller (snapshot plane) uses this to attribute the turn instead of
+     * reading it as an upstream failure. No `response` is carried even though
+     * the accumulator may hold partial events — the abort seam (ADR-0040)
+     * already decided what the transport surfaces.
+     */
+    clientAborted?: boolean;
     /** Display-safe keyHash prefix of the credential that served (undefined = baked-key path). */
     servedCredentialPrefix?: string;
     /**
@@ -2873,6 +3206,7 @@ export class PipelineOrchestrator {
           failoverAttempts: 0,
           failoverPath: [],
           inplaceRetries: 0,
+          structuralSkips: [],
           lastError: new Error(
             `API key model policy (${opts.modelAccess.mode}) admits none of the ${opts.label ? ` '${opts.label}'` : ` tier '${tier}'`} candidate models`
           ),
@@ -2885,11 +3219,14 @@ export class PipelineOrchestrator {
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;
     const failoverPath: string[] = [];
+    const structuralSkips: StructuralSkip[] = [];
 
     // the affinity session is resolved once (live map
     // object; a bind persisted by THIS call only happens right before the
     // success return, so candidates never read a mid-turn move).
-    const affinitySession = opts.sessionId ? this.sessionManager.getSession(opts.sessionId) : undefined;
+    const affinitySession = opts.sessionId && opts.bindAffinity !== false
+      ? this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId)
+      : undefined;
     const affinityWindowMs =
       this.config.circuitBreaker?.credentialAffinity?.cacheTtlMs ?? DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS;
 
@@ -2898,6 +3235,101 @@ export class PipelineOrchestrator {
 
       if (failoverAttempts >= attemptCap) {
         break;
+      }
+
+      // CLIENT ABORT between candidates: the signal may fire while the pool is
+      // between attempts (previous candidate failed for a real upstream reason,
+      // loop is about to dial the next one). Dialing now would re-spend on a
+      // dead client's turn — for a local model that is a GPU slot held and
+      // burned for output nobody reads. Exit silently: no error synthesis (the
+      // abort is not a failure), the caller attributes via the pool result's
+      // `clientAborted` (set from `opts.signal` below) or the abort seam.
+      // Read through a helper: a direct `opts.signal?.aborted` comparison in
+      // the catch block below gets control-flow-narrowed by this early return,
+      // hiding the sleep-window re-check after the in-place backoff.
+      const clientSignalAborted = () => opts.signal?.aborted === true;
+      if (clientSignalAborted()) {
+        return {
+          success: false,
+          failoverOccurred: failoverAttempts > 1,
+          failoverAttempts,
+          failoverPath,
+          inplaceRetries: totalInplaceRetries,
+          structuralSkips,
+          lastError,
+          clientAborted: true,
+        };
+      }
+
+      // Reject impossible pairs before selecting credentials or consuming a
+      // half-open probe. A skip explains an empty pool but cannot supersede
+      // an upstream failure. Mock executors have no wire constraints.
+      const protocols = candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined);
+      let dialPick = pickDialWireDecision(protocols, opts.inboundWire, request);
+      const compactionOrigin = request.responsesCompactionOrigin;
+      if (compactionOrigin && (dialPick.wire !== 'openai-responses' ||
+        candidate.id !== compactionOrigin.model || candidate.provider !== compactionOrigin.provider ||
+        candidate.upstreamModel !== compactionOrigin.upstreamModel ||
+        (compactionOrigin.endpointFingerprint !== undefined &&
+          this.registry.compactionEndpointFingerprint(candidate) !== compactionOrigin.endpointFingerprint))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original Responses deployment. Resend readable history to switch deployments.', dialPick.wire);
+        continue;
+      }
+      let executionRequest = request;
+      let contextBudget: number | undefined;
+      if (opts.inboundWire === 'openai-responses' && dialPick.wire !== 'openai-responses') {
+        if (['openai-chat', 'anthropic-messages', 'google-gemini'].includes(dialPick.wire)) {
+          contextBudget = crossProtocolContextBudget(request, candidate);
+          executionRequest = withoutNativeContextManagement(request);
+        }
+        if (executionRequest.store === false) {
+          // `store` is the Responses wire's retention control, not a chat field;
+          // `irToChatRequest` would otherwise forward it and a strict
+          // OpenAI-compatible upstream field-validates and 400s.
+          const { store: _store, ...stateless } = executionRequest;
+          executionRequest = stateless;
+        }
+        if (executionRequest !== request) {
+          dialPick = pickDialWireDecision(protocols, opts.inboundWire, executionRequest);
+        }
+      }
+      const skipRefusal =
+        !this.registry.isMockMode &&
+        dialPick.admitted === false &&
+        dialPick.refusal !== undefined &&
+        !STRUCTURAL_SKIP_DEFERRED_CODES.has(dialPick.refusal.code)
+          ? withDialContext(dialPick.refusal, {
+              modelId: candidate.id,
+              dialWire: dialPick.wire,
+              protocols: candidate.protocols,
+            })
+          : undefined;
+      if (skipRefusal) {
+        structuralSkips.push({
+          model: candidate.id,
+          wire: dialPick.wire,
+          code: skipRefusal.code,
+          message: skipRefusal.message,
+        });
+        lastError ??= skipRefusal;
+        continue;
+      }
+
+      if (!this.registry.isMockMode && usesGatewayContextBudget(request, dialPick.wire)) {
+        contextBudget ??= crossProtocolContextBudget(request, candidate);
+        try {
+          executionRequest = await compactCrossProtocolContext(
+            executionRequest, contextBudget, this.config.compression, candidate.upstreamModel, dialPick.wire,
+            opts.sessionId && opts.bindAffinity !== false
+              ? JSON.stringify([opts.sessionKeyId ?? null, opts.sessionId, candidate.provider]) : undefined,
+          );
+        } catch (error) {
+          if (!(error instanceof IrUnsupportedError)) throw error;
+          const refusal = withDialContext(error, { modelId: candidate.id, dialWire: dialPick.wire, protocols });
+          structuralSkips.push({ model: candidate.id, wire: dialPick.wire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
       }
 
       // Per-candidate credential selection (Decision 7). The chain belongs to the
@@ -2909,7 +3341,16 @@ export class PipelineOrchestrator {
       // The registry's unknown-selector throw is unreachable from here: the
       // resolver only ever returns entries of the live chain (stale-binding
       // recovery happens at this boundary, never as a 500).
-      const selection: CredentialSelection = opts.sessionId
+      const pinnedPrefix = compactionOrigin?.credentialPrefix;
+      const credentialChain = this.registry.getCredentialChain(candidate.provider);
+      const pinnedCredential = pinnedPrefix ? credentialChain?.find(key => key.keyHashPrefix === pinnedPrefix) : undefined;
+      if (pinnedPrefix && (!pinnedCredential || cbManager.isDisabled(candidate.id, pinnedPrefix))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'The original compaction credential is unavailable. Resend readable history to switch credentials.', dialPick.wire);
+        continue;
+      }
+      const selection: CredentialSelection = pinnedCredential
+        ? { credential: pinnedCredential, forcedMove: false }
+        : opts.sessionId && opts.bindAffinity !== false
         ? selectCredential(
           affinitySession,
           candidate,
@@ -2969,6 +3410,12 @@ export class PipelineOrchestrator {
       // actually proceeds.
       const limitPrefix =
         credentialPrefix ?? this.registry.getCredentialChain(candidate.provider)?.[0]?.keyHashPrefix;
+      if (compactionOrigin && (limitPrefix !== compactionOrigin.credentialPrefix ||
+        (compactionOrigin.credentialFingerprint !== undefined &&
+          this.registry.compactionCredentialFingerprint(candidate.provider, limitPrefix) !== compactionOrigin.credentialFingerprint))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original credential. Resend readable history to switch credentials.', dialPick.wire);
+        continue;
+      }
       const limitSubject = limitPrefix ? credentialSubject(candidate.provider, limitPrefix) : undefined;
       // Deferred cap-override ledger entry for THIS candidate — set at the
       // rate gate, emitted only after the breaker gate confirms the call
@@ -3057,13 +3504,10 @@ export class PipelineOrchestrator {
         });
       }
 
-      // Prefer-native dial for THIS attempt — effort prep, staging headers, and
-      // the returned modelUsed.wire must match what registry.execute dials.
-      const dialWire = pickDialWire(
-        candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined),
-        opts.inboundWire,
-        request,
-      );
+      // Prefer-native dial for THIS attempt — resolved by the structural gate
+      // above, so effort prep, staging headers and the returned modelUsed.wire all
+      // stay keyed to the wire that was actually scanned for encodability.
+      const dialWire = dialPick.wire;
       const dialCandidate: ModelRegistration =
         dialWire === candidate.wire ? candidate : { ...candidate, wire: dialWire };
 
@@ -3071,7 +3515,7 @@ export class PipelineOrchestrator {
       // through ITS OWN effortMap (`none` included), clamped by its declared
       // capability — the request copy carries exactly what gets sent (a
       // byte-identical request when nothing is in play).
-      let candidateReq = request;
+      let candidateReq = executionRequest;
       {
         const budgetAsk =
           opts.requestedEffort === undefined &&
@@ -3106,16 +3550,16 @@ export class PipelineOrchestrator {
           // default governs. Only rewrite when the request still carries an
           // effort. An UNDECLARED set (undefined) keeps the legacy clamp below.
           if (effortOf(request) !== undefined) {
-            candidateReq = { ...request, reasoning: { ...request.reasoning, effort: undefined } };
+            candidateReq = { ...executionRequest, reasoning: { ...request.reasoning, effort: undefined } };
           }
         } else if (!(target === 'none' && ask === 'none') || forbidsNone) {
-          let candidateEffort = target === 'none' && !forbidsNone ? 'none' : downgradeReasoning(target, supported, candidateAlwaysThink);
+          let candidateEffort = target === 'none' && !forbidsNone ? 'none' : matchEffortToSupport(target, supported, candidateAlwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
           if (candidateEffort === 'none' && candidateAlwaysThink && supported.length === 0) {
             candidateEffort = ask;
           }
           if (candidateEffort !== effortOf(request)) {
             candidateReq = {
-              ...request,
+              ...executionRequest,
               reasoning: { ...request.reasoning, effort: candidateEffort },
             };
           }
@@ -3124,8 +3568,11 @@ export class PipelineOrchestrator {
       // On cross-protocol failover candidates, strip non-portable reasoning
       // signatures / encrypted blobs so long multi-turn threads can still fail over
       // to Chat-only upstreams instead of failing with 400 on the backup model.
+      // A STRUCTURAL SKIP counts as cross-protocol here too: nothing was dialed on
+      // the skipped member, but its wire was refused for exactly these fields, so
+      // the surviving candidate still gets the curve.
       if (
-        failoverAttempts > 1 &&
+        (failoverAttempts > 1 || structuralSkips.length > 0) &&
         !capabilitiesFor(protocolForWire(dialCandidate.wire ?? 'openai-chat')).reasoningSignature &&
         candidateReq.input.some((item) => item.type === 'reasoning' && (item.signature !== undefined || item.encrypted !== undefined))
       ) {
@@ -3223,6 +3670,7 @@ export class PipelineOrchestrator {
             timingRelay,
             opts.sessionId,
             opts.inboundWire,
+            opts.signal,
           );
           if (firstChunkAt !== undefined) streamEndAt = Date.now();
           // Scope-aware success: undefined prefix degenerates to the exact
@@ -3232,6 +3680,17 @@ export class PipelineOrchestrator {
           break; // successfully executed on this candidate!
         } catch (err: any) {
           lastError = err;
+          // CLIENT ABORT short-circuit (cost safety): the client left and the
+          // upstream was cancelled. The provider never failed — recording the
+          // error would cool a healthy model — and neither an in-place retry
+          // nor a failover is legal: both re-dial a generation nobody will
+          // read. The commit-point return below stops the pool; when nothing
+          // was committed yet (abort before the first byte) the plain
+          // non-retriable return serves. The pool result carries
+          // `clientAborted` so the snapshot plane can attribute the turn.
+          const clientAborted =
+            err instanceof ClientAbortedError ||
+            (clientSignalAborted() && !(err instanceof UpstreamError && err.status !== undefined));
           const diagnosis = ErrorClassifier.classify(
             err,
             candidate.id,
@@ -3265,8 +3724,12 @@ export class PipelineOrchestrator {
           // Operator-state errors are not upstream evidence (ADR-0038 §3): a
           // local run that is stopped on purpose answers `local_run_inactive`,
           // and recording it would turn a deliberate action into a breaker
-          // cooldown for a model that never failed.
-          const breakerExempt = (err as { breakerExempt?: unknown })?.breakerExempt === true;
+          // cooldown for a model that never failed. A client abort is the same
+          // class of non-evidence (and ClientAbortedError carries its own
+          // breakerExempt flag — the `clientAborted` disjunct covers the case
+          // where the signal aborted but the thrown error is not the typed one).
+          const breakerExempt =
+            (err as { breakerExempt?: unknown })?.breakerExempt === true || clientAborted;
           if (!willRetryInPlace && !breakerExempt) {
             cbManager.recordFailureScoped(
               candidate.id,
@@ -3277,41 +3740,54 @@ export class PipelineOrchestrator {
             );
           }
 
-          // Upstream-429 feedback into the local shaping window: the provider
-          // just TOLD us this credential is at-cap — feed the declared wait
-          // (or a 60s default when the 429 carries no Retry-After) into the
-          // rate limiter so NEW-session steering avoids this credential
-          // immediately instead of re-discovering the wall. The breaker keeps
-          // its own independent cooldown below; this only sharpens the peek()
-          // shaping input. No ledger entry: the failure event above already
-          // records the 429 fact.
-          if (diagnosis.category === 'RATE_LIMITED' && limitSubject) {
-            getRateLimiter().penalize(
-              limitSubject,
-              diagnosis.retryAfterSeconds ? diagnosis.retryAfterSeconds * 1000 : UPSTREAM_429_DEFAULT_COOLDOWN_MS
-            );
+          // Rate-limit penalize stays upstream-evidence-only (a client abort is
+          // not a credential fault). Failure-ledger emission is skipped for the
+          // same reason: the attempt is a client fact, not a serving failure.
+          if (!clientAborted) {
+            if (diagnosis.category === 'RATE_LIMITED' && limitSubject) {
+              getRateLimiter().penalize(
+                limitSubject,
+                diagnosis.retryAfterSeconds ? diagnosis.retryAfterSeconds * 1000 : UPSTREAM_429_DEFAULT_COOLDOWN_MS
+              );
+            }
+
+            // Failure-ledger emission (serving role): the attempt's error-classifier
+            // verdict is in hand — record the failed call regardless of whether
+            // a later candidate rescues the turn (failover outcome is routing;
+            // a failed call is fact). Repeats coalesce in the ledger, so a 429
+            // storm lands as one growing row instead of hundreds.
+            recordFailureEvent({
+              model: candidate.id,
+              provider: candidate.provider,
+              // Pair attribution: the credential this call actually ran on — the
+              // selector's prefix, else the registry stamp on the error (a
+              // selection that degenerated to the default credential still attributes).
+              keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
+              errorClass: diagnosis.category,
+              status: diagnosis.statusCode,
+              // Belt-and-suspenders: UpstreamError paths already redact, but
+              // non-Upstream errors can still carry echoed secrets in message.
+              message: redactUpstreamBody(err?.message ?? String(err)),
+              role: 'serving',
+              sessionId: opts.sessionId,
+            });
           }
 
-          // Failure-ledger emission (serving role): the attempt's classifier
-          // verdict is in hand — record the failed call regardless of whether
-          // a later candidate rescues the turn (failover outcome is routing;
-          // a failed call is fact). Repeats coalesce in the ledger, so a 429
-          // storm lands as one growing row instead of hundreds.
-          recordFailureEvent({
-            model: candidate.id,
-            provider: candidate.provider,
-            // Pair attribution: the credential this call actually ran on — the
-            // selector's prefix, else the registry stamp on the error (a
-            // selection that degenerated to the default credential still attributes).
-            keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
-            errorClass: diagnosis.category,
-            status: diagnosis.statusCode,
-            // Belt-and-suspenders: UpstreamError paths already redact, but
-            // non-Upstream errors can still carry echoed secrets in message.
-            message: redactUpstreamBody(err?.message ?? String(err)),
-            role: 'serving',
-            sessionId: opts.sessionId,
-          });
+          // CLIENT ABORT — stop the pool immediately, before the commit-point
+          // check: no retry, no failover, no further candidate. Bytes may or
+          // may not have been committed; either way re-dialing is wasted spend.
+          if (clientAborted) {
+            return {
+              success: false,
+              failoverOccurred: failoverAttempts > 1,
+              failoverAttempts,
+              failoverPath,
+              inplaceRetries: totalInplaceRetries,
+              structuralSkips,
+              lastError: err,
+              clientAborted: true,
+            };
+          }
 
           // COMMIT POINT: bytes already reached the client on this attempt.
           // Neither an in-place retry nor a failover is legal any more — either
@@ -3325,6 +3801,7 @@ export class PipelineOrchestrator {
               failoverAttempts,
               failoverPath,
               inplaceRetries: totalInplaceRetries,
+              structuralSkips,
               lastError: err,
             };
           }
@@ -3337,6 +3814,7 @@ export class PipelineOrchestrator {
               failoverAttempts,
               failoverPath,
               inplaceRetries: totalInplaceRetries,
+              structuralSkips,
               lastError: err,
             };
           }
@@ -3348,6 +3826,20 @@ export class PipelineOrchestrator {
               sleepMs = Math.max(sleepMs, diagnosis.retryAfterSeconds * 1000);
             }
             await new Promise(resolve => setTimeout(resolve, sleepMs));
+            // The backoff can run seconds (an upstream Retry-After): aborting
+            // inside the sleep must not sleep its way into a re-dial.
+            if (clientSignalAborted()) {
+              return {
+                success: false,
+                failoverOccurred: failoverAttempts > 1,
+                failoverAttempts,
+                failoverPath,
+                inplaceRetries: totalInplaceRetries,
+                structuralSkips,
+                lastError: err,
+                clientAborted: true,
+              };
+            }
             totalInplaceRetries++;
             continue; // retry in-place on this model!
           }
@@ -3365,11 +3857,19 @@ export class PipelineOrchestrator {
         //   forced=false -> first-write-wins bind of a fresh session
         //   forced=true  -> rebind after a FORCED failover move (bound pair breaker
         //                   OPEN/SUSPECT, expired window, or stale prefix).
-        if (opts.sessionId && selection.bind) {
+        if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
           if (selection.bind.forced) {
-            this.sessionManager.rebindCredential(opts.sessionId, selection.bind.keyHashPrefix);
+            this.sessionManager.rebindCredential(
+              opts.sessionId,
+              selection.bind.keyHashPrefix,
+              opts.sessionKeyId
+            );
           } else {
-            this.sessionManager.bindCredential(opts.sessionId, selection.bind.keyHashPrefix);
+            this.sessionManager.bindCredential(
+              opts.sessionId,
+              selection.bind.keyHashPrefix,
+              opts.sessionKeyId
+            );
           }
         }
         // The provider published its real wire body through the capture sink
@@ -3384,6 +3884,7 @@ export class PipelineOrchestrator {
           failoverAttempts,
           failoverPath,
           inplaceRetries: totalInplaceRetries,
+          structuralSkips,
           servedCredentialPrefix: credentialPrefix,
           timing:
             firstChunkAt !== undefined && streamEndAt !== undefined
@@ -3411,6 +3912,7 @@ export class PipelineOrchestrator {
       failoverAttempts,
       failoverPath,
       inplaceRetries: totalInplaceRetries,
+      structuralSkips,
       lastError: lastError || new Error(`No available models for ${label ?? `tier '${tier}'`}`),
     };
   }

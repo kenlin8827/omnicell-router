@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { performance } from 'node:perf_hooks';
 import type { ModelRegistration } from '../../src/config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../src/ir/types.js';
+import { planCacheMarkers } from '../../src/ir/cache-markers.js';
 import {
   chatRequestToIR,
   chatResponseToIR,
@@ -263,6 +264,40 @@ describe('canonical IR conformance', () => {
       } as CanonicalRequest, model),
       (error: unknown) => error instanceof IrUnsupportedError && error.code === 'tool_call_id',
     );
+  });
+
+  it('derives an absent tool-call item id from the correlation id instead of crashing', () => {
+    // `tool_call.id` is OPTIONAL in canonical state while `responsesToolItemId` indexes
+    // it, so a call carrying only a `callId` (a chat client that omitted
+    // `tool_calls[].id`) died with `undefined is not an object` — a 500 out of a
+    // malformed-but-parseable body instead of a verdict. The item id now comes from the
+    // one anchor the pair already shares, which is also what keeps the render
+    // byte-stable: a client resending its history must not lose the cached prefix.
+    const payload = (call: Record<string, unknown>) => canonicalToResponsesPayload({
+      model: 'auto', stream: false,
+      input: [
+        { type: 'message', role: 'user', content: [userText('go').content[0]] },
+        call,
+      ],
+    } as CanonicalRequest, model);
+    const derived = (payload({ type: 'tool_call', callId: 'call_1', name: 'read', arguments: '{}' })
+      .input as Record<string, unknown>[])[1];
+    assert.equal(derived.id, 'fc_call_1');
+    assert.equal(derived.call_id, 'call_1');
+    assert.deepEqual(
+      payload({ type: 'tool_call', callId: 'call_1', name: 'read', arguments: '{}' }).input,
+      payload({ type: 'tool_call', callId: 'call_1', name: 'read', arguments: '{}' }).input,
+    );
+    // Neither slot named: the same verdict the sibling tool-RESULT shape answers.
+    for (const call of [
+      { type: 'tool_call', name: 'read', arguments: '{}' },
+      { type: 'tool_call', id: '', callId: '', name: 'read', arguments: '{}' },
+    ]) {
+      assert.throws(
+        () => payload(call as Record<string, unknown>),
+        (error: unknown) => error instanceof IrUnsupportedError && error.code === 'tool_call_id',
+      );
+    }
   });
 
   it('names an id-less tool call on every path so the client can answer it', () => {
@@ -720,15 +755,29 @@ describe('canonical IR conformance', () => {
     }];
     const anthropic = canonicalToAnthropicPayload({ model: 'auto', stream: false, input: cachedInput }, model);
     assert.deepEqual(anthropic.messages[0].content[0].cache_control, { type: 'ephemeral' });
-    assert.throws(() => canonicalToGooglePayload({ model: 'auto', stream: false, input: cachedInput }, model), /Item-level cache breakpoints/);
-    assert.throws(() => canonicalToResponsesPayload({ model: 'auto', stream: false, input: cachedInput }, model), /Item-level cache breakpoints/);
+    // ADR-0053: Gemini has no marker field but caches the stable prefix implicitly, so the
+    // marker is ABSORBED (dropped without changing a byte) and counted, never refused — a
+    // refusal here would cost the client the whole request to protect a hint the wire
+    // satisfies anyway. Byte-identity is pinned in tests/ir/cache-absorb.
+    const plannerRequest: CanonicalRequest = { model: 'auto', stream: false, input: cachedInput };
+    assert.equal(planCacheMarkers(plannerRequest, 'google-gemini').absorbed, 1);
+    const google = canonicalToGooglePayload(plannerRequest, model);
+    assert.equal(JSON.stringify(google).includes('cache'), false);
+    // ADR-0052: an item-level marker is expressible on Responses (the item slot), so it maps
+    // instead of being refused. The SPECIFIC marker tests live in tests/ir/responses-cache.
+    const responses = canonicalToResponsesPayload({ model: 'auto', stream: false, input: cachedInput }, model);
+    assert.deepEqual((responses.input as any[])[0].prompt_cache_breakpoint, { mode: 'explicit' });
     assert.throws(() => canonicalToAnthropicPayload({
       model: 'auto', stream: false, input: [userText('x')], cache: { key: 'shared' },
     }, model), /cache\.key/);
-    assert.throws(() => canonicalToResponsesPayload({
+    // ADR-0053: a breakpoint ON A TOOL DEFINITION has no carrier item to ride on Responses and
+    // Responses caches the stable prefix automatically, so the marker is absorbed there.
+    const cachedTool: CanonicalRequest = {
       model: 'auto', stream: false, input: [userText('x')],
       tools: [{ type: 'function', function: { name: 'f', parameters: {}, cache: { type: 'ephemeral' } } }],
-    }, model), /Tool cache breakpoints/);
+    };
+    assert.equal(planCacheMarkers(cachedTool, 'openai-responses').absorbed, 1);
+    assert.equal(planCacheMarkers(cachedTool, 'anthropic-messages').absorbed, 0);
   });
 
   it('keeps Chat stream_options at the northbound boundary on a Responses upstream', () => {
@@ -759,5 +808,27 @@ describe('canonical IR conformance', () => {
     assert.ok(terminal.some((event) => event.type === 'response.completed'));
     assert.ok(elapsed < 5000, `conversion took ${elapsed.toFixed(1)}ms`);
     assert.ok(heapDelta < 256 * 1024 * 1024, `heap grew by ${(heapDelta / 1024 / 1024).toFixed(1)}MiB`);
+  });
+
+  it('re-encodes a failed tool result in band on Responses and Chat (ADR-0054 §1)', () => {
+    // `tool_result_error` used to refuse 96 production requests on openai-responses.
+    // The status is not lost: it rides the rendered output as the single-sourced
+    // marker, exactly as the chat wires already did (ir/adapters/tool-error.ts).
+    const input: InputItem[] = [
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'run it' }] },
+      { type: 'tool_call', id: 'call_1', callId: 'call_1', name: 'read_file', arguments: '{}' },
+      { type: 'tool_result', callId: 'call_1', isError: true, content: [{ type: 'text', text: 'ENOENT' }] },
+    ];
+    const request: CanonicalRequest = { model: 'auto', stream: false, input };
+
+    const wire = canonicalToResponsesPayload(request, 'upstream') as unknown as {
+      input: Array<Record<string, unknown>>;
+    };
+    const output = wire.input.find((item) => item.type === 'function_call_output');
+    assert.ok(output, 'the tool output survived');
+    assert.equal(output.output, '[tool error] ENOENT');
+
+    const chat = irToChatRequest(request, 'upstream');
+    assert.equal(chat.messages.at(-1)?.content, '[tool error] ENOENT');
   });
 });

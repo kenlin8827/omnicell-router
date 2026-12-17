@@ -92,7 +92,7 @@ export interface ProbeResult {
    * mismatch). Key + mount are proven alive, so a provider-level test may
    * rotate to the next candidate model. */
   modelScoped?: boolean;
-  /** --- machine limbs of a failed probe (the console composes the display) --- */
+  /** --- machine fields of a failed probe (the console composes the display) --- */
   /** Upstream HTTP status, present iff the request reached an HTTP server. */
   httpStatus?: number;
   /** Category classification of the failure (see ProbeHintCode) — a label,

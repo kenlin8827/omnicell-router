@@ -1,9 +1,11 @@
+import { anthropicCacheOf as cacheOf } from '../cache-markers.js';
 import crypto from 'node:crypto';
 import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_LADDER, EFFORT_TO_BUDGET, type ReasoningEffort } from '../../types/router.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { CLEAR_AT_NEXT_USER_MESSAGE, planSystemPlacement, systemItemCache, systemPlacementFor } from '../system-placement.js';
 import type {
   CacheBreakpoint,
   CanonicalRequest,
@@ -33,18 +35,6 @@ function record(value: unknown): Wire {
 
 function fail(code: string, message: string): never {
   throw new IrUnsupportedError(code, message, PROTOCOL);
-}
-
-function cacheOf(raw: unknown): CacheBreakpoint | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const value = record(raw);
-  const ttl = typeof value.ttl === 'string' ? value.ttl : undefined;
-  // Reserve `raw` strictly for Responses opaque prompt_cache_breakpoint objects
-  // so Anthropic cache_control never leaks across carriers.
-  if (typeof value.type === 'string') {
-    return { type: value.type, ...(ttl ? { ttl } : {}) };
-  }
-  return { raw: value };
 }
 
 function cacheToWire(cache: CacheBreakpoint | undefined): Wire | undefined {
@@ -194,16 +184,21 @@ function partToWire(part: ContentPart): Wire {
   fail('content_part', `Anthropic cannot carry ${part.type} content.`);
 }
 
-function itemsFromMessage(role: Extract<Role, 'user' | 'assistant' | 'system' | 'developer'>, rawContent: unknown): InputItem[] {
+function itemsFromMessage(
+  role: Extract<Role, 'user' | 'assistant' | 'system' | 'developer'>,
+  rawContent: unknown,
+  clearAt?: 'next_user_message',
+): InputItem[] {
+  const scope = clearAt ? { clearAt } : {};
   if (typeof rawContent === 'string') {
-    return [{ type: 'message', role, content: rawContent ? [{ type: 'text', text: rawContent }] : [] }];
+    return [{ type: 'message', role, content: rawContent ? [{ type: 'text', text: rawContent }] : [], ...scope }];
   }
   const blocks = Array.isArray(rawContent) ? rawContent : [];
   const items: InputItem[] = [];
   let messageParts: ContentPart[] = [];
   const flush = (): void => {
     if (!messageParts.length) return;
-    items.push({ type: 'message', role, content: messageParts });
+    items.push({ type: 'message', role, content: messageParts, ...scope });
     messageParts = [];
   };
   for (const raw of blocks) {
@@ -249,7 +244,7 @@ function itemsFromMessage(role: Extract<Role, 'user' | 'assistant' | 'system' | 
     messageParts.push(partFromWire(block));
   }
   flush();
-  if (!items.length) items.push({ type: 'message', role, content: [] });
+  if (!items.length) items.push({ type: 'message', role, content: [], ...scope });
   return items;
 }
 
@@ -277,6 +272,22 @@ function systemToIR(system: unknown): {
   };
 }
 
+/**
+ * The vendor scopes a turn-bound instruction with `clear_at`. Claude Code writes it
+ * on the MESSAGE (`{role:"system",content:[…],clear_at:"next_user_message"}`, seen in
+ * its bundle), while its own 400 grammar reports the field under
+ * `messages.N.content.M` as well (`/^messages\.\d+(?:\.content\.\d+)?\.clear_at:/`),
+ * so a block-level declaration scopes the message too. Any other value — `"next_turn"`,
+ * a number — is treated as ABSENT rather than guessed: an unknown scope is not a known
+ * one, and the safe reading of an unrecognised value is the vendor default (the
+ * instruction stands until the conversation ends).
+ */
+function readClearAt(message: Record<string, unknown>): 'next_user_message' | undefined {
+  if (message.clear_at === CLEAR_AT_NEXT_USER_MESSAGE) return CLEAR_AT_NEXT_USER_MESSAGE;
+  const blocks = Array.isArray(message.content) ? message.content : [];
+  return blocks.some((raw) => record(raw).clear_at === CLEAR_AT_NEXT_USER_MESSAGE) ? CLEAR_AT_NEXT_USER_MESSAGE : undefined;
+}
+
 /** Anthropic Messages request → Canonical IR. No Chat-shaped intermediate. */
 export function anthropicRequestToIR(body: unknown): CanonicalRequest {
   const req = record(body);
@@ -289,7 +300,7 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
     if (message.role !== 'user' && message.role !== 'assistant' && message.role !== 'system' && message.role !== 'developer') {
       fail('role', `Invalid Anthropic role: ${String(message.role)}.`);
     }
-    input.push(...itemsFromMessage(message.role, message.content));
+    input.push(...itemsFromMessage(message.role, message.content, readClearAt(message)));
   }
   const system = systemToIR(req.system);
   const tools = Array.isArray(req.tools) ? req.tools.map((raw): ToolDef => {
@@ -412,12 +423,45 @@ function reasoningToWire(item: Extract<InputItem, { type: 'reasoning' }>): Wire 
 }
 
 /** Canonical IR → Anthropic Messages request. */
-export function canonicalToAnthropicPayload(ir: CanonicalRequest, model: ModelRegistration): Wire {
+export function canonicalToAnthropicPayload(
+  ir: CanonicalRequest,
+  model: ModelRegistration,
+  compatibility?: ModelRegistration['compatibility'],
+): Wire {
   assertCanonicalRequestSupported(ir, PROTOCOL);
   const messages: Wire[] = [];
+  // Only items BEFORE the first user turn belong in the top-level `system` field. An
+  // instruction the client sent later is a per-turn instruction and the Messages wire
+  // carries it at that position; relocating it into `system` would promote a scoped rule
+  // to a permanent one, and `clear_at` says the rule is meant to expire.
+  // `foldMidConversationSystem` is the operator's declared opt-out for a host behind
+  // this wire that rejects a mid-conversation `system` turn.
+  const foldMidSystem = systemPlacementFor('anthropic-messages', compatibility) === 'fold';
+  const systemPlan = planSystemPlacement(ir.input);
+  const systemMessages = foldMidSystem ? [...systemPlan.leading, ...systemPlan.midConversation] : systemPlan.leading;
   for (const item of ir.input) {
     if (item.type === 'message') {
-      if (item.role === 'system' || item.role === 'developer') continue;
+      if (item.role === 'system' || item.role === 'developer') {
+        if (systemPlan.expired.includes(item) || foldMidSystem || !systemPlan.midConversation.includes(item)) continue;
+        const blocks = item.content.map((part) => {
+          if (part.type !== 'text') fail('system_part', 'Anthropic system prompts carry text only.');
+          return partToWire(part);
+        });
+        if (!blocks.length) continue;
+        const wireCache = cacheToWire(item.cache);
+        if (wireCache) {
+          const last = blocks[blocks.length - 1]!;
+          if (last.cache_control) fail('cache_item_breakpoint', 'Message and final-part cache breakpoints cannot be merged.');
+          last.cache_control = wireCache;
+        }
+        // Never merged into a neighbouring turn: a system item is its own message.
+        messages.push({
+          role: 'system',
+          content: blocks,
+          ...(item.clearAt ? { clear_at: item.clearAt } : {}),
+        });
+        continue;
+      }
       const blocks = item.content.map((part) => partToWire(part));
       if (item.cache) {
         const last = blocks.at(-1);
@@ -458,11 +502,9 @@ export function canonicalToAnthropicPayload(ir: CanonicalRequest, model: ModelRe
     }
     fail('input_item', 'Anthropic cannot resolve item references or foreign extension items.');
   }
-  const systemMessages = ir.input.filter((item): item is Extract<InputItem, { type: 'message' }> =>
-    item.type === 'message' && (item.role === 'system' || item.role === 'developer'));
-  const systemText = [ir.instructions, ...systemMessages.map((item) => item.type === 'message'
-    ? item.content.map((part) => part.type === 'text' ? part.text : fail('system_part', 'Anthropic system prompts carry text only.')).join('\n\n')
-    : '')].filter(Boolean).join('\n\n');
+  const systemText = [ir.instructions, ...systemMessages.map((item) => item.content
+    .map((part) => part.type === 'text' ? part.text : fail('system_part', 'Anthropic system prompts carry text only.'))
+    .join('\n\n'))].filter(Boolean).join('\n\n');
   const declaredCache = (() => {
     for (const item of systemMessages) {
       if (item.cache) return item.cache;
@@ -484,9 +526,32 @@ export function canonicalToAnthropicPayload(ir: CanonicalRequest, model: ModelRe
     ? vendorCache as CacheBreakpoint
     : undefined);
   const systemWire = cacheToWire(systemCache);
+  // `clear_at` on a PROMPT-LEVEL instruction is rare but expressible: the top-level
+  // `system` array carries the scope per entry. Folding it away would be a silent drop.
+  const expiringLeading = systemMessages.some((item) => item.clearAt !== undefined);
+  const leadingEntries = (): Wire[] => [
+    ...(ir.instructions ? [{ type: 'text', text: ir.instructions }] : []),
+    ...systemMessages.map((item) => {
+      const text = item.content
+        .map((part) => part.type === 'text' ? part.text : fail('system_part', 'Anthropic system prompts carry text only.'))
+        .join('\n\n');
+      const cache = cacheToWire(systemItemCache(item));
+      return {
+        type: 'text',
+        text,
+        ...(cache ? { cache_control: cache } : {}),
+        ...(item.clearAt ? { clear_at: item.clearAt } : {}),
+      };
+    }),
+  ];
   const system = replayOriginal
     ? originalBlocks.map((block) => ({ ...block }))
-    : systemText
+    : expiringLeading
+      // A leading instruction that declares `clear_at` cannot be joined into one block:
+      // the scope belongs to that entry, and a joined block would make a turn-scoped rule
+      // permanent. Emit one top-level entry per source so each keeps its own scope.
+      ? leadingEntries()
+      : systemText
       // Never invent a cache breakpoint the client did not declare.
       ? [{ type: 'text', text: systemText, ...(systemWire ? { cache_control: systemWire } : {}) }]
       : undefined;
@@ -555,7 +620,8 @@ export function canonicalToAnthropicPayload(ir: CanonicalRequest, model: ModelRe
   };
 }
 
-function usageFromWire(raw: unknown): Usage {
+function usageFromWire(raw: unknown): Usage | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const usage = record(raw);
   const cached = usage.cache_read_input_tokens ?? 0;
   const write = usage.cache_creation_input_tokens ?? 0;
@@ -612,7 +678,7 @@ export function anthropicResponseToIR(data: unknown): CanonicalResponse {
     status: reason === 'length' || reason === 'content_filter' ? 'incomplete' : 'completed',
     reason,
     output,
-    usage: usageFromWire(body.usage),
+    ...(body.usage ? { usage: usageFromWire(body.usage) } : {}),
     vendor: { anthropic: { stopReason: body.stop_reason ?? null, stopSequence: body.stop_sequence ?? null } },
   };
 }
@@ -625,6 +691,16 @@ function stopReasonOf(response: CanonicalResponse): string {
   if (response.reason === 'content_filter') return 'refusal';
   return 'end_turn';
 }
+
+/**
+ * Anthropic's opening `usage` is a PLACEHOLDER, not a measurement: the carrier itself streams
+ * `{input_tokens: 0, output_tokens: 0}` on `message_start` and the real numbers on
+ * `message_delta`. The field is REQUIRED there, so a gateway that omits it makes the client
+ * SDK dereference `event.usage.output_tokens` on `undefined` — a thrown stream, not a missing
+ * optional detail. Used only when the upstream reported nothing, so the cache counters stay
+ * absent (`usageToAnthropic` emits them only when defined) and no zero is claimed for them.
+ */
+const OPENING_USAGE: Usage = { inputTokens: 0, outputTokens: 0 };
 
 function usageToAnthropic(usage: Usage, opening = false): Wire {
   const cached = usage.cachedInputTokens ?? 0;
@@ -674,6 +750,11 @@ export function canonicalToAnthropicResponse(response: CanonicalResponse, model:
         name: item.name,
         input: toolArgumentsToWire(item.arguments),
       });
+    } else if (item.type === 'compaction') {
+      // ADR-0050 §7: first-class compaction is a compile-time obligation — this
+      // arm is unreachable in practice (validation rejects compaction for
+      // foreign carriers first) but names the refusal here too.
+      fail('output_item', 'Responses context compaction cannot be rendered on Anthropic output.');
     } else if (item.protocol === PROTOCOL) {
       content.push(record(item.payload));
     } else {
@@ -689,7 +770,10 @@ export function canonicalToAnthropicResponse(response: CanonicalResponse, model:
     content,
     stop_reason: stopReasonOf(response),
     stop_sequence: response.vendor?.anthropic?.stopSequence ?? null,
-    usage: usageToAnthropic(response.usage),
+    // Required by the carrier: absence crashes the SDK, so an upstream that reported no usage
+    // yields the protocol's own zeroed opening object (ADR-0050 §2.5 scopes "omit" to carriers
+    // where the field is optional).
+    usage: usageToAnthropic(response.usage ?? OPENING_USAGE),
   };
 }
 
@@ -697,7 +781,7 @@ export function canonicalToAnthropicResponse(response: CanonicalResponse, model:
 export class AnthropicMessagesEventEncoder {
   private id = `msg_${crypto.randomBytes(12).toString('hex')}`;
   private model = '';
-  private usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  private usage: Usage | undefined;
   private started = false;
   private terminal = false;
   private sawToolCall = false;
@@ -803,7 +887,7 @@ export class AnthropicMessagesEventEncoder {
           : event.type === 'response.incomplete' ? 'incomplete' : 'failed',
         ...(effectiveReason ? { reason: effectiveReason } : {}),
         ...(event.type === 'response.failed' && event.error ? { error: event.error } : {}),
-        output: [], usage: this.usage,
+        output: [], ...(this.usage ? { usage: this.usage } : {}),
       };
       if (event.type === 'response.failed') {
         return [{
@@ -822,7 +906,8 @@ export class AnthropicMessagesEventEncoder {
         {
           type: 'message_delta',
           delta: { stop_reason: stopReasonOf(response), stop_sequence: response.vendor?.anthropic?.stopSequence ?? null },
-          usage: usageToAnthropic(response.usage),
+          // `MessageDeltaUsage` requires `output_tokens`; see OPENING_USAGE.
+          usage: usageToAnthropic(response.usage ?? OPENING_USAGE),
         },
         { type: 'message_stop' },
       ];
@@ -842,7 +927,10 @@ export class AnthropicMessagesEventEncoder {
       type: 'message_start',
       message: {
         id: this.id, type: 'message', role: 'assistant', model: this.model,
-        content: [], stop_reason: null, stop_sequence: null, usage: usageToAnthropic(this.usage, true),
+        content: [], stop_reason: null, stop_sequence: null,
+        // Required by `Message.usage`; held until `response.usage` arrives so a native
+        // Anthropic upstream still carries `cache_read_input_tokens` here.
+        usage: usageToAnthropic(this.usage ?? OPENING_USAGE, true),
       },
     }];
   }
@@ -877,3 +965,34 @@ function reasoningStart(item: Extract<OutputItem, { type: 'reasoning' }>): Wire 
 }
 
 export { usageFromWire as anthropicUsageFromWire };
+
+/**
+ * The beta that authorizes an instruction AFTER the first user turn on the Messages wire.
+ * Same token Claude Code 2.1.325 sends when it uses the feature (verified in the binary:
+ * `mid_conversation_system` -> this literal).
+ */
+export const MID_CONVERSATION_SYSTEM_BETA = 'mid-conversation-system-2026-04-07';
+
+/**
+ * The beta that authorizes `clear_at` on a system entry — the expiry half of the same
+ * feature (Claude Code 2.1.325 maps `mid_conversation_system_clear_at` to this literal).
+ */
+export const MID_CONVERSATION_SYSTEM_CLEAR_AT_BETA = 'mid-conversation-system-clear-at-2026-08-21';
+
+/**
+ * The `anthropic-beta` tokens this payload needs, read from the payload itself and never
+ * from a config table: a standalone `system` turn inside `messages` needs the
+ * mid-conversation beta, and any `clear_at` scope needs its expiry beta on top. Declaring
+ * them per request rather than on every call this wire makes keeps a request that carries
+ * neither from sending a token an Anthropic-compatible mirror may not recognize.
+ */
+export function requiredBetaTokens(payload: Record<string, any>): string[] {
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const scopes = [...messages, ...(Array.isArray(payload.system) ? payload.system : [])];
+  const betas: string[] = [];
+  if (messages.some((message) => message?.role === 'system') || scopes.some((entry) => entry?.clear_at)) {
+    betas.push(MID_CONVERSATION_SYSTEM_BETA);
+  }
+  if (scopes.some((entry) => entry?.clear_at)) betas.push(MID_CONVERSATION_SYSTEM_CLEAR_AT_BETA);
+  return betas;
+}

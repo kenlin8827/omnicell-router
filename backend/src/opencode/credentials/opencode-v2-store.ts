@@ -105,7 +105,7 @@ const BODIES = {
 
 // Sent secrets < 8 chars are not secrets (maskSecret already exposes 4),
 // and the floor keeps short non-secret body values (labels/flags) from
-// over-redacting the diagnostic limb.
+// over-redacting the diagnostic detail.
 const REDACT_MIN_LEN = 8;
 
 /**
@@ -1059,7 +1059,7 @@ export class OpencodeV2Store implements CredentialStore {
       // Redact any request-body secret the upstream echoed back BEFORE the
       // 200-char cut — truncating first would let an echo starting near the
       // boundary re-expose key characters (security review, runtime-proven).
-      // The method/route/status diagnostic limbs survive (Decision 1 risk limb).
+      // The method/route/status diagnostic details survive (Decision 1 risk branch).
       throw new Error(`${method} ${route} -> HTTP ${res.status}: ${redactBodySecrets(text, body).slice(0, 200)}`);
     }
     if (!text) return undefined; // 2xx empty body = accepted

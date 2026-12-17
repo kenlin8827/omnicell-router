@@ -399,7 +399,7 @@ export class CircuitBreaker {
     }
   }
 
-  /** Full-recovery close: ladder + window re-armed empty, as today. */
+  /** Full-recovery close: ladder + window reset empty, as today. */
   private closeAfterRecovery(): void {
     this.state = 'CLOSED';
     this.consecutiveFailures = 0;
@@ -413,7 +413,7 @@ export class CircuitBreaker {
     this.category = undefined;
     this.cooldownUntil = 0;
     this.trippedAt = 0;
-    // Re-arm the sliding window EMPTY (same as manual reset): stale failures
+    // Reset the sliding window EMPTY (same as manual reset): stale failures
     // from the outage would otherwise let one transient blip push the rate
     // back over the threshold right after recovery ("fixed, then instantly
     // broken again"). The canary's own success needs no slot — it is proven.
@@ -783,7 +783,7 @@ export class CircuitBreaker {
     // HALF_OPEN are recordSuccess/recordFailure, which the gate would never let
     // happen. Refresh the whole trial batch on restore (probes AND successes,
     // spec rule #10): worst case one extra canary round. The maxWaitMs clock
-    // re-arms from now too — the downtime must not consume the wait budget.
+    // re-activates from now too — the downtime must not consume the wait budget.
     this.halfOpenProbes = rec.state === 'HALF_OPEN' ? 0 : rec.halfOpenProbes;
     this.halfOpenSuccesses = rec.state === 'HALF_OPEN' ? 0 : rec.halfOpenSuccesses;
     this.halfOpenEnteredAt = rec.state === 'HALF_OPEN' ? this.nowFn() : rec.halfOpenEnteredAt;

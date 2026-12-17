@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Gauge, RefreshCw, ArrowDown, ArrowUp, Search, Inbox, Activity, Eraser, RotateCcw } from 'lucide-react';
 import {
@@ -21,7 +22,7 @@ import { FONT_MONO } from '../lib/fonts';
  *   inbound  = client API key hit its `apiKeys[].limits` window (429 / grace)
  *   outbound = an credential credential hit its `credentials:` overlay window
  *              (candidate skip / policy force / spread shaping)
- * plus the live window snapshot (headroom per armed constraint). The ledger
+ * plus the live window snapshot (headroom per choiceed constraint). The ledger
  * is a bounded ring durably mirrored in traces.db (backend
  * ratelimit/event-log.ts) — it survives restarts via boot replay, while the
  * counting windows themselves stay memory-only.
@@ -476,7 +477,7 @@ export const RateLimitPage: React.FC = () => {
                           <div
                             style={{
                               height: '100%',
-                              width: `${Math.round(ratio * 100)}%`,
+                              width: `${progressPercent(Math.round(ratio * 100)) ?? 0}%`,
                               background: full ? '#ef4444' : ratio > 0.8 ? 'var(--accent-amber)' : 'var(--accent)',
                             }}
                           />

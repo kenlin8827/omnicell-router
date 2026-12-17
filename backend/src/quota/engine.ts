@@ -533,7 +533,7 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
       outcome = { ok: false, reason };
       http = { url: entryId, ok: false, error: reason, detail: `adapter threw: ${failureCause(err)}` };
     }
-    // Any 429 from any probe (DSL or adapter) arms the engine-level global
+    // Any 429 from any probe (DSL or adapter) activates the engine-level global
     // backoff — adapters report it as a plain status failure, so lift it here.
     if (http?.status === 429) rateLimited = true;
   } else {

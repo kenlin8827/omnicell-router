@@ -248,3 +248,37 @@ Amended 2026-11-29 (local models console): **a destructive row action is refused
 - The 503 `local_run_inactive` answer is not counted (ADR-0046 §2): the
   decorator releases the in-flight gauge and records neither a request nor an
   error, so a stopped model does not inflate the Run Monitor's error count.
+
+### Amendment 2026-12-15 — host pressure and model contribution
+
+The reader-driven machine sampler may expose Linux process ancestry and RSS.
+The primary console bars use ONE scope: the execution host and its visible GPUs.
+Before launch they project current host usage plus the new model budget, assuming
+existing tasks remain. While a run is live they show measured host usage without
+adding the budget again. Missing or stale baselines and missing increments make
+the projection unknown, never a model-only number against a host denominator.
+Linux RAM pressure uses total minus MemAvailable, excluding reclaimable cache.
+
+A collapsed model-contribution section attributes GPU process readings to the
+selected run's root, descendants and declared sidecars. Process RAM is combined
+RSS, not unique physical memory. Readings older than 30 seconds or before the run
+began are unavailable. Missing attribution stays null; it never prevents host
+readings from being shown. No engine-specific UI branch is required.
+
+The estimate card and live card are mutually exclusive in one console slot.
+A starting/ready/stopping run overrides launch-form previews, even when the
+operator changes engine selection. Plan headlines and errors are rendered only
+before a run; the live card contains measured host occupancy progress bars.
+
+RAM/VRAM occupancy bars share engine-neutral thresholds: below 75 percent is
+green, 75 through below 90 is amber, and 90 or more is red. Unknown/invalid
+ratios remain neutral and omit numeric ARIA progress. Both estimated and live
+resource cards use these thresholds; the live heading is shortened accordingly.
+
+The launcher and Run Monitor share ResourceProgress. Its width and ARIA value
+come from occupied bytes divided by total capacity, never compute utilization
+or a normalized sum of attributed processes. Attribution remains a separate
+legend. The danger color uses the declared theme token accent-rose; an undefined
+CSS variable previously made high-pressure fills transparent. Unknown readings
+omit numeric progress, while real zero remains zero. Browser checks cover both
+themes, threshold boundaries, over-capacity and the 22.2/24 GiB regression.

@@ -592,7 +592,7 @@ export function emitUpstreamRequest(args: {
   /** Optional pre-minted exchangeId to share with the response event. */
   exchangeId?: string;
   proxy?: string;
-  /** Non-default call label (e.g. 'l2-decision') so UI/log can tell the exchange apart. */
+  /** Non-default call label (e.g. 'judge') so UI/log can tell the exchange apart. */
   purpose?: CaptureEvent['purpose'];
   /** Write-time turn identity of the owning request. */
   turn?: TurnIdentity;
@@ -664,7 +664,7 @@ export function emitUpstreamResponse(args: {
   exchangeId: string;
   routing?: CaptureEvent['routing'];
   error?: string;
-  /** Non-default call label (e.g. 'l2-decision') so UI/log can tell the exchange apart. */
+  /** Non-default call label (e.g. 'judge') so UI/log can tell the exchange apart. */
   purpose?: CaptureEvent['purpose'];
   /** Write-time turn identity of the owning request. */
   turn?: TurnIdentity;

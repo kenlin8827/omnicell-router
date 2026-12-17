@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Wallet, RefreshCw, Search, FileJson, Copy } from 'lucide-react';
 import {
@@ -184,7 +185,7 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
           <div
             style={{
               height: '100%',
-              width: `${Math.max(2, Math.min(100, pct))}%`,
+              width: `${progressPercent(pct) ?? 0}%`,
               borderRadius: '3px',
               background: pctColor(pct),
               transition: 'width 0.3s ease',

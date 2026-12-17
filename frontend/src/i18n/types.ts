@@ -65,6 +65,7 @@ export interface TranslationDict {
     kindVariant: string;
   };
   common: {
+    edit: string;
     loading: string;
     failed: string;
     saveFailed: string;
@@ -138,6 +139,8 @@ export interface TranslationDict {
     setupCollapse: string;
     setupExpand: string;
     temperatureLabel: string;
+    temperatureInherit: string;
+    temperatureDefaultHint: string;
     effortLabel: string;
     effortPlaceholder: string;
     promptPresetLabel: string;
@@ -155,6 +158,18 @@ export interface TranslationDict {
     stop: string;
     clear: string;
     clearConfirm: string;
+    /** Responses-only: compress the conversation via POST /v1/responses/compact. */
+    compact: string;
+    /** Button label while the compaction request is in flight. */
+    compactBusy: string;
+    /** Marker + toast: {before} input items → {after} compacted-window items. */
+    compactDone: string;
+    /** Toast when compaction fails; {error} carries the status/message. */
+    compactFailed: string;
+    /** Marker action: drop the compacted window and replay the full transcript. */
+    compactRestore: string;
+    /** Tooltip: what the action does and which wire supports it. */
+    compactTip: string;
     copyCurl: string;
     curlCopied: string;
     curlFailed: string;
@@ -211,6 +226,10 @@ export interface TranslationDict {
     toolChoiceRequired: string;
     toolChoiceNone: string;
     toolAutoRun: string;
+    toolRunPending: string;
+    toolClearPending: string;
+    toolMaxRounds: string;
+    toolMaxRoundsTip: string;
     toolSandboxReset: string;
     toolSandboxResetDone: string;
     toolSandboxHint: string;
@@ -265,9 +284,50 @@ export interface TranslationDict {
     revertConfirmTitle: string;
     /** `{count}` is the number of turns about to be dropped. */
     revertConfirmDesc: string;
+    /** Bubble action on a USER turn: un-send this prompt — it goes back into
+     *  the composer (offered even while its answer is generating). */
+    revertPrompt: string;
+    revertPromptConfirmTitle: string;
+    /** `{count}` is the number of completed turns after the prompt about to be
+     *  dropped; the prompt itself is recovered into the composer. */
+    revertPromptConfirmDesc: string;
+    /** Some attachments were elided before the store write, so they could not
+     *  be put back into the composer with the prompt text. */
+    revertPromptImageLost: string;
     /** Expanded-message header: copies the message TEXT (markdown source for an
      *  assistant reply, the typed text for a user turn). */
     copyMessageText: string;
+  };
+  /** Session replay sidecar (`components/SessionReplayDialog.tsx`): re-sends a
+   *  stored session's user prompts through the gateway one at a time. */
+  sessionReplay: {
+    /** Header button that opens the dialog. */
+    button: string;
+    title: string;
+    /** One paragraph: what is replayed, what is skipped, how turns are paced. */
+    hint: string;
+    sessionLabel: string;
+    pickSession: string;
+    keyLabel: string;
+    keyEmpty: string;
+    modelLabel: string;
+    protocolLabel: string;
+    /** No snapshot transcript exists for the session (plane off / predates it). */
+    noTranscript: string;
+    noPrompts: string;
+    /** `noTranscript`'s sibling: the snapshot is missing later turns. */
+    incomplete: string;
+    /** `{n}` = number of extracted user prompts. */
+    promptCount: string;
+    start: string;
+    /** Title of the new conversation the run opens; `{id}` = short source id. */
+    runTitle: string;
+    /** `{done}` / `{total}` completed turns while running. */
+    progress: string;
+    /** `{count}` = turns replayed. */
+    statusDone: string;
+    statusStopped: string;
+    statusFailed: string;
   };
   /** Decision wire tab (`POST /v1/systemone`): one state evaluated against
    *  typed questions, answered with values + probabilities. */
@@ -352,8 +412,7 @@ export interface TranslationDict {
     /** Nav label: the machine-wide OS proxy page (one slot; the target is the
      *  inbound ingress proxy or the Clash egress). */
     systemProxy: string;
-    /** Nav label: the local inference engine page (llama.cpp / Strata). */
-    /** Nav label: the local inference engines page (llama.cpp / Strata). */
+    /** Nav label: the local inference engines page. */
     localEngines: string;
     /** Nav label: the local-run launch console. */
     localRun: string;
@@ -446,20 +505,26 @@ export interface TranslationDict {
     tokensOut: string;
     tokensOutSub: string;
     rangeLabel: string;
-    range: { '1h': string; '24h': string; '7d': string };
+    range: { '5h': string; '24h': string; '7d': string };
     avgLatency: string;
     latencySub: string;
-    windowScope: string;
-    pipelineTitle: string;
-    pipelineBtn: string;
-    stage1: string;
-    stage1Desc: string;
-    stage2: string;
-    stage2Desc: string;
-    stage3: string;
-    stage3Desc: string;
-    stage4: string;
-    stage4Desc: string;
+    /** Trend-line aria label: interpolates the metric name via {metric}. */
+    trendAria: string;
+    /** Rate cards row (second KPI line): cache hit rate + degraded rate. */
+    cacheRate: string;
+    cacheRateSub: string;
+    degradedRate: string;
+    /** Interpolates {n} (degraded request count) via the plural-safe sub line. */
+    degradedRateSub: string;
+    noData: string;
+    tokenMixTitle: string;
+    tokenMixDesc: string;
+    tokenMixEmpty: string;
+    tokenMixCached: string;
+    tokenMixInput: string;
+    tokenMixOutput: string;
+    /** Interpolates {label} and {pct} for the per-segment native tooltip. */
+    tokenMixSegmentTip: string;
     clientsCardTitle: string;
     manage: string;
     hooked: string;
@@ -1432,9 +1497,30 @@ hiddenBadge: string;
     samples: string;
     thTokensCached: string;
     cacheHitRate: string;
+    /** Session token cell: label of the FIXED-prefix overhead advisory row. */
+    prefixShare: string;
+    /** Tooltip of that row: the estimated share, its KB size, the byte/token
+     *  caveat, and the CLIENT-side levers (the gateway forwards the prefix
+     *  unchanged). */
+    prefixShareTip: string;
+    /** Session row label: how many cache breakpoints the served wire absorbed
+     *  (dropped, never refused) over the traces that absorbed at least one. */
+    cacheAbsorbed: string;
+    /** Tooltip of that row: which traces absorbed, that the wire caches the same
+     *  prefix on its own, and that this row is the only place the drop is
+     *  visible (ADR-0053). */
+    cacheAbsorbedTip: string;
+    /** Session row label: non-text tool-result content parts replaced with
+     *  `[<kind> omitted]` placeholders by a text-only served tool slot. */
+    toolResultDegraded: string;
+    /** Tooltip of that row: that the call/result pair survived while the
+     *  attachment did not reach the model (ADR-0054 §4). */
+    toolResultDegradedTip: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;
+    /** Cost cell/column qualifier when only a subset of turns had a published price. */
+    costPriced: string;
     costUnknownTip: string;
     requestsTitle: string;
     /** Session-detail summary label: the per-model cost split (multi-model only). */
@@ -1529,6 +1615,12 @@ hiddenBadge: string;
     outboundStreamTip: string;
     /** Protocol-map tooltip (inbound surface → outbound wireKind). */
     protocolTip: string;
+    /**
+     * Model cell: members the pool stood down BEFORE dialing, because the
+     * request could not be encoded on their outbound wire (ADR-0033
+     * amendment). Absent from the trace when every member was dialable.
+     */
+    structuralSkipTip: string;
     /** Summary-card row: first request's protocol + transport map. */
     firstRequestTip: string;
     firstRequestLabel: string;
@@ -1538,7 +1630,7 @@ hiddenBadge: string;
      *  five author names, and the prefix marking a gateway-decided level. */
     thinkSource: string;
     thinkSrcClient: string;
-    thinkSrcL2Decision: string;
+    thinkSrcJudge: string;
     thinkSrcEntry: string;
     thinkSrcDirective: string;
     thinkSrcDefault: string;
@@ -1566,6 +1658,14 @@ hiddenBadge: string;
     entryModeComboHint: string;
     /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
     tierAll: string;
+    daysAll: string;
+    daysToday: string;
+    days7: string;
+    days30: string;
+    daysAllTip: string;
+    daysTodayTip: string;
+    days7Tip: string;
+    days30Tip: string;
     thSwitches: string;
     thTurns: string;
     /** Tooltip: turns = distinct user prompts; tool-loop requests excluded */
@@ -1577,6 +1677,7 @@ hiddenBadge: string;
     switchHint: string;
     switchFirst: string;
     switchRatchet: string;
+    switchReset: string;
     switchFallback: string;
     switchPlain: string;
     switchEmpty: string;
@@ -1585,6 +1686,10 @@ hiddenBadge: string;
     /** Legend beside the shared provider chip: rows below omit that prefix. */
     switchPrefixLegend: string;
     filterPlaceholder: string;
+    /** Body-layout toggle: the sessions table vs one card per session. */
+    viewModeLabel: string;
+    viewModeList: string;
+    viewModeCards: string;
     apiKeyAll: string;
     /** Client-family selector: the "all clients" entry. */
     clientAll: string;
@@ -1592,11 +1697,24 @@ hiddenBadge: string;
     clientOther: string;
     hideInternal: string;
     hideInternalTip: string;
-    /** Toggle: hide sessions that carry a single request (client helper calls). */
+    /** Toggle: hide genuine single-exchange conversations. */
     hideOneShot: string;
     hideOneShotTip: string;
+    /** Toggle: list root conversations only, folding subagent branches. */
+    hideSubagents: string;
+    hideSubagentsTip: string;
+    /** Toggle: keep only sessions that own at least one subagent branch. */
+    hasChildren: string;
+    hasChildrenTip: string;
+    /** Branch caret labels on a parent row with subagent children. */
+    branchExpand: string;
+    branchCollapse: string;
+    /** Table empty state while {@link hideSubagents} hides every visible root. */
+    emptySubagentsHidden: string;
     /** Table empty state while {@link hideOneShot} hides every visible row. */
     emptyOneShotHidden: string;
+    /** Table empty state while {@link hasChildren} filters out every row. */
+    emptyWithChildren: string;
     /** Row badge on an internal session, shown only while the filter is off. */
     internalBadge: string;
     /** Badge tooltip — the reserved `ocr-internal:` prefix explains the classification. */
@@ -1618,6 +1736,10 @@ hiddenBadge: string;
     copiedClientRef: string;
     /** Tooltip on the client conversation id under the gateway session id. */
     clientRefTooltip: string;
+    /** Chip on a subagent session row naming its parent conversation id. */
+    subagentChip: string;
+    /** Tooltip: the owning agent id and the full parent session id. */
+    subagentChipTip: string;
     thinkAutoTip: string;
     thinkClientTip: string;
     copyFailed: string;
@@ -1643,13 +1765,15 @@ hiddenBadge: string;
       directiveEffortUp: string;
       directiveEffortDown: string;
       directiveEffortSet: string;
-      l2SystemOne: string;
-      l2SystemOneUncalibrated: string;
+      judgeSystemOne: string;
+      judgeSystemOneUncalibrated: string;
       explicitModel: string;
       decisionModel: string;
       sessionEscalated: string;
       sessionRatchet: string;
+      sessionRatchetReset: string;
       sessionPreserved: string;
+      sessionContinuation: string;
       sessionSticky: string;
       combo: string;
       cachedPrefix: string;
@@ -1753,7 +1877,7 @@ hiddenBadge: string;
     time7d: string;
     roleAll: string;
     roleServing: string;
-    roleL2Decision: string;
+    roleJudge: string;
     roleProbe: string;
     classAll: string;
     classQuota: string;
@@ -1933,7 +2057,7 @@ hiddenBadge: string;
     colSessions: string;
     colUpdated: string;
     source_human: string;
-    source_l2_confident: string;
+    source_judge_confident: string;
     effortDefault: string;
     noSnippet: string;
     copyPrompt: string;
@@ -2699,6 +2823,15 @@ hiddenBadge: string;
     warnIdeTruststoreReadonly: string;
     /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: string;
+    vscodeSecretTitle: string;
+    vscodeSecretDesc: string;
+    vscodeSecretStep1: string;
+    vscodeSecretStep2: string;
+    vscodeSecretStep3: string;
+    vscodeSecretNote: string;
+    vscodeSecretCopy: string;
+    vscodeSecretCopied: string;
+    vscodeSecretDone: string;
     contextWindow: string;
     ctxDefault: string;
     models: string;
@@ -2824,6 +2957,13 @@ hiddenBadge: string;
     otherAnthropicAuth: string;
     otherStep3: string;
     otherMore: string;
+    /** BrowserKitten unpacked-extension bridge: one manual Reload at
+     *  chrome://extensions finishes setup/teardown; errors for the adapter. */
+    bkReloadApplyNotice: string;
+    bkReloadRemoveNotice: string;
+    bkErrNotInstalled: string;
+    bkErrWriteFailed: string;
+    bkCopyExtensionsUrl: string;
   };
   settings: {
     title: string;
@@ -2832,8 +2972,12 @@ hiddenBadge: string;
     navNet: string;
     navCapture: string;
     navSnapshots: string;
-    navResponses: string;
     navWebAuth: string;
+    navGithub: string;
+    githubTitle: string;
+    githubHint: string;
+    githubTokenLabel: string;
+    githubTokenUnset: string;
     navMenu: string;
     menuTitle: string;
     menuStyleLabel: string;
@@ -2854,6 +2998,21 @@ hiddenBadge: string;
     host: string;
     hostAuthHint: string;
     hostAuthJump: string;
+    githubMirrorsTitle: string;
+    githubMirrors: string;
+    githubMirrorsHint: string;
+    githubMirrorsPlaceholder: string;
+    githubMirrorsPresets: string;
+    githubMirrorsEmpty: string;
+    githubMirrorsAdd: string;
+    githubMirrorsInvalid: string;
+    githubMirrorsMax: string;
+    githubMirrorsMoveUp: string;
+    githubMirrorsMoveDown: string;
+    githubMirrorsRemove: string;
+    githubMirrorsTest: string;
+    githubMirrorsTesting: string;
+    githubMirrorsProbeFail: string;
     capTitle: string;
     capEnable: string;
     capRetention: string;
@@ -2873,10 +3032,6 @@ hiddenBadge: string;
     snapMaxTurn: string;
     snapPrivacyHint: string;
     snapHotHint: string;
-    respTitle: string;
-    respPersistEnable: string;
-    respPersistHint: string;
-    respRestartHint: string;
     bodyLimits: string;
     capGatewayBytes: string;
     capAdminBytes: string;
@@ -2890,13 +3045,21 @@ hiddenBadge: string;
     sysoneProbeFail: string;
     navDefaults: string;
     defaultsTitle: string;
+    effortFallbackLabel: string;
+    effortFallbackDown: string;
+    effortFallbackUp: string;
+    effortFallbackNearest: string;
+    effortFallbackHintDown: string;
+    effortFallbackHintUp: string;
+    effortFallbackHintNearest: string;
+    effortFallbackScope: string;
     translationModelLabel: string;
     translationModelUnset: string;
     translationModelHint: string;
     probeBtn: string;
     probeOk: string;
     probeFail: string;
-    navRouteEntries: string;
+    routingTitle: string;
     reTitle: string;
     reEnable: string;
     reEnableHint: string;
@@ -2948,6 +3111,16 @@ hiddenBadge: string;
     waPasswordRequired: string;
     waMismatch: string;
     waTooShort: string;
+    /** Outbound client identity (gateway-level, every provider/wire). */
+    ciTitle: string;
+    ciHint: string;
+    ciStrip: string;
+    ciStripHint: string;
+    ciAppend: string;
+    ciAppendHint: string;
+    ciStripPlaceholder: string;
+    ciAppendPlaceholder: string;
+    ciNoFallback: string;
   };
   authLogin: {
     title: string;
@@ -3813,6 +3986,8 @@ hiddenBadge: string;
     noMatch: string;
     colName: string;
     colVersion: string;
+    apiVersionLabel: string;
+    apiVersionTip: string;
     colType: string;
     colWires: string;
     colStatus: string;
@@ -3847,6 +4022,8 @@ hiddenBadge: string;
     typeModelService: string;
     typeClientGateway: string;
     typeClientAdapter: string;
+    typeLocalEngine: string;
+    typeAll: string;
     settings: string;
     changelog: string;
     changelogTitle: string;
@@ -4312,12 +4489,13 @@ hiddenBadge: string;
     cavemanLevel: string;
   };
   auto: {
+    flowRoute: string;
+    flowRouteHint: string;
+    flowJudge: string;
+    flowJudgeHint: string;
+    flowFallback: string;
+    flowFallbackHint: string;
     title: string;
-    famAuto: string;
-    famLite: string;
-    famPlus: string;
-    famPro: string;
-    famUltra: string;
     modeTitle: string;
     modeSmart: string;
     modeCost: string;
@@ -4327,27 +4505,28 @@ hiddenBadge: string;
     costEscalationFallback: string;
     costEscalationNever: string;
     costEscalationHint: string;
-    layer2Title: string;
-    layer2Enable: string;
-    l2ModelLabel: string;
-    l2ModelFollow: string;
-    l2ModelHint: string;
-    l2ModelEffective: string;
-    l2ModelUnset: string;
-    l2TimeoutLabel: string;
-    l2TimeoutHint: string;
+    judgeTitle: string;
+    judgeEnable: string;
+    judgeModelLabel: string;
+    judgeModelFollow: string;
+    judgeModelHint: string;
+    judgeModelEffective: string;
+    judgeModelUnset: string;
+    judgeTimeoutLabel: string;
+    judgeTimeoutHint: string;
     decisionLastFail: string;
-    l2EffortDecision: string;
-    l2EffortDecisionHint: string;
-    l2CollectEnable: string;
-    l2CollectHint: string;
+    judgeEffortDecision: string;
+    judgeEffortDecisionHint: string;
+    judgeCollectEnable: string;
+    judgeCollectHint: string;
+    judgeCollectSize: string;
+    judgeCollectPaused: string;
+    judgeCollectArchive: string;
+    judgeCollectArchiveConfirm: string;
+    judgeCollectArchived: string;
     cacheEnable: string;
     cacheTtl: string;
     cacheMax: string;
-    linksTitle: string;
-    linkTiers: string;
-    linkCache: string;
-    linkSessions: string;
   };
   yaml: {
     title: string;
@@ -4363,6 +4542,7 @@ hiddenBadge: string;
   };
   /** Local Models console: engine catalog, dependency probe, install/uninstall. */
   localModels: {
+    moreEngines: string;
     description: string;
     refresh: string;
     detectTitle: string;
@@ -4371,6 +4551,9 @@ hiddenBadge: string;
     detectHint: string;
     gpusLabel: string;
     noGpu: string;
+    fitNoProbe: string;
+    fitFiltering: string;
+    fitMatched: string;
     recommended: string;
     recommendNone: string;
     checkMissing: string;
@@ -4390,7 +4573,7 @@ hiddenBadge: string;
     uninstallConfirmTitle: string;
     uninstallConfirmDesc: string;
     binariesLabel: string;
-    /** A declared companion file (Strata's `strata-vision` encoder) that this
+    /** A declared companion file (a vision encoder) that this
      *  build no longer ships; `{part}` is the file name. */
     buildMissing: string;
     /** Why the row says it: the feature degrades, and a reinstall restores it. */
@@ -4398,11 +4581,13 @@ hiddenBadge: string;
     installedAt: string;
     stageResolve: string;
     latestRelease: string;
+    sourceVersion: string;
     targetUnavailable: string;
     targetNeeds: string;
     errAssetMissing: string;
     errVersionMissing: string;
     errReleaseLookup: string;
+    errReleaseLookupRateLimited: string;
     errUnpackFailed: string;
     errUnsupportedPlatform: string;
     stageDownload: string;
@@ -4422,11 +4607,12 @@ hiddenBadge: string;
     assetTitle: string;
     assetHint: string;
     /** Shared row titles; the engine's declaration names the key. */
-    assetFrontEnd: string;
-    assetShape: string;
     assetVersionUnknown: string;
     assetPinned: string;
     assetPinnedHint: string;
+    /** Derived asset (auto-written by installing the engine, not a separate
+     *  download): shown as a status detail with no install/remove action. */
+    assetDerivedHint: string;
     assetNoArchive: string;
     assetRemove: string;
     assetRemoveConfirmTitle: string;
@@ -4435,15 +4621,28 @@ hiddenBadge: string;
     assetRemoved: string;
     assetInstallDone: string;
     assetInstallFailed: string;
+    /** Modal shown when an engine's install preflight reports missing build tools. */
+    toolchainGuideTitle: string;
+    toolchainGuideIntro: string;
+    toolchainGuideCommand: string;
+    toolchainGuideHint: string;
+    toolchainGuideClose: string;
     descLlamacpp: string;
-    descStrata: string;
     /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: string;
     marketSource: string;
+    /** The Hub search row's source-site icon: opens the repo on the hub host. */
+    openOnHub: string;
+    /** Installed-row repo id: opens the model's version ladder in the market. */
+    openInMarket: string;
     marketSearchPlaceholder: string;
     marketHint: string;
-    /** Search tab: label before the hot-keyword quick-search chips. */
+    /** Search tab: the button that opens the hot-keyword / history dialog. */
     marketHot: string;
+    /** Recent queries kept client-side; `Empty` when none ran yet, `Clear` empties them. */
+    marketHistory: string;
+    marketHistoryEmpty: string;
+    marketHistoryClear: string;
     searchAction: string;
     /** Shown (with a spinner) while a market search is in flight. */
     searching: string;
@@ -4451,8 +4650,10 @@ hiddenBadge: string;
     /** The use-case pills hid every result ({cat} is the pill's label) — the
      *  query itself matched, so the copy must not blame the keyword. */
     marketCatEmpty: string;
-    /** The engine's own catalog tab, labelled with the engine's own name. */
-    tabOfficial: string;
+    /** The engine's own catalog tab, labelled with the engine's own name plus
+     *  the engine axis. "Official" was dropped: the table is the vendor's
+     *  declaration, not a gateway endorsement. */
+    tabEngine: string;
     catalogHint: string;
     /** Shown (with a spinner) inside the catalog tab while its table loads. */
     catalogLoading: string;
@@ -4467,7 +4668,7 @@ hiddenBadge: string;
     /** GGUF: llama.cpp serves it directly; this engine reads or packs it. */
     catalogKindGeneral: string;
     catalogKindGeneralHint: string;
-    /** Engine-native pack (.strata / .bin): only this engine runs it. */
+    /** Engine-native pack (.bin): only this engine runs it. */
     catalogKindDedicated: string;
     catalogKindDedicatedHint: string;
     /** Short row tag for a general family (the filter chip keeps the long label). */
@@ -4480,13 +4681,26 @@ hiddenBadge: string;
     catalogCatLabel: string;
     /** The use-case filter kept nothing ({cat} is the pill's label). */
     catalogCatEmpty: string;
-    catalogLayoutPack: string;
     catalogPreparing: string;
     catalogPrepareManual: string;
     catalogReinstall: string;
     catalogLayoutInplace: string;
     catalogLayoutReady: string;
     catalogLayoutShape: string;
+    catalogLayoutCheckpoint: string;
+    /** Catalog provenance line (ADR-0056): the committed seed, never revalidated yet. */
+    catalogSwrSeed: string;
+    /** Revalidated snapshot, still fresh ({when} = local date-time). */
+    catalogSwrFresh: string;
+    /** Revalidated snapshot past its TTL; a background pass is due ({when}).
+     *  The stale table keeps serving until a pass succeeds. */
+    catalogSwrStale: string;
+    /** A revalidation pass is in flight. */
+    catalogSwrRefreshing: string;
+    /** The newest pass failed; the previous table keeps serving ({message}). */
+    catalogSwrError: string;
+    /** Tooltip of the provenance line: what revalidation reads and pins. */
+    catalogSwrHint: string;
     catalogGateShapeEngine: string;
     catalogGateFrontEnd: string;
     /** A gate naming a part whose CODE this build has no copy for: the generic
@@ -4500,6 +4714,13 @@ hiddenBadge: string;
     engineVerdictShape: string;
     /** Same, for a file llama.cpp merged its tensors in — not installable, so no part. */
     engineVerdictMergedTensors: string;
+    /** A `.gguf` that is a LoRA adapter, not a checkpoint. */
+    engineVerdictAdapter: string;
+    /** A `.gguf` that is a control (steering) vector, not a checkpoint. */
+    engineVerdictControlVector: string;
+    /** A file no dedicated-pack family pins: the Strata engine serves its own
+     *  packs only and names PolyStrata / llama.cpp for generic GGUF. */
+    engineVerdictDedicatedPack: string;
     /** Same, for a refusal whose code this build has no copy for ({part} is the
      *  part's literal name). */
     engineVerdictPart: string;
@@ -4510,6 +4731,9 @@ hiddenBadge: string;
     /** Tooltip of that action: it opens the engines page ON the missing part,
      *  and says the size can already be downloaded. */
     catalogInstallDependencyHint: string;
+    /** Badge / blocked-engine reason for an engine whose scan verdict says it
+     *  serves this model while no build of it is installed on this host. */
+    engineNotInstalled: string;
     catalogGateEngineMissing: string;
     catalogGateEngineOld: string;
     catalogGateNeedsNvidia: string;
@@ -4518,8 +4742,26 @@ hiddenBadge: string;
     catalogRamHint: string;
     /** Micro-badge tooltip for a size whose download carries a projector. */
     catalogVisionHint: string;
+    catalogPleBadge: string;
+    catalogRoleHint: string;
+    catalogRolePack: string;
+    catalogRoleDense: string;
+    catalogRoleEmbd: string;
+    catalogRoleMtp: string;
+    catalogRoleVision: string;
+    catalogRoleTokenizer: string;
+    catalogRoleTemplate: string;
+    catalogFilesTitle: string;
+    catalogFilesHint: string;
+    catalogFileAnchor: string;
+    catalogFileWeight: string;
     catalogVariants: string;
     catalogVariantsOne: string;
+    /** Provenance labels inside one expanded model: curated vs Hub scan. */
+    catalogSourceCurated: string;
+    catalogSourceCuratedHint: string;
+    catalogSourceHub: string;
+    catalogSourceHubHint: string;
     catalogSizeHint: string;
     catalogDetails: string;
     catalogDetailsHint: string;
@@ -4534,16 +4776,29 @@ hiddenBadge: string;
     fitSplit: string;
     fitRam: string;
     tabRecommended: string;
+    /** Recommended tab: the live Hub-trending source label. */
+    marketTrending: string;
+    /** Recommended tab: when the snapshot was fetched (`{time}`). */
+    marketTrendingUpdated: string;
+    /** Recommended tab: the refresh failed and the cache is still shown. */
+    marketTrendingStale: string;
+    /** Recommended tab: the Hub is unreachable, so the built-in picks show. */
+    marketOfflineSeed: string;
+    /** Badge on a gated repo that needs an HF token. */
+    marketGatedToken: string;
+    /** Badge on a pinned curated pick. */
+    marketPinned: string;
+    /** Recommended tab: local filter field (name / repo / vendor / description). */
+    marketFilterPlaceholder: string;
+    /** Recommended tab: no row survives the local filter (`{query}`). */
+    marketFilterEmpty: string;
     tabSearch: string;
-    /** Search-result row action: open the repo's version detail view. */
-    viewVersions: string;
-    detailBack: string;
     /** Title fallback for a GGUF file with no parseable quant tag. */
     quantOther: string;
     /** Badge on a collapsed split-weight entry (`{n}` = shard count). */
     shardBadge: string;
-    /** Detail-view filter input placeholder. */
-    filterVersions: string;
+    shardBadgeRange: string;
+    shardPartBadge: string;
     filesNoMatch: string;
     fitOnly: string;
     catAll: string;
@@ -4556,10 +4811,80 @@ hiddenBadge: string;
     speedStruggling: string;
     /** Rough decode-speed estimate, e.g. `est. ~{n} tok/s`. */
     estSpeed: string;
+    /** The card header's banded range, e.g. `est. {min}–{max} tok/s`. */
+    estSpeedRange: string;
+    /** Tooltip on a Hub card's range: which quants and whose hardware. */
+    estSpeedHint: string;
+    /** Tooltip on an engine catalog card's range: per-size, engine plan. */
+    estSpeedHintCatalog: string;
+    /** Tooltip when an engine catalog declares neither a speed nor a RAM plan. */
+    catalogNoSpeed: string;
+    /** Badge on the row `pickDefaultFile` recommends. */
+    quantBest: string;
+    /** Replaces the speed estimate on a row this machine cannot hold. */
+    fitTooBig: string;
+    /** Empty option of the inline drafter picker. */
+    companionNone: string;
+    /** Expands the drafter menu past the one closest head per kind; `{n}` is
+     *  how many extra rows the expansion adds. */
+    drafterShowAll: string;
     /** Appended to the market hint when the VRAM probe has a reading. */
     fitHintOn: string;
     modelDownload: string;
     modelDownloadDone: string;
+    /** Button on an active model download: stop the stream but keep the staged
+     *  bytes and the task entry so it can be resumed later. */
+    modelDownloadPause: string;
+    /** Button on a paused model download: re-run the request plan; the gateway
+     *  resumes from `.part` over Range/If-Range. */
+    modelDownloadResume: string;
+    /** Button on a transfer: discard the staged `.part` / parallel ledger and
+     *  fetch the asset again from byte zero. */
+    modelDownloadRestart: string;
+    /** State label / badge for a paused model download. */
+    modelDownloadPaused: string;
+    companionsButton: string;
+    /** How many extra files are currently selected, e.g. `2 selected`. */
+    companionsSelected: string;
+    /** Dialog action: drop every extra file (weights-only download). */
+    companionsClear: string;
+    companionsTitle: string;
+    companionsOnlyHint: string;
+    companionsInstalled: string;
+    companionsInstalledNone: string;
+    companionsAttach: string;
+    companionsAttachHint: string;
+    companionsAttachPath: string;
+    companionsAttachRepo: string;
+    companionsAttachFile: string;
+    companionsAttachSourcePath: string;
+    companionsAttachSourceRepo: string;
+    companionsAttached: string;
+    companionsAlready: string;
+    companionsDetach: string;
+    companionsDetachConfirmTitle: string;
+    companionsDetachConfirmBody: string;
+    companionsDetached: string;
+    companionsHint: string;
+    /** Standalone mode (opened from the footer extra-files button): the
+     *  dialog downloads the ticked files THEMSELVES, no weights. */
+    companionsDownloadTitle: string;
+    companionsStandaloneHint: string;
+    /** Confirm action for a standalone companion download; `{n}` = files. */
+    companionsDownload: string;
+    /** Row badge: this file is already on disk (verified) and will not be
+     *  fetched again. */
+    companionsOnDisk: string;
+    /** Standalone confirm when every ticked file is already on disk. */
+    companionsAllDownloaded: string;
+    /** Toast after a standalone download that transferred nothing. */
+    companionsAlreadyLocal: string;
+    companionsDownloaded: string;
+    companionsDownloadFailed: string;
+    companionDrafter: string;
+    companionProjector: string;
+    companionLora: string;
+    companionControl: string;
     modelDownloadFailed: string;
     modelRemove: string;
     modelRemoveConfirmTitle: string;
@@ -4573,6 +4898,8 @@ hiddenBadge: string;
     /** Row action: rename the model (the name IS the gateway id `local/<name>`
      *  and the row title — one token, ADR-0044 §7). */
     modelNameAction: string;
+    /** Row action: copy the model file's absolute path to the clipboard. */
+    modelPathCopy: string;
     modelNamePlaceholder: string;
     modelNameSave: string;
     modelNameSaved: string;
@@ -4595,6 +4922,16 @@ hiddenBadge: string;
     modelEnabledToast: string;
     modelToggleFailed: string;
     installedTitle: string;
+    modelExtrasTitle: string;
+    modelExtrasOpen: string;
+    viewLabel: string;
+    viewCards: string;
+    viewList: string;
+    columnModel: string;
+    columnEngines: string;
+    columnCapabilities: string;
+    columnStorage: string;
+    columnActions: string;
     /** Drafters the installed-models row shows for one file. */
     installedDrafts: string;
     installedDraftsNone: string;
@@ -4627,14 +4964,37 @@ hiddenBadge: string;
     importDone: string;
     importDuplicate: string;
     importNoneFound: string;
+    /** Settings page: background import from known model libraries (ADR-0043). */
+    librarySyncTitle: string;
+    librarySyncHint: string;
+    librarySyncToggle: string;
+    librarySyncNow: string;
+    librarySyncRunning: string;
+    librarySyncDone: string;
+    librarySyncNoNew: string;
+    librarySyncAt: string;
+    librarySyncNever: string;
+    librarySyncAdded: string;
+    librarySyncErrors: string;
     /** Display name for rows whose repo is the `local-import` marker. */
     importedRepo: string;
     /** Source label for registry-downloaded rows (ADR-0044 §7 meta line). */
     downloadedRepo: string;
+    /** Provenance filter labels (ADR-0043): where an installed row came from. */
+    sourceAll: string;
+    sourceDownload: string;
+    sourceHuggingFace: string;
+    sourceLmStudio: string;
+    sourceOllama: string;
+    sourcePath: string;
+    /** Family filter on the installed registry and every marketplace tab. */
+    familyAll: string;
+    familyOther: string;
+    familyEmpty: string;
     /** Settings page (mirror / token / storage dir). */
     settingsTitle: string;
     settingsSubtitle: string;
-    /** DFlash2 drafter fetch on the Strata engine card (ADR-0045 §13). */
+    /** DFlash2 drafter fetch on an engine card (ADR-0045 §13). */
     drafterTitle: string;
     drafterHint: string;
     drafterReady: string;
@@ -4647,10 +5007,17 @@ hiddenBadge: string;
     savedToast: string;
     mirrorLabel: string;
     mirrorHint: string;
+    downloadConnectionsLabel: string;
+    downloadConnectionsHint: string;
+    downloadConnectionsInvalid: string;
+    pipIndexLabel: string;
+    pipIndexHint: string;
     tokenLabel: string;
     tokenHint: string;
     tokenSetPrefix: string;
     tokenClear: string;
+    githubTokenLabel: string;
+    githubTokenHint: string;
     dirLabel: string;
     dirHint: string;
     dirDefaultPrefix: string;
@@ -4716,13 +5083,26 @@ hiddenBadge: string;
     pickerPathHint: string;
     /** Places row for OCR's GGUF storage directory. */
     pickerModelsDir: string;
+    /** Role-aware picker: filter toggle, empty-role message, role badges. */
+    pickerFilteredRole: string;
+    pickerNoRoleMatch: string;
+    pickerRoleModel: string;
+    pickerRoleShard: string;
     /** Run console — model pick, layered plan, launch options. */
     runAction: string;
     runManage: string;
     runSelectModel: string;
     runEngine: string;
+    /** Caption over the engine pick's FIRST axis (the engine rows). */
+    runEngineLabel: string;
+    /** Caption over the engine pick's SECOND axis: the builds (targets) the
+     *  picked engine offers for this model. */
+    runBuildTarget: string;
     runNoEngine: string;
     runGoEngines: string;
+    /** Collapsed blocked-engine toggle: the count of installed engines that
+     *  cannot serve the selected model. */
+    runBlockedCount: string;
     /** Group legend: the ctx ladder + resource mode + layer split, i.e. the
      *  three inputs the plan column's GPU/RAM bars are computed from. */
     runGroupResources: string;
@@ -4734,6 +5114,16 @@ hiddenBadge: string;
     runPlanSplit: string;
     runPlanCpu: string;
     runGpuLabel: string;
+    runResourceLive: string;
+    runDefaultTemperature: string;
+    runResourceUnknown: string;
+    runResourceReading: string;
+    runResourceRss: string;
+    runHostLiveHint: string;
+    runHostEstimateHint: string;
+    runModelContribution: string;
+    runResourceBudget: string;
+    runVramBudget: string;
     runGpuDetailFull: string;
     runGpuDetailSplit: string;
     runRamLabel: string;
@@ -4759,6 +5149,11 @@ hiddenBadge: string;
     runDraftFootprintRam: string;
     /** The model file's directory readout under the machine card. */
     runModelFiles: string;
+    runStorageSsd: string;
+    runStorageHdd: string;
+    runStorageNetwork: string;
+    runStorageHddWarn: string;
+    runStorageNetworkWarn: string;
     /** Speculative-draft switch (engines whose `accepts.spec` is true). */
     runSpec: string;
     runSpecAuto: string;
@@ -4772,12 +5167,22 @@ hiddenBadge: string;
     /** Title of the ADVANCED drawer's drafter group: the knobs of the picked
      *  type (the run page owns the type itself). */
     runSpecTuning: string;
+    /** Title of the ADVANCED drawer's launch group: knobs the launch itself
+     *  reads (reasoning parsing, flash attention, CPU threads). */
+    runLaunchParams: string;
+    /** llama.cpp's `--jinja --reasoning-format auto` toggle. */
+    runThinking: string;
+    runThinkingHint: string;
+    /** llama.cpp's `--flash-attn` (`on` / `off`). */
+    runFlashAttn: string;
+    /** llama.cpp's `--threads`; 0 leaves the engine default. */
+    runThreads: string;
     /** Collapsed summary: the pick reads a GGUF that is not chosen yet. */
     runSpecNoFile: string;
     /** Badge when Auto has resolved a concrete drafter: `{name}`. */
     runSpecAutoUsing: string;
     runSpecHint: string;
-    /** llama.cpp's draft list (`--spec-type`), not Strata's four modes. */
+    /** llama.cpp's draft list (`--spec-type`), not another engine's modes. */
     runSpecLlamaHint: string;
     runSpecDraftSimple: string;
     runSpecNgramSimple: string;
@@ -4786,8 +5191,6 @@ hiddenBadge: string;
     runSpecNgramMapK4v: string;
     runSpecNgramMod: string;
     /** Additional `--spec-type` values stored beside the primary pick. */
-    runSpecExtra: string;
-    runSpecExtraHint: string;
     /** Path of the GGUF a llama.cpp `draft-*` type reads. */
     runDraftModel: string;
     runDraftModelHint: string;
@@ -4795,6 +5198,16 @@ hiddenBadge: string;
     runDraftPaired: string;
     /** Reveal the hand-edit path field under the paired status. */
     runDraftEditPath: string;
+    runDraftSourceBuiltin: string;
+    runDraftSourceEngine: string;
+    runDraftSourceFile: string;
+    runDraftAutoNone: string;
+    runDraftUnavailable: string;
+    /** Hover of the UNAVAILABLE chip: the drafter's file is not on disk. */
+    runDraftUnavailableMissing: string;
+    /** Hover of the UNAVAILABLE chip: the drafter's vocabulary would be refused. */
+    runDraftUnavailableVocab: string;
+    runCompanionCustom: string;
     runDraftNgl: string;
     runDraftNglHint: string;
     runDraftThreads: string;
@@ -4828,9 +5241,6 @@ hiddenBadge: string;
     runDiskNone: string;
     runDiskStream: string;
     runAdvanced: string;
-    /** Collapsed-drawer summary line: a thread count that the next Start reuses. */
-    runAdvancedThreads: string;
-    runThreads: string;
     runExtraArgs: string;
     runCtxTitle: string;
     runCtxAuto: string;
@@ -4840,8 +5250,6 @@ hiddenBadge: string;
     runNglTitle: string;
     runNglTotal: string;
     runNglHint: string;
-    runThinking: string;
-    runThinkingHint: string;
     runAccel: string;
     runAccelSummary: string;
     runToggleOn: string;
@@ -4927,41 +5335,39 @@ hiddenBadge: string;
     /** Toast: the pack finished; the model row now offers Run. */
     packDone: string;
     runLogs: string;
-    /** Search tab: the Strata-only filter chip label. */
-    strataOnlyChip: string;
-    /** Search tab: empty state when the Strata filter removed every row. */
-    strataOnlyEmpty: string;
-    /** Marketplace badge hover: the tree ships the engine's own `.strata` files. */
-    strataNativeTip: string;
-    /** Marketplace badge hover: a catalog inplace family — the engine reads the GGUFs directly. */
-    strataInplaceTip: string;
-    /** Marketplace badge hover: repo config suggests a compatible arch; verified after download. */
-    strataPossibleTip: string;
-    /** Marketplace badge hover: the GGUF header arch IS the served set — pack build is the only step left. */
-    strataVerifiedTip: string;
+    /** Search tab: the dropdown's "no engine filter" option. */
+    compatEngineAll: string;
+    /** Search tab: empty state when the selected engine removed every row. */
+    compatEngineEmpty: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
+    /** Clear one run's transcript (memory ring + on-disk snapshot). */
+    runLogsClear: string;
+    runLogsClearConfirmTitle: string;
+    runLogsClearConfirmDesc: string;
+    runLogsCleared: string;
+    runLogsClearFailed: string;
     /** Live runs (ready or starting) listed above the picker. */
     runLiveModels: string;
     /** Title on a live-run name: select that model in the picker below. */
     runPickLive: string;
-    /** Tooltip of the MoE badge when the family matches Strata's targets. */
+    /** Tooltip of the MoE badge when the family matches an engine's targets. */
     moeHint: string;
     /** Chip on an installed model whose serving engine pairs a projector with it
      *  (ADR-0045 capability tag). */
     capVision: string;
     /** Tooltip of the capability chip; `{engines}` names who declared it. */
     capVisionHint: string;
-    runStrataNeedsProfile: string;
-    runStrataForeignFamily: string;
+    runEngineNeedsProfile: string;
+    runEngineForeignFamily: string;
     runAddProfile: string;
     runPlanDeclared: string;
     /** The full command a launch will spawn (both placement modes). */
     runCommandTitle: string;
     runCommandHint: string;
     runCommandCwd: string;
-    /** A file the launch writes and hands to the process (Strata's run config). */
+    /** A file the launch writes and hands to the process (a run config). */
     runCommandWrites: string;
     /** Maximize / restore the command dialog (a long argv needs the width). */
     runCommandExpand: string;
@@ -4972,23 +5378,34 @@ hiddenBadge: string;
     runDeclaredNoPle: string;
     runDeclaredVision: string;
     runDeclaredNoVision: string;
-    strataProfileSave: string;
-    strataProfileIntro: string;
     llamacppProfileIntro: string;
-    strataWorkspace: string;
-    strataWorkspaceHint: string;
-    strataMmproj: string;
-    strataMmprojHint: string;
-    strataKv: string;
-    strataKvHint: string;
-    strataParallel: string;
-    strataParallelHint: string;
-    strataPython: string;
-    strataPythonHint: string;
+    runMmprojPath: string;
+    runMmprojHint: string;
+    /** Projector picker: the engine resolves the file itself. */
+    runMmprojAuto: string;
+    runMmprojAutoNone: string;
+    runMmprojReadOnlyHint: string;
+    /** The file Auto resolves, shown under the select rather than in its label. */
+    runMmprojAutoUsing: string;
+    /** Where a projector candidate came from, in the operator's terms. */
+    runMmprojSourceModel: string;
+    runMmprojSourceCatalog: string;
+    runMmprojSourceScan: string;
+    /** A stored override the current scan does not list. */
+    runMmprojSourceOverride: string;
+    /** Hover of a projector row's UNAVAILABLE chip: the file is not on disk. */
+    runMmprojUnavailableMissing: string;
+    /** Refusal when the browsed projector path is not an mmproj-named GGUF. */
+    runMmprojPickInvalid: string;
     /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
     engineSetupTitle: string;
     engineSwitchesTitle: string;
     engineSwitchesHint: string;
+    /** The engine card's ordering note (ADR-0045 amendment 2026-12-13): the
+     *  list order is the run console's engine priority. */
+    engineOrderHint: string;
+    /** Aria/tooltip of an engine row's move-up arrow. */
+    engineMoveUp: string;
     /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: string;
     /** Tooltip of a setup field's directory-picker button. */
@@ -4997,15 +5414,7 @@ hiddenBadge: string;
     engineSetupSaved: string;
     /** Label of the engine setup form's save button. */
     engineSetupSave: string;
-    /** Intro line of Strata's engine setup (declared by the engine). */
-    strataSetupIntro: string;
-    strataDataRoot: string;
-    strataDataRootHint: string;
-    strataSectionAdvanced: string;
-    strataProfileSaveFailed: string;
-    strataProfileSaved: string;
-    strataProfileCleared: string;
-    strataProfileClear: string;
+    /** Intro line of an engine's setup (declared by the engine). */
     engineProfileSave: string;
     engineProfileClear: string;
     engineProfileSaved: string;
@@ -5029,8 +5438,16 @@ hiddenBadge: string;
     runErrCrashedRestarting: string;
     runErrSpawnFailed: string;
     runErrGatewayRestarted: string;
+    /** The free-RAM guard stopped the engine (ADR-0055) — the machine, not the
+     *  operator, closed the run. */
+    runErrMemoryGuard: string;
+    /** Confirmation dialog for the host-RAM launch gate (ADR-0055): the
+     *  shortfall sentence rides as the description, this is its title and the
+     *  explicit-override button. */
+    runHostRamTitle: string;
+    runHostRamForce: string;
     /** Localized `LocalRunStatus` labels — a status is never shown as its wire
-     *  token (`ready` → 就绪). */
+     *  token (`ready` -> Ready). */
     runStatusStarting: string;
     runStatusReady: string;
     runStatusStopping: string;
@@ -5038,6 +5455,26 @@ hiddenBadge: string;
     runStatusFailed: string;
     /** Localized engine build-job error ({step} / {exit} interpolated). */
     buildErrStepExited: string;
+    /** Smart Select / launch recommendation controls on LocalRunPage. */
+    smartDetails: string;
+    smartModeBalanced: string;
+    smartModePerformance: string;
+    smartSelectBtn: string;
+    smartSelectTip: string;
+    smartTuneCurrent: string;
+    smartTuneCurrentTip: string;
+    smartConfiguredPrefix: string;
+    smartConfiguredToast: string;
+    smartConfiguredGenericToast: string;
+    smartNoCandidates: string;
+    smartStrategyPerformance: string;
+    smartStrategyBalanced: string;
+    smartExplainer: string;
+    smartRememberedHint: string;
+    smartEmptyHint: string;
+    smartDiskStreaming: string;
+    smartUnavailable: string;
+    smartApply: string;
   };
   /** Local run monitor board (ADR-0046): live runs with gateway-side counters. */
   localMonitor: {
@@ -5345,7 +5782,6 @@ hiddenBadge: string;
       formatNote: string;
       payloadSection: string;
       payloadOverrides: string;
-      payloadDecisions: string;
       payloadHint: string;
       encrypt: string;
       encryptHint: string;

@@ -56,7 +56,7 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
 export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: string): Record<string, string> {
   const headers: Record<string, string> = {
     'X-OCR-Tier': `${result.tierUsed ?? ''}${result.fallbackOccurred ? '-escalated' : ''}`,
-    'X-OCR-Layer': result.layerUsed || 'layer0',
+    'X-OCR-Routing-Source': result.decisionSource ?? 'default',
     'X-OCR-Model': result.modelUsed || fallbackModel || 'auto',
     'X-OCR-Protocol': result.protocolUsed || '',
     'X-OCR-Failover': result.failoverOccurred ? 'true' : 'false',
@@ -87,7 +87,7 @@ export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: stri
     headers['X-OCR-Thinking-Actual'] = servedEffort ?? requestedEffort;
     headers['X-OCR-Thinking-Degraded'] = result.reasoningDegraded ? 'true' : 'false';
     // ADR-0012: WHO authored the ask — 'client' or a gateway decision
-    // (decision layer / entry / @ocr directive / default). Emitted only when known;
+    // (routing judge / entry / @ocr directive / default). Emitted only when known;
     // pre-ADR executions simply omit it.
     if (result.effortSource) headers['X-OCR-Thinking-Source'] = result.effortSource;
   }
@@ -121,7 +121,7 @@ export function buildChatOcrRoutingHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'X-OCR-Tier': facts.tierUsed ?? '',
-    'X-OCR-Layer': facts.layerUsed || 'layer0',
+    'X-OCR-Routing-Source': facts.decisionSource ?? 'default',
     'X-OCR-Model': facts.modelUsed || fallbackModel || 'auto',
     'X-OCR-Protocol': facts.protocolUsed || '',
     'X-OCR-Session-ID': facts.sessionId || '',
@@ -142,7 +142,6 @@ export function buildChatOcrRoutingHeaders(
  * Completion-time X-OCR facts for a streamed turn, carried in a trailing SSE
  * comment frame (HTTP trailers are not readable by browser/`fetch` clients, and
  * inventing a `data:` frame would break strict chunk parsers).
- *
  * Same names as the buffered headers, so a client that wants them can parse the
  * `ocr-summary` comment; the buffered path keeps sending them as headers.
  */
@@ -173,7 +172,7 @@ export function buildChatOcrSummaryFrame(result: ExecutionResult): string {
  */
 export function buildSystemoneOcrHeaders(
   modelId: string,
-  /** Which limb served: 'native' (wire 'systemone' passthrough) or 'converted'. */
+  /** Which path served: 'native' (wire 'systemone' passthrough) or 'converted'. */
   upstreamKind: 'converted' | 'native',
   latencyMs: number
 ): Record<string, string> {

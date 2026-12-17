@@ -177,13 +177,13 @@ profile 仍然存在，但只是**可选覆盖**：布局推不出来的产物�
 
 §8 从模型文件向上找一棵厂商目录树（`Strata-main/serve/server.py` 配 `Strata-data`）。那是开发者的检出。只装了引擎的机器，`<ocrHome>/engines/strata/<版本>-<目标>` 里只有 `strata.exe` 和 `strata-vision.exe`。这个 exe 仍然不是 HTTP 服务（§7），所以安装还会带上发行包里的 control bundle。
 
-- **两个目录，都在网关主目录下。** `<ocrHome>/strata/runtime` 是 control bundle（`serve/server.py` 和它自带的 Python）。`<ocrHome>/strata/data` 放 `packs/`、`models/`、`mtp/`，启动需要时创建。生成的配置仍在 `<ocrHome>/strata/configs`。模型文件留在注册表原来的位置。pack 按模型文件夹名，在我们自己的数据目录下匹配。
+- **两个目录，都在网关主目录下。** `<ocrHome>/engines/strata/runtime` 是 control bundle（`serve/server.py` 和它自带的 Python）。`<ocrHome>/engines/strata/data` 放 `packs/`、`models/`、`mtp/`，启动需要时创建。生成的配置仍在 `<ocrHome>/engines/strata/configs`。模型文件留在注册表原来的位置。pack 按模型文件夹名，在我们自己的数据目录下匹配。
 - **跑的 exe 是网关装的那一份。** runtime 树里碰巧有的二进制不是第二台引擎，也不会被优先选用。
-- **草稿器由前端适配，网关只给底线。** 生成的配置按运维的选择写 `drafting`：`auto`（默认）、`mtp`、`dflash2` 或 `off`，以及这次安装的 `backend`（`rocm` 写成 `hip`）。`off` 同时写 `mtp: false`。`dflash2` 和 `off` 不加 `--mtp`。启动时 `server.py` 按这张显卡、这个模型文件、磁盘上有的草稿器，在 DFlash2、MTP 和无之间选择，选中 DFlash2 时会改写 `--spec`。原生 IQ pack（有 `native_experts.txt`）仍会在生成参数里带 `--spec 4`，因为完全没有窗口时引擎以退出码 2 拒绝。不是原生 pack 的不写。`--mtp` 只在选择不是 `dflash2`/`off` 且 `<ocrHome>/strata/data/mtp/rt` 存在时才加。自有路径（`gguf-inplace`）系列没有这个目录：它的深度来自目录声明的 `--mtp N`（用文件里的 MTP 块做草稿），`off` 同样会把它去掉——草稿开关回答的是同一个问题。「Drafting: MTP (the DFlash2 drafter isn't downloaded yet)」是这次选择，不是拒绝本身。
-- **DFlash2 草稿器在引擎页下载，启动时不下。** Strata 卡片用 control bundle 自带的 Python 跑 `strata drafting fetch`，写到 `<ocrHome>/strata/data`。`HF_ENDPOINT` 取本地设置里已经生效的镜像地址。同一张卡片可以停下这次下载，已下的部分保留，下次接着下。MTP 草稿层是另一份文件，这次不下。
+- **草稿器由前端适配，网关只给底线。** 生成的配置按运维的选择写 `drafting`：`auto`（默认）、`mtp`、`dflash2` 或 `off`，以及这次安装的 `backend`（`rocm` 写成 `hip`）。`off` 同时写 `mtp: false`。`dflash2` 和 `off` 不加 `--mtp`。启动时 `server.py` 按这张显卡、这个模型文件、磁盘上有的草稿器，在 DFlash2、MTP 和无之间选择，选中 DFlash2 时会改写 `--spec`。原生 IQ pack（有 `native_experts.txt`）仍会在生成参数里带 `--spec 4`，因为完全没有窗口时引擎以退出码 2 拒绝。不是原生 pack 的不写。`--mtp` 只在选择不是 `dflash2`/`off` 且 `<ocrHome>/engines/strata/data/mtp/rt` 存在时才加。自有路径（`gguf-inplace`）系列没有这个目录：它的深度来自目录声明的 `--mtp N`（用文件里的 MTP 块做草稿），`off` 同样会把它去掉——草稿开关回答的是同一个问题。「Drafting: MTP (the DFlash2 drafter isn't downloaded yet)」是这次选择，不是拒绝本身。
+- **DFlash2 草稿器在引擎页下载，启动时不下。** Strata 卡片用 control bundle 自带的 Python 跑 `strata drafting fetch`，写到 `<ocrHome>/engines/strata/data`。`HF_ENDPOINT` 取本地设置里已经生效的镜像地址。同一张卡片可以停下这次下载，已下的部分保留，下次接着下。MTP 草稿层是另一份文件，这次不下。
 - **缓存的判定会重算。** `META_SCAN_VERSION` 现在是 7（数字以 `model-store.ts` 为准；判定门每放宽一次就抬一代，当前这一代涵盖：成品 pack 的 dense 锚点、投影器扫描覆盖到目录下载的文件夹、以及 `preparable` 标志）。更早代次扫过的行可能因为模型文件躺在一份检出里就写成 `serves: true`，也不会给「只缺 pack」带上 `buildable`。已装模型页用 `family` 表示兼容，用 `buildable` 放出「构建 Pack」，用 `reason` 说明为什么还不能启动。代次不是运行时目录的时钟：control bundle 落地之前扫过的行会继续说缺 `serve/server.py`。下一次列出已装模型时，会重算「架构匹配但不能启动」的判定（`strataDiskStale`）；引擎安装完成也会整表重扫，所以不用再抬一代版本号，「构建 Pack」就会出现。
 - **引擎页显示这些路径。** `setup.resolve` 返回 `runtime`、`data` 和解释器（`runtime/python/python.exe`，否则该目录的 `.venv`），文件还没落地也照样返回。一个写着「自动发现」的空框会把安装真正用的目录藏起来。手填的 pin 仍然覆盖；一个看起来不像它所命名之物的 pin 会被忽略。清空字段就回到这几个目录。
-- **control bundle 是伴随资源**，不在引擎压缩包里：`strata-control-<引擎版本>-<系统>-<架构>.zip`（Windows）或 `.tar.gz`，解压到 `strata/runtime`。引擎包仍可单独安装；发行里没有这份 bundle 时，启动会点名缺的前端。
+- **control bundle 是伴随资源**，不在引擎压缩包里：`strata-control-<引擎版本>-<系统>-<架构>.zip`（Windows）或 `.tar.gz`，解压到 `engines/strata/runtime`。引擎包仍可单独安装；发行里没有这份 bundle 时，启动会点名缺的前端。
 
 ## 后果
 
@@ -257,12 +257,12 @@ pack 参数是让这件事变成 ADR 修订而不是纯 UI 改动的原因。§9
 上面所有内容都是在一台已经装好引擎的机器上开发的。按「空 OCR home、什么都没下载」重新审计，找到五处悄悄依赖本机既有状态的地方：
 
 - **发布资产的拼写是厂商的，不是我们的**。Linux CUDA 构建的尾部写 `cuda12`（没有重复的 `cuda-`），而且可能只提供构建变体（`cuda12-noavx2-experimental`）；前端归档同时以 `strata-control-`（当前）和 `strata-terminal-`（0.1.69 那一代）出现过。`matchAssets` 改为按变体的**前导 token** 匹配（接受 `-<构建变体>` 后缀，精确拼写优先，引擎版本新的优先），并探测两种前端命名。当本机推荐的目标在**当前发布**里没有对应构建时，回退到第一个可安装目标，而不是把安装按钮指向一个被禁用的 chip。
-- **前端归档可能被套在一层目录里**。`strata-terminal-` 归档的树根在一个单独目录下（厂商自己的安装器正是这样 hoist 的），而运行时只在 `<ocrHome>/strata/runtime` 的**根**找 `serve/server.py`。`hoistSingleRoot()` 只在「唯一子目录且带 bundle 标记（`serve/`、`BUNDLE.json`、`VERSION`）」时才上提，已经位于根目录的归档不受影响。
+- **前端归档可能被套在一层目录里**。`strata-terminal-` 归档的树根在一个单独目录下（厂商自己的安装器正是这样 hoist 的），而运行时只在 `<ocrHome>/engines/strata/runtime` 的**根**找 `serve/server.py`。`hoistSingleRoot()` 只在「唯一子目录且带 bundle 标记（`serve/`、`BUNDLE.json`、`VERSION`）」时才上提，已经位于根目录的归档不受影响。
 - **相对符号链接是相对于链接自身目录的**。随包提供的 Python 运行时通过 `bin/python3 -> python3.12` 访问；把该目标当成相对归档根解析会改写成 `../../python3.12`，于是 Linux / macOS 上任何一次启动都失败。`extractTarGz` 现在保留链接原文，拒绝绝对目标与逃出目标的链接（跳过，绝不让整个归档失败）。
 - **先装引擎，再装目录模型**。目录是从**已安装的引擎包**里读出来的，所以没装引擎的机器没有东西可读：`/catalog` 返回 `catalog: null` 并提示「先安装 <引擎>」，`/catalog/download` 返回 `409 engine-not-installed`（以前说「这个引擎没有自带模型目录」）。依赖探测报告缺失的目标，会在传输开始前以 `409 target-requirements-unmet` 拒绝，控制台同时禁用该 chip 并点名缺少的运行时——**从未运行过的探测保持宽松**（离线机器照常可用）。
 - **先查空间，再动手**。`downloadCatalogModel` 用「还要写的字节」（已在磁盘或已在内容索引里的文件不计入，所以续传不会被误拒）加 1 GiB 余量，与模型所在卷的空闲空间比较，不够就返回 `insufficient-disk` 并同时给出两个数字。解包失败若本质是 Windows 路径过长，会附上厂商自己的建议（把 `OCR_HOME` 指到更短的目录）。
 
-`backend/tests/local/fresh-install.test.ts` 用桩化发布源证明了整条路径：资产名进来，引擎装好，前端被上提到 `<ocrHome>/strata/runtime`，启动解析出工作区与解释器，只把 PACK 报为缺失。
+`backend/tests/local/fresh-install.test.ts` 用桩化发布源证明了整条路径：资产名进来，引擎装好，前端被上提到 `<ocrHome>/engines/strata/runtime`，启动解析出工作区与解释器，只把 PACK 报为缺失。
 该 tab 把每个系列渲染成一行**默认收缩**的手风琴（标题 · 作者 · 尺寸数 · 大小区间 · 可安装性），并且是**单开**的：展开一个系列会收起此前展开的那个，屏幕上永远只有一个 body。收缩表头已经写了每个系列的大小区间，所以展开只意味着「我要在这个系列里挑尺寸」——一次一个系列就是全部的比较，列表不会变成好几页叠起来的尺寸行。收缩是默认值，也不持久化。过滤查询会展开它的**第一个**幸存系列，让查询命中的尺寸可见（在查询再次变化前，显式点击仍然优先），清空查询则把手风琴收回系列列表。指示器放在**行首**（折叠时右向箭头，展开时改为下向并染上强调色）——收缩的手风琴里，眼睛正是在左边缘找「后面还有内容」；右端改为放数字，不再放第二个箭头。展开后的内容是该卡片里的普通行，绝不套第二层卡片：body 本身就是容器，自己带边框的行读起来像一个浮空的盒子。
 
 一行尺寸把操作者真正会比较的**两个**数字做成**微标**放在名字那一行，各带图标（下载 · 内存），不用标签也能读：下载字节与引擎规划的系统内存。带机器参数的显存估算与 `fits` / `tight` / `spills` 结论随提取器一起**删除**：提交在仓库里的表与机器无关，也没有任何叠加层，一个来源永不可能产出的徽标就是死 UI。本机的数字留在真正测量它的地方——计划预览与运行页——下载仍由表声明的 `requires` / `minEngine` 按机器把关。
@@ -294,7 +294,7 @@ llama.cpp 空的 `specType` 不再表示「关闭」，而是**自动**，与 St
 
 安装解析器过去读 `releases/latest/download/strata-feed.json`。它名义上是一个很小的 JSON GET，但 GitHub 会 302 到 `release-assets.githubusercontent.com`：一次往返包含 CONNECT + TLS + 重定向 + 第二次 TLS + 正文。走模型市场的出站代理（`localTransport`，ADR-0022）时，普通链路就足以让它经常失败，shape 家族因此装不上。一个只负责复述三份资产名清单的读取，还给网关造出了与发布本身并列的第二份真相：它自带失败分类（`timeout` / `refused` / `http` / `parse` / `network`）、磁盘 SWR 缓存、`feed.local.json` 逃生口，以及 15 秒的专用预算。
 
-替代方案沿用目录已经采用过的形状：一张**生成**出来的表 `backend/src/local/strata-assets.ts`，每个可安装归档一行——`(kind, shape, platform, variant) → version, tag, asset, size, sha256`。`scripts/gen-strata-index.ts`（模型表的生成器）读 GitHub releases API（每个资产直接给出 `size` 与 `digest: sha256:…`），按 key 保留最新归档，`--write` 重写表；dry run 报告漂移，`--check` 有漂移则非零退出。解析因此是一次内存读，任何安装或可用性行都不可能挂在厂商的边上。
+替代方案沿用目录已经采用过的形状：一张**生成**出来的表 `strata-assets.ts`(ADR-0049 修正案 A 后位于引擎包 `plugins/strata-engine/` 内)，每个可安装归档一行——`(kind, shape, platform, variant) → version, tag, asset, size, sha256`。`scripts/gen-strata-index.ts`（模型表的生成器）读 GitHub releases API（每个资产直接给出 `size` 与 `digest: sha256:…`），按 key 保留最新归档，`--write` 重写表；dry run 报告漂移，`--check` 有漂移则非零退出。解析因此是一次内存读，任何安装或可用性行都不可能挂在厂商的边上。
 
 两张表的来源互相独立，所以 `--assets` 只刷新归档表、完全不读 Hub 列表：镜像挂了不该挡住一次发布刷新（同理，一次发布扫描也不该成为上百次模型文件读取超时的原因）。
 
@@ -374,7 +374,7 @@ HTTP 面与引擎安装同形：`assets` 与 `installs`、`launchTargets` 并列
 
 在一台没有 control 目录树的机器上，第一次打开市场永远停在「正在载入引擎目录」。根因不在目录读取本身：control 压缩包有 63 MB，已退役的 `prepareCatalog` 接缝在**请求路径上**做实体化且没有任何超时，而 `installArchiveToDest` 的读取循环会一直 await 一个已经停止发送数据的 socket（实测：`.part` 停在 16 MB，之后又停在 43 MB，一字节都不再增长）。于是 HTTP 响应一个字节也写不出去——转圈是「挂住的请求」喂出来的，看上去像控制台的故障，而其后的每一次读取都排在同一个 promise 后面。
 
-修法是架构上的，而不是一个超时：**表本身就提交在仓库里。** `backend/src/local/strata-index.ts` 携带厂商自己的表（control 包里的家族清单与 `docs/MODELS.md`）发布的每个家族，每个模型钉住仓库、40 位 revision、文件清单、每个文件的大小与 SHA-256，外加安装与启动要读的布局与角色。`strataCatalog()` 于是只是对这张表的一次内存读；安装包来自同级的钉表 `strata-assets.ts`，任何厂商 feed 都不再读取。旧路径花在下载和子进程上的时间，现在只是一次模块导入。
+修法是架构上的，而不是一个超时：**表本身就提交在仓库里。** 引擎包内的 `strata-index.ts`(ADR-0049 修正案 A 移入 `plugins/strata-engine/`)携带厂商自己的表（control 包里的家族清单与 `docs/MODELS.md`）发布的每个家族，每个模型钉住仓库、40 位 revision、文件清单、每个文件的大小与 SHA-256，外加安装与启动要读的布局与角色。`strataCatalog()` 于是只是对这张表的一次内存读；安装包来自同级的钉表 `strata-assets.ts`，任何厂商 feed 都不再读取。旧路径花在下载和子进程上的时间，现在只是一次模块导入。
 
 四条规则成立，每一条都是要守住的习惯，而不是一个开关：
 
@@ -443,7 +443,7 @@ Strata 永远是一个引擎 id：`installed.json` 的键、`runs.json` 的行�
 
 这套判别以前在同一个 2 000 行模块的六处重复判定（`resolveStrataLayout`、`strataEngineArgs`、`serves`、`build`、`canBuildDraftLayer`、`mtpChain`、`spawnPlan`），答案随之漂移：运行表单渲染的是一张全局能力表，于是不接受 `--kv` 的 shape 家族仍然给出这个开关，没有 drafter 的家族仍然提供 MTP / DFlash2。一个改了也没效果的控件，正是 ADR-0043「预览 ≠ 启动」要杜绝的缺陷。
 
-`backend/src/local/strata/` 现在按职责拆分——`helpers`（磁盘与目录表事实）、`registry`（适配器表）、`adapters/*`（一种机制一个）、`config`（生成运行配置）、`profile`（表单与声明摘要）、`assets`、`runtime`——对外只暴露 `strata/index.ts`，调用方与测试一律以 `strata/index.js` 导入（原来的单文件 `strata.ts` 已删除，不保留旧的拼写）。`layout.kind` **只在** `registry.ts` 中被判定；一个适配器回答一种 kind：
+引擎的模块树(ADR-0049 修正案 A 后位于 `plugins/strata-engine/`)现在按职责拆分——`helpers`（磁盘与目录表事实）、`registry`（适配器表）、`adapters/*`（一种机制一个）、`config`（生成运行配置）、`profile`（表单与声明摘要）、`assets`、`runtime`——对外只暴露 `strata/index.ts`，调用方与测试一律以 `strata/index.js` 导入（原来的单文件 `strata.ts` 已删除，不保留旧的拼写）。`layout.kind` **只在** `registry.ts` 中被判定；一个适配器回答一种 kind：
 
 ```ts
 interface StrataLayoutAdapter {
@@ -796,3 +796,281 @@ Tune 是一连串**完整的模型加载**，所以它的数字好坏完全取�
 仍然保持致命、刻意如此：上一个启动停不下来（`stopActive` 的 60 秒裁决）。那不是候选的属性——它意味着两台引擎要共享一块卡，之后的每个读数都会给「测量本就要排除的争用」计价。
 
 回归面：`backend/tests/local/tune.test.ts`（被拒绝的档位被跳过、带着引擎的原因记录在案，其余候选照常排名并落地；全部候选被拒 → 任务以该原因失败且不留下任何服务中的运行）。
+
+## 修订 — 2026-12-09：安装后派生，让一次安装就够
+
+从刚解包的二进制计算出来（而非作为独立归档下载）的资产，不该成为第二步手工操作：操作者装完引擎，安装记录落盘时目录的前端门控就该是通的。此前的形态里 Magnitude 的 `installation.json` 只能由 `installAsset()` 写——一个独立的「安装声明」按钮，而且在引擎二进制都不存在时照样亮着，点下去只得到未本地化的 `engine-missing` 错误。目录门控正好链到这里，于是控制台「一键可跑」的承诺止于一条死胡同。
+
+- **`EngineRuntime.afterInstall?({ installDir, version, target })` 是派生接缝。** 核心在安装锁内调用它，时机在 chmod 之后（钩子可能 spawn 二进制读取身份）、写安装记录之前。`installDir` 是核心刚解包的精确目录——引擎必须用它，绝不能从还不存在的记录里反推。缺省 = 该引擎不派生任何东西，安装流程不变。
+- **派生失败即安装失败。** 一个连自己的元数据都产不出来的构建，不该拿到一条前端门控恒红却标着「已安装」的记录；解包目录是可弃的，下次从头再来。拒绝的 `code`/`error` 原样作为安装结果返回。
+- **归档仍走 `installAsset`。** 钩子只负责从已在盘的二进制派生本地元数据，不是第二条下载通道；派生被跳过或损坏时，点资产的安装按钮修复，它和钩子共用同一个写入函数。
+- **Magnitude 是首个使用者。** 它的 `afterInstall` 从解包后的 `magnitude-inference version --json` 读 `native_build`，用与 `installAsset` 同一个函数把 `installation.json` 写到可执行文件旁。装引擎现在就是让模型可启动的那一步；`engine-missing` 分支只在声明被手工删除的修复路径上可达。
+- **核心不含任何引擎知识。** `install.ts` 像调用 `serves()`/`spawnPlan()` 一样按名字调用这个可选能力——不派生任何东西的包在这里不增加分支。
+
+回归面：`backend/tests/local/install-upgrade.test.ts`（派生型运行时被调用时收到精确目录、标记先于记录落盘；派生拒绝则安装失败且不写记录），以及既有的 engine-registry/engines 门控测试。
+
+## 修订 — 2026-12-09：派生资产是状态，不是操作
+
+上面的安装后派生接缝引入了一类既非下载、也不能独立安装的资产：从引擎自身二进制计算、在 `afterInstall` 时写到旁边的身份声明（Magnitude 的 `installation.json`）。最初的形态借用了 `EngineAsset.offered`（语义是"有可下载的固定归档"）来驱动控制台按钮，这在两方面都错：根本没有归档，`installAsset` 只是重写一个本地文件。引擎没装时，它在「安装声明」按钮后抛出未本地化的 `engine-missing` 错误——正是本修订要终结的死胡同。
+
+- **`EngineAsset.derived?` 标记由安装引擎自动产生的资产。** 控制台把它的存在渲染为状态详情（带本地化的「随引擎安装自动生成」提示），不显示任何安装/重装/删除操作，也不显示「无可用归档」。恢复它的方式是重装引擎，而不是再点一次。缺省 = 普通可安装组件，按钮行为不变。
+- **`offered` 只表达真实可下载的归档。** 派生资产不声明它。Magnitude 的声明去掉 `offered`（连同已无用的后台 `icnBaseOffer` 探测），按钮不会因过期的版本比较再次出现。
+- **核心不含引擎知识。** 控制台按引擎声明的 `derived` 标记分支，和 `kind`/`label` 一样——没有针对 Magnitude 的特例。
+- **目录门控仍读声明。** `catalogModelGate` 依据 `kind: 'front-end'` 与 `installed`，两者都不变；派生资产在引擎安装写出它之前照旧拦住启动，其 `part` 仍指向引擎卡片。
+
+回归面：前端全语言的 `assetDerivedHint`；`backend/tests/local/engines.test.ts` 的门控测试（声明的有无行为不变）。
+
+## 修订 — 2026-12-09：自愈钩子到来之前遗留的声明
+
+`afterInstall` 只会为钩子出现**之后**的安装写声明。在修订之前就装好引擎的操作者，二进制完全可用、却没有声明——而派生资产又没有任何安装按钮，于是正好撞上本机制本要消除的死胡同：控制台说声明缺失、却无操作可做，`serves()` 拦住启动。不能指望操作者知道"重装引擎"才是修复方式。
+
+- **派生声明在报告路径上自愈。** `assets()`（目录门控与引擎控制台的数据源）和 `serves()`（启动判定）在检查文件前都调用 `selfHealDeclaration(dir)`。对真实安装（二进制、planner bundle、runtime 齐全）而缺声明的情况，它从二进制读身份并同步写出——与 `afterInstall`/`installAsset` 共用同一函数。下一次读取就看到前端门控变绿，无需点击、无需下载。
+- **每个目录每次进程最多尝试一次。** 报告路径每次轮询都会跑；一个报不出身份的损坏二进制不该每次都被重新 spawn。模块级守卫按目录键使自愈成为一次性；失败被吞掉——资产继续报「未安装」、运行判定继续拒绝，所以真正损坏的安装绝不会被掩盖。装新版本会进入新目录，始终有资格自愈。
+- **核心不含引擎知识。** 这是引擎包自己的同步报告期行为，不是核心钩子；`install.ts` 和路由里不增加分支。它只用本地事实（文件、`--version` 横幅）——无网络、无守护进程。
+- **它与 `afterInstall` 互补，绝不替代。** 全新安装仍在安装时派生，派生失败仍中止安装。自愈只为"再也不会有安装事件"的历史遗留缺口而存在。
+
+回归面：`plugins/magnitude-engine/magnitude.test.ts` —— 历史形态安装（能报身份的二进制、无声明）在首次 `assets()` 读取后获得声明且 `serves()` 转绿；报不出身份的二进制不写任何文件、持续拒绝、且只尝试一次。
+
+## 修订 — 2026-12-09：官方目录锚定官方 HF 账户
+
+早前一轮给 Magnitude 市场加了「权重托管方」过滤（官方组织 / 合作方托管），原因是运行时目录把 `magnitudedev` 名下的 36 个仓库与厂商 `models.json` 声明在合作方账户（unsloth / ISTA-DASLab / nvidia / LiquidAI）下的 20 个仓库混在了一起。这个分类是网关自己造出来的概念：`magnitudedev` 本来就是厂商在 Hugging Face 上的官方账户，没什么可分类的——账户查询本身就是真源。
+
+- **目录锚定 `OFFICIAL_HF_ACCOUNT`（`magnitudedev`），在 `catalog-shared.ts` 里只声明一次。** 静态生成器与运行时 SWR 都把 curated 源过滤到该账户下的仓库，补充扫描用 `author=<该账户>`（运行时再并上已声明的官方仓库）。声明在合作方账户下的仓库不收录、也从不读取。
+- **控制台整条托管方轴撤掉。** `CatalogOwner`、`OFFICIAL_HUB_ORG`、过滤芯片、相关 state / 自动展开组合以及全部 `catalogOwner*` 多语言键一并删除；显示的每一行都是官方，托管方过滤永远只有一个非空选项。curated / Hub 扫描的来源分组不受影响——那条轴讲的是声明，不是托管。
+- **这是数据口径决策，不是渲染决策。** 内置表与刷新后的表都从 56 个仓库（36 官方 + 20 合作方）收窄到 36 个官方仓库；尺寸、摘要与固定 revision 仍从 Hugging Face API 按各仓库的 pinned revision 读取。ADR-0045 的「官方浏览 = 内置表」不变——内置表仍由插件包内的生成器重建，并验证 `no drift`。
+- **核心不含引擎知识。** 锚点常量与过滤都在插件包内，核心无需知道哪个 HF 账户算「官方」。
+
+回归面：`gen-catalog.ts --write` → 8 family / 57 行 / 36 仓库 / 0 合作方；运行时 `refreshMagnitudeCatalog()` → 8 family / 59 行 / 36 仓库 / 0 合作方；`bun run typecheck`、`plugins:check`（10/10）、前端 vitest（226/226）与生成器 dry-run（`no drift`）全通过。
+
+## 修订 — 2026-12-09：目录的 Hub 主机由本地设置决定
+
+生成器与运行时 SWR 各自带着一条模块级常量的回退链（`HF_ENDPOINT` / `OCR_HF_ENDPOINT` → 官方站点），构建命令还手工钉死过某个镜像。这等于在插件内部决定了「用不用镜像、用哪个」，而网关的单一真源是 `backend/src/local/settings.ts` 的 `resolveHfEndpoint()`（控制台 `hfEndpoint` → 环境变量 → 官方站点）。运行时那条常量更糟：设置页里保存的镜像完全不生效，而且不重启就改不了。
+
+- **插件包内只有一处解析。** `catalog-shared.ts` 持有 `resolveHubEndpoint()` / `resolveHubToken()` / `ocrHomeDir()`，读的是**同一份** `<ocrHome>/local-settings.json`（`hfEndpoint`、`hfToken`），优先级与宿主一致，其次环境变量，最后官方站点 / 匿名。插件是 self-contained 包（ADR-0049），不能 import 后端运行时模块，因此读同一份设置**文件**，而不是另造一个真源。命令、注释、常量里都不再出现任何镜像 URL。
+- **每次刷新解析，不在模块加载时解析。** `buildCatalog(hub)` 接收 single-flight 重验捕获的 endpoint；`catalog-cache.json` 把它记为 provenance，另一个镜像下写出的缓存不被采用，`magnitudeCatalog()` 一旦发现生效镜像与产出快照的镜像不同就立即重验。于是设置页保存镜像后，下一次读取即生效，无需重启网关。
+- **`ocrHome` 用宿主的 `getOcrHomeDir()`。** 运行时缓存不再落到凭空写出的 `~/.omnicellrouter`（真实默认是 `~/.omnicell-router`）。
+- **生成器仍保留环境变量通道**（上文「私有镜像属于生成器事项」的决策），但控制台设置同样优先；构建与验证命令一律不传镜像。
+
+回归面：`resolveHubEndpoint()` 返回本地设置保存的镜像（`https://hf-mirror.net`），而环境里的 `HF_ENDPOINT` 是另一个（`https://hf-mirror.com`）；`gen-catalog.ts --write` 与 dry-run 均为 `no drift`；运行时 `refreshMagnitudeCatalog()` → 8 family / 59 行 / 36 个官方仓库，缓存标记 `endpoint: https://hf-mirror.net`；`bun run typecheck`、`plugins:check`（10/10）、前端 vitest（226/226）、`verify:vocabulary` 与 `check:matrix` 全通过。
+
+## 修订 — 2026-12-09：Hub 兼容性按引擎归属，市场过滤器只点名一个引擎
+
+市场的「仅引擎」过滤器此前对**所有**可启动引擎求并集，并给每一行渲染同一个
+通用徽标，因此注册了多个引擎之后语义就含糊了：它保留了另一个引擎能跑的仓库，
+而徽标不指明是哪个引擎。
+
+- **探测结果是 `{ tier, engines }`。** `HfEngineCompat` 同时带整行总档位（任一
+  引擎证明的最强档）和按引擎的映射；没有证明任何档位的引擎**缺席**，绝不默认
+  为 `unsupported`。
+- **只探测声明了 Hub 可读词汇的引擎。** 运行时须声明 `familyArches`、
+  `archForModelType` / 目录 `architectures`，或目录 family 带 `layout`
+  （`shape-pack` 后缀、`gguf-pack` / `gguf-inplace` 的 GGUF 锚点）。都没有的
+  引擎永远无法作答，因此不进入过滤器。
+- **声明是算出来的，不是列出来的。** `engineDeclaresHubCompat(engine)` 从运行
+  时推导，`engineRuntimeInfo().hubCompat` 对外暴露；核心与控制台都不维护按引擎
+  的手写表。
+- **两条证据链各自独立，头部证据压过目录提示。** config 的 `model_type` 是弱证据
+  （`possible`），shard 1 的 GGUF 头部是文件自身的身份（`verified`）。头部探测
+  不能以「没有 config.json」为前提：同时声明映射与架构集的引擎此前一遇到
+  config.json 就停在弱档，而只声明架构集的引擎则完全得不到档位。
+- **控制台按引擎逐枚渲染 chip。** 未选择过滤器时，每个搜索结果行、推荐卡片和
+  详情头都为每个证明过该仓库的引擎显示一枚芯片（文字是引擎名，档位在颜色与
+  悬浮提示里）。选择某个引擎后，结果行与芯片同时收窄到该引擎；下拉框紧跟搜索页
+  的类型 pill 之后，是同一批结果上的下一维过滤。
+
+回归面：`backend/tests/local/hf-compat.test.ts` —— 原生 pack 归属其引擎、
+inplace 锚点归属另一个引擎；只有原生 pack 的树让另一引擎缺席；config.json 映射
+不到架构时，可服务的 GGUF 头部仍给出 `verified`；llama.cpp 不出现过滤器里。
+
+## 修订 — 2026-12-10：上下文梯子只出现在真正读取它的启动上
+
+Magnitude 的运行页把共享的上下文梯子画在一个根本不接收 ctx 输入的启动上：它的运行时声明
+`placement: 'engine'` 且没有 `resolveCtx`，因此 `resolveLocalLaunch` 按
+`min(maxCtx, LOCAL_DEFAULT_CTX)` 加载并忽略 `options.ctx`。而 `/plan` 仍然回显请求值，
+且它自己的回退写法（`maxCtx ?? LOCAL_DEFAULT_CTX`）与 runner 的也不一致——预览承诺了启动
+永远不会加载的上下文，正是 ADR-0043 禁止的 preview ≠ launch。
+
+- **`EngineRuntimeInfo.ctxInput` 是推导出来的，不是声明的：**
+  `placement === 'gateway' || typeof resolveCtx === 'function'`。网关放置自己规划 ctx；
+  引擎自管放置只有通过它自己的钩子才读得到。为 `false` 时控制台隐藏梯子；旧网关缺少该字段
+  时保持可见。
+- **所有读者共用同一个解析器**（`local/plan.ts` 的 `engineOwnedCtx`）：runner、`/plan`
+  与 tune 基线都调用它，因此请求既不会在预览里被回显，也不会在启动时被悄悄忽略。没有该钩子
+  的运行时回答模型自身上限，并以网关默认值封顶。
+- **Magnitude 不声明任何操作者启动输入。** 它那个只有单一选项的 `contextChoice` 下拉是一个
+  改变不了任何东西的控件——引擎的 `spawnPlan` 从不读它——所以 profile 现在带 EMPTY groups
+  （「操作者无需提供任何东西」的正式答案），并且 `pruneProfile` 会丢掉该退役控件的所有已存
+  键。上下文窗口仍由引擎自管。
+
+回归面：`backend/tests/local/plan.test.ts`（`engineOwnedCtx` 无钩子时忽略请求、有钩子时
+交给钩子），`backend/tests/local/engine-registry.test.ts`（`ctxInput` 由运行时推导），
+以及 Magnitude 包自身的 profile/prune 行为。
+
+## 修订 — 2026-12-13：操作者的引擎顺序统领选择顺序与默认挑选
+
+2026-12-07 的修订曾以「注册表是唯一的杠杆」为由，拒绝用一份显式排序列表来做默认挑选。
+现在操作者拿到了这个杠杆，且范围受控：`local-settings.json` 新增 `engineOrder`（引擎
+id，优先级从高到低），由 `/local-settings` 引擎卡上的上移箭头写入——单向上移即可
+达成任意顺序：想下移，就把下一行往上移。
+
+- **一个解析器，两处消费。** `sortEnginesByOperatorOrder`（engines.ts）把列出的引擎按
+  存储顺序排在最前，其余行保持输入顺序跟在后面。目录端点把它叠加在 `consoleRank` 之上，
+  因此每个控制台列表——包括运行页的引擎选择——都按操作者的顺序绘制；`/plan`、
+  `POST /runs` 与 drafter 引擎的挑选把它应用到 `launchableEngines()`，自动选择因此遵循
+  同一顺序。列表缺席 = 与之前的行为完全一致（列表用 consoleRank，挑选用注册序）。
+- **它不是什么。** 它从不过滤、从不改变 `serves()`、也从不改写注册表：能力扫描保持自己
+  的顺序，缓存的 `runnable` 徽章顺序不受影响。列出的引擎若未安装，自会通不过它自己的判定。
+- **默认值以缺席存储。** 写入侧拒绝未知 id（笔误不得变成一行惰性记录）、折叠重复项，
+  并在**生效顺序**等于目录顺序时不存储任何东西；读取侧会 trim/去重，并**保留**引擎当前
+  未注册的 id——包引擎重装后必须回到原位，排序器会跳过没有任何行进账的 id。
+- 注册序的各项不变量（§A、2026-12-07 修订、llm-asm 修订）仍作为**兜底**排序成立；一旦
+  操作者存入顺序，它们不再是最终裁量。
+
+回归面：`backend/tests/local/settings-route.test.ts`（已存顺序统领目录、部分列表把未列出
+的引擎按目录顺序留在尾部、目录顺序以缺席存储、未知 id 被拒绝、手改文件在读取时被清洗且
+未注册 id 被保留）。
+
+## 修订 — 2026-12-13：附加文件弹框有两种模式——单独下载与随权重下载
+
+模型市场的附加文件弹框曾用同一个标题（「随权重一起下载」）覆盖两个不同的入口，而从
+「附加文件」按钮打开的入口其实不下载任何东西：确认后只是一个空操作，却承诺了一次
+操作者从未要求的权重安装。现在由入口决定模式。
+
+- **底部按钮 → 下载附件本身。** 弹框改题为「下载附加文件」，确认即启动**仅附件**的
+  下载：不含权重、不写安装行。`downloadHfCompanions`（model-store.ts）复用安装管线
+  的各个环节——`normalizeCompanions` → `companionDownloadFiles` →
+  `diskGuardForFiles` → `downloadFiles`——并有意跳过 `registerInstalled`，因为附件
+  永远不是锚点：它只能通过拥有它的模型被触达。路由为
+  `POST /api/admin/local-models/models/companions/download`（NDJSON，事件/结果形状与
+  模型下载一致）；传输 id 是 `companions:<repo>`，因此通用取消端点与底部的实时进度块
+  原样可用。
+- **点击下载模型 → 仍是随权重下载。** 自动弹出的弹框保持「随权重一起下载」，确认即
+  启动权重安装，勾选的附件随行。两种模式通过 `companionInputs` 共享同一份勾选状态，
+  操作者勾了什么，下一次确认就按什么执行。
+- **字节落到安装将会查找的位置。** 单独下载把文件写到
+  `<modelsRoot>/<owner>/<repo>/<path>` 并同样写入 `.sha256` 校验标记；之后对同一仓库
+  同一勾选的权重下载会经校验标记短路跳过该文件，因此不会有任何字节被重复拉取。单独
+  下载的勾选按模型被记住（`setCompanionPaths`），后续权重弹框打开时勾选框保持一致。
+- **两个市场标签页，同一套拆分。** Hub 梯子（`RepoVersions`）与引擎目录条目
+  （`CatalogTab`）实现相同的拆分；两者都不会再漂回静默空操作，因为底部槽位会在按钮
+  原来的位置渲染传输进度（含取消）。
+
+回归面：`backend/tests/local/companion-download.test.ts`（空选择在任何字节移动前被
+拒绝；穿越路径与非法仓库 id 被拒绝；磁盘守卫拒绝后不留任何残留；磁盘上已验证的文件
+被复用且**不**写安装行），以及既有的
+`backend/tests/local/fresh-install.test.ts`、`backend/tests/local/hf-artifacts.test.ts`
+与 `backend/tests/server/model-companion-route.test.ts`。
+
+## 修订 — 2026-12-13：Strata 引擎只服务专用包；通用 GGUF 路线退役
+
+一次 Ornith-1.5-35B-Q4_K_M 经 `gguf-inplace` 的启动被 ADR-0055 的主机内存守卫
+拦下（可用 355 MiB，低于 1024 MiB 底线）：该路线把所有专家权重常驻在主机内存
+（此文件 18.66 GiB），而 `--vram-reserve-mib` 在 Qwen 构建上是死参数，控制台提供的
+唯一杠杆推不动这个数字。该路线还重复了 PolyStrata 引擎的使命（它的服务门覆盖
+`qwen35moe` / `qwen4exp`），`gguf-pack` 又通过一次没人愿意伺候的重新打包重复了第二次。
+Strata 卡片必须意味着「下载引擎自己的包」。
+
+- **两种 kind，两个适配器。** `StrataLayoutKind` 只剩 `ready-pack | shape-pack`；
+  `STRATA_ADAPTERS` 恰有这两行；`adapters/inplace.ts` 与 `adapters/packed.ts` 删除，
+  `family-arches.ts` 一并删除（架构提示只用于匹配散装 GGUF）。`layoutKindFor` 把
+  其他 kind（或无家族）映射为 `undefined`。
+- **拒绝点名，且最先发生。** `resolveStrataLayout` 在工作区检查之前就回答
+  `code: 'dedicated-pack-required'`，一句话点名 PolyStrata 引擎 / llama.cpp，控制台
+  据此翻译（`engineVerdictDedicatedPack`），而不会把操作者送去修复一个并非问题所在的
+  安装。`serves()` 与 `build()` 回答同一段文字；拒绝不带 `buildable`、不带 `part`——
+  对这个引擎不会启动的文件，既不提供打包，也不归罪任何安装行。
+- **匹配只认目录里的固定文件名。** `catalogFamilyFor` 用小写 basename 对照目录自己的
+  文件清单。这里刻意没有架构兜底：兜底会让任何头部眼熟的 GGUF 悄悄复活已退役的路线。
+- **市场只列专用包。** `strata-index.ts` 删掉全部通用行；剩下的五个家族是 NVFP4
+  （ready-pack）与四个 shape 包（Qwen4-35B-A3B、Hy4-Flash、Inkling-2-Mini、
+  Ling-3.2-Air）。随包发布完整 ready 包的 hub 树仍以完成标记识别
+  （`hubNativePackMarker` = `pack/native_experts.txt`），`looksLikePack` 仍要求该标记，
+  半成品包永远匹配不上。
+- **没有打包器。** `build()` 不再打包权重：剩下的构建只有专用布局真正读取的两项派生
+  输入——shape 家族的 tokenizer（`strata_tokenizer.py`；其文件不携带词表）与 ready
+  布局的 MTP 草稿层链。`buildable` / `preparable` 仍走 `local/build-jobs.ts`（无端口、
+  不收养进程、每模型+引擎同时只有一个构建），完成的构建仍调用 `rescanModelMeta`，
+  引擎无需重启即翻为可用。
+- **控制台也移除 Pack 词汇。** 已无任何引擎声明 `gguf-pack`（PolyStrata 与
+  Magnitude 都直读 GGUF），因此从 `EngineCatalogLayout` 及其控制台镜像中删除该变体与
+  `packArgs` / `packProfile` 字段，并删除目录的打包参数布局标签
+  （`catalogLayoutPack`）。`gguf-inplace` 保留——那是这些引擎仍在声明的 kind。
+  `META_SCAN_VERSION` 19 让缓存行重推导一次，通用 GGUF 上存过的 `serves: true` 或
+  待打包按钮在启动时消失。
+
+回归面：`plugins/strata-engine/tests/strata-runtime.test.ts`（无论头部说什么，通用
+GGUF 都按名拒绝；构建路径同样拒绝）、`strata-index.test.ts`（只含专用家族；宣称能看
+图的家族必须随包携带投影器）与 `strata-adapters.test.ts`（没有退役 kind 行；无家族
+固定的文件只得到静态默认值，永远得不到 kind）。
+
+## 修订 — 2026-12-14：本地拨号前检查引擎自身的 HTTP 边界
+
+官方 llm.asm 原生服务的文本 HTTP 能力小于通用 `openai-chat` 协议；请求解析
+成功时仍可能忽略工具和采样参数。按 ADR-0033，必须显式拒绝，不能静默丢失。
+
+可选的 `EngineRuntime.validateRequest(CanonicalRequest)` 只返回拒绝数据
+（`parameter`、`reason`）或 `null`。本地 provider 的共同转换入口在流式和
+缓冲路径都调用它，命中 served-ID 缓存或没有 `resolveModelId` 时也不跳过。
+核心将拒绝变成 `IrUnsupportedError`，由各 surface 输出自己的
+`400 unsupported_parameter` 信封。拨号器不包含引擎名，插件不导入核心实现，
+未声明钩子的引擎不变。
+
+调度器也开始执行已有的 `tune.candidates`：候选补丁必须经引擎 normalizer
+保留，以临时设置实际启动并测量，只保存胜出补丁。`unsupportedReason` 在创建
+任务前拒绝；没有自定义候选的引擎仍走原有上下文／资源网格。官方 llm.asm 提出
+FP16／FP32 KV 两个真实候选，不预先给某种精度捏造性能结论。
+
+### 2026-12-14 修订：源码标识与编译宿主
+
+`ResolvedRelease.kind: source` 随 availability 传递，完整固定提交不变，控制台
+标为源码版本，只缩短显示。资产可声明翻译后的 `description` 安装说明。
+2026-12-15 起，官方 llm.asm 集成收敛为原生 Linux 安装／推理，以及独立的
+UEFI ISO CLI。撤回 Windows／WSL 编译入口，SSH 部署暂缓；核心不增加厂商执行分支。
+
+### 2026-12-15 修订：插件拥有工具协议端点
+
+validateRequest 可异步核对端点能力，并接收当前 runId、base 和模型事实。
+核心在流式和缓冲路径都等待校验；Qwen3 工具模板、函数调用编解码和原生子进程
+归插件端点所有。旧的纯文本运行不会仅因插件升级就被当作支持工具，必须由当前
+端点声明能力。strict 强约束及其他尚未实现的语义仍明确拒绝。
+
+### 2026-12-15 修订：引擎资源预算
+
+estimateResources 可返回厂商显存字节预算和翻译说明；计划接口校验正有限值，
+失败时不阻断合法启动，并传递与启动入口一致的 file_type 事实。控制台区分厂商
+预算与实测速度，不套用其他引擎的分层公式。llm.asm 使用固定版本 vram-plan
+计算 Qwen3 与 Qwen3.5 dense/MoE 的权重、KV 和循环状态，并核对厂商返回的内存布局，
+不拿 packed-tensor 近似冒充后端分配。设进程超时及文件戳／ctx／KV 缓存边界，明确不含临时
+缓冲和驱动开销。未指定 GPU 时，插件按宿主机 PCI 顺序选可访问设备节点。
+estimateResources 还接收计划解析出的机器事实（EngineProfileWhere 中检测到的
+显存、整机与可用内存）和解析后的上下文长度。PolyStrata 按厂商 setup.py 的内存
+模型、以厂商系列表生成的目录字段计算：显存 = vram_beside_gb + 超过 32K 的
+上下文行 + GPU 图像编码器 + 显卡可容纳的路由专家（十进制 GB）；内存仅计显卡
+放不下的专家（由系统文件缓存承载）。该余量同时作为 ramResident 声明（按空闲
+预算加厂商 2 GiB 余量判定是否放得下），不足时在启动前提示专家将从硬盘读取。
+目录未收录但可服务的 GGUF（本地微调或其他量化）由插件读取自身文件头测量：
+跨全部分片累加路由专家张量字节，专家编码未知时拒绝估算；vram_beside_gb 及
+所属系列的上下文行／视觉字段取同架构最接近的目录规格，预算公式与余量判定不变，
+文件头测量也不改变启动／配置解析。
+Strata 对四个专用形状包家族（`qwen4-35b-a3b`、`hy4-flash`、`inkling-2-mini`、
+`ling-3.2-air`）以纯 TypeScript 复刻厂商 CUDA 拟合公式（Ling-3.2-Air 的逐 rank
+专家表内嵌在插件内，运行时不读取厂商目录）：显存取厂商占用值（权重／PLE／
+Engram、KV 与循环状态、工作区以及显卡可容纳的路由专家），以显卡容量封顶；
+内存计主机侧常驻需求（PLE／Engram 表、显卡放不下的专家、视觉／主机缓存），
+不含系统与驱动预留及运行时临时缓冲。形状拟合的主机余量同时作为 ramResident
+声明（按资源开关扣除 RAM 保留后的空闲预算判定是否放得下），不足时在启动前
+提示。该数字是启动前估算，不是实时读数。预制包没有形状拟合，仍沿用包头声明。
+
+工具格式按架构元数据选择，不依赖文件名或参数规模：Qwen3 使用 JSON 块，
+Qwen3.5 使用原生 XML 函数／参数块，当前运行端点必须声明匹配的格式。
+XML 参数按 schema 类型解析；顶层字符串混合类型或历史中的保留分隔符无法
+无损表达时明确拒绝，不能猜测或静默改写。
+
+llm.asm 插件明确声明缺省温度为 0（贪心生成），仅在请求缺失或为 null 时由
+插件 HTTP 适配层补入，覆盖各后端族；客户端显式值保持不变。核心和 Playground
+不注入这个厂商默认值。测速说明明确标出温度 0，不冒充其他采样设置的性能预测。
+
+模型引擎配置可保存 defaultTemperature，重启生效。主进程启动计划通过
+requestDefaults.temperature 声明实际默认值，监督器在启动时校验有限数值并
+写入运行快照，运行列表和接管保持该值；缺失即未知。Playground 只显示当前
+运行快照作为继承提示，不注入请求，也不从未重启的新配置猜测实际默认值。

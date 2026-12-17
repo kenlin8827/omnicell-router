@@ -97,15 +97,30 @@ either branch yields the same string).
 
 ### Layer 2 — Harness profiles (scoped vocabulary)
 
-`harness-profiles.ts` maps a User-Agent fingerprint (`claude-cli/` → the Claude
-Code profile) to that client's vocabulary: metadata tags dropped wherever they
-sit, plus anchored plain-text prefixes that mark a whole message as machinery
-(`SessionStart:<matcher> hook (success|error|failure):`).
+`harness-profiles.ts` maps a User-Agent fingerprint (`claude-cli/` → Claude
+Code, `codex` → Codex, `omp/` → OMP) to that client's vocabulary:
+
+- **metadata tags** dropped wherever they sit (`<system-reminder>`, Codex's
+  `<user_instructions>` / `<environment_context>`);
+- **wrapper tags** whose body IS the turn (OMP's `<user>` inside its title
+  `<chat>` transcript; Cline's `<task>` is global, not profiled);
+- **anchored prefix patterns** that mark a whole message as machinery
+  (`SessionStart:<matcher> hook (success|error|failure):`);
+- **prompt markers** that split transport context from the human turn: the
+  LAST match wins and everything before it is dropped (Codex's
+  `## My request for Codex:` can follow an IDE-context block; the upstream
+  client splits on the same marker with `lastIndexOf`).
 
 Scoping is the point, not an optimization. A Cursor user who pastes a literal
 `<command-name>` block into a question keeps it in the display, because that
 tag is only machinery for the client that emits it as machinery. The tables are
 data; the algorithm does not grow with the number of clients.
+
+Coverage is pinned by fixtures for the ten harnesses the gateway targets:
+Claude Code, Codex, Cline, OMP, OpenCode, pi, Kimi, WorkBuddy, Junie and
+Grok Build/Cursor (`backend/tests/session/client-envelope.test.ts`). A new
+harness still needs only a measured fixture; profile vocabulary is added when
+the client mixes machinery and human text in one message.
 
 Profiles are resolved the same way on both planes:
 

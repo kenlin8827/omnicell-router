@@ -101,7 +101,7 @@ action. The console renders them as two badges and never merges them.
 
 The acknowledgement is scoped to the package VERSION on purpose: "I disagree with
 this verdict" must never become "never tell me about this again". A new build may
-change its requirements or fix its probe, so an upgrade re-arms every advisory,
+change its requirements or fix its probe, so an upgrade re-triggers every advisory,
 while reinstalling the same version restores the operator's earlier decision.
 Crucially it changes NO lifecycle state — using the disable switch to silence a
 badge would stop the package from running, which is a much larger decision than
@@ -195,8 +195,8 @@ paid that cost would make the plugin page feel broken.
   same version keeps it.
 - `backend/tests/plugins/plugin-environment-ack.test.ts` — dismissing a code
   leaves the row loaded, enabled and non-`incompatible`; the acknowledged report
-  is still delivered (flagged); an upgrade re-arms it while reinstalling the same
-  version restores the dismissal; clearing re-arms everything; an unknown plugin
+  is still delivered (flagged); an upgrade re-triggers it while reinstalling the same
+  version restores the dismissal; clearing re-triggers everything; an unknown plugin
   writes no record.
 - `plugins/cursor-gateway/tests/environment.test.ts` — the four-branch verdict
   matrix (missing / unreadable-version / outdated / ok), including a PATH-only

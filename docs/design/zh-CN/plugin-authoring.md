@@ -57,7 +57,7 @@ vendor-models      出站半边（model-service wire）
   "id": "acme-models",
   "name": "Acme Models",
   "version": "0.1.0",
-  "apiVersion": 2,
+  "apiVersion": 3,
   "type": "model-service",
   "wires": ["acme"],
   "description": {
@@ -70,7 +70,7 @@ vendor-models      出站半边（model-service wire）
 
 新手最容易搞错的两个字段：
 
-- **`apiVersion` 是插件契约版本，不是你的语义版本。** 它是一个整数，目前是 `2`（ADR-0036）。声明你开发时针对的契约；声明了已退役或未知契约的包会在安装时被拒，并以禁用的 `incompatible` 行列出。
+- **`apiVersion` 是插件契约版本，不是你的语义版本。** 它是一个整数，目前是 `3`（ADR-0036；引擎 3 即 ADR-0049 新增 `local-engine` 轴的那一代）。网关**仍然实现契约 `2`**，所以已有的 `apiVersion: 2` 包照常加载、一个字节都不用改——不要为了把这个字段抬到 3 而重新发布旧插件。声明你开发时针对的契约；声明了已退役（`1`）或未知（`4` 及以上）契约的包会被停放为一行禁用的 `incompatible`。
 - **`version` 是你自己的版本**，且必须是网关能比较的版本（`0.1.0`、`1.4.2-rc.1`）。市场的更新检查把它与已安装版本比较，所以解析不了的版本字符串会**静默让升级失效**。
 
 常见可选字段（各自在 `backend/src/plugins/types.ts` 有完整说明）：
@@ -306,7 +306,7 @@ plugins/registry.json
 
 - `name`、`version`、`description`、`wires`/`hosts`、`changelog` 来自 `plugin.json`；
 - 图标只取一次，缓存在 `<ocrHome>/plugins/market-cache/` 下；
-- 当你的 `apiVersion` 与本宿主不匹配时，会在**点击安装之前**显示 `compatible: false`；
+- 当你的 `apiVersion` 落在本宿主支持窗口之外时（当前为 `2–3`），会在**点击安装之前**显示 `compatible: false`；
 - 你仓库的当前版本会喂给插件更新监测，所以推送与发布都会体现为「有可用升级」。
 
 缓存按仓库三十分钟（`MARKET_CACHE_TTL_MS`）。因此新版本对运维方在此窗口内可见（或手动刷新立即可见）——你不需要请求重新上架。
@@ -316,7 +316,7 @@ plugins/registry.json
 ## 7. 发布前检查清单
 
 - [ ] `plugin.json` 的 id 等于仓库目录名，且是小写 slug
-- [ ] `apiVersion` 是你开发时针对的契约（当前为 `2`）
+- [ ] `apiVersion` 是你开发时针对的契约（当前为 `3`；`2` 仍可加载）
 - [ ] `version` 可被解析为版本——更新监测要比较它
 - [ ] 所有拨号都经 `host.fetch`
 - [ ] 拒绝时使用 `host.UpstreamError` / `host.IrUnsupportedError`

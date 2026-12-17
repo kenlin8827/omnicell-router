@@ -27,18 +27,73 @@ describe('engineRefusal', () => {
       {
         serves: false,
         code: 'front-end-required',
-        part: { asset: 'front-end', name: 'serve/server.py' },
+        part: { asset: 'front-end', name: 'serve/server.py', label: 'localModels.assetFrontEnd' },
         reason: 'English prose',
       },
-      'strata',
+      'an-engine',
       t,
+      'en-US',
     );
-    expect(refusal?.message).toBe('localModels.engineVerdictFrontEnd');
+    // The sentence is engine-agnostic; the NOUN comes from this engine's own
+    // asset label, so one engine says "front-end runtime" and another says
+    // "installation declaration" off the same key.
+    expect(refusal?.message).toBe(
+      'localModels.engineVerdictFrontEnd|{"part":"localModels.assetFrontEnd"}',
+    );
     expect(refusal?.jump).toEqual({
-      to: '/local-engines?asset=front-end#engine-assets-strata',
+      to: '/local-engines?asset=front-end#engine-assets-an-engine',
       label: 'localModels.catalogInstallDependency',
       hint: 'localModels.catalogInstallDependencyHint',
     });
+  });
+
+  it('names a second engine\'s front-end part by ITS label, never the first engine\'s', () => {
+    // The regression this pins: a second engine declares `installation.json`
+    // as its `front-end` part. Before the part carried a label, the console
+    // rendered the FIRST engine's front-end sentence on the second's run page.
+    const refusal = engineRefusal(
+      {
+        serves: false,
+        code: 'front-end-required',
+        part: { asset: 'installation', name: 'installation.json', label: { 'en-US': 'Installation declaration', 'zh-CN': '安装声明' } },
+        reason: 'English prose',
+      },
+      'second-engine',
+      t,
+      'en-US',
+    );
+    expect(refusal?.message).toBe(
+      'localModels.engineVerdictFrontEnd|{"part":"Installation declaration"}',
+    );
+    expect(refusal?.jump?.to).toBe('/local-engines?asset=installation#engine-assets-second-engine');
+  });
+
+  it('resolves a locale-map part label for the active language (ADR-0049)', () => {
+    const refusal = engineRefusal(
+      {
+        serves: false,
+        code: 'front-end-required',
+        part: { asset: 'installation', name: 'installation.json', label: { 'en-US': 'Installation declaration', 'zh-CN': '安装声明' } },
+        reason: 'English prose',
+      },
+      'second-engine',
+      t,
+      'zh',
+    );
+    expect(refusal?.message).toBe(
+      'localModels.engineVerdictFrontEnd|{"part":"安装声明"}',
+    );
+  });
+
+  it('falls back to the literal part name when no label is declared', () => {
+    // Older engines and third-party declarations may carry only `name`.
+    const refusal = engineRefusal(
+      { serves: false, code: 'front-end-required', part: { asset: 'installation', name: 'installation.json' }, reason: 'x' },
+      'second-engine',
+      t,
+      'en-US',
+    );
+    expect(refusal?.message).toBe('localModels.engineVerdictFrontEnd|{"part":"installation.json"}');
   });
 
   it('names the shape component in the copy AND takes the jump from the part it names', () => {
@@ -46,15 +101,16 @@ describe('engineRefusal', () => {
       {
         serves: false,
         code: 'shape-engine-required',
-        part: { asset: 'shape:strata-q4-lite', name: 'strata-q4-lite' },
+        part: { asset: 'shape:acme-lite', name: 'acme-lite' },
         reason: 'English prose',
       },
-      'strata',
+      'an-engine',
       t,
+      'en-US',
     );
-    expect(refusal?.message).toBe('localModels.engineVerdictShape|{"component":"strata-q4-lite"}');
+    expect(refusal?.message).toBe('localModels.engineVerdictShape|{"component":"acme-lite"}');
     expect(refusal?.jump?.to).toBe(
-      `/local-engines?asset=${encodeURIComponent('shape:strata-q4-lite')}#engine-assets-strata`,
+      `/local-engines?asset=${encodeURIComponent('shape:acme-lite')}#engine-assets-an-engine`,
     );
   });
 
@@ -71,6 +127,7 @@ describe('engineRefusal', () => {
       },
       'acme',
       t,
+      'en-US',
     );
     expect(refusal?.message).toBe('localModels.engineVerdictPart|{"part":"acme-npu"}');
     expect(refusal?.jump?.to).toBe('/local-engines?asset=acme-npu#engine-assets-acme');
@@ -84,15 +141,15 @@ describe('engineRefusal', () => {
       { serves: false, code: 'something-new', reason: 'future refusal' },
       { serves: false, code: 'shape-engine-required', reason: 'no component named' },
     ]) {
-      const refusal = engineRefusal(verdict, 'strata', t);
+      const refusal = engineRefusal(verdict, 'an-engine', t, 'en-US');
       expect(refusal?.message).toBe(verdict.reason);
       expect(refusal?.jump).toBeNull();
     }
   });
 
   it('renders nothing for a serving verdict or an empty one', () => {
-    expect(engineRefusal({ serves: true }, 'strata', t)).toBeNull();
-    expect(engineRefusal(undefined, 'strata', t)).toBeNull();
-    expect(engineRefusal({ serves: false }, 'strata', t)).toBeNull();
+    expect(engineRefusal({ serves: true }, 'an-engine', t, 'en-US')).toBeNull();
+    expect(engineRefusal(undefined, 'an-engine', t, 'en-US')).toBeNull();
+    expect(engineRefusal({ serves: false }, 'an-engine', t, 'en-US')).toBeNull();
   });
 });

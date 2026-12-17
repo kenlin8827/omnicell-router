@@ -15,6 +15,7 @@ import { registerEnvironmentRoutes } from './routes/environments.js';
 import { registerHarnessRoutes } from './routes/harness.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerTranslationRoutes } from './routes/translation.js';
+import { registerClientRoutes, isClientAckPath } from './routes/clients/index.js';
 import { MarketplaceRescanScheduler } from './harness/common/marketplace-rescan-scheduler.js';
 import { allHostProbes, probeOptionsFor } from './harness/plugin/adapters/index.js';
 import { INFERENCE_ROUTE_PATHS, SURFACES } from './surfaces/table.js';
@@ -32,7 +33,7 @@ import { createFastifyTransport } from './surfaces/transport-fastify.js';
 import { applyInboundLiveness } from './utils/server-liveness.js';
 import { clientFamiliesOf, type ClientFingerprint } from './utils/client-families.js';
 import { dispatchSurface } from './surfaces/dispatch.js';
-import { purgeResponseChainForSession } from './surfaces/responses.js';
+import { ensureResponsesStoreConfigured, flushResponsesRecoveryLog, purgeResponseChainForSession } from './surfaces/responses.js';
 import fastify, { FastifyInstance, LogController } from 'fastify';
 import cors from '@fastify/cors';
 import { RouterConfig, ProviderConfig } from './config/types.js';
@@ -53,7 +54,7 @@ import {
   type VirtualEnvelope,
 } from './providers/virtual-meta.js';
 import { modelSupportsEfforts } from './types/router.js';
-import { isInternalSessionId, type ClientConversationRef } from './session/session-manager.js';
+import { isInternalSessionId, isUtilitySessionId, type ClientConversationRef } from './session/session-manager.js';
 import {
   currentModelOf,
   deriveSessionEntryMode,
@@ -91,6 +92,8 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
   const traces = traceTracker.getTracesBySession(id);
   const first = traces[0];
   const last = traces[traces.length - 1];
+  const tree = traces.find(t => t.sessionTree)?.sessionTree;
+
   const maxTier = traces.reduce<ExecutionTrace['routing']['targetTier']>(
     (acc, t) => ((TIER_RANK[t.routing.targetTier] ?? 0) > (TIER_RANK[acc] ?? 0) ? t.routing.targetTier : acc),
     'lite'
@@ -132,6 +135,12 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
     // of the gateway-id ↔ client-id mapping (ADR-0002 §1).
     clientRefs: refList.length ? refList : undefined,
     ...traceTracker.getSessionAggregates(id),
+    // Session-tree identity survives the live entity: the child trace records
+    // its parent/root/agent, so a post-restart row still links the branch.
+    rootSessionId: tree?.rootSessionId ?? id,
+    agentRole: tree?.agentRole ?? (tree?.parentSessionId ? 'subagent' : 'main'),
+    ...(tree?.parentSessionId ? { parentSessionId: tree.parentSessionId } : {}),
+    ...(tree?.agentId ? { agentId: tree.agentId } : {}),
   };
 }
 
@@ -328,7 +337,7 @@ export function createServer(
   });
   // Inbound liveness, spelled from ONE source (utils/server-liveness + the
   // SERVER_* constants): relying on runtime defaults is the same class of bug as
-  // the original 413 — Node arms 300s/60s/5s, Bun arms nothing, so which clients
+  // the original 413 — Node sets 300s/60s/5s, Bun sets nothing, so which clients
   // got served depended on which runtime started the process. Applied to the
   // instance rather than passed as options because these keys are ambiguous across
   // Fastify's http2 overloads and switch its inferred server type.
@@ -437,6 +446,13 @@ export function createServer(
   // Environment administration (book-sets): list/create/rename/trash/switch/
   // reset/export/import. Under /api/admin/* → covered by the webAuth gate.
   registerEnvironmentRoutes(app);
+
+  // Generic client bootstrap ack: written by client-side bridges the adapters
+  // drop into a client's own runtime (e.g. BrowserKitten's unpacked extension
+  // folder). Dispatch is by `:client` to the client's registered ack handler —
+  // no per-client route lives here. Under /api/client-bootstrap/* (whitelisted
+  // from the inference API-key gate — each adapter's nonce is its credential).
+  registerClientRoutes(app);
 
   // Authentication hook: validates the adminKey (master) or client API keys
   const resolveActiveAuthConfig = () => {
@@ -590,6 +606,11 @@ export function createServer(
         // Proxy auto-config (ADR-0022): browsers and OS network preferences
         // fetch it without credentials and it carries no secrets.
         path === '/proxy.pac' ||
+        // Generic client bootstrap ack: called from the client's own runtime
+        // (e.g. `chrome-extension://` Origin, not loopback — outside
+        // /api/admin/*). Its credential is the adapter's per-command nonce,
+        // never an inference API key.
+        isClientAckPath(path) ||
         path.startsWith('/admin/') ||
         path.startsWith('/api/admin/')
       )
@@ -865,8 +886,8 @@ export function createServer(
     return registry.getCircuitBreakerManager().getSummary();
   });
 
-  // 1B'. Rate-Limiter Snapshot — every armed window with its live sum, so an
-  // operator can verify a cap is armed (and see headroom) without reading
+  // 1B'. Rate-Limiter Snapshot — every active window with its live sum, so an
+  // operator can verify a cap is active (and see headroom) without reading
   // code. Subjects carry only key ids / sha256 prefixes (display-safe
   // identities), never key material.
   app.get('/api/admin/ratelimit', async () => {
@@ -883,7 +904,7 @@ export function createServer(
   });
 
   // 1B'''. Wipe the event ledger — ring AND its durable mirror (history
-  // cleanup only: windows, armed rules and breaker state are untouched).
+  // cleanup only: windows, active rules and breaker state are untouched).
   // Same contract as POST /api/admin/logs/clear.
   app.post('/api/admin/ratelimit/events/clear', async () => {
     getRateLimitEventLog().clear();
@@ -894,7 +915,7 @@ export function createServer(
   // hatch: clears the sliding-window history so a stuck budget reopens
   // immediately. Scoped per subject (optionally one rule label "1m/requests")
   // BY DESIGN — no global wipe, since a one-button "reset everything" would
-  // void inbound key budgets. Armed rules are untouched; the next checkpoint
+  // void inbound key budgets. Active rules are untouched; the next checkpoint
   // GCs the cleared rows from the durable store.
   app.post('/api/admin/ratelimit/windows/reset', async (req, reply) => {
     const body = (req.body || {}) as { subject?: string; rule?: string };
@@ -918,7 +939,7 @@ export function createServer(
   });
 
   // 1B⁗. Failure-event ledger — every failed upstream MODEL CALL (serving
-  // pool attempts + decision layer wire calls), newest first, coalesced repeats,
+  // pool attempts + routing judge wire calls), newest first, coalesced repeats,
   // bounded ring + traces.db mirror (survives restarts). Optional equality
   // filters narrow server-side; display-only plane, never gates routing.
   app.get('/api/admin/failure-events', async (req) => {
@@ -1256,6 +1277,12 @@ export function createServer(
           ? modelsDevBlock(cat)
           : {
             reasoning: modelSupportsEfforts(m.supportedReasoningEfforts, m.supportsReasoningEffort, m.reasoningDisableable),
+            // A model without a catalog record (a local run model, whose
+            // registration carries the SERVED context window from its launch
+            // form) still publishes the one limit the registration knows.
+            // Output/modality/tool facts are not on the registration, so no
+            // number is invented for them.
+            ...(m.contextWindow ? { limit: { context: m.contextWindow } } : {}),
             // Omit `cost` entirely when the price is unknown — an absent block
             // makes the emitted catalog say "no price", whereas a synthesized
             // one would be indistinguishable from a real quote.
@@ -1416,6 +1443,9 @@ export function createServer(
       tier?: string;
       hideInternal?: string;
       hideOneShot?: string;
+      hideSubagents?: string;
+      hasChildren?: string;
+      activeAfter?: string;
     };
     const limit = query.limit !== undefined ? parseInt(query.limit, 10) : undefined;
     const offset = query.offset ? parseInt(query.offset, 10) : 0;
@@ -1439,16 +1469,28 @@ export function createServer(
     // Internal (gateway-loopback) rows: hidden unless the caller asks for
     // them. Filtered BEFORE pagination so `total` stays truthful.
     const hideInternal = firstStr(query.hideInternal) !== '0';
-    // Single-exchange rows: hidden only when asked. A client helper call
-    // (title / step summary / classification: system + one user message, no
-    // tools, no session claim) is a genuine conversation under ADR-0002 §1
-    // layer 8, so each one mints its own session — one agent turn can emit
-    // dozens and flood the list. The gateway never merges them (that would
-    // weld unrelated conversations); the console opts out of DISPLAYING them.
+    // Single-exchange rows: hidden only when asked. These are genuine
+    // one-shot conversations (a CLI exchanging exactly one turn); helper calls
+    // (title / step summary / classification) never reach this path because
+    // utility admission is stateless and mints no session. Subagent branches
+    // are exempt — hiding a one-turn child would tear the parent's tree.
     // Off by default here so the API keeps reporting every session it has;
     // the console sends `hideOneShot=1` (its own default). Filtered BEFORE
     // pagination so `total` stays truthful.
     const hideOneShot = firstStr(query.hideOneShot) === '1';
+    // Root-only view: drop subagent branches, not their parent. Useful when
+    // the operator is scanning conversations rather than one agent run.
+    const hideSubagents = firstStr(query.hideSubagents) === '1';
+    // Parent-only view: keep sessions that own at least one subagent branch.
+    // Computed over the whole session set before any other filter so the
+    // answer to "does this session have children?" never depends on which
+    // sibling rows happen to survive the current view.
+    const hasChildren = firstStr(query.hasChildren) === '1';
+    // Recency window (console date chips): an epoch-ms cutoff so only sessions
+    // active at or after it are listed. Filtered BEFORE pagination so `total`
+    // stays truthful; absent/invalid values mean "every session".
+    const activeAfterMs = Number.parseInt(firstStr(query.activeAfter), 10);
+    const activeAfter = Number.isFinite(activeAfterMs) ? activeAfterMs : 0;
 
     const traceTracker = orchestrator.getTraceTracker();
     // Live sessions (entity + traces) and sessions that exist only in the
@@ -1509,8 +1551,11 @@ export function createServer(
     const liveIds = new Set(live.map(s => s.id));
     const reconstructed = traceTracker
       .getSessionIds()
-      .filter(id => !liveIds.has(id))
+      .filter(id => !liveIds.has(id) && !isUtilitySessionId(id))
       .map(id => reconstructSessionFromTraces(traceTracker, id));
+    const allRows = [...live, ...reconstructed];
+    const parentIds = new Set<string>();
+    for (const s of allRows) if (s.parentSessionId) parentIds.add(s.parentSessionId);
     // Most recently active first — stable ordering for pagination. `q`
     // filters (case-insensitive substring) across session id, current model AND
     // its provider (both are rendered in that column), first user message,
@@ -1520,13 +1565,18 @@ export function createServer(
     // `apiKey` (ak) selects by membership in the session's distinct key set;
     // `client` selects by membership in its distinct client-family set;
     // `tier` selects the exact maxTier value.
-    const all = [...live, ...reconstructed]
+    const all = allRows
       .filter(s => {
         if (hideInternal && (s as { internal?: boolean }).internal) return false;
         // `traceCount` is the row's own request count (session aggregates for
         // live rows, recorded traces for reconstructed ones) — never the
         // entity's `requestCount`, which the whitelist projection drops.
-        if (hideOneShot && s.traceCount <= 1) return false;
+        if (hideOneShot && s.traceCount <= 1 && !s.parentSessionId) return false;
+        if (hideSubagents && s.parentSessionId) return false;
+        if (hasChildren && !parentIds.has(s.id)) return false;
+        // Inverted guard: a row that ever lacks `lastActiveAt` stays visible
+        // (undefined >= N is false) rather than being silently filtered out.
+        if (activeAfter && !(s.lastActiveAt >= activeAfter)) return false;
         const keys = s.apiKeys ?? [];
         if (ak && !keys.some(k => k.id === ak || k.name.toLowerCase().includes(ak.toLowerCase()))) return false;
         // Client-family membership, applied BEFORE pagination so `total` stays
@@ -1550,7 +1600,9 @@ export function createServer(
           (s.clientFamilies ?? []).some(
             f => f.id.toLowerCase().includes(q) || f.label.toLowerCase().includes(q)
           ) ||
-          (s.clientRefs ?? []).some(r => r.id.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q))
+          (s.clientRefs ?? []).some(r => r.id.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) ||
+          String(s.parentSessionId || '').toLowerCase().includes(q) ||
+          String(s.agentId || '').toLowerCase().includes(q)
         );
       })
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
@@ -2044,6 +2096,8 @@ export function createServer(
   // same per-form readers the dialog's manual rescan uses — the loop owns no format itself.
   // mockMode is the test seam: it never reaches the network, so it never runs this loop.
   if (!mockMode) {
+    app.addHook('onReady', async () => ensureResponsesStoreConfigured());
+    app.addHook('onClose', flushResponsesRecoveryLog);
     const rescanScheduler = new MarketplaceRescanScheduler(60_000, fetch, (entry) => ({
       ...probeOptionsFor(entry.harness ?? null),
       hosts: allHostProbes(),

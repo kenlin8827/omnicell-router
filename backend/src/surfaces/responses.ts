@@ -12,36 +12,32 @@ import {
 } from '../ir/adapters/openai-responses-output.js';
 import { canonicalResponseToEvents } from '../ir/stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { loadConfig } from '../config/index.js';
 import { getEnvPaths } from '../config/env.js';
-import { RespStore, newResponseId, type RespNode } from '../session/resp-store.js';
-import { WarnThrottle } from '../observability/warn-throttle.js';
+import { RespStore, compactionFingerprint, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
 
-const respStore = new RespStore();
+let respStore = new RespStore();
+let retentionTimer: ReturnType<typeof setInterval> | undefined;
+const RESPONSE_CHAIN_SWEEP_MS = 10 * 60 * 1000;
+const RESPONSE_CHAIN_FLUSH_TIMEOUT_MS = 2_000;
 let storeConfigured = false;
-let persistActive = false;
-let surfaceWarns = new WarnThrottle();
 
-function ensureStoreConfigured(): void {
+export function ensureResponsesStoreConfigured(): void {
   if (storeConfigured) return;
   storeConfigured = true;
-  let wantPersist = false;
-  try {
-    wantPersist = loadConfig().responses?.persist === true;
-  } catch (err) {
-    surfaceWarns.warn('resp-store-config-unreadable',
-      `[responses] config unreadable (${(err as Error).message}) — responses chain defaults to memory-only.`);
-  }
-  if (!wantPersist) return;
-  persistActive = true;
   try {
     const stats = respStore.enablePersistence({
       filePath: path.join(getEnvPaths().dataDir, 'responses-chain.jsonl'),
     });
+    retentionTimer = setInterval(() => respStore.purgeExpired(), RESPONSE_CHAIN_SWEEP_MS);
+    retentionTimer.unref?.();
+    if (stats.recoveryDisabled) {
+      console.warn('[responses] recovery log unreadable — this process keeps Responses continuity in memory only.');
+      return;
+    }
     console.log(
-      `[responses] recovery log active: replayed ${stats.loaded} nodes ` +
+      `[responses] recovery log active: indexed ${stats.loaded} nodes, warmed ${respStore.size} ` +
         `(${stats.expired} expired, ${stats.malformed} malformed skipped) from responses-chain.jsonl.`
     );
   } catch (err) {
@@ -51,23 +47,37 @@ function ensureStoreConfigured(): void {
   }
 }
 
-export function __resetResponsesSurfaceForTests(): void {
-  storeConfigured = false;
-  persistActive = false;
-  surfaceWarns = new WarnThrottle();
-  respStore.clear();
+export function __resetResponsesSurfaceForTests(filePath?: string): void {
+  if (retentionTimer) clearInterval(retentionTimer);
+  retentionTimer = undefined;
+  respStore = new RespStore();
+  // Mark configured so `onReady` cannot re-enable persistence at the sandbox
+  // env's dataDir behind a test's back; the test opts in via `filePath`.
+  storeConfigured = true;
+  if (filePath) respStore.enablePersistence({ filePath });
+}
+
+/** Bound restarts on a stalled disk without losing queued writes on normal exits. */
+export async function flushResponsesRecoveryLog(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      respStore.flushPersistence(),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, RESPONSE_CHAIN_FLUSH_TIMEOUT_MS); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /**
  * Console session delete cascade: drop the session's `previous_response_id`
- * nodes (memory + recovery log). `ensureStoreConfigured` runs first so a
- * `responses.persist: true` deployment rewrites the JSONL instead of leaving
- * the purged turns on disk for the next boot to replay. Returns the number of
+ * nodes from memory and the recovery log. Returns the number of
  * nodes removed; a live chain degrades fail-visible (400 full-resend), which
  * is the documented posture for a missing parent.
  */
 export function purgeResponseChainForSession(sessionId: string): number {
-  ensureStoreConfigured();
+  ensureResponsesStoreConfigured();
   return respStore.deleteBySession(sessionId);
 }
 
@@ -84,8 +94,11 @@ interface ResponsesState {
 
 const PREVIOUS_NOT_FOUND_PREFIX = 'Unknown previous_response_id "';
 
-function previousNotFoundMessage(id: string): string {
-  return `${PREVIOUS_NOT_FOUND_PREFIX}${id}" (expired, evicted, or from before a gateway restart). Resend the full conversation input.`;
+function previousNotFoundMessage(id: string, incompleteHistory = false): string {
+  if (incompleteHistory) {
+    return PREVIOUS_NOT_FOUND_PREFIX + id + '" (required history is missing). Resend the full conversation input.';
+  }
+  return `${PREVIOUS_NOT_FOUND_PREFIX}${id}" (expired, evicted, or never retained). Resend the full conversation input.`;
 }
 
 function gatewayUnsupported(body: Record<string, any>): string | null {
@@ -124,6 +137,14 @@ function echoOf(request: CanonicalRequest, raw: Record<string, any>): ResponsesE
   };
 }
 
+function isWireItem(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function exactResponsesItem(payload: Record<string, unknown>): InputItem {
+  return { type: 'extension', protocol: 'openai-responses', wireExact: true, payload };
+}
+
 export const responsesSurface: ChatSurface = {
   wire: 'openai-responses',
   exec: 'chat-pipeline',
@@ -132,7 +153,7 @@ export const responsesSurface: ChatSurface = {
   detectSuffix: '/v1/responses',
 
   parse(body: unknown): SurfaceParseResult {
-    ensureStoreConfigured();
+    ensureResponsesStoreConfigured();
     const raw = (body ?? {}) as Record<string, any>;
     const unsupported = gatewayUnsupported(raw);
     if (unsupported) return { error: unsupported, errorCode: 'unsupported_parameter' };
@@ -145,24 +166,47 @@ export const responsesSurface: ChatSurface = {
         ...(err instanceof IrUnsupportedError ? { errorCode: 'unsupported_parameter' } : {}),
       };
     }
-    const delta = parsed.input;
-    let input = delta;
-    let sessionIdBind: string | undefined;
-    if (parsed.previousResponseId) {
-      if (!persistActive) {
-        surfaceWarns.warn('resp-chain-not-persisted',
-          '[responses] previous_response_id in use but responses.persist=false — the conversation chain ' +
-            'is memory-only and a gateway restart will break continuation (clients then must resend the ' +
-            'full input). Set responses.persist: true in config.yaml to survive restarts.');
-      }
-      const built = respStore.buildInput(parsed.previousResponseId);
-      if (!built) return { error: previousNotFoundMessage(parsed.previousResponseId) };
-      input = [...built.input, ...delta];
-      sessionIdBind = built.sessionId;
+    const triggerIndex = parsed.input.findIndex(isCompactionTrigger);
+    if (triggerIndex !== -1 && triggerIndex !== parsed.input.length - 1) {
+      return { error: 'compaction_trigger must appear once, as the last input item.', errorCode: 'unsupported_parameter' };
     }
-    const request: CanonicalRequest = { ...parsed, input };
+    // An explicit stateless window may include retained items before its
+    // compaction record. Its caller is responsible for selecting the window.
+    const preserveWindow = !parsed.previousResponseId &&
+      triggerIndex === -1 && parsed.input.length > 1 && parsed.input.some(isCompactionBarrier) &&
+      Array.isArray(raw.input) && raw.input.every(isWireItem);
+    const delta = preserveWindow ? raw.input.map(exactResponsesItem) : parsed.input;
+    // A fresh barrier makes the preceding history irrelevant, including a
+    // missing ancestor of an otherwise recognized previous response.
+    let input = truncateAtMostRecentBarrier(delta);
+    let sessionIdBind: string | undefined;
+    let compactionOrigin: CanonicalRequest['responsesCompactionOrigin'];
+    if (parsed.previousResponseId) {
+      if (input !== delta) {
+        const previous = respStore.get(parsed.previousResponseId);
+        if (!previous) return { error: previousNotFoundMessage(parsed.previousResponseId) };
+        sessionIdBind = previous.sessionId;
+      } else {
+        const built = respStore.buildInput(parsed.previousResponseId);
+        if (!built) {
+          return { error: previousNotFoundMessage(parsed.previousResponseId, respStore.get(parsed.previousResponseId) !== undefined) };
+        }
+        input = [...built.input, ...delta];
+        sessionIdBind = built.sessionId;
+        compactionOrigin = built.compactionOrigin;
+      }
+    }
+    // ADR-0050 §3: a client's live delta can itself carry pre-barrier history
+    // (emulated-compaction clients keep pre-compaction messages around). The
+    // trailing `compaction_trigger` directive is KEPT here — native v2
+    // upstreams expect it as the input tail; buildInput drops it on replay.
+    compactionOrigin ??= respStore.compactionOriginOf(input);
+    const request: CanonicalRequest = { ...parsed, input, ...(compactionOrigin ? { responsesCompactionOrigin: compactionOrigin } : {}) };
     // These controls describe the gateway-owned emulation, not an upstream call.
-    delete request.store;
+    // The gateway owns the response ID chain. Native compaction works with
+    // stateless upstream input and does not require a second response store.
+    if (raw.store === false || request.contextManagement || input.some(isCompactionTrigger)) request.store = false;
+    else delete request.store;
     delete request.previousResponseId;
     delete request.background;
     delete request.truncation;
@@ -186,13 +230,14 @@ export const responsesSurface: ChatSurface = {
   afterResult(result: ExecutionResult, state: unknown): void {
     const s = state as ResponsesState;
     const node: RespNode = {
-      v: 2,
+      v: 3,
       id: s.respId,
       parent: s.parent,
       sessionId: result.sessionId || s.sessionIdBind || '',
       model: result.modelUsed,
       input: s.delta,
       output: result.response?.output ?? [],
+      compactionOrigin: result.responsesCompactionOrigin,
       createdAt: Date.now(),
     };
     if (s.store) respStore.append(node);
@@ -253,7 +298,7 @@ export const responsesSurface: ChatSurface = {
   },
 
   executionError(err: unknown): { status: number; body: unknown } {
-    const e = err as { statusCode?: unknown; message?: string; name?: string } | null | undefined;
+    const e = err as { statusCode?: unknown; message?: string; name?: string; code?: string } | null | undefined;
     const statusCode = e?.statusCode;
     if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500) {
       return {
@@ -262,7 +307,8 @@ export const responsesSurface: ChatSurface = {
           error: {
             message: e?.message || 'Bad request.',
             type: 'invalid_request_error',
-            code: e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
+            code: e?.code === 'context_length_exceeded' ? e.code
+              : e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
           },
         },
       };
@@ -277,5 +323,79 @@ export const responsesSurface: ChatSurface = {
         },
       },
     };
+  },
+};
+
+/** The compact endpoint returns a caller-managed input window as JSON. */
+export const responsesCompactSurface: ChatSurface = {
+  wire: 'openai-responses',
+  exec: 'chat-pipeline',
+  capture: true,
+  routePath: '/v1/responses/compact',
+  detectSuffix: '/v1/responses/compact',
+  bufferedOnly: true,
+  errorBody: responsesSurface.errorBody,
+  executionError: responsesSurface.executionError,
+  parse(body: unknown): SurfaceParseResult {
+    ensureResponsesStoreConfigured();
+    if (!isWireItem(body)) return { error: 'Expected a Responses compact request object.' };
+    const { model, stream, input, previous_response_id: parent, ...fields } = body;
+    if (stream !== undefined && stream !== false) {
+      return { error: 'Responses compact only supports JSON responses.', errorCode: 'unsupported_parameter' };
+    }
+    if (model != null && typeof model !== 'string') return { error: 'Expected a model name.' };
+    if (parent != null && (typeof parent !== 'string' || parent.length === 0)) {
+      return { error: 'Expected a previous_response_id string.' };
+    }
+    if (fields.conversation != null || fields.router_options != null) {
+      return { error: 'Responses compact accepts inline input or a gateway previous_response_id.', errorCode: 'unsupported_parameter' };
+    }
+    let items: InputItem[] = [];
+    if (typeof input === 'string' && input.length) {
+      items = [{ type: 'message', role: 'user', content: [{ type: 'text', text: input }] }];
+    } else if (Array.isArray(input) && input.every(isWireItem)) {
+      items = input.map(exactResponsesItem);
+    } else if (input != null) {
+      return { error: 'Expected Responses input text or an array of input items.' };
+    }
+    if (typeof parent === 'string') {
+      const history = respStore.buildInput(parent);
+      if (!history) return { error: previousNotFoundMessage(parent, respStore.get(parent) !== undefined) };
+      items = [...history.input, ...items];
+      if (!items.length) return { error: 'Responses compact requires input history.' };
+      return {
+        request: {
+          model: typeof model === 'string' ? model : 'auto', stream: false, input: items,
+          responsesCompact: fields,
+          responsesCompactionOrigin: respStore.compactionOriginOf(items) ?? (items.length === history.input.length ? history.compactionOrigin : undefined),
+          ...(history.sessionId ? { routerOptions: { sessionId: history.sessionId } } : {}),
+        },
+      };
+    }
+    if (!items.length) return { error: 'Responses compact requires input history.' };
+    return { request: {
+      model: typeof model === 'string' ? model : 'auto', stream: false, input: items, responsesCompact: fields,
+      responsesCompactionOrigin: respStore.compactionOriginOf(items),
+    } };
+  },
+  afterResult(result: ExecutionResult): void {
+    const response = result.response?.vendor?.['openai-responses']?.compactedResponse;
+    if (!isWireItem(response) || !Array.isArray(response.output) || !result.responsesCompactionOrigin) return;
+    const compactionKeys = response.output.flatMap(item => {
+      const fingerprint = compactionFingerprint(item);
+      return fingerprint ? [fingerprint] : [];
+    });
+    if (compactionKeys.length) respStore.append({
+      v: 3, id: newResponseId(), parent: null, sessionId: '', model: result.modelUsed,
+      input: [], output: [], createdAt: Date.now(), compactionKeys, compactionOrigin: result.responsesCompactionOrigin,
+    });
+  },
+  encodeJson(result: ExecutionResult): unknown {
+    const response = result.response?.vendor?.['openai-responses']?.compactedResponse;
+    if (!response) throw new Error('Selected upstream did not return a compacted Responses window.');
+    return response;
+  },
+  encodeStream(): string[] {
+    throw new Error('Responses compact only supports JSON responses.');
   },
 };

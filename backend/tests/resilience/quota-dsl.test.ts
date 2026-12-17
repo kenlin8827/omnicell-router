@@ -130,7 +130,7 @@ describe('quota DSL constructs', () => {
     assert.equal(monthly.resetAt, Date.parse('2026-11-01T00:00:00Z'));
   });
 
-  it('time construct: seconds/millis/ISO/date-only magnitude detection', () => {
+  it('time construct: seconds/millis/ISO/date-only unit detection', () => {
     // 10-digit epoch seconds must be *1000; 13-digit ms passes through.
     const entry = mkEntry({
       windows: {

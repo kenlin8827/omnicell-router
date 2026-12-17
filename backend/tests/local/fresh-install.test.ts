@@ -6,12 +6,14 @@
  * 1. The vendor's front-end archive may be wrapped in ONE top-level folder
  *    (`strata-terminal-0.1.69/…` — their own installer hoists exactly that
  *    case), and nothing downstream looks one level down: the runtime checks
- *    `serve/server.py` at the root of `<ocrHome>/strata/runtime`.
+ *    `serve/server.py` at the root of `<ocrHome>/engines/strata/runtime`.
  * 2. A catalog install can be larger than the volume. Refusing after 90% of a
  *    129 GB transfer wastes the operator's evening and fills the disk.
  */
 import '../helpers/sandbox-home.js';
-import { afterAll, describe, expect, test } from 'bun:test';
+import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,14 +21,17 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { hoistSingleRoot, installEngine } from '../../src/local/install.js';
-import { downloadCatalogModel, freeDiskBytes, INSTALL_DISK_MARGIN_BYTES, modelsRoot } from '../../src/local/model-store.js';
+import { downloadCatalogModel, downloadHfModel, downloadHfModelGroup, freeDiskBytes, INSTALL_DISK_MARGIN_BYTES, modelsRoot } from '../../src/local/model-store.js';
 import { installedEnginesFor } from '../../src/local/engines.js';
-import { resolveStrataLayout, strataRuntimeDir } from '../../src/local/strata/index.js';
-import { setStrataPackagesForTests } from '../../src/local/strata-assets.js';
+import { resolveStrataLayout, strataRuntimeDir } from '../../../plugins/strata-engine/src/index.js';
+import { setStrataPackagesForTests } from '../../../plugins/strata-engine/src/strata-assets.js';
 
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-fresh-'));
 }
+
+beforeAll(() => installStrataForTests());
+afterAll(() => uninstallStrataForTests());
 
 describe('hoistSingleRoot', () => {
   test('unwraps a bundle stored under one top-level folder', () => {
@@ -83,8 +88,56 @@ describe('the disk guard before a catalog transfer', () => {
     if (result.ok) return;
     expect(result.code).toBe('insufficient-disk');
     expect(result.error).toContain('free');
+    // Same unit as the console's `fmtGiB`: a decimal-GB figure here read as
+    // "needs 130 GB" next to a 119.9 GiB row and looked like a false alarm.
+    // The message must also name the file count so a multi-shard install is
+    // never mistaken for the size of the shard-1 file on the Hub page.
+    expect(result.error).toContain('GiB');
+    expect(result.error).not.toMatch(/\bGB\b/);
+    expect(result.error).toContain('1 files');
+    expect(result.error).toContain('1 GiB headroom');
     // Nothing was staged: a refusal must not leave a `.part` behind.
     expect(fs.existsSync(path.join(modelsRoot(), 'owner', 'too-big'))).toBe(false);
+  });
+
+  test('the HF single-file path uses the same guard before any byte moves', async () => {
+    const free = freeDiskBytes(modelsRoot());
+    if (free == null) return;
+    const result = await downloadHfModel({
+      repo: 'owner/hf-too-big',
+      filename: 'huge.gguf',
+      size: free + INSTALL_DISK_MARGIN_BYTES + 1,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('insufficient-disk');
+    expect(result.error).toContain('GiB');
+    expect(result.error).not.toMatch(/\bGB\b/);
+    expect(result.error).toContain('1 files');
+    expect(result.error).toContain('1 GiB headroom');
+    expect(fs.existsSync(path.join(modelsRoot(), 'owner', 'hf-too-big'))).toBe(false);
+  });
+
+  test('the HF shard group is checked as a whole, not shard by shard', async () => {
+    const free = freeDiskBytes(modelsRoot());
+    if (free == null) return;
+    // Each shard fits on its own; only the SUM overflows the volume. Guarding
+    // per part would let this through and fill the disk mid-group.
+    const each = Math.floor((free + INSTALL_DISK_MARGIN_BYTES) / 2);
+    const result = await downloadHfModelGroup({
+      repo: 'owner/hf-shards-too-big',
+      parts: [
+        { path: 'group-00001-of-00002.gguf', size: each },
+        { path: 'group-00002-of-00002.gguf', size: each },
+      ],
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.code).toBe('insufficient-disk');
+    expect(result.error).toContain('2 files');
+    expect(result.error).toContain('GiB');
+    expect(result.error).not.toMatch(/\bGB\b/);
+    expect(fs.existsSync(path.join(modelsRoot(), 'owner', 'hf-shards-too-big'))).toBe(false);
   });
 });
 
@@ -150,7 +203,7 @@ describe('a fresh machine installs an engine and its front-end from one release'
       [`${wrapper}/BUNDLE.json`]: new TextEncoder().encode('{"component":"strata-control"}'),
       [`${wrapper}/setup.py`]: new Uint8Array(),
       [`${wrapper}/serve/server.py`]: new Uint8Array(),
-      [`${wrapper}/tools/iq_pack.py`]: new Uint8Array(),
+      [`${wrapper}/tools/mtp_fetch.py`]: new Uint8Array(),
       [`${wrapper}/${isWin ? 'python/python.exe' : 'python/bin/python3'}`]: new Uint8Array(),
     };
     // Windows ships the front-end as a ZIP (the vendor's own installer unpacks

@@ -1,11 +1,13 @@
-import { ReasoningEffort, EffortSource, ReasonParams, TierLevel } from '../types/router.js';
+import { ReasoningEffort, EffortSource, ReasonParams, TierLevel, type DecisionSource } from '../types/router.js';
 import { getEnvPaths } from '../config/env.js';
 import type { TracePersistConfig } from '../config/types.js';
 import type { CaptureKeyIdentity } from '../capture/recorder.js';
 import type { ClientConversationRef } from '../session/session-manager.js';
 import { mintRequestId } from '../observability/request-identity.js';
 import type { TurnDecision } from '../capture/turn-boundary.js';
+import type { StructuralSkip } from '../providers/dial-wire.js';
 import { openTraceStore, type TraceStore } from './persist.js';
+import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
 
 /**
@@ -32,6 +34,18 @@ export interface ExecutionTrace {
    * can coincide with a client string; it is still the resolved entity id.
    */
   sessionId: string;
+  /**
+   * Session-tree identity of a subagent branch: the parent conversation and
+   * the `gen_ai.agent.id` that owns this session. Absent for a root session
+   * and for traces written before the field existed, so reconstruction can
+   * show the link after a restart without inventing one.
+   */
+  sessionTree?: {
+    parentSessionId?: string;
+    rootSessionId?: string;
+    agentId?: string;
+    agentRole?: 'main' | 'subagent';
+  };
   requestNumber: number;
   /**
    * Write-time turn identity (ADR-0024): the immutable, session-scoped turn
@@ -70,6 +84,43 @@ export interface ExecutionTrace {
     messageCount: number;
     hasSystemPrompt: boolean;
     hasToolsOrSchema: boolean;
+    /**
+     * UTF-8 size of the FIXED PREFIX this request carried: its instruction text
+     * (declared `instructions` plus every leading system
+     * item, joined the way the encoders join it) and its serialized tool
+     * definitions. Measured on the normalized inbound IR by `prefixBytesOf`.
+     *
+     * Observability only. The gateway relays these bytes unchanged — pruning an
+     * unused tool definition or rewriting a schema would breach prompt integrity
+     * and the stable-prefix rule of the cache gate — so their size exists to
+     * SHOW an operator the repeated overhead, never to shrink it here. The
+     * console divides them by a byte-per-token estimate and says so; the figures
+     * are bytes, not tokens (`docs/design/prefix-overhead.md`).
+     *
+     * Forgiving forward-compat: absent on traces written before the fields
+     * existed (and on internal calls that carry no request), where the session
+     * aggregate reports the prefix as UNMEASURED instead of zero.
+     */
+    systemPromptBytes?: number;
+    toolsSchemaBytes?: number;
+    /**
+     * Cache markers the served wire ACCEPTED but could not place, so it dropped
+     * them (ADR-0053: the wire caches the stable prefix implicitly, so the drop
+     * costs no bytes). Recorded so an absorbed drop is never invisible — this is
+     * the number that says "the client asked for a breakpoint and the wire
+     * satisfied the same boundary on its own".
+     */
+    absorbedCacheMarkers?: number;
+    /**
+     * Non-text tool_result parts the served wire degraded in band to a
+     * `[<kind> omitted]` placeholder because its tool-result slot carries text
+     * only (ADR-0054 §4 amendment: chat-family wires and Google Gemini).
+     * Counted on the normalized IR against the wire that actually served, like
+     * `absorbedCacheMarkers`, so the attachment loss is visible to the operator
+     * instead of vanishing inside an adapter. `0` when the wire carries
+     * tool-result parts natively (Anthropic, Responses).
+     */
+    degradedToolResultParts?: number;
     /**
      * INBOUND stream tag: the response shape actually written to the client
      * (client `stream === true` after the C-3 normalization, or
@@ -122,9 +173,26 @@ export interface ExecutionTrace {
      * wires that carry no client id at all).
      */
     clientRef?: ClientConversationRef;
+    /**
+     * How many `system`/`developer` instructions arrived AFTER the first user
+     * turn (ADR-0051). Counted on the normalized inbound IR, before any encoder
+     * runs, so it describes what the client sent rather than what the wire
+     * could carry. `0` is the ordinary case.
+     */
+    midConversationSystemCount?: number;
+    /**
+     * The placement regime this request's instructions were served under
+     * (ADR-0051): `mid-conversation` = a mid-conversation instruction kept at its index,
+     * `fold` = the outbound protocol has no mid slot (or the operator opted into
+     * `compatibility.foldMidConversationSystem`) so it joined the head, and
+     * `clear-at-expired` = an instruction whose `clear_at` scope had already
+     * passed was withheld. Recorded so an operator can tell which regime a route
+     * ran under without diffing payloads. Forgiving forward-compat: absent on
+     * rows written before this field existed.
+     */
+    midConversationSystemPlacement?: 'mid-conversation' | 'fold' | 'clear-at-expired';
   };
   routing: {
-    layerUsed: 'layer0' | 'entry' | 'layer2';
     targetTier: TierLevel;
     confidence: number;
     reason: string;
@@ -132,6 +200,10 @@ export interface ExecutionTrace {
     reasonParams?: ReasonParams;
     sessionRatchetApplied: boolean;
     sessionLookupType?: string;
+    decisionSource?: DecisionSource;
+    isPrimary?: boolean;
+    turnId?: string;
+    priorSignal?: { tier: TierLevel; confidence: number };
   };
   execution: {
     modelUsed: string;
@@ -207,6 +279,12 @@ export interface ExecutionTrace {
     failoverOccurred?: boolean;
     failoverAttempts?: number;
     failoverPath?: string[];
+    /**
+     * Chain members the turn could not even encode — a verdict about the pair
+     * wire × request shape, so they are NOT failover entries: nothing was dialed
+     * and no attempt was spent (ADR-0033 amendment). Absent when empty.
+     */
+    structuralSkips?: StructuralSkip[];
     inplaceRetries?: number;
     /**
      * Thinking-effort observability (mirrors ExecutionResult):
@@ -222,7 +300,7 @@ export interface ExecutionTrace {
     reasoningDegraded?: boolean;
     /**
      * WHO authored the effective ask (ADR-0012): 'client' = the request's
-     * own field; 'l2-decision' / 'entry' / 'directive' / 'default' are gateway
+     * own field; 'judge' / 'entry' / 'directive' / 'default' are gateway
      * decisions injected after the client value was snapshotted. Same
      * forward-compat rule as the siblings: absent on pre-field rows.
      */
@@ -287,6 +365,20 @@ export interface KeyUsageRow {
   genMsSum: number;
 }
 
+/** One time-bucket of the windowed usage series (sparkline source). */
+export interface UsageBucketRow {
+  /** Epoch-ms start of the bucket; aligned to `floor(t / bucketMs) * bucketMs`. */
+  bucketStartMs: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  /** Sum of execution.latencyMs over this bucket's requests. */
+  latencyMsSum: number;
+  /** Requests that needed resilience: fallbackOccurred or failoverOccurred. */
+  degraded: number;
+}
+
 export interface UsageStatsSummary {
   totals: {
     requests: number;
@@ -304,8 +396,22 @@ export interface UsageStatsSummary {
     /** Same streamed-turns-only pairing as KeyUsageRow, window-wide. */
     genOutputTokens: number;
     genMsSum: number;
+    /**
+     * Windowed requests that needed resilience — a fallback inside the tier
+     * chain or a failover across the endpoint chain. The closest honest
+     * "error rate" the trace plane can offer: only served turns are recorded,
+     * so a hard-failed request (no trace) is out of band here.
+     */
+    degradedRequests: number;
   };
   keys: KeyUsageRow[];
+  /**
+   * Time series over the same window, oldest first. Present only when the
+   * caller passed a positive `bucketMs`; empty buckets between the window
+   * start (or the oldest matching trace) and now are filled with zero rows so
+   * a sparkline never shows a gap where traffic was merely absent.
+   */
+  buckets?: UsageBucketRow[];
 }
 
 /**
@@ -334,18 +440,18 @@ export class TraceTracker {
   // Durable layer (optional): write-through SQLite + boot replay + aged sweep.
   private store?: TraceStore;
   private storeWanted = false;
-  private retentionDays = 7;
-  private maxTotalBytes = 100 * 1024 * 1024;
+  private retentionDays = DEFAULT_RETENTION_DAYS;
+  private maxTotalBytes = DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB * 1024 * 1024;
   private pending: ExecutionTrace[] = []; // recorded before the store finished opening
   private sweepTimer?: ReturnType<typeof setInterval>;
   /** Resolves once the persistent store is open and boot-replayed (or skipped). */
   readonly whenReady: Promise<void>;
 
-  constructor(maxTraces = 5000, persist?: TracePersistConfig) {
+  constructor(maxTraces = TRACE_RING_CAPACITY, persist?: TracePersistConfig) {
     this.maxTraces = maxTraces;
     this.storeWanted = Boolean(persist?.enabled);
-    this.retentionDays = persist?.retentionDays ?? 7;
-    this.maxTotalBytes = (persist?.maxTotalMB ?? 100) * 1024 * 1024;
+    this.retentionDays = persist?.retentionDays ?? DEFAULT_RETENTION_DAYS;
+    this.maxTotalBytes = (persist?.maxTotalMB ?? DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB) * 1024 * 1024;
     this.whenReady = this.initPersist(persist).catch(() => {});
   }
 
@@ -502,8 +608,11 @@ export class TraceTracker {
    * `trace.timestamp`) narrows the window; undefined covers the whole ring.
    * Sums of recorded per-request values only — no derived metrics.
    */
-  public getUsageStats(options?: { sinceTs?: number }): UsageStatsSummary {
+  public getUsageStats(options?: { sinceTs?: number; bucketMs?: number }): UsageStatsSummary {
     const sinceTs = typeof options?.sinceTs === 'number' ? options.sinceTs : undefined;
+    const bucketMs = typeof options?.bucketMs === 'number' && options.bucketMs > 0
+      ? Math.floor(options.bucketMs)
+      : undefined;
     const byKey = new Map<string, KeyUsageRow>();
     let requests = 0;
     let inputTokens = 0;
@@ -517,10 +626,23 @@ export class TraceTracker {
     let unpricedRequests = 0;
     let genOutputTokens = 0;
     let genMsSum = 0;
+    let degradedRequests = 0;
+
+    // Bucket state — only allocated when the caller asked for a series.
+    const byBucket = bucketMs !== undefined
+      ? new Map<number, UsageBucketRow>()
+      : undefined;
+    // Oldest matching timestamp, so zero-filled rows can cover idle gaps.
+    let oldestTs: number | undefined;
 
     for (const t of this.traces.values()) {
       if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
+      if (bucketMs !== undefined && (oldestTs === undefined || t.timestamp < oldestTs)) {
+        oldestTs = t.timestamp;
+      }
       const f = t.finops;
+      const degraded = t.execution.fallbackOccurred === true || t.execution.failoverOccurred === true;
+      if (degraded) degradedRequests++;
       requests++;
       inputTokens += f.inputTokens;
       outputTokens += f.outputTokens;
@@ -536,6 +658,29 @@ export class TraceTracker {
       if (typeof t.execution.genMs === 'number') {
         genOutputTokens += f.outputTokens;
         genMsSum += t.execution.genMs;
+      }
+
+      if (byBucket) {
+        const start = Math.floor(t.timestamp / bucketMs!) * bucketMs!;
+        let row = byBucket.get(start);
+        if (!row) {
+          row = {
+            bucketStartMs: start,
+            requests: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedTokens: 0,
+            latencyMsSum: 0,
+            degraded: 0,
+          };
+          byBucket.set(start, row);
+        }
+        row.requests++;
+        row.inputTokens += f.inputTokens;
+        row.outputTokens += f.outputTokens;
+        row.cachedTokens += f.cachedTokens;
+        row.latencyMsSum += t.execution.latencyMs;
+        if (degraded) row.degraded++;
       }
 
       const keyId = t.apiKey?.id ?? '';
@@ -569,6 +714,10 @@ export class TraceTracker {
       }
     }
 
+    const buckets: UsageBucketRow[] | undefined = byBucket
+      ? this.fillUsageBuckets(byBucket, bucketMs!, sinceTs, oldestTs)
+      : undefined;
+
     return {
       totals: {
         requests,
@@ -580,9 +729,54 @@ export class TraceTracker {
         unpricedRequests,
         genOutputTokens,
         genMsSum,
+        degradedRequests,
       },
       keys: [...byKey.values()].sort((a, b) => b.inputTokens - a.inputTokens),
+      ...(buckets ? { buckets } : {}),
     };
+  }
+
+  /**
+   * Materialize the bucket series oldest-first with ZERO-FILLED rows between
+   * consecutive occupied buckets, so idle periods stay visible instead of
+   * reading as missing data. The series runs from the window's aligned start
+   * (`sinceTs` floored into its bucket, when given; otherwise the oldest
+   * matching trace's bucket) through the bucket containing "now" — an empty
+   * ring still yields one row for the current bucket, so a chart never gets
+   * a zero-length series. Bounded by the number of buckets the span implies;
+   * a caller that sends an absurdly small `bucketMs` simply gets a long
+   * series, capped by the ring's own retention.
+   */
+  private fillUsageBuckets(
+    byBucket: Map<number, UsageBucketRow>,
+    bucketMs: number,
+    sinceTs: number | undefined,
+    oldestTs: number | undefined,
+  ): UsageBucketRow[] {
+    const nowStart = Math.floor(Date.now() / bucketMs) * bucketMs;
+    // Start anchor: the window edge when windowed (a sparkline must show the
+    // full requested span, not start at first traffic), else first traffic.
+    const anchorRaw = sinceTs !== undefined && oldestTs !== undefined
+      ? Math.min(sinceTs, oldestTs)
+      : (sinceTs ?? oldestTs);
+    const start = anchorRaw !== undefined
+      ? Math.floor(anchorRaw / bucketMs) * bucketMs
+      : nowStart;
+
+    const out: UsageBucketRow[] = [];
+    for (let startMs = start; startMs <= nowStart; startMs += bucketMs) {
+      const row = byBucket.get(startMs);
+      out.push(row ?? {
+        bucketStartMs: startMs,
+        requests: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cachedTokens: 0,
+        latencyMsSum: 0,
+        degraded: 0,
+      });
+    }
+    return out;
   }
 
   /**
@@ -701,6 +895,37 @@ export class TraceTracker {
     lastActualEffort?: ReasoningEffort;
     lastEffortSource?: EffortSource;
     lastReasoningDegraded?: boolean;
+    /**
+     * Sum of the per-request fixed-prefix bytes over the traces that reported
+     * them, and how many traces that was. Kept as a SUM + COUNT pair rather than
+     * a rate so the console divides over the SAME subset: a legacy trace without
+     * the fields must not dilute a measured prefix, and `0` / `0` means
+     * UNMEASURED (no trace ever reported), which is not the same statement as a
+     * genuine zero-byte prefix.
+     */
+    fixedPrefixBytes: number;
+    fixedPrefixTurns: number;
+    fixedPrefixInputTokens: number;
+    /**
+     * Absorbed cache markers: a client sent cache breakpoints the served wire
+     * cannot place, so the gate DROPPED them (ADR-0053 — absorbed, never refused).
+     * Sum + count of the traces that reported one, because the count is what
+     * makes the row honest: `0` / `0` means no absorption happened, and the
+     * console renders nothing rather than "0 dropped" on a session that never
+     * carried a marker.
+     */
+    absorbedCacheMarkers: number;
+    absorbedCacheTurns: number;
+    /**
+     * Degraded tool-result media: non-text `tool_result` parts the served wire
+     * replaced with a `[<kind> omitted]` placeholder (ADR-0054 §4 amendment).
+     * Sum + count of the traces that degraded at least one, mirroring the
+     * absorbed-marker pair: `0` / `0` means no degradation happened, and the
+     * console renders nothing rather than "0 omitted" on a session whose tool
+     * results were plain text.
+     */
+    degradedToolResultParts: number;
+    degradedToolResultTurns: number;
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -714,12 +939,24 @@ export class TraceTracker {
     let genMsSum = 0;
     let stalledMsSum = 0;
     let stallWindowMs = 0;
+    let fixedPrefixBytes = 0;
+    let fixedPrefixTurns = 0;
+    let fixedPrefixInputTokens = 0;
+    let absorbedCacheMarkers = 0;
+    let absorbedCacheTurns = 0;
+    let degradedToolResultParts = 0;
+    let degradedToolResultTurns = 0;
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
     for (const t of traces) {
-      if (prevModel !== null && t.execution.modelUsed !== prevModel) switchCount++;
-      prevModel = t.execution.modelUsed;
+      // Helper calls (title, compaction, classification) share the session but
+      // are not turns; their model must never fabricate a conversation switch.
+      // Legacy traces predate `turnIndex` and stay counted (`!== null`).
+      if (t.turnIndex !== null) {
+        if (prevModel !== null && t.execution.modelUsed !== prevModel) switchCount++;
+        prevModel = t.execution.modelUsed;
+      }
       inputTokens += t.finops.inputTokens;
       outputTokens += t.finops.outputTokens;
       cachedTokens += t.finops.cachedTokens;
@@ -745,6 +982,22 @@ export class TraceTracker {
       if (typeof t.execution.stalledMs === 'number' && typeof t.execution.genMs === 'number' && t.execution.genMs > 0) {
         stalledMsSum += t.execution.stalledMs;
         stallWindowMs += t.execution.genMs;
+      }
+      const prefixBytes = typeof t.request.systemPromptBytes === 'number' || typeof t.request.toolsSchemaBytes === 'number'
+        ? (t.request.systemPromptBytes ?? 0) + (t.request.toolsSchemaBytes ?? 0)
+        : null;
+      if (prefixBytes !== null) {
+        fixedPrefixBytes += prefixBytes;
+        fixedPrefixTurns++;
+        fixedPrefixInputTokens += t.finops.inputTokens;
+      }
+      if (typeof t.request.absorbedCacheMarkers === 'number' && t.request.absorbedCacheMarkers > 0) {
+        absorbedCacheMarkers += t.request.absorbedCacheMarkers;
+        absorbedCacheTurns++;
+      }
+      if (typeof t.request.degradedToolResultParts === 'number' && t.request.degradedToolResultParts > 0) {
+        degradedToolResultParts += t.request.degradedToolResultParts;
+        degradedToolResultTurns++;
       }
     }
     const last = traces[traces.length - 1];
@@ -777,6 +1030,13 @@ export class TraceTracker {
       lastActualEffort: last?.execution.actualEffort,
       lastEffortSource: last?.execution.effortSource,
       lastReasoningDegraded: last?.execution.reasoningDegraded,
+      fixedPrefixBytes,
+      fixedPrefixTurns,
+      fixedPrefixInputTokens,
+      absorbedCacheMarkers,
+      absorbedCacheTurns,
+      degradedToolResultParts,
+      degradedToolResultTurns,
     };
   }
 

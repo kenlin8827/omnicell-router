@@ -102,6 +102,15 @@ export interface TransportContext {
    * rather than `completed`. Optional: a transport with no such signal omits it.
    */
   didClientLeave?(): boolean;
+  /**
+   * Client-abort signal: the transport owns an AbortController per in-flight
+   * turn and aborts it when the client disconnects before a complete response
+   * (or the SSE watchdog declares the socket dead). The pipeline threads this
+   * into the provider dials so the UPSTREAM connection is torn down — the
+   * API-level cancel that stops provider-side generation and the spend.
+   * Optional: a transport with no signal omits it (legacy drain behavior).
+   */
+  clientAbortSignal?(): AbortSignal | undefined;
   logError(err: unknown, message: string): void;
 }
 
@@ -169,6 +178,7 @@ export interface ChatSurface {
   readonly capture: true;
   readonly routePath: string;
   readonly detectSuffix: string;
+  readonly bufferedOnly?: true;
   /** The `model` field stays client-sent verbatim — resolution authority is the orchestrator's fork. */
   parse(body: unknown, pathCtx?: SurfacePathContext): SurfaceParseResult;
   encodeJson(result: ExecutionResult, state: unknown): unknown;

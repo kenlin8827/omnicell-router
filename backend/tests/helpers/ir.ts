@@ -8,7 +8,7 @@ import { canonicalToGooglePayload, googleResponseToIR } from '../../src/ir/adapt
 import { canonicalToResponsesPayload, responsesResponseToIR } from '../../src/ir/adapters/openai-responses.js';
 import { UpstreamError } from '../../src/resilience/error-classifier.js';
 import { scanDirectives } from '../../src/pipeline/directives.js';
-import { Layer2Decision } from '../../src/router/layer2-decision.js';
+import { RoutingJudge } from '../../src/router/judge.js';
 
 /** Build the production IR explicitly at the test boundary. */
 export function toIR<T extends ChatCompletionRequest>(request: T): CanonicalRequest & T {
@@ -27,9 +27,9 @@ export function processIR(
 
 export function evaluateIR(
   request: ChatCompletionRequest,
-  ...args: Parameters<typeof Layer2Decision.evaluate> extends [unknown, ...infer Rest] ? Rest : never
+  ...args: Parameters<typeof RoutingJudge.evaluate> extends [unknown, ...infer Rest] ? Rest : never
 ) {
-  return Layer2Decision.evaluate(toIR(request), ...args);
+  return RoutingJudge.evaluate(toIR(request), ...args);
 }
 
 export function resolveIR(

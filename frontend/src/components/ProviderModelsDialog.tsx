@@ -658,7 +658,7 @@ export const ProviderModelsDialog: React.FC<{
   };
 
   const spin: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
-  /** Armed = preview chips are selected; the single pull button then targets
+  /** Active = preview chips are selected; the single pull button then targets
    *  exactly those ids (pattern bypassed) and relabels accordingly. */
   const pullArmed = selected.size > 0;
 
@@ -690,7 +690,7 @@ export const ProviderModelsDialog: React.FC<{
   // Close on backdrop click only when BOTH press and release happen on the
   // overlay itself (shared guard: useBackdropDismiss).
   const backdrop = useBackdropDismiss(onClose);
-  // The nested add/edit form is a SECOND overlay with its OWN armed state — it
+  // The nested add/edit form is a SECOND overlay with its OWN active state — it
   // must not share the parent's guard, and a text-selection drag that starts
   // inside a field and ends on the scrim must not throw away the in-progress
   // form. This used to be a plain `onClick`, which dismissed on any drag-out.

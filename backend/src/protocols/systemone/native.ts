@@ -1,5 +1,5 @@
 /**
- * Native System One decision passthrough — the vendor-side limb of the
+ * Native System One decision passthrough — the vendor-side path of the
  * decision executor (ADR-0008 §7). Reached ONLY for models whose resolved
  * wire is 'systemone' (provider def npm '@ai-sdk/typesafe-ai' / opencode v2
  * segment 'typesafe'): the client's decision request is forwarded to the

@@ -14,7 +14,7 @@ import {
   MODEL_NAME_RE,
   modelsRoot,
   readInstalledModels,
-  refreshDraftMatches,
+  refreshCompanionMatches,
   setModelName,
 } from '../../src/local/model-store.js';
 
@@ -126,7 +126,7 @@ describe('setModelName', () => {
 });
 
 describe('a re-scan keeps the draft choice the operator made', () => {
-  // `refreshDraftMatches` runs on every download/import and on Detect. It used
+  // `refreshCompanionMatches` runs on every download/import and on Detect. It used
   // to prune any `specType` that was not in the on-disk match list — which is
   // NOT the same set the picker offers. A draft GGUF kept outside the models
   // root (a shared drafts folder, a hand-typed path) therefore lost its choice
@@ -145,13 +145,13 @@ describe('a re-scan keeps the draft choice the operator made', () => {
       size: 0,
       downloadedAt: Date.now(),
       profiles: { llamacpp: { specType: 'draft-eagle3', draftModel: 'D:/drafts/eagle.gguf' } },
-      draftMatch: { at: 1, choices: { llamacpp: [], strata: [] }, files: {} },
+      draftMatch: { at: 1, choices: { llamacpp: [] }, files: {} },
     } as never;
     fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
   });
 
   test('the outside-the-tree drafter survives', () => {
-    const rows = refreshDraftMatches();
+    const rows = refreshCompanionMatches();
     const row = rows.find((r) => r.id === CHOICE_ID);
     const llama = row?.profiles?.llamacpp as { specType?: string; draftModel?: string } | undefined;
     expect(llama?.specType).toBe('draft-eagle3');
@@ -165,7 +165,7 @@ describe('a re-scan keeps the draft choice the operator made', () => {
     const state = readInstalledModels();
     (state[CHOICE_ID].profiles as Record<string, unknown>).llamacpp = { specType: 'draft-dflash2' };
     fs.writeFileSync(path.join(modelsRoot(), 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
-    const row = refreshDraftMatches().find((r) => r.id === CHOICE_ID);
+    const row = refreshCompanionMatches().find((r) => r.id === CHOICE_ID);
     expect((row?.profiles?.llamacpp as { specType?: string } | undefined)?.specType).toBeUndefined();
   });
 });

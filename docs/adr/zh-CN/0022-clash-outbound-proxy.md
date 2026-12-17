@@ -186,3 +186,11 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 > **保留的前提是「还有下一次重试」，所以分段不能活得比这个理由更久。** `PART_TTL_MS` 只决定一段已存前缀还能不能拼进新的尝试；而一个再也不会被下载的资源留下的分段，从前没有任何东西回收，它也**没有 registry 行可以删**。于是中断的传输会永远躺在 `models/<owner>/<repo>/` 或 `engines/downloads/` 里。`backend/src/local/part-sweep.ts` 补上这一半：`sweepAbandonedParts` 在启动时与每小时各走一遍两个暂存根，把 mtime 超过 `ABANDONED_PART_AGE_MS`（7 天）的 `.part` 连同 sidecar 经 `cleanupAssetPart` 回收。判据是**时间而不是锁**：`withAssetLock` 的键各调用方不同，锁探测对其中至少一个是错的；而超过窗口的分段不可能是进行中的传输，写流每写一块都会更新 mtime。窗口刻意**长于**续传 TTL：回收一段重试本来还能用的前缀就是一次无声的几十 GB 重下，所以清扫只删续传路径本来就已经拒绝的分段。暂存字节数以 `partialBytes` 出现在 models 与 engines 的读接口上，模型卡片渲染在「占用磁盘」旁边。
 
 `.download` 作为**传输暂存名**退役：再没有东西往它里面下载，地理路径直接把校验过的 `.part` 改名就位，数据库因此不再回读进内存。它在另一处换了含义继续存在——安装路径把**解开后**的可执行文件写到那里再做最后一次改名，因为那些字节与 `.part` 里装的压缩包本就不是同一样东西。地理路径旧文里「各自先写临时文件再改名覆盖」的说法由这句替换：`refresh: true` 依然不会拿可用的数据库换一个坏的。
+
+> **修订——控制台关闭后的模型下载归网关侧任务。** 关闭或刷新控制台页签不得中断几十 GB 的模型下载。本地模型下载路由（`backend/src/routes/local-models.ts`）保留 `liveTransfers` 登记表用于显式取消，但 `startEngineTransfer` 现在只把 `raw.on('close')` 当作进度流脱钩：浏览器离开后服务端任务继续拉取、校验并登记模型。同一 transfer id 的第二次请求会取代旧尝试（`abort` 原因 `superseded by a new transfer`），避免两次尝试写同一个 `.part`；新尝试按 ADR-0022 规则用 `Range` 续传。因此 `frontend/src/lib/transferStore.ts` 不再在 `pagehide` 发 `cancelLocalTransfer`，只有操作者的取消按钮能停止传输。`backend/src/local/model-store.ts` 增加重试守护：瞬时 `download-failed` / `download-incomplete` 最多重试 8 次（2s→20s 指数退避），每次都续传保留的 `.part`/sidecar；校验失败、超限、写盘失败和显式 abort 永不重试。代理/mihomo 传输保持原有页面卸载取消契约。
+
+> **修订——刷新后的控制台会重新挂接网关侧下载。** 进度流可脱钩后，页面刷新会让任务继续跑但进度条消失。`startEngineTransfer` 现在为每个传输保留最近一次 `stage`/`download-start`/`progress` 数值，并缓存 10 秒内的结束结果；新增 `GET /api/admin/local-models/engines/transfers` 返回 `{ transfers, finished }`。`frontend/src/lib/transferStore.ts` 在存在订阅者时轮询该快照，为页面没有本地流的任务重建进度条目（本地流优先）。重新挂接的条目不提供暂停/继续（那需要原请求闭包），只提供取消，取消会直接调用网关取消接口。重新显示进度条绝不会发起第二次下载。
+
+> **修订——切换镜像仍可续传带 sha256 的分段。** 修改 Hugging Face 端点会改变下载 URL，过去 sidecar 的 URL 校验会失败并删除暂存 `.part`，几十 GB 只能从零重下。`readableSidecar` 现在在 sidecar 与调用方都钉住同一个 `sha256` 时接受不同 URL（字节按内容寻址，任何提供该摘要的镜像都有相同的尾部）；没有钉住摘要时不同 URL 仍从零重下。续传源与记录 sidecar 的来源不一致时，`downloadAssetToFile` 不发送 `If-Range`（外来源的验证符只会换来 200 并丢掉前缀），改由下载完成后的 sha256 校验兜住任何错误拼接。同 URL 重试行为不变。
+
+> **补充——请求配方查找覆盖所有目录引擎。** 下载条是全局的，而市场的 `catalog` 状态只保存当前显示的引擎表（非模型目录标签页默认取第一个目录引擎，如 strata）。未保存配方的重新挂接 Qwen 下载因此匹配不到模型，只能显示取消按钮。控制台现在会扫描每个目录引擎的表（带缓存与短失败退避）来补全模型配方，所以无论打开哪个标签页或引擎，暂停/继续都会出现。

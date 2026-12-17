@@ -1,3 +1,4 @@
+import { progressPercent } from '../lib/progress';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Download, FolderOpen, Copy, Check, X } from 'lucide-react';
 import {
@@ -125,7 +126,8 @@ export function DownloadCenter(): React.ReactElement | null {
 
           <ul className="download-list">
             {tasks.map((task) => {
-              const pct = task.total ? Math.min(100, Math.round((task.loaded / task.total) * 100)) : null;
+              const pct = task.state === 'done' ? 100 : task.total != null && Number.isFinite(task.total) && task.total > 0 ? progressPercent(Math.round((task.loaded / task.total) * 100)) : null;
+              const indeterminate = pct === null && ACTIVE.includes(task.state);
               const shownPath = task.path ?? task.dir ?? '';
               return (
                 <li key={task.id} className={`download-row is-${task.state}`}>
@@ -135,13 +137,14 @@ export function DownloadCenter(): React.ReactElement | null {
                   </div>
 
                   <div
-                    className={`download-bar${pct === null ? ' is-indeterminate' : ''}`}
+                    className={`download-bar${indeterminate ? ' is-indeterminate' : ''}`}
                     role="progressbar"
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={pct ?? undefined}
+                    aria-label={task.name}
                   >
-                    <span style={{ width: pct === null ? '35%' : `${pct}%` }} />
+                    <span style={{ width: indeterminate ? '35%' : `${pct ?? 0}%` }} />
                   </div>
 
                   <div className="download-meta">

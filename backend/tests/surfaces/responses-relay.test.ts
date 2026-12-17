@@ -281,19 +281,29 @@ describe('responses wire — relayed (per-chunk) SSE', () => {
 
     const withResponse = events.filter((e) => e.response);
     assert.ok(withResponse.length >= 3, 'created / in_progress / completed all carry a response');
+    // ADR-0050 §2.5: usage is optional end to end — absent until the upstream
+    // reports it, never a fabricated zero. The created envelope precedes any
+    // usage event, so it must NOT carry one.
+    assert.equal(events[0]!.response.usage, undefined, 'created precedes usage: no fabricated zero');
     for (const e of withResponse) {
       const r = e.response;
       for (const field of ['id', 'object', 'status', 'model', 'output']) {
         assert.ok(r[field] !== undefined, `${e.type}.response.${field} is required by Junie`);
       }
       assert.ok(Array.isArray(r.tools), `${e.type}.response.tools is required by Junie`);
-      for (const field of ['input_tokens', 'output_tokens', 'total_tokens']) {
-        assert.equal(typeof r.usage?.[field], 'number', `${e.type}.response.usage.${field} is required`);
+      // WHEN usage is present it must be the full numeric triple Junie parses.
+      if (r.usage !== undefined) {
+        for (const field of ['input_tokens', 'output_tokens', 'total_tokens']) {
+          assert.equal(typeof r.usage[field], 'number', `${e.type}.response.usage.${field} must be numeric when usage is present`);
+        }
       }
     }
     const terminal = events[events.length - 1];
     assert.equal(terminal.type, 'response.completed', 'a terminal event survives strict parsing');
     assert.equal(terminal.response.status, 'completed');
+    for (const field of ['input_tokens', 'output_tokens', 'total_tokens']) {
+      assert.equal(typeof terminal.response.usage?.[field], 'number', 'the stub reported usage, so the terminal envelope carries it');
+    }
   });
 
   it('relayed tool calls keep output_item.added + function_call_arguments.delta in the closing half', async () => {

@@ -42,7 +42,7 @@
 
 准入名额只是**第一处**泄漏。一次代理交换拥有一整条描述符链——外层 CONNECT socket → MITM 跳 → 终结者 → 内层请求 → 源站连接——每一跳都需要它自己的属主侧边界，因为上一跳的死亡并不总是可观测的：
 
-- **一个永不完成的半关闭就是一对死连接。** 对客户端已经消失的 CONNECT socket，Bun 投的是 `end`（不是 `close`），而 `splice` 只在 `close` 处理器里 destroy 对端，于是这一跳一直保持 ESTABLISHED。现在 `splice` 在任一侧半关闭时武装一次回收（`INGRESS_PROXY_STALE_TUNNEL_MS`），并且在第一次往运行时已报关闭的 socket 写入时就拆掉这对连接。
+- **一个永不完成的半关闭就是一对死连接。** 对客户端已经消失的 CONNECT socket，Bun 投的是 `end`（不是 `close`），而 `splice` 只在 `close` 处理器里 destroy 对端，于是这一跳一直保持 ESTABLISHED。现在 `splice` 在任一侧半关闭时安排一次回收（`INGRESS_PROXY_STALE_TUNNEL_MS`），并且在第一次往运行时已报关闭的 socket 写入时就拆掉这对连接。
 - **在途响应交换有一个墙钟上限**（`INGRESS_PROXY_MAX_EXCHANGE_MS`，60 分钟）。在 MITM 内层路径上，一个被杀掉的客户端**什么都不投递**——没有 `req` 的 'aborted'、没有 `res` 的 'close'、没有 socket 事件、没有写错误，而几分钟后 `res.socket` 仍读作 `destroyed: false, readyState: 'open'`，源站继续生产——所以没有任何事件钩子、也没有任何状态检查能找出它。它是一次交换的上限，不是空闲策略（ADR-0020 §2 把空闲这个问题留给内核探测）。`openOriginCallCount()` 暴露在途计数，而这正是泄漏当初对运营者不可见的原因。
 - **控制台可以问。** `getIngressProxyStatus()`（在 `/api/admin/status` 之后）现在带着 `connections` / `originCalls` / `maxConnections`，每次调用都从运行中的 handle 实时读取（`setIngressProxyLiveCounters`），而不是在启动时快照——运营者怀疑泄漏时会拿它们和 `netstat` 对比，而这正是本次修订的调查当初不得不手工做的对比。
 

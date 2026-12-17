@@ -217,13 +217,13 @@ describe('cache integrity: Responses carrier', () => {
 });
 
 describe('cache integrity: prompt prefix normalization', () => {
-  test('moves system/developer messages without trimming, merging or dropping part metadata', () => {
+  test('front-loads only instructions that arrive before the conversation starts', () => {
     const items = PromptOptimizer.normalizeMessages(toIR({
       model: 'auto',
       messages: [
-        { role: 'user', content: 'hi' },
         { role: 'system', content: [{ type: 'text', text: '  first  ', cache_control: ephemeral }], cache_control: ephemeral },
         { role: 'developer', content: [{ type: 'text', text: '\nsecond\n' }] },
+        { role: 'user', content: 'hi' },
       ],
     }));
     expect(items).toHaveLength(3);
@@ -233,6 +233,29 @@ describe('cache integrity: prompt prefix normalization', () => {
       content: [{ type: 'text', text: '  first  ', cache: ephemeral }],
     });
     expect(items[1]).toMatchObject({
+      type: 'message', role: 'developer',
+      content: [{ type: 'text', text: '\nsecond\n' }],
+    });
+  });
+
+  test('keeps a mid-conversation instruction at its position without trimming or dropping metadata', () => {
+    // The roles used to be hoisted to the prefix here, which promoted a turn-scoped rule
+    // to a permanent one; position is part of the prompt (see ir/system-placement.ts).
+    const items = PromptOptimizer.normalizeMessages(toIR({
+      model: 'auto',
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'system', content: [{ type: 'text', text: '  first  ', cache_control: ephemeral }], cache_control: ephemeral },
+        { role: 'developer', content: [{ type: 'text', text: '\nsecond\n' }] },
+      ],
+    }));
+    expect(items).toHaveLength(3);
+    expect(items.map((item) => item.type === 'message' ? item.role : item.type)).toEqual(['user', 'system', 'developer']);
+    expect(items[1]).toMatchObject({
+      type: 'message', role: 'system', cache: ephemeral,
+      content: [{ type: 'text', text: '  first  ', cache: ephemeral }],
+    });
+    expect(items[2]).toMatchObject({
       type: 'message', role: 'developer',
       content: [{ type: 'text', text: '\nsecond\n' }],
     });

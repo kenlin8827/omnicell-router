@@ -21,7 +21,7 @@
 
 **OmniCellRouter (OCR)** is a high-performance, local-first LLM API cascading router, resilience orchestrator, and FinOps gateway. It unifies model access across disparate upstream providers (OpenAI, Anthropic, DeepSeek, Moonshot/Kimi, DashScope, Ollama, and OpenAI-compatible endpoints) into an intelligent cascading pool.
 
-By orchestrating **rule-based fast paths**, a persistent **RouteEntry experience table**, an opt-in **System One semantic decision layer**, a **monotonic session ratchet**, **two-stage jittered retry with upstream KV cache protection**, and a **Token Saver** compression pipeline, OmniCellRouter cuts LLM API spending by **70% to 90%** while defending reasoning quality across multi-turn developer sessions.
+By orchestrating **explicit fast paths**, a persistent **RouteEntry experience table**, an opt-in **routing judge**, a **monotonic session ratchet**, **two-stage jittered retry with upstream KV cache protection**, and a **Token Saver** compression pipeline, OmniCellRouter cuts LLM API spending by **70% to 90%** while defending reasoning quality across multi-turn developer sessions.
 
 ---
 
@@ -29,8 +29,9 @@ By orchestrating **rule-based fast paths**, a persistent **RouteEntry experience
 
 - **💸 70% ~ 90% FinOps Cost Reduction**: Short, repetitive, or structured prompts resolve instantly to high-efficiency lite models; complex coding and algorithmic reasoning escalate automatically to plus/pro/ultra workhorses.
 - **⚡ Native OpenCode v2 Integration & Keyless Upstream Proxying**: Discovers 90+ models and synchronized credentials from your local OpenCode daemon or OCR credential store with zero manual configuration.
-- **🧠 Experience-Driven Routing (ADR-0011)**: Persistent prompt-level memory table (`data/route-entries.json`) short-circuits expensive decision layer inference on recurring developer prompts.
-- **🎯 System One Decision Layer with Unified Effort Emission (ADR-0012)**: Context-aware semantic decision layer evaluates prompt difficulty and emits both target tier and reasoning effort (`{tier, effort}`) in a single wire call.
+- **🧠 Experience-Driven Routing (ADR-0011)**: Persistent prompt-level memory table (`data/route-entries.json`) short-circuits expensive judge inference on recurring developer prompts.
+- **🎯 Routing Judge with Unified Effort Emission (ADR-0012)**: An opt-in System One call evaluates prompt difficulty and emits both target tier and reasoning effort (`{tier, effort}`) in one wire call. Its answer is adopted above a confidence floor inside `routing.auto.allowedTiers`; otherwise the default plus tier answers.
+- **🎯 Default Plus Tier (ADR-0001 §2b)**: Every auto turn without a judge adoption serves the default plus tier — deterministic, cache-friendly, never a guess from prompt length. A judge adoption is the only automatic override.
 - **🔒 Monotonic Session Ratchet & Entry-Mode Autonomy (ADR-0002, ADR-0014)**: Mid-conversation downgrades are strictly blocked to prevent reasoning collapse. Only the `auto` family is eligible for dynamic judgment adjustments; forced tiers and explicit models are preserved verbatim.
 - **📈 Explicit Escalation Directives (ADR-0011)**: Put `@ocr-tier-up` / `@ocr-tier-down` / `@ocr-effort-up` / `@ocr-effort-down` in your last user message to move this turn one tier or one thinking level. Directives are stripped from the upstream chain on every request, act on that turn only (never on the session ceiling), and are never learned as experience — no heuristic guessing about what a re-sent prompt meant.
 - **🛡️ Two-Stage In-Place Retry & KV Cache Shield (ADR-0005)**: Jittered in-place retry on transient 5xx/timeout errors preserves 100% of upstream KV prompt cache, avoiding 10x token-cost explosions.
@@ -253,9 +254,9 @@ Clients can request models through four distinct addressing modalities (ADR-0003
 
 | Model Reference | Type | Routing Behavior & FinOps Profile |
 | :--- | :--- | :--- |
-| **`auto`** | Dynamic Cascading Model | **Full Cascaded Pipeline**: Evaluates traits, consults the RouteEntry table, optionally calls the System One decision layer, and respects the session ratchet. Yields 70%~90% cost savings. |
+| **`auto`** | Dynamic Cascading Model | **Full Cascaded Pipeline**: Explicit choices → RouteEntry table → routing judge (hint) → default plus tier → session ratchet. Zero-config serves the default plus tier. Yields 70%~90% cost savings. |
 | **`lite`** | Forced Virtual Tier | Serves exclusively from the `lite` model pool (~$0.10 ~ $0.50 / M tokens). Governed by explicit contract: no dynamic escalation. |
-| **`plus`** | Forced Virtual Tier | Serves exclusively from the `plus` workhorse pool (~$2.00 ~ $3.00 / M tokens). Default general-purpose engineering baseline. |
+| **`plus`** | Forced Virtual Tier | Serves exclusively from the `plus` workhorse pool (~$2.00 ~ $3.00 / M tokens). Default choice for general-purpose engineering. |
 | **`pro`** | Forced Virtual Tier | Serves exclusively from the `pro` reasoning specialist pool (~$3.00 ~ $8.00 / M tokens) for deep mathematical proofs and complex refactors. |
 | **`ultra`** | Forced Virtual Tier | Serves from the `ultra` frontier tier (≥ $8.00 / M tokens) for large-scale multi-file codebases and complex autonomous agent loops. |
 | *Custom Combos* | Virtual Model Sets | Composed model groups with configured selection strategies (`priority` = config-order head, `weighted_round_robin` = smooth weighted rotation, `round_robin` = equal rotation ignoring weights). Fails over strictly within combo members. |
@@ -278,28 +279,24 @@ The arbitration pipeline executes in four disciplined steps:
                                                     ▼
                      [Step 2: Cascaded Tier & Effort Decision Pipeline]
              ┌───────────────────────────────────────────────────────────────┐
-             │ Layer 0: Explicit Rules & Inbound Overrides                  │
+             │ Explicit Rules & Inbound Overrides                           │
              │  - Client force_tier / combo / auto-tier alias / mode lever   │
              └───────────────────────────────┬───────────────────────────────┘
                                              │ (no explicit override)
                                              ▼
              ┌───────────────────────────────────────────────────────────────┐
              │ RouteEntry Experience Table (ADR-0011)                        │
-             │  - SHA-256 prompt hash hit short-circuits decision layer inference     │
-             │  - Precedence: human > retry correction > confident decision layer     │
+             │  - SHA-256 prompt hash hit short-circuits judge + policy      │
+             │  - Precedence: human > judge_confident                        │
              └───────────────────────────────┬───────────────────────────────┘
-                                             │ (cache / table miss)
+                                             │ (table miss)
                                              ▼
              ┌───────────────────────────────────────────────────────────────┐
-             │ Layer 2: System One Semantic Decision Layer (ADR-0012, Opt-In)        │
-             │  - Context-aware intent evaluation                            │
-             │  - Emits {tier, effort} in a single remote call               │
+             │ Routing Judge + Auto Policy (ADR-0001 §2b, ADR-0012)          │
+             │  - Opt-in judge emits {tier, effort}; adopted above threshold │
+             │  - Otherwise the default plus tier answers                    │
+             │  - Default: plus (lite under cost mode)                      │
              └───────────────────────────────┬───────────────────────────────┘
-                                             │ (decision layer disabled / miss / timeout)
-                                             ▼
-             ┌───────────────────────────────────────────────────────────────┐
-             │ Baseline Default: Hardcoded 'plus' Tier (Quality Defense)     │
-             └───────────────────────────────────────────────────────────────┘
                                                     │
                                                     ▼
                      [Step 3: Multi-Turn Monotonic Session Ratchet (ADR-0002)]
@@ -321,10 +318,10 @@ The arbitration pipeline executes in four disciplined steps:
 Every proxied response carries diagnostic metadata:
 * `X-OCR-Request-ID`: Gateway-owned id of THIS request (`req_…`). Unique and immutable — the console row identity and the only id the trace endpoints resolve. The caller's own correlation value is never echoed back.
 * `X-OCR-Tier`: Executed model tier (`lite`, `plus`, `pro`, `ultra`).
-* `X-OCR-Layer`: Executed cascade layer (`layer0`, `layer1`, `layer2`).
+* `X-OCR-Routing-Source`: Which producer decided the tier (`forced`, `mode`, `route_entry`, `combo`, `judge_prior`, `session_pinned`, `default`).
 * `X-OCR-Model`: Exact physical model invoked upstream.
 * `X-OCR-Thinking-Effort`: Applied reasoning budget (`low`, `medium`, `high`, `max`).
-* `X-OCR-Thinking-Source`: Origin of the reasoning effort decision (`client`, `l2-decision`, `entry`, `escalation`, `default`).
+* `X-OCR-Thinking-Source`: Origin of the reasoning effort decision (`client`, `judge`, `entry`, `directive`, `default`).
 * `X-OCR-Failover`: Whether upstream failover occurred (`true` / `false`).
 * `X-OCR-Failover-Attempts`: Number of candidate attempts before success.
 * `X-OCR-Failover-Path`: Comma-separated `provider:model@tier` chain walked before success.
@@ -333,8 +330,6 @@ Every proxied response carries diagnostic metadata:
 * `X-OCR-Session-ID`: Resolved gateway session id for this conversation.
 * `X-OCR-Session-Ratchet`: Whether the monotonic ratchet locked the tier (`true` / `false`).
 * `X-OCR-Session-Lookup`: Which resolution layer named the session (`explicit_header`, `embedded_user_id`, `prefix_chain`, `tail_anchor`, `client_ref`, `conversation_key`, `header_fallback`, `cold_start`; `request_user` is retired and only appears on historical rows).
-* `X-OCR-Cost-USD`: Calculated cost for the execution turn.
-* `X-OCR-Saved-USD`: Net savings compared to the baseline tier.
 * `X-OCR-Latency-MS`: Gateway execution latency in milliseconds.
 * `X-OCR-TTFT-MS`: Time to first forwarded chunk of the committed attempt (streamed turns only).
 * `X-OCR-Gen-MS`: Decode window from that first chunk to stream end (streamed turns only); completion tokens ÷ this window is the decode rate.

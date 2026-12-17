@@ -40,7 +40,7 @@ describe('End-to-End Pipeline & FinOps Orchestration', () => {
   });
 
   it('2b. A tools-only request does NOT run the lite lead (no JSON contract to assert)', async () => {
-    // Regression: `tools` used to arm the schema cascade, but SchemaAssertion
+    // Regression: `tools` used to activate the schema cascade, but SchemaAssertion
     // has no tool-call contract — the lite answer (empty content on a tool
     // call) could never pass, so every agent turn paid a full lite generation
     // and then a full plus generation before the client saw anything.
@@ -60,7 +60,7 @@ describe('End-to-End Pipeline & FinOps Orchestration', () => {
     };
 
     const result = await processIR(orchestrator, req);
-    assert.strictEqual(result.tierUsed, 'plus', 'tools alone routes to the plus baseline, not a lite lead');
+    assert.strictEqual(result.tierUsed, 'plus', 'tools alone routes to the default plus tier, not a lite lead');
     assert.strictEqual(result.fallbackOccurred, false, 'no discarded lite generation');
     assert.strictEqual(result.fallbackReason, undefined);
   });
@@ -254,7 +254,7 @@ describe('Bare upstream-name resolution (explicit-model pass-through)', () => {
     );
   });
 
-  it('keeps the classifier contract for an unregistered bare name', async () => {
+  it('keeps the auto-routing contract for an unregistered bare name', async () => {
     const result = await processIR(orchestrator, {
       model: 'no-such-upstream-name',
       messages: [{ role: 'user', content: 'hello' }],

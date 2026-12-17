@@ -249,11 +249,11 @@ const ComboDialog: React.FC<{
   }, []);
   const [saving, setSaving] = useState(false);
   // Native HTML5 drag-and-drop for member rows. A row is only draggable while
-  // its grip handle is held (armedIdx), so text selection inside the member
+  // its grip handle is held (gripIdx), so text selection inside the member
   // Combobox inputs keeps working.
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
-  const [armedIdx, setArmedIdx] = useState<number | null>(null);
+  const [gripIdx, setGripIdx] = useState<number | null>(null);
   // Index (into the real member list) whose per-member map dialog is open.
   const [mapIdx, setMapIdx] = useState<number | null>(null);
   useBodyScrollLock(true);
@@ -492,7 +492,7 @@ const ComboDialog: React.FC<{
         mouseDownOnOverlay.current = e.target === e.currentTarget && !quickOpen;
       }}
       onMouseUp={e => {
-        setArmedIdx(null); // disarm even if the pointer left the grip handle
+        setGripIdx(null); // disable even if the pointer left the grip handle
         if (!quickOpen && mouseDownOnOverlay.current && e.target === e.currentTarget) onClose();
       }}
     >
@@ -580,7 +580,7 @@ const ComboDialog: React.FC<{
                 return (
                   <div
                     key={mIdx}
-                    draggable={armedIdx === mIdx}
+                    draggable={gripIdx === mIdx}
                     onDragStart={e => {
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', String(mIdx)); // Firefox requires data to start a drag
@@ -597,12 +597,12 @@ const ComboDialog: React.FC<{
                       if (dragIdx !== null && dragIdx !== mIdx) reorderMember(dragIdx, mIdx);
                       setDragIdx(null);
                       setOverIdx(null);
-                      setArmedIdx(null);
+                      setGripIdx(null);
                     }}
                     onDragEnd={() => {
                       setDragIdx(null);
                       setOverIdx(null);
-                      setArmedIdx(null);
+                      setGripIdx(null);
                     }}
                     style={{
                       display: 'flex',
@@ -634,8 +634,8 @@ const ComboDialog: React.FC<{
                       {isAddRow ? <Plus size={13} /> : (
                         <span
                           title={t('combos.dragSort')}
-                          onMouseDown={() => setArmedIdx(mIdx)}
-                          onMouseUp={() => setArmedIdx(null)}
+                          onMouseDown={() => setGripIdx(mIdx)}
+                          onMouseUp={() => setGripIdx(null)}
                           style={{ cursor: 'grab', display: 'inline-flex' }}
                         >
                           <GripVertical size={13} />
@@ -1553,12 +1553,12 @@ export const CombosPage: React.FC = () => {
   const [testingCombos, setTestingCombos] = useState<Set<string>>(new Set());
   const [testResults, setTestResults] = useState<Record<string, ComboTestResult>>({});
 
-  // Card-list drag-and-drop (same armed-grip pattern as the member rows in
+  // Card-list drag-and-drop (same grip-drag pattern as the member rows in
   // ComboDialog): a card is only draggable while its grip is held, so text
   // selection on the cards keeps working.
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [overIdx, setOverIdx] = useState<number | null>(null);
-  const [armedIdx, setArmedIdx] = useState<number | null>(null);
+  const [gripIdx, setGripIdx] = useState<number | null>(null);
   // Create picker mode: deterministic name groups or an AI regrouping.
   const [createMode, setCreateMode] = useState<'auto' | 'ai' | null>(null);
   /** Existing combo ids (lower-cased) → stored id; a regroup updates these in
@@ -1857,7 +1857,7 @@ export const CombosPage: React.FC = () => {
               <div
                 key={idx}
                 className="card"
-                draggable={armedIdx === idx}
+                draggable={gripIdx === idx}
                 onDragStart={e => {
                   e.dataTransfer.effectAllowed = 'move';
                   e.dataTransfer.setData('text/plain', String(idx)); // Firefox requires data to start a drag
@@ -1874,12 +1874,12 @@ export const CombosPage: React.FC = () => {
                   if (dragIdx !== null && dragIdx !== idx) void reorderCombo(dragIdx, idx);
                   setDragIdx(null);
                   setOverIdx(null);
-                  setArmedIdx(null);
+                  setGripIdx(null);
                 }}
                 onDragEnd={() => {
                   setDragIdx(null);
                   setOverIdx(null);
-                  setArmedIdx(null);
+                  setGripIdx(null);
                 }}
                 style={{
                   padding: '14px',
@@ -1896,8 +1896,8 @@ export const CombosPage: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span
                     title={t('combos.dragSort')}
-                    onMouseDown={() => setArmedIdx(idx)}
-                    onMouseUp={() => setArmedIdx(null)}
+                    onMouseDown={() => setGripIdx(idx)}
+                    onMouseUp={() => setGripIdx(null)}
                     style={{ cursor: 'grab', color: 'var(--text-dim)', display: 'inline-flex', flexShrink: 0 }}
                   >
                     <GripVertical size={14} />

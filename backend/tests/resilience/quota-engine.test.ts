@@ -716,7 +716,7 @@ describe('quota prober scheduling', () => {
       await prober.tick(2000);
       assert.equal(calls, 1);
       assert.ok(store.get('deepseek', 'K1'));
-      // Second tick: not due again (TTL armed).
+      // Second tick: not due again (TTL active).
       const again = prober.planProbes(2100);
       assert.equal(again.length, 0);
     } finally {
@@ -752,7 +752,7 @@ describe('quota prober scheduling', () => {
     assert.equal(due[0]?.key, '');
   });
 
-  it('an unclaimed machine login arms nothing: loaded plugin, no connect = no pair', () => {
+  it('an unclaimed machine login activates nothing: loaded plugin, no connect = no pair', () => {
     const prober = new QuotaProber({
       registry: {
         ...fakeRegistry({}),
@@ -770,7 +770,7 @@ describe('quota prober scheduling', () => {
     assert.deepEqual(prober.planProbes(1000), []);
   });
 
-  it('a 429 arms the ENGINE-LEVEL global backoff gate (not a per-entry field)', async () => {
+  it('a 429 activates the ENGINE-LEVEL global backoff gate (not a per-entry field)', async () => {
     const tmp = sandboxPaths('quota-429');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -786,7 +786,7 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate armed');
+      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate active');
       assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses the whole scheduler');
     } finally {
       setQuotaStoreForTests(undefined);
@@ -794,7 +794,7 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('a 429 on the ADAPTER path also arms the engine-level global gate', async () => {
+  it('a 429 on the ADAPTER path also activates the engine-level global gate', async () => {
     const tmp = sandboxPaths('quota-429-adapter');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -810,7 +810,7 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate armed from adapter 429');
+      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate active from adapter 429');
       assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses the whole scheduler');
     } finally {
       setQuotaStoreForTests(undefined);
@@ -818,7 +818,7 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('activation is credential-store-driven: a stored credential arms probing with NO registry chain', async () => {
+  it('activation is credential-store-driven: a stored credential activates probing with NO registry chain', async () => {
     // ADR-0009 §1: model registration is a routing concern. A connected
     // provider whose model list is still empty has no registry chain — the
     // store door is what keeps its quota alive.
@@ -965,7 +965,7 @@ describe('quota prober scheduling', () => {
       assert.deepEqual(report, { probed: 1, pending: 0, rateLimited: false, disabled: false, busy: false });
       assert.equal(calls, 1);
       assert.ok(store.get('deepseek', 'K1'), 'snapshot already landed when the request answered');
-      // The cycle armed the due date exactly like a tick — no double probe.
+      // The cycle set the due date exactly like a tick — no double probe.
       assert.equal(prober.planProbes(10_100).length, 0);
       // The user's worst case: manual refresh, then the tick fires one second
       // later. It plans ZERO candidates — no outbound request, no rate limit.
@@ -1025,7 +1025,7 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('refreshNow refuses when the engine-level 429 gate is armed', async () => {
+  it('refreshNow refuses when the engine-level 429 gate is active', async () => {
     const tmp = sandboxPaths('quota-refresh-gate');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -1045,7 +1045,7 @@ describe('quota prober scheduling', () => {
       assert.deepEqual(
         report,
         { probed: 0, pending: 0, rateLimited: true, disabled: false, busy: false },
-        'the armed gate refuses the manual cycle without clearing it'
+        'the active gate refuses the manual cycle without clearing it'
       );
       assert.equal(calls, 1, 'no outbound call while gated');
       assert.equal(prober.planProbes(10_100).length, 0, 'the gate still pauses scheduling');
@@ -1311,7 +1311,7 @@ describe('trace per-pair aggregation', () => {
       requestNumber: 1,
       timestamp: Date.now(),
       request: { model: 'm', userPromptSummary: '', messageCount: 1, hasSystemPrompt: false, hasToolsOrSchema: false },
-      routing: { layerUsed: 'layer0', targetTier: 'lite', confidence: 1, reason: 'x', sessionRatchetApplied: false },
+      routing: { decisionSource: 'default', targetTier: 'lite', confidence: 1, reason: 'x', sessionRatchetApplied: false },
       execution: { modelUsed: 'm', provider, credentialKeyHashPrefix: prefix, tierUsed: 'lite', latencyMs: 5, fallbackOccurred: false },
       finops: { inputTokens: 10, outputTokens: 1, cachedTokens: 0, costUsd: cost },
     } as any);
@@ -1335,7 +1335,7 @@ describe('trace per-pair aggregation', () => {
       requestNumber: 1,
       timestamp: Date.now(),
       request: { model: 'm', userPromptSummary: '', messageCount: 1, hasSystemPrompt: false, hasToolsOrSchema: false },
-      routing: { layerUsed: 'layer0', targetTier: 'lite', confidence: 1, reason: 'x', sessionRatchetApplied: false },
+      routing: { decisionSource: 'default', targetTier: 'lite', confidence: 1, reason: 'x', sessionRatchetApplied: false },
       execution: { modelUsed: 'm', provider: 'p1', credentialKeyHashPrefix: prefix, tierUsed: 'lite', latencyMs: 5, fallbackOccurred: false },
       finops: { inputTokens: 10, outputTokens: 1, cachedTokens: 0, costUsd: cost },
     } as any);

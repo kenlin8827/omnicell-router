@@ -23,12 +23,14 @@ import path from 'node:path';
 import { getOcrHomeDir } from '../../src/cli/paths.js';
 import {
   registerEngine,
+  engineById,
   unregisterEngine,
   writeInstalledEngines,
   type EngineDef,
 } from '../../src/local/engines.js';
-import type { EngineProfileSpec } from '../../src/local/engine-runtime.js';
+import type { EngineProfileSpec, EngineRunControls } from '../../src/local/engine-runtime.js';
 import { benchmarkFor, launchDefaultsFor, modelsRoot, profileFor, readInstalledModels, setEngineProfile, setLaunchDefaults } from '../../src/local/model-store.js';
+import { setStorageProbeForTests } from '../../src/local/storage.js';
 import {
   activeRunFor,
   benchmarkLocalRun,
@@ -56,15 +58,26 @@ const LADDER = 'stub-tune-ladder';
 const PARTIAL = 'stub-tune-partial';
 /** Refuses every launch: no candidate can be measured. */
 const REFUSER = 'stub-tune-refuser';
+/** Two installed builds (cpu + gpu), so "the picked target" is expressible. */
+const MULTI = 'stub-tune-multi';
+/** Engine-owned and ignores the resource switch: the console hides the switch
+ *  for such an engine, so Tune must not buy a second identical load for it. */
+const NOMODE = 'stub-tune-nomode';
 
 const alivePids = new Set<number>();
+/** The argv of every main-process spawn, so a test can prove what a launch was
+ *  actually handed (the remembered form's extra arguments, for one). */
+const spawnedArgv: string[][] = [];
+/** Every MULTI launch's target + binary, in order. */
+const multiLaunches: Array<{ target?: string; binary?: string }> = [];
 /** Each spawn gets a FRESH pid, like the OS does: `stopLocalRun` kills the pid
  *  it was given, so a reused constant would make the next candidate look dead. */
 let nextPid = 55_000;
 
-function spawnTracked(): { pid: number; on(): void; stdout: { on(): void }; stderr: { on(): void } } {
+function spawnTracked(_cmd?: string, args?: string[]): { pid: number; on(): void; stdout: { on(): void }; stderr: { on(): void } } {
   nextPid += 1;
   alivePids.add(nextPid);
+  if (Array.isArray(args)) spawnedArgv.push(args);
   const pid = nextPid;
   return { pid, on() {}, stdout: { on() {} }, stderr: { on() {} } };
 }
@@ -73,12 +86,16 @@ function stubEngine(
   id: string,
   name: string,
   profile: EngineProfileSpec,
-  onPlan?: (facts: { profile?: unknown; ctx: number }) => void,
+  onPlan?: (facts: { profile?: unknown; ctx: number; target?: string; binary?: string; options?: { extraArgs?: string[] } }) => void,
   autoCtx = 4096,
   /** A context this engine refuses at plan time (the machine-shape refusal:
    *  the engine owns the split, so the planner cannot pre-compute the fit).
    *  `true` refuses every launch. */
   refuseCtx?: number | boolean,
+  declaredTargets?: ReturnType<EngineDef['targets']>,
+  /** What this engine declares it consumes; the resource switch counts as a
+   *  real axis only when `resources: true` (the console's rule). */
+  accepts?: EngineRunControls,
 ): EngineDef {
   return {
     id,
@@ -86,12 +103,12 @@ function stubEngine(
     repo: 'example/stub-tune',
     description: 'test double',
     binaryNames: [`${id}-server`],
-    targets: () => [{ id: 'cpu', backend: 'cpu', label: 'CPU', requires: ['cpu'], approxBytes: 0 }],
+    targets: () => declaredTargets ?? [{ id: 'cpu', backend: 'cpu', label: 'CPU', requires: ['cpu'], approxBytes: 0 }],
     matchAssets: () => null,
     resolveRelease: async () => ({ tag: 'v0', assets: [] }),
     runtime: {
       placement: 'engine',
-      accepts: { ngl: false, threads: false, flashAttn: false, kv: false, reasoning: false, spec: false, vision: false },
+      accepts: accepts ?? { ngl: false, kv: false, spec: false, vision: false, resources: true },
       serves: ({ modelPath }) => (
         modelPath.endsWith('.stub')
           ? { serves: true, family: true }
@@ -112,7 +129,10 @@ function stubEngine(
         return [{
           key: facts.runId,
           cmd: facts.binary,
-          args: ['--listen', String(facts.port)],
+          // The remembered form's extra arguments ride the real argv, so the
+          // spawn seam can prove a candidate was measured with the operator's
+          // own settings.
+          args: ['--listen', String(facts.port), ...(facts.options?.extraArgs ?? [])],
           cwd: path.dirname(facts.binary),
           aux: false,
         }];
@@ -293,6 +313,23 @@ beforeAll(() => {
     [`${LADDER}:cpu`]: record(LADDER),
     [`${PARTIAL}:cpu`]: record(PARTIAL),
     [`${REFUSER}:cpu`]: record(REFUSER),
+    [`${MULTI}:cpu`]: record(MULTI),
+    [`${NOMODE}:cpu`]: record(NOMODE),
+    // A second installed build for the SAME engine: the runner's default pick
+    // prefers it over cpu, so only an explicit target can select the cpu build.
+    [`${MULTI}:gpu`]: (() => {
+      const installDir = path.join(installRoot, MULTI, 'v0-gpu');
+      fs.mkdirSync(installDir, { recursive: true });
+      fs.writeFileSync(path.join(installDir, `${MULTI}-server.exe`), '');
+      return {
+        engine: MULTI,
+        version: 'v0',
+        target: 'gpu',
+        installDir,
+        binaries: [path.join(installDir, `${MULTI}-server.exe`)],
+        installedAt: Date.now(),
+      };
+    })(),
   });
 
   registerEngine(stubEngine(KEEPER, 'Stub Keeper', KEEPER_PROFILE));
@@ -311,6 +348,15 @@ beforeAll(() => {
   }, 32768));
   registerEngine(stubEngine(PARTIAL, 'Stub Partial', KEEPER_PROFILE, undefined, 32768, 8192));
   registerEngine(stubEngine(REFUSER, 'Stub Refuser', KEEPER_PROFILE, undefined, 32768, true));
+  registerEngine(stubEngine(MULTI, 'Stub Multi', KEEPER_PROFILE, (facts) => {
+    multiLaunches.push({ target: facts.target, binary: facts.binary });
+  }, 4096, undefined, [
+    { id: 'cpu', backend: 'cpu', label: 'CPU', requires: ['cpu'], approxBytes: 0 },
+    { id: 'gpu', backend: 'vulkan', label: 'GPU', requires: ['gpu'], approxBytes: 0 },
+  ]));
+  registerEngine(stubEngine(NOMODE, 'Stub No Mode', KEEPER_PROFILE, undefined, 4096, undefined, undefined, {
+    ngl: false, kv: false, spec: false, vision: false,
+  }));
 
   setLocalRunnerDepsForTests(RUNNER_DEPS);
   setTuneDepsForTests({ waitPollMs: 5, stopPollMs: 5 });
@@ -326,6 +372,8 @@ beforeEach(() => {
   chatCalls = 0;
   axedLaunchProfiles.length = 0;
   ladderLaunchCtx.length = 0;
+  spawnedArgv.length = 0;
+  multiLaunches.length = 0;
   seedModels();
   // The engine's own OpenAI surface: /v1/models names the model, the chat call
   // reports the token count the tune divides by wall time.
@@ -373,6 +421,8 @@ afterAll(() => {
   unregisterEngine(LADDER);
   unregisterEngine(PARTIAL);
   unregisterEngine(REFUSER);
+  unregisterEngine(MULTI);
+  unregisterEngine(NOMODE);
   globalThis.fetch = realFetch;
 });
 
@@ -421,13 +471,11 @@ describe('tune this model', () => {
   test('an engine that keeps no ctx reports measured-only but remembers launchDefaults', async () => {
     // Prior operator choices must survive the winner relaunch — Tune only
     // measures ctx/headroom, so seeding from DEFAULT_RUN_OPTIONS would wipe
-    // flashAttn / reasoning / etc. down to stock.
+    // kv / ngl / extraArgs down to stock.
     setLaunchDefaults(modelId, DROPPER, {
       ...DEFAULT_RUN_OPTIONS,
-      flashAttn: false,
       kvCacheQ8: false,
-      reasoning: true,
-      threads: 6,
+      ngl: 6,
       extraArgs: ['--verbose'],
     });
 
@@ -446,15 +494,112 @@ describe('tune this model', () => {
     const remembered = launchDefaultsFor(readInstalledModels()[modelId]!, DROPPER);
     expect(remembered?.ctx).toBe(job.best!.ctx);
     expect(remembered?.headroom).toBe(job.best!.headroom);
-    expect(remembered?.flashAttn).toBe(false);
     expect(remembered?.kvCacheQ8).toBe(false);
-    expect(remembered?.reasoning).toBe(true);
-    expect(remembered?.threads).toBe(6);
+    expect(remembered?.ngl).toBe(6);
     expect(remembered?.extraArgs).toEqual(['--verbose']);
     // The relaunch still happens with the winning numbers.
     const live = activeRunFor(modelId);
     expect(live?.ctx).toBe(job.best!.ctx);
     stopLocalRun(live!.id);
+  });
+
+  test('the picked build target is the one measured, even when a GPU build exists', async () => {
+    // The runner's default pick prefers a non-CPU install; Tune must follow the
+    // operator's pick (the run form's engine+target choice) instead of
+    // re-deciding which build to measure.
+    const started = startTuneJob({ modelId, engine: MULTI, headroom: true, target: 'cpu' });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.target).toBe('cpu');
+    expect(multiLaunches.length).toBeGreaterThan(0);
+    expect(multiLaunches.every((launch) => launch.target === 'cpu')).toBe(true);
+    expect(multiLaunches.every((launch) => /v0-cpu/i.test(launch.binary ?? ''))).toBe(true);
+    expect(job.lines.some((line) => line.text.includes('· cpu'))).toBe(true);
+    // The landing launch is the same build, so Start keeps measuring the same.
+    const live = activeRunFor(modelId);
+    expect(live?.target).toBe('cpu');
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('without a pick the engine-default build stays the measured one', async () => {
+    const started = startTuneJob({ modelId, engine: MULTI, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.target).toBeUndefined();
+    // The pre-existing rule is untouched: a non-CPU install wins when a pick is
+    // absent (nothing about the default launch changed).
+    expect(multiLaunches.every((launch) => launch.target === 'gpu')).toBe(true);
+    const live = activeRunFor(modelId);
+    expect(live?.target).toBe('gpu');
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('an unknown build target is refused before any launch', () => {
+    const refused = startTuneJob({ modelId, engine: KEEPER, headroom: true, target: 'tpu' });
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.code).toBe('unknown-target');
+    expect(refused.error).toContain('tpu');
+    expect(spawnedArgv).toHaveLength(0);
+  });
+
+  test('an engine that ignores the resource switch is measured once, not twice under two labels', async () => {
+    // The console hides the resource switch unless the engine declares it
+    // consumes it (`placement === 'gateway' || accepts.resources === true`).
+    // Tuning both modes here would buy a second identical load and label one
+    // of them “leave room” — a phantom axis, not a measurement.
+    const started = startTuneJob({ modelId, engine: NOMODE, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    // 4096 sits below every ladder rung, so the ONE candidate is the plain
+    // auto ctx in the operator's current mode.
+    expect(job.total).toBe(1);
+    expect(job.results).toHaveLength(1);
+    expect(job.results[0]?.headroom).toBe(true);
+    expect(job.best).toBeDefined();
+    expect(job.persisted).toBe(true);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
+  });
+
+  test('the candidates measure the remembered run form, not a stock one', async () => {
+    // Whatever the operator already Starts with (KV precision, layer count,
+    // extra arguments) is part of the configuration being ranked; only ctx and
+    // the resource mode vary between candidates.
+    setLaunchDefaults(modelId, KEEPER, {
+      ...DEFAULT_RUN_OPTIONS,
+      kvCacheQ8: false,
+      ngl: 6,
+      extraArgs: ['--verbose-x'],
+    });
+    const started = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const job = await settle(started.job);
+    expect(job.state).toBe('done');
+    expect(job.results).toHaveLength(2);
+    // Two candidates plus the landing relaunch — every spawn carried the
+    // stored extra argument.
+    expect(spawnedArgv).toHaveLength(job.total + 1);
+    expect(spawnedArgv.filter((argv) => argv.includes('--verbose-x'))).toHaveLength(job.total + 1);
+    // The stored form itself was never rewritten by a candidate.
+    const remembered = launchDefaultsFor(readInstalledModels()[modelId]!, KEEPER);
+    expect(remembered?.extraArgs).toEqual(['--verbose-x']);
+    expect(remembered?.kvCacheQ8).toBe(false);
+
+    const live = activeRunFor(modelId);
+    if (live) stopLocalRun(live.id);
   });
 
   test('the drafter axis adds one launch with the switch off, and the reading is remembered', async () => {
@@ -813,6 +958,125 @@ describe('tune this model', () => {
 });
 
 describe('measure speed', () => {
+  test('engine-declared KV candidates are measured and their winning patch is saved', async () => {
+    const runtime = engineById(KEEPER)!.runtime!;
+    const previous = { tune: runtime.tune, profile: runtime.profile };
+    runtime.profile = { ...runtime.profile!, normalize: raw => ({ ok: true, profile: raw ?? {} }) };
+    runtime.tune = { candidates: () => [{ label: 'FP16', patch: { kv: 'fp16' } }, { label: 'FP32', patch: { kv: 'fp32' } }] };
+    try {
+      const started = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      const job = await settle(started.job);
+      expect(job.state).toBe('done');
+      expect(job.results.map(result => result.patch?.kv)).toEqual(['fp16', 'fp32']);
+      expect((profileFor(readInstalledModels()[modelId]!, KEEPER) as Record<string, unknown>).kv).toBe(job.best!.patch!.kv);
+      const active = activeRunFor(modelId);
+      if (active) stopLocalRun(active.id);
+    } finally {
+      runtime.tune = previous.tune;
+      runtime.profile = previous.profile;
+    }
+  });
+
+  test('candidates() receives machine facts, honors per-candidate ctx/headroom/label, breaks ties toward unpatched baseline, and persists winning PLE+vision patches', async () => {
+    const runtime = engineById(KEEPER)!.runtime!;
+    const previous = { tune: runtime.tune, profile: runtime.profile, spawnPlan: runtime.spawnPlan };
+    let seenInput: Record<string, unknown> | null = null;
+    let lastSpawnProfile: Record<string, unknown> = {};
+    let boostPleDirect = true;
+
+    runtime.profile = { ...runtime.profile!, normalize: (raw) => ({ ok: true, profile: (raw ?? {}) as Record<string, unknown> }) };
+    runtime.spawnPlan = async (facts) => {
+      lastSpawnProfile = (facts.profile ?? {}) as Record<string, unknown>;
+      return previous.spawnPlan(facts);
+    };
+    runtime.tune = {
+      candidates: (input) => {
+        seenInput = input as unknown as Record<string, unknown>;
+        return [
+          { label: 'baseline', ctx: 4096, headroom: true },
+          { label: 'PLE SSD · vision CPU', ctx: 4096, headroom: true, patch: { pleMode: 'direct', visionDevice: 'cpu' } },
+          { label: 'smaller perf', ctx: 2048, headroom: false, patch: { pleMode: 'mmap' } },
+        ];
+      },
+    };
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      if (String(input).endsWith('/v1/models')) {
+        return new Response(JSON.stringify({ data: [{ id: 'tune-weights' }] }), { status: 200 });
+      }
+      const tokens = boostPleDirect && lastSpawnProfile.pleMode === 'direct'
+        ? 640
+        : !boostPleDirect && lastSpawnProfile.pleMode === 'direct'
+          ? 65
+          : 64;
+      return new Response(
+        JSON.stringify({ id: 'x', choices: [{ message: { content: 'ok' } }], usage: { completion_tokens: tokens } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    try {
+      setStorageProbeForTests(() => ({ media: 'hdd', bus: 'sata', mount: 'D:', device: 'ST4000DM004' }));
+      // 1. Machine facts flow into candidates(), labels/ctx/headroom propagate, and clear winner persists.
+      const started = startTuneJob({ modelId, engine: KEEPER, headroom: true, axes: { drafting: true } });
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      const job = await settle(started.job);
+      expect(job.state).toBe('done');
+      expect(seenInput).toBeTruthy();
+      expect(typeof seenInput!.modelPath).toBe('string');
+      expect(seenInput!.ctx).toBe(4096);
+      expect(seenInput!.headroom).toBe(true);
+      expect(typeof seenInput!.ramBytes).toBe('number');
+      expect(Number(seenInput!.ramBytes)).toBeGreaterThan(0);
+      expect(typeof seenInput!.ramAvailableBytes).toBe('number');
+      expect(seenInput!.storage).toEqual({ media: 'hdd', bus: 'sata', mount: 'D:', device: 'ST4000DM004' });
+      expect(seenInput!.axes).toEqual({ drafting: true });
+
+      expect(job.results.map((r) => r.label)).toEqual(['baseline', 'PLE SSD · vision CPU', 'smaller perf']);
+      expect(job.results.map((r) => [r.ctx, r.headroom])).toEqual([
+        [4096, true],
+        [4096, true],
+        [2048, false],
+      ]);
+      expect(job.best?.label).toBe('PLE SSD · vision CPU');
+      const saved = profileFor(readInstalledModels()[modelId]!, KEEPER) as Record<string, unknown>;
+      expect(saved.pleMode).toBe('direct');
+      expect(saved.visionDevice).toBe('cpu');
+
+      const active = activeRunFor(modelId);
+      if (active) stopLocalRun(active.id);
+
+      // 2. Inside the noise band (65 vs 64 tokens -> ~1.5%), unpatched baseline has deviation 0 and wins the tie.
+      boostPleDirect = false;
+      setEngineProfile(modelId, KEEPER, {});
+      const tieStart = startTuneJob({ modelId, engine: KEEPER, headroom: true });
+      expect(tieStart.ok).toBe(true);
+      if (!tieStart.ok) return;
+      const tieJob = await settle(tieStart.job);
+      expect(tieJob.state).toBe('done');
+      expect(tieJob.fastest?.label).toBe('PLE SSD · vision CPU');
+      expect(tieJob.best?.label).toBe('baseline');
+      expect(tieJob.lines.some((line) => line.text.includes('inside the noise band'))).toBe(true);
+
+      const tieActive = activeRunFor(modelId);
+      if (tieActive) stopLocalRun(tieActive.id);
+    } finally {
+      setStorageProbeForTests(null);
+      runtime.tune = previous.tune;
+      runtime.profile = previous.profile;
+      runtime.spawnPlan = previous.spawnPlan;
+    }
+  });
+  test('an engine-declared tuning refusal is returned before any job starts', () => {
+    const runtime = engineById(KEEPER)!.runtime!;
+    const previous = runtime.tune;
+    runtime.tune = { unsupportedReason: 'No runtime tuning supported' };
+    try {
+      expect(startTuneJob({ modelId, engine: KEEPER, headroom: true })).toMatchObject({ ok: false, code: 'tune-unsupported' });
+    } finally { runtime.tune = previous; }
+  });
   test('divides the engine’s reported tokens by wall time', async () => {
     const started = await startLocalRun({ modelId, engine: KEEPER, options: { ...DEFAULT_RUN_OPTIONS } });
     expect(started.ok).toBe(true);

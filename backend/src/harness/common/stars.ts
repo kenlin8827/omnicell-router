@@ -20,6 +20,7 @@
 
 import { githubHeaders } from './github.js';
 import { describeFetchFailure, fetchFailureReason, fetchWithRetry, type FailureReason } from '../net.js';
+import { githubFetch } from '../../utils/github.js';
 
 const API = 'https://api.github.com';
 
@@ -150,6 +151,7 @@ export async function fetchRepoStars(
   repos: readonly string[],
   fetchImpl: typeof fetch = fetch
 ): Promise<StarsRead> {
+  fetchImpl = githubFetch(fetchImpl, 'direct');
   const wanted = normalizeRepos(repos);
   const stars: Record<string, number> = {};
   const pending: string[] = [];

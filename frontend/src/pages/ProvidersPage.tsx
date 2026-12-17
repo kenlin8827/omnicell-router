@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { providerLogoSources } from '../components/ProviderLogo';
+import { logoPlateStyle } from '../lib/logo-plate';
 import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Key, Check, RefreshCw, Trash2, Plug, Plus, Cpu, Zap, Upload, Download, AlertTriangle, Pencil, Unplug, Clock, ShieldAlert, Ban, PowerOff, Power, Copy, Gauge, GripVertical, ArrowUpToLine, ArrowUp, ArrowDown, ListOrdered, RotateCcw, CloudDownload } from 'lucide-react';
@@ -184,18 +185,7 @@ const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ 
   const [step, setStep] = useState(0);
   useEffect(() => setStep(0), [id, logo]);
   const src = sources[step];
-  const chip: React.CSSProperties = {
-    width: size,
-    height: size,
-    borderRadius: Math.max(6, size * 0.28),
-    background: 'var(--logo-plate-bg)',
-    border: '1px solid var(--card-border)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    overflow: 'hidden',
-  };
+  const chip = logoPlateStyle(size);
   if (!src) {
     return (
       <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>
@@ -662,7 +652,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
           {formatCountdown(remaining)}
         </span>
       )}
-      {/* Outbound caps armed for THIS credential (config credentials: overlay).
+      {/* Outbound caps active for THIS credential (config credentials: overlay).
           The count is the rule count; per-rule detail lives in the tooltip. */}
       {(credential.limits ?? []).length > 0 && (
         <span
@@ -1130,7 +1120,7 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
 /**
  * Outbound rate-limit overlay editor for ONE credential. Caps shape traffic
  * toward the provider (outbound); the window list is the live sliding-ledger
- * view, so what the operator arms is immediately verifiable.
+ * view, so what the operator enables is immediately verifiable.
  */
 const CredentialLimitsDialog: React.FC<{
   providerId: string;
@@ -1987,7 +1977,7 @@ export const ProvidersPage: React.FC = () => {
   };
 
   /** Open the overlay editor for one credential: seed the draft from the row's
-   *  armed rules and pull the live windows so usage shows up immediately. */
+   *  active rules and pull the live windows so usage shows up immediately. */
   const openLimitsDialog = async (providerId: string, a: CredentialHealth) => {
     if (!a.keyHashPrefix) return;
     setLimitsTarget({ providerId, credential: a });
@@ -2036,7 +2026,7 @@ export const ProvidersPage: React.FC = () => {
   };
 
   /**
-   * Password dialog — the LOCKED arm of the copy gesture (see
+   * Password dialog — the LOCKED branch of the copy gesture (see
    * `handleCredentialCopyKey`). The key never transits this page's state: every
    * response passes straight into the clipboard and is forgotten.
    */
@@ -3316,26 +3306,31 @@ export const ProvidersPage: React.FC = () => {
                     <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
                     {/* id + protocol share the secondary line so the display
                         name gets the full card width (it was truncating at
-                        "Volcengine A…" whenever the npm badge sat beside it). */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        "Volcengine A…" whenever the npm badge sat beside it).
+                        The plugin badge lives here too and the row WRAPS:
+                        on a narrow card the badge drops to its own line instead
+                        of being pushed past the card edge (it sat in the outer
+                        header flex with flexShrink 0, so a short name column
+                        could not absorb it). */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, rowGap: 2, minWidth: 0, flexWrap: 'wrap' }}>
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.id}</span>
                       {(c.protocols?.length ?? 0) > 0 && (
                         <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0, border: '1px solid var(--chip-bg)', borderRadius: 4, padding: '0 4px' }} title={t('catalogPage.ocrEditNpmHint')}>
                           {(c.protocols ?? []).map((x) => displayProtocol(x) ?? x).join(', ')}
                         </span>
                       )}
+                      {c.pluginOrigin && (
+                        <Link
+                          to={`/plugins/installed?plugin=${c.pluginOrigin}`}
+                          style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', flexShrink: 0, whiteSpace: 'nowrap', border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '1px 4px', textDecoration: 'none' }}
+                          title={t('op.pluginOriginTip', { plugin: c.pluginOrigin })}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {t('op.pluginTag')} · {c.pluginOrigin}
+                        </Link>
+                      )}
                     </div>
                   </div>
-                  {c.pluginOrigin && (
-                    <Link
-                      to={`/plugins/installed?plugin=${c.pluginOrigin}`}
-                      style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent)', flexShrink: 0, border: '1px solid color-mix(in srgb, var(--accent) 45%, transparent)', borderRadius: 4, padding: '1px 4px', textDecoration: 'none' }}
-                      title={t('op.pluginOriginTip', { plugin: c.pluginOrigin })}
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {t('op.pluginTag')} · {c.pluginOrigin}
-                    </Link>
-                  )}
                   {(c.baseURL || c.api) && (
                     <button
                       className="btn btn-sm"

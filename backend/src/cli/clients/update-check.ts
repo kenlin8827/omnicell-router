@@ -20,6 +20,7 @@
  * a pure cache read, so an operator who never presses the button generates
  * zero registry traffic, and an offline box never burns retry dials on its own.
  */
+import { githubFetch, proxyKeyFor } from '../../utils/github.js';
 import { APP_VERSION } from '../../version.js';
 import { isNewerVersion } from '../../utils/semver.js';
 import { proxiedFetch } from '../../utils/proxy.js';
@@ -160,15 +161,32 @@ function endpointFor(source: ClientUpdateSource): {
 
 async function fetchLatest(source: ClientUpdateSource, fetchImpl: UpdateFetch): Promise<string> {
   const endpoint = endpointFor(source);
-  const response = await fetchImpl(endpoint.url, {
-    headers: {
-      Accept: endpoint.accept,
-      'User-Agent': `OmniCellRouter/${APP_VERSION}`,
+  const transport = githubFetch(fetchImpl as typeof fetch, proxyKeyFor(endpoint.url));
+  let failure: Error | null = null;
+  const latest = await transport.read<string>(
+    endpoint.url,
+    {
+      headers: {
+        Accept: endpoint.accept,
+        'User-Agent': `OmniCellRouter/${APP_VERSION}`,
+      },
+      signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
     },
-    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  return endpoint.version(response);
+    async (response) => {
+      if (!response.ok) {
+        failure = new Error(`HTTP ${response.status}`);
+        return null;
+      }
+      try {
+        return await endpoint.version(response);
+      } catch (err) {
+        failure = err instanceof Error ? err : new Error(String(err));
+        return null;
+      }
+    },
+  );
+  if (!latest) throw failure ?? new Error('the update endpoint answered no version');
+  return latest;
 }
 
 interface Entry {
