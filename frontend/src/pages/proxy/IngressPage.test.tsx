@@ -130,7 +130,7 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     // Wait on a positive artifact of the resolver round-trip (the OTHER button,
     // which is always drawn when claims exist), then assert this one stayed
     // absent — a `queryBy` right after `render` would pass for the wrong reason.
-    await screen.findByRole('button', { name: /1 host name\(s\) decrypted without a rule/i });
+    await screen.findByRole('button', { name: /1 host name\(s\) declared by gateway plugins/i });
     expect(screen.queryByRole('button', { name: /tighten to allowlist/i })).toBeNull();
   });
 
@@ -138,7 +138,57 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     resolveIngressProxyRules.mockImplementation(resolveWith([], ['api.ai.jetbrains.com.cn', 'api2.cursor.sh']));
     renderPage();
 
-    expect(await screen.findByRole('button', { name: /2 host name\(s\) decrypted without a rule/i })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /2 host name\(s\) declared by gateway plugins/i })).toBeTruthy();
+  });
+
+  it('shows resolved ingress/egress per claimed host and flags an unhooked client', async () => {
+    resolveIngressProxyRules.mockImplementation(async () => ({
+      ...(await resolveWith([], ['api2.cursor.sh', 'api.jetbrains.ai', 'api.blocked.test'])()),
+      claimSources: [
+        {
+          pluginId: 'cursor-gateway',
+          hosts: ['api2.cursor.sh', 'api.jetbrains.ai', 'api.no-mapping.test'],
+          egress: ['proxy', 'direct'],
+          clients: [{ name: 'cursor-proxy', displayName: 'Cursor (Proxy Mode)', hooked: true }],
+          outcomes: [
+            { host: 'api2.cursor.sh', action: 'proxy', tunnel: false, reason: 'claim', egressClaim: 'manifest' },
+            { host: 'api.jetbrains.ai', action: 'direct', tunnel: true, reason: 'rule', ruleIndex: 1 },
+            // Claimed host the plugin itself declared passthrough (no model
+            // mapping / intercept switch off) — a normal state, not a blinded row.
+            { host: 'api.no-mapping.test', action: 'proxy', tunnel: true, reason: 'claim', egressClaim: 'manifest' },
+          ],
+        },
+        {
+          pluginId: 'qoder-gateway',
+          hosts: ['api.blocked.test'],
+          egress: [],
+          clients: [{ name: 'qoder-proxy', displayName: 'Qoder (Proxy Mode)', hooked: false }],
+          outcomes: [
+            { host: 'api.blocked.test', action: 'reject', tunnel: false, reason: 'rule', ruleIndex: 2 },
+          ],
+        },
+      ],
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /3 host name\(s\) declared by gateway plugins/i }));
+    expect(await screen.findByText('Ingress')).toBeTruthy();
+    expect(screen.getByText('Egress')).toBeTruthy();
+    // No standalone claim-status column any more: attachment is a dim note
+    // inside the ingress cell, and only for the gateway whose client is off.
+    expect(screen.queryByText('Claim status')).toBeNull();
+    expect(screen.getAllByText('Intercept').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Passthrough').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Reject').length).toBeGreaterThan(0);
+    const notes = screen.getAllByText('Client not hooked up');
+    expect(notes).toHaveLength(1);
+    expect(notes[0].closest('span')?.getAttribute('data-tip')).toContain('Qoder (Proxy Mode)');
+    // Both passthrough cells say "Passthrough", but only the rule-blinded one
+    // carries the blinded warning; the claim-declared one says the plugin has
+    // nothing to decrypt under its config.
+    const tips = [...document.querySelectorAll('[data-tip]')].map(el => el.getAttribute('data-tip') ?? '');
+    expect(tips.some(t => t.includes('blinded by a passthrough row'))).toBe(true);
+    expect(tips.some(t => t.includes('nothing to decrypt'))).toBe(true);
   });
 
   it('carries unrendered ingressProxy keys through a save instead of deleting them', async () => {

@@ -53,7 +53,7 @@ import {
   osBypassHosts,
   resolveHost,
 } from '../ingress-proxy/rules.js';
-import { listGatewayHosts, listClaimedEgress, claimEgressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
+import { listGatewayHosts, listClaimedEgress, claimEgressFor, claimIngressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
 import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, forgetProxyAccessRingEvents, flushProxyAccessLogPersistence, proxyAccessLogSettings, proxyAccessBodyPath, proxyAccessLogPersistDir, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
@@ -1865,7 +1865,7 @@ export function registerConsoleRoutes(
     // in this list would print as a host name. The set is exact claims only;
     // the wildcard's own attribution stays visible through `claimSources`.
     const claimed = [...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM).sort();
-    // Per-plugin attribution for the console's "decrypted without a rule" list:
+    // Per-plugin attribution for the console's claimed-host list:
     // the SAME live registry the proxy transports read, so the two can never disagree —
     // one is the host set, the other says who claimed it and what egress that claim
     // owns (ADR-0018 Revision 5). The preview asks `claimEgressFor` — the very callback
@@ -1873,7 +1873,7 @@ export function registerConsoleRoutes(
     // the plugin's code, and a preview of a snapshot would be a second opinion.
     const claimOutcomes = (hosts: string[]) => hosts.map((host) => {
       const d = resolveHost(host, rules, {
-        claimed: new Set(claimed), claimEgress: claimEgressFor, intercept,
+        claimed: new Set(claimed), claimEgress: claimEgressFor, claimIngress: claimIngressFor, intercept,
       });
       return {
         host,
@@ -1884,6 +1884,23 @@ export function registerConsoleRoutes(
         ruleIndex: d.ruleIndex,
       };
     });
+    // Client-side half of the same claim: WHICH Clients-page rows (/clients/proxy)
+    // belong to a gateway package and whether each is hooked up. A loaded gateway
+    // claims its hosts even when its client has not been hooked up yet, so the
+    // console has to be able to say which side of the claim is missing. The roster
+    // is the same SWR-cached read the Clients page renders, never rebuilt per host.
+    const clientsByPlugin = new Map<string, Array<{ name: string; displayName: string; hooked: boolean }>>();
+    for (const c of await getAllClientStatuses()) {
+      // A plugin-provided hook is stamped with its providing package (`pluginId`);
+      // a hook whose model surface is gateway-owned also names that package
+      // (`catalogPlugin`). Either spelling points at the gateway package id.
+      const owners = new Set([c.pluginId, c.catalogPlugin].filter((id): id is string => Boolean(id)));
+      for (const owner of owners) {
+        const list = clientsByPlugin.get(owner) ?? [];
+        list.push({ name: c.name, displayName: c.displayName, hooked: c.hooked });
+        clientsByPlugin.set(owner, list);
+      }
+    }
     const claimSources = [...listGateways().entries()]
       .map(([pluginId, gw]) => {
         const hosts = [...new Set(gw.hosts.filter((h) => h !== WILDCARD_HOST_CLAIM))].sort();
@@ -1894,7 +1911,7 @@ export function registerConsoleRoutes(
         const egress = [...new Set(hosts.map((h) => claimEgressFor(h)?.action))]
           .filter((e): e is 'proxy' | 'direct' => e !== undefined)
           .sort();
-        return { pluginId, hosts, egress, outcomes: claimOutcomes(hosts) };
+        return { pluginId, hosts, egress, clients: clientsByPlugin.get(pluginId) ?? [], outcomes: claimOutcomes(hosts) };
       })
       .filter((s) => s.hosts.length > 0)
       .sort((a, b) => a.pluginId.localeCompare(b.pluginId));
@@ -1912,7 +1929,9 @@ export function registerConsoleRoutes(
       // ride in here too: omitting them would make an unsaved table preview as
       // `direct` while the relay already goes `proxy`.
       decision: host
-        ? resolveHost(host, rules, { claimed: new Set(claimed), claimEgress: claimEgressFor, intercept })
+        ? resolveHost(host, rules, {
+            claimed: new Set(claimed), claimEgress: claimEgressFor, claimIngress: claimIngressFor, intercept,
+          })
         : null,
     };
   });

@@ -3,7 +3,7 @@ import https from 'node:https';
 import net from 'node:net';
 import type { InterceptPosture, IngressProxyConfig, IngressProxyRule } from '../config/types.js';
 import { DEFAULT_INGRESS_PROXY_INTERCEPT } from '../config/defaults.js';
-import { listGatewayHosts, claimEgressFor } from '../plugins/gateways.js';
+import { listGatewayHosts, claimEgressFor, claimIngressFor } from '../plugins/gateways.js';
 import { resolveHost, type RuleDecision } from './rules.js';
 import { activeTunDirectProxyUrl } from './global-tun.js';
 import { egressEndpointUrl } from '../utils/proxy.js';
@@ -61,6 +61,7 @@ export function ruleDecision(host: string): RuleDecision {
   return resolveHost(host, currentRules(), {
     claimed: listGatewayHosts(),
     claimEgress: claimEgressFor,
+    claimIngress: claimIngressFor,
     intercept: currentInterceptPosture(),
   });
 }

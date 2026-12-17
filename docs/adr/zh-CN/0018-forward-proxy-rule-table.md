@@ -1,7 +1,7 @@
 # ADR-0018：前向代理规则表
 
 日期：2026-12
-状态：已接受（六次修订——见下方各节「修订」）
+状态：已接受（七次修订——见下方各节「修订」）
 治理对象：`backend/src/ingress-proxy/rules.ts`（解析器）、
 `backend/src/ingress-proxy/egress.ts`（`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`）、
@@ -26,6 +26,23 @@
 没有办法拒绝一个主机。也没有办法说「除了这些，全部走代理」而不去动一个同时管隧道和转发的开关。而「`*.internal.com` 直连」和「`*.internal.com` 不接管」写在两个毫不相干的地方，没人能只看一处就知道一个主机的完整结果。
 
 中间修订曾把它拆成两张有序表（`egressRules` + `decryptRules`）。那消掉了冗余，但没消掉操作者真正的抱怨：一个主机的结果分居两处，而「解密」成了配置里的一等概念。接管是这个产品的默认姿态，不是一种模式——所以它应该是一个**默认值**，而不是一张表。
+
+## 修订 7——声明也回答入站轴（「可以读」不等于「需要读」）
+
+修订 4 把「被声明」等同于「解密」：运行中的网关声明的主机在 `claims` 姿态下会被接管。那把「**可以**读」读成了「**必须**读」，还让运营者付了一笔没人要求的代价。有几个网关在它们声明的主机上可能根本无事可做——接管开关被关掉、没有配置模型映射表、没有监控目标——核心却仍然签发证书、解密整条流，并为每个请求调用一次 `handle()`，结果只是逐字节原样转发。只有网关自己知道它在这个主机上有没有活要干；核心不该去猜插件的配置键。
+
+这是出站轴 `egressFor` 在解密轴上的镜像：`ClientGatewayPlugin.ingressFor({ host })` 返回 `'intercept' | 'passthrough' | undefined`，每个请求经 `claimIngressFor(host)` 实时询问。
+
+1. **通配声明永不发起决定**（`'*'` 是对所有主机「可以读」的许可，不是对某一台主机的承诺），与出站轴一致：只被 `'*'` 声明的主机仍由规则表或姿态决定。但主机一旦被精确声明，通配包就是每台主机的共同读者，必须计入：一个精确声明者的 `passthrough` 不能把它弄瞎。它同样按主机被询问——只有它自己对该主机明确回答 `passthrough` 才放行；没有钩子、回答 `'intercept'` 或抛异常都是沉默，即需要这些字节。
+2. **只有一致明确的 `'passthrough'` 才走隧道。** 某个声明者回答 `'intercept'`、返回 `undefined`、根本没有这个钩子、或抛异常，都保持解密。沉默是声明历来的默认（解密），绝不等于盲隧道：一个包需要这些字节，不能被另一个包的开关弄瞎；插件 bug 是沉默，绝不改变传输。
+3. **只管入站轴。** `'passthrough'` 置 `tunnel` 为真，但声明仍然拥有出站——盲隧道仍按运营者开关 / 插件代码 / 清单声明的档位出站。`resolveHost` 把结果报为 `{ tunnel: true, reason: 'claim' }`，与被规则行遮蔽的声明（`tunnel: true, reason: 'rule'`）区分开，控制台才能说清是哪一种。
+4. **优先级不动。** loopback 与 `reject` 最先；**具体规则行**在入站轴上双向优先于该钩子；无具体行的被声明主机除非 `claimIngress` 回答 `'passthrough'`，否则解密；`intercept: 'all'` 审计姿态**不覆盖**明确的 `'passthrough'`（对这台主机的明确表态高于一刀切默认，正如 `passthrough` 行本来就覆盖它一样）。
+
+控制台的被声明主机弹窗对两种透传分开呈现：被规则行遮蔽的主机用告警色（「被透传规则遮蔽」），插件自己声明透传的主机用中性色，悬停给出插件自己的回答。不需要任何配置：在本修订之前写的包没有这个钩子，因此保持原样解密。
+
+开发树里已落地的包：`opencode-gateway` 在 `intercept` 关闭时回答 `'passthrough'`（此时声明只为逐字节转发、不派发），且按请求实时读取配置——控制台切换开关后下一条连接即翻转，无需重载；`antigravity-gateway` 在 `interceptGenerate` 关闭**且**没有任何 `modelMappings` 时回答 `'passthrough'`（接管打开但既无映射也无监控目标时同样无事可做，回答 `'passthrough'`）。目录/本地应答面始终工作的网关（`qoder-gateway`、`cursor-gateway`、`jetbrains-gateway`）保持默认（解密）。
+
+由 `backend/tests/proxy/ingress-proxy-claims.test.ts` 中的 `resolveHost` 钩子测试、`claimIngressFor` 注册表测试与「插件声明透传确实走盲隧道」的 e2e、`ingress-proxy-resolve-claims-route.test.ts` 里按声明输出的 `outcomes`，以及网关自己的 `ingressFor` 测试套件钉住。
 
 ## 修订 6——准入上限会自愈
 

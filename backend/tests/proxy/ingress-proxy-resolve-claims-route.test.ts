@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { loadConfig } from '../../src/config/index.js';
 import { createServer } from '../../src/server.js';
 import { commitGateways, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
-import type { ClientGatewayPlugin, PluginDeclaredEgress } from '../../src/plugins/types.js';
+import type { ClientGatewayPlugin, PluginDeclaredEgress, PluginDeclaredIngress } from '../../src/plugins/types.js';
+import { loadInstalledPlugins } from '../../src/plugins/host.js';
+import { clearPluginClientAdapters, registerPluginClientAdapter } from '../../src/cli/clients/plugin-adapters.js';
+import { invalidateRosterCache } from '../../src/cli/clients/index.js';
 
 /**
  * POST /api/admin/proxy/ingress/rules/resolve — the CLAIM half of the answer
@@ -24,9 +27,11 @@ const HOST_B = 'quota.resolve-claims.test';
 const gateway = (
   tiers?: { manifest?: PluginDeclaredEgress; operator?: PluginDeclaredEgress },
   code?: 'proxy' | 'direct',
+  ingress?: PluginDeclaredIngress,
 ): void => {
   const gw: ClientGatewayPlugin = { hosts: [HOST_A, HOST_B], match: () => true, handle: async () => {} };
   if (code) gw.egressFor = () => code;
+  if (ingress) gw.ingressFor = () => ingress;
   stageGateway(GW_ID, gw, tiers);
   commitGateways();
 };
@@ -52,13 +57,20 @@ const resolve = async (rules: unknown[], intercept?: 'all' | 'claims') => {
 const source = (body: any) => body.claimSources.find((s: { pluginId: string }) => s.pluginId === GW_ID);
 
 describe('POST /api/admin/proxy/ingress/rules/resolve — claim outcomes', () => {
-  before(() => gateway({ manifest: 'proxy' }));
+  before(async () => {
+    // The route reads the client roster for the claim's client-side half; on a
+    // cold process that call initializes the plugin host, whose rebuild would
+    // replace a gateway staged BEFORE it. Boot the host first, like a real server.
+    await loadInstalledPlugins().catch(() => {});
+    gateway({ manifest: 'proxy' });
+  });
   after(() => removeGateway(GW_ID));
 
   it('attributes a declaration over the catch-all, host by host', async () => {
     const body = await resolve([{ match: '*', ingress: 'passthrough', egress: 'direct' }]);
     const src = source(body);
     assert.deepEqual(src.egress, ['proxy'], 'the declaration itself');
+    assert.deepEqual(src.clients, [], 'no client adapter belongs to this test gateway');
     assert.deepEqual(
       src.outcomes.map((o: any) => [o.host, o.action, o.tunnel, o.reason, o.egressClaim]),
       [
@@ -130,6 +142,73 @@ describe('POST /api/admin/proxy/ingress/rules/resolve — claim outcomes', () =>
       );
     } finally {
       gateway({ manifest: 'proxy' });
+    }
+  });
+
+  it('tunnels a claimed host when the plugin declares it needs no decryption (Revision 7)', async () => {
+    gateway({ manifest: 'proxy' }, undefined, 'passthrough');
+    try {
+      const body = await resolve([{ match: '*', ingress: 'passthrough', egress: 'direct' }]);
+      const src = source(body);
+      assert.deepEqual(
+        src.outcomes.map((o: any) => [o.host, o.action, o.tunnel, o.reason, o.egressClaim]),
+        [
+          // Blind tunnel, but the claim still owns the exit: the plugin said it
+          // has nothing to decrypt, not that it stopped routing.
+          [HOST_A, 'proxy', true, 'claim', 'manifest'],
+          [HOST_B, 'proxy', true, 'claim', 'manifest'],
+        ],
+      );
+      // A specific row still owns the ingress axis over the hook.
+      const pinned = await resolve([
+        { match: HOST_A, ingress: 'intercept', egress: 'direct' },
+        { match: '*', ingress: 'passthrough', egress: 'direct' },
+      ]);
+      const [a, b] = source(pinned).outcomes;
+      assert.deepEqual([a.tunnel, a.reason], [false, 'rule']);
+      assert.deepEqual([b.tunnel, b.reason], [true, 'claim']);
+    } finally {
+      gateway({ manifest: 'proxy' });
+    }
+  });
+
+  it('reports the client side of the claim, hooked or not', async () => {
+    let hooked = true;
+    registerPluginClientAdapter(GW_ID, {
+      name: 'resolve-claims-client',
+      displayName: 'Resolve Claims Client',
+      hookKind: 'launcher',
+      catalogPlugin: GW_ID,
+      configPath: '/nonexistent',
+      async getStatus() {
+        return {
+          name: 'resolve-claims-client',
+          displayName: 'Resolve Claims Client',
+          configPath: '/nonexistent',
+          exists: false,
+          hooked,
+          backupExists: false,
+          details: '',
+          modelSlots: [],
+        };
+      },
+    } as any);
+    try {
+      invalidateRosterCache();
+      const on = source(await resolve([{ match: '*', ingress: 'passthrough', egress: 'direct' }]));
+      assert.deepEqual(on.clients, [
+        { name: 'resolve-claims-client', displayName: 'Resolve Claims Client', hooked: true },
+      ]);
+
+      hooked = false;
+      invalidateRosterCache();
+      const off = source(await resolve([{ match: '*', ingress: 'passthrough', egress: 'direct' }]));
+      assert.deepEqual(off.clients, [
+        { name: 'resolve-claims-client', displayName: 'Resolve Claims Client', hooked: false },
+      ]);
+    } finally {
+      clearPluginClientAdapters();
+      invalidateRosterCache();
     }
   });
 });
