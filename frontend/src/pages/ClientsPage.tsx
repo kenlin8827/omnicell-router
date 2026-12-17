@@ -5,10 +5,8 @@ import { BrandIcon } from '../components/BrandIcons';
 import { Combobox } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
-import { AgentRowsTable } from '../components/AgentRowsTable';
 import { SmartAssignDialog, type SmartAssignTarget } from '../components/SmartAssignDialog';
 import { PluginConfigDrawer } from '../components/PluginConfigDrawer';
-import { VscodeSecretModal } from '../components/clients/VscodeSecretModal';
 import {
   ClientArtifactRow,
   ClientLaunchCommands,
@@ -22,19 +20,21 @@ import {
 } from '../components/clients/ClientBadges';
 import { GatewayCatalogSection } from '../components/clients/GatewayCatalogSection';
 import {
-  clientSlots,
-  SLOT_TH,
-  SLOT_TD,
+  getClientUiAdapter,
   supportsExtraModels,
+  virtualDefaultFor,
+  type ClientActionDrafts,
+  type ClientAdapterHostApi,
+} from '../components/clients/adapters';
+import {
+  clientSlots,
   familyProductLine,
   clientActionErrorText,
-  isRoleTableClient,
   VIRTUAL_MODEL_IDS,
-  virtualDefaultFor,
   sameModelSelection,
   type GatewayPluginState,
 } from '../components/clients/helpers';
-import { api, opencodeApi, type ClientStatus, type ClientArtifact, type ApiKeyItem, type OpenCodeAgentView, type ClientProfileMemoryEntry, type PluginViewInfo, type PluginClientText, type CaTrustResponse, type PluginConfigFieldInfo, type PluginConfigSectionInfo } from '../lib/api';
+import { api, opencodeApi, type ClientStatus, type ClientArtifact, type ApiKeyItem, type ClientProfileMemoryEntry, type PluginViewInfo, type PluginClientText, type CaTrustResponse, type PluginConfigFieldInfo, type PluginConfigSectionInfo } from '../lib/api';
 import { modelRefBadge } from '../lib/modelRefBadge';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { formatMappingSpec, gatewayModeValue, gatewayVocabulary, parseGatewayCfg, type MappingRow, type GatewayCfgDraft } from '../lib/plugin-config';
@@ -69,6 +69,9 @@ export const ClientsPage: React.FC = () => {
    *  button bypasses the checker's TTL and waits for the registries). */
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  /** Clipboard affordance that ships with an action notice (e.g. a chrome://
+   *  URL the browser refuses to open from a page, so copy is the only path). */
+  const [actionNoticeCopy, setActionNoticeCopy] = useState<{ label: string; text: string } | null>(null);
   /** Follow-catalog auto-resync state (pending / failed issues for banner + cards). */
   const [followSync, setFollowSync] = useState<{
     enabled: boolean;
@@ -104,9 +107,16 @@ export const ClientsPage: React.FC = () => {
   /** DOM handles of the key pickers, keyed by client name — the validation
    *  feedback scrolls the refused card's picker into view and focuses it. */
   const keyPickerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  /** Per-client context window in tokens (claude compaction envs; default 256K) */
+  /** Per-client context window in tokens (adapter-declared picker; default 256K) */
   const [ctxSel, setCtxSel] = useState<Record<string, string>>({});
-  const [vscodeSecretModal, setVscodeSecretModal] = useState<{ apiKey: string } | null>(null);
+  /** Adapter-owned modal (e.g. the post-setup VS Code SecretStorage guide) —
+   *  the page renders whatever an adapter opens via its host API. */
+  const [adapterModal, setAdapterModal] = useState<React.ReactNode>(null);
+  /** Active roster watch started by an adapter's `afterAction` (bounded poll). */
+  const rosterWatchRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (rosterWatchRef.current !== null) window.clearInterval(rosterWatchRef.current);
+  }, []);
   /** Gateway-backed clients are plugin-driven, not config-writing adapters:
    *  each model surface lives in its plugin config but is edited on THIS client
    *  card. Keyed by PLUGIN id (the config owner). */
@@ -159,7 +169,7 @@ export const ClientsPage: React.FC = () => {
    *  the model surface stays in the card editor — so opening it never navigates
    *  away or drops this card's draft. */
   const [advancedPlugin, setAdvancedPlugin] = useState<PluginViewInfo | null>(null);
-  /** Per-client extra concrete models (model-list editors: opencode/dsh/pi) */
+  /** Per-client extra concrete models (adapter-declared model-list editor) */
   const [extraSel, setExtraSel] = useState<Record<string, string[]>>({});
   /** Per-client custom virtual-tier draft (custom mode): the explicit set the
    *  switcher gets. Undefined = untouched draft — the setup payload omits
@@ -180,16 +190,9 @@ export const ClientsPage: React.FC = () => {
   const [modeSel, setModeSel] = useState<Record<string, 'default' | 'custom' | 'follow'>>({});
   /** keyId → effective-model view cache (follow mode, lazy-loaded) */
   const [keyModels, setKeyModels] = useState<Record<string, Awaited<ReturnType<typeof api.getKeyModels>>>>({});
-  /** OpenCode agent inventory (lazy: loaded when the opencode detail opens) */
-  const [agents, setAgents] = useState<OpenCodeAgentView[] | null>(null);
-  /** Inventory fetch failed. `agents` deliberately STAYS null: the setup
-   *  payload omits agent bindings whenever the inventory has not loaded, and
-   *  an empty-list fallback here would let a plain Apply sweep every binding
-   *  off the config. Retry re-triggers the lazy-load effect. */
-  const [agentsError, setAgentsError] = useState(false);
   /** Per-client agent/role draft: name → gateway model ref ('' = inherit). */
   const [bindSel, setBindSel] = useState<Record<string, Record<string, string>>>({});
-  /** Agent/role link table visibility (opencode, pi). OFF = the form declares
+  /** Agent/role link table visibility (adapter-declared agent bindings). OFF = the form declares
    *  "not configuring subagents": the table hides and the setup payload omits
    *  the agent bindings entirely (no sweep — existing overrides survive).
    *  Seeded ON iff links exist (echo or memory); persisted via memory. */
@@ -333,12 +336,12 @@ export const ClientsPage: React.FC = () => {
           setPluginClientTexts(texts);
         })
         .catch(err => console.error('gateway plugin status:', err));
-      // pi/omp role rows live in the same link-table draft shape as opencode's:
-      // seeded from the slot echo (bare ref / native pin verbatim).
+      // Role-table clients seed their link-table draft
+      // from the slot echo (bare ref / native pin verbatim).
       setBindSel(prev => {
         const next = { ...prev };
         for (const c of list) {
-          if (!isRoleTableClient(c.name) || next[c.name] !== undefined) continue;
+          if (!getClientUiAdapter(c.name)?.roleTable || next[c.name] !== undefined) continue;
           const rows: Record<string, string> = {};
           for (const s of clientSlots(c)) {
             if (s.key === 'main') continue;
@@ -692,7 +695,7 @@ export const ClientsPage: React.FC = () => {
     setLinksOn(prev => {
       const next = { ...prev };
       for (const c of clients) {
-        if (c.name !== 'opencode' && !isRoleTableClient(c.name)) continue;
+        if (!getClientUiAdapter(c.name)?.agentBindings) continue;
         if (next[c.name] !== undefined) continue;
         // Persisted choice wins; absent → ON iff agent picks already exist in
         // memory — a configured client must not wake up looking unconfigured,
@@ -763,24 +766,26 @@ export const ClientsPage: React.FC = () => {
    *  never on mid-form edits (draft fiddling must not overwrite the memory of
    *  the last applied configuration; it would also storm the config-write
    *  path with whole-config POSTs per pick). Snapshots the FULL form state
-   *  the setup applied: manual role/agent refs (native pins included), pi/omp
-   *  main pick, slot drafts, the custom model-list draft, mode, key id and
+   *  the setup applied: manual role/agent refs (native pins included), role-
+   *  table main pick, slot drafts, the custom model-list draft, mode, key id and
    *  the link-table toggle. Written into the ACTIVE environment's config.yaml
    *  (book-set scoped — switching envs switches the memory too). memRef keeps
    *  two rapid commits from clobbering each other via a stale snapshot. */
   const rememberDraft = (clientName: string, appliedContextWindow?: number) => {
     const ms = modelSel[clientName] || {};
     const ds = bindSel[clientName] || {};
-    const roleRows = isRoleTableClient(clientName) || clientName === 'opencode';
+    const adapter = getClientUiAdapter(clientName);
+    const agentRows = !!adapter?.agentBindings;
+    const roleTable = !!adapter?.roleTable;
     const entry: ClientProfileMemoryEntry = {
       // The raw manual refs verbatim (native pins included) — the snapshot
       // must reproduce the rows exactly as the form showed them.
-      agentModels: roleRows
+      agentModels: agentRows
         ? Object.fromEntries(Object.entries(ds).filter(([, v]) => v && v !== 'auto'))
         : undefined,
-      models: clientName === 'opencode'
+      models: agentRows && !roleTable
         ? undefined
-        : isRoleTableClient(clientName)
+        : roleTable
           ? { main: ms.main || 'auto' }
           : ms,
       modelMode: modeSel[clientName] ?? 'default',
@@ -824,29 +829,48 @@ export const ClientsPage: React.FC = () => {
     }
   }, [clients, modeSel, apiKeySel, apiKeys, keyModels]);
 
-  /** Lazy-load the OpenCode agent inventory when the opencode detail first opens. */
-  const opencodeOpen = focusedClient === 'opencode';
-  useEffect(() => {
-    if (opencodeOpen && agents === null && !agentsError && linksOn['opencode'] !== false) {
-      api.listOpencodeAgents().then(setAgents).catch(() => setAgentsError(true));
-    }
-  }, [opencodeOpen, agents, agentsError, linksOn]);
+  /** Live draft snapshot of one client's form — the input every adapter hook
+   *  (payload builder, memory remember/restore, smart assign) reads. */
+  const draftsOf = (clientName: string): ClientActionDrafts => ({
+    models: modelSel[clientName] || {},
+    agentDrafts: bindSel[clientName] || {},
+    linksOn: linksOn[clientName],
+    extras: extraSel[clientName] || [],
+    virtuals: virtualSel[clientName],
+    mode: modeSel[clientName] ?? 'default',
+    contextWindow: ctxSel[clientName],
+    apiKeyId: apiKeySel[clientName],
+  });
 
-  /** Seed opencode's agent-link draft once the inventory loads: each row
-   *  mirrors the config's current agent model (router-owned values arrive
-   *  stripped to the bare ref; native pins verbatim). One draft per inventory
-   *  load — after an apply the cache is dropped (setAgents(null)) and the
-   *  draft entry is cleared so the fresh committed truth re-seeds; the guard
-   *  keeps in-page edits alive across unrelated clients-load refreshes. */
-  useEffect(() => {
-    if (agents === null) return;
-    setBindSel(prev => {
-      if (prev['opencode'] !== undefined) return prev; // in-page edits win until the next apply commit
-      const next: Record<string, string> = {};
-      for (const a of agents) next[a.name] = a.model || '';
-      return { ...prev, opencode: next };
-    });
-  }, [agents]);
+  /** Host services client UI adapters may call from their hooks. */
+  const adapterHost: ClientAdapterHostApi = {
+    openModal: (node) => setAdapterModal(node),
+    closeModal: () => setAdapterModal(null),
+    watchRoster: (match, opts) => {
+      if (rosterWatchRef.current !== null) window.clearInterval(rosterWatchRef.current);
+      const intervalMs = opts?.intervalMs ?? 2500;
+      const timeoutMs = opts?.timeoutMs ?? 120_000;
+      const startedAt = Date.now();
+      const iv = window.setInterval(async () => {
+        if (Date.now() - startedAt > timeoutMs) {
+          window.clearInterval(iv);
+          rosterWatchRef.current = null;
+          return;
+        }
+        try {
+          const roster = await api.getClients(true);
+          if ((roster.clients || []).some(match)) {
+            window.clearInterval(iv);
+            rosterWatchRef.current = null;
+            await loadClients(true);
+          }
+        } catch {
+          /* keep waiting for the client-side change */
+        }
+      }, intervalMs);
+      rosterWatchRef.current = iv as unknown as number;
+    },
+  };
 
   /**
    * `product` narrows a family card's action to ONE product (JetBrains IDEs,
@@ -887,7 +911,9 @@ export const ClientsPage: React.FC = () => {
     // This client's owning package (row `pluginId`) declares the presentation
     // copy: success toast, failure errors, hook hint. Core adapters declare
     // none and keep the console-owned copy.
-    const rowPluginId = clients.find(c => c.name === clientName)?.pluginId;
+    const rowClient = clients.find(c => c.name === clientName);
+    const adapter = getClientUiAdapter(clientName);
+    const rowPluginId = rowClient?.pluginId;
     const rowClientText = rowPluginId ? pluginClientTexts[rowPluginId] : undefined;
     try {
       // A gateway client's model list is the plugin config, not the launcher
@@ -917,7 +943,7 @@ export const ClientsPage: React.FC = () => {
         const mode = modeSel[clientName] ?? 'default';
         if (mode === 'default') {
           // Explicit 'default': no concrete extras; the virtual block stays at the
-          // adapter default (full auto* block for the JSON clients, none for grok).
+          // adapter default (declared per adapter; usually the full auto* block).
           extras = [];
         } else if (mode === 'follow') {
           // Follow mode: the hook exposes exactly the models the picked key can
@@ -974,21 +1000,35 @@ export const ClientsPage: React.FC = () => {
           return;
         }
       }
-      const piPayload = piLinkPayload(clientName);
-      const agentPayload = opencodeAgentPayload(clientName);
+      const drafts = draftsOf(clientName);
+      const actionCtx = rowClient && action === 'setup'
+        ? {
+            client: rowClient,
+            action,
+            product,
+            resync: opts.resync,
+            drafts,
+            slots: clientSlots(rowClient),
+            gatewayModelIds: new Set(models.map((m) => m.id)),
+            t,
+            lang,
+          }
+        : null;
+      // Adapter-owned payload fields (agent bindings / role-table main pick).
+      // Undeclared fields fall back to the generic draft payload.
+      const payloadPatch = actionCtx ? adapter?.buildSetupPayload?.(actionCtx) : undefined;
       // Consent only ever rides the SECOND call: the first one must be able to
       // come back with `ide_running` and let the dialog below ask.
       const acknowledge = opts.acknowledgeRunning === true ? { acknowledgeRunning: true } : {};
       const res = await api.toggleClient(clientName, action, action === 'setup' ? {
-        models: piPayload.models,
+        models: payloadPatch?.models ?? drafts.models,
         ...(resolvedApiKey ? { apiKey: resolvedApiKey } : {}),
         contextWindow: ctxSel[clientName]
           ? Number(ctxSel[clientName])
           : (memRef.current || mem || {})[clientName]?.contextWindow ?? (opts.resync ? undefined : 262144),
         extraModels: extras,
         ...(virtuals !== undefined ? { virtualModels: virtuals } : {}),
-        ...(piPayload.agentModels ? { agentModels: piPayload.agentModels } : {}),
-        ...agentPayload,
+        ...(payloadPatch?.agentModels ? { agentModels: payloadPatch.agentModels } : {}),
         ...(product ? { product } : {}),
         // Backend stamps the authoritative follow-resync index from these.
         modelMode: modeSel[clientName] ?? 'default',
@@ -1002,7 +1042,24 @@ export const ClientsPage: React.FC = () => {
         action === 'setup' ? rowClientText?.setupOk : rowClientText?.teardownOk,
         lang
       );
-      setActionNotice(okText ?? (res.message || 'Updated'));
+      // Post-action adapter hook: notice override + side effects (reload watch,
+      // secret modal, agent-inventory reset) declared by the client's adapter.
+      const afterCtx = rowClient
+        ? {
+            host: adapterHost,
+            client: rowClient,
+            action,
+            product,
+            result: res,
+            resolvedApiKey,
+            drafts,
+            t,
+            lang,
+          }
+        : null;
+      const after = afterCtx ? adapter?.afterAction?.(afterCtx) : undefined;
+      setActionNotice(after?.notice ?? okText ?? (res.message || 'Updated'));
+      setActionNoticeCopy(after?.copy ?? null);
       // Setup succeeded, but the hooked client can still fail at USE time
       // (untrusted CA, proxy not listening). Advise, never block: the CA is
       // routinely imported right after hooking.
@@ -1038,22 +1095,20 @@ export const ClientsPage: React.FC = () => {
         // Write-through: the memory mirrors the drafts this setup just
         // applied — the same selections the payload was built from.
         rememberDraft(clientName, Number(ctxSel[clientName]) || undefined);
-        if (clientName === 'vscode' && res.secretStoragePending && resolvedApiKey) {
-          setVscodeSecretModal({ apiKey: resolvedApiKey });
-        }
       }
-      // Refresh the agent inventory cache and drop the link draft so the
-      // table re-seeds from the committed config (the lazy-load effect
-      // refetches; the seed effect re-tags linked rows from the fresh echo).
-      if (clientName === 'opencode') setAgents(null);
-      if (clientName === 'opencode' || isRoleTableClient(clientName)) {
+      // Drop the agent-link draft after an apply so the adapter's agent
+      // table re-seeds from the committed config echo.
+      if (adapter?.agentBindings) {
         setBindSel(prev => {
           const { [clientName]: _dropped, ...rest } = prev;
           return rest;
         });
       }
       await loadClients(true);
-      setTimeout(() => setActionNotice(null), 3000);
+      setTimeout(() => {
+        setActionNotice(null);
+        setActionNoticeCopy(null);
+      }, after?.ttlMs ?? 3000);
     } catch (err: any) {
       // A running client is a CONSENT stop, not a failure: the backend wrote
       // nothing yet and hands back what it detected. Ask, then re-run the SAME
@@ -1077,7 +1132,7 @@ export const ClientsPage: React.FC = () => {
         return;
       }
       revealCard();
-      toast.error(clientActionErrorText(err, t, rowClientText?.errors, lang));
+      toast.error(clientActionErrorText(err, t, rowClientText?.errors, lang, adapter?.reasonText));
     } finally {
       // EVERY exit clears the busy flag: success, a refusal inside the try, and
       // the consent-cancel path above. Leaving it set disabled the whole card
@@ -1086,32 +1141,6 @@ export const ClientsPage: React.FC = () => {
       setLoading(false);
       setPendingAction(null);
     }
-  };
-
-  /**
-   * Agent-binding payload for the opencode setup call. Draft row values:
-   *  - '' / 'auto'         → omitted (inherit the default model);
-   *  - a gateway-known ref → manual row, sent via `agentModels`;
-   *  - anything else       → a native (non-router) pin echoed from the config —
-   *                          never re-sent (re-sending would re-route it through
-   *                          the gateway).
-   * Omitted entirely until the agent inventory has loaded: a stale/absent draft
-   * must never touch the agent node.
-   */
-  const opencodeAgentPayload = (clientName: string): { agentModels?: Record<string, string> } => {
-    // agents === null: inventory not loaded — a stale/absent draft must never
-    // touch the agent node. Switch OFF: the form declares "not configuring" —
-    // the payload is omitted entirely (no sweep; existing overrides survive).
-    if (clientName !== 'opencode' || agents === null || linksOn[clientName] === false) return {};
-    const known = new Set(models.map(m => m.id));
-    const manual: Record<string, string> = {};
-    for (const [agent, raw] of Object.entries(bindSel[clientName] || {})) {
-      const v = (raw || '').trim();
-      if (!v || v === 'auto') continue;
-      if (!known.has(v)) continue;
-      manual[agent] = v;
-    }
-    return { agentModels: manual };
   };
 
   /** Restore the form drafts to the remembered form state (the write-through
@@ -1126,7 +1155,6 @@ export const ClientsPage: React.FC = () => {
     const c = clients.find(x => x.name === clientName);
     const m = mem?.[clientName];
     const memModels = m?.models || {};
-    const memAgent = m?.agentModels || {};
     // Slot drafts: the committed ref snapshot restores manual picks; the
     // slot's role default is the last resort — the live echo is deliberately
     // NOT consulted.
@@ -1137,28 +1165,6 @@ export const ClientsPage: React.FC = () => {
     setModelSel(prev => ({ ...prev, [clientName]: slots }));
     setExtraSel(prev => ({ ...prev, [clientName]: m?.extraModels ? [...m.extraModels] : [] }));
     setVirtualSel(prev => ({ ...prev, [clientName]: m?.virtualModels }));
-    if (isRoleTableClient(clientName)) {
-      // pi/omp role drafts live in bindSel (loadClients seeds them there and
-      // the link table renders from it): the committed agentModels restore
-      // manual refs, everything else blanks.
-      setBindSel(prev => {
-        const draft: Record<string, string> = {};
-        for (const s of clientSlots(c)) {
-          if (s.key === 'main') continue;
-          draft[s.key] = memAgent[s.key] || '';
-        }
-        return { ...prev, [clientName]: draft };
-      });
-    } else if (clientName === 'opencode') {
-      // Remembered agentModels restore manual refs verbatim; agents the user
-      // never picked stay unselected (blank — the mirror records what the form
-      // showed, it never invents an 'auto' pick).
-      setBindSel(prev => {
-        const draft: Record<string, string> = {};
-        for (const a of agents || []) draft[a.name] = memAgent[a.name] || '';
-        return { ...prev, [clientName]: draft };
-      });
-    }
     setModeSel(prev => ({ ...prev, [clientName]: m?.modelMode || 'default' }));
     setApiKeySel(prev => {
       const next = { ...prev };
@@ -1166,17 +1172,31 @@ export const ClientsPage: React.FC = () => {
       next[clientName] = k ? k.id : '';
       return next;
     });
-    if (clientName === 'opencode' || isRoleTableClient(clientName)) {
-      setLinksOn(prev => ({ ...prev, [clientName]: m?.linksOn ?? Object.keys(memAgent).length > 0 }));
+    // Adapter-owned agent drafts + link-table toggle: the owning adapter
+    // restores its own rows from the committed memory (agentModels).
+    const restore = c
+      ? getClientUiAdapter(clientName)?.restoreDraft?.({
+          client: c,
+          slots: clientSlots(c),
+          memory: m,
+          t,
+        })
+      : undefined;
+    if (restore?.agentDrafts !== undefined) {
+      const drafts = restore.agentDrafts;
+      setBindSel(prev => ({ ...prev, [clientName]: drafts }));
+    }
+    if (restore?.linksOn !== undefined) {
+      const nextOn = restore.linksOn;
+      setLinksOn(prev => ({ ...prev, [clientName]: nextOn }));
     }
   };
 
-  /** One-click slot fill for claude ("auto setup"): drafts every slot at the
-   *  adapter's own role default — main=auto, haiku=lite, sonnet=plus,
-   *  opus=pro, fable=ultra — instead of five manual combobox picks. The
-   *  defaults ride on the slot records the backend reports (claude.ts
-   *  modelSlots), never restated here. Draft-only like handleResetModel: the
-   *  committed memory is not consulted and Take Over still commits. */
+  /** One-click slot fill ("auto setup", adapter-declared): drafts every slot
+   *  at the adapter's own role default instead of manual combobox picks. The
+   *  defaults ride on the slot records the backend reports, never restated
+   *  here. Draft-only like handleResetModel: the committed memory is not
+   *  consulted and Take Over still commits. */
   const handleAutoSetup = (clientName: string) => {
     const c = clients.find(x => x.name === clientName);
     const slots: Record<string, string> = {};
@@ -1202,13 +1222,14 @@ export const ClientsPage: React.FC = () => {
    *  client's own display name (`agent.<dir>` keys can be an ASCII folding
    *  of a non-ASCII profile name — the hook supplies the readable one). */
   const slotLabel = (s: { key: string; label?: string }, clientName?: string): string => {
-    // hermes' main slot IS its default agent — the agent matrix reads
-    // agent-first, so the row is labeled as an agent, not a model tier.
-    if (clientName === 'hermes' && s.key === 'main') return t('clients.slotDefaultAgent');
+    const adapterLabel = clientName
+      ? getClientUiAdapter(clientName)?.slotLabel?.(s, t)
+      : undefined;
+    if (adapterLabel) return adapterLabel;
     return slotLabels[s.key] || s.label || (s.key.startsWith('agent.') ? s.key.slice('agent.'.length) : s.key);
   };
 
-  /** One slot's model picker (the hermes table and the generic slot grid
+  /** One slot's model picker (adapter slot layouts and the generic slot grid
    *  render the same control — only the layout differs). */
   const slotPicker = (c: ClientStatus, s: { key: string }) => (
     <Combobox
@@ -1256,48 +1277,34 @@ export const ClientsPage: React.FC = () => {
     return [{ value: v, label: v }, ...modelOptions];
   };
 
-  /** pi/omp payload: main stays a plain model pick; the role-link table's
-   *  drafts become manual refs (agentModels). Native pins echoed verbatim are
-   *  never re-sent. Other clients pass their slot map through unchanged. */
-  const piLinkPayload = (clientName: string): { models: Record<string, string>; agentModels?: Record<string, string> } => {
-    if (!isRoleTableClient(clientName)) return { models: modelSel[clientName] || {} };
-    // Switch OFF = "not configuring roles": main still applies, the role
-    // payload is omitted entirely (no sweep; existing overrides survive).
-    if (linksOn[clientName] === false) return { models: { main: modelSel[clientName]?.main || 'auto' } };
-    const known = new Set(models.map(m => m.id));
-    const manual: Record<string, string> = {};
-    for (const [role, raw] of Object.entries(bindSel[clientName] || {})) {
-      const v = (raw || '').trim();
-      if (!v || v === 'auto') continue;
-      if (!known.has(v)) continue;
-      manual[role] = v;
-    }
-    return {
-      models: { main: modelSel[clientName]?.main || 'auto' },
-      agentModels: manual,
-    };
-  };
-
   /** Slot/agent rows the smart-assign decider fills — built from the CURRENT
    *  draft state (never the saved config). Assignments are direct gateway
    *  model refs written into the drafts verbatim. */
   const openSmartAssign = async (c: ClientStatus) => {
-    let targets: SmartAssignTarget[];
-    if (isRoleTableClient(c.name)) {
-      targets = clientSlots(c)
-        .map(s => ({
-          key: s.key,
-          label: slotLabel(s, c.name),
-          // The role's own description (agent file / roster); the decider uses
-          // it as context. Never synthesized — role sets are discovered.
-          role: s.description,
-          current: s.key === 'main' ? modelSel[c.name]?.main : bindSel[c.name]?.[s.key],
-        }));
-    } else if (c.name === 'opencode') {
-      targets = (agents || []).map(a => ({ key: a.name, label: a.name, role: a.description || a.mode, current: bindSel[c.name]?.[a.name] }));
-    } else {
-      targets = clientSlots(c).map(s => ({ key: s.key, label: slotLabel(s, c.name), role: s.description, current: modelSel[c.name]?.[s.key] }));
-    }
+    const adapter = getClientUiAdapter(c.name);
+    const drafts = draftsOf(c.name);
+    const slots = clientSlots(c);
+    // Adapter-declared targets (e.g. an agent inventory) win; otherwise the
+    // client's slots map directly (role-table clients split main vs roles).
+    const adapterTargets = adapter?.smartAssignTargets?.({
+      client: c,
+      action: 'setup',
+      drafts,
+      slots,
+      gatewayModelIds: new Set(models.map((m) => m.id)),
+      t,
+      lang,
+    });
+    const targets: SmartAssignTarget[] = adapterTargets ?? slots.map(s => ({
+      key: s.key,
+      label: slotLabel(s, c.name),
+      // The role's own description (agent file / roster); the decider uses
+      // it as context. Never synthesized — role sets are discovered.
+      role: s.description,
+      current: adapter?.roleTable && s.key !== 'main'
+        ? drafts.agentDrafts[s.key]
+        : drafts.models[s.key],
+    }));
     if (targets.length === 0) return;
 
     // Permission scoping: the client's traffic will carry its selected API
@@ -1329,11 +1336,13 @@ export const ClientsPage: React.FC = () => {
   };
 
   /** Write decider assignments back into the page's DRAFT state (never
-   *  config). pi's `main` is a slot pick (modelSel), not a link-table row —
-   *  split it off; everything else goes to the link-table draft. Values are
-   *  model refs written verbatim. */
+   *  config). Role-table clients split their `main` slot pick (modelSel) from
+   *  the role rows (agent draft); agent-binding clients write every row to the
+   *  agent draft. Values are model refs written verbatim. */
   const applySmartAssignments = (clientName: string, assignments: Record<string, string>) => {
-    if (isRoleTableClient(clientName)) {
+    const adapter = getClientUiAdapter(clientName);
+    if (adapter?.roleTable) {
+      // Role-table clients: `main` is a slot pick, roles are table rows.
       const { main, ...roles } = assignments;
       if (main) setModelSel(prev => ({ ...prev, [clientName]: { ...(prev[clientName] || {}), main } }));
       if (Object.keys(roles).length > 0) {
@@ -1342,7 +1351,7 @@ export const ClientsPage: React.FC = () => {
       }
       return;
     }
-    if (clientName === 'opencode') {
+    if (adapter?.agentBindings) {
       setBindSel(prev => ({ ...prev, [clientName]: { ...(prev[clientName] || {}), ...assignments } }));
       setLinksOn(prev => ({ ...prev, [clientName]: true }));
       return;
@@ -1616,9 +1625,23 @@ export const ClientsPage: React.FC = () => {
         </div>
 
         {actionNotice && (
-          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-emerald) 30%, transparent)', color: 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
+          <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-emerald) 30%, transparent)', color: 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
             <Check size={16} />
             <span>{actionNotice}</span>
+            {actionNoticeCopy && (
+              <button
+                className="btn btn-sm"
+                onClick={() =>
+                  void copyToClipboard(actionNoticeCopy.text).then((ok) =>
+                    ok ? toast.success(t('common.copied')) : toast.error(t('common.copyFailed'))
+                  )
+                }
+                style={{ marginLeft: 'auto', flexShrink: 0 }}
+              >
+                <Copy size={12} />
+                <span>{actionNoticeCopy.label}</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1778,6 +1801,7 @@ export const ClientsPage: React.FC = () => {
             return inRoster
               && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())));
           }).map(c => {
+            const adapter = getClientUiAdapter(c.name);
             const open = focusedClient === c.name;
             const asTile = viewMode === 'card' && activeTab !== 'manual' && !open;
             // The TILE's second line: the products a family covers, and nothing
@@ -2239,11 +2263,8 @@ export const ClientsPage: React.FC = () => {
                             </div>
                           )}
                         </div>
-                        {c.name === 'workbuddy' && (
-                          <div className="client-note">{t('clients.workbuddyHint')}</div>
-                        )}
-                        {c.name === 'codex' && (
-                          <div className="client-note">{t('clients.codexHint')}</div>
+                        {adapter?.configNoteKey && (
+                          <div className="client-note">{t(adapter.configNoteKey)}</div>
                         )}
                       </>
                     )}
@@ -2281,7 +2302,7 @@ export const ClientsPage: React.FC = () => {
                     )}
                   </div>
                 )}
-                      {c.name === 'claude' && (
+                      {adapter?.contextWindow && (
                   <div>
                     <div className="client-label">{t('clients.contextWindow')}</div>
                     <Combobox
@@ -2366,22 +2387,22 @@ export const ClientsPage: React.FC = () => {
                               />
                             </>
                           )}
-                          {isRoleTableClient(c.name) && (
+                          {adapter?.modelListHintKey && (
                             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '8px' }}>
-                              {t(c.name === 'pi' ? 'clients.piMetaHint' : 'clients.ompMetaHint')}
+                              {t(adapter.modelListHintKey)}
                             </div>
                           )}
                         </div>
                         );
                       })()}
-                {(c.name === 'claude' || c.name === 'hermes') && clientSlots(c).length > 0 && (
+                {adapter?.slotsHeader && clientSlots(c).length > 0 && (
                   <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '10px' }}>
                     <div className="client-label" style={{ marginBottom: 0 }}>
-                      {c.name === 'hermes' ? t('clients.agentMatrixTitle') : t('clients.slotsTitle')}
-                      <InfoTip text={c.name === 'hermes' ? t('clients.agentMatrixTip') : t('clients.autoSetupTip')} />
+                      {t(adapter.slotsHeader.titleKey)}
+                      <InfoTip text={t(adapter.slotsHeader.tipKey)} />
                     </div>
                     <span style={{ flex: 1 }} />
-                    {c.name === 'claude' && (
+                    {adapter.autoFillSlots && (
                       <button className="btn btn-sm" onClick={() => handleAutoSetup(c.name)} disabled={loading}>
                         <Wand2 size={12} />
                         <span>{t('clients.autoSetup')}</span>
@@ -2393,131 +2414,55 @@ export const ClientsPage: React.FC = () => {
                     </button>
                   </div>
                 )}
-                {c.name === 'hermes' && clientSlots(c).length > 0 ? (
-                  // The agent matrix IS a table: one row per agent, the model
-                  // picker in the second column.
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <table style={{ width: '100%', maxWidth: 640, borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-                      <colgroup>
-                        <col style={{ width: 160 }} />
-                        <col style={{ width: 200 }} />
-                        <col />
-                      </colgroup>
-                      <thead>
-                        <tr>
-                          <th style={SLOT_TH}>{t('clients.slotColAgent')}</th>
-                          <th style={SLOT_TH}>{t('clients.slotColModel')}</th>
-                          <th style={SLOT_TH}>{t('clients.slotColDesc')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {clientSlots(c).map(s => (
-                          <tr key={s.key}>
-                            <td style={SLOT_TD}>
-                              <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={slotLabel(s, c.name)}>
-                                {slotLabel(s, c.name)}
-                              </div>
-                              {/* Identity line: the directory name is the payload
-                               *  key (`agent.<dir>` — what setup writes), shown
-                               *  under the display name and omitted when it merely
-                               *  repeats it (ASCII profiles decode to themselves). */}
-                              {s.key.startsWith('agent.') &&
-                                s.key.slice('agent.'.length).toLowerCase() !== slotLabel(s, c.name).toLowerCase() && (
-                                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
-                                    {s.key.slice('agent.'.length)}
-                                  </div>
-                                )}
-                            </td>
-                            <td style={SLOT_TD}>{slotPicker(c, s)}</td>
-                            <td style={{ ...SLOT_TD, fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                              {s.key === 'delegation' ? t('clients.slotDelegationTip') : s.description}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : clientSlots(c).filter(s => !isRoleTableClient(c.name) || s.key === 'main').map(s => (
-                  <div key={s.key}>
-                    <div className="client-label">
-                      {slotLabel(s, c.name)}
-                    </div>
-                    {slotPicker(c, s)}
-                  </div>
-                ))}
+                {clientSlots(c).length > 0 && (() => {
+                  const SlotsSection = adapter?.SlotsSection;
+                  if (SlotsSection) {
+                    return (
+                      <SlotsSection
+                        client={c}
+                        slots={clientSlots(c)}
+                        slotLabel={(s) => slotLabel(s, c.name)}
+                        renderSlotPicker={(s) => slotPicker(c, s)}
+                        openSmartAssign={() => openSmartAssign(c)}
+                        loading={loading}
+                      />
+                    );
+                  }
+                  return clientSlots(c)
+                    .filter(s => !adapter?.roleTable || s.key === 'main')
+                    .map(s => (
+                      <div key={s.key}>
+                        <div className="client-label">
+                          {slotLabel(s, c.name)}
+                        </div>
+                        {slotPicker(c, s)}
+                      </div>
+                    ));
+                })()}
                     </div>
 
-                {isRoleTableClient(c.name) && (
-                  <div style={{ gridColumn: '1 / -1' }}>
-                    <AgentRowsTable
-                      rows={clientSlots(c).filter(s => s.key !== 'main').map(s => ({ name: s.key, current: s.value }))}
-                      emptyText={t('clients.rowsEmpty')}
-                      headerAction={
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, fontSize: 'var(--text-xs)' }}
-                          onClick={() => openSmartAssign(c)}
-                          disabled={loading}
-                          title={t('clients.smartBtn')}
-                        >
-                          <Sparkles size={11} />
-                          <span>{t('clients.smartBtn')}</span>
-                        </button>
-                      }
-                      gatewayOptions={modelOptions}
-                      drafts={bindSel[c.name] || {}}
-                      onDraft={(name, v) => setBindSel(prev => ({ ...prev, [c.name]: { ...(prev[c.name] || {}), [name]: v } }))}
-                      onClear={() => setBindSel(prev => ({ ...prev, [c.name]: {} }))}
-                      hint={t(c.name === 'pi' ? 'clients.rowsHintPi' : 'clients.rowsHintOmp')}
-                      label={t('clients.rowsLabel')}
-                      on={linksOn[c.name]}
-                      // Toggle is draft-only — the setup commit persists linksOn.
-                      onToggle={v => setLinksOn(prev => ({ ...prev, [c.name]: v }))}
-                      linkedCount={Object.values(bindSel[c.name] || {}).filter(Boolean).length}
-                    />
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '8px' }}>
-                      {t(c.name === 'pi' ? 'clients.piMetaHint' : 'clients.ompMetaHint')}
+                {(() => {
+                  const Extras = adapter?.DetailExtras;
+                  if (!Extras) return null;
+                  return (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <Extras
+                        client={c}
+                        slots={clientSlots(c)}
+                        gatewayOptions={modelOptions}
+                        agentDrafts={bindSel[c.name] || {}}
+                        onAgentDraft={(name, v) => setBindSel(prev => ({ ...prev, [c.name]: { ...(prev[c.name] || {}), [name]: v } }))}
+                        onAgentDraftsClear={() => setBindSel(prev => ({ ...prev, [c.name]: {} }))}
+                        onAgentDraftsSeed={(drafts) => setBindSel(prev => (prev[c.name] !== undefined ? prev : { ...prev, [c.name]: drafts }))}
+                        linksOn={linksOn[c.name]}
+                        // Toggle is draft-only — the setup commit persists linksOn.
+                        onLinksToggle={(v) => setLinksOn(prev => ({ ...prev, [c.name]: v }))}
+                        openSmartAssign={() => openSmartAssign(c)}
+                        loading={loading}
+                      />
                     </div>
-                  </div>
-                )}
-
-
-                {c.name === 'opencode' && (
-                  <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px' }}>
-                    <AgentRowsTable
-                      rows={(agents || []).map(a => ({ name: a.name, mode: a.mode, current: a.model || a.effective }))}
-                      loading={agents === null}
-                      error={agentsError}
-                      onRetry={() => setAgentsError(false)}
-                      emptyText={t('clients.rowsEmpty')}
-                      headerAction={
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, fontSize: 'var(--text-xs)' }}
-                          onClick={() => openSmartAssign(c)}
-                          disabled={loading}
-                          title={t('clients.smartBtn')}
-                        >
-                          <Sparkles size={11} />
-                          <span>{t('clients.smartBtn')}</span>
-                        </button>
-                      }
-                      gatewayOptions={modelOptions}
-                      drafts={bindSel[c.name] || {}}
-                      onDraft={(name, v) => setBindSel(prev => ({ ...prev, [c.name]: { ...(prev[c.name] || {}), [name]: v } }))}
-                      onClear={() => setBindSel(prev => ({ ...prev, [c.name]: {} }))}
-                      hint={t('clients.rowsHint')}
-                      label={t('clients.rowsLabel')}
-                      on={linksOn[c.name]}
-                      // Toggle is draft-only — the setup commit persists linksOn.
-                      onToggle={v => setLinksOn(prev => ({ ...prev, [c.name]: v }))}
-                      linkedCount={Object.values(bindSel[c.name] || {}).filter(Boolean).length}
-                      showSort
-                    />
-                  </div>
-                )}
+                  );
+                })()}
 
                   </div>
                       <div className="client-detail__actions">
@@ -2657,12 +2602,7 @@ export const ClientsPage: React.FC = () => {
           showClientsGuide={false}
         />
       ) : null}
-      {vscodeSecretModal ? (
-        <VscodeSecretModal
-          apiKey={vscodeSecretModal.apiKey}
-          onClose={() => setVscodeSecretModal(null)}
-        />
-      ) : null}
+      {adapterModal}
     </div>
   );
 };
