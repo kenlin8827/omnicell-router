@@ -2665,6 +2665,11 @@ export const deDE: TranslationDict = {
     otherOpenaiAuth: 'Auth-Header: Authorization: Bearer <key>',
     otherAnthropicAuth: 'Auth-Header: sowohl x-api-key als auch Authorization: Bearer werden akzeptiert',
     otherStep3: 'Das Modell auf einen virtuellen Routing-Alias (auto / lite / plus / pro / ultra) oder eine beliebige konkrete, im Modellkatalog registrierte Modell-ID setzen.',
+    bkReloadApplyNotice: 'Bridge in den BrowserKitten-Erweiterungsordner geschrieben. Klicke unter chrome://extensions auf das Neu-laden-Symbol (⟳) auf der BrowserKitten-Karte (oder oben rechts auf der Detailseite), um die Einbindung abzuschließen; diese Seite aktualisiert sich danach selbst.',
+    bkReloadRemoveNotice: 'Entfernung geschrieben. Klicke unter chrome://extensions auf das Neu-laden-Symbol (⟳) auf der BrowserKitten-Karte (oder oben rechts auf der Detailseite), um die Trennung abzuschließen; diese Seite aktualisiert sich danach selbst.',
+    bkErrNotInstalled: 'BrowserKitten-Erweiterung nicht gefunden; installiere sie zuerst unter chrome://extensions mit „Entpackte Erweiterung laden“.',
+    bkErrWriteFailed: 'Schreiben in den BrowserKitten-Erweiterungsordner fehlgeschlagen: {detail}',
+    bkCopyExtensionsUrl: 'chrome://extensions kopieren',
     otherMore: 'Für Setup-Snippets je Client (Cursor, Claude Code, Python-SDK, cURL, …) das Quick-Connect-Panel auf der API-Keys-Seite sehen:',
   },
   settings: {

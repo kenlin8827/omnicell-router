@@ -2662,6 +2662,11 @@ export const esES: TranslationDict = {
     otherOpenaiAuth: 'Cabecera de autenticación: Authorization: Bearer <key>',
     otherAnthropicAuth: 'Cabeceras de autenticación: se aceptan tanto x-api-key como Authorization: Bearer',
     otherStep3: 'Fija el modelo en un alias virtual de enrutado (auto / lite / plus / pro / ultra) o en cualquier ID de modelo concreto registrado en el catálogo de modelos.',
+    bkReloadApplyNotice: 'Puente escrito en la carpeta de la extensión BrowserKitten. En chrome://extensions, pulsa el icono de recargar (⟳) en la tarjeta de BrowserKitten (o arriba a la derecha en su página de detalles) para completar la conexión; esta página se actualiza sola cuando el puente responde.',
+    bkReloadRemoveNotice: 'Desconexión escrita. En chrome://extensions, pulsa el icono de recargar (⟳) en la tarjeta de BrowserKitten (o arriba a la derecha en su página de detalles) para completarla; esta página se actualiza sola cuando el puente responde.',
+    bkErrNotInstalled: 'Extensión BrowserKitten no detectada; instálala primero con «Cargar descomprimida» en chrome://extensions.',
+    bkErrWriteFailed: 'No se pudo escribir en la carpeta de la extensión BrowserKitten: {detail}',
+    bkCopyExtensionsUrl: 'Copiar chrome://extensions',
     otherMore: 'Para fragmentos de configuración por cliente (Cursor, Claude Code, Python SDK, cURL, …), mira el panel de Conexión rápida en la página de claves API:',
   },
   settings: {

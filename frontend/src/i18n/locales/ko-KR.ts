@@ -2663,6 +2663,11 @@ export const koKR: TranslationDict = {
     otherOpenaiAuth: '인증 헤더: Authorization: Bearer <key>',
     otherAnthropicAuth: '인증 헤더: x-api-key 와 Authorization: Bearer 둘 다 허용됩니다',
     otherStep3: '모델을 가상 라우팅 별칭 (auto / lite / plus / pro / ultra) 또는 모델 카탈로그에 등록된 임의의 구체 모델 ID 로 설정하세요.',
+    bkReloadApplyNotice: 'BrowserKitten 확장 폴더에 브리지를 기록했습니다. chrome://extensions에서 BrowserKitten 카드(또는 세부정보 페이지 오른쪽 위)의 새로고침 아이콘(⟳)을 누르면 연결이 완료되며, 이 페이지는 자동으로 갱신됩니다.',
+    bkReloadRemoveNotice: '해제 설정을 기록했습니다. chrome://extensions에서 BrowserKitten 카드(또는 세부정보 페이지 오른쪽 위)의 새로고침 아이콘(⟳)을 누르면 연결 해제가 완료되며, 이 페이지는 자동으로 갱신됩니다.',
+    bkErrNotInstalled: 'BrowserKitten 확장을 찾을 수 없습니다. 먼저 chrome://extensions에서 「압축해제된 확장 프로그램을 로드」로 설치하세요.',
+    bkErrWriteFailed: 'BrowserKitten 확장 폴더에 쓰지 못했습니다: {detail}',
+    bkCopyExtensionsUrl: 'chrome://extensions 복사',
     otherMore: '클라이언트별 설치 스니펫 (Cursor, Claude Code, Python SDK, cURL 등)은 API 키 페이지의 빠른 연결 패널을 참고하세요:',
   },
   settings: {

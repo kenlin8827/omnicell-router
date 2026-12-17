@@ -63,6 +63,10 @@ import React from 'react';
  *   circle — a different product — and is replaced, not kept as a fallback.
  *   kimi.color.svg — Kimi's own favicon: black tile, white K, brand-blue
  *   (#1783FF) dot; the earlier generic crescent moon was not the vendor mark.
+ *   browserkitten.color.svg — BrowserKitten's official app icon (`icons/icon.svg`,
+ *   the vector source of icon-128.png): dark rounded tile, cream mark, orange ear.
+ *     The earlier monochrome cat-ear mark was only the in-app brand glyph, not
+ *     the extension's app icon.
  * The remaining client marks ARE monochrome in the vendor's own identity
  * (ChatGPT/Codex, Cursor, Grok/xAI, OpenCode, Pi, Cline, Windsurf, Factory,
  * Zed, the JetBrains family), so they stay `<name>.svg` and follow

@@ -2663,6 +2663,11 @@ export const jaJP: TranslationDict = {
     otherOpenaiAuth: '認証ヘッダー: Authorization: Bearer <key>',
     otherAnthropicAuth: '認証ヘッダー: x-api-key と Authorization: Bearer の両方を受け付けます',
     otherStep3: 'モデルを仮想ルーティングエイリアス (auto / lite / plus / pro / ultra) またはモデルカタログに登録済みの任意の具体モデル ID に設定してください。',
+    bkReloadApplyNotice: 'BrowserKitten 拡張のフォルダーにブリッジを書き込みました。chrome://extensions で BrowserKitten のカード（または詳細ページ右上）の再読み込みアイコン（⟳）を押すと接続が完了します。完了するとこのページは自動で更新されます。',
+    bkReloadRemoveNotice: '解除設定を書き込みました。chrome://extensions で BrowserKitten のカード（または詳細ページ右上）の再読み込みアイコン（⟳）を押すと接続解除が完了します。完了するとこのページは自動で更新されます。',
+    bkErrNotInstalled: 'BrowserKitten 拡張が見つかりません。先に chrome://extensions で「パッケージ化されていない拡張機能を読み込む」からインストールしてください。',
+    bkErrWriteFailed: 'BrowserKitten 拡張フォルダーへの書き込みに失敗しました：{detail}',
+    bkCopyExtensionsUrl: 'chrome://extensions をコピー',
     otherMore: 'クライアントごとのセットアップスニペット (Cursor、Claude Code、Python SDK、cURL など) は、API キーページのクイックコネクトパネルを参照:',
   },
   settings: {

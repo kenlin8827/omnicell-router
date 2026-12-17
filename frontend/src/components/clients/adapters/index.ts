@@ -1,5 +1,6 @@
 import './claude';
 import './hermes';
+import './browserkitten';
 import './vscode';
 import './opencode';
 import './pi';

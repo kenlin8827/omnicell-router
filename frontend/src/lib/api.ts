@@ -107,6 +107,10 @@ export interface ClientStatus {
   /** Brand asset key for this row's logo; absent = the client id is the asset
    *  name. Declared by the hook, so no client→logo table lives here. */
   icon?: string;
+  /** Browser-extension clients: the browser-assigned extension id discovered
+   *  from the local profile (unpacked ids differ per machine/path). Absent =
+   *  not detected or not a browser extension. */
+  extensionId?: string;
   /** Bare product name where the surface implies the variant; absent =
    *  `displayName`. */
   shortName?: string;

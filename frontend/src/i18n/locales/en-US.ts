@@ -2687,6 +2687,11 @@ export const enUS: TranslationDict = {
     otherOpenaiAuth: 'Auth header: Authorization: Bearer <key>',
     otherAnthropicAuth: 'Auth headers: both x-api-key and Authorization: Bearer are accepted',
     otherStep3: 'Set the model to a virtual routing alias (auto / lite / plus / pro / ultra) or any concrete model ID registered in the model catalog.',
+    bkReloadApplyNotice: 'Bridge written into the BrowserKitten extension folder. At chrome://extensions, click the reload icon (⟳) on BrowserKitten\'s card (or top-right of its details page) to finish hookup; this page refreshes itself once the bridge checks in.',
+    bkReloadRemoveNotice: 'Removal written. At chrome://extensions, click the reload icon (⟳) on BrowserKitten\'s card (or top-right of its details page) to finish disconnecting; this page refreshes itself once the bridge checks in.',
+    bkErrNotInstalled: 'BrowserKitten extension not detected; install it with "Load unpacked" at chrome://extensions first.',
+    bkErrWriteFailed: 'Could not write into the BrowserKitten extension folder: {detail}',
+    bkCopyExtensionsUrl: 'Copy chrome://extensions',
     otherMore: 'For per-client setup snippets (Cursor, Claude Code, Python SDK, cURL, …), see the Quick Connect panel on the API Keys page:',
   },
   settings: {

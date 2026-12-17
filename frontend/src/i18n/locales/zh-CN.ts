@@ -2644,6 +2644,11 @@ export const zhCN: TranslationDict = {
     otherOpenaiAuth: '鉴权请求头：Authorization: Bearer <key>',
     otherAnthropicAuth: '鉴权请求头：x-api-key 与 Authorization: Bearer 均可',
     otherStep3: '模型名称填虚拟分流模型（auto / lite / plus / pro / ultra），或模型列表中任意已注册的具体模型 ID。',
+    bkReloadApplyNotice: '已写入 BrowserKitten 扩展目录。请到 chrome://extensions，在 BrowserKitten 卡片或详情页右上角点一下重新加载图标（⟳）完成接入；完成后本页状态会自动刷新。',
+    bkReloadRemoveNotice: '已写入移除配置。请到 chrome://extensions，在 BrowserKitten 卡片或详情页右上角点一下重新加载图标（⟳）完成卸载；完成后本页状态会自动刷新。',
+    bkErrNotInstalled: '未检测到 BrowserKitten 扩展；请先在 chrome://extensions 用「加载已解压的扩展程序」安装。',
+    bkErrWriteFailed: '写入 BrowserKitten 扩展目录失败：{detail}',
+    bkCopyExtensionsUrl: '复制 chrome://extensions',
     otherMore: 'Cursor、Claude Code、Python SDK、cURL 等常见客户端的逐项配置示例，见「API 密钥」页的「快速接入」面板：',
   },
   settings: {

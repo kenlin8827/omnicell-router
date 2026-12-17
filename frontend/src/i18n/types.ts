@@ -2950,6 +2950,13 @@ hiddenBadge: string;
     otherAnthropicAuth: string;
     otherStep3: string;
     otherMore: string;
+    /** BrowserKitten unpacked-extension bridge: one manual Reload at
+     *  chrome://extensions finishes setup/teardown; errors for the adapter. */
+    bkReloadApplyNotice: string;
+    bkReloadRemoveNotice: string;
+    bkErrNotInstalled: string;
+    bkErrWriteFailed: string;
+    bkCopyExtensionsUrl: string;
   };
   settings: {
     title: string;

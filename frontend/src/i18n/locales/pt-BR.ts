@@ -2664,6 +2664,11 @@ export const ptBR: TranslationDict = {
     otherOpenaiAuth: 'Cabeçalho de autenticação: Authorization: Bearer <key>',
     otherAnthropicAuth: 'Cabeçalhos de autenticação: tanto x-api-key quanto Authorization: Bearer são aceitos',
     otherStep3: 'Defina o modelo como um alias virtual de roteamento (auto / lite / plus / pro / ultra) ou qualquer ID de modelo concreto registrado no catálogo de modelos.',
+    bkReloadApplyNotice: 'Ponte gravada na pasta da extensão BrowserKitten. Em chrome://extensions, clique no ícone Recarregar (⟳) no cartão do BrowserKitten (ou no canto superior direito da página de detalhes) para concluir a conexão; esta página se atualiza sozinha quando a ponte responde.',
+    bkReloadRemoveNotice: 'Desconexão gravada. Em chrome://extensions, clique no ícone Recarregar (⟳) no cartão do BrowserKitten (ou no canto superior direito da página de detalhes) para concluí-la; esta página se atualiza sozinha quando a ponte responde.',
+    bkErrNotInstalled: 'Extensão BrowserKitten não encontrada; instale primeiro com "Carregar sem compactação" em chrome://extensions.',
+    bkErrWriteFailed: 'Não foi possível gravar na pasta da extensão BrowserKitten: {detail}',
+    bkCopyExtensionsUrl: 'Copiar chrome://extensions',
     otherMore: 'Para fragmentos de instalação por cliente (Cursor, Claude Code, SDK Python, cURL, …), veja o painel de Conexão rápida na página de chaves de API:',
   },
   settings: {
