@@ -3028,7 +3028,6 @@ export const esES: TranslationDict = {
     nodeAutoBadge: 'automático',
     pacHint: 'Pégala en un navegador o en la URL de autoconfiguración del SO; el loopback va directo. Apunta al ingress proxy y no necesita el núcleo Clash.',
     outboundSection: 'Salida y puertos',
-    clientAccess: 'Acceso de clientes',
     pacOpen: 'Ver URL PAC',
     pacSummary: 'El navegador o el proxy del sistema usan la URL PAC, que apunta al ingress proxy e incluye la lista de bypass directo.',
     secretSet: 'Secreto del controlador guardado',

@@ -252,21 +252,34 @@ export const GlobalProxyPage: React.FC = () => {
             <span>{t('nav.globalProxy')}</span>
             <StatusPill tone={headerTone} label={headerStateLabel} />
           </div>
-          {ownsCapture && (
-            // The header restore is the ONLY exit action once Global Proxy is
-            // active (the mode buttons turn into disabled "Active" badges), so
-            // it is never a quiet ghost button. Rose (btn-danger) matches this
-            // console's teardown/restore convention and reads as an action,
-            // unlike accent primary which means confirm/enable.
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {/* PAC is a page-level reference, not a capture mode: it lives in
+                the header beside restore, and the dialog carries the how-to. */}
             <button
-              className="btn btn-sm btn-danger"
-              disabled={busy !== null}
-              onClick={() => void restore()}
+              className="btn btn-sm"
+              disabled={!pacUrl}
+              title={t('proxy.pacSummary')}
+              onClick={() => setPacOpen(true)}
             >
-              <Undo2 size={12} />
-              <span>{t('proxyLog.sysRestoreBtn')}</span>
+              <Link2 size={12} />
+              <span>{t('proxy.pacOpen')}</span>
             </button>
-          )}
+            {ownsCapture && (
+              // The header restore is the ONLY exit action once Global Proxy is
+              // active (the mode buttons turn into disabled "Active" badges), so
+              // it is never a quiet ghost button. Rose (btn-danger) matches this
+              // console's teardown/restore convention and reads as an action,
+              // unlike accent primary which means confirm/enable.
+              <button
+                className="btn btn-sm btn-danger"
+                disabled={busy !== null}
+                onClick={() => void restore()}
+              >
+                <Undo2 size={12} />
+                <span>{t('proxyLog.sysRestoreBtn')}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap' }}>
@@ -494,21 +507,6 @@ export const GlobalProxyPage: React.FC = () => {
           </div>
         )}
 
-        {/* PAC: clients that only accept an auto-config URL (browsers, OS
-            network preferences) get the ingress port and the direct-bypass
-            list from one URL the gateway serves itself. */}
-        <div className="sub-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
-              <Link2 size={14} />
-              <span>{t('proxy.clientAccess')}</span>
-            </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px' }}>{t('proxy.pacSummary')}</div>
-          </div>
-          <button className="btn btn-sm" disabled={!pacUrl} onClick={() => setPacOpen(true)}>
-            <span>{t('proxy.pacOpen')}</span>
-          </button>
-        </div>
         {pacOpen && pacUrl && (
           <Dialog
             title={t('proxy.pacLabel')}

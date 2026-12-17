@@ -3010,7 +3010,6 @@ export const zhCN: TranslationDict = {
     nodeAutoBadge: '自动选择',
     pacHint: '填入浏览器或系统的自动代理配置；本机地址直连。PAC 指向入站代理，无需 Clash 核心运行。',
     outboundSection: '出站与端口',
-    clientAccess: '客户端接入',
     pacOpen: '查看 PAC 地址',
     pacSummary: '浏览器或系统的代理设置直接填 PAC 地址：指向入站代理与直连名单。',
     secretSet: '控制器密钥已保存',
