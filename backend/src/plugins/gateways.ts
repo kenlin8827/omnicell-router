@@ -1,5 +1,5 @@
 import type http from 'node:http';
-import type { ClientGatewayPlugin, PluginDeclaredEgress } from './types.js';
+import type { ClientGatewayPlugin, PluginDeclaredEgress, PluginDeclaredIngress } from './types.js';
 
 /**
  * Registry of client-gateway plugins (the second plugin type, ADR-0017).
@@ -220,6 +220,69 @@ function codeEgress(gw: ClientGatewayPlugin, host: string): PluginDeclaredEgress
   try {
     const v = gw.egressFor({ host });
     return v === 'proxy' || v === 'direct' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The ingress answer of a claimed host (ADR-0018 Revision 7), the mirror of
+ * {@link claimEgressFor} on the decrypt axis: a claim says a package MAY read
+ * a host; this says whether it actually NEEDS to.
+ *
+ *   1. a WILDCARD claim never ORIGINATES a decision (`'*'` is a read
+ *      permission over every host, not a promise about any one of them), and
+ *      neither does a wildcard host name — a host claimed only by `'*'` keeps
+ *      the caller's table / posture. But once a host IS exactly claimed, a
+ *      wildcard package is a fellow reader of every host and counts: an exact
+ *      claimant's `passthrough` must not blind it. It is asked per host like
+ *      any other claimant; only its explicit per-host `passthrough` clears it,
+ *      while a missing hook / `intercept` / throw is silence (= needs bytes);
+ *   2. ONLY unanimous explicit `'passthrough'` from every exact claimant
+ *      tunnels the host. A claimant that answers `'intercept'`, returns
+ *      `undefined` or has no `ingressFor` hook at all keeps it decrypted —
+ *      silence is the claim's historical default (decrypt), never a blind
+ *      tunnel, and one package needing the bytes must not be blinded by
+ *      another package's switch;
+ *   3. `undefined` means nobody claims the host (or only a wildcard does), so
+ *      the caller's table / posture decides as before.
+ *
+ * Per request, because the answer is the plugin's CODE reading its live
+ * config: flipping the plugin's own intercept switch must take effect on the
+ * next connection without rebuilding any table.
+ */
+export function claimIngressFor(host: string): PluginDeclaredIngress | undefined {
+  const h = String(host || '').toLowerCase();
+  if (!h || h === WILDCARD_HOST_CLAIM) return undefined;
+  const exact: ClientGatewayPlugin[] = [];
+  const wildcards: ClientGatewayPlugin[] = [];
+  for (const gw of gateways.values()) {
+    if (claimsWildcard(gw)) wildcards.push(gw);
+    else if (gw.hosts.some((x) => String(x).toLowerCase() === h)) exact.push(gw);
+  }
+  // A wildcard claim never originates a decision: with no exact claimant the
+  // caller's table / posture decides, exactly as on the egress axis.
+  if (exact.length === 0) return undefined;
+  // The host IS claimed. Any wildcard package reads every host as well, so it
+  // counts as a claimant here — otherwise one exact claimant's `passthrough`
+  // could blind a wildcard gateway that still wants the bytes. Asked per host,
+  // so a wildcard package with nothing to read on this host can answer
+  // `passthrough` itself; no hook / `intercept` / throw is silence (needs it).
+  for (const gw of [...exact, ...wildcards]) {
+    if (codeIngress(gw, h) !== 'passthrough') return 'intercept';
+  }
+  return 'passthrough';
+}
+
+/** The gateway's own per-host ingress answer. A throwing hook or an unknown
+ *  value is silence (no opinion = the claim's default, decrypt) — a plugin bug
+ *  must not strand or blindly tunnel the transport of the host it claims
+ *  (same contract as `match()` declining and `codeEgress`). */
+function codeIngress(gw: ClientGatewayPlugin, host: string): PluginDeclaredIngress | undefined {
+  if (!gw.ingressFor) return undefined;
+  try {
+    const v = gw.ingressFor({ host });
+    return v === 'intercept' || v === 'passthrough' ? v : undefined;
   } catch {
     return undefined;
   }

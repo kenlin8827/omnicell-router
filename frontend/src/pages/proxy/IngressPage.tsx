@@ -9,7 +9,7 @@ import { InfoTip } from '../../components/InfoTip';
 import { Combobox, type ComboboxOption } from '../../components/Combobox';
 import { SegGroup } from '../../components/SegGroup';
 import { copyToClipboard } from '../../lib/clipboard';
-import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_SOCKS_PORT, DEFAULT_INGRESS_PROXY_HOST, DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS, DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS, PROXY_ACCESS_LOG_PERSIST_DAYS_MIN, PROXY_ACCESS_LOG_PERSIST_DAYS_MAX } from '../../lib/defaults';
+import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_HOST, DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS, DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS, PROXY_ACCESS_LOG_PERSIST_DAYS_MIN, PROXY_ACCESS_LOG_PERSIST_DAYS_MAX } from '../../lib/defaults';
 import { formatTimestamp } from '../../lib/format';
 
 import { FONT_MONO } from '../../lib/fonts';
@@ -35,10 +35,6 @@ import { ScrollTable, type ScrollTableColumn } from '../../components/ScrollTabl
 interface IngressProxyShape {
   enabled?: boolean;
   port?: number;
-  /** Loopback SOCKS5 listener port (CONNECT + UDP ASSOCIATE) — boot-frozen like port. */
-  socksPort?: number;
-  /** Raw TCP/UDP forwarding switches (hot-applied). */
-  forward?: { tcp?: 'rules' | 'proxy' | 'direct'; udp?: 'reject' | 'proxy' | 'direct' };
   /** Listen address — boot-frozen like port (shape of the listening socket). */
   host?: string;
   /** MITM CA directory — boot-frozen (cert material). */
@@ -257,27 +253,24 @@ function insertRule<T extends { match: string }>(rules: T[], make: (catchAll: T 
   return next;
 }
 
-const ENV_SNIPPETS = (server: string, socksServer: string, caPath?: string): Record<string, string> => {
+const ENV_SNIPPETS = (server: string, caPath?: string): Record<string, string> => {
   const ca = caPath?.trim();
   return {
     PowerShell: [
       `$env:HTTP_PROXY='${server}'`,
       `$env:HTTPS_PROXY='${server}'`,
-      `$env:ALL_PROXY='${socksServer}'`,
       `$env:NO_PROXY='localhost,127.0.0.1,::1'`,
       ...(ca ? [`$env:NODE_EXTRA_CA_CERTS='${ca}'`] : []),
     ].join('\n'),
     cmd: [
       `set HTTP_PROXY=${server}`,
       `set HTTPS_PROXY=${server}`,
-      `set ALL_PROXY=${socksServer}`,
       `set NO_PROXY=localhost,127.0.0.1,::1`,
       ...(ca ? [`set NODE_EXTRA_CA_CERTS=${ca}`] : []),
     ].join('\r\n'),
     sh: [
       `export HTTP_PROXY=${server}`,
       `export HTTPS_PROXY=${server}`,
-      `export ALL_PROXY=${socksServer}`,
       `export NO_PROXY=localhost,127.0.0.1,::1`,
       ...(ca ? [`export NODE_EXTRA_CA_CERTS='${ca}'`] : []),
     ].join('\n'),
@@ -472,10 +465,6 @@ export const IngressPage: React.FC = () => {
   const [caInv, setCaInv] = useState<CaInventoryResponse | null>(null);
   const [caInvBusy, setCaInvBusy] = useState(false);
   const [caInvError, setCaInvError] = useState<string | null>(null);
-  /** The config-card entry opens the inventory in a Dialog: the table plus its
-   *  warning lines are too large for the rail card, but the card must still
-   *  offer a way in — the wizard step alone is not discoverable. */
-  const [caInvOpen, setCaInvOpen] = useState(false);
   /** Trust-route sub-tab of the trust step (step 1): `shell` = trust-store
    *  install/uninstall commands (system CA store — the default, every
    *  browser/CLI/tool), `code` = env-var injection (Node / Python CLIs,
@@ -606,14 +595,6 @@ export const IngressPage: React.FC = () => {
       .finally(() => setCaInvBusy(false));
   }, []);
 
-  /** Opening the dialog IS the ask, so it runs the pass when no result exists
-   *  yet; a previous pass stays visible with its timestamp and the panel's own
-   *  button re-runs it (an explicit click, never a poll). */
-  const openCaInventory = useCallback(() => {
-    setCaInvOpen(true);
-    if (caInv === null && !caInvBusy) detectInstalledCas();
-  }, [caInv, caInvBusy, detectInstalledCas]);
-
   /** Copy a row's removal command. Nothing here executes a delete: the parsed
    *  identity is best-effort (platform tools answer in the OS locale), so the
    *  last step stays with the operator. */
@@ -711,7 +692,6 @@ export const IngressPage: React.FC = () => {
       const bootFrozenChanged =
         frozen(boot.enabled, false) !== frozen(saved.enabled, false) ||
         frozen(boot.port, DEFAULT_INGRESS_PROXY_PORT) !== frozen(saved.port, DEFAULT_INGRESS_PROXY_PORT) ||
-        frozen(boot.socksPort, DEFAULT_INGRESS_PROXY_SOCKS_PORT) !== frozen(saved.socksPort, DEFAULT_INGRESS_PROXY_SOCKS_PORT) ||
         frozen(boot.host, DEFAULT_INGRESS_PROXY_HOST) !== frozen(saved.host, DEFAULT_INGRESS_PROXY_HOST) ||
         frozen(boot.caDir, '') !== frozen(saved.caDir, '');
       if (bootFrozenChanged) toast.warning(t('ingressProxy.savedNotice'));
@@ -729,7 +709,6 @@ export const IngressPage: React.FC = () => {
 
 
   const port = fp.port || DEFAULT_INGRESS_PROXY_PORT;
-  const socksPort = fp.socksPort || DEFAULT_INGRESS_PROXY_SOCKS_PORT;
   const ingressOptions: ComboboxOption[] = [
     // Full descriptions surface on OPTION HOVER via the app-wide [data-tip]
     // provider (the panel row carries them as `meta` — never rendered inline).
@@ -746,18 +725,21 @@ export const IngressPage: React.FC = () => {
    *  the probe must not invent a second name for what the operator just picked. */
   const ingressLabel = (tunnel: boolean): string =>
     tunnel ? t('ingressProxy.ingressPassthrough') : t('ingressProxy.ingressIntercept');
-  /** Columns of the "decrypted without a rule" dialog: the host, WHICH live
-   *  plugin declares it, and where its bytes actually exit — decided by the
-   *  SAME backend resolver the relay calls, so this list is not an
-   *  interpretation of the manifest. */
+  /** Columns of the claimed-host dialog: the host, WHICH live plugin declares
+   *  it, and the resolved ingress / egress — both modes come from the SAME
+   *  backend resolver the relay calls, so this list is not an interpretation
+   *  of the manifest. Whether the plugin's client is hooked up is NOT a column:
+   *  it is a separate fact (Client-side), shown as a marker inside the ingress
+   *  cell only when the client is not attached. */
   const claimColumns: ScrollTableColumn[] = [
-    // Host takes whatever the two fixed tracks leave: it is the one column whose
+    // Host takes whatever the fixed tracks leave: it is the one column whose
     // content is unbounded, so it stretches with the dialog instead of wrapping a
-    // domain at a fixed percentage. Plugin and egress widths are pinned to their
-    // content, so a wide dialog buys the host ALL the extra room.
+    // domain at a fixed percentage. The other widths are pinned to their content,
+    // so a wide dialog buys the host ALL the extra room.
     { key: 'host', label: t('ingressProxy.ruleClaimsColHost') },
-    { key: 'plugin', label: t('ingressProxy.ruleClaimsColPlugin'), width: 190 },
-    { key: 'egress', label: t('ingressProxy.ruleClaimsColEgress'), width: 96 },
+    { key: 'plugin', label: t('ingressProxy.ruleClaimsColPlugin'), width: 170 },
+    { key: 'ingress', label: t('ingressProxy.ruleClaimsColIngress'), width: 130 },
+    { key: 'egress', label: t('ingressProxy.ruleClaimsColEgress'), width: 110 },
   ];
   /** The plugin picker is driven by the LIVE claim set, and a selection whose
    *  plugin disappeared (uninstalled while the dialog was open) falls back to
@@ -785,6 +767,27 @@ export const IngressPage: React.FC = () => {
     if (o.egressClaim === 'manifest') return t('ingressProxy.ruleClaimsEgressFromManifest');
     if (o.reason === 'rule') return t('ingressProxy.ruleClaimsEgressFromRule');
     return t('ingressProxy.ruleClaimsEgressFromCatchAll');
+  };
+  /** The ingress half of a claimed host's resolved decision, in the SAME words
+   *  the rule table uses. `reject` is an admission verdict, not a tunnel mode,
+   *  so it keeps its own label instead of collapsing into intercept/passthrough. */
+  const claimIngressLabel = (o: ClaimHostOutcome): string => {
+    if (o.action === 'reject') return t('ingressProxy.ingressReject');
+    return ingressLabel(o.tunnel);
+  };
+  /** Client-side half of a claim: which /clients/proxy rows belong to this
+   *  gateway package and whether any is hooked up. A gateway whose client is
+   *  NOT hooked up still claims the host and still intercepts a connection
+   *  that reaches the proxy (e.g. under Global Proxy), so the resolved ingress
+   *  answer stays as-is and the cell carries a dim marker explaining that the
+   *  traffic normally never arrives. A package that ships no client adapter
+   *  has nothing to attach, so it gets no marker. */
+  const claimNotAttached = (src: ClaimSource): boolean =>
+    src.clients.length > 0 && !src.clients.some(c => c.hooked);
+  const claimNotAttachedTip = (src: ClaimSource): string => {
+    const names = src.clients.filter(c => !c.hooked).map(c => c.displayName).join(' / ');
+    const tip = t('ingressProxy.ruleClaimsClientNotAttachedTip');
+    return names ? `${names} — ${tip}` : tip;
   };
   /** Row-level lint sentence for EVERY code in the mirrored union. Banner-level
    *  codes return null (the note above the table already says it); the `never`
@@ -1089,15 +1092,6 @@ export const IngressPage: React.FC = () => {
       )}
     </div>
   ) : null;
-  /** Card header action opening the installed-root inventory dialog. A normal
-   *  `.btn-sm` next to Export CA — the same weight as the other card-level
-   *  action, instead of a tiny link dangling after the trust row's recheck. */
-  const caInvEntry = (
-    <button type="button" className="btn btn-sm" style={{ gap: '6px' }} onClick={openCaInventory}>
-      <ScanSearch size={12} />
-      <span>{t('ingressProxy.caInvOpen')}</span>
-    </button>
-  );
 
   /** A disabled ingress proxy can leave the machine pointed at a dead port
    *  (`on`) or leave an un-restored snapshot (`stale`). Both are visible here
@@ -1235,8 +1229,7 @@ export const IngressPage: React.FC = () => {
               <div>{t('ingressProxy.helpStep3')}</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
                 <Combobox value={envShell} onChange={setEnvShell} options={['PowerShell', 'cmd', 'sh'].map(s => ({ value: s, label: s }))} style={{ width: '160px' }} />
-                <CodePre flush text={ENV_SNIPPETS(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${socksPort}`, caPath)[envShell]} />
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('ingressProxy.socksEnvNote')}</div>
+                <CodePre flush text={ENV_SNIPPETS(`http://127.0.0.1:${port}`, caPath)[envShell]} />
               </div>
             </>
           ) : (
@@ -1347,7 +1340,7 @@ export const IngressPage: React.FC = () => {
           <div className="sub-card ingress-area-listener">
             <div style={SEC_TITLE}>{t('ingressProxy.secListener')}</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '12px', alignItems: 'stretch' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px', alignItems: 'stretch' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                     {t('ingressProxy.port')}
@@ -1367,25 +1360,8 @@ export const IngressPage: React.FC = () => {
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                    {t('ingressProxy.socksPort')}
-                    <InfoTip text={`${t('ingressProxy.socksPortHint')} ${t('ingressProxy.socksPortNote')}`} />
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    placeholder={String(DEFAULT_INGRESS_PROXY_SOCKS_PORT)}
-                    value={fp.socksPort ?? ''}
-                    onChange={e => {
-                      const digits = e.target.value.replace(/[^0-9]/g, '');
-                      setFp({ ...fp, socksPort: digits === '' ? undefined : parseInt(digits, 10) });
-                    }}
-                    className="input"
-                  />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                     {t('ingressProxy.maxConnections')}
-                    <InfoTip text={`${t('ingressProxy.maxConnectionsRange')} ${t('ingressProxy.maxConnectionsHint')}`} />
+                    <InfoTip text={t('ingressProxy.maxConnectionsRange')} />
                   </label>
                   <input
                     type="text"
@@ -1400,37 +1376,8 @@ export const IngressPage: React.FC = () => {
                   />
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                    {t('ingressProxy.forwardTcp')}
-                    <InfoTip text={t('ingressProxy.forwardHint')} />
-                  </label>
-                  <select
-                    className="input"
-                    value={fp.forward?.tcp ?? 'rules'}
-                    onChange={e => setFp({ ...fp, forward: { ...(fp.forward || {}), tcp: e.target.value as 'rules' | 'proxy' | 'direct' } })}
-                  >
-                    <option value="rules">{t('ingressProxy.forwardTcpRules')}</option>
-                    <option value="proxy">{t('ingressProxy.forwardTcpProxy')}</option>
-                    <option value="direct">{t('ingressProxy.forwardTcpDirect')}</option>
-                  </select>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                    {t('ingressProxy.forwardUdp')}
-                    <InfoTip text={t('ingressProxy.forwardHint')} />
-                  </label>
-                  <select
-                    className="input"
-                    value={fp.forward?.udp ?? 'reject'}
-                    onChange={e => setFp({ ...fp, forward: { ...(fp.forward || {}), udp: e.target.value as 'reject' | 'proxy' | 'direct' } })}
-                  >
-                    <option value="reject">{t('ingressProxy.forwardUdpReject')}</option>
-                    <option value="proxy">{t('ingressProxy.forwardUdpProxy')}</option>
-                    <option value="direct">{t('ingressProxy.forwardUdpDirect')}</option>
-                  </select>
-                </div>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {t('ingressProxy.maxConnectionsHint')}
               </div>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', borderTop: '1px solid var(--divider)', paddingTop: '10px' }}>
                 {t('ingressProxy.hostNote')}
@@ -1738,16 +1685,11 @@ export const IngressPage: React.FC = () => {
               to the wizard, grouped as its own rail card instead of floating
               between the cards. ── */}
           <div className="sub-card ingress-area-ca">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '12px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '12px' }}>
               <div style={{ ...SEC_TITLE, marginBottom: 0 }}>{t('ingressProxy.step2Title')}</div>
-              {/* Card-level actions share the header: export and inspect sit on
-                  one line instead of the inventory getting a row of its own. */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                {caInvEntry}
-                <a className="btn btn-sm" href="/api/admin/proxy/ingress/ca" download>
-                  {t('ingressProxy.caBtn')}
-                </a>
-              </div>
+              <a className="btn btn-sm" href="/api/admin/proxy/ingress/ca" download>
+                {t('ingressProxy.caBtn')}
+              </a>
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {caTrustRow}
@@ -1858,23 +1800,10 @@ export const IngressPage: React.FC = () => {
         )}
         </Dialog>
       )}
-      {/* Installed-root inventory dialog — opened from the CA trust card. Same
-          panel the wizard's trust step renders inline (one component, no
-          second table); the Dialog is what keeps the 5-column table out of the
-          rail card. */}
-      {caInvOpen && (
-        <Dialog
-          title={t('ingressProxy.caInvDialogTitle')}
-          onClose={() => setCaInvOpen(false)}
-          closeLabel={t('common.close')}
-          width={780}
-        >
-          {caInvPanel}
-        </Dialog>
-      )}
-      {/* Who gets decrypted without a rule: the live claim set, attributed per
-          plugin. A table (not an inline sentence) because the operator's real
-          answer is "which plugin drags THIS host into the pipeline". */}
+      {/* Hosts declared by live gateway plugins, attributed per plugin. A table
+          (not an inline sentence) because the operator's real question is which
+          plugin declares THIS host and what the resolver actually does with
+          it. */}
       {claimsOpen && (
         <Dialog
           title={t('ingressProxy.ruleClaimsTitle')}
@@ -1905,9 +1834,10 @@ export const IngressPage: React.FC = () => {
           )}
           {/* The horizontal floor keeps the auto host track from crushing a domain on a
               narrow window; below it the body scrolls sideways instead. */}
-          <ScrollTable columns={claimColumns} maxHeight={420} minWidth={600} empty={t('ingressProxy.ruleClaimsEmpty')}>
-            {visibleClaimSources.flatMap(src =>
-              src.hosts.map(host => {
+          <ScrollTable columns={claimColumns} maxHeight={420} minWidth={640} empty={t('ingressProxy.ruleClaimsEmpty')}>
+            {visibleClaimSources.flatMap(src => {
+              const notAttached = claimNotAttached(src);
+              return src.hosts.map(host => {
                 const o = src.outcomes.find(x => x.host === host);
                 return (
                   <tr key={`${src.pluginId}:${host}`}>
@@ -1925,24 +1855,52 @@ export const IngressPage: React.FC = () => {
                     <td style={{ padding: '8px 10px', color: 'var(--text-dim)', fontSize: 'var(--text-sm)', ...CLAIM_CELL_WRAP }}>{src.pluginId}</td>
                     <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
                       {o ? (
-                        <span data-tip={claimEgressSource(o)}>
-                          {exitLabel(o.action)}
-                          {/* A row that names a claimed host with `passthrough`
-                              blinds the gateway that claims it — the exit still
-                              resolves, but nothing parses it. This is the one
-                              place an operator looking at claims can see that. */}
-                          {o.tunnel && (
-                            <span style={{ color: '#f87171', marginLeft: '6px' }}>
-                              {t('ingressProxy.ruleClaimsEgressBlinded')}
-                            </span>
-                          )}
+                        /* Two ways a claimed host resolves to passthrough, and
+                           they are NOT the same fact:
+                           - `reason: 'rule'` — a rule row blinds the gateway
+                             that claims it (alert colour: the operator's row
+                             is fighting the plugin);
+                           - `reason: 'claim'` — the plugin ITSELF declared it
+                             has nothing to read on this host under its live
+                             config (no model mapping / its intercept switch is
+                             off), so the core blind-tunnels instead of
+                             decrypting bytes nobody consumes (neutral: normal
+                             state, not a misconfiguration). */
+                        <span
+                          style={o.tunnel
+                            ? (o.reason === 'claim' ? { color: 'var(--text-dim)' } : { color: '#f87171' })
+                            : undefined}
+                          data-tip={o.tunnel
+                            ? t(o.reason === 'claim'
+                              ? 'ingressProxy.ruleClaimsPluginPassthroughTip'
+                              : 'ingressProxy.ruleClaimsEgressBlinded')
+                            : undefined}
+                        >
+                          {claimIngressLabel(o)}
                         </span>
+                      ) : '—'}
+                      {/* Client-side note, not a second ingress state: an
+                          unhooked client sends nothing here unless Global Proxy
+                          is on, but the resolved answer above stays the proxy's
+                          own fact. */}
+                      {notAttached && (
+                        <span
+                          style={{ marginLeft: '6px', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
+                          data-tip={claimNotAttachedTip(src)}
+                        >
+                          {t('ingressProxy.ruleClaimsClientNotAttached')}
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
+                      {o ? (
+                        <span data-tip={claimEgressSource(o)}>{exitLabel(o.action)}</span>
                       ) : '—'}
                     </td>
                   </tr>
                 );
-              }),
-            )}
+              });
+            })}
           </ScrollTable>
           {/* There is deliberately NO egress control in this dialog. Over a
               claimed host the claim owns the egress (ADR-0018 Revision 5), so the

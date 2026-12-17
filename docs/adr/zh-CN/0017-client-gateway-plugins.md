@@ -19,7 +19,7 @@
 
 client-gateway 插件声明接管入站 ingress proxy 上的整台 SNI 主机，并拥有这些主机解密流量的处置权。模块导出 `createPlugin(host: ClientGatewayHost): ClientGatewayPlugin`：
 
-- `hosts: readonly string[]` —— 接管的主机。声明只携带一条传输事实：这些主机的出站 egress（ADR-0018 修订 5）——它指定的是某个 **egress**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然决定 `ingress`。
+- `hosts: readonly string[]` —— 接管的主机。声明携带两条传输事实（ADR-0018）：这些主机的出站 egress（修订 5）——它指定的是某个 **egress**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定；以及该包是否真的**需要**它声明主机的解密后字节（修订 7）——它自己的 `ingressFor()` 回答 `'passthrough'` 时，核心可以对这台只会被原样转发的被声明主机走盲隧道。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然在声明回答之上双向决定 `ingress`。
 - `match(info)` / `handle(req, res)` —— 每请求准入与完整生命周期。网关在 h1 传输看到 node-http req/res，在 h2 传输看到 http2 兼容层（同形 API）。
 - `ClientGatewayHost` SDK（自包含，与 model-service host SDK 同规则 —— 打包插件永不按路径 import backend 模块）：`chat(body, sink, signal)` 让一次规范 OpenAI 形态的补全走与 `/v1/chat/completions` 完全相同的 `dispatchSurface` 管线（模型解析、tier、熔断、捕获全部生效）；`catalog()` 暴露路由面供模型目录类应答构造；`ocrHome()` 供工件状态使用。`resolveModel(modelId)` 用与 `chat` **完全相同**的寻址阶梯描述一个 id 指向什么 —— 只读取注册表，不抽选、不推进 tier/combo 轮询游标。显式引用（registered id / variant 兄弟 id / 裸上游名）指向**一个**物理模型；虚拟引用（tier 别名 / combo / auto）逐请求解析成员，因此不携带家族声明。需要在首次补全**之前**陈述模型家族元数据的网关从这里读取；没有物理模型就是真实答案，绝不猜。每个答案都回显 `rawModelId`；显式引用还会给出 `factModelId` 与 `factModelName` —— 后者是按 `factModelId` 从 provider def 反查的目录展示名（`models.dev` `name`），也是注册 id 为不透明部署别名时、provider 之前的家族信号。目录未声明的名字保持缺省，绝不猜。
 

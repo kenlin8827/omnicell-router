@@ -66,6 +66,14 @@ export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter' |
  *  egress. */
 export type PluginDeclaredEgress = PluginEgressMode;
 
+/** The inbound ingress a client gateway asks for one of its claimed hosts
+ *  (ADR-0018 Revision 7). Two states only, because "no opinion" is the absent
+ *  hook (or `undefined`), which keeps the claim's historical default (decrypt):
+ *  `intercept` = the package (or the built-in universal gateway behind it) reads
+ *  the decrypted traffic; `passthrough` = the package owns nothing decrypted on
+ *  this host, so the connection is a blind tunnel. */
+export type PluginDeclaredIngress = 'intercept' | 'passthrough';
+
 /**
  * One slot a package fills. `wires` belongs to a model-service part, `hosts`
  * and `egress` to a client-gateway part; a client-adapter part carries none of
@@ -827,6 +835,38 @@ export interface ClientGatewayPlugin {
    * traffic this package does not own.
    */
   egressFor?(info: { host: string }): PluginDeclaredEgress | undefined;
+  /**
+   * The INBOUND ingress this gateway asks for one of its hosts (ADR-0018
+   * Revision 7). The mirror of `egressFor` on the other axis: a claim is a
+   * statement that the package MAY read the host, not that it NEEDS to. A
+   * package whose configuration leaves nothing to do on a host (a master
+   * intercept switch turned off, no model mapping and no monitoring target)
+   * answers `'passthrough'` so the core blind-tunnels the connection instead of
+   * minting a certificate and decrypting bytes nobody reads.
+   *
+   * Evaluated PER REQUEST like `egressFor`, so the answer follows the live
+   * config without a reload. `'intercept'` is the claim's default and
+   * `undefined` is "no opinion" — both mean decrypt, and the hook being absent
+   * keeps that default, so a package written before this hook behaves exactly
+   * as it did. A throwing hook or an unknown value is silence (never a broken
+   * proxy transport).
+   *
+   * Two refusals keep the blast radius equal to the claim (same shape as
+   * `egressFor`):
+   *  - a WILDCARD claim (`'*'`) never votes — `'*'` is a read permission over
+   *    every host the machine reaches, not a host-level ingress promise;
+   *  - when two gateways claim the same host, ONLY unanimous `'passthrough'`
+   *    tunnels it; any claimant that says `'intercept'` or has no opinion keeps
+   *    the host decrypted, because the other package may still need to read it.
+   *
+   * A specific rule row still owns the ingress axis (as it does over a claim in
+   * Revision 4): an explicit `intercept` / `passthrough` / `reject` row wins
+   * over this hook in both directions. The `intercept: 'all'` audit posture does
+   * NOT override an explicit `'passthrough'` answer, for the same reason a
+   * specific `passthrough` row wins over it — an explicit statement about this
+   * host beats the blanket default.
+   */
+  ingressFor?(info: { host: string }): PluginDeclaredIngress | undefined;
 }
 
 /** One decrypted `Upgrade:` handshake handed to a client gateway. */

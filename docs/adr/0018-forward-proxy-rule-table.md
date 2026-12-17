@@ -1,7 +1,7 @@
 # ADR-0018: The Forward-Proxy Rule Table
 
 Date: 2026-12
-Status: Accepted (revised six times — see the Revision sections)
+Status: Accepted (revised seven times — see the Revision sections)
 Governs: `backend/src/ingress-proxy/rules.ts` (the resolver),
 `backend/src/ingress-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`),
@@ -46,6 +46,68 @@ An intermediate revision split this into two ordered tables (`egressRules` +
 complaint: one host's outcome lived in two lists, and the word "decrypt" became a
 first-class config concept. Interception is the product's default posture, not a
 mode — so it belongs in a DEFAULT, not in a table of its own.
+
+## Revision 7 — a claim answers the INGRESS axis too (permission is not need)
+
+Revision 4 made a claim a decrypt decision: a host a live gateway claims is
+intercepted under the `claims` posture. That reads "MAY read" as "MUST read",
+and it put a cost on the operator that nobody asked for. Several gateways can
+end up with nothing to do on a host they claim — an intercept switch turned
+off, no model mapping, no monitoring target — yet the core still minted a
+certificate, decrypted the stream and called `handle()` for every request only
+to relay it byte-verbatim. The gateway is the only party that knows whether it
+has work for a host; the core must not learn to guess from plugin config keys.
+
+The mirror of `egressFor` on the decrypt axis:
+`ClientGatewayPlugin.ingressFor({ host })` returns `'intercept' |
+'passthrough' | undefined`, read per request through `claimIngressFor(host)`.
+
+1. **A wildcard claim never originates a decision** (`'*'` is a read permission
+   over every host, not a promise about any one of them), exactly as on the
+   egress axis: a host claimed only by `'*'` keeps the table / posture answer.
+   But once a host IS exactly claimed, a wildcard package is a fellow reader of
+   every host and counts: an exact claimant's `passthrough` must not blind it.
+   It is asked per host like any other claimant — only its explicit per-host
+   `passthrough` clears the way; a missing hook, `'intercept'` or a throw is
+   silence, i.e. it needs the bytes.
+2. **Only unanimous explicit `'passthrough'` tunnels.** A claimant that answers
+   `'intercept'`, returns `undefined`, has no hook at all, or throws keeps the
+   host decrypted. Silence is the claim's historical default (decrypt), never a
+   blind tunnel: one package needing the bytes must not be blinded by another
+   package's switch, and a plugin bug is silence, never a transport change.
+3. **The ingress axis only.** `'passthrough'` turns `tunnel` on while the claim
+   keeps owning the egress — the blind tunnel still leaves through the operator
+   / code / manifest tier. `resolveHost` reports the result as
+   `{ tunnel: true, reason: 'claim' }`, which is distinct from a claim blinded
+   by a rule (`tunnel: true, reason: 'rule'`) so the console can say which one
+   happened.
+4. **Precedence does not move.** Loopback and `reject` first; a SPECIFIC row
+   still owns the ingress axis in both directions over the hook; a row-less
+   claimed host decrypts unless `claimIngress` answers `'passthrough'`; the
+   `intercept: 'all'` audit posture does NOT override an explicit
+   `'passthrough'` (an explicit statement about this host beats a blanket
+   default, the same way a `passthrough` row already does).
+
+The console's claimed-host dialog prints the two passthrough cases differently:
+a rule-blinded host in the alert colour ("blinded by a passthrough row"), a
+plugin-declared passthrough in the neutral colour with the plugin's own answer
+on hover. No configuration is involved: a package written before this revision
+implements no hook, so it keeps decrypting exactly as it did.
+
+Shipped in the dev-tree packages: `opencode-gateway` answers `'passthrough'`
+when `intercept` is off (the claim exists only to relay verbatim, not to
+dispatch), reading its config per request so the console's toggle flips the
+answer on the next connection without a reload; `antigravity-gateway` answers
+`'passthrough'` when
+`interceptGenerate` is off **and** no `modelMappings` row exists (and, with
+interception on, nothing would be mapped or monitored either). The gateways
+whose catalog/stub surface always answers something locally (`qoder-gateway`,
+`cursor-gateway`, `jetbrains-gateway`) keep the default (decrypt).
+
+Pinned by `resolveHost` hook tests and `claimIngressFor` registry tests in
+`backend/tests/proxy/ingress-proxy-claims.test.ts`, the route's per-claim
+`outcomes` in `ingress-proxy-resolve-claims-route.test.ts`, and the gateway's
+own `ingressFor` suite.
 
 ## Revision 6 — the admission cap heals itself
 

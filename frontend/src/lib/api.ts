@@ -967,6 +967,14 @@ export interface ClaimSource {
    */
   egress: Array<'proxy' | 'direct'>;
   /**
+   * The Clients-page rows (/clients/proxy) whose hook belongs to this gateway
+   * package, with each one's live `hooked` state. A loaded gateway claims its
+   * hosts whether or not its client is hooked up; the dialog uses this only to
+   * mark the rows whose client is not attached yet. Empty when the package
+   * ships no client adapter.
+   */
+  clients: ClaimSourceClient[];
+  /**
    * Each claimed host resolved through the SAME backend resolver the proxy routes
    * call, so the dialog shows what the table plus the claim actually decide
    * today — not just what the manifest intends. `tunnel` is the field that
@@ -975,6 +983,14 @@ export interface ClaimSource {
    * to decrypt).
    */
   outcomes: ClaimHostOutcome[];
+}
+
+/** One client row on the Clients page whose hook belongs to a gateway package. */
+export interface ClaimSourceClient {
+  name: string;
+  displayName: string;
+  /** The /clients/proxy `hooked` flag — is this client actually routed through the gateway? */
+  hooked: boolean;
 }
 
 /** One claimed host as the resolver sees it, right now, with the unsaved table. */
