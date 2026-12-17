@@ -846,7 +846,6 @@ export const jaJP: TranslationDict = {
     providerPriorityDialogTitle: 'プロバイダー優先度',
     providerPriorityDialogHint: '行頭のグリップをドラッグするか順位を入力して移動します。↑/↓ は 1 つずつ移動します。「確定」で一度に保存され、順位は全体共通でフィルターで振り直されません。',
     providerPriorityReset: '優先度をリセット',
-    providerPriorityCardRank: '優先度 {rank} / {total} — 「優先度」で変更',
     providerPrioritySaved: 'プロバイダー優先度を保存しました',
     providerAutoEnabled: '{id} は無効でした — 新しい認証情報により再有効化されました。モデルはルーティングに戻りました',
     pmNotInCatalog: 'models.dev / OpenRouter カタログにこのプロバイダーのモデルがありません — baseURL / キーを確認して再試行するか、手動で追加してください',

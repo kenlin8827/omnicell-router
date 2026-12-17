@@ -846,7 +846,6 @@ export const koKR: TranslationDict = {
     providerPriorityDialogTitle: '공급자 우선순위',
     providerPriorityDialogHint: '행 앞의 그립을 끌거나 순위를 입력해 공급자를 이동합니다. ↑/↓는 한 칸씩 이동합니다. "확인"을 누르면 한 번에 저장되고, 순위는 전체에 적용되며 필터로 다시 매겨지지 않습니다.',
     providerPriorityReset: '우선순위 초기화',
-    providerPriorityCardRank: '우선순위 {rank} / {total} — "우선순위"에서 변경',
     providerPrioritySaved: '공급자 우선순위를 저장했습니다',
     providerAutoEnabled: '{id}은(는) 비활성 상태였습니다 — 새 자격 증명으로 다시 활성화되어 모델이 라우팅으로 복귀했습니다',
     pmNotInCatalog: 'models.dev / OpenRouter 카탈로그에 이 공급자의 모델이 없습니다 — baseURL / 키를 확인하고 재시도하거나 직접 추가하세요',

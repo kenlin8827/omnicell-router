@@ -846,7 +846,6 @@ export const deDE: TranslationDict = {
     providerPriorityDialogTitle: 'Anbieterpriorität',
     providerPriorityDialogHint: 'Am Griff ziehen oder einen Rang eingeben, um einen Anbieter zu verschieben; ↑/↓ verschieben um eine Position. „Bestätigen“ speichert einmalig; Ränge gelten global, Filter nummerieren nicht neu.',
     providerPriorityReset: 'Priorität zurücksetzen',
-    providerPriorityCardRank: 'Priorität {rank} von {total} — ändern unter „Priorität“',
     providerPrioritySaved: 'Anbieterpriorität gespeichert',
     providerAutoEnabled: '{id} war deaktiviert — die neue Anmeldeinformation hat ihn reaktiviert; die Modelle sind wieder im Routing',
     pmNotInCatalog: 'Keine Modelle dieses Anbieters im models.dev-/OpenRouter-Katalog — baseURL/Key prüfen und erneut versuchen oder manuell hinzufügen',

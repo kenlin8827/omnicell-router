@@ -848,7 +848,6 @@ export const frFR: TranslationDict = {
     providerPriorityDialogTitle: 'Priorité du fournisseur',
     providerPriorityDialogHint: 'Faites glisser la poignée ou saisissez un rang pour déplacer un fournisseur ; ↑/↓ le décalent d’une position. « Confirmer » enregistre une seule fois ; les rangs sont globaux et les filtres ne les renumérotent pas.',
     providerPriorityReset: 'Réinitialiser la priorité',
-    providerPriorityCardRank: 'Priorité {rank} sur {total} — modifier dans « Priorité »',
     providerPrioritySaved: 'Priorité des fournisseurs enregistrée',
     providerAutoEnabled: '{id} était désactivé — la nouvelle clé l’a réactivé ; ses modèles sont de nouveau routés',
     pmNotInCatalog: 'Aucun modèle de ce fournisseur dans le catalogue models.dev / OpenRouter — vérifiez baseURL/clé et réessayez, ou ajoutez manuellement',
