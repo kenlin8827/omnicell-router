@@ -566,7 +566,6 @@ export const ptBR: TranslationDict = {
   },
   tierPolicy: {
     title: 'Políticas de composição de tiers',
-    desc: 'A ordem = prioridade / failover; curingas e mapeamento de esforço são suportados. Editar abre um rascunho; salvar grava no config.yaml e recalcula o pool.',
     saveTierBtn: 'Salvar tier',
     savedTier: '{tier} salvo — os pools de candidatos são recalculados imediatamente',
     editBtn: 'Editar',
@@ -632,7 +631,6 @@ export const ptBR: TranslationDict = {
     selPriority: 'Preferidos primeiro',
     selWeighted: "Rodízio ponderado",
     selRoundRobin: "Rodízio",
-    defaultsHint: 'Um id completo fixa um único modelo; um curinga (ex.: *gpt-*) casa em massa.',
     membersTitle: 'Membros (ordem da cadeia: peso desc., depois ordem da lista)',
     membersHint: 'Uma regra por linha: * qualquer caractere, ? um caractere; sem curinga = contém o texto; id completo = correspondência exata.',
     addMemberPlaceholder: 'Id de modelo ou padrão com curinga, ex.: *gpt-*',
@@ -2452,7 +2450,6 @@ export const ptBR: TranslationDict = {
   },
   clients: {
     title: 'Hub de interceptação e reversão de clientes',
-    desc: 'A tomada de controle reescreve o endpoint do cliente para {base} (com .bak.ocr atômico); o desmonte restaura o original.',
     refresh: 'Atualizar status',
     backToList: 'Voltar à lista',
     viewList: 'Lista',

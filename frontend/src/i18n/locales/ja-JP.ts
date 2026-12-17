@@ -566,7 +566,6 @@ export const jaJP: TranslationDict = {
   },
   tierPolicy: {
     title: 'ティア構成ポリシー',
-    desc: '順序 = 優先度 / フェイルオーバー。ワイルドカードと思考量マッピングに対応します。編集は下書きを開き、保存で config.yaml に書き込んでプールを再計算します。',
     saveTierBtn: 'ティアを保存',
     savedTier: '{tier} を保存しました — 候補プールは即座に再計算されます',
     editBtn: '編集',
@@ -632,7 +631,6 @@ export const jaJP: TranslationDict = {
     selPriority: '優先を先に',
     selWeighted: "重み付きラウンドロビン",
     selRoundRobin: "ラウンドロビン",
-    defaultsHint: '完全な ID は 1 つのモデルを固定します。ワイルドカード（例: *gpt-*）は一括一致します。',
     membersTitle: 'メンバー（チェーン順：重みの降順、次にリスト順）',
     membersHint: '1 行に 1 つの一致ルール: * は任意の文字、? は 1 文字。ワイルドカードなし = そのテキストを含む。完全な id = 完全一致。',
     addMemberPlaceholder: 'モデル ID またはワイルドカードパターン、例: *gpt-*',
@@ -2451,7 +2449,6 @@ export const jaJP: TranslationDict = {
   },
   clients: {
     title: 'クライアントインターセプト & ロールバックハブ',
-    desc: 'テイクオーバーはクライアントのエンドポイントを {base} に書き換えます（アトミックな .bak.ocr 付き）。ティアダウンで元に戻ります。',
     refresh: 'ステータスを更新',
     backToList: 'リストに戻る',
     viewList: 'リスト',

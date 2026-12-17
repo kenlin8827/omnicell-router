@@ -558,7 +558,6 @@ export interface TranslationDict {
   };
   tierPolicy: {
     title: string;
-    desc: string;
     saveTierBtn: string;
     savedTier: string;
     /** View-mode → edit-mode entry point (per tier card). */
@@ -630,7 +629,6 @@ export interface TranslationDict {
     selPriority: string;
     selWeighted: string;
     selRoundRobin: string;
-    defaultsHint: string;
     membersTitle: string;
     membersHint: string;
     addMemberPlaceholder: string;
@@ -2692,7 +2690,6 @@ hiddenBadge: string;
 
   clients: {
     title: string;
-    desc: string;
     refresh: string;
     /** Back bar of the drilled-in detail card: returns to the roster. */
     backToList: string;

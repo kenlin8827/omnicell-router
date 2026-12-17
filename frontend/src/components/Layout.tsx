@@ -12,7 +12,7 @@ import { api, opencodeApi, type GatewayStatusResponse, type UpdateCheckResponse 
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { resolveStoredTheme, resolveThemePreference, THEME_STORAGE_KEY, type ThemePreference } from '../lib/theme';
 import { readNavPreference, NAV_STYLE_CHANGED_EVENT, NAV_LOCAL_GROUP_ID, type NavPreference } from '../lib/navStyle';
-import { nextRecentRoutes, readRecentRoutes, writeRecentRoutes } from '../lib/navRecent';
+import { nextRecentRoutes, readRecentRoutes, registryPathFor, writeRecentRoutes } from '../lib/navRecent';
 import { useI18n } from '../i18n/I18nContext';
 import { LANGUAGES } from '../i18n/languages';
 import type { Lang } from '../i18n/types';
@@ -155,6 +155,12 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   ] },
 ];
 
+/** Palette-recency addresses: nav rows only. `registryPathFor` folds a tab or
+ *  detail URL back to the row it is a VIEW of, because the palette's items are
+ *  nav rows: recording `/clients/proxy` verbatim gets silently discarded and
+ *  the page the operator actually visited never ranks as visited. */
+const NAV_REGISTRY_PATHS = NAV_GROUP_DEFS.flatMap((group) => group.items.map((item) => item.to));
+
 const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = {
   '/': { groupKey: 'nav.grpOverview', titleKey: 'nav.overview' },
   '/tiers': { groupKey: 'nav.grpTraffic', titleKey: 'nav.tiers' },
@@ -191,7 +197,13 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/local-settings': { groupKey: 'nav.grpLocal', titleKey: 'nav.localSettings' },
   '/token-saver': { groupKey: 'nav.grpUpstream', titleKey: 'nav.tokenSaver' },
   '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
+  // The clients page's access-mode tabs are routes too: tab segments are
+  // registered explicitly so breadcrumbs hit them exactly rather than through
+  // the `/clients` prefix fallback, while MRU folds them back to `/clients`.
   '/clients': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
+  '/clients/config': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
+  '/clients/proxy': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
+  '/clients/manual': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
   '/proxy/ingress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
   '/guardrails': { groupKey: 'nav.grpSafety', titleKey: 'nav.guardrails' },
   '/breaker-rules': { groupKey: 'nav.grpSafety', titleKey: 'nav.breakerRules' },
@@ -439,10 +451,13 @@ export const Layout: React.FC = () => {
   }, [location.pathname, routeGroupId]);
 
   /** Recency ranking for the palette. Registry paths only: parameterised detail
-   *  routes have no palette entry to rank. */
+   *  routes have no palette entry to rank, and a routed TAB (e.g.
+   *  `/clients/proxy`, `/model-market/catalog`) folds back to its nav row. */
   useEffect(() => {
     if (!ROUTE_META_KEYS[location.pathname]) return;
-    const next = nextRecentRoutes(readRecentRoutes(), location.pathname);
+    const registryPath = registryPathFor(location.pathname, NAV_REGISTRY_PATHS);
+    if (!registryPath) return;
+    const next = nextRecentRoutes(readRecentRoutes(), registryPath);
     writeRecentRoutes(next);
     setRecentRoutes(next);
   }, [location.pathname]);

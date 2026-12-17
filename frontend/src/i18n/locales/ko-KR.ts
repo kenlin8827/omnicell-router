@@ -566,7 +566,6 @@ export const koKR: TranslationDict = {
   },
   tierPolicy: {
     title: '티어 구성 정책',
-    desc: '순서 = 우선순위 / 페일오버. 와일드카드와 사고 수준 매핑을 지원합니다. 편집은 초안을 열고, 저장하면 config.yaml 에 쓰고 풀을 다시 계산합니다.',
     saveTierBtn: '티어 저장',
     savedTier: '{tier} 저장됨 — 후보 풀이 즉시 재계산됩니다',
     editBtn: '편집',
@@ -632,7 +631,6 @@ export const koKR: TranslationDict = {
     selPriority: '선호 우선',
     selWeighted: "가중 라운드 로빈",
     selRoundRobin: "라운드 로빈",
-    defaultsHint: '전체 ID 는 모델 하나를 고정합니다. 와일드카드(예: *gpt-*)는 대량으로 일치합니다.',
     membersTitle: '멤버 (체인 순서: 가중치 내림차순, 다음 목록 순서)',
     membersHint: '행마다 매칭 규칙 하나: * 는 임의 문자, ? 는 한 문자. 와일드카드가 없으면 텍스트 포함, 전체 id 는 정확히 일치합니다.',
     addMemberPlaceholder: '모델 ID 또는 와일드카드 패턴, 예: *gpt-*',
@@ -2451,7 +2449,6 @@ export const koKR: TranslationDict = {
   },
   clients: {
     title: '클라이언트 가로채기 및 복원 허브',
-    desc: '인수는 클라이언트 엔드포인트를 {base} 로 재작성하고(원자적 .bak.ocr 포함), 해제하면 원래대로 복원합니다.',
     refresh: '상태 새로고침',
     backToList: '목록으로 돌아가기',
     viewList: '목록',

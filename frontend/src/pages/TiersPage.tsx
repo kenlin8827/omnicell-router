@@ -1031,13 +1031,8 @@ export const TiersPage: React.FC = () => {
             ))}
           </div>
         </div>
-        {/* Page description. Saving is per-card: each tier card carries its
-            own edit → save/cancel cycle, so there is no page-level commit
-            action here anymore. */}
-        <div style={{ marginTop: '8px' }}>
-          <p style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)', margin: 0, whiteSpace: 'pre-line' }}>{t('tierPolicy.desc')}</p>
-        </div>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '6px' }}>{t('tierPolicy.defaultsHint')}</div>
+        {/* Saving is per-card: each tier card carries its own edit →
+            save/cancel cycle. */}
       </div>
 
       {/* One policy card per tier. This grid is the page's INTERNAL scroll

@@ -22,7 +22,7 @@ import { FailuresPage } from './pages/FailuresPage';
 import { QuotaPage } from './pages/QuotaPage';
 import { LogsPage } from './pages/LogsPage';
 import { CapturesPage } from './pages/CapturesPage';
-import { ClientsPage } from './pages/ClientsPage';
+import { ClientsRoute } from './pages/ClientsPage';
 import { EnvironmentsPage } from './pages/EnvironmentsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PluginsManagePage } from './pages/PluginsManagePage';
@@ -208,7 +208,8 @@ export const App: React.FC = () => {
             described the old contents, so it became /local-engines. */}
         <Route path="local-models" element={<Navigate to="/local-engines" replace />} />
         <Route path="token-saver" element={<TokenSaverPage />} />
-        <Route path="clients" element={<ClientsPage />} />
+        <Route path="clients" element={<Navigate to="/clients/config" replace />} />
+        <Route path="clients/:tab/:clientId?" element={<ClientsRoute />} />
         <Route path="guardrails" element={<GuardrailsPage />} />
         <Route path="breaker-rules" element={<BreakerRulesPage />} />
         <Route path="sessions" element={<SessionsPage />} />

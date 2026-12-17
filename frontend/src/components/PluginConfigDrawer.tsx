@@ -514,7 +514,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
             {showClientsGuide && cardFields.length > 0 && (
               <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '12px' }}>
                 {t('pluginPage.gatewayModelsMoved', { client: cardClientName ?? plugin.name })}{' '}
-                <Link to="/clients">{t('pluginPage.cursorOpenClients')}</Link>
+                <Link to="/clients/config">{t('pluginPage.cursorOpenClients')}</Link>
               </div>
             )}
             {hasEssential && (
