@@ -846,7 +846,6 @@ export const enUS: TranslationDict = {
     providerPriorityDialogTitle: 'Provider priority',
     providerPriorityDialogHint: 'Drag the grip or type a rank to move a provider; ↑/↓ nudge one step. Confirm saves once; ranks are global, so filters never renumber them.',
     providerPriorityReset: 'Reset priority',
-    providerPriorityCardRank: 'Priority {rank} of {total} — change in Priority',
     providerPrioritySaved: 'Provider priority saved',
     providerAutoEnabled: '{id} was disabled — the new credential re-enabled it; its models are back in routing',
     pmNotInCatalog: 'No models for this provider in the models.dev / OpenRouter catalog — check baseURL/key and retry, or add manually',

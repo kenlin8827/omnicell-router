@@ -844,7 +844,6 @@ export const esES: TranslationDict = {
     providerPriorityDialogTitle: 'Prioridad del proveedor',
     providerPriorityDialogHint: 'Arrastra el asa o introduce una posición para mover un proveedor; ↑/↓ lo desplazan una posición. «Confirmar» guarda una vez; los rangos son globales y los filtros no los renumeran.',
     providerPriorityReset: 'Restablecer prioridad',
-    providerPriorityCardRank: 'Prioridad {rank} de {total} — cambiar en «Prioridad»',
     providerPrioritySaved: 'Prioridad de proveedores guardada',
     providerAutoEnabled: '{id} estaba desactivado — la nueva credencial lo reactivó; sus modelos vuelven al enrutamiento',
     pmNotInCatalog: 'No hay modelos de este proveedor en el catálogo models.dev / OpenRouter — revisa baseURL/clave y reintenta, o añade manualmente',

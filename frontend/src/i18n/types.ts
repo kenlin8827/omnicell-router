@@ -868,7 +868,6 @@ export interface TranslationDict {
     providerPriorityDialogTitle: string;
     providerPriorityDialogHint: string;
     providerPriorityReset: string;
-    providerPriorityCardRank: string;
     providerPrioritySaved: string;
     /** A NEW credential lifted the provider's takedown (not a deduped reconnect). */
     providerAutoEnabled: string;

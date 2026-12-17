@@ -834,7 +834,6 @@ export const zhCN: TranslationDict = {
     providerPriorityDialogTitle: '服务商优先级',
     providerPriorityDialogHint: '拖动行首手柄或直接输入排名来移动服务商；↑/↓ 每次移动一位。点击确定后一次保存；排名是全局的，筛选不会重新编号。',
     providerPriorityReset: '重置优先级',
-    providerPriorityCardRank: '优先级第 {rank} / {total} 位 —— 在"优先级"中调整',
     providerPrioritySaved: '服务商优先级已保存',
     providerAutoEnabled: '{id} 原为禁用状态——新增凭证已自动启用，其模型恢复路由',
     pmNotInCatalog: 'models.dev / OpenRouter 模型目录中没有此 provider 的模型 —— 请检查 baseURL/Key 后重试，或手动添加',

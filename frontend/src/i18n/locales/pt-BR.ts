@@ -846,7 +846,6 @@ export const ptBR: TranslationDict = {
     providerPriorityDialogTitle: 'Prioridade do provedor',
     providerPriorityDialogHint: 'Arraste a alça ou digite uma posição para mover um provedor; ↑/↓ movem uma posição. "Confirmar" salva de uma vez; as posições são globais e os filtros não as renumeram.',
     providerPriorityReset: 'Redefinir prioridade',
-    providerPriorityCardRank: 'Prioridade {rank} de {total} — alterar em "Prioridade"',
     providerPrioritySaved: 'Prioridade dos provedores salva',
     providerAutoEnabled: '{id} estava desativado — a nova credencial o reativou; seus modelos voltaram ao roteamento',
     pmNotInCatalog: 'Não há modelos deste provedor no catálogo models.dev / OpenRouter — verifique baseURL/chave e tente de novo, ou adicione manualmente',

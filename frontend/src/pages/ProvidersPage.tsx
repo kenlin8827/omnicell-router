@@ -552,8 +552,6 @@ type CredentialZoomRowProps = {
    * badge).
    */
   onEditWeight?: (a: CredentialHealth) => void;
-  /** 1-based chain slot in the list; the default credential is always #1. */
-  position: number;
 };
 
 /** Compact icon-button look shared by every per-credential action. */
@@ -882,7 +880,6 @@ const CredentialZoomRow: React.FC<CredentialZoomRowProps> = ({
   onCopyKey,
   onEditLimits,
   onEditWeight,
-  position,
 }) => {
   const { t } = useI18n();
   const remaining = credential.cooldownUntilMs !== undefined ? credential.cooldownUntilMs - now : 0;
@@ -911,11 +908,6 @@ const CredentialZoomRow: React.FC<CredentialZoomRowProps> = ({
   );
   return (
     <tr>
-      {/* Chain order column: plain slot number — head = #1, no star (the pin
-          action in the action columns is how the order changes). */}
-      <td style={{ ...ZOOM_TD, textAlign: 'center', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)' }}>
-        #{position}
-      </td>
       <td style={{ ...ZOOM_TD, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-base)', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis' }} title={name}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
           {/* Long labels (emails, ≤80 chars) ellipsize INSIDE the measured
@@ -2815,7 +2807,6 @@ export const ProvidersPage: React.FC = () => {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(max(340px, calc((100% - 28px) / 3)), 1fr))', gridAutoRows: '1fr', gap: '14px' }}>
           {pagedConnected.map(p => {
             const credentialList = credentialsByProvider.get(p.id) ?? [];
-            const priorityRank = priorityRankById.get(p.id);
             const probe = testResults[p.id];
             // Success detail rides the chip's hover tip; the single-test toast
             // already states model + latency once.
@@ -2875,15 +2866,6 @@ export const ProvidersPage: React.FC = () => {
                   {/* Human name leads; the provider id is the canonical key so
                       it stays visible, just demoted to monospace secondary. */}
                   <span style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
-                    {providerPriority.length > 0 && keyedProviders.length >= 2 && priorityRank !== undefined && (
-                      <span
-                        title={t('op.providerPriorityCardRank', { rank: priorityRank + 1, total: priorityOrder.length })}
-                        aria-label={t('op.providerPriorityCardRank', { rank: priorityRank + 1, total: priorityOrder.length })}
-                        style={{ flexShrink: 0, fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}
-                      >
-                        #{priorityRank + 1}
-                      </span>
-                    )}
                     <span style={{ minWidth: 0, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.name ?? p.id}>{p.name ?? p.id}</span>
                   </span>
                   {/* Provenance rides the id line as PLAIN TEXT, not a pill: the
@@ -3730,11 +3712,10 @@ export const ProvidersPage: React.FC = () => {
           const actLabel = (short: string, full: string) => <span title={full}>{short}</span>;
           // Width budget: the dialog's content box is 860px max minus 40px
           // card padding, the 2px body rail and the ~8px vertical scrollbar
-          // gutter — 808px measured. These tracks total 788px, so the DEFAULT
+          // gutter — 808px measured. These tracks total 752px, so the DEFAULT
           // dialog renders with no horizontal scrollbar; the remaining slack
           // stretches the tracks proportionally.
           const zoomColumns: ScrollTableColumn[] = [
-            { key: 'position', label: '#', width: 36, align: 'center' },
             { key: 'name', label: t('op.credentialZoomColName'), width: 140 },
             { key: 'key', label: t('op.credentialZoomColKey'), width: 148 },
             ...(showWeight ? [{ key: 'weight', width: 64, align: 'center' as const, label: <>{t('op.credentialWeight')} <InfoTip text={t('op.credentialWeightTip')} /></> }] : []),
@@ -3746,9 +3727,8 @@ export const ProvidersPage: React.FC = () => {
             { key: 'disconnect', width: 40, align: 'center' as const, label: actLabel(t('op.credentialZoomColDisconnect'), t('op.credentialDisconnect')), headStyle: { color: 'var(--accent-rose)' } },
           ];
           const zoomMinWidth = zoomColumns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0);
-          const rowProps = (a: CredentialHealth, i: number) => ({
+          const rowProps = (a: CredentialHealth) => ({
             credential: a,
-            position: i + 1,
             caps: caps!,
             showWeight,
             pending: pendingCredential === `${p.id}:${a.id}`,
@@ -3806,8 +3786,8 @@ export const ProvidersPage: React.FC = () => {
                   headCellStyle={ZOOM_HEAD}
                   columns={zoomColumns}
                 >
-                  {credentialList.map((a, i) => (
-                    <CredentialZoomRow key={a.id} {...rowProps(a, i)} />
+                  {credentialList.map((a) => (
+                    <CredentialZoomRow key={a.id} {...rowProps(a)} />
                   ))}
                 </ScrollTable>
               )}
