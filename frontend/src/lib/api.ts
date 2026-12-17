@@ -717,23 +717,48 @@ export interface PluginTrafficResponse {
   events: PluginTrafficEvent[];
 }
 
-/** OS system-proxy ownership state (backend ingress-proxy/system-proxy.ts). */
-export interface SystemProxyStatus {
+/** Capture mechanisms Global Proxy can offer (backend ingress-proxy/global-proxy.ts). */
+export type GlobalProxyMode = 'system-proxy' | 'tun';
+
+/** Why TUN capture cannot run on this machine (backend ingress-proxy/global-tun.ts). */
+export type GlobalProxyTunUnavailableReason =
+  | 'platform-unsupported'
+  | 'binary-missing'
+  | 'privilege-required'
+  | 'driver-missing';
+
+export interface GlobalProxyTunInfo {
+  /** True when this machine can activate TUN capture now. */
+  available: boolean;
+  reason?: GlobalProxyTunUnavailableReason;
+  /** True when the core is reachable and reports `tun.enable: true`. */
+  active: boolean;
+  /** True when a persisted ownership marker exists (active or stale). */
+  configured: boolean;
+  ingressPort?: number;
+  directPort?: number;
+}
+
+/** Machine-wide Global Proxy state (backend ingress-proxy/global-proxy.ts). */
+export interface GlobalProxyStatus {
   platform: string;
   supported: boolean;
+  /** Mode currently owning the machine-wide capture, if any. */
+  mode: GlobalProxyMode;
+  /** Modes this machine can activate (`tun` when TUN capture is available). */
+  availableModes?: GlobalProxyMode[];
   state: 'off' | 'on' | 'external' | 'stale' | 'unsupported';
-  /** Which OCR endpoint owns (or owned) the OS proxy; absent while OCR owns
-   *  nothing. ONE snapshot slot, two targets. */
-  owner?: 'forward' | 'clash';
   currentServer?: string;
   targetServer?: string;
   override?: string;
   caPath: string;
   proxyEnabled?: boolean;
-  forward?: { port: number; enabled: boolean };
-  clash?: { mixedPort: number; running: boolean; override?: string };
+  ingress?: { port: number; enabled: boolean; running: boolean };
+  /** TUN capture layer status; older gateways omit the field. */
+  tun?: GlobalProxyTunInfo;
   /** PAC URL on the gateway's own origin (request Host + gateway port), never
-   *  the console document's origin. Optional: older gateways omit it. */
+   *  the console document's origin. Optional: older gateways omit it. The
+   *  script points at the ingress proxy port, never at the sealed mixed port. */
   pacUrl?: string;
 }
 
@@ -4647,8 +4672,8 @@ export const api = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
-  async getSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/proxy/system');
+  async getGlobalProxy(): Promise<GlobalProxyStatus> {
+    const res = await fetch('/api/admin/proxy/global');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
@@ -4726,20 +4751,19 @@ export const api = {
   },
 
   /**
-   * Point the OS proxy at one of OCR's local endpoints. `forward` (default) is
-   * the inbound ingress proxy on the Proxy access page; `clash` is the Clash
-   * core's mixed port. ONE snapshot slot: switching endpoints rewrites the OS
-   * pointer and keeps the pre-OCR snapshot for restore.
+   * Activate a Global Proxy capture mode. System proxy snapshots the pre-OCR
+   * OS settings once and keeps them for restore; TUN starts the Clash core
+   * with the capture layer and its sealed direct bypass listener.
    */
-  async enableSystemProxy(target: 'forward' | 'clash' = 'forward'): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/proxy/system/enable', {
+  async enableGlobalProxy(mode: GlobalProxyMode = 'system-proxy'): Promise<GlobalProxyStatus> {
+    const res = await fetch('/api/admin/proxy/global/enable', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ target }),
+      body: JSON.stringify({ mode }),
     });
     if (!res.ok) {
-      // The route answers a code body (e.g. `not-running`) — surface the code,
-      // not the transport status, so the console can localize it.
+      // The route answers a code body (e.g. `ingress-not-running`) — surface
+      // the code, not the transport status, so the console can localize it.
       let code = `HTTP ${res.status}`;
       try {
         const body = (await res.json()) as { code?: string };
@@ -4750,8 +4774,8 @@ export const api = {
     return res.json();
   },
 
-  async disableSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/proxy/system/disable', { method: 'POST' });
+  async disableGlobalProxy(): Promise<GlobalProxyStatus> {
+    const res = await fetch('/api/admin/proxy/global/disable', { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },

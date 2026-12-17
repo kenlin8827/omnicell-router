@@ -7,8 +7,7 @@ import { ProvidersPage } from './pages/ProvidersPage';
 import { ModelsPage } from './pages/ModelsPage';
 import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
 import { EgressPage } from './pages/proxy/EgressPage';
-import { ClashPage } from './pages/proxy/ClashPage';
-import { SystemPage } from './pages/proxy/SystemPage';
+import { GlobalProxyPage } from './pages/proxy/GlobalProxyPage';
 import { EgressPatternsPage } from './pages/proxy/EgressPatternsPage';
 import { IngressPage } from './pages/proxy/IngressPage';
 import { IngressLogPage } from './pages/proxy/IngressLogPage';
@@ -165,22 +164,23 @@ export const App: React.FC = () => {
         <Route path="local-settings" element={<LocalSettingsPage />} />
         {/*
          * ONE proxy family, nested by the direction traffic faces:
+         *   global  = the machine-wide OS proxy entry (fixed to ingress)
          *   ingress = the listener this gateway OPENS and its rule table
-         *   egress  = where outbound calls LEAVE (settings + provider split)
-         *   clash   = the managed core behind the egress endpoint
-         *   system  = the OS proxy pointer (a target of either side)
+         *   egress  = where outbound calls LEAVE (mode selector + its panel,
+         *             with the embedded Clash panel rendered below in `mihomo`)
          * Page file/component names derive from the path with the `proxy/`
          * directory carrying the parent: pages/proxy/IngressPage.tsx renders
          * IngressPage for /proxy/ingress, and so on (AGENTS.md console naming).
          */}
         <Route path="proxy">
+          <Route path="global" element={<GlobalProxyPage />} />
           <Route path="ingress" element={<IngressPage />} />
           <Route path="ingress-log" element={<IngressLogPage />} />
           <Route path="egress" element={<EgressPage />} />
           <Route path="egress-patterns" element={<EgressPatternsPage />} />
-          <Route path="clash" element={<ClashPage />} />
-          <Route path="system" element={<SystemPage />} />
-          <Route index element={<Navigate to="/proxy/egress" replace />} />
+          <Route path="clash" element={<Navigate to="/proxy/egress" replace />} />
+          <Route path="system" element={<Navigate to="/proxy/global" replace />} />
+          <Route index element={<Navigate to="/proxy/global" replace />} />
         </Route>
         {/*
          * Retired addresses, oldest last. Each hop is one rename, so a bookmark
@@ -189,19 +189,20 @@ export const App: React.FC = () => {
          *   /proxy-log         -> /ingress-proxy-log    -> /proxy/ingress-log
          *   /proxy-upstream    -> /egress-proxy         -> /proxy/egress
          *   /proxy-patterns                             -> /proxy/egress-patterns
-         *   /proxy-clash                                -> /proxy/clash
-         *   /proxy-system                               -> /proxy/system
+         *   /proxy-clash                                -> /proxy/egress
+         *   /proxy-system                               -> /proxy/global
          */}
         <Route path="proxy-access" element={<Navigate to="/proxy/ingress" replace />} />
         <Route path="proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
         <Route path="proxy-upstream" element={<Navigate to="/proxy/egress" replace />} />
         <Route path="proxy-patterns" element={<Navigate to="/proxy/egress-patterns" replace />} />
-        <Route path="proxy-clash" element={<Navigate to="/proxy/clash" replace />} />
-        <Route path="proxy-system" element={<Navigate to="/proxy/system" replace />} />
+        <Route path="proxy-clash" element={<Navigate to="/proxy/egress" replace />} />
+        <Route path="proxy-system" element={<Navigate to="/proxy/global" replace />} />
+        <Route path="proxy-global" element={<Navigate to="/proxy/global" replace />} />
         <Route path="ingress-proxy" element={<Navigate to="/proxy/ingress" replace />} />
         <Route path="ingress-proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
         <Route path="egress-proxy" element={<Navigate to="/proxy/egress" replace />} />
-        <Route path="proxy-mihomo" element={<Navigate to="/proxy/clash" replace />} />
+        <Route path="proxy-mihomo" element={<Navigate to="/proxy/egress" replace />} />
         {/* /local-models was the engine-management page's address before the
             local-model registry moved to /installed-models; the path still
             described the old contents, so it became /local-engines. */}

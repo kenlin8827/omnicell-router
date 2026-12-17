@@ -26,7 +26,7 @@ vi.mock('../../lib/api', () => ({
     getMihomoRules: vi.fn(async () => []),
     getMihomoGeo: vi.fn(async () => ({ downloaded: false, files: [] })),
     getMihomoLogs: vi.fn(async () => ({ lines: [], reset: true })),
-    getSystemProxy: vi.fn(async () => ({ owner: null })),
+    getGlobalProxy: vi.fn(async () => ({ owner: null })),
     getMihomoNodeCatalog: vi.fn(async () => ({ protocols: [], transport: [] })),
     getMihomoNodes: vi.fn(async () => ({ nodes: [] })),
   },
@@ -35,7 +35,7 @@ vi.mock('../../lib/api', () => ({
   },
 }));
 
-import { ClashPage } from './ClashPage';
+import { ClashPanel } from './ClashPanel';
 import { I18nProvider } from '../../i18n/I18nContext';
 import { ToastProvider } from '../../components/ToastProvider';
 import { ConfirmProvider } from '../../components/ConfirmProvider';
@@ -70,7 +70,7 @@ const renderPage = async () => {
       <I18nProvider>
         <ToastProvider>
           <ConfirmProvider>
-            <ClashPage />
+            <ClashPanel />
           </ConfirmProvider>
         </ToastProvider>
       </I18nProvider>

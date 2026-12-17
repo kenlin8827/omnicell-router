@@ -408,10 +408,9 @@ export interface TranslationDict {
     /** Nav label: the Upstream group's model-scoped proxy pattern page. */
     proxyPatterns: string;
     /** Nav label: the built-in Clash panel under Proxy Management. */
-    proxyMihomo: string;
-    /** Nav label: the machine-wide OS proxy page (one slot; the target is the
-     *  inbound ingress proxy or the Clash egress). */
-    systemProxy: string;
+    /** Nav label: the machine-wide Global Proxy page (one slot; the target is
+     *  always the inbound ingress proxy). */
+    globalProxy: string;
     /** Nav label: the local inference engines page. */
     localEngines: string;
     /** Nav label: the local-run launch console. */
@@ -3182,20 +3181,15 @@ hiddenBadge: string;
     savedNotice: string;
     unsaved: string;
     saveHintMode: string;
+    saveSettings: string;
     saveHintCore: string;
-    enable: string;
     stateOn: string;
     stateOff: string;
-    hint: string;
     url: string;
     includes: string;
     excludes: string;
     addPattern: string;
     pattern: string;
-    /** Index line at the foot of the outbound page: the sibling pages that own the
-     *  rest of this capability. Link labels are taken from `nav.*`, never re-worded
-     *  here, so the index cannot drift from the sidebar. */
-    relatedPages: string;
     /** Core card: run policy, orthogonal to the outbound mode. */
     mihomoAutoStart: string;
     mihomoAutoStartHint: string;
@@ -3204,14 +3198,11 @@ hiddenBadge: string;
     reinstall: string;
     alreadyRunning: string;
     stopFirst: string;
-    mihomoModeOff: string;
     tabSubscriptions: string;
     tabNodes: string;
     tabTest: string;
-    mode: string;
     modeManual: string;
     modeMihomo: string;
-    modeHint: string;
     statusTitle: string;
     installed: string;
     notInstalled: string;
@@ -3251,9 +3242,6 @@ hiddenBadge: string;
     clientAccess: string;
     pacOpen: string;
     pacSummary: string;
-    /** Quiet owner line on the outbound page: the OS proxy currently points at
-     *  the Clash mixed port (`{port}`). */
-    sysProxyOwner: string;
     nodeAllSources: string;
     nodeAllTypes: string;
     tabRules: string;
@@ -3509,7 +3497,6 @@ hiddenBadge: string;
     testRouteMachineHint: string;
     /** Shown while the machine route is active AND the OS system proxy is held by
      *  Clash: the route follows that proxy, so it shares the node path. */
-    testRouteMachineOnClash: string;
     testCurrentNode: string;
     testCurrentUrl: string;
     testChangeUrl: string;
@@ -3535,10 +3522,9 @@ hiddenBadge: string;
     savedNotice: string;
     savedHotNotice: string;
     enable: string;
-    stateOn: string;
-    stateOff: string;
     hint: string;
     port: string;
+    portHint: string;
     ruleTable: string;
     ruleTableHint: string;
     /** Column labels of the rule table's head row (ADR-0018). */
@@ -3552,6 +3538,7 @@ hiddenBadge: string;
     exitDirect: string;
     exitProxy: string;
     exitReject: string;
+    ruleDescEgressDirect: string;
     ruleDescEgressProxy: string;
     ruleDescIngressIntercept: string;
     ruleDescIngressPassthrough: string;
@@ -3594,6 +3581,7 @@ hiddenBadge: string;
     ruleInvalid: string;
     ruleUnreachable: string;
     maxConnections: string;
+    maxConnectionsRange: string;
     maxConnectionsHint: string;
     pattern: string;
     caBtn: string;
@@ -3675,7 +3663,6 @@ hiddenBadge: string;
     clientTabEnv: string;
     clientTabOs: string;
     helpStep3: string;
-    helpStep3Code: string;
     helpStep4: string;
     helpStep4Code: string;
     helpNotes: string;
@@ -3742,7 +3729,6 @@ hiddenBadge: string;
     protoWs: string;
     title: string;
     hint: string;
-    tabConfig: string;
     /** Link label in the settings page's log section: opens the log page. */
     openLog: string;
     onChip: string;
@@ -3767,31 +3753,41 @@ hiddenBadge: string;
     sysDisableBtn: string;
     sysRestoreBtn: string;
     sysOverrideLabel: string;
-    sysEnvBtn: string;
     sysUnsupportedNote: string;
-    /** OS proxy owned by the Clash endpoint (ONE snapshot slot, two targets). */
-    sysStateOnClash: string;
-    sysHintClashOwned: string;
-    sysSwitchBtn: string;
-    /** Dedicated system-proxy page: one machine-wide slot, two OCR targets. */
+    /** Dedicated Global Proxy page: one machine-wide slot, ONE OCR target
+     *  (the ingress proxy). */
     sysPageIntro: string;
     sysForwardTitle: string;
     sysForwardOff: string;
     sysOpenPage: string;
     sysActiveBtn: string;
     sysCurrentLabel: string;
-    sysClashTitle: string;
-    sysClashHint: string;
-    sysClashNeedCore: string;
-    sysClashCoreDown: string;
-    sysStaleHintClash: string;
+    /** Global Proxy page: capture-mode chooser (system proxy / TUN). */
+    gpModeTitle: string;
+    gpModeSystemDesc: string;
+    gpModeTunTitle: string;
+    gpModeTunDesc: string;
+    gpModeTunReq: string;
+    gpModeTunUnavailable: string;
+    gpModeTunReasonPlatform: string;
+    gpModeTunReasonBinary: string;
+    gpModeTunReasonPrivilege: string;
+    gpModeTunReasonDriver: string;
+    gpModeTunGuideTitle: string;
+    gpModeTunGuideWin: string;
+    gpModeTunGuideUnix: string;
+    gpModeTunStaleBadge: string;
+    gpModeTunStaleHint: string;
+    gpModeTunErrRestore: string;
+    gpModeTunErrPort: string;
+    gpModeTunErrStart: string;
+    gpModeTunErrCore: string;
+    gpModeTunIngressLabel: string;
+    gpModeTunDirectLabel: string;
+    gpModeTunEnableBtn: string;
+    gpModeUnavailableBadge: string;
     /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
      *  the state vocabulary without its own "system proxy" prefix. */
-    sysPillClash: string;
-    sysPillOcr: string;
-    sysPillOff: string;
-    sysPillExternal: string;
-    sysPillStale: string;
     autoHint: string;
     refresh: string;
     clear: string;

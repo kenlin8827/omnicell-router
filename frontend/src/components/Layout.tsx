@@ -113,21 +113,20 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   /** Proxy capability home (ADR-0018/0022 axis): the inbound ingress-proxy
    *  rule table and the outbound endpoint live together, away from the model
    *  vocabulary — the model-side reference (include/exclude globs) stays in the
-   *  Upstream group on the Proxy Patterns page. Inbound leads: a request enters
-   *  here before any egress decision is made, and its traffic lands on the log
+   *  Upstream group on the Proxy Patterns page. Global Proxy leads the group:
+   *  it is the machine-wide entry that admits other applications, and it
+   *  points at the ingress proxy. Inbound follows: a request enters here
+   *  before any egress decision is made, and its traffic lands on the log
    *  page right next to the rules that admitted it.
    *  Placed after BOTH model-side groups on purpose: `ingressProxy.enabled`,
    *  `proxy.enabled` and `proxy.mihomo.enabled` all default to false, so this
    *  group is an opt-in transport domain, not a step between defining a model
    *  and routing a request to it. */
   { id: 'grp-proxy', headingKey: 'nav.grpProxy', shortKey: 'nav.shortProxy', icon: Globe, items: [
+    { to: '/proxy/global', labelKey: 'nav.globalProxy', icon: MonitorCog },
     { to: '/proxy/ingress', labelKey: 'nav.proxyAccess', icon: DoorOpen },
     { to: '/proxy/ingress-log', labelKey: 'nav.proxyLog', icon: ScrollText },
     { to: '/proxy/egress', labelKey: 'nav.proxy', icon: ArrowLeftRight },
-    { to: '/proxy/clash', labelKey: 'nav.proxyMihomo', icon: Cpu },
-    /* The machine-wide switch consumes BOTH halves above, so it sits last:
-       one OS slot, pointed at the inbound proxy or the Clash egress. */
-    { to: '/proxy/system', labelKey: 'nav.systemProxy', icon: MonitorCog },
   ] },
   { id: 'grp-safety', headingKey: 'nav.grpSafety', shortKey: 'nav.shortSafety', icon: ShieldCheck, items: [
     { to: '/guardrails', labelKey: 'nav.guardrails', icon: ShieldAlert },
@@ -171,9 +170,11 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/harness/skills': { groupKey: 'nav.grpHarness', titleKey: 'nav.skills' },
   '/harness/mcp': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcp' },
   '/harness/mcp-debug': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcpBrowser' },
+  '/proxy/global': { groupKey: 'nav.grpProxy', titleKey: 'nav.globalProxy' },
   '/proxy/egress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
-  '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
-  '/proxy/system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
+  // Retired: the Clash panel folded into `/proxy/egress` below the mode selector
+  // (ADR-0022 amendment); kept so a transient pre-redirect render stays in group.
+  '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
   '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
   '/local-engines': { groupKey: 'nav.grpLocal', titleKey: 'nav.localEngines' },
   // The market's tabs are routes, not view state; the bare path is the

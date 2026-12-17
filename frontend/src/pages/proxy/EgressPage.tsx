@@ -1,25 +1,27 @@
 /**
- * Outbound proxy — the endpoint-selection half of the capability.
+ * Outbound proxy — the endpoint-selection half of the capability, and the one
+ * page for the whole outbound scope.
  *
- * Three fields, one card: master switch, mode (manual URL vs the built-in
- * Clash core), and the forward URL. Everything the core itself owns
- * (binary lifecycle, subscriptions, nodes, rules, connectivity checks) lives on
- * ClashPage; the model-scoped include/exclude globs live on EgressPatternsPage.
- * Those two are pointed at by a single quiet index line at the foot of the card
- * — destinations, not steps, so they do not get button-weight chrome.
- * This page is deliberately the smallest of the three — it answers "is outbound
- * traffic proxied, and through what", nothing else.
+ * One page-level card fills the page. A single toolbar line holds the master
+ * switch and the mode selector; both commit immediately. The selected mode
+ * renders the panel below — the URL field (with its own Save button) for
+ * `manual`, or ClashPanel for `mihomo` embedded inside the same card and
+ * stretched to the remaining height (binary lifecycle, subscriptions, nodes,
+ * rules, connectivity checks; ADR-0022 amendment). ClashPanel is its own
+ * component with its own `proxy.mihomo` draft and merge-on-write save, so it
+ * stays maintainable on its own; the core's lifecycle is independent of the
+ * outbound mode (ADR-0022). The retired `/proxy/clash` route redirects here.
  *
- * All three pages write the same `proxy:` section of the config file, so a save
+ * Both surfaces write the same `proxy:` section of the config file, so a save
  * re-reads the document and merges only the fields owned here.
  */
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowLeftRight, ArrowRight, Save } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeftRight, Save } from 'lucide-react';
 import { InfoTip } from '../../components/InfoTip';
 import { Switch } from '../../components/Switch';
 import { SegGroup } from '../../components/SegGroup';
-import { api, type SystemProxyStatus } from '../../lib/api';
+import { ClashPanel } from './ClashPanel';
+import { api } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 
@@ -47,15 +49,15 @@ export const EgressPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [proxy, setProxy] = useState<ProxyShape | null>(null);
+  const proxyRef = useRef<ProxyShape | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedKey, setSavedKey] = useState<string | null>(null);
-  /** OS-proxy owner — a quiet status line only. The switch itself lives on the
-   *  System Proxy page, where ONE slot chooses its target. */
-  const [sys, setSys] = useState<SystemProxyStatus | null>(null);
+  const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const inflight = useRef(0);
 
   // Only the fields this page owns enter the dirty check: a node selection saved
-  // on the Mihomo page must not light up "unsaved changes" here.
+  // in the Clash panel must not light up "unsaved changes" here.
   const keyOf = (p: ProxyShape) =>
     JSON.stringify({ enabled: p.enabled ?? false, mode: p.mode ?? 'manual', url: p.url ?? '' });
   const draftKey = proxy ? keyOf(proxy) : null;
@@ -65,154 +67,138 @@ export const EgressPage: React.FC = () => {
     api.getConfig().then(cfg => {
       const next = (cfg.proxy || {}) as ProxyShape;
       if (!next.mode) next.mode = 'manual';
+      proxyRef.current = next;
       setProxy(next);
       setSavedKey(keyOf(next));
       setLoading(false);
     }).catch(console.error);
-    api.getSystemProxy().then(setSys).catch(() => {});
   }, []);
 
-  const patch = (partial: Partial<ProxyShape>) => setProxy(prev => ({ ...(prev || {}), ...partial }));
-
-  const handleSave = async () => {
-    if (!proxy) return;
-    setSaving(true);
-    try {
-      // Merge-on-write: re-read so a mihomo block or a pattern list edited on a
-      // sibling page since this page loaded is not rolled back to a stale copy.
-      const cfg = await api.getConfig();
-      const latest = (cfg.proxy || {}) as ProxyShape;
-      const next: ProxyShape = {
-        ...latest,
-        enabled: proxy.enabled ?? false,
-        mode: proxy.mode ?? 'manual',
-        url: proxy.url ?? '',
-      };
-      await api.saveConfig({ proxy: next });
-      setProxy(next);
-      setSavedKey(keyOf(next));
-      toast.success(t('proxy.savedNotice'));
-    } catch (err: any) {
-      toast.error(err?.message ? String(err.message) : String(err));
-    } finally {
-      setSaving(false);
-    }
+  const patch = (partial: Partial<ProxyShape>) => {
+    const next = { ...(proxyRef.current || {}), ...partial };
+    proxyRef.current = next;
+    setProxy(next);
   };
+
+  // Toolbar controls (master switch, mode) apply optimistically and commit in
+  // the background on a serialized chain; merge-on-write re-reads the config so
+  // a mihomo block or a pattern list edited on a sibling page since this page
+  // loaded is not rolled back to a stale copy. Rapid toggles never block input:
+  // each queued write reads the latest draft, so the last one wins.
+  const persist = (partial: Partial<ProxyShape>, notify: boolean) => {
+    if (!proxyRef.current) return;
+    const previous = { ...proxyRef.current };
+    patch(partial);
+    inflight.current += 1;
+    setSaving(true);
+    saveChain.current = saveChain.current.then(async () => {
+      try {
+        const cfg = await api.getConfig();
+        const latest = (cfg.proxy || {}) as ProxyShape;
+        const draft = proxyRef.current || {};
+        const next: ProxyShape = {
+          ...latest,
+          enabled: draft.enabled ?? false,
+          mode: draft.mode ?? 'manual',
+          url: draft.url ?? '',
+        };
+        await api.saveConfig({ proxy: next });
+        setSavedKey(keyOf(next));
+        if (notify) toast.success(t('proxy.savedNotice'));
+      } catch (err: any) {
+        const cur = proxyRef.current;
+        if (cur) {
+          const revert: Partial<ProxyShape> = {};
+          for (const key of Object.keys(partial) as (keyof ProxyShape)[]) {
+            if (cur[key] === partial[key]) (revert as Record<string, unknown>)[key] = previous[key];
+          }
+          if (Object.keys(revert).length) patch(revert);
+        }
+        toast.error(err?.message ? String(err.message) : String(err));
+      } finally {
+        inflight.current -= 1;
+        if (inflight.current === 0) setSaving(false);
+      }
+    });
+  };
+
+  const handleSave = () => persist({}, true);
 
   if (loading || !proxy) {
     return <div style={{ color: 'var(--text-dim)' }}>{t('common.loading')}</div>;
   }
 
   const mode: ProxyMode = proxy.mode === 'mihomo' ? 'mihomo' : 'manual';
+  const showClash = mode === 'mihomo';
+
+  const handleMode = (v: string) => {
+    const nextMode = v as ProxyMode;
+    if (nextMode === mode) return;
+    persist({ mode: nextMode }, false);
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', height: '100%', minHeight: 0 }}>
-      <div className="card" style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        <div className="card-header">
-          <div className="card-title">
-            <ArrowLeftRight size={18} color="var(--accent)" />
-            <span>{t('proxy.title')}</span>
-          </div>
+    <div
+      className="card"
+      style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '12px', overflow: 'hidden' }}
+    >
+      {/* One toolbar line: master switch and mode picker (which also picks the
+          panel below); both commit immediately. */}
+      <div
+        className="card-header"
+        style={{ marginBottom: 0, flexShrink: 0, gap: '16px', flexWrap: 'wrap', justifyContent: 'flex-start' }}
+      >
+        <div className="card-title">
+          <ArrowLeftRight size={18} color="var(--accent)" />
+          <span>{t('proxy.title')}</span>
         </div>
-        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '16px', whiteSpace: 'pre-wrap' }}>
-          {t('proxy.hint')}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '720px' }}>
-          <label className={`toggle-row${proxy.enabled ? ' on' : ''}`}>
-            <span style={{ fontSize: 'var(--text-md)' }}>{t('proxy.enable')}</span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
-              <span aria-hidden="true" className={`switch-state${proxy.enabled ? ' on' : ''}`}>
-                {t(proxy.enabled ? 'proxy.stateOn' : 'proxy.stateOff')}
-              </span>
-              <Switch checked={proxy.enabled ?? false} onChange={v => patch({ enabled: v })} />
+        <div style={{ display: 'flex', alignItems: 'stretch', gap: '10px', flexWrap: 'wrap' }}>
+          <label
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+          >
+            <span aria-hidden="true" className={`switch-state${proxy.enabled ? ' on' : ''}`}>
+              {t(proxy.enabled ? 'proxy.stateOn' : 'proxy.stateOff')}
             </span>
-          </label>
-          <div>
-            <label style={fieldLabel}>{t('proxy.mode')}</label>
-            {/* Switching the mode is a config write on this card; the core's own
-                settings are edited on its own page, so the mode hint and the
-                index line at the foot carry the operator there instead of
-                expanding a second half that would need its own save. */}
-            <SegGroup
-              value={mode}
-              onChange={v => patch({ mode: v as ProxyMode })}
-              options={[
-                { value: 'manual', label: t('proxy.modeManual') },
-                { value: 'mihomo', label: t('proxy.modeMihomo') },
-              ]}
+            <Switch
+              checked={proxy.enabled ?? false}
+              onChange={v => persist({ enabled: v }, false)}
             />
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '6px' }}>{t('proxy.modeHint')}</div>
-          </div>
-
-          {mode === 'manual' && (
-            <div>
-              <label style={fieldLabel}>{t('proxy.url')}</label>
-              <input
-                type="text"
-                placeholder="http://user:pass@127.0.0.1:7890"
-                value={proxy.url || ''}
-                onChange={e => patch({ url: e.target.value })}
-                className="input"
-              />
-            </div>
-          )}
-
-          {/* Destinations, not next steps: the core's own settings (only
-              meaningful in mihomo mode) and the model-scoped routing rules.
-              One quiet line rather than two bordered call-to-action rows — those
-              competed with Save for the eye, and the page paragraph above
-              already explains *why* they live elsewhere. Labels come from the
-              nav so the wording cannot drift; the arrow (not a chevron) keeps
-              two adjacent entries from reading as a breadcrumb path. */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px 14px',
-              flexWrap: 'wrap',
-              fontSize: 'var(--text-xs)',
-              color: 'var(--text-dim)',
-            }}
-          >
-            <span>{t('proxy.relatedPages')}</span>
-            {mode === 'mihomo' && (
-              <Link to="/proxy/clash" className="link-quiet">
-                <span>{t('nav.proxyMihomo')}</span>
-                <ArrowRight size={12} />
-              </Link>
-            )}
-            <Link to="/proxy/egress-patterns" className="link-quiet">
-              <span>{t('nav.proxyPatterns')}</span>
-              <ArrowRight size={12} />
-            </Link>
-            {sys?.owner === 'clash' && sys.state !== 'off' && (
-              <Link to="/proxy/system?target=clash" className="link-quiet">
-                <span>{t('proxy.sysProxyOwner', { port: sys.clash?.mixedPort ?? '' })}</span>
-                <ArrowRight size={12} />
-              </Link>
-            )}
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '12px',
-              flexWrap: 'wrap',
-              marginTop: '4px',
-              paddingTop: '14px',
-              borderTop: '1px solid var(--divider)',
-            }}
-          >
-            <button className="btn btn-primary" onClick={() => void handleSave()} disabled={saving || !dirty}>
-              <Save size={14} />
-              <span>{t('proxy.saveBtn')}</span>
-            </button>
-            {dirty && <span className="badge badge-warning">{t('proxy.unsaved')}</span>}
-            <InfoTip text={t('proxy.saveHintMode')} />
-          </div>
+          </label>
+          <SegGroup
+            value={mode}
+            onChange={handleMode}
+            options={[
+              { value: 'manual', label: t('proxy.modeManual') },
+              { value: 'mihomo', label: t('proxy.modeMihomo') },
+            ]}
+          />
+          {mode === 'manual' && <InfoTip text={t('proxy.saveHintMode')} />}
         </div>
       </div>
+
+      {showClash ? (
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          <ClashPanel mode={mode} />
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
+          <label style={fieldLabel}>{t('proxy.url')}</label>
+          <input
+            type="text"
+            placeholder="http://user:pass@127.0.0.1:7890"
+            value={proxy.url || ''}
+            onChange={e => patch({ url: e.target.value })}
+            className="input"
+          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <button className="btn btn-primary btn-sm" onClick={() => void handleSave()} disabled={saving || !dirty}>
+              <Save size={14} />
+              <span>{t('proxy.saveSettings')}</span>
+            </button>
+            {dirty && <InfoTip variant="warning" text={t('proxy.unsaved')} />}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

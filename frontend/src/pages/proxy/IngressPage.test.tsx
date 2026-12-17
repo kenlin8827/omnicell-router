@@ -19,8 +19,8 @@ const resolveIngressProxyRules = vi.fn();
 const getProxyCaMeta = vi.fn();
 const getProxyCaInstalled = vi.fn();
 const copyToClipboard = vi.fn();
-const getSystemProxy = vi.fn();
-const disableSystemProxy = vi.fn();
+const getGlobalProxy = vi.fn();
+const disableGlobalProxy = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -30,14 +30,14 @@ vi.mock('../../lib/api', () => ({
     getProxyCaMeta: (...a: unknown[]) => getProxyCaMeta(...a),
     getProxyCaInstalled: (...a: unknown[]) => getProxyCaInstalled(...a),
     getProxyCaTrust: vi.fn(async () => ({})),
-    getSystemProxy: (...a: unknown[]) => getSystemProxy(...a),
+    getGlobalProxy: (...a: unknown[]) => getGlobalProxy(...a),
     getProxyTimeline: vi.fn(async () => ({ events: [], total: 0 })),
     listGatewayModels: vi.fn(async () => []),
     saveConfig: vi.fn(async () => ({ status: 'ok' })),
     tightenIngressProxyRules: vi.fn(async () => ({ status: 'ok', rules: [], intercept: 'claims', warnings: [] })),
     clearLiveTraffic: vi.fn(async () => ({})),
-    enableSystemProxy: vi.fn(async () => ({})),
-    disableSystemProxy: (...a: unknown[]) => disableSystemProxy(...a),
+    enableGlobalProxy: vi.fn(async () => ({})),
+    disableGlobalProxy: (...a: unknown[]) => disableGlobalProxy(...a),
   },
 }));
 
@@ -109,8 +109,8 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     // No CA meta: the wizard stays on its loading label, which is all these
     // tests need (they exercise the rule table, not the trust steps).
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
-    getSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
-    disableSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
+    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     copyToClipboard.mockReset();
   });
 
@@ -305,8 +305,8 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     getConfig.mockReset().mockResolvedValue({ ingressProxy: { ...CONFIG.ingressProxy, enabled: false } });
     resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
-    getSystemProxy.mockReset().mockResolvedValue({ state: 'on', proxyEnabled: false, supported: true, caPath: '' });
-    disableSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false, supported: true, caPath: '' });
+    getGlobalProxy.mockReset().mockResolvedValue({ state: 'on', proxyEnabled: false, supported: true, caPath: '' });
+    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false, supported: true, caPath: '' });
     copyToClipboard.mockReset();
   });
 
@@ -315,7 +315,7 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
 
     // Recovery must not depend on finding the wizard's client-routing sub-route.
     fireEvent.click(await screen.findByRole('button', { name: 'Restore now' }));
-    await waitFor(() => expect(disableSystemProxy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
   it('keeps the wizard restore panel read-only when it has no steps', async () => {
@@ -324,7 +324,7 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
     expect(await screen.findByRole('button', { name: 'Restore' })).toBeTruthy();
     // Pointing the OS at a port nobody listens on must never be one click away.
-    expect(screen.queryByRole('button', { name: 'Set System Proxy' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Enable Global Proxy' })).toBeNull();
   });
 });
 
@@ -374,8 +374,8 @@ describe('IngressPage — installed CA detection', () => {
     getConfig.mockReset().mockResolvedValue(CONFIG);
     resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
-    getSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
-    disableSystemProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
+    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     // `copyToClipboard` is a promise of "did it land"; the page distinguishes the
     // two answers, so the mock must answer one.
     copyToClipboard.mockReset().mockResolvedValue(true);

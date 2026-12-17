@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Undo2, Terminal, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
-import { api, type GatewayStatusResponse, type SystemProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
+import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Undo2, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
+import { api, type GatewayStatusResponse, type GlobalProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { Switch } from '../../components/Switch';
@@ -164,8 +164,8 @@ const CodePre: React.FC<{ text: string; prompt?: string; flush?: boolean }> = ({
  */
 const RULE_GRID: React.CSSProperties = {
   display: 'grid',
-  gridTemplateColumns: '18px minmax(0, 1fr) 210px max-content max-content',
-  columnGap: '6px',
+  gridTemplateColumns: '22px minmax(0, 1fr) 210px max-content max-content',
+  columnGap: '10px',
   rowGap: '8px',
   alignItems: 'center',
 };
@@ -247,11 +247,29 @@ function insertRule<T extends { match: string }>(rules: T[], make: (catchAll: T 
   return next;
 }
 
-const ENV_SNIPPETS = (server: string, caPath: string): Record<string, string> => ({
-  PowerShell: `$env:HTTP_PROXY='${server}'\n$env:HTTPS_PROXY='${server}'\n$env:NO_PROXY='localhost,127.0.0.1'\n$env:NODE_EXTRA_CA_CERTS='${caPath}'`,
-  cmd: `set HTTP_PROXY=${server}\r\nset HTTPS_PROXY=${server}\r\nset NO_PROXY=localhost,127.0.0.1\r\nset NODE_EXTRA_CA_CERTS=${caPath}`,
-  sh: `export HTTP_PROXY=${server}\nexport HTTPS_PROXY=${server}\nexport NO_PROXY=localhost,127.0.0.1\nexport NODE_EXTRA_CA_CERTS='${caPath}'`,
-});
+const ENV_SNIPPETS = (server: string, caPath?: string): Record<string, string> => {
+  const ca = caPath?.trim();
+  return {
+    PowerShell: [
+      `$env:HTTP_PROXY='${server}'`,
+      `$env:HTTPS_PROXY='${server}'`,
+      `$env:NO_PROXY='localhost,127.0.0.1,::1'`,
+      ...(ca ? [`$env:NODE_EXTRA_CA_CERTS='${ca}'`] : []),
+    ].join('\n'),
+    cmd: [
+      `set HTTP_PROXY=${server}`,
+      `set HTTPS_PROXY=${server}`,
+      `set NO_PROXY=localhost,127.0.0.1,::1`,
+      ...(ca ? [`set NODE_EXTRA_CA_CERTS=${ca}`] : []),
+    ].join('\r\n'),
+    sh: [
+      `export HTTP_PROXY=${server}`,
+      `export HTTPS_PROXY=${server}`,
+      `export NO_PROXY=localhost,127.0.0.1,::1`,
+      ...(ca ? [`export NODE_EXTRA_CA_CERTS='${ca}'`] : []),
+    ].join('\n'),
+  };
+};
 
 /** One OS-tagged command row of the CA trust wizard (install AND uninstall).
  *  This component owns only the OS attribution (badge) and the prose around
@@ -303,44 +321,32 @@ const verifyRows = (snippet: string): { os: string; cmd: string; hint?: string }
   });
 
 /**
- * OS system-proxy status card: snapshot state, the bypass the target would
- * write, restore, and the per-shell env snippet. It is READ-ONLY on the
- * pointer — the OS proxy has one owner and one switch, and that switch lives
- * on the System Proxy page. `restore` stays here because recovering from a
- * stale pointer must not require finding that page. Env snippets stay
- * clipboard-only. Embedded form drops the outer card frame — it is one route
- * of the wizard's client-routing step, not a card nested inside another card.
+ * Global Proxy status card: snapshot state, the bypass the target writes,
+ * and restore. It is READ-ONLY on the pointer — Global Proxy has one target
+ * and one switch, and that switch lives on the Global Proxy page. `restore`
+ * stays here because recovering from a stale pointer must not require finding
+ * that page. Embedded form drops the outer card frame — it is one route of the
+ * wizard's client-routing step, not a card nested inside another card.
  */
-const SystemProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
+const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
   const { t } = useI18n();
   const toast = useToast();
-  const [st, setSt] = useState<SystemProxyStatus | null>(null);
+  const [st, setSt] = useState<GlobalProxyStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const [shell, setShell] = useState('PowerShell');
-  const [showEnv, setShowEnv] = useState(true);
 
   const load = useCallback(() => {
-    api.getSystemProxy().then(setSt).catch(() => {});
+    api.getGlobalProxy().then(setSt).catch(() => {});
   }, []);
   useEffect(() => {
     load();
     const iv = setInterval(load, 5000);
     return () => clearInterval(iv);
   }, [load]);
-  // First snapshot decides the env-snippet disclosure: whenever the OS switch
-  // is NOT the active path (off / external / stale), the terminal snippets are
-  // the primary access method — open them once; afterwards the user toggles.
-  const envInitedRef = useRef(false);
-  useEffect(() => {
-    if (envInitedRef.current || !st?.supported) return;
-    envInitedRef.current = true;
-    setShowEnv(st.state !== 'on');
-  }, [st]);
 
   const restore = async () => {
     setBusy(true);
     try {
-      setSt(await api.disableSystemProxy());
+      setSt(await api.disableGlobalProxy());
     } catch (err: any) {
       toast.error(t('proxyLog.sysDisableBtn') + ': ' + (err?.message || err));
     } finally {
@@ -355,10 +361,9 @@ const SystemProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
     stale: 'proxyLog.sysStateStale',
     unsupported: 'proxyLog.sysStateUnsupported',
   };
-  /** The Clash egress can own the same snapshot slot; this card must then tell
-   *  the truth instead of claiming the OS points at the inbound proxy. */
-  const ownedByClash = st?.owner === 'clash' && (st.state === 'on' || st.state === 'stale');
-  const badgeKey = st?.state === 'on' && st.owner === 'clash' ? 'proxyLog.sysStateOnClash' : stateKey[st?.state ?? 'off'] || 'proxyLog.sysStateOff';
+  const badgeKey = st?.state === 'stale' && st?.mode === 'tun'
+    ? 'proxyLog.gpModeTunStaleBadge'
+    : stateKey[st?.state ?? 'off'] || 'proxyLog.sysStateOff';
   const stateColor = st?.state === 'on' ? 'var(--accent-emerald)' : st?.state === 'stale' || st?.state === 'external' ? 'var(--accent-amber)' : 'var(--text-dim)';
 
   return (
@@ -369,14 +374,19 @@ const SystemProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
           <span>{t('proxyLog.sysTitle')}</span>
           {st && (
             <span className="badge" style={{ fontSize: 'var(--text-2xs)', border: '1px solid var(--divider)', color: stateColor, background: 'var(--chip-bg)' }}>
-              {t(badgeKey)}
+              {(st.state === 'stale' || st.state === 'external') && <AlertTriangle size={11} aria-hidden />}
+              <span>{t(badgeKey)}</span>
             </span>
           )}
         </div>
         {st?.supported && (
           <div style={{ display: 'flex', gap: '8px' }}>
-            {st.state === 'stale' && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', alignSelf: 'center' }}>{t(ownedByClash ? 'proxyLog.sysStaleHintClash' : 'proxyLog.sysStaleHint')}</span>}
-            <Link to="/proxy/system?target=forward" className="btn btn-sm">
+            {st.state === 'stale' && (
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', alignSelf: 'center' }}>
+                {t(st.mode === 'tun' ? 'proxyLog.gpModeTunStaleHint' : 'proxyLog.sysStaleHint')}
+              </span>
+            )}
+            <Link to="/proxy/global" className="btn btn-sm">
               <MonitorCog size={12} />
               <span>{t('proxyLog.sysOpenPage')}</span>
             </Link>
@@ -389,7 +399,7 @@ const SystemProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
       </div>
 
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', padding: '0 14px 10px' }}>
-        {t(ownedByClash ? 'proxyLog.sysHintClashOwned' : 'proxyLog.sysHint')}
+        {t(st?.mode === 'tun' ? 'proxyLog.gpModeTunDesc' : 'proxyLog.sysHint')}
       </div>
 
       {st?.supported && st.override && (
@@ -398,25 +408,8 @@ const SystemProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
           <span style={{ fontFamily: FONT_MONO, wordBreak: 'break-all' }}>{st.override}</span>
         </div>
       )}
-
-      {st?.supported ? (
-        <div style={{ padding: '0 14px 14px' }}>
-          <button className="btn btn-sm" onClick={() => setShowEnv(s => !s)}>
-            <Terminal size={12} />
-            <span>{t('proxyLog.sysEnvBtn')}</span>
-          </button>
-          {showEnv && (
-            <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
-              <Combobox value={shell} onChange={setShell} options={['PowerShell', 'cmd', 'sh'].map(s => ({ value: s, label: s }))} style={{ width: '160px' }} />
-              {/* The shell picker above owns the variant; the command well
-                  owns the copy. Same shared surface as the rest of the
-                  wizard, so this optional block is not a third code style. */}
-              <CodePre flush text={ENV_SNIPPETS(st.targetServer || `http://127.0.0.1:${DEFAULT_INGRESS_PROXY_PORT}`, st.caPath)[shell]} />
-            </div>
-          )}
-        </div>
-      ) : (
-        st && <div style={{ padding: '0 14px 14px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxyLog.sysUnsupportedNote')}</div>
+      {st && !st.supported && (
+        <div style={{ padding: '0 14px 14px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxyLog.sysUnsupportedNote')}</div>
       )}
     </div>
   );
@@ -476,9 +469,9 @@ export const IngressPage: React.FC = () => {
    *  default so the trust step stays install-only until asked. */
   const [removeOpen, setRemoveOpen] = useState(false);
   /** Deep link from the Clients proxy tab: `/proxy/ingress?view=wizard` opens
-   *  the trust step directly, so the CA warning is one click from its fix.
-   *  `view=sys` was the retired standalone tab — it now lands on the wizard's
-   *  client-routing step with the OS route preselected. */
+   *  the setup wizard dialog on the trust step, so the CA warning is one click
+   *  from its fix. `view=sys` was the retired standalone tab — it now lands on
+   *  the wizard's client-routing step with the OS route preselected. */
   const deepView = new URLSearchParams(window.location.search).get('view');
   /** `/proxy/ingress?view=log` was the log tab of this page before it moved to
    *  its own route; saved links must keep resolving, so they redirect. */
@@ -489,27 +482,28 @@ export const IngressPage: React.FC = () => {
    *  (the default path for CLI clients), `os` = machine-wide OS proxy (the
    *  optional route for clients that ignore env vars). */
   const [clientRoute, setClientRoute] = useState<'env' | 'os'>(deepView === 'sys' ? 'os' : 'env');
-  /** Page view tab: access configuration / setup wizard. The OS system-proxy
-   *  switch is one route inside the wizard, not a peer tab; the traffic log is
-   *  its own page (`/proxy/ingress-log`), so this page only ever CONFIGURES. */
-  const [view, setView] = useState<'config' | 'wizard'>(() =>
-    deepView === 'wizard' || deepView === 'sys' ? 'wizard' : 'config',
-  );
-  /** OS-proxy recovery is a machine-level fault, so it has to be visible from
-   *  the DEFAULT tab — the wizard's sub-route is three clicks away. Probed on
-   *  mount and on every tab change, never on a 5s poll: the win32 probe spawns
-   *  `reg`, and the wizard card polls on its own while it is mounted. */
-  const [sysStatus, setSysStatus] = useState<SystemProxyStatus | null>(null);
+  /** Shell variant for the generated env snippet (generator path). */
+  const [envShell, setEnvShell] = useState('PowerShell');
+  /** The setup wizard is a DIALOG over the config page, not a peer tab: it is
+   *  a one-off walkthrough (trust CA → point clients → verify), and keeping it
+   *  out of the page chrome leaves one scroll owner and one always-visible
+   *  configuration surface. */
+  const [wizardOpen, setWizardOpen] = useState(deepView === 'wizard' || deepView === 'sys');
+  /** Global-proxy recovery is a machine-level fault, so it has to be visible
+   *  without opening the wizard. Probed on mount and when the wizard closes,
+   *  never on a 5s poll: the win32 probe spawns `reg`, and the wizard card
+   *  polls on its own while it is mounted. */
+  const [sysStatus, setSysStatus] = useState<GlobalProxyStatus | null>(null);
   const [restoring, setRestoring] = useState(false);
   useEffect(() => {
     let alive = true;
-    void api.getSystemProxy().then(s => { if (alive) setSysStatus(s); }).catch(() => {});
+    void api.getGlobalProxy().then(s => { if (alive) setSysStatus(s); }).catch(() => {});
     return () => { alive = false; };
-  }, [view]);
+  }, [wizardOpen]);
   const restoreOsProxy = async () => {
     setRestoring(true);
     try {
-      setSysStatus(await api.disableSystemProxy());
+      setSysStatus(await api.disableGlobalProxy());
     } catch (err: any) {
       toast.error(t('proxyLog.sysRestoreBarBtn') + ': ' + (err?.message || err));
     } finally {
@@ -1042,13 +1036,13 @@ export const IngressPage: React.FC = () => {
         <RefreshCw size={12} style={caTrustBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
         <span>{t('ingressProxy.caTrustRecheck')}</span>
       </button>
-      {caTrust?.trusted === false && view !== 'wizard' && (
+      {caTrust?.trusted === false && !wizardOpen && (
         <button
           className="btn btn-sm"
           style={{ gap: '6px' }}
           onClick={() => {
             setStep('1');
-            setView('wizard');
+            setWizardOpen(true);
           }}
         >
           <BookOpen size={12} />
@@ -1061,15 +1055,15 @@ export const IngressPage: React.FC = () => {
   /** A disabled ingress proxy can leave the machine pointed at a dead port
    *  (`on`) or leave an un-restored snapshot (`stale`). Both are visible here
    *  with a direct restore, so recovery never depends on finding the wizard
-   *  sub-route. `proxyEnabled` is the RUNTIME flag, not the form draft.
-   *  A Clash-owned snapshot is excluded: this hint names the inbound proxy as
-   *  the cause, and the Clash panel carries its own core-down warning. */
-  const sysRestoreRow = sysStatus && sysStatus.owner !== 'clash' && sysStatus.proxyEnabled === false && (sysStatus.state === 'on' || sysStatus.state === 'stale') ? (
+   *  sub-route. `proxyEnabled` is the RUNTIME flag, not the form draft. */
+  const sysRestoreRow = sysStatus && sysStatus.proxyEnabled === false && (sysStatus.state === 'on' || sysStatus.state === 'stale') ? (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: 'var(--text-sm)' }}>
       <span className="badge" style={{ fontSize: 'var(--text-2xs)', border: '1px solid var(--divider)', color: 'var(--accent-amber)', background: 'var(--chip-bg)' }}>
         {t('proxyLog.sysRestoreBarTitle')}
       </span>
-      <span style={{ color: 'var(--text-dim)' }}>{t('proxyLog.sysRestoreBarHint')}</span>
+      <span style={{ color: 'var(--text-dim)' }}>
+        {t(sysStatus.mode === 'tun' ? 'proxyLog.gpModeTunStaleHint' : 'proxyLog.sysRestoreBarHint')}
+      </span>
       <button className="btn btn-sm" style={{ gap: '6px' }} disabled={restoring} onClick={() => void restoreOsProxy()}>
         <Undo2 size={12} />
         <span>{t('proxyLog.sysRestoreBarBtn')}</span>
@@ -1192,10 +1186,13 @@ export const IngressPage: React.FC = () => {
           {clientRoute === 'env' ? (
             <>
               <div>{t('ingressProxy.helpStep3')}</div>
-              <CodePre text={t('ingressProxy.helpStep3Code', { port })} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
+                <Combobox value={envShell} onChange={setEnvShell} options={['PowerShell', 'cmd', 'sh'].map(s => ({ value: s, label: s }))} style={{ width: '160px' }} />
+                <CodePre flush text={ENV_SNIPPETS(`http://127.0.0.1:${port}`, caPath)[envShell]} />
+              </div>
             </>
           ) : (
-            <SystemProxyCard embedded />
+            <GlobalProxyCard embedded />
           )}
         </div>
       ),
@@ -1228,116 +1225,140 @@ export const IngressPage: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', height: '100%' }}>
-      {/* View tab bar — access configuration / setup wizard. The traffic log
-          is its own page, reached from the nav or the settings page's log
-          section, never a third tab here. */}
-      <div style={{ flexShrink: 0 }}>
-        <SegGroup
-          value={view}
-          onChange={v => setView(v as 'config' | 'wizard')}
-          size="lg"
-          options={[
-            { value: 'config', label: t('proxyLog.tabConfig') },
-            { value: 'wizard', label: t('ingressProxy.helpTitle') },
-          ]}
-        />
-      </div>
-      {view === 'config' ? (
-      <>
       {/* One full-height card: the header row is a fixed flex-shrink:0 zone
           inside the card frame, only the body below scrolls — the border stays
           a complete rectangle instead of two stacked cards. */}
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 0 }}>
-        <div className="card-header" style={{ flexShrink: 0, padding: '20px 20px 12px', marginBottom: 0, borderBottom: '1px solid var(--divider)' }}>
-          <div className="card-title">
-            <ShieldCheck size={18} color="var(--accent)" />
-            <span>{t('ingressProxy.title')}</span>
+        <div className="card-header" style={{ flexShrink: 0, padding: '20px 20px 14px', marginBottom: 0, borderBottom: '1px solid var(--divider)', alignItems: 'center', gap: '16px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px', minWidth: 0, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+              <div className="card-title">
+                <ShieldCheck size={18} color="var(--accent)" />
+                <span>{t('ingressProxy.title')}</span>
+              </div>
+              {/* Live runtime status — pinned to the fixed header so it stays in
+                  view while the body scrolls instead of floating above card 1. */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+                <span
+                  style={{
+                    width: '8px',
+                    height: '8px',
+                    borderRadius: '50%',
+                    background: dotColor,
+                    boxShadow: dotColor !== 'var(--text-dim)' ? `0 0 8px ${dotColor}` : undefined,
+                    flexShrink: 0,
+                  }}
+                />
+                <span>{statusText}</span>
+              </div>
+            </div>
+            {/* Secondary actions sit beside the title so Save stays the one
+                primary action alone on the right. */}
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+              <button className="btn btn-sm" style={{ gap: '6px' }} onClick={() => { setStep('1'); setWizardOpen(true); }}>
+                <BookOpen size={13} />
+                <span>{t('ingressProxy.helpTitle')}</span>
+              </button>
+            </div>
           </div>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <a className="btn" href="/api/admin/proxy/ingress/ca" download style={{ gap: '6px' }}>
-              {t('ingressProxy.caBtn')}
-            </a>
-            <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-              <Save size={14} />
-              <span>{t('ingressProxy.saveBtn')}</span>
-            </button>
-          </div>
+          <button className="btn btn-primary" style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={handleSave} disabled={saving}>
+            <Save size={14} />
+            <span>{t('ingressProxy.saveBtn')}</span>
+          </button>
         </div>
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 20px 20px' }}>
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '12px', whiteSpace: 'pre-line' }}>
           {t('ingressProxy.hint')}
         </div>
 
-        {/* Live runtime status chip */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px', fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
-          <span
-            style={{
-              width: '8px',
-              height: '8px',
-              borderRadius: '50%',
-              background: dotColor,
-              boxShadow: dotColor !== 'var(--text-dim)' ? `0 0 8px ${dotColor}` : undefined,
-              flexShrink: 0,
-            }}
-          />
-          <span>{statusText}</span>
-        </div>
-        {caTrustRow && <div style={{ marginBottom: '16px' }}>{caTrustRow}</div>}
-        {sysRestoreRow && <div style={{ marginBottom: '16px' }}>{sysRestoreRow}</div>}
+        {/* Machine-level fault (OS proxy left pointing at a dead port) — the
+            only thing that stays outside the two-column grid, because recovery
+            must be reachable no matter which card the operator is looking at. */}
+        {sysRestoreRow && (
+          <div style={{ marginBottom: '12px', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--card-border)', background: 'var(--well-bg)' }}>
+            {sysRestoreRow}
+          </div>
+        )}
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxWidth: '720px' }}>
-          {/* ── Section 1: listener & enable ── */}
-          <div className="sub-card">
+        <div className="ingress-layout">
+          {/* ── Section 1: primary enable switch — the page's main on/off,
+              first thing in the left rail (draft flag, applied on Save). ── */}
+          <div className="sub-card ingress-area-enable">
+            <label className={`toggle-row${fp.enabled ? ' on' : ''}`} style={{ margin: 0 }}>
+              <span style={{ display: 'block', minWidth: 0 }}>
+                <span style={{ fontSize: 'var(--text-sm)' }}>{t('ingressProxy.enable')}</span>
+              </span>
+              <Switch
+                checked={fp.enabled ?? false}
+                onChange={v => setFp({ ...fp, enabled: v })}
+              />
+            </label>
+          </div>
+
+          {/* ── Section 2: listener settings — this card only holds the socket shape ── */}
+          <div className="sub-card ingress-area-listener">
             <div style={SEC_TITLE}>{t('ingressProxy.secListener')}</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <label className={`toggle-row${fp.enabled ? ' on' : ''}`}>
-                <span style={{ fontSize: 'var(--text-md)' }}>{t('ingressProxy.enable')}</span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
-                  <span aria-hidden="true" className={`switch-state${fp.enabled ? ' on' : ''}`}>
-                    {t(fp.enabled ? 'ingressProxy.stateOn' : 'ingressProxy.stateOff')}
-                  </span>
-                  <Switch checked={fp.enabled ?? false} onChange={v => setFp({ ...fp, enabled: v })} />
-                </span>
-              </label>
-              <div>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>{t('ingressProxy.port')}</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder={String(DEFAULT_INGRESS_PROXY_PORT)}
-                  value={fp.port ?? ''}
-                  onChange={e => {
-                    const digits = e.target.value.replace(/[^0-9]/g, '');
-                    setFp({ ...fp, port: digits === '' ? undefined : parseInt(digits, 10) });
-                  }}
-                  className="input"
-                />
-              </div>
-              <div>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
-                  {t('ingressProxy.maxConnections')}
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder={String(DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS)}
-                  value={fp.maxConnections ?? ''}
-                  onChange={e => {
-                    const digits = e.target.value.replace(/[^0-9]/g, '');
-                    setFp({ ...fp, maxConnections: digits === '' ? undefined : parseInt(digits, 10) });
-                  }}
-                  className="input"
-                />
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px' }}>
-                  {t('ingressProxy.maxConnectionsHint')}
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px', alignItems: 'stretch' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    {t('ingressProxy.port')}
+                    <InfoTip text={t('ingressProxy.portHint')} />
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder={String(DEFAULT_INGRESS_PROXY_PORT)}
+                    value={fp.port ?? ''}
+                    onChange={e => {
+                      const digits = e.target.value.replace(/[^0-9]/g, '');
+                      setFp({ ...fp, port: digits === '' ? undefined : parseInt(digits, 10) });
+                    }}
+                    className="input"
+                  />
                 </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    {t('ingressProxy.maxConnections')}
+                    <InfoTip text={t('ingressProxy.maxConnectionsRange')} />
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder={String(DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS)}
+                    value={fp.maxConnections ?? ''}
+                    onChange={e => {
+                      const digits = e.target.value.replace(/[^0-9]/g, '');
+                      setFp({ ...fp, maxConnections: digits === '' ? undefined : parseInt(digits, 10) });
+                    }}
+                    className="input"
+                  />
+                </div>
+              </div>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {t('ingressProxy.maxConnectionsHint')}
+              </div>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', borderTop: '1px solid var(--divider)', paddingTop: '10px' }}>
+                {t('ingressProxy.hostNote')}
               </div>
             </div>
           </div>
 
           {/* ── Section 2: the rule table (ADR-0018) — ordered, first match wins ── */}
-          <div className="sub-card">
-            <div style={SEC_TITLE}>{t('ingressProxy.ruleTable')}</div>
+          <div className="sub-card ingress-area-rules">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginBottom: '6px' }}>
+              <div style={{ ...SEC_TITLE, marginBottom: 0 }}>{t('ingressProxy.ruleTable')}</div>
+              {claimedHosts.length > 0 && (
+                <button
+                  className="btn btn-sm"
+                  style={{ gap: '6px' }}
+                  onClick={() => { setClaimPlugin(''); setClaimsOpen(true); }}
+                >
+                  <ShieldCheck size={13} />
+                  <span>{t('ingressProxy.ruleClaimsBtn', { n: String(claimedHosts.length) })}</span>
+                </button>
+              )}
+            </div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '12px', lineHeight: 1.5 }}>
               {t('ingressProxy.ruleTableHint')}
             </div>
@@ -1345,9 +1366,9 @@ export const IngressPage: React.FC = () => {
                 decrypt only what a live gateway plugin claims plus explicit
                 intercept rows — everything else stays a blind tunnel. `all` is
                 the audit posture and says so in red. */}
-            <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', fontSize: 'var(--text-md)', cursor: 'pointer', marginBottom: '12px' }}>
-              <span style={{ display: 'block' }}>
-                {t('ingressProxy.interceptAll')}
+            <label className="toggle-row" style={{ alignItems: 'flex-start', marginBottom: '12px' }}>
+              <span style={{ display: 'block', minWidth: 0 }}>
+                <span style={{ fontSize: 'var(--text-sm)' }}>{t('ingressProxy.interceptAll')}</span>
                 <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px', lineHeight: 'var(--leading-normal)' }}>
                   {t('ingressProxy.interceptAllHint', { claimed: String(claimedHosts.length) })}
                 </span>
@@ -1360,19 +1381,13 @@ export const IngressPage: React.FC = () => {
             {fp.intercept === 'all' && (
               <EgressNote tone="warn" text={t('ingressProxy.interceptAllWarning')} />
             )}
-            {claimedHosts.length > 0 && (
-              <div style={{ marginBottom: '10px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                <button
-                  className="btn btn-sm"
-                  style={{ alignSelf: 'flex-start', gap: '6px' }}
-                  onClick={() => { setClaimPlugin(''); setClaimsOpen(true); }}
-                >
-                  <ShieldCheck size={13} />
-                  <span>{t('ingressProxy.ruleClaimsBtn', { n: String(claimedHosts.length) })}</span>
-                </button>
+            {/* Dormancy is a state, not a finding: one muted line instead of a
+                full advisory strip, so the table itself stays the focus. */}
+            {fp.enabled !== true && (
+              <div style={{ marginBottom: '10px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {t('ingressProxy.ruleDormant')}
               </div>
             )}
-            {fp.enabled !== true && <EgressNote tone="info" text={t('ingressProxy.ruleDormant')} />}
             {ruleWarnings.some(w => w.code === 'proxy-rule-without-proxy') && (
               <EgressNote tone="warn" text={t('ingressProxy.ruleProxyOff')} />
             )}
@@ -1425,7 +1440,7 @@ export const IngressPage: React.FC = () => {
                   return (
                     <React.Fragment key={idx}>
                       <span style={{ ...FONT_MONO_COLOR, textAlign: 'right', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}>
-                        {idx + 1}
+                        #{idx + 1}
                       </span>
                       <input
                         type="text"
@@ -1453,27 +1468,28 @@ export const IngressPage: React.FC = () => {
                         options={ingressOptions}
                       />
                       <label
+                        title={row.egress === 'proxy' ? t('ingressProxy.ruleDescEgressProxy') : t('ingressProxy.ruleDescEgressDirect')}
                         style={{
-                          display: 'flex', gap: '4px', alignItems: 'center',
-                          fontSize: 'var(--text-xs)', color: 'var(--text-muted)', whiteSpace: 'nowrap',
+                          display: 'inline-flex', alignItems: 'center', gap: '8px',
+                          fontSize: 'var(--text-xs)', whiteSpace: 'nowrap',
+                          color: row.ingress === 'reject' ? 'var(--text-dim)' : 'var(--text-muted)',
                           cursor: row.ingress === 'reject' ? 'not-allowed' : 'pointer',
-                          opacity: row.ingress === 'reject' ? 0.4 : 1,
                         }}
-                        title={t('ingressProxy.ruleDescEgressProxy')}
                       >
-                        <input
-                          type="checkbox"
+                        {/* The switch IS the row's egress field, and its text
+                            reads in the same two words the probe uses. */}
+                        <span>{row.egress === 'proxy' ? t('ingressProxy.exitProxy') : t('ingressProxy.exitDirect')}</span>
+                        <Switch
+                          size="sm"
                           checked={row.egress === 'proxy'}
                           disabled={row.ingress === 'reject'}
-                          onChange={e => {
+                          ariaLabel={t('ingressProxy.ruleColEgress')}
+                          onChange={v => {
                             const next = [...ruleRows];
-                            next[idx] = { ...next[idx], egress: e.target.checked ? 'proxy' : 'direct' };
+                            next[idx] = { ...next[idx], egress: v ? 'proxy' : 'direct' };
                             setRuleRows(next);
                           }}
                         />
-                        {/* The toggle IS the row's egress field, so it reads in the
-                            same two words the probe uses for an exit. */}
-                        {row.egress === 'proxy' ? t('ingressProxy.exitProxy') : t('ingressProxy.exitDirect')}
                       </label>
                       <div style={{ display: 'flex', gap: '6px', justifySelf: 'end' }}>
                         <button
@@ -1530,7 +1546,7 @@ export const IngressPage: React.FC = () => {
             {/* Probe — an ordered table is only readable if you can ask it a
                 question, and the answer must come from the SAME resolver the
                 proxy routes call (the backend), never a local re-implementation. */}
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '14px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginTop: '14px', paddingTop: '12px', borderTop: '1px solid var(--divider)', flexWrap: 'wrap' }}>
               <input
                 type="text"
                 placeholder={t('ingressProxy.ruleProbe')}
@@ -1572,7 +1588,7 @@ export const IngressPage: React.FC = () => {
               header carries the way there — the switches alone would leave the
               operator looking for the table they just configured. ── */}
           <details
-            className="sub-card"
+            className="sub-card ingress-area-log"
             open={fold.log}
             onToggle={e => setFold(f => ({ ...f, log: (e.target as HTMLDetailsElement).open }))}
           >
@@ -1592,68 +1608,103 @@ export const IngressPage: React.FC = () => {
                 {t('proxyLog.openLog')}
               </Link>
             </summary>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginTop: '12px' }}>
-              <div>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    {t('proxyLog.switch')}
-                    <InfoTip text={t('proxyLog.switchHint')} />
-                  </span>
-                  <Switch checked={fp.accessLog?.enabled ?? true} onChange={v => setFp({ ...fp, accessLog: { ...(fp.accessLog || {}), enabled: v } })} />
-                </label>
-              </div>
-              <div>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    {t('proxyLog.persistSwitch')}
-                    <InfoTip text={t('proxyLog.persistHint')} />
-                  </span>
-                  <Switch checked={fp.accessLog?.persist ?? true} onChange={v => setFp({ ...fp, accessLog: { ...(fp.accessLog || {}), persist: v } })} />
-                </label>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px' }}>
-                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('proxyLog.persistDays')}</span>
-                  <input
-                    type="number"
-                    min={PROXY_ACCESS_LOG_PERSIST_DAYS_MIN}
-                    max={PROXY_ACCESS_LOG_PERSIST_DAYS_MAX}
-                    className="input"
-                    style={{ width: '90px', fontSize: 'var(--text-sm)' }}
-                    value={fp.accessLog?.persistDays ?? DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS}
-                    onChange={e => {
-                      const n = Math.min(PROXY_ACCESS_LOG_PERSIST_DAYS_MAX, Math.max(PROXY_ACCESS_LOG_PERSIST_DAYS_MIN, Math.floor(Number(e.target.value) || DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS)));
-                      setFp({ ...fp, accessLog: { ...(fp.accessLog || {}), persistDays: n } });
-                    }}
-                  />
-                </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
+              <label className="toggle-row">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)' }}>
+                  {t('proxyLog.switch')}
+                  <InfoTip text={t('proxyLog.switchHint')} />
+                </span>
+                <Switch checked={fp.accessLog?.enabled ?? true} onChange={v => setFp({ ...fp, accessLog: { ...(fp.accessLog || {}), enabled: v } })} />
+              </label>
+              <label className="toggle-row">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)' }}>
+                  {t('proxyLog.persistSwitch')}
+                  <InfoTip text={t('proxyLog.persistHint')} />
+                </span>
+                <Switch checked={fp.accessLog?.persist ?? true} onChange={v => setFp({ ...fp, accessLog: { ...(fp.accessLog || {}), persist: v } })} />
+              </label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '0 2px' }}>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('proxyLog.persistDays')}</span>
+                <input
+                  type="number"
+                  min={PROXY_ACCESS_LOG_PERSIST_DAYS_MIN}
+                  max={PROXY_ACCESS_LOG_PERSIST_DAYS_MAX}
+                  className="input"
+                  style={{ width: '90px', fontSize: 'var(--text-sm)' }}
+                  value={fp.accessLog?.persistDays ?? DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS}
+                  onChange={e => {
+                    const n = Math.min(PROXY_ACCESS_LOG_PERSIST_DAYS_MAX, Math.max(PROXY_ACCESS_LOG_PERSIST_DAYS_MIN, Math.floor(Number(e.target.value) || DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS)));
+                    setFp({ ...fp, accessLog: { ...(fp.accessLog || {}), persistDays: n } });
+                  }}
+                />
               </div>
             </div>
           </details>
 
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            {t('ingressProxy.caHint')} · {t('ingressProxy.hostNote')}
+          {/* ── Section 4: CA trust — the trust badge, recheck and the pointer
+              to the wizard, grouped as its own rail card instead of floating
+              between the cards. ── */}
+          <div className="sub-card ingress-area-ca">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', marginBottom: '12px' }}>
+              <div style={{ ...SEC_TITLE, marginBottom: 0 }}>{t('ingressProxy.step2Title')}</div>
+              <a className="btn btn-sm" href="/api/admin/proxy/ingress/ca" download>
+                {t('ingressProxy.caBtn')}
+              </a>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {caTrustRow}
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {t('ingressProxy.caHint')}
+              </div>
+            </div>
           </div>
-          </div>
+        </div>
         </div>
       </div>
-      </>
-      ) : (
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
 
-      {/* Setup wizard card (its own tab; the gap comes from the scroll
-           region's flex column) */}
-      <div className="card">
-        <div className="card-header">
-          <div className="card-title">
-            <BookOpen size={18} color="var(--accent)" />
-            <span>{t('ingressProxy.helpTitle')}</span>
-          </div>
-          {/* Step 1 tells the user to click "Export CA Certificate"; the
-              wizard is its own tab, so the button must live here too. */}
-          <a className="btn" href="/api/admin/proxy/ingress/ca" download>
-            {t('ingressProxy.caBtn')}
-          </a>
-        </div>
-
+      {/* Setup wizard DIALOG — the same walkthrough the old second tab showed,
+          now a modal over the config page. The header action carries Export CA
+          (step 1 tells the operator to click it) and the footer pins prev/next
+          while only the step body scrolls. */}
+      {wizardOpen && (
+        <Dialog
+          title={t('ingressProxy.helpTitle')}
+          onClose={() => setWizardOpen(false)}
+          closeLabel={t('common.close')}
+          width={780}
+          headerActions={
+            <a className="btn btn-sm" href="/api/admin/proxy/ingress/ca" download>
+              {t('ingressProxy.caBtn')}
+            </a>
+          }
+          footerLeft={(fp.enabled ?? false) ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '12px' }}>
+              <button
+                className="btn btn-sm"
+                disabled={stepIndex <= 0}
+                onClick={() => setStep(steps[Math.max(0, stepIndex - 1)].id)}
+                style={{ gap: '6px' }}
+              >
+                <ChevronLeft size={13} />
+                <span>{t('ingressProxy.wizardPrev')}</span>
+              </button>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {stepIndex + 1} / {steps.length}
+              </span>
+            </span>
+          ) : undefined}
+          footerRight={(fp.enabled ?? false) ? (
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={stepIndex >= steps.length - 1}
+              onClick={() => setStep(steps[Math.min(steps.length - 1, stepIndex + 1)].id)}
+              style={{ gap: '6px' }}
+            >
+              <span>{t('ingressProxy.wizardNext')}</span>
+              <ChevronRight size={13} />
+            </button>
+          ) : undefined}
+        >
         {!(fp.enabled ?? false) ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-relaxed)', maxWidth: '640px' }}>
@@ -1662,14 +1713,14 @@ export const IngressPage: React.FC = () => {
             {/* The wizard has no steps to show, but the OS-proxy snapshot may
                 still outlive a disabled or crashed ingress proxy. Only draw the
                 status/restore panel when OCR actually owns (or owned) the OS
-                proxy — a fresh install should not see an empty system-proxy
-                card. The pointer switch lives on the System Proxy page. */}
-            {(sysStatus?.state === 'on' || sysStatus?.state === 'stale') && <SystemProxyCard embedded />}
+                proxy — a fresh install should not see an empty global-proxy
+                card. The pointer switch lives on the Global Proxy page. */}
+            {(sysStatus?.state === 'on' || sysStatus?.state === 'stale') && <GlobalProxyCard embedded />}
           </div>
         ) : (
           <>
           {/* Horizontal clickable stepper */}
-          <div style={{ display: 'flex', alignItems: 'center', marginBottom: '20px', overflowX: 'auto', paddingBottom: '4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', marginBottom: '8px', overflowX: 'auto', paddingBottom: '4px' }}>
           {steps.map((s, i) => {
             const isActive = s.id === active.id;
             return (
@@ -1705,33 +1756,9 @@ export const IngressPage: React.FC = () => {
         <div style={{ minHeight: '140px', fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-relaxed)', maxWidth: '760px' }}>
           {active.body}
         </div>
-
-        {/* Wizard navigation */}
-        <div style={{ display: 'flex', justifyContent: 'flex-start', alignItems: 'center', gap: '20px', marginTop: '20px', paddingTop: '14px', borderTop: '1px solid var(--divider)' }}>
-          <button
-            className="btn btn-sm"
-            disabled={stepIndex <= 0}
-            onClick={() => setStep(steps[Math.max(0, stepIndex - 1)].id)}
-            style={{ gap: '6px' }}
-          >
-            <ChevronLeft size={13} />
-            <span>{t('ingressProxy.wizardPrev')}</span>
-          </button>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{stepIndex + 1} / {steps.length}</span>
-          <button
-            className="btn btn-sm"
-            disabled={stepIndex >= steps.length - 1}
-            onClick={() => setStep(steps[Math.min(steps.length - 1, stepIndex + 1)].id)}
-            style={{ gap: '6px' }}
-          >
-            <span>{t('ingressProxy.wizardNext')}</span>
-            <ChevronRight size={13} />
-          </button>
-        </div>
           </>
         )}
-      </div>
-        </div>
+        </Dialog>
       )}
       {/* Who gets decrypted without a rule: the live claim set, attributed per
           plugin. A table (not an inline sentence) because the operator's real
