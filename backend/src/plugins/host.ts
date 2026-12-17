@@ -51,6 +51,11 @@ import { pipeChildLines, type EngineHostSdk } from '../local/engine-runtime.js';
 import { LOCAL_DEFAULT_CTX } from '../config/defaults.js';
 
 import { beginPluginClientAdapterRebuild, commitPluginClientAdapterRebuild, registerPluginClientAdapter } from '../cli/clients/plugin-adapters.js';
+import {
+  beginPluginAckHandlerRebuild,
+  commitPluginAckHandlerRebuild,
+  registerPluginAckHandler,
+} from '../cli/clients/ack-registry.js';
 import { commitGateways, removeGateway, retainStagedGateways, setGatewayOperatorEgress, stageGateway, getGatewayById, WILDCARD_HOST_CLAIM } from './gateways.js';
 import { getGatewayChatServices } from '../surfaces/gateway-chat.js';
 import { invalidatePluginConfigCache, mergedPluginConfig, pluginConfigPath, readStoredConfig, writePluginConfig } from './config.js';
@@ -777,7 +782,13 @@ async function importPlugin(
   // the package (a built-in/retired/duplicate client id throws). Staging the
   // gateway before it would leave a package that failed to load still owning
   // its hosts — "broken row, traffic still intercepted", the worst of both.
-  if (loaded.clientAdapter) registerPluginClientAdapter(manifest.id, loaded.clientAdapter, manifest.clientRank);
+  if (loaded.clientAdapter) {
+    registerPluginClientAdapter(manifest.id, loaded.clientAdapter, manifest.clientRank);
+    const ack = loaded.clientAdapter.handleClientAck;
+    if (typeof ack === 'function') {
+      registerPluginAckHandler(manifest.id, loaded.clientAdapter.name, ack.bind(loaded.clientAdapter));
+    }
+  }
   if (enginePart) {
     const declared = loaded.engine;
     if (!declared || typeof declared !== 'object' || typeof declared.id !== 'string' || !isValidPluginId(declared.id)) {
@@ -951,6 +962,10 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   // adapter set live instead of leaving the Client Hub blind (ADR-0027). Core
   // adapters live in the other registry and are never touched.
   beginPluginClientAdapterRebuild();
+  // The inbound ack-handler registry rebuilds in lockstep with the
+  // adapters: a plugin's `handleClientAck` is registered into its staging
+  // map here and swapped in at the same commit point.
+  beginPluginAckHandlerRebuild();
   invalidatePluginConfigCache();
   const views: PluginView[] = [];
   // Rows refused by the engine gate (ADR-0036). Kept in their own list because
@@ -1165,6 +1180,7 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   noteQuotaCoverageInputsChanged();
   commitGateways();
   commitPluginClientAdapterRebuild();
+  commitPluginAckHandlerRebuild();
   hostInitialized = true;
   signalPluginsReady?.();
   signalPluginsReady = undefined;

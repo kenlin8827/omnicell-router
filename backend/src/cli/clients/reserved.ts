@@ -31,6 +31,7 @@ export const CORE_ADAPTER_IDS = {
   workbuddy: true,
   cline: true,
   vscode: true,
+  browserkitten: true,
 } as const satisfies Record<string, true>;
 
 /** The ids of the hooks that ship IN CORE (as opposed to package hooks). */

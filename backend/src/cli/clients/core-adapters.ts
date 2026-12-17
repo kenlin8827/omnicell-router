@@ -13,6 +13,7 @@ import { OpenClawClientAdapter } from './openclaw.js';
 import { WorkBuddyClientAdapter } from './workbuddy.js';
 import { ClineClientAdapter } from './cline.js';
 import { VSCodeClientAdapter } from './vscode.js';
+import { BrowserKittenClientAdapter } from './browserkitten.js';
 
 /**
  * The hooks this BUILD ships — one instance per client id.
@@ -49,4 +50,5 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   workbuddy: new WorkBuddyClientAdapter(),
   cline: new ClineClientAdapter(),
   vscode: new VSCodeClientAdapter(),
+  browserkitten: new BrowserKittenClientAdapter(),
 };

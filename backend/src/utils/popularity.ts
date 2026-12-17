@@ -48,6 +48,7 @@ const POPULARITY_ROWS: readonly (readonly string[])[] = [
   ['grok'],
   ['workbuddy'],
   ['factory'],
+  ['browserkitten'],
 ];
 
 const RANK = new Map<string, number>();

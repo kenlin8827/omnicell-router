@@ -15,6 +15,7 @@ import { registerEnvironmentRoutes } from './routes/environments.js';
 import { registerHarnessRoutes } from './routes/harness.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerTranslationRoutes } from './routes/translation.js';
+import { registerClientRoutes, isClientAckPath } from './routes/clients/index.js';
 import { MarketplaceRescanScheduler } from './harness/common/marketplace-rescan-scheduler.js';
 import { allHostProbes, probeOptionsFor } from './harness/plugin/adapters/index.js';
 import { INFERENCE_ROUTE_PATHS, SURFACES } from './surfaces/table.js';
@@ -446,6 +447,13 @@ export function createServer(
   // reset/export/import. Under /api/admin/* → covered by the webAuth gate.
   registerEnvironmentRoutes(app);
 
+  // Generic client bootstrap ack: written by client-side bridges the adapters
+  // drop into a client's own runtime (e.g. BrowserKitten's unpacked extension
+  // folder). Dispatch is by `:client` to the client's registered ack handler —
+  // no per-client route lives here. Under /api/client-bootstrap/* (whitelisted
+  // from the inference API-key gate — each adapter's nonce is its credential).
+  registerClientRoutes(app);
+
   // Authentication hook: validates the adminKey (master) or client API keys
   const resolveActiveAuthConfig = () => {
     const diskConfig = loadConfig();
@@ -598,6 +606,11 @@ export function createServer(
         // Proxy auto-config (ADR-0022): browsers and OS network preferences
         // fetch it without credentials and it carries no secrets.
         path === '/proxy.pac' ||
+        // Generic client bootstrap ack: called from the client's own runtime
+        // (e.g. `chrome-extension://` Origin, not loopback — outside
+        // /api/admin/*). Its credential is the adapter's per-command nonce,
+        // never an inference API key.
+        isClientAckPath(path) ||
         path.startsWith('/admin/') ||
         path.startsWith('/api/admin/')
       )
