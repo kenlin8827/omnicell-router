@@ -68,5 +68,9 @@
       repo: 'omnicell-router-plugins/llm-asm-engine',
       method: 'code',
     },
+    {
+      repo: 'omnicell-router-plugins/seppia-engine',
+      method: 'code',
+    },
   ],
 }
