@@ -38,7 +38,10 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { SegGroup } from '../components/SegGroup';
 import { EngineLogo } from '../components/EngineLogo';
+import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
+import { useLocalModelMirror } from '../lib/useLocalModelMirror';
+import { HF_MIRROR_PRESETS } from '../lib/hf-mirrors';
 import { SPIN, TAB_FROM_SEGMENT, TAB_SEGMENT, catalogMemory, fmtBytes, fmtSize, fmtSpeed, type TabId } from './model-market/shared';
 import { useMarketCore } from './model-market/useMarketCore';
 import { CatalogTab } from './model-market/CatalogTab';
@@ -49,6 +52,9 @@ import { SearchTab } from './model-market/SearchTab';
  *  only ever rendered as a card and sent to the tree read, never spliced into a
  *  URL path — an id outside `owner/name` is not a model, so it is ignored. */
 const REPO_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,94}\/[A-Za-z0-9][A-Za-z0-9._-]{0,94}$/;
+
+/** Host shown on a mirror row/trigger (`url` is stored normalized). */
+const hostOf = (url: string): string => url.replace(/^https?:\/\//, '').replace(/\/+$/, '');
 
 export const ModelMarketPage: React.FC = () => {
   const { t } = useI18n();
@@ -81,13 +87,16 @@ export const ModelMarketPage: React.FC = () => {
    *  owns the setting; this copy is painted from `/settings` on mount and from
    *  the PUT's answer. */
   const egressState = useLocalModelEgress();
-  const core = useMarketCore(egressState, tab, engineParam, focusRepo);
+  const mirrorState = useLocalModelMirror();
+  const core = useMarketCore(egressState, mirrorState, tab, engineParam, focusRepo);
   const {
     market,
     detect,
     transfers,
     egressAtRead,
     setEgressAtRead,
+    mirrorAtRead,
+    setMirrorAtRead,
     catalogEngines,
     catalogError,
     enginesAnswered,
@@ -102,6 +111,13 @@ export const ModelMarketPage: React.FC = () => {
     refreshing,
   } = core;
   const { egress, known: egressKnown, busy: egressBusy, proxyConfigured } = egressState;
+  const {
+    endpoint: mirrorEndpoint,
+    source: mirrorSource,
+    presets: mirrorPresets,
+    known: mirrorKnown,
+    busy: mirrorBusy,
+  } = mirrorState;
 
   /** The downloads-in-flight strip starts expanded; the operator can fold
    *  it away, and a NEWLY started download re-opens it so a fresh task is
@@ -142,6 +158,45 @@ export const ModelMarketPage: React.FC = () => {
     // egress — that is exactly the "list is stale" state the notice reports.
     setEgressAtRead(previous);
   };
+
+  /**
+   * Switch the HuggingFace mirror. Same contract as the egress switch: the
+   * pick SAVES and repaints, and the next read uses it; rows already on screen
+   * stay (repo files do not depend on which mirror answered) and the stale
+   * notice points at the refresh button. A failed PUT rolls back via the hook.
+   */
+  const changeMirror = async (next: string): Promise<void> => {
+    if (!next || next === mirrorEndpoint) return;
+    const previous = mirrorEndpoint;
+    try {
+      await mirrorState.change(next);
+    } catch (err) {
+      toast.error(`${t('localModels.mirrorSaveFail')}: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    toast.success(t('localModels.mirrorSaved'));
+    setMirrorAtRead(previous);
+  };
+
+  /** Built-in presets, the operator's saved rows, then the effective endpoint
+   *  when it is none of those (e.g. set via HF_ENDPOINT) — the trigger must
+   *  always name the mirror actually in effect. */
+  const mirrorOptions = ((): ComboboxOption[] => {
+    const rows: ComboboxOption[] = [];
+    const seen = new Set<string>();
+    const add = (url: string, meta?: string) => {
+      if (!url || seen.has(url)) return;
+      seen.add(url);
+      rows.push({ value: url, label: hostOf(url), meta, tip: url });
+    };
+    for (const preset of HF_MIRROR_PRESETS) add(preset.url, preset.badgeKey ? t(`localModels.${preset.badgeKey}`) : undefined);
+    for (const preset of mirrorPresets) add(preset.url, preset.label);
+    if (mirrorEndpoint) {
+      const sourceKey = mirrorSource === 'setting' ? 'sourceSetting' : mirrorSource === 'env' ? 'sourceEnv' : 'sourceDefault';
+      add(mirrorEndpoint, t(`localModels.${sourceKey}`));
+    }
+    return rows;
+  })();
 
   useEffect(() => {
     // The engine registry answers in-process; the host probe shells out to
@@ -363,10 +418,18 @@ export const ModelMarketPage: React.FC = () => {
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.marketTitle')}</span>
-            {market?.endpoint && (
-              <span className="badge" style={{ fontSize: 'var(--text-2xs)', background: 'var(--chip-bg)', color: 'var(--text-dim)' }} title={t('localModels.marketSource')}>
-                {market.endpoint.replace(/^https?:\/\//, '')}
-              </span>
+            {mirrorKnown ? (
+              <Combobox
+                variant="ghost"
+                hideMetaInTrigger
+                value={mirrorEndpoint}
+                onChange={(value) => void changeMirror(value)}
+                options={mirrorOptions}
+                disabled={mirrorBusy}
+                style={{ width: 'auto', minWidth: 150 }}
+              />
+            ) : (
+              <Loader2 size={13} style={SPIN} aria-label={t('localModels.mirrorLabel')} />
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -409,6 +472,13 @@ export const ModelMarketPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
             <RotateCw size={12} />
             <span>{t('localModels.egressStaleList', { egress: t(egressAtRead === 'direct' ? 'localModels.egressDirect' : 'localModels.egressProxy') })}</span>
+          </div>
+        )}
+
+        {mirrorKnown && mirrorAtRead && mirrorAtRead !== mirrorEndpoint && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+            <RotateCw size={12} />
+            <span>{t('localModels.mirrorStaleList', { mirror: hostOf(mirrorAtRead) })}</span>
           </div>
         )}
 

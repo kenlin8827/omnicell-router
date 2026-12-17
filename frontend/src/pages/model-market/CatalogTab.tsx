@@ -4,7 +4,7 @@
  * callbacks come from `useMarketCore` via the shell.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Paperclip } from 'lucide-react';
+import { Paperclip, RefreshCw } from 'lucide-react';
 import {
   type LocalEngineCatalogFamily,
   type LocalEngineCatalogFile,
@@ -89,6 +89,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     catalog,
     catalogMeta,
     catalogLoading,
+    loadCatalog,
     catalogError,
     catalogEngine,
     fitFor,
@@ -235,10 +236,23 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     }
     if (!catalog) {
       return (
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          {catalogError && catalogError !== 'no-catalog'
-            ? catalogError
-            : t('localModels.catalogUnavailable', { engine: catalogEngine?.name ?? '' })}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+          <span>
+            {catalogError && catalogError !== 'no-catalog'
+              ? catalogError
+              : t('localModels.catalogUnavailable', { engine: catalogEngine?.name ?? '' })}
+          </span>
+          {catalogError && catalogError !== 'no-catalog' && catalogEngine && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => { void loadCatalog(catalogEngine.id, true); }}
+              disabled={catalogLoading}
+            >
+              <RefreshCw size={12} />
+              <span>{t('localModels.retry')}</span>
+            </button>
+          )}
         </div>
       );
     }

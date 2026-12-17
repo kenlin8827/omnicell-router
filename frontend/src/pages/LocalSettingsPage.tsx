@@ -61,17 +61,8 @@ import { useToast } from '../components/ToastProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
 import { Switch } from '../components/Switch';
 import { formatTimestamp } from '../lib/format';
+import { HF_MIRROR_PRESETS as MIRROR_PRESETS } from '../lib/hf-mirrors';
 
-/** Built-in endpoint presets: latency-probed in one click, applied with a
- *  per-row button. Only endpoints that serve the real Hub API surface (search +
- *  resolve/main) are listed. The regional badge states the country NAME, never
- *  a preference — the row that wins is whichever answers fastest on this
- *  machine, which is what the probe measures. */
-const MIRROR_PRESETS: { url: string; badgeKey?: 'mirrorOfficial' | 'mirrorChina' }[] = [
-  { url: 'https://huggingface.co', badgeKey: 'mirrorOfficial' },
-  { url: 'https://hf-mirror.com', badgeKey: 'mirrorChina' },
-  { url: 'https://hf-mirror.net', badgeKey: 'mirrorChina' },
-];
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
 /** Upper bound of the gateway's parallel download connections (ADR-0059). */

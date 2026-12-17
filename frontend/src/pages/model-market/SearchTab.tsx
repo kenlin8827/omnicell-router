@@ -7,7 +7,7 @@
  * `useMarketCore`.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Flame, History, Loader2, Search, Trash2 } from 'lucide-react';
+import { Flame, History, Loader2, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { SearchInput } from '../../components/SearchInput';
 import { Dialog } from '../../components/Dialog';
@@ -298,7 +298,18 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
           </div>
         )}
         {market?.message && (
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{market.message}</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+            <span>{market.message}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => { void runSearch(marketQuery, { keepStale: true }); }}
+              disabled={marketLoading}
+            >
+              {marketLoading ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
+              <span>{t('localModels.retry')}</span>
+            </button>
+          </div>
         )}
         <div style={LIST_SCROLL}>
           {(pinnedRepo || (!marketLoading && visible.length > 0)) && (
