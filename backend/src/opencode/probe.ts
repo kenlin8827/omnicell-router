@@ -8,7 +8,7 @@
  *   - openai-responses   → POST {base}/responses
  *   - systemone          → POST {base}/systemone              (TypeSafe decision wire)
  *
- * A probe sends a tiny "ping" completion (max_tokens 16) and reports latency.
+ * A probe sends a tiny "ping" completion (16 output tokens) and reports latency.
  * Real cost is a fraction of a cent; the value is catching dead keys / wrong
  * baseURLs / wrong model ids before the first genuine request fails.
  *
@@ -24,6 +24,7 @@ import { wireFor, unroutableInfo, anthropicMessagesUrl, type WireKind } from '..
 import { redactBodySecrets } from './credentials/opencode-v2-store.js';
 import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
 import { setHeaderCaseInsensitive } from '../providers/executors/http-json.js';
+import { usesMaxCompletionTokensParam } from '../providers/executors/openai-chat.js';
 import { getModelServicePlugin } from '../plugins/host.js';
 import { canonicalProtocol } from '../providers/protocol.js';
 import { loadConfig } from '../config/index.js';
@@ -268,7 +269,12 @@ export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
           ? { model: opts.model, input: 'ping', stream: false }
           : kind === 'systemone'
             ? { model: opts.model, state: 'ping', questions: { probe: { type: 'noul', instructions: 'ping' } } }
-            : { model: opts.model, max_tokens: 16, stream: false, messages: [{ role: 'user', content: 'ping' }] };
+            : {
+                model: opts.model,
+                ...(usesMaxCompletionTokensParam(opts.model) ? { max_completion_tokens: 16 } : { max_tokens: 16 }),
+                stream: false,
+                messages: [{ role: 'user', content: 'ping' }],
+              };
 
   const started = Date.now();
   // Resolve the egress ONCE and reuse it for the dial: the operator's question is

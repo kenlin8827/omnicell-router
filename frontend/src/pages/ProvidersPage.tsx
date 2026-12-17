@@ -256,48 +256,11 @@ const takedownBadgeStyle: React.CSSProperties = {
   flexShrink: 0,
 };
 
-/** Provider-card footer: chip row, action row and the utility triad in ONE
- *  grid. The triad shares the chip row's trailing edge by default and only
- *  drops onto the action row when the three action labels plus the triad
- *  actually fit — label widths are locale-dependent ("Test" vs "Credential
- *  hinzufügen"), so the fit is MEASURED, never guessed from a breakpoint: a
- *  guessed threshold either orphans the triad on a wrapped second line or
- *  never moves it at all. */
-const ProviderCardFooter: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const { lang } = useI18n();
-  const [inlineUtils, setInlineUtils] = useState(false);
-  const measure = useCallback(() => {
-    const el = ref.current;
-    const actions = el?.querySelector<HTMLElement>('.provider-card-actions');
-    const utils = el?.querySelector<HTMLElement>('.provider-card-utils');
-    if (!el || !actions || !utils) return;
-    // Button widths are content-sized (never stretched), so their sum is the
-    // same whether the triad currently sits on this row or on the chip row —
-    // no feedback loop between the measured state and the layout it causes.
-    const gap = 8;
-    const labels = Array.from(actions.children).reduce((w, c) => w + c.getBoundingClientRect().width, 0);
-    const need = labels + gap * Math.max(0, actions.children.length - 1) + gap + utils.getBoundingClientRect().width;
-    setInlineUtils(need <= el.clientWidth);
-  }, []);
-  // Labels change with the locale (width, same DOM), so re-measure on it.
-  useEffect(() => { measure(); }, [measure, lang]);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [measure]);
-  return (
-    <div
-      ref={ref}
-      className={`provider-card-foot${inlineUtils ? ' inline-utils' : ''}`}
-    >
-      {children}
-    </div>
-  );
-};
+/** One card footer geometry for every card: the utility triad is ALWAYS the
+ *  chip row's trailing pair (edit / takedown / delete live at the same corner
+ *  on every card at every width), with the action row below it. The old
+ *  measured fit moved the triad between rows per card and per viewport, so
+ *  sibling cards disagreed with each other and a resize shuffled controls. */
 /** Relative "last synced" label (just now / N min ago / …) — "never" when absent. */
 const syncTimeAgo = (ts: number | undefined, t: TFn): string => {
   if (!ts) return t('op.syncNever');
@@ -2849,7 +2812,7 @@ export const ProvidersPage: React.FC = () => {
             auto-fill (not auto-fit): empty tracks keep their width, so a single
             card sits at one-third of the row instead of stretching full width. */}
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(max(340px, calc((100% - 28px) / 3)), 1fr))', gap: '14px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(max(340px, calc((100% - 28px) / 3)), 1fr))', gridAutoRows: '1fr', gap: '14px' }}>
           {pagedConnected.map(p => {
             const credentialList = credentialsByProvider.get(p.id) ?? [];
             const priorityRank = priorityRankById.get(p.id);
@@ -2895,14 +2858,19 @@ export const ProvidersPage: React.FC = () => {
                 borderColor: 'color-mix(in srgb, var(--accent-rose) 40%, var(--card-border))',
               } : cardFlex}
             >
-              {/* Header: identity left, credential status pill right. The
-                  pill is the card's health readout AND its maintenance entry
-                  (dot + live/total), so the corner carries information instead
-                  of a row of identical icon buttons. */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                <div style={p.disabled ? { filter: 'grayscale(1)', opacity: 0.55 } : undefined}>
+              {/* Logo owns the left rail and centers against the identity +
+                  chip band only; the action bar below stays indented to the
+                  same content column so nothing sits under the logo. */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, flex: 1, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                <div style={p.disabled ? { flexShrink: 0, filter: 'grayscale(1)', opacity: 0.55 } : { flexShrink: 0 }}>
                   <ProviderLogo id={p.id} logo={p.logo} size={48} />
                 </div>
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {/* Identity header: text column left, credential health READOUT
+                  right. Every control lives in the footer action bar, so the
+                  header never mixes reading state with acting on it. */}
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
                 <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2, paddingTop: 2 }}>
                   {/* Human name leads; the provider id is the canonical key so
                       it stays visible, just demoted to monospace secondary. */}
@@ -2925,19 +2893,28 @@ export const ProvidersPage: React.FC = () => {
                       link is the jump, the dim mono id yields via ellipsis. */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, fontSize: 'var(--text-2xs)', fontFamily: FONT_MONO }}>
                     {p.name && p.name !== p.id && (
-                      <span style={{ color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }} title={p.id}>{p.id}</span>
+                      <span style={{ flexShrink: 0, color: 'var(--text-dim)', whiteSpace: 'nowrap' }} title={p.id}>{p.id}</span>
                     )}
                     {p.pluginOrigin && (
                       <>
                         {p.name && p.name !== p.id && <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>·</span>}
                         <Link
                           to={`/plugins/installed?plugin=${p.pluginOrigin}`}
-                          style={{ color: 'var(--accent)', textDecoration: 'none', whiteSpace: 'nowrap', flexShrink: 0 }}
+                          style={{ color: 'var(--accent)', textDecoration: 'none', whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}
                           title={t('op.pluginOriginTip', { plugin: p.pluginOrigin })}
                         >
                           {t('op.pluginTag')} · {p.pluginOrigin}
                         </Link>
                       </>
+                    )}
+                    {/* Every card keeps this secondary line populated so the
+                        chip band and action bar sit at the same height across
+                        a grid row; without it, cards whose name equals the id
+                        collapse a line and the pinned footer opens a dead row. */}
+                    {!(p.name && p.name !== p.id) && !p.pluginOrigin && (
+                      <span style={{ color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                        {p.custom ? t('op.filterOriginCustom') : t('op.filterOriginBuiltin')}
+                      </span>
                     )}
                   </div>
                   {/* Endpoint sits under the name, not on its own full-width
@@ -3015,16 +2992,6 @@ export const ProvidersPage: React.FC = () => {
                       />
                       {liveIds.length} / {credentialList.length}
                     </span>
-                    {/* Maintenance entry, deliberately separate from the
-                        status so reading health never triggers an action. */}
-                    <button
-                      className="btn btn-sm"
-                      title={t('op.credentialManage')}
-                      aria-label={t('op.credentialManage')}
-                      onClick={() => setZoomProviderId(p.id)}
-                    >
-                      <Key size={12} />
-                    </button>
                     </>
                   ) : (
                     <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.credentialsNone')}</span>
@@ -3033,13 +3000,6 @@ export const ProvidersPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Footer: chip row, action row and the utility triad share one
-                  grid (ProviderCardFooter) so the triad can ride the chip row
-                  instead of orphaning itself on a wrapped line. `models` is
-                  the DEF-NODE list and is the routing truth: the boot pool
-                  excludes a provider with no maintained models even when the
-                  catalog knows some (see the "[OCR] excluded" log). */}
-              <ProviderCardFooter>
                 <div className="provider-card-chips">
                     {(p.protocols?.length ?? 0) > 0 && (
                       <span
@@ -3109,32 +3069,49 @@ export const ProvidersPage: React.FC = () => {
                         descriptions), identical on every card — a per-card
                         repetition carried zero information. */}
                 </div>
+                </div>
+                </div>
 
-                {/* Action row: primary chain-of-use actions on the content
-                    axis. On wide cards the utility triad (edit / takedown /
-                    delete) joins this row's trailing edge; on narrow cards it
-                    stays on the chip row instead of wrapping into an orphaned
-                    second line. */}
+                {/* Action bar holding every control on the card — labeled
+                    primary actions on the left, icon utilities on the right.
+                    `models` is the DEF-NODE list and is the routing truth: the
+                    boot pool excludes a provider with no maintained models even
+                    when the catalog knows some (see the "[OCR] excluded" log). */}
+                <div className="provider-card-foot" style={{ marginLeft: 60 }}>
+                {/* Primary actions are bordered text buttons; edit / takedown /
+                    delete are borderless icon-only tools on the right.
+                    Three borders read lighter than six, and every action stays
+                    one click away on the same row. */}
+                {noCredential && p.keyHint && (
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }} title={p.keyHint}>
+                    {p.keyHint}
+                  </span>
+                )}
                 <div className="provider-card-actions">
-                  {noCredential ? (
-                    p.keyHint ? (
-                      <span style={{ flex: 1, minWidth: 0, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }} title={p.keyHint}>
-                        {p.keyHint}
-                      </span>
-                    ) : null
-                  ) : (
+                  {!noCredential && (
                   <button
                     className="btn btn-sm"
-                    disabled={!keyWritable}
+                    disabled={!(caps && credentialList.length > 0) && !keyWritable}
                     title={
-                      !keyWritable
-                          ? t('op.integrationMissingTip')
-                          : t(multiCredentialStore ? 'op.addKeyCredentialTip' : 'op.updateKeyTip')
+                      caps && credentialList.length > 0
+                        ? t('op.credentialManage')
+                        : !keyWritable
+                            ? t('op.integrationMissingTip')
+                            : t(multiCredentialStore ? 'op.addKeyCredentialTip' : 'op.updateKeyTip')
                     }
-                    onClick={() => setAddCredential({ id: p.id, name: p.name ?? p.id, ...(webLoginByProvider.get(p.id) ?? {}) })}
+                    onClick={() =>
+                      caps && credentialList.length > 0
+                        ? setZoomProviderId(p.id)
+                        : setAddCredential({ id: p.id, name: p.name ?? p.id, ...(webLoginByProvider.get(p.id) ?? {}) })
+                    }
                   >
-                    {multiCredentialStore ? <Plus size={12} /> : <Key size={12} />}
-                    <span>{t(multiCredentialStore ? 'op.addKeyCredential' : 'op.updateKey')}</span>
+                    <Key size={12} />
+                    <span className="provider-card-label-short">{t('op.actCredential')}</span>
+                    <span className="provider-card-label-long">
+                      {caps && credentialList.length > 0
+                        ? t('op.credentialManage')
+                        : t(multiCredentialStore ? 'op.addKeyCredential' : 'op.updateKey')}
+                    </span>
                   </button>
                   )}
                     <button
@@ -3144,7 +3121,8 @@ export const ProvidersPage: React.FC = () => {
                       onClick={() => testOne({ key: p.id, providerId: p.id })}
                     >
                       {testingIds.has(p.id) ? <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={12} />}
-                      {!testingIds.has(p.id) && <span>{t('op.testBtn')}</span>}
+                      <span className="provider-card-label-short">{t('op.actTest')}</span>
+                      <span className="provider-card-label-long">{t('op.testBtn')}</span>
                     </button>
                     <button
                       className="btn btn-sm"
@@ -3154,46 +3132,45 @@ export const ProvidersPage: React.FC = () => {
                       onClick={() => setModelsPanelId(p.id)}
                     >
                       <Cpu size={12} />
-                      <span>{t('op.pmManage')}</span>
-                  </button>
-                </div>
-                {/* Provider utilities: edit def-node, takedown toggle,
-                    delete. */}
-                <div className="provider-card-utils">
-                    {p.defNode && (
+                      <span className="provider-card-label-short">{t('op.actModels')}</span>
+                      <span className="provider-card-label-long">{t('op.pmManage')}</span>
+                    </button>
+                    <span className="provider-card-utils">
+                      {p.defNode && (
+                        <button
+                          className="btn btn-sm provider-card-util"
+                          disabled={busy}
+                          title={t('op.editDefTitle')}
+                          aria-label={t('op.editDefTitle')}
+                          onClick={() => openDefEdit(p)}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
                       <button
-                        className="btn btn-sm"
-                        style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 6px', height: 24, minHeight: 24, color: 'var(--text-dim)' }}
-                        disabled={busy}
-                        title={t('op.editDefTitle')}
-                        aria-label={t('op.editDefTitle')}
-                        onClick={() => openDefEdit(p)}
+                        className="btn btn-sm provider-card-util"
+                        style={p.disabled ? { color: 'var(--accent-emerald)' } : undefined}
+                        disabled={busy || testingIds.size > 0 || testAll.running}
+                        title={t(p.disabled ? 'op.providerEnable' : 'op.providerDisable')}
+                        aria-label={t(p.disabled ? 'op.providerEnable' : 'op.providerDisable')}
+                        onClick={() => handleToggleProviderDisabled(p)}
                       >
-                        <Pencil size={12} />
+                        {p.disabled ? <Power size={13} /> : <PowerOff size={13} />}
                       </button>
-                    )}
-                    <button
-                      className="btn btn-sm"
-                      style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 6px', height: 24, minHeight: 24, color: p.disabled ? 'var(--accent-emerald)' : 'var(--text-dim)' }}
-                      disabled={busy || testingIds.size > 0 || testAll.running}
-                      title={t(p.disabled ? 'op.providerEnable' : 'op.providerDisable')}
-                      aria-label={t(p.disabled ? 'op.providerEnable' : 'op.providerDisable')}
-                      onClick={() => handleToggleProviderDisabled(p)}
-                    >
-                      {p.disabled ? <Power size={12} /> : <PowerOff size={12} />}
-                    </button>
-                    <button
-                      className="btn btn-sm"
-                      style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 6px', height: 24, minHeight: 24, color: 'var(--accent-rose)' }}
-                      disabled={busy || testingIds.size > 0 || testAll.running}
-                      title={t('op.deleteBtn')}
-                      aria-label={t('op.deleteBtn')}
-                      onClick={() => handleDelete(p)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-              </ProviderCardFooter>
+                      <button
+                        className="btn btn-sm provider-card-util"
+                        style={{ color: 'var(--accent-rose)' }}
+                        disabled={busy || testingIds.size > 0 || testAll.running}
+                        title={t('op.deleteBtn')}
+                        aria-label={t('op.deleteBtn')}
+                        onClick={() => handleDelete(p)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </span>
+                </div>
+              </div>
+              </div>
 
               {modelsPanelId === p.id && (
                 <ProviderModelsDialog
@@ -3289,7 +3266,7 @@ export const ProvidersPage: React.FC = () => {
             the page's tabs (3 cards per row on a wide screen, floor 280px).
             auto-fill keeps empty tracks, so few-card results don't stretch. */}
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(max(280px, calc((100% - 20px) / 3)), 1fr))', gap: '10px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(max(280px, calc((100% - 20px) / 3)), 1fr))', gridAutoRows: '1fr', gap: '10px' }}>
           {pagedCatalog.map(c => {
             // badge = HAS A CREDENTIAL — a merely-defined provider (plugin preset
             // awaiting its key) must not read as already connected

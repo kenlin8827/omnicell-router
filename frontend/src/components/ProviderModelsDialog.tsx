@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Trash2, Download, Eye, EyeOff, Pencil, Check, X, Eraser, Loader2, AudioLines, Video, Thermometer, Wand2, Zap, Search, ListChecks, ArrowUp, ArrowDown } from 'lucide-react';
+import { Plus, Trash2, Download, Eye, EyeOff, Pencil, Check, X, Eraser, Loader2, AudioLines, Video, Thermometer, Wand2, Zap, Search, ArrowUp, ArrowDown } from 'lucide-react';
 import { opencodeApi, type OpenCodeModelView, type CredentialHealth } from '../lib/api';
 import { matchCatalogModel, catalogAutofillPatch, detectEffortLevel } from '../lib/catalogAutofill';
 import { effortOptionList } from '../lib/effort';
@@ -228,13 +228,15 @@ export const ProviderModelsDialog: React.FC<{
 
   const [pattern, setPattern] = useState('');
   const [filter, setFilter] = useState('');
+  /** Pull picker: opened by the section's pull button, filled by a dry-run
+   *  listing. The listing is only the pullable DELTA (existing definitions
+   *  never appear), so every row starts checked — the dialog + confirm is the
+   *  review gate, not the checkbox layer. */
+  const [pullOpen, setPullOpen] = useState(false);
   const [preview, setPreview] = useState<PullPreview | null>(null);
-  /** Pull-preview click-to-select: ids the operator pinned from the preview
-   *  chips; a non-empty set turns the "pull selected" action on (ids-filtered
-   *  pull — the glob pattern is bypassed entirely). */
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<{ mode: 'add' | 'edit'; data: ModelFormState } | null>(null);
-  const [hover, setHover] = useState<{ row: ModelRow; top: number; left: number } | null>(null);
+  const [hover, setHover] = useState<{ row: ModelRow; top: number; left: number; width: number } | null>(null);
   /** Probe credential pin — '' = let the gateway pick (default credential).
    *  Only enabled + routable rows are offered: a disabled credential is out of
    *  service, so probing with it would report a failure routing never produces. */
@@ -526,16 +528,32 @@ export const ProviderModelsDialog: React.FC<{
     });
   };
 
-  const handlePreview = () =>
-    run('preview', async () => {
+  /** Open the pull picker: fetch the pullable delta first and only open the
+   *  dialog when there is something to choose. An empty catalog (or a delta
+   *  that is entirely already defined) answers with a toast instead of an
+   *  empty popup. The listing starts fully checked; confirm reviews it. */
+  const openPull = async () => {
+    setPreview(null);
+    setSelected(new Set());
+    setPending('preview');
+    try {
       const res = await opencodeApi.pullProviderModels(providerId, { pattern: pattern.trim() || undefined, dryRun: true });
-      setPreview({
-        matched: res.matched || 0,
-        pullable: res.pullable || 0,
-        models: (res.models as OpenCodeModelView[]) || [],
-      });
-      setSelected(new Set()); // a fresh preview invalidates stale selections
-    });
+      const models = (res.models as OpenCodeModelView[]) || [];
+      if (models.length === 0) {
+        if (res.hint === 'not-in-catalog') toast.error(t('op.pmNotInCatalog'));
+        else if ((res.matched || 0) === 0) toast.info(t('op.pmNoMatch'));
+        else toast.info(t('op.pmMatched', { matched: res.matched || 0, pullable: res.pullable || 0 }));
+        return;
+      }
+      setPreview({ matched: res.matched || 0, pullable: res.pullable || 0, models });
+      setSelected(new Set(models.map((m) => m.id)));
+      setPullOpen(true);
+    } catch (err: any) {
+      toast.error(apiErrorText(err, providerId, t));
+    } finally {
+      setPending(null);
+    }
+  };
 
   const toggleSelected = (id: string) =>
     setSelected((prev) => {
@@ -545,28 +563,21 @@ export const ProviderModelsDialog: React.FC<{
       return next;
     });
 
-  /** Pull ONLY the chips selected in the preview — one request, backend
-   *  filters by explicit ids (pattern is bypassed). */
+  /** The listing starts fully checked; toggling off clears every box at once. */
+  const allSelected = !!preview && preview.models.length > 0 && selected.size === preview.models.length;
+  const toggleAll = () =>
+    setSelected(allSelected ? new Set() : new Set((preview?.models ?? []).map((m) => m.id)));
+
+  /** Pull ONLY the checked ids — the backend filters by explicit ids, so the
+   *  pattern can never widen the write behind the operator's back. */
   const handlePullSelected = () =>
     run('pull', async () => {
       const res = await opencodeApi.pullProviderModels(providerId, { ids: [...selected] });
       const pulled = (res.models as string[])?.length || 0;
       toast.success(t('op.pmPulled', { n: pulled, s: res.skipped || 0 }));
+      setPullOpen(false);
       setPreview(null);
       setSelected(new Set());
-      await refreshAll();
-    });
-
-  const handlePull = () =>
-    run('pull', async () => {
-      const res = await opencodeApi.pullProviderModels(providerId, { pattern: pattern.trim() || undefined });
-      const pulled = (res.models as string[])?.length || 0;
-      if (res.hint === 'not-in-catalog' && pulled === 0) {
-        toast.error(t('op.pmNotInCatalog'));
-        return;
-      }
-      toast.success(t('op.pmPulled', { n: pulled, s: res.skipped || 0 }));
-      setPreview(null);
       await refreshAll();
     });
 
@@ -652,15 +663,15 @@ export const ProviderModelsDialog: React.FC<{
   const showHoverCard = (row: ModelRow, e: React.MouseEvent) => {
     if (form) return;
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const cardWidth = 320;
-    const left = rect.right + 10 + cardWidth > window.innerWidth ? rect.left - cardWidth - 10 : rect.right + 10;
-    setHover({ row, top: Math.max(8, Math.min(rect.top, window.innerHeight - 300)), left });
+    const width = Math.min(320, window.innerWidth - 16);
+    const beside = rect.right + 10 + width <= window.innerWidth - 8
+      ? rect.right + 10
+      : rect.left - width - 10;
+    const left = Math.max(8, Math.min(beside, window.innerWidth - width - 8));
+    setHover({ row, top: Math.max(8, Math.min(rect.top, window.innerHeight - 300)), left, width });
   };
 
   const spin: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
-  /** Active = preview chips are selected; the single pull button then targets
-   *  exactly those ids (pattern bypassed) and relabels accordingly. */
-  const pullArmed = selected.size > 0;
 
   const modalityChecks = (
     key: 'inputMod' | 'outputMod'
@@ -690,6 +701,9 @@ export const ProviderModelsDialog: React.FC<{
   // Close on backdrop click only when BOTH press and release happen on the
   // overlay itself (shared guard: useBackdropDismiss).
   const backdrop = useBackdropDismiss(onClose);
+  // The pull picker is its own overlay with its own guard — dismissing it
+  // abandons the selection and never touches the managed model list.
+  const pullBackdrop = useBackdropDismiss(() => setPullOpen(false));
   // The nested add/edit form is a SECOND overlay with its OWN active state — it
   // must not share the parent's guard, and a text-selection drag that starts
   // inside a field and ends on the scrim must not throw away the in-progress
@@ -814,7 +828,7 @@ export const ProviderModelsDialog: React.FC<{
             onClick={openAdd}
           >
             <Plus size={11} />
-            <span>{t('op.pmAdd')}</span>
+            <span>{t('op.pmAddModel')}</span>
           </button>
         </div>
 
@@ -975,40 +989,14 @@ export const ProviderModelsDialog: React.FC<{
           </div>
         )}
 
-        {/* ---- Catalog pull section: the glob workflow (pattern → preview →
-             pull) is one scoped task, boxed and labeled apart from the managed
-             list; clear sits right-aligned so the destructive action never
-             sits next to pull by reflex. ---- */}
+        {/* ---- Catalog pull section: pattern narrows what the picker offers;
+             the pull button NEVER writes anything by itself — it opens a
+             checkbox dialog (the pullable delta preselected) and only the
+             checked ids are added. Clear sits right-aligned so the destructive
+             action never sits next to pull by reflex. ---- */}
         <div style={{ border: '1px solid var(--divider)', borderRadius: 8, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 8, flexShrink: 0 }}>
-          <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}>{t('op.pmPullSection')}</span>
-          <input
-            className="input"
-            style={{ fontSize: 'var(--text-sm)', width: '100%' }}
-            placeholder={t('op.pmPatternShort')}
-            title={t('op.pmPattern')}
-            value={pattern}
-            onChange={(e) => { setPattern(e.target.value); setPreview(null); setSelected(new Set()); }}
-          />
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <button className="btn btn-sm" disabled={busy} onClick={handlePreview} title={t('op.pmPreview')}>
-              {pending === 'preview' ? <Loader2 size={11} style={spin} /> : <ListChecks size={11} />}
-              <span>{t('op.pmPreview')}</span>
-            </button>
-            <button
-              className="btn btn-sm btn-primary"
-              disabled={busy}
-              onClick={pullArmed ? handlePullSelected : handlePull}
-              title={pullArmed ? t('op.pmSelectTip') : t('op.pmPull')}
-            >
-              {pending === 'pull' ? <Loader2 size={11} style={spin} /> : <Download size={11} />}
-              <span>
-                {pending === 'pull'
-                  ? t('common.loading')
-                  : pullArmed
-                    ? t('op.pmPullSelected', { n: selected.size })
-                    : t('op.pmPull')}
-              </span>
-            </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}>{t('op.pmPullSection')}</span>
             <div style={{ flex: 1 }} />
             <button
               className="btn btn-sm"
@@ -1021,47 +1009,31 @@ export const ProviderModelsDialog: React.FC<{
               <span>{t('op.pmDeleteFailed')}</span>
               {failedIds.length > 0 && <span style={{ opacity: 0.7 }}>&nbsp;{failedIds.length}</span>}
             </button>
-            <button className="btn btn-sm" style={{ color: 'var(--accent-rose)' }} disabled={busy || rows.length === 0} onClick={handleClear} title={t('op.pmClear')}>
+            <button className="btn btn-sm" style={{ color: 'var(--accent-rose)' }} disabled={busy || rows.length === 0} onClick={handleClear} title={pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}>
               {pending === 'clear' ? <Loader2 size={11} style={spin} /> : <Eraser size={11} />}
-              <span>{t('op.pmClear')}</span>
+              <span>{pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}</span>
             </button>
           </div>
-
-          {preview && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', padding: '6px 8px', borderRadius: 6, background: 'var(--well-bg)' }}>
-              <div style={{ marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span>
-                  {t('op.pmMatched', { matched: preview.matched, pullable: preview.pullable })}
-                </span>
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxHeight: 90, overflowY: 'auto' }}>
-                {preview.models.map((m) => {
-                  const on = selected.has(m.id);
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      title={t('op.pmSelectTip')}
-                      aria-pressed={on}
-                      onClick={() => toggleSelected(m.id)}
-                      style={{
-                        fontFamily: FONT_MONO,
-                        fontSize: 'var(--text-2xs)',
-                        padding: '1px 6px',
-                        borderRadius: 4,
-                        cursor: 'pointer',
-                        border: `1px solid ${on ? 'var(--accent)' : 'transparent'}`,
-                        color: on ? 'var(--accent)' : 'inherit',
-                        background: on ? 'color-mix(in srgb, var(--accent) 14%, transparent)' : 'var(--chip-bg)',
-                      }}
-                    >
-                      {m.id}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              className="input"
+              style={{ fontSize: 'var(--text-sm)', flex: 1, minWidth: 0 }}
+              placeholder={t('op.pmPatternShort')}
+              title={t('op.pmPattern')}
+              value={pattern}
+              onChange={(e) => setPattern(e.target.value)}
+            />
+            <button
+              className="btn btn-primary"
+              style={{ flexShrink: 0, minWidth: 96, justifyContent: 'center', fontSize: 'var(--text-sm)' }}
+              disabled={busy}
+              onClick={() => void openPull()}
+              title={t('op.pmPullModels')}
+            >
+              {pending === 'preview' || pending === 'pull' ? <Loader2 size={11} style={spin} /> : <Download size={11} />}
+              <span>{t('op.pmPullModels')}</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1073,7 +1045,7 @@ export const ProviderModelsDialog: React.FC<{
             top: hover.top,
             left: hover.left,
             zIndex: 220,
-            width: 320,
+            width: hover.width,
             maxHeight: 300,
             overflowY: 'auto',
             padding: '12px 14px',
@@ -1140,6 +1112,71 @@ export const ProviderModelsDialog: React.FC<{
           })()}
         </div>,
         document.body
+      )}
+
+      {/* ---- Pull picker dialog: the pullable delta starts fully checked; the
+           confirm step is the review gate and writes only the checked ids. ---- */}
+      {pullOpen && (
+        <div {...pullBackdrop} style={formOverlayStyle(blur)}>
+          <div className="card" onClick={(e) => e.stopPropagation()} style={{ ...formDialogStyle, maxWidth: 620 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Download size={13} />
+              <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{t('op.pmPullSection')}</span>
+              <span style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO, color: 'var(--accent)' }}>{providerName || providerId}</span>
+              <button
+                className="btn btn-sm"
+                style={{ marginLeft: 'auto', padding: '3px 6px' }}
+                disabled={pending === 'pull'}
+                onClick={() => setPullOpen(false)}
+              >
+                <X size={12} />
+              </button>
+            </div>
+            {preview && (
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {t('op.pmMatched', { matched: preview.matched, pullable: preview.pullable })}
+              </span>
+            )}
+            <div style={formBodyStyle}>
+              <div className="list-group" style={{ flex: 1, minHeight: 120, maxHeight: 360, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+                {(preview?.models ?? []).map((m) => (
+                  <label key={m.id} className="list-row" style={{ ...rowStyle, cursor: 'pointer', gap: 8 }}>
+                    <input type="checkbox" checked={selected.has(m.id)} onChange={() => toggleSelected(m.id)} />
+                    <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-semibold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.id}</span>
+                    {m.name && m.name !== m.id && (
+                      <span style={{ color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.name}</span>
+                    )}
+                    {m.limit?.context ? (
+                      <span style={{ fontFamily: FONT_MONO, color: 'var(--text-dim)', marginLeft: 'auto' }}>{fmtContext(m.limit.context)}</span>
+                    ) : null}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div style={formFooterStyle}>
+              {preview && preview.models.length > 0 && (
+                <>
+                  <button
+                    className="btn btn-sm"
+                    style={{ alignSelf: 'center' }}
+                    disabled={busy}
+                    onClick={toggleAll}
+                  >
+                    {allSelected ? t('op.pmDeselectAll') : t('op.pmSelectAll')}
+                  </button>
+                  <div style={{ flex: 1 }} />
+                </>
+              )}
+              <button className="btn" disabled={pending === 'pull'} onClick={() => setPullOpen(false)}>
+                {t('common.cancel')}
+              </button>
+              <button className="btn btn-primary" disabled={busy || selected.size === 0} onClick={handlePullSelected}>
+                {pending === 'pull' ? <Loader2 size={12} style={spin} /> : <Download size={12} />}
+                <span>{t('op.pmPullSelected', { n: selected.size })}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ---- Nested add/edit form dialog (opencode v2 model editor) ---- */}

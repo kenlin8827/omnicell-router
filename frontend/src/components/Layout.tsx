@@ -65,9 +65,9 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   { id: 'grp-upstream', headingKey: 'nav.grpUpstream', shortKey: 'nav.shortUpstream', icon: Server, items: [
     { to: '/providers', labelKey: 'nav.providers', icon: Plug },
     { to: '/models', labelKey: 'nav.models', icon: Cpu },
-    { to: '/catalog', labelKey: 'nav.catalogSources', icon: CloudDownload },
     { to: '/proxy/egress-patterns', labelKey: 'nav.proxyPatterns', icon: ListFilter },
     { to: '/token-saver', labelKey: 'nav.tokenSaver', icon: Zap },
+    { to: '/catalog', labelKey: 'nav.catalogSources', icon: CloudDownload },
   ] },
   /** The name-resolution chain, in the order the pipeline walks it (ADR-0003):
    *  combos and tiers are the exact-match stages, auto is the smart cascade,

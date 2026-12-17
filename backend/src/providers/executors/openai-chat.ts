@@ -12,6 +12,13 @@ import {
   DEFAULT_STREAM_TIMEOUT_MS,
 } from '../../config/defaults.js';
 
+/** OpenAI's newer series (o1/o3/o4/gpt-5) rejects `max_tokens`; an explicit
+ *  per-model override wins, otherwise the family is sniffed from the upstream id.
+ *  Shared with the connectivity probe so a probe cannot fail on a parameter the
+ *  gateway itself would have sent correctly. */
+export const usesMaxCompletionTokensParam = (upstreamModel: string, explicit?: boolean): boolean =>
+  explicit ?? /(?:^|\/)(?:o1|o3|o4|gpt-5)(?:$|[-_.:])/i.test(upstreamModel);
+
 export class OpenAIChatProvider implements LLMProvider {
   public name: string;
   private config: ProviderConfig;
@@ -42,9 +49,7 @@ export class OpenAIChatProvider implements LLMProvider {
     const chat = irToChatRequest(request, model.upstreamModel, { carrierExtensions: false, compatibility: compat });
     if (model.temperature === false) delete chat.temperature;
     if (!stream) delete chat.stream_options;
-    const useMaxCompletionTokens =
-      model.usesMaxCompletionTokens ??
-      /(?:^|\/)(?:o1|o3|o4|gpt-5)(?:$|[-_.:])/i.test(model.upstreamModel);
+    const useMaxCompletionTokens = usesMaxCompletionTokensParam(model.upstreamModel, model.usesMaxCompletionTokens);
     const out: Record<string, unknown> = {
       ...chat,
       model: model.upstreamModel,

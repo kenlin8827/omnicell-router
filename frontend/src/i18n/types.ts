@@ -692,6 +692,10 @@ export interface TranslationDict {
     updateKeyTip: string;
     keyAlreadyExists: string;
     deleteBtn: string;
+    /** Provider-card action labels: icon + short text; tooltips keep the long verb keys. */
+    actCredential: string;
+    actModels: string;
+    actTest: string;
     deleteConfirm: string;
     deletePurge: string;
     deleteConfirmCredOnly: string;
@@ -896,6 +900,7 @@ export interface TranslationDict {
     pmBodyInvalid: string;
     pmModelNotFound: string;
     pmAdd: string;
+    pmAddModel: string;
     pmRemoveVariant: string;
     pmModalities: string;
     pmAddTitle: string;
@@ -904,11 +909,12 @@ export interface TranslationDict {
     pmPattern: string;
     pmPatternShort: string;
     pmPullSection: string;
-    pmPreview: string;
-    pmPull: string;
+    pmPullModels: string;
     pmPullSelected: string;
-    pmSelectTip: string;
-    pmClear: string;
+    pmSelectAll: string;
+    pmDeselectAll: string;
+    pmClearAll: string;
+    pmClearPattern: string;
     pmDeleteFailed: string;
     pmDeleteFailedConfirm: string;
     pmDeleteFailedNone: string;
