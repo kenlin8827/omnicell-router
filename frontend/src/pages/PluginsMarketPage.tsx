@@ -133,7 +133,7 @@ const CARD: React.CSSProperties = {
 };
 const CARD_HEAD: React.CSSProperties = {
   display: 'flex',
-  // CENTER, not `flex-start`: the logo (40px) and the name/meta stack are
+  // CENTER, not `flex-start`: the logo (48px) and the name/meta stack are
   // different heights, so top-aligning them left the pair hanging below the
   // header's own centre line. Centering puts the mark and the text on one
   // optical line, which is what a card header is read as.
@@ -182,7 +182,7 @@ const REGISTRY_SAMPLE = `export const plugins = [
 ];`;
 
 /** A card's brand plate: the cached upstream logo, or the package's initial. */
-const MarketLogo: React.FC<{ row: PluginMarketRow; size?: number }> = ({ row, size = 44 }) => {
+const MarketLogo: React.FC<{ row: PluginMarketRow; size?: number }> = ({ row, size = 48 }) => {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [row.key, row.logo]);
   const chip = logoPlateStyle(size);
@@ -912,7 +912,7 @@ export function PluginsMarketPage(): React.ReactElement {
                         to appear twice, once beside the stars and once in the
                         id line, in two different formats. */}
                     <div style={CARD_HEAD}>
-                      <MarketLogo row={row} size={40} />
+                      <MarketLogo row={row} size={48} />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                           <span style={{ fontWeight: 'var(--font-semibold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
