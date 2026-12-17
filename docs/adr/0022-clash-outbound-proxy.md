@@ -32,8 +32,11 @@ record only changes which endpoint "the outbound proxy" is.
 
 - `manual` (default, and the value used when `mode` is absent or unknown) —
   the endpoint is `proxy.url`, exactly as before.
-- `mihomo` — the endpoint is `http://127.0.0.1:<proxy.mihomo.mixedPort>`
-  (default mixed port 7890). `proxy.url` is ignored.
+- `mihomo` — the endpoint is a credentialed loopback URL on
+  `proxy.mihomo.mixedPort` (default mixed port 7890); `proxy.url` is
+  ignored. The mixed port is sealed with an `authentication` credential derived
+  from `controllerSecret`, so only gateway dials and clients holding that
+  credential can use it (see the sealing amendment below).
 
 `includes`, `excludes`, and the loopback bypass apply in both modes, in the
 same order. Loopback includes the external controller, so controller calls
@@ -44,8 +47,9 @@ consult the include/exclude lists.
 `proxy.enabled` remains the master switch — for OUTBOUND traffic. Whether the
 sidecar runs is a separate axis: `proxy.mihomo.autoStart` decides whether the
 process should exist. The core can therefore keep running while outbound goes
-direct (subscriptions refresh, nodes stay probed, its mixed port stays usable by
-other clients), and it can be stopped while `mode: mihomo` stays configured.
+direct (subscriptions refresh, nodes stay probed, its mixed port stays sealed
+behind the derived credential and is never a client-facing proxy entry), and it
+can be stopped while `mode: mihomo` stays configured.
 
 > **Amendment — run policy split.** Earlier revisions ran the sidecar only when
 > `enabled` was true and `mode` was `mihomo`. That conflated two questions —
@@ -675,14 +679,15 @@ set — that shape predates `mode` and still asks for the core.
   an ancient date, so it must never reach a rendered label.
   The gateway serves a PAC document itself (`GET /proxy.pac`, outside `/api`,
   whitelisted in the auth preHandler — it is one generated script with no
-  secret in it). It is built from the LIVE config on every fetch, so the mixed
-  port in the console is the single source of truth, and it carries the
-  direct-bypass list a bare host:port cannot: loopback, link-local, private
-  (RFC1918, CGNAT 100.64/10) and mDNS names answer `DIRECT`, everything else
-  answers `PROXY 127.0.0.1:<mixedPort>` — with no `DIRECT` fallback for proxied
-  hosts, because a dead core must fail loudly instead of silently leaking
-  traffic around the tunnel. `proxy.includes` / `proxy.excludes` are NOT
-  mirrored into it: they match provider/model names, not hosts. The console's
+  secret in it). It is built from the LIVE config on every fetch and points
+  clients at the inbound ingress proxy port, the single machine-wide entry,
+  so the direct-bypass list it carries is the ingress one: loopback and the
+  literal `egress: direct` rows answer `DIRECT`, everything else answers
+  `PROXY 127.0.0.1:<ingressPort>`, which then follows the ingress rule table
+  and its egress decision. It never advertises the outbound core's mixed port,
+  and serving it does not require the core to be running. `proxy.includes` /
+  `proxy.excludes` are NOT mirrored into it: they match provider/model names,
+  not hosts. The console's
   proxy-patterns page offers a multi-select quick-add dialog of provider-level
   patterns derived from the LIVE connected provider ids (`<provider>/*`). The
   dialog only APPENDS the ticked rows — it never rewrites rules the operator
@@ -902,7 +907,7 @@ set — that shape predates `mode` and still asks for the core.
 > route), and so switching never erases the other route's result. There is
 > deliberately no third "through Clash's DIRECT" mode, and no operator gate:
 > the machine route answers a question that is meaningful in every state. When
-> Clash itself holds the OS system proxy, the machine route necessarily shares
+> Global Proxy holds the OS system proxy, the machine route necessarily shares
 > the node path — the tab says so in an amber note, so the pair reads as a
 > full-machine-path cross-check rather than a node-independent baseline.
 
@@ -930,20 +935,36 @@ set — that shape predates `mode` and still asks for the core.
 > i18n keys, the `/proxy/clash` route, the `proxy.mihomo` config key and the
 > binary name did not move.
 
-> **Amendment — the OS proxy target lives on ONE System Proxy page.** The Clash
-> panel no longer hosts "Use as the system proxy": assigning the OS pointer
-> (enabling or switching between the inbound ingress proxy and the mixed port)
-> belongs to a dedicated System Proxy page in the Proxy group, which renders
-> both targets side by side through the SAME ownership module the inbound card
-> uses (ADR-0018 amendment — one snapshot slot, target switch that keeps the
-> pre-OCR payload, restore returns the pre-OCR settings). The action is
-> immediate and deliberately outside any tab's config save; enabling the Clash
-> target is gated on a running core, and the page warns when the core is
-> stopped while it owns the OS proxy. Every other surface keeps only status:
-> the inbound card (and its setup wizard), the Clash panel and
-> the outbound page show the owner, the bypass / env copy and a restore action,
-> each linking to the System Proxy page
-> (`/proxy/system?target=forward|clash`) for enable and switch.
+> **Amendment — Global Proxy lives on ONE page and has ONE OCR target.** The
+> Clash panel no longer hosts "Use as the system proxy": assigning the OS
+> pointer belongs to the dedicated Global Proxy page (`/proxy/global`, first in
+> the Proxy group), and that pointer always targets the inbound ingress proxy
+> (ADR-0018 amendment — one snapshot slot, retired snapshot cleanup, restore
+> returns the pre-OCR settings). Global Proxy uses the OS system proxy as its
+> capture mode. The outbound core's mixed port is never offered as a
+> system-proxy or PAC target, so other machine applications that honour the
+> OS proxy still enter through the ingress rule table and ride the outbound
+> egress per its rules. The action is immediate and deliberately outside any
+> tab's config save, and enabling is gated on the ingress proxy being enabled
+> and running. Every other surface keeps only status: the inbound card (and its
+> setup wizard), the Clash panel and the outbound page show state, the
+> bypass / env copy and a restore action, each linking to the Global Proxy page
+> (`/proxy/global`).
+
+> **Amendment — the mixed port is sealed.** The generated mihomo config carries
+> an `authentication` entry derived from the persisted `controllerSecret`
+> (`ocr:` plus a SHA-256 digest of the secret with a fixed domain separator), so
+> the loopback mixed port refuses uncredentialed HTTP and CONNECT clients.
+> Gateway dials compose the credentialed URL from the same helper — outbound
+> egress, controller-independent node probes, and geo sync over the node route —
+> while the redacted origin shown to the operator stays userinfo-free. The
+> secret is still generated once and persisted in `proxy.mihomo.controllerSecret`;
+> no new stored credential is introduced. After lazy secret creation the
+> sidecar refreshes the runtime config snapshot so dials carry the credential
+> before any request is routed. This closes the direct mixed-port entry the
+> retired system-proxy target and PAC used to advertise: every external client
+> enters through the ingress proxy, where the rule table decides interception
+> and egress.
 
 > **Amendment — geo data syncs on the operator's word, over an egress the operator
 > chooses.** The install is explicit, so updates are too: nothing refetches the
@@ -1149,3 +1170,26 @@ set — that shape predates `mode` and still asks for the core.
 > every catalog engine's table (bounded cache, short failure backoff) to adopt
 > the model's recipe, so Pause/Resume appears regardless of which tab or engine
 > is open.
+
+> **Amendment — the Clash Panel folds into the Outbound Proxy page, below the mode selector.**
+> `/proxy/clash` is retired as a standalone page: the former Clash page is now
+> `frontend/src/pages/proxy/ClashPanel.tsx` (`ClashPanel`), an independent
+> component with its own `proxy.mihomo` draft, dirty key and merge-on-write save
+> (it still owns only the `mihomo` slice of the shared `proxy:` section, so it
+> remains maintainable and testable on its own). `EgressPage` is ONE page-level
+> card filling the page: a single toolbar line holds the master enable switch
+> and the separate mode selector (`Manual proxy URL` / `Built-in Clash`); both
+> commit immediately via merge-on-write (the manual mode's Save button sits
+> inside the URL form below, since only the typed URL is a draft); the mode
+> picks the panel below — the URL form for
+> `manual`, or `ClashPanel` for `mihomo` embedded inside the same card and
+> stretched to fill the remaining height, keeping its own internal layout.
+> Visibility follows the selected mode, and the core lifecycle stays
+> independent of the outbound mode, as above. The effective mode is passed
+> down as a `mode` prop so status
+> polling and the auto-start default follow the selector on screen rather than
+> a stale config snapshot. There is no second tab level: one mode selector at
+> the top, one panel below. `/proxy/clash` — plus the retired aliases
+> `/proxy-clash` and `/proxy-mihomo` — now redirect to `/proxy/egress`; the
+> Proxy nav group lists a single Outbound Proxy entry. This supersedes the
+> earlier wording that placed the Clash Panel on its own page or a second tab.

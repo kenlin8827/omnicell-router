@@ -342,9 +342,9 @@ surface, not a partial sweep:
 | `isOutboundProxyEnabled()` | `isEgressProxyEnabled()` |
 | `ForwardProxy*` types / `DEFAULT_FORWARD_PROXY_*` / `FORWARD_PROXY_*` | `IngressProxy*` / `DEFAULT_INGRESS_PROXY_*` / `INGRESS_PROXY_*` |
 | `liveForwardProxy` / `setLiveForwardProxy` | `liveIngressProxy` / `setLiveIngressProxy` |
-| `/api/admin/forward-proxy/*`, `/api/admin/system-proxy/*`, `/api/admin/ingress-proxy-log/*` | `/api/admin/proxy/ingress/*`, `/api/admin/proxy/system/*`, `/api/admin/proxy/ingress/log/*` |
-| pages `/proxy-access`, `/proxy-log`, `/proxy-upstream`, `/proxy-patterns`, `/proxy-mihomo` | `/proxy/ingress`, `/proxy/ingress-log`, `/proxy/egress`, `/proxy/egress-patterns`, `/proxy/clash` (old paths redirect) |
-| components `ProxyAccessPage`, `ProxyLogPage`, `ProxyPatternsPage`, `ProxyPage`, `MihomoPage`, `SystemProxyPage` | `pages/proxy/{IngressPage, IngressLogPage, EgressPatternsPage, EgressPage, ClashPage, SystemPage}` |
+| `/api/admin/forward-proxy/*`, `/api/admin/system-proxy/*`, `/api/admin/ingress-proxy-log/*` | `/api/admin/proxy/ingress/*`, `/api/admin/proxy/global/*`, `/api/admin/proxy/ingress/log/*` |
+| pages `/proxy-access`, `/proxy-log`, `/proxy-upstream`, `/proxy-patterns`, `/proxy-mihomo` | `/proxy/ingress`, `/proxy/ingress-log`, `/proxy/egress`, `/proxy/egress-patterns`, `/proxy/egress` (old paths redirect) |
+| components `ProxyAccessPage`, `ProxyLogPage`, `ProxyPatternsPage`, `ProxyPage`, `MihomoPage`, `SystemProxyPage` | `pages/proxy/{GlobalProxyPage, IngressPage, IngressLogPage, EgressPatternsPage, EgressPage}` plus the embedded `pages/proxy/ClashPanel.tsx` (mounted by `EgressPage` when mode is `mihomo`) |
 | i18n namespace `forwardProxy.*` | `ingressProxy.*` |
 | plugin reason codes `forwardProxyDisabled` / `forwardProxyCaMissing` | `ingressProxyDisabled` / `ingressProxyCaMissing` |
 
@@ -425,13 +425,16 @@ name** — the directory carries it:
 /proxy/ingress-log       pages/proxy/IngressLogPage.tsx        IngressLogPage
 /proxy/egress            pages/proxy/EgressPage.tsx            EgressPage
 /proxy/egress-patterns   pages/proxy/EgressPatternsPage.tsx    EgressPatternsPage
-/proxy/clash             pages/proxy/ClashPage.tsx             ClashPage
-/proxy/system            pages/proxy/SystemPage.tsx            SystemPage
+/proxy/global            pages/proxy/GlobalProxyPage.tsx      GlobalProxyPage
 ```
+
+`/proxy/clash` is retired: it redirects to `/proxy/egress`, where the top mode
+selector picks the panel — `ClashPanel` renders below it while the draft mode is
+`mihomo` (ADR-0022 amendment).
 
 - Families are NESTED under one parent, not flattened into sibling top-level
   segments — both for pages (`/proxy/*`) and for admin APIs
-  (`/api/admin/proxy/{ingress,ingress/log,ingress/ca,mihomo,system}`). The
+  (`/api/admin/proxy/{ingress,ingress/log,ingress/ca,global,mihomo}`). The
   `mihomo` family already lived under `/api/admin/proxy`, so a flat
   `/ingress-proxy` prefix would have been a SECOND spelling for one feature set.
 - Only a family gets a directory. A flat page (`/sessions`) stays

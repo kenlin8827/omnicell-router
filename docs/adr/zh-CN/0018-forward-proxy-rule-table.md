@@ -239,7 +239,7 @@ ingressProxy:
 
 ### 4. `action: proxy` 是主机级、终局的
 
-`action` 通过 `egressEndpointUrl()` 解析代理 URL——只看 `proxy.enabled` 加上实际出站端点（ADR-0022）：`manual` 模式是 `proxy.url`，`proxy.mode` 为 `mihomo` 时是 `http://127.0.0.1:<mixedPort>`。它刻意**不看** `proxy.includes` / `proxy.excludes`：那两张表回答的是「哪个 provider/model」，让 provider 级列表把主机级决策降级成直连，正是这张表要消除的静默谎言。
+`action` 通过 `egressEndpointUrl()` 解析代理 URL——只看 `proxy.enabled` 加上实际出站端点（ADR-0022）：`manual` 模式是 `proxy.url`，`proxy.mode` 为 `mihomo` 时是带派生凭据的回环混合端口 URL（见 ADR-0022 封口修订）。它刻意**不看** `proxy.includes` / `proxy.excludes`：那两张表回答的是「哪个 provider/model」，让 provider 级列表把主机级决策降级成直连，正是这张表要消除的静默谎言。
 
 `proxy.enabled !== true` 时 `proxy` 是**拒绝**而非回退（2026-11-30 修订）：`resolveDialEgress` 返回 `blocked`，每条拨号路径都以 502 + `EGRESS_UNAVAILABLE_MESSAGE` 作答。因为规则表否则会显示一个谎言，这个组合被双重暴露：启动告警 + 控制台横幅。
 
@@ -283,9 +283,11 @@ ingressProxy:
 
 新增行插入在兜底规则**之前**并继承其 `egress`——追加在兜底之后将永不命中，那读起来是「功能坏了」而不是「你放错位置了」。重排用 ↑↓ 按钮而非拖拽：列表在滚动容器里，且必须保持键盘可达。
 
-操作系统的代理集成（`system-proxy.ts`）现在从规则表推导绕过列表：字面（非 glob）的 `egress: direct` 行恰好就是「根本不该发给代理」的主机。`proxy` 行必须到达代理，`reject` 行必须到达代理才能被拒——所以 `reject` 即使 `egress` 是 `direct` 也被排除在绕过列表之外。这也修掉一个旧的不一致——`bypassHosts` 曾被写进 OS 绕过列表，哪怕它的出口是「经代理」。
+操作系统的代理集成（`global-proxy.ts`）现在从规则表推导绕过列表：字面（非 glob）的 `egress: direct` 行恰好就是「根本不该发给代理」的主机。`proxy` 行必须到达代理，`reject` 行必须到达代理才能被拒——所以 `reject` 即使 `egress` 是 `direct` 也被排除在绕过列表之外。这也修掉一个旧的不一致——`bypassHosts` 曾被写进 OS 绕过列表，哪怕它的出口是「经代理」。
 
-> **修订——操作系统代理有两个 OCR 目标，但只有一个 owner。** `system-proxy.ts` 现在可以把系统代理指向入站转发代理（`owner: 'forward'`，默认、也是历史行为）或 Clash 核心的混合端口（`owner: 'clash'`），两个目标都从「代理」分组下**唯一**的「系统代理」页面分配：启用或切换 OS 指针只在这个页面发生，因为切换必须先回答「指向哪个目标」，而分散在各自面板上的开关会互相争抢同一个快照槽。其余表面——入站卡片（及其设置向导）、Clash面板、出站页——只保留状态、绕过 / 环境变量文案与还原动作，并各自链到该页面（`/proxy/system?target=forward|clash`）。快照槽仍然只有一份，且永远保存 OCR 之前的原始状态：首次启用记录它；重复启用同一端点只做刷新；切换端点只改写 OS 指针和快照的 `owner`，绝不重读 OS（此刻那里的值是我们写的）。还原永远恢复 OCR 首次接管前的状态，与是哪个目标设置的无关。绕过列表按目标区分，因为两个端点路由方式不同：入站代理对未命中流量做隧道，所以只绕过回环和字面 `direct` 行；Clash 生成的配置以 `MATCH,<group>` 收尾，所以私网 / 链路本地 / CGNAT 段（即 PAC 的直连集合，编码为 WinINET `x.*` 通配或 CIDR）也必须直连。控制台不能隐藏两个后果：Clash 持有系统代理期间没有任何流量进入网关，捕获为空（卡片上明说）；启用以核心应答为前提——把 OS 指向死端口离断网只有一步，核心之后被停止时，会亮出入站卡片同样的还原警告。
+> **修订——全局代理只有一个 OCR 目标：入站转发代理。** 早先的「系统代理」/双目标模型已退役，由独立的全局代理表面取代（`global-proxy.ts`、`/proxy/global`，位于「代理」分组第一项）。它通过系统代理方式接管整机 OS 代理，并唯一指向入站转发代理，也就是整机唯一的入口：机器上任何遵循 OS 代理的应用都会经过入站规则表，并按每行的 `egress` 决策转发，因此这些应用会沿着同一套策略走出站代理，而不是直接接入出站核心的混合端口。控制台、设置向导与 PAC 文档都只公开入站代理；出站核心的混合端口永不再作为系统代理、PAC 或 OS 目标出现，其生成配置携带由控制器密钥派生的认证凭据，未携带凭据的直接接入会被拒绝（ADR-0022）。因此绕过列表只有一份：回环加上字面 `egress: direct` 的行。
+> 专用的「全局代理」页面（`/proxy/global`）以明确的捕获模式选择开场——系统代理或 TUN，且两种模式统一进入同一张入站规则表。TUN 捕获层由出站核心承载（ADR-0022）：生成的核心配置启用 TUN 设备、自动路由与 DNS 劫持到 fake-ip 空间，把捕获的 TCP 流量送入入站代理，拒绝 UDP/443 让 QUIC 客户端回退到 TCP，并通过嗅探 HTTP/TLS 还原主机名。入站代理是 HTTP 代理（TLS 走 CONNECT），因此非 HTTP 的 UDP 及依赖 UDP 的协议不在覆盖范围内。由于 TUN 会捕获整机流量，入站代理自身的 `direct` 出站不能再裸拨目标，否则会被 TUN 再次捕获形成回环：TUN 激活时核心额外生成一个仅监听回环、带凭据（由控制器密钥派生）的 HTTP 监听器，生成规则的第一条让该监听器直达 DIRECT，入站代理的 `direct` 拨号路径改走该监听器作为直通旁路。TUN 激活属于整机级归属：核心必须由网关拉起（已存在的运营者自有核心绝不被重载 TUN，避免网关退出后仍劫持整机），TUN 与系统代理模式互斥（启用 TUN 先还原网关拥有的系统代理快照；启用系统代理或还原会同时解除 TUN），占用标记 `<ocrHome>/ingress-proxy/tun.json`（平台、入站端口、直通旁路端口与监听器名）用于崩溃/重启/入站就绪后的恢复。激活是否成功以核心控制器报告的 TUN 已启用为准，而不是仅凭健康探测；激活失败会把核心回滚到普通配置并清除标记。可用性按平台、核心二进制、权限（管理员 / root；Linux 还需 `/dev/net/tun`）探测：`GET /api/admin/proxy/global` 返回 `tun: { available, reason?, active, configured, ingressPort?, directPort? }`，且仅在可用时把 `'tun'` 放入 `availableModes`。`POST /api/admin/proxy/global/enable` 携带 `{ mode: 'tun' }` 时，前置条件失败返回 409（`ingress-not-running`、`platform-unsupported`、`binary-missing`、`privilege-required`、`driver-missing`、`system-proxy-restore-failed`、`port-alloc-failed`），激活失败返回 500（`tun-start-failed`、`core-start-failed`），未知模式返回 400 `invalid-mode`。控制台据此展示具体不可用原因，且只有后端报告激活时才显示 TUN 已启用。
+> 专用的「全局代理」页面（`/proxy/global`）是启用或还原 OS 指针的唯一表面；其余表面只保留状态、复制与还原动作，并链到该页面。快照槽仍然只有一份，且永远保存 OCR 之前的原始状态：首次启用记录它，重复启用只做刷新，绝不重读 OS（此刻那里的值是我们写的）；入站端口变化时只重写指针，保留 OCR 之前的快照内容。还原永远恢复 OCR 首次接管前的状态。旧「系统代理」模块留下的快照（`system-proxy.json`）作为迁移输入读取；其中 OS 仍指向已退役 Clash 混合端口的快照会在 sidecar 启动时恢复原始设置，而不是改指别处，因为该端口现已封口。启用以入站代理已启用且正在运行为前提——把 OS 指向死端口离断网只有一步。TUN 捕获遵循同样的门控以及上述归属、激活验证与回滚规则。
 
 ## 后果
 

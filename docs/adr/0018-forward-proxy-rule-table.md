@@ -565,8 +565,9 @@ their evidence live there.)*
 
 The `action` resolves the proxy URL through `egressEndpointUrl()` —
 `proxy.enabled` plus the effective outbound endpoint (ADR-0022): `proxy.url`
-in `manual` mode, `http://127.0.0.1:<mixedPort>` when `proxy.mode` is
-`mihomo`. It deliberately does **not** consult
+in `manual` mode, the credentialed loopback mixed-port URL when
+`proxy.mode` is `mihomo` (ADR-0022 sealing amendment). It deliberately does
+**not** consult
 `proxy.includes` / `proxy.excludes`: those lists answer "which provider/model",
 and letting a provider-scoped list downgrade a host-scoped decision to direct is
 exactly the silent lie this table exists to remove.
@@ -694,7 +695,7 @@ broken" rather than "you put it in the wrong place". Reordering is ↑↓ button
 not drag: the list lives in a scrolling container and must stay
 keyboard-reachable.
 
-The OS proxy integration (`system-proxy.ts`) derives its bypass list from the
+The OS proxy integration (`global-proxy.ts`) derives its bypass list from the
 table: literal (non-glob) `egress: direct` rows are exactly the hosts that
 should not be sent to the proxy at all. `proxy` rows must reach the proxy,
 `reject` rows must reach it to be refused — so `reject` is excluded from the
@@ -702,32 +703,70 @@ bypass list even though its `egress` is `direct`. This also
 fixes an old inconsistency — `bypassHosts` used to be written into the OS
 bypass list even when its egress was "via proxy".
 
-> **Amendment — the OS proxy has TWO OCR targets, one owner.** `system-proxy.ts`
-> can now point the OS at either the inbound ingress proxy (`owner: 'forward'`,
-> the default and the historical behaviour) or the Clash core's mixed port
-> (`owner: 'clash'`). Both targets are assigned from ONE dedicated System Proxy
-> page in the Proxy group: that page is the only surface that enables or
-> switches the OS pointer, because a switch has to answer "which target?", and
-> per-panel switches would each be able to claim the single slot. Every other
-> surface — the inbound card (and its setup wizard), the Clash
-> panel, the outbound page — keeps status, bypass / env copy and the restore
-> action, each linking to the System Proxy page
-> (`/proxy/system?target=forward|clash`).
-> The snapshot slot stays SINGLE and always holds the PRE-OCR state: the
-> first enable records it, re-enabling the same endpoint only refreshes, and
-> switching endpoints rewrites the OS pointer plus the snapshot's `owner`
-> without ever re-reading the OS (whose values at that moment are ours).
-> Restore returns what the OS held before OCR first took ownership, whichever
-> target set it. The bypass list is per target, because the endpoints route
-> differently: the inbound proxy tunnels unmatched traffic, so it bypasses only
-> loopback and the literal `direct` rows; the Clash config ends in
-> `MATCH,<group>`, so private / link-local / CGNAT ranges (the PAC's direct set,
-> expressed as WinINET `x.*` wildcards or CIDR) also stay DIRECT. Two
-> consequences the console must not hide: while Clash owns the OS proxy nothing
-> enters the gateway, so capture is empty (the card says so), and enabling is
-> gated on the core answering — pointing the OS at a dead port is one click from
-> a dead network, and a core stopped later raises the same restore warning the
-> inbound card carries.
+> **Amendment — Global Proxy has ONE OCR target: the inbound ingress proxy.**
+> The earlier System Proxy / two-target model is retired and replaced by a
+> dedicated Global Proxy surface (`global-proxy.ts`, `/proxy/global`, the first
+> item in the Proxy group). It captures the machine-wide OS proxy through the
+> system-proxy mode and points it only at the inbound ingress proxy, the single
+> machine-wide entry: any application on the machine that honours the OS proxy
+> traverses the ingress rule table and follows each row's `egress` decision, so
+> those applications ride the outbound proxy through the same policy instead of
+> reaching the outbound core's mixed port directly. The console, the setup
+> wizard and the PAC document all advertise the ingress proxy; the outbound
+> core's mixed port is never offered as a system-proxy, PAC or OS target, and
+> its generated config carries an authentication credential derived from the
+> controller secret so uncredentialed direct access is refused (ADR-0022). The
+> bypass list is therefore one list: loopback plus the literal `egress: direct`
+> rows.
+> The dedicated Global Proxy page (`/proxy/global`) opens with an explicit
+> capture-mode chooser — System proxy or TUN — and both modes feed the same
+> ingress rule table. TUN capture is implemented as a capture layer owned by
+> the outbound core (ADR-0022): the generated core config enables the TUN
+> device with automatic routing and DNS hijack into fake-ip space, sends
+> captured TCP traffic to the ingress proxy, rejects UDP/443 so QUIC clients
+> fall back to TCP, and sniffs HTTP/TLS for host resolution. The ingress proxy
+> is an HTTP proxy (CONNECT for TLS), so non-HTTP UDP and protocols that
+> require UDP are out of scope. Because TUN captures machine traffic, direct
+> egress from the ingress itself would loop back into TUN: while TUN is active
+> the core exposes a sealed loopback-only HTTP listener with a credential
+> derived from its controller secret, the first generated rule sends that
+> listener straight to DIRECT, and the ingress proxy's `direct` dial path uses
+> that listener as a pass-through instead of dialing the destination bare.
+> TUN activation is a machine-wide ownership: it requires a core spawned by
+> the gateway (an adopted operator core is refused, never reloaded with TUN,
+> so gateway exit cannot leave the machine captured), the mode is mutually
+> exclusive with the OS system-proxy mode (enabling TUN first restores a
+> gateway-owned OS snapshot; enabling system proxy or restoring clears TUN),
+> and the marker `<ocrHome>/ingress-proxy/tun.json` (platform, ingress port,
+> direct bypass port and listener name) drives crash/boot/ingress-ready
+> recovery. Activation is confirmed from the core controller reporting TUN
+> enabled, not from health alone; a failed activation rolls the core back to
+> its normal config and clears the marker. Availability is probed from the
+> platform, the core binary, privileges (administrator / root; Linux also
+> needs `/dev/net/tun`): `GET /api/admin/proxy/global` reports
+> `tun: { available, reason?, active, configured, ingressPort?, directPort? }`
+> and includes `'tun'` in `availableModes` only when available. `POST
+> /api/admin/proxy/global/enable` with `{ mode: 'tun' }` answers precondition
+> refusals as 409 (`ingress-not-running`, `platform-unsupported`,
+> `binary-missing`, `privilege-required`, `driver-missing`,
+> `system-proxy-restore-failed`, `port-alloc-failed`) and activation failures
+> as 500 (`tun-start-failed`, `core-start-failed`); an unknown mode is 400
+> `invalid-mode`. The console renders the concrete reason and never implies
+> TUN is active unless the backend reports it active.
+> The dedicated Global Proxy page (`/proxy/global`) is the only surface that
+> enables or restores the OS pointer; every other surface keeps status, copy
+> and restore and links to that page. The snapshot slot stays SINGLE and always
+> holds the PRE-OCR state: the first enable records it and re-enabling only
+> refreshes, without re-reading the OS (whose values at that moment are ours);
+> repointing after an ingress port change rewrites the pointer while keeping
+> the pre-OCR payload. Restore returns what the OS held before OCR first took
+> ownership. Snapshots left by the retired System Proxy module
+> (`system-proxy.json`) are read as migration input; one whose OS pointer still
+> targets the retired Clash mixed port is restored at sidecar start-up instead
+> of being retargeted, because that port is now sealed. Enabling is gated on
+> the ingress proxy being enabled and running — pointing the OS at a dead port
+> is one click from a dead network. TUN capture follows the same gate and the
+> ownership, activation-verification and rollback rules above.
 
 ## Consequences
 
