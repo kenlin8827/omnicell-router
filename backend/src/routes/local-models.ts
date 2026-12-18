@@ -32,7 +32,7 @@ import {
 } from '../local/engines.js';
 import { catalogMetaFor, effectiveCatalog, noteCatalogRead, refreshCatalogNow } from '../local/engine-catalog-store.js';
 import { resolveCatalogModel, type EngineAsset, type EngineCatalogLayout } from '../local/engine-runtime.js';
-import { fetchHfModelFiles, fetchHfModelSummary, fetchHfEngineCompat, groupHfShards, hfEndpoint, isValidRepoId, resetHfCache, searchHfModels, splitHfArtifacts, withHfQuantTags, type HfShardGroup } from '../local/hf.js';
+import { fetchHfModelSummary, hfEndpoint, hfRateLimitDetails, isValidRepoId, loadHfModelPayload, peekHfModelPayload, searchHfModelsWithMeta, warmHfModelPayloads } from '../local/hf.js';
 import { readHfRecommended } from '../local/hf-recommended.js';
 import { DRAFT_SCAN_VERSION } from '../local/draft-match.js';
 import { readGgufMeta, readGgufMetaCached } from '../local/gguf.js';
@@ -996,16 +996,19 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // The Recommended tab's data plane: a persisted SWR snapshot of Hub-trending
   // GGUF repos. Failures never 5xx — the snapshot (or the console's seed) is
   // the answer, with `meta.stale`/`meta.lastError` saying what happened.
-  app.get('/api/admin/local-models/hf/recommended', async (req) => {
+  app.get('/api/admin/local-models/hf/recommended', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
     const query = req.query as { refresh?: unknown; wait?: unknown; force?: unknown };
     const flag = (value: unknown) => value === '1' || value === 'true';
+    const answer = await readHfRecommended({
+      refresh: flag(query.refresh),
+      wait: flag(query.wait),
+      force: flag(query.force),
+    });
+    void warmHfModelPayloads(answer.items.map((item) => item.repo));
     return {
       status: 'ok' as const,
-      ...(await readHfRecommended({
-        refresh: flag(query.refresh),
-        wait: flag(query.wait),
-        force: flag(query.force),
-      })),
+      ...answer,
     };
   });
 
@@ -1015,6 +1018,8 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // the Hub no longer serves is reported in `missing`, never as a 5xx (the
   // curated copy still renders, just without figures).
   app.get('/api/admin/local-models/hf/summaries', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const refresh = (req.query as { refresh?: string }).refresh === '1';
     const query: unknown = req.query;
     const rawParam = query !== null && typeof query === 'object' && 'repos' in query ? query.repos : undefined;
     const raw = typeof rawParam === 'string' ? rawParam : '';
@@ -1023,9 +1028,10 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     if (repos.length > 20) return reply.status(400).send({ status: 'error', message: 'at most 20 repos per read' });
     const invalid = repos.find((repo) => !isValidRepoId(repo));
     if (invalid) return reply.status(400).send({ status: 'error', message: `invalid model id: ${invalid}` });
-    const settled = await Promise.allSettled(repos.map((repo) => fetchHfModelSummary(repo)));
+    const settled = await Promise.allSettled(repos.map((repo) => fetchHfModelSummary(repo, undefined, req.signal, refresh)));
     const models = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
     const missing = repos.filter((_, index) => settled[index].status === 'rejected');
+    void warmHfModelPayloads(models.map((model) => model.id));
     return {
       status: 'ok' as const,
       models,
@@ -1036,14 +1042,32 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // Model-card search (GGUF-serving repos, most-downloaded first). Failures
   // degrade to an empty list + message instead of a 5xx: a rate-limited Hub
   // must still render the rest of the page.
-  app.get('/api/admin/local-models/hf/search', async (req) => {
+  app.get('/api/admin/local-models/hf/search', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
+    const refresh = (req.query as { refresh?: string }).refresh === '1';
     const query = String((req.query as { q?: unknown }).q ?? '');
     const limit = Number((req.query as { limit?: unknown }).limit ?? 24);
+    const clampedLimit = Number.isFinite(limit) ? limit : 24;
     try {
-      const models = await searchHfModels(query, Number.isFinite(limit) ? limit : 24);
-      return { status: 'ok' as const, models, endpoint: hfEndpoint() };
+      const answer = await searchHfModelsWithMeta(query, clampedLimit, { queueSignal: req.signal, refresh });
+      void warmHfModelPayloads(answer.models.map((model) => model.id));
+      return {
+        status: 'ok' as const,
+        models: answer.models,
+        endpoint: hfEndpoint(),
+        stale: answer.stale,
+        fetchedAt: answer.fetchedAt,
+        ...(answer.lastError ? { lastError: answer.lastError } : {}),
+      };
     } catch (err) {
-      return { status: 'ok' as const, models: [], endpoint: hfEndpoint(), message: err instanceof Error ? err.message : 'search failed' };
+      const limited = hfRateLimitDetails(err);
+      return {
+        status: 'ok' as const,
+        models: [],
+        endpoint: hfEndpoint(),
+        message: err instanceof Error ? err.message : 'search failed',
+        ...(limited ?? {}),
+      };
     }
   });
 
@@ -1052,44 +1076,38 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
   // shards collapse into ONE entry anchored at shard 1 (`shardCount` + the
   // `parts` list the group download sends back) with the summed byte size —
   // a shard is never a downloadable unit of its own.
+  //
+  // The console aborts this read at 20 s. The payload assembly lives in
+  // local/hf.ts: tree + compat + quant-label fill run concurrently inside one
+  // budget, a finished answer is cached by repo (fresh 12 h, stale served
+  // while revalidating), and a slow/failed enrichment returns partial
+  // metadata instead of failing the expand.
   app.get('/api/admin/local-models/hf/model', async (req, reply) => {
-    const repo = String((req.query as { id?: unknown }).id ?? '');
+    reply.header('cache-control', 'no-store');
+    const query = req.query as { id?: unknown; refresh?: string };
+    const refresh = query.refresh === '1';
+    const repo = String(query.id ?? '');
     if (!isValidRepoId(repo)) {
       return reply.status(400).send({ status: 'error', message: 'invalid model id' });
     }
+    const hit = peekHfModelPayload(repo);
+    if (hit && !refresh) {
+      if (hit.stale && (hit.retryAt ?? 0) <= Date.now()) {
+        void loadHfModelPayload(repo, { background: true }).catch(() => undefined);
+      }
+      return hit.data;
+    }
     try {
-      const files = await fetchHfModelFiles(repo);
-      // Compat rides the tree response: the expand is the decision moment, and
-      // the tier needs exactly the files this route already fetched.
-      const engineCompat = await fetchHfEngineCompat(repo, files);
-      const grouped = groupHfShards(files.filter((file) => file.path.toLowerCase().endsWith('.gguf')));
-      const { weights, companions } = splitHfArtifacts(grouped, repo);
-      // Rows whose filename carries no standard quant tag (`…-IQ2-Quality.gguf`)
-      // still declare their type in the GGUF header; a cached Range read of the
-      // group's shard 1 labels them with the quant the picker renders.
-      const labeled = await withHfQuantTags(repo, weights);
-      const entry = (group: HfShardGroup) => {
-        if (group.parts.length === 1) return group.primary;
-        const { sha256: _shardSha, ...primary } = group.primary;
-        return {
-          ...primary,
-          size: group.totalSize,
-          shardCount: group.parts.length,
-          parts: group.parts.map((part) => ({ path: part.path, size: part.size, ...(part.sha256 ? { sha256: part.sha256 } : {}) })),
-        };
-      };
-      return {
-        status: 'ok' as const,
-        repo,
-        files: labeled.map(entry),
-        companions: companions.map((group) => ({
-          ...entry(group),
-          role: group.role,
-          ...(group.kind ? { kind: group.kind } : {}),
-        })),
-        engineCompat,
-      };
+      return await loadHfModelPayload(repo, { queueSignal: req.signal, refresh });
     } catch (err) {
+      const limited = hfRateLimitDetails(err);
+      if (limited) {
+        return reply.status(429).send({
+          status: 'error',
+          ...limited,
+          message: err instanceof Error ? err.message : 'tree lookup rate limited',
+        });
+      }
       return reply.status(502).send({ status: 'error', message: err instanceof Error ? err.message : 'tree lookup failed' });
     }
   });
@@ -1886,14 +1904,9 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
     } catch (err) {
       return reply.status(500).send({ status: 'error', message: err instanceof Error ? err.message : 'could not save settings' });
     }
-    // A route change makes the Hub reads held in the short window the OLD route's
-    // answers; dropping them is what lets the console re-read over the new one
-    // instead of appearing to do nothing (the key carries the route too, this is
-    // the memory bound's half of the same contract). The release-availability
-    // cache is the same story — its rows were probed over one route — so a flip
-    // re-probes on the next console read instead of standing on old bytes.
+    // Release availability measures the selected route. Hub metadata is shared
+    // across routes and the market can explicitly refresh it on the new one.
     if (resolveLocalEgress().egress !== egressBefore) {
-      resetHfCache();
       availabilityCache = null;
     }
     return { status: 'ok' };

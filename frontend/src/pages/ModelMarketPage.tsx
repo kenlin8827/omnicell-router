@@ -42,7 +42,7 @@ import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 import { useLocalModelMirror } from '../lib/useLocalModelMirror';
 import { HF_MIRROR_PRESETS } from '../lib/hf-mirrors';
-import { SPIN, TAB_FROM_SEGMENT, TAB_SEGMENT, catalogMemory, fmtBytes, fmtSize, fmtSpeed, type TabId } from './model-market/shared';
+import { SPIN, TAB_FROM_SEGMENT, TAB_SEGMENT, catalogMemory, fmtBytes, fmtSize, fmtSpeed, normalizeHfSearchKey, type TabId } from './model-market/shared';
 import { useMarketCore } from './model-market/useMarketCore';
 import { CatalogTab } from './model-market/CatalogTab';
 import { RecommendedTab } from './model-market/RecommendedTab';
@@ -91,6 +91,8 @@ export const ModelMarketPage: React.FC = () => {
   const core = useMarketCore(egressState, mirrorState, tab, engineParam, focusRepo);
   const {
     market,
+    marketQuery,
+    lastSearchQuery,
     detect,
     transfers,
     egressAtRead,
@@ -105,6 +107,7 @@ export const ModelMarketPage: React.FC = () => {
     resolveCatalogEngines,
     runDetect,
     runSearch,
+    ensureRepoFiles,
     setMarketQuery,
     loadCatalog,
     refreshTab,
@@ -140,8 +143,8 @@ export const ModelMarketPage: React.FC = () => {
    * scroll position for data that did not change. It would also turn a switch
    * into a burst of failures when the newly picked egress cannot dial.
    *
-   * The next read — the refresh button, a new search, a new detail view — uses
-   * the new egress, because the backend drops its read-through cache on the PUT.
+   * Cached Hub metadata is shared across routes. The refresh button explicitly
+   * reads through the selected egress.
    * A failed PUT paints the previous segment back (the hook rolls the egress
    * back): the switch never claims an egress the backend did not accept.
    */
@@ -212,15 +215,24 @@ export const ModelMarketPage: React.FC = () => {
 
   /** Lazy-load the HuggingFace search listing only when the Search tab is
    *  actually opened (or a `?repo=` deep link targets it), avoiding a 24-repo
-   *  probe storm while browsing Recommended or an engine Catalog. */
-  const searchBootedRef = useRef(Boolean(market));
+   *  probe storm while browsing Recommended or an engine Catalog. Switching
+   *  tabs keeps the already-fetched answer without clearing or refetching. */
+  const searchBootedRef = useRef(false);
   useEffect(() => {
     if (!enginesAnswered) return;
-    if (tab !== 'search' && !focusRepo) return;
+    if (tab !== 'search' && !focusRepo) {
+      searchBootedRef.current = false;
+      return;
+    }
     if (searchBootedRef.current) return;
     searchBootedRef.current = true;
-    void runSearch(focusRepo ?? '');
-  }, [tab, enginesAnswered, focusRepo, runSearch]);
+    const targetQuery = focusRepo ?? marketQuery;
+    if (market !== null && lastSearchQuery === normalizeHfSearchKey(targetQuery)) {
+      void ensureRepoFiles(market.models.slice(0, 8).map((model) => model.id));
+      return;
+    }
+    void runSearch(targetQuery);
+  }, [tab, enginesAnswered, focusRepo, marketQuery, market, lastSearchQuery, runSearch, ensureRepoFiles]);
 
   /** A `?repo=` that changes while this page stays mounted (history Back /
    *  Forward between two deep links): the mount read above captured the first

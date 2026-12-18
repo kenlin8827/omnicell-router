@@ -22,14 +22,18 @@
  * quota is the scarce resource, not this process's memory.
  */
 
-import { resolveEngineEnabled, resolveHfEndpoint, resolveHfToken, resolveLocalEgress } from './settings.js';
+import { resolveEngineEnabled, resolveHfEndpoint, resolveHfToken, resolveLocalEgress, resolveModelsDir } from './settings.js';
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readGgufMetaFromBytes, ggufFileTypeTag } from './gguf.js';
 import { localTransport } from './transport.js';
 import { launchableEngines, engineDeclaresHubCompat, enginePackSuffixesFor, engineServedArches } from './engines.js';
-import { effectiveCatalog } from './engine-catalog-store.js';
+import { catalogVersionFor, effectiveCatalog } from './engine-catalog-store.js';
 import { draftKindOf, isControlVectorName, isLoraName, isProjectorName } from './draft-kind.js';
+import { renameWithRetry } from '../utils/atomic-write.js';
 
 const USER_AGENT = 'omnicell-router';
 
@@ -68,12 +72,30 @@ export interface HfFileEntry {
   paramsB?: number;
 }
 
+/** Bearer header shared by JSON reads and Range probes: a gated repo needs the
+ *  saved token for BOTH, or its tree loads while its header probe 401s. */
+function hfToken(): string {
+  return hfReadContext.getStore()?.token ?? resolveHfToken().token;
+}
+
+export function hfCredentialKey(): string {
+  const token = hfToken();
+  return token ? createHash('sha256').update(token).digest('hex') : 'anonymous';
+}
+
+function hfDataKey(url: string): string {
+  const resource = new URL(url);
+  return `${hfCredentialKey()}|${resource.pathname}${resource.search}`;
+}
+
+function hfAuthHeaders(): Record<string, string> {
+  const token = hfToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 /** Optional bearer token for gated repos (console setting, then `HF_TOKEN`). */
 function hfHeaders(): Record<string, string> {
-  const token = resolveHfToken().token;
-  const headers: Record<string, string> = { 'User-Agent': USER_AGENT, Accept: 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
+  return { 'User-Agent': USER_AGENT, Accept: 'application/json', ...hfAuthHeaders() };
 }
 
 /**
@@ -97,14 +119,86 @@ const HF_RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
 /** Retry-After as milliseconds, capped so one header can never eat the whole
  *  read deadline. Accepts delta-seconds and an HTTP date. */
-function retryAfterMs(res: Response): number | null {
-  const raw = res.headers.get('retry-after');
+function parseRetryAfter(raw: string | null, maxMs: number): number | null {
   if (!raw) return null;
   const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, HF_RETRY_MAX_WAIT_MS);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, maxMs);
   const at = Date.parse(raw);
   if (Number.isNaN(at)) return null;
-  return Math.min(Math.max(at - Date.now(), 0), HF_RETRY_MAX_WAIT_MS);
+  return Math.min(Math.max(at - Date.now(), 0), maxMs);
+}
+
+function retryAfterMs(res: Response): number | null {
+  return parseRetryAfter(res.headers.get('retry-after'), HF_RETRY_MAX_WAIT_MS);
+}
+
+/** A 429 puts every Hub metadata read (search, tree, config, GGUF probe) on
+ *  one bounded cooldown keyed by egress + mirror. An explicit Retry-After sets
+ *  the pause (0 is immediate); an absent/invalid header falls back to the
+ *  default cooldown. Background reads always wait it out in the warm queue;
+ *  interactive reads wait out a SHORT remaining cooldown inside their request
+ *  and fail fast with structured `retryAfterMs` when it is long. */
+const HF_RATE_LIMIT_COOLDOWN_MS = 30_000;
+const HF_RATE_LIMIT_MAX_COOLDOWN_MS = 5 * 60_000;
+/** How much remaining cooldown an interactive request absorbs instead of
+ *  returning a structured rate-limit error; longer cooldowns fail fast. */
+export const HF_RATE_LIMIT_INLINE_WAIT_MS = 3_000;
+const hfRateLimitUntil = new Map<string, number>();
+
+/** All upstream metadata requests share one gate so a page load, a search and
+ *  the warm pass cannot multiply into a burst. Starts are spaced and at most
+ *  two requests are in flight; interactive reads jump ahead of background
+ *  reads and the warm pass additionally runs one repo at a time. */
+export const HF_UPSTREAM_MAX_CONCURRENCY = 2;
+export const HF_UPSTREAM_MIN_GAP_MS = 100;
+
+export class HfRateLimitError extends Error {
+  readonly code = 'rate_limited' as const;
+  readonly retryAfterMs: number;
+
+  constructor(message: string, retryAfterMs: number) {
+    super(message);
+    this.name = 'HfRateLimitError';
+    this.retryAfterMs = Math.max(0, Math.round(retryAfterMs));
+  }
+}
+
+/** Structured cooldown details the admin routes return beside `message`. */
+export function hfRateLimitDetails(err: unknown): { code: 'rate_limited'; retryAfterMs: number } | null {
+  if (!(err instanceof HfRateLimitError)) return null;
+  return { code: 'rate_limited', retryAfterMs: Math.max(0, Math.round(err.retryAfterMs)) };
+}
+
+type HfReadPriority = 'interactive' | 'background';
+const hfReadContext = new AsyncLocalStorage<{ priority: HfReadPriority; token: string; refresh?: boolean }>();
+
+function hfReadPriority(): HfReadPriority {
+  return hfReadContext.getStore()?.priority ?? 'interactive';
+}
+
+function hfCooldownScope(endpoint = hfEndpoint()): string {
+  return `${resolveLocalEgress().egress}|${endpoint}|${hfCredentialKey()}`;
+}
+
+function hfCooldownRemaining(scope = hfCooldownScope()): number {
+  const until = hfRateLimitUntil.get(scope) ?? 0;
+  return Math.max(0, until - Date.now());
+}
+
+function hfCooldownError(scope = hfCooldownScope()): HfRateLimitError {
+  const remaining = Math.max(1, hfCooldownRemaining(scope));
+  return new HfRateLimitError(
+    `HuggingFace rate limited this gateway (429); retry in ${Math.ceil(remaining / 1000)} s`,
+    remaining,
+  );
+}
+
+function noteHfRateLimit(retryAfterHeader: string | null, scope = hfCooldownScope()): void {
+  const headerMs = parseRetryAfter(retryAfterHeader, HF_RATE_LIMIT_MAX_COOLDOWN_MS);
+  const wait = Math.min(headerMs ?? HF_RATE_LIMIT_COOLDOWN_MS, HF_RATE_LIMIT_MAX_COOLDOWN_MS);
+  if (wait <= 0) return;
+  hfRateLimitUntil.set(scope, Math.max(hfRateLimitUntil.get(scope) ?? 0, Date.now() + wait));
+  pumpUpstreamGate();
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -125,8 +219,159 @@ function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function hfStatusError(status: number): Error {
-  if (status === 429) return new Error('HuggingFace rate limited this gateway (429); retry later');
+interface UpstreamWaiter {
+  resolve: () => void;
+  reject: (err: unknown) => void;
+  signal?: AbortSignal;
+  scope: string;
+  ignoreCooldown: boolean;
+  burst: boolean;
+  priority: HfReadPriority;
+  onAbort?: () => void;
+}
+
+const upstreamWaiters: UpstreamWaiter[] = [];
+let upstreamActive = 0;
+let upstreamNextStartAt = 0;
+let upstreamTimer: ReturnType<typeof setTimeout> | undefined;
+
+function detachWaiter(waiter: UpstreamWaiter): void {
+  if (waiter.signal && waiter.onAbort) waiter.signal.removeEventListener('abort', waiter.onAbort);
+}
+
+function scheduleUpstreamPump(delayMs: number): void {
+  if (upstreamTimer) clearTimeout(upstreamTimer);
+  upstreamTimer = setTimeout(() => {
+    upstreamTimer = undefined;
+    pumpUpstreamGate();
+  }, Math.max(1, delayMs));
+}
+
+function pumpUpstreamGate(): void {
+  if (upstreamTimer) {
+    clearTimeout(upstreamTimer);
+    upstreamTimer = undefined;
+  }
+  // A long cooldown fails every non-exempt waiter for THAT route immediately
+  // (including background reads already queued behind an in-flight request);
+  // only an interactive request inside the inline wait window stays queued.
+  // Each waiter carries its own route scope, so one mirror's cooldown never
+  // rejects or delays traffic to another mirror.
+  for (let i = upstreamWaiters.length - 1; i >= 0; i -= 1) {
+    const waiter = upstreamWaiters[i]!;
+    if (waiter.ignoreCooldown) continue;
+    const remaining = hfCooldownRemaining(waiter.scope);
+    if (remaining <= 0) continue;
+    const waitsInline = waiter.priority === 'interactive' && remaining <= HF_RATE_LIMIT_INLINE_WAIT_MS;
+    if (!waitsInline) {
+      upstreamWaiters.splice(i, 1);
+      detachWaiter(waiter);
+      waiter.reject(hfCooldownError(waiter.scope));
+    }
+  }
+  while (upstreamActive < HF_UPSTREAM_MAX_CONCURRENCY) {
+    let readyIndex = -1;
+    let earliestCooldown = Infinity;
+    for (let i = 0; i < upstreamWaiters.length; i += 1) {
+      const waiter = upstreamWaiters[i]!;
+      if (waiter.signal?.aborted) {
+        upstreamWaiters.splice(i, 1);
+        i -= 1;
+        detachWaiter(waiter);
+        waiter.reject(waiter.signal.reason ?? new DOMException('aborted', 'AbortError'));
+        continue;
+      }
+      const remaining = waiter.ignoreCooldown ? 0 : hfCooldownRemaining(waiter.scope);
+      if (remaining <= 0) {
+        readyIndex = i;
+        break;
+      }
+      earliestCooldown = Math.min(earliestCooldown, remaining);
+    }
+    if (readyIndex < 0) {
+      if (Number.isFinite(earliestCooldown)) scheduleUpstreamPump(earliestCooldown);
+      return;
+    }
+    const waiter = upstreamWaiters[readyIndex]!;
+    const now = performance.now();
+    // An isolated sequential read is not a burst; only traffic that arrived
+    // while another read was in flight/queued is paced.
+    if (waiter.burst && now < upstreamNextStartAt) {
+      scheduleUpstreamPump(upstreamNextStartAt - now);
+      return;
+    }
+    upstreamWaiters.splice(readyIndex, 1);
+    detachWaiter(waiter);
+    upstreamActive += 1;
+    upstreamNextStartAt = now + HF_UPSTREAM_MIN_GAP_MS;
+    waiter.resolve();
+  }
+}
+
+function acquireUpstream(scope: string, signal: AbortSignal | undefined, ignoreCooldown: boolean): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('aborted', 'AbortError'));
+  const priority = hfReadPriority();
+  const remaining = hfCooldownRemaining(scope);
+  if (!ignoreCooldown && remaining > 0) {
+    const waitsInline = priority === 'interactive' && remaining <= HF_RATE_LIMIT_INLINE_WAIT_MS;
+    if (!waitsInline) return Promise.reject(hfCooldownError(scope));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const waiter: UpstreamWaiter = {
+      resolve,
+      reject,
+      signal,
+      scope,
+      ignoreCooldown,
+      priority,
+      burst: upstreamActive > 0 || upstreamWaiters.length > 0,
+    };
+    if (signal) {
+      waiter.onAbort = () => {
+        const index = upstreamWaiters.indexOf(waiter);
+        if (index >= 0) upstreamWaiters.splice(index, 1);
+        reject(signal.reason ?? new DOMException('aborted', 'AbortError'));
+      };
+      signal.addEventListener('abort', waiter.onAbort, { once: true });
+    }
+    // Interactive reads jump ahead of background reads; each lane stays FIFO.
+    const backgroundAt = priority === 'interactive'
+      ? upstreamWaiters.findIndex((queued) => queued.priority === 'background')
+      : -1;
+    if (backgroundAt >= 0) upstreamWaiters.splice(backgroundAt, 0, waiter);
+    else upstreamWaiters.push(waiter);
+    pumpUpstreamGate();
+  });
+}
+
+function releaseUpstream(): void {
+  upstreamActive -= 1;
+  pumpUpstreamGate();
+}
+
+async function gatedTransport(
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal | undefined,
+  scope: string,
+  ignoreCooldown = false,
+): Promise<Response> {
+  await acquireUpstream(scope, signal, ignoreCooldown);
+  try {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('aborted', 'AbortError');
+    return await localTransport()(url, init);
+  } finally {
+    releaseUpstream();
+  }
+}
+
+function hfStatusError(status: number, scope = hfCooldownScope()): Error {
+  if (status === 429) {
+    const remaining = hfCooldownRemaining(scope);
+    return remaining > 0
+      ? hfCooldownError(scope)
+      : new HfRateLimitError('HuggingFace rate limited this gateway (429); retry later', 0);
+  }
   if (status === 401 || status === 403) return new Error(`HuggingFace refused the request (${status}); a gated repo needs HF_TOKEN`);
   if (status === 404) return new Error('model not found on HuggingFace');
   return new Error(`HuggingFace request failed (${status})`);
@@ -134,7 +379,16 @@ function hfStatusError(status: number): Error {
 
 /** Exported for the deadline test; every production read reaches it via
  *  {@link hfJson}, which applies the cache/in-flight window first. */
-export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutMs = HF_READ_TIMEOUT_MS): Promise<T> {
+export async function fetchHfJson<T>(
+  url: string,
+  signal?: AbortSignal,
+  timeoutMs = HF_READ_TIMEOUT_MS,
+  queueSignal?: AbortSignal,
+): Promise<T> {
+  if (queueSignal?.aborted) throw queueSignal.reason ?? new DOMException('aborted', 'AbortError');
+  // Capture the cooldown scope at request start: a mirror/egress switch while
+  // this response is in flight must not file its 429 under the new route.
+  const scope = hfCooldownScope();
   // The deadline is combined with a caller-supplied abort rather than replacing
   // it: a cancelled download must still cancel immediately.
   const controller = new AbortController();
@@ -148,6 +402,13 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
     if (signal.aborted) onCallerAbort();
     else signal.addEventListener('abort', onCallerAbort, { once: true });
   }
+  const onQueueAbort = () => controller.abort(queueSignal?.reason);
+  if (queueSignal) {
+    if (queueSignal.aborted) onQueueAbort();
+    else queueSignal.addEventListener('abort', onQueueAbort, { once: true });
+  }
+  const headers = hfHeaders();
+  let bypassCooldown = false;
   try {
     for (let attempt = 1; ; attempt += 1) {
       let retryDelayMs: number | null = null;
@@ -155,8 +416,9 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
       try {
         // The market's egress, resolved at call time: `direct` or the operator's
         // outbound proxy (a proxy-only setup must never leak a direct Hub read).
-        res = await localTransport()(url, { headers: hfHeaders(), signal: controller.signal });
+        res = await gatedTransport(url, { headers, signal: controller.signal }, controller.signal, scope, bypassCooldown);
       } catch (err) {
+        if (err instanceof HfRateLimitError) throw err;
         if (timedOut || controller.signal.aborted || attempt >= HF_READ_ATTEMPTS) throw err;
         // A transport failure (reset, DNS blip, mirror timeout) is worth one
         // more try inside the same deadline.
@@ -165,10 +427,23 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
       if (res) {
         if (res.ok) return (await res.json()) as T;
         const retryAfter = retryAfterMs(res);
+        if (res.status === 429) {
+          const rawRetryAfter = res.headers.get('retry-after');
+          const longWaitMs = parseRetryAfter(rawRetryAfter, HF_RATE_LIMIT_MAX_COOLDOWN_MS);
+          noteHfRateLimit(rawRetryAfter, scope);
+          const effectiveWaitMs = longWaitMs ?? HF_RATE_LIMIT_COOLDOWN_MS;
+          // The upstream asked for (or defaulted to) a pause longer than one read
+          // can absorb: stop here instead of retrying early against the cooldown.
+          if (effectiveWaitMs > HF_RETRY_MAX_WAIT_MS) {
+            await res.body?.cancel().catch(() => undefined);
+            throw hfStatusError(429, scope);
+          }
+        }
         const retryable = HF_RETRYABLE_STATUS.has(res.status);
         await res.body?.cancel().catch(() => undefined);
-        if (!retryable || attempt >= HF_READ_ATTEMPTS) throw hfStatusError(res.status);
+        if (!retryable || attempt >= HF_READ_ATTEMPTS) throw hfStatusError(res.status, scope);
         retryDelayMs = retryAfter ?? HF_RETRY_BASE_MS * 2 ** (attempt - 1) + Math.floor(Math.random() * 100);
+        bypassCooldown = res.status === 429;
       }
       await abortableSleep(retryDelayMs ?? 0, controller.signal);
     }
@@ -176,91 +451,375 @@ export async function fetchHfJson<T>(url: string, signal?: AbortSignal, timeoutM
     if (timedOut) {
       throw new Error(`HuggingFace did not answer within ${Math.round(timeoutMs / 1000)} s (${hfEndpoint()}) — check the endpoint or the market's proxy setting`);
     }
+    if (queueSignal?.aborted) throw queueSignal.reason ?? new DOMException('aborted', 'AbortError');
     throw err;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onCallerAbort);
+    queueSignal?.removeEventListener('abort', onQueueAbort);
   }
 }
 
 /**
- * Read-through windows for the public Hub, keyed by the full request URL (so
- * the mirror in effect is part of the key). The marketplace probes every
+ * Read-through windows for the Hub, keyed by credential and resource path.
+ * The marketplace probes every
  * curated repo on each page visit; without a window that is a burst of Hub
  * requests per navigation and a rate-limit risk on an anonymous quota.
  *
- * - Search ranks by downloads, which moves over hours: 60 s is plenty.
- * - A repo tree only changes on an upstream re-upload, and the console's
- *   "probed live" promise still holds inside 10 minutes.
+ * - Search ranks by downloads, which moves over hours: 5 min fresh window +
+ *   stale-while-revalidate keeps repeated searches instant while staying current.
+ * - A repo tree only changes on an upstream re-upload; half a day avoids
+ *   repeat Hub reads while expired entries still refresh in the background.
  *
  * Failures are never cached — a 401 fixed by saving a token, or a 429, must
- * be retryable on the next click. Only the in-memory tier exists: a gateway
- * restart re-reads the Hub, which is the correct "fresh start" contract.
+ * be retryable on the next click. Search keeps an extra default-query snapshot
+ * on disk so a fresh boot starts warm.
  */
-export const HF_SEARCH_TTL_MS = 60_000;
-export const HF_TREE_TTL_MS = 10 * 60_000;
+export const HF_SEARCH_TTL_MS = 5 * 60_000;
+export const HF_SEARCH_CACHE_MAX_ENTRIES = 100;
+export const HF_TREE_TTL_MS = 12 * 60 * 60_000;
 
 /** Exact per-repo metadata moves on a re-upload's cadence, not a search's:
- *  ten minutes matches the tree window and keeps pinned picks current. */
-export const HF_MODEL_TTL_MS = 10 * 60_000;
+ *  half a day matches the tree window and keeps pinned picks current. */
+export const HF_MODEL_TTL_MS = 12 * 60 * 60_000;
 
 /** Bounded so an operator searching all day cannot grow the map forever. */
 const HF_CACHE_MAX_ENTRIES = 200;
 
-const hfCache = new Map<string, { at: number; data: unknown }>();
-const hfInFlight = new Map<string, Promise<unknown>>();
+interface SharedFlight<T> {
+  attach: (signal?: AbortSignal) => Promise<T>;
+}
+
+/**
+ * Reference-counted shared upstream flight: aborting one caller rejects only
+ * that caller and cancels the underlying read only when NO callers remain.
+ */
+function createSharedFlight<T>(
+  start: (signal: AbortSignal) => Promise<T>,
+  onFinally: () => void,
+): SharedFlight<T> {
+  const controller = new AbortController();
+  const resetSignal = cacheResetController.signal;
+  const onReset = () => controller.abort(resetSignal.reason);
+  if (resetSignal.aborted) controller.abort(resetSignal.reason);
+  else resetSignal.addEventListener('abort', onReset, { once: true });
+
+  let untrackedCount = 0;
+  let trackedCount = 0;
+  let settled = false;
+  const promise = start(controller.signal).finally(() => {
+    settled = true;
+    resetSignal.removeEventListener('abort', onReset);
+    onFinally();
+  });
+  promise.catch(() => undefined);
+
+  const attach = (signal?: AbortSignal): Promise<T> => {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason ?? new DOMException('aborted', 'AbortError'));
+    }
+    if (!signal) {
+      untrackedCount += 1;
+      return promise;
+    }
+    trackedCount += 1;
+    return new Promise<T>((resolve, reject) => {
+      let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        trackedCount -= 1;
+        const reason = signal.reason ?? new DOMException('aborted', 'AbortError');
+        if (!settled && untrackedCount === 0 && trackedCount === 0) {
+          controller.abort(reason);
+        }
+        reject(reason);
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (value) => {
+          if (done) return;
+          done = true;
+          trackedCount -= 1;
+          signal.removeEventListener('abort', onAbort);
+          resolve(value);
+        },
+        (err) => {
+          if (done) return;
+          done = true;
+          trackedCount -= 1;
+          signal.removeEventListener('abort', onAbort);
+          reject(err);
+        },
+      );
+    });
+  };
+
+  return { attach };
+}
+
+interface HfSearchCacheEntry {
+  at: number;
+  order: number;
+  models: HfModelSummary[];
+  retryAt?: number;
+  lastError?: string;
+}
+
+const DEFAULT_SEARCH_LIMIT = 24;
+let readSequence = 0;
+const hfCache = new Map<string, { at: number; order: number; data: unknown }>();
+const hfInFlight = new Map<string, SharedFlight<unknown>>();
+const hfSearchCache = new Map<string, HfSearchCacheEntry>();
+const hfSearchInFlight = new Map<string, SharedFlight<HfModelSummary[]>>();
+let defaultSearchSnapshotLoadedFor: string | undefined;
+const hfProbeCache = new Map<string, { at: number; order: number; data: HfGgufProbe | null }>();
+const hfProbeInFlight = new Map<string, Promise<HfGgufProbe | null>>();
+/** Probe results get their own bounded window so a batch of tensor-meta
+ *  reads can never evict the tree/config entries or grow without limit. */
+export const HF_PROBE_CACHE_MAX_ENTRIES = 500;
+
+/** Assembled `/hf/model` payloads sit beside the read-through windows: a
+ *  browser reload re-requests the same repo, and re-running grouping, compat
+ *  and label fill on every reload needlessly repeats the whole assembly.
+ *  Fresh for half a day; stale answers are served immediately while one
+ *  background rebuild replaces them (stale-while-revalidate). */
+export const HF_MODEL_PAYLOAD_TTL_MS = HF_TREE_TTL_MS;
+/** Answers whose optional label/compat enrichment did not finish are still
+ *  cached, but only for this short window before a background rebuild retries
+ *  them. A repository with a custom filename can never satisfy the label gate;
+ *  leaving it uncached made every reload rebuild the whole payload. */
+export const HF_MODEL_PAYLOAD_PARTIAL_TTL_MS = 60_000;
+export const HF_MODEL_PAYLOAD_MAX_ENTRIES = 100;
+/** How many hot repos one warm pass queues; matches the console's first
+ *  screenful so the visible cards are the ones kept warm. */
+export const HF_MODEL_WARM_LIMIT = 8;
+const HF_MODEL_WARM_CONCURRENCY = 1;
+/** A minimum pause between background payload builds, so a warm pass spreads
+ *  its Hub reads over time instead of issuing a burst that trips 429. */
+export const HF_MODEL_WARM_GAP_MS = 500;
+const hfModelPayloads = new Map<string, { at: number; treeAt: number; order: number; data: Record<string, unknown>; partial: boolean; retryAt?: number }>();
+const hfModelPayloadInFlight = new Map<string, SharedFlight<Record<string, unknown>>>();
+let cacheGeneration = 0;
+let cacheResetController = new AbortController();
+
+export interface HfModelPayloadHit {
+  data: Record<string, unknown>;
+  stale: boolean;
+  retryAt?: number;
+}
+
+function hfModelPayloadKey(repo: string): string {
+  // Compat tiers follow the loaded engines AND their effective catalogs, so
+  // toggling, installing or refreshing a catalog invalidates old verdicts.
+  const engines = launchableEngines()
+    .filter((engine) => engineDeclaresHubCompat(engine) && resolveEngineEnabled(engine.id, engine.enabledByDefault))
+    .map((engine) => `${engine.id}@${catalogVersionFor(engine)}`)
+    .sort()
+    .join(',');
+  return `${hfCredentialKey()}|${engines}|${repo}`;
+}
+
+export function peekHfModelPayload(repo: string): HfModelPayloadHit | null {
+  const key = hfModelPayloadKey(repo);
+  const hit = hfModelPayloads.get(key);
+  if (!hit) return null;
+  // Re-insert so eviction drops the least recently READ repo.
+  hfModelPayloads.delete(key);
+  hfModelPayloads.set(key, hit);
+  const ttl = hit.partial ? HF_MODEL_PAYLOAD_PARTIAL_TTL_MS : HF_MODEL_PAYLOAD_TTL_MS;
+  return { data: hit.data, stale: Date.now() >= Math.min(hit.at + ttl, hit.treeAt + HF_TREE_TTL_MS), ...(hit.retryAt ? { retryAt: hit.retryAt } : {}) };
+}
+
+function writeHfModelPayloadKey(key: string, data: Record<string, unknown>, partial = false, treeAt = Date.now(), order = ++readSequence): void {
+  if ((hfModelPayloads.get(key)?.order ?? 0) > order) return;
+  hfModelPayloads.delete(key);
+  hfModelPayloads.set(key, { at: Date.now(), treeAt, order, data, partial });
+  while (hfModelPayloads.size > HF_MODEL_PAYLOAD_MAX_ENTRIES) {
+    const oldest = hfModelPayloads.keys().next().value;
+    if (oldest === undefined) break;
+    hfModelPayloads.delete(oldest);
+  }
+}
+
+export function writeHfModelPayload(repo: string, data: Record<string, unknown>): void {
+  writeHfModelPayloadKey(hfModelPayloadKey(repo), data);
+}
+
+interface WarmTask {
+  repo: string;
+  resolve: () => void;
+  job: Promise<void>;
+}
+const warmQueue: WarmTask[] = [];
+const warmJobs = new Map<string, Promise<void>>();
+let warmActive = 0;
+let foregroundLoads = 0;
+let warmNextStartAt = 0;
+let warmWakeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function scheduleWarmWake(delayMs: number): void {
+  if (warmWakeTimer) clearTimeout(warmWakeTimer);
+  warmWakeTimer = setTimeout(() => {
+    warmWakeTimer = undefined;
+    pumpWarmQueue();
+  }, Math.max(1, delayMs));
+}
+
+function pumpWarmQueue(): void {
+  if (warmActive >= HF_MODEL_WARM_CONCURRENCY || warmQueue.length === 0) return;
+  // Interactive reads come first: keep the background pass parked until every
+  // user-triggered payload read has settled, rather than adding parallel Hub
+  // traffic on top of it.
+  if (foregroundLoads > 0) return;
+  const now = Date.now();
+  const notBefore = Math.max(warmNextStartAt, now + hfCooldownRemaining());
+  if (now < notBefore) {
+    scheduleWarmWake(notBefore - now);
+    return;
+  }
+  const task = warmQueue.shift();
+  if (!task) return;
+  warmActive += 1;
+  void loadHfModelPayload(task.repo, { background: true })
+    .catch(() => undefined)
+    .finally(() => {
+      warmActive -= 1;
+      if (warmJobs.get(task.repo) === task.job) warmJobs.delete(task.repo);
+      task.resolve();
+      warmNextStartAt = Date.now() + HF_MODEL_WARM_GAP_MS;
+      pumpWarmQueue();
+    });
+}
+
+function enqueueWarm(repo: string): Promise<void> {
+  const existing = warmJobs.get(repo);
+  if (existing) return existing;
+  let resolveJob!: () => void;
+  const job = new Promise<void>((resolve) => { resolveJob = resolve; });
+  warmJobs.set(repo, job);
+  warmQueue.push({ repo, resolve: resolveJob, job });
+  pumpWarmQueue();
+  return job;
+}
+
+/** Warm the repo-keyed payload cache ahead of a console visit. Fresh hits are
+ *  skipped; stale entries revalidate; missing entries load. The warm queue is
+ *  deliberately serial and paced (one build at a time, a gap between builds,
+ *  paused while user reads are active) and gives way to a 429 cooldown, so a
+ *  preload pass never bursts the Hub or a mirror into rate limiting. */
+export function warmHfModelPayloads(repos: string[], opts?: { limit?: number }): Promise<void> {
+  const limit = Math.max(1, Math.min(opts?.limit ?? HF_MODEL_WARM_LIMIT, HF_MODEL_WARM_LIMIT));
+  const targets = [...new Set(repos)].filter(isValidRepoId).slice(0, limit);
+  const jobs: Promise<void>[] = [];
+  for (const repo of targets) {
+    const hit = peekHfModelPayload(repo);
+    if (hit && (!hit.stale || (hit.retryAt ?? 0) > Date.now())) continue;
+    jobs.push(enqueueWarm(repo));
+  }
+  return Promise.all(jobs).then(() => undefined);
+}
+
+function hfDefaultSearchSnapshotFile(): string {
+  return path.join(resolveModelsDir().dir, 'hf-search-default.json');
+}
 
 /** Drop every cached Hub read (tests). */
 export function resetHfCache(): void {
+  cacheGeneration += 1;
+  cacheResetController.abort(new DOMException('cache reset', 'AbortError'));
+  cacheResetController = new AbortController();
   hfCache.clear();
   hfInFlight.clear();
+  hfSearchCache.clear();
+  hfSearchInFlight.clear();
+  defaultSearchSnapshotLoadedFor = undefined;
+  hfProbeCache.clear();
+  hfProbeInFlight.clear();
+  hfModelPayloads.clear();
+  hfModelPayloadInFlight.clear();
+  hfRateLimitUntil.clear();
+  warmNextStartAt = 0;
+  if (warmWakeTimer) {
+    clearTimeout(warmWakeTimer);
+    warmWakeTimer = undefined;
+  }
+  if (upstreamTimer) {
+    clearTimeout(upstreamTimer);
+    upstreamTimer = undefined;
+  }
+  upstreamNextStartAt = 0;
+  for (const task of warmQueue.splice(0)) task.resolve();
+  warmJobs.clear();
+  try {
+    fs.rmSync(hfDefaultSearchSnapshotFile(), { force: true });
+  } catch {
+    // Best-effort cleanup for tests.
+  }
+  pumpUpstreamGate();
 }
 
-function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T> {
+/** Drop only the in-memory search cache so tests can verify disk hydration. */
+export function resetHfSearchMemoryForTests(): void {
+  cacheGeneration += 1;
+  hfSearchCache.clear();
+  hfSearchInFlight.clear();
+  defaultSearchSnapshotLoadedFor = undefined;
+}
+
+interface HfJsonOptions {
+  refresh?: boolean;
+  allowStale?: boolean;
+}
+
+function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal, queueSignal?: AbortSignal, opts?: HfJsonOptions): Promise<T> {
+  if (queueSignal?.aborted) return Promise.reject(queueSignal.reason ?? new DOMException('aborted', 'AbortError'));
   // A caller-supplied abort must not cancel a shareable read, so an aborted
   // egress stays a direct, uncached fetch.
-  if (signal) return fetchHfJson<T>(url, signal);
-  // The EGRESS is part of the key: the same URL read over the proxy and over a
-  // direct dial are not interchangeable answers once the operator flips the
-  // switch, and a shared entry would make the switch look like it did nothing.
-  const key = `${resolveLocalEgress().egress}|${url}`;
+  if (signal) return fetchHfJson<T>(url, signal, HF_READ_TIMEOUT_MS, queueSignal);
+  const refresh = opts?.refresh ?? hfReadContext.getStore()?.refresh;
+  const key = hfDataKey(url);
+  const flightKey = `${hfCooldownScope()}|${key}|${refresh === true}`;
+  const generation = cacheGeneration;
   const now = Date.now();
   const hit = hfCache.get(key);
-  if (hit && now - hit.at < ttlMs) {
+  if (!refresh && hit && now - hit.at < ttlMs) {
     // Re-insert so the LRU bound evicts the least recently READ entry.
     hfCache.delete(key);
     hfCache.set(key, hit);
     return Promise.resolve(hit.data as T);
   }
-  const pending = hfInFlight.get(key);
-  if (pending) return pending as Promise<T>;
-  const request = fetchHfJson<T>(url)
-    .then((data) => {
-      hfCache.delete(key);
-      hfCache.set(key, { at: Date.now(), data });
-      while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
-        const oldest = hfCache.keys().next().value;
-        if (oldest === undefined) break;
-        hfCache.delete(oldest);
-      }
-      return data;
-    })
-    .catch((err) => {
-      // Stale-while-error: an expired entry is the last known-good answer and
-      // beats a blank list or a 502 while the mirror is rate-limited. A read
-      // with no prior success still fails loudly — failures are never cached.
-      if (hit) {
-        hfCache.delete(key);
-        hfCache.set(key, { at: hit.at, data: hit.data });
-        return hit.data as T;
-      }
-      throw err;
-    })
-    .finally(() => {
-      if (hfInFlight.get(key) === request) hfInFlight.delete(key);
-    });
-  hfInFlight.set(key, request);
-  return request;
+  let flight = hfInFlight.get(flightKey) as SharedFlight<T> | undefined;
+  if (!flight) {
+    const order = ++readSequence;
+    const created = createSharedFlight<T>(
+      (flightSignal) =>
+        fetchHfJson<T>(url, undefined, HF_READ_TIMEOUT_MS, flightSignal).then((data) => {
+          if (generation !== cacheGeneration) return data;
+          const newer = hfCache.get(key);
+          if (newer && newer.order > order) return newer.data as T;
+          hfCache.delete(key);
+          hfCache.set(key, { at: Date.now(), order, data });
+          while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
+            const oldest = hfCache.keys().next().value;
+            if (oldest === undefined) break;
+            hfCache.delete(oldest);
+          }
+          return data;
+        }),
+      () => {
+        if (hfInFlight.get(flightKey) === created) hfInFlight.delete(flightKey);
+      },
+    );
+    flight = created;
+    hfInFlight.set(flightKey, created);
+  }
+  return flight.attach(queueSignal).catch((err) => {
+    // Assemblies and explicit refreshes need the upstream result so a
+    // failed read cannot extend a payload's lifetime.
+    if (hit && !queueSignal?.aborted && !refresh && opts?.allowStale !== false) return hit.data as T;
+    throw err;
+  });
 }
 
 /** One row of the Hub's model shape → the console's summary. Shared by the
@@ -279,23 +838,201 @@ function hfSummaryFromRow(row: Record<string, unknown>): HfModelSummary | null {
   };
 }
 
-/** Search GGUF-serving model cards, most-downloaded first. */
-export async function searchHfModels(query: string, limit = 24, signal?: AbortSignal): Promise<HfModelSummary[]> {
-  const q = query.trim();
+export interface HfSearchAnswer {
+  models: HfModelSummary[];
+  stale: boolean;
+  fetchedAt: number;
+  lastError?: string;
+}
+
+export function normalizeHfSearchQuery(query: string): string {
+  return query.trim().replace(/\s+/g, ' ');
+}
+
+function writeHfSearchEntry(key: string, entry: HfSearchCacheEntry): boolean {
+  const existing = hfSearchCache.get(key);
+  if (existing && existing.order > entry.order) return false;
+  hfSearchCache.delete(key);
+  hfSearchCache.set(key, entry);
+  while (hfSearchCache.size > HF_SEARCH_CACHE_MAX_ENTRIES) {
+    const oldest = hfSearchCache.keys().next().value;
+    if (oldest === undefined) break;
+    hfSearchCache.delete(oldest);
+  }
+  return true;
+}
+
+function hydrateDefaultSearchSnapshot(cred: string, key: string): void {
+  if (defaultSearchSnapshotLoadedFor === cred) return;
+  defaultSearchSnapshotLoadedFor = cred;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(hfDefaultSearchSnapshotFile(), 'utf8')) as {
+      version?: unknown;
+      credential?: unknown;
+      fetchedAt?: unknown;
+      models?: unknown;
+    };
+    if (
+      parsed
+      && typeof parsed === 'object'
+      && parsed.version === 1
+      && parsed.credential === cred
+      && typeof parsed.fetchedAt === 'number'
+      && Number.isFinite(parsed.fetchedAt)
+      && Array.isArray(parsed.models)
+    ) {
+      writeHfSearchEntry(key, {
+        at: parsed.fetchedAt,
+        order: ++readSequence,
+        models: parsed.models as HfModelSummary[],
+      });
+    }
+  } catch {
+    // No snapshot or unreadable file: start with a live read.
+  }
+}
+
+function persistDefaultSearchSnapshot(cred: string, fetchedAt: number, models: HfModelSummary[]): void {
+  try {
+    const target = hfDefaultSearchSnapshotFile();
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const temp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, `${JSON.stringify({ version: 1, credential: cred, fetchedAt, models }, null, 2)}\n`, 'utf8');
+    renameWithRetry(temp, target);
+  } catch {
+    // Snapshot is a cache; failure must never affect the search response.
+  }
+}
+
+function runHfSearchFetch(
+  urlStr: string,
+  key: string,
+  cred: string,
+  isDefault: boolean,
+  opts?: { background?: boolean; queueSignal?: AbortSignal; refresh?: boolean },
+): Promise<{ models: HfModelSummary[]; fetchedAt: number }> {
+  const scope = hfCooldownScope();
+  const flightKey = `${scope}|${key}|${opts?.refresh === true}`;
+  let flight = hfSearchInFlight.get(flightKey);
+  const generation = cacheGeneration;
+  if (!flight) {
+    const order = ++readSequence;
+    const priority: HfReadPriority = opts?.background ? 'background' : 'interactive';
+    const token = hfToken();
+    const created = createSharedFlight<HfModelSummary[]>(
+      (flightSignal) =>
+        hfReadContext
+          .run({ priority, token, refresh: opts?.refresh }, () =>
+            fetchHfJson<Array<Record<string, unknown>>>(urlStr, undefined, HF_READ_TIMEOUT_MS, flightSignal),
+          )
+          .then((raw) => {
+            const models = Array.isArray(raw)
+              ? raw.map(hfSummaryFromRow).filter((model): model is HfModelSummary => model !== null)
+              : [];
+            if (generation === cacheGeneration) {
+              const fetchedAt = Date.now();
+              const wrote = writeHfSearchEntry(key, { at: fetchedAt, order, models });
+              if (wrote && isDefault && cred === hfCredentialKey()) {
+                persistDefaultSearchSnapshot(cred, fetchedAt, models);
+              }
+            }
+            return models;
+          })
+          .catch((err) => {
+            if (generation === cacheGeneration) {
+              const cur = hfSearchCache.get(key);
+              if (cur && cur.order <= order) {
+                cur.lastError = err instanceof Error ? err.message : String(err);
+                cur.retryAt = Date.now() + (hfRateLimitDetails(err)?.retryAfterMs || 60_000);
+              }
+            }
+            throw err;
+          }),
+      () => {
+        if (hfSearchInFlight.get(flightKey) === created) hfSearchInFlight.delete(flightKey);
+      },
+    );
+    flight = created;
+    hfSearchInFlight.set(flightKey, created);
+  }
+  return flight.attach(opts?.queueSignal).then((models) => ({
+    models,
+    fetchedAt: hfSearchCache.get(key)?.at ?? Date.now(),
+  }));
+}
+
+/** Search GGUF-serving model cards with SWR cache metadata. */
+export async function searchHfModelsWithMeta(
+  query: string,
+  limit = DEFAULT_SEARCH_LIMIT,
+  opts?: { signal?: AbortSignal; queueSignal?: AbortSignal; refresh?: boolean; background?: boolean },
+): Promise<HfSearchAnswer> {
+  if (opts?.queueSignal?.aborted) {
+    return Promise.reject(opts.queueSignal.reason ?? new DOMException('aborted', 'AbortError'));
+  }
+  const normalized = normalizeHfSearchQuery(query);
+  const clampedLimit = Math.min(Math.max(Number.isFinite(limit) ? Math.floor(limit) : DEFAULT_SEARCH_LIMIT, 1), 50);
   const url = new URL(`${hfEndpoint()}/api/models`);
-  url.searchParams.set('limit', String(Math.min(Math.max(limit, 1), 50)));
-  if (q) url.searchParams.set('search', q);
+  url.searchParams.set('limit', String(clampedLimit));
+  if (normalized) url.searchParams.set('search', normalized);
   // Tag filter: only repos that actually serve GGUF weights. Without it the
   // Hub returns every name match (original safetensors repos included) and the
   // expanded rows dead-end at "no GGUF files".
   url.searchParams.set('filter', 'gguf');
   url.searchParams.set('sort', 'downloads');
   url.searchParams.set('direction', '-1');
-  const raw = await hfJson<Array<Record<string, unknown>>>(url.toString(), HF_SEARCH_TTL_MS, signal);
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map(hfSummaryFromRow)
-    .filter((model): model is HfModelSummary => model !== null);
+
+  if (opts?.signal) {
+    const raw = await fetchHfJson<Array<Record<string, unknown>>>(url.toString(), opts.signal, HF_READ_TIMEOUT_MS, opts.queueSignal);
+    const models = Array.isArray(raw)
+      ? raw.map(hfSummaryFromRow).filter((model): model is HfModelSummary => model !== null)
+      : [];
+    return { models, stale: false, fetchedAt: Date.now() };
+  }
+
+  const cred = hfCredentialKey();
+  const key = `${cred}|${clampedLimit}|${normalized.toLowerCase()}`;
+  const isDefault = normalized === '' && clampedLimit === DEFAULT_SEARCH_LIMIT;
+  if (!opts?.refresh) {
+    if (!hfSearchCache.has(key) && isDefault) {
+      hydrateDefaultSearchSnapshot(cred, key);
+    }
+    const hit = hfSearchCache.get(key);
+    if (hit) {
+      hfSearchCache.delete(key);
+      hfSearchCache.set(key, hit);
+      const now = Date.now();
+      const stale = now - hit.at >= HF_SEARCH_TTL_MS;
+      if (stale && (hit.retryAt ?? 0) <= now) {
+        void runHfSearchFetch(url.toString(), key, cred, isDefault, { background: true, refresh: false }).catch(() => undefined);
+      }
+      return {
+        models: hit.models,
+        stale,
+        fetchedAt: hit.at,
+        ...(hit.lastError ? { lastError: hit.lastError } : {}),
+      };
+    }
+  }
+
+  const fresh = await runHfSearchFetch(url.toString(), key, cred, isDefault, {
+    background: opts?.background,
+    queueSignal: opts?.queueSignal,
+    refresh: opts?.refresh,
+  });
+  return { models: fresh.models, stale: false, fetchedAt: fresh.fetchedAt };
+}
+
+/** Search GGUF-serving model cards, most-downloaded first. */
+export async function searchHfModels(
+  query: string,
+  limit = DEFAULT_SEARCH_LIMIT,
+  signal?: AbortSignal,
+  queueSignal?: AbortSignal,
+  refresh?: boolean,
+): Promise<HfModelSummary[]> {
+  const answer = await searchHfModelsWithMeta(query, limit, { signal, queueSignal, refresh });
+  return answer.models;
 }
 
 /** Repo id guard: `owner/name`, nothing else reaches the URL path. */
@@ -308,12 +1045,14 @@ export function isValidRepoId(repo: string): boolean {
  * tab's pinned picks are editorial, so the trending snapshot need not carry
  * them; this read is what gives those cards their downloads/likes.
  */
-export async function fetchHfModelSummary(repo: string, signal?: AbortSignal): Promise<HfModelSummary> {
+export async function fetchHfModelSummary(repo: string, signal?: AbortSignal, queueSignal?: AbortSignal, refresh?: boolean): Promise<HfModelSummary> {
   if (!isValidRepoId(repo)) throw new Error('invalid model id');
   const raw = await hfJson<Record<string, unknown>>(
     `${hfEndpoint()}/api/models/${repo.split('/').map(encodeURIComponent).join('/')}`,
     HF_MODEL_TTL_MS,
     signal,
+    queueSignal,
+    { refresh },
   );
   const summary = raw && typeof raw === 'object' ? hfSummaryFromRow(raw) : null;
   if (!summary) throw new Error('model not found on HuggingFace');
@@ -582,6 +1321,49 @@ export function selectTokenizerFiles(files: HfFileEntry[]): HfFileEntry[] {
 const HF_QUANT_FILL_BUDGET_MS = 8_000;
 const HF_QUANT_FILL_CONCURRENCY = 4;
 
+async function fillHfQuantTags(
+  repo: string,
+  groups: HfShardGroup[],
+  signal?: AbortSignal,
+  opts?: { refresh?: boolean },
+): Promise<{ groups: HfShardGroup[]; incomplete: boolean }> {
+  const queue = groups.filter((group) => group.primary.quant == null);
+  if (queue.length === 0) return { groups, incomplete: false };
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), HF_QUANT_FILL_BUDGET_MS);
+  const onCallerAbort = () => deadline.abort();
+  if (signal) {
+    if (signal.aborted) deadline.abort();
+    else signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const tags = new Map<string, string>();
+  let sawNullProbe = false;
+  const worker = async (): Promise<void> => {
+    for (let group = queue.shift(); group; group = queue.shift()) {
+      if (deadline.signal.aborted) break;
+      const probe = await probeGgufMeta(hfFileUrl(repo, group.primary.path), deadline.signal, opts);
+      if (probe === null) sawNullProbe = true;
+      const tag = probe ? ggufFileTypeTag(probe.fileType) : null;
+      if (tag) tags.set(group.primary.path, tag);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(HF_QUANT_FILL_CONCURRENCY, queue.length) }, worker));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onCallerAbort);
+  }
+  const incomplete = deadline.signal.aborted || queue.length > 0 || sawNullProbe;
+  if (tags.size === 0) return { groups, incomplete };
+  return {
+    groups: groups.map((group) => {
+      const tag = tags.get(group.primary.path);
+      return tag ? { ...group, primary: { ...group.primary, quant: tag } } : group;
+    }),
+    incomplete,
+  };
+}
+
 /**
  * Label the weight rows the filename could not name. Custom spellings
  * (`…-AD-IQ2-Quality-v3.gguf`) miss `QUANT_RE`, but the GGUF header still
@@ -590,24 +1372,13 @@ const HF_QUANT_FILL_CONCURRENCY = 4;
  * A failed or typeless header leaves the row unlabeled ("other" in the
  * console), never guessed.
  */
-export async function withHfQuantTags(repo: string, groups: HfShardGroup[]): Promise<HfShardGroup[]> {
-  const queue = groups.filter((group) => group.primary.quant == null);
-  if (queue.length === 0) return groups;
-  const deadline = AbortSignal.timeout(HF_QUANT_FILL_BUDGET_MS);
-  const tags = new Map<string, string>();
-  const worker = async (): Promise<void> => {
-    for (let group = queue.shift(); group; group = queue.shift()) {
-      const probe = await probeGgufMeta(hfFileUrl(repo, group.primary.path), deadline);
-      const tag = probe ? ggufFileTypeTag(probe.fileType) : null;
-      if (tag) tags.set(group.primary.path, tag);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(HF_QUANT_FILL_CONCURRENCY, queue.length) }, worker));
-  if (tags.size === 0) return groups;
-  return groups.map((group) => {
-    const tag = tags.get(group.primary.path);
-    return tag ? { ...group, primary: { ...group.primary, quant: tag } } : group;
-  });
+export async function withHfQuantTags(
+  repo: string,
+  groups: HfShardGroup[],
+  signal?: AbortSignal,
+  opts?: { refresh?: boolean },
+): Promise<HfShardGroup[]> {
+  return (await fillHfQuantTags(repo, groups, signal, opts)).groups;
 }
 
 /** The quant tag in a GGUF filename (`Model-Q4_K_M.gguf` → `Q4_K_M`). */
@@ -633,9 +1404,13 @@ export function parseParamsB(name: string): number | undefined {
 }
 
 /** The Hub's tree endpoint, flattened: only files, GGUF entries annotated. */
-export async function fetchHfModelFiles(repo: string, signal?: AbortSignal): Promise<HfFileEntry[]> {
+function hfTreeUrl(repo: string): string {
+  return `${hfEndpoint()}/api/models/${repo}/tree/main?recursive=true`;
+}
+
+export async function fetchHfModelFiles(repo: string, signal?: AbortSignal, queueSignal?: AbortSignal, opts?: HfJsonOptions): Promise<HfFileEntry[]> {
   if (!isValidRepoId(repo)) throw new Error('invalid model id');
-  const raw = await hfJson<Array<Record<string, unknown>>>(`${hfEndpoint()}/api/models/${repo}/tree/main?recursive=true`, HF_TREE_TTL_MS, signal);
+  const raw = await hfJson<Array<Record<string, unknown>>>(hfTreeUrl(repo), HF_TREE_TTL_MS, signal, queueSignal, opts);
   if (!Array.isArray(raw)) return [];
   const files: HfFileEntry[] = [];
   for (const row of raw) {
@@ -722,75 +1497,169 @@ const GGUF_PROBE_WINDOWS = [256 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024];
 interface HfGgufProbe {
   arch?: string;
   fileType?: number;
+  /** Definitive non-GGUF / unsupported version parse (cached for full TTL). */
+  invalid?: boolean;
 }
 
-async function probeGgufMeta(url: string, signal?: AbortSignal): Promise<HfGgufProbe | null> {
-  const key = `${resolveLocalEgress().egress}|gguf|${url}`;
-  const now = Date.now();
-  const hit = hfCache.get(key);
-  if (hit && now - hit.at < HF_COMPAT_TTL_MS) return hit.data as HfGgufProbe | null;
-  // The arch key sits near the top of the metadata; the tokenizer arrays that
-  // follow it are the bulk. One 16 MB read therefore wasted the whole 15 s
-  // deadline on a slow mirror and answered "unknown" for EVERY repo — so the
-  // window starts small and only grows when the parser says it was cut off.
-  for (const windowSize of GGUF_PROBE_WINDOWS) {
-    let window: Buffer;
-    try {
-      const res = await localTransport()(url, {
-        headers: { 'User-Agent': USER_AGENT, Range: `bytes=0-${windowSize - 1}` },
-        signal: signal ?? AbortSignal.timeout(HF_READ_TIMEOUT_MS),
-      });
-      if (!res.ok && res.status !== 206) {
-        await res.body?.cancel().catch(() => undefined);
-        return null;
-      }
-      // Read AT MOST the window, so a mirror that ignores Range cannot pull a
-      // multi-GB body while the deadline runs out.
-      const chunks: Uint8Array[] = [];
-      let received = 0;
-      if (res.body) {
-        const reader = res.body.getReader();
-        while (received < windowSize) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.length;
-          }
-        }
-        await reader.cancel().catch(() => undefined);
-        window = Buffer.concat(chunks);
-      } else {
-        window = Buffer.from(await res.arrayBuffer());
-      }
-    } catch {
-      // A timeout/abort is not evidence about the file; a bigger window would
-      // only be slower, so this probe reports "unknown" for this read.
-      return null;
-    }
-    const meta = readGgufMetaFromBytes(window, { fileType: true });
-    if (meta.ok) {
-      const probe: HfGgufProbe = {
-        ...(typeof meta.arch === 'string' ? { arch: meta.arch } : {}),
-        ...(meta.fileType != null ? { fileType: meta.fileType } : {}),
-      };
-      hfCache.set(key, { at: now, data: probe });
-      return probe;
-    }
-    // Only a short window is retryable; `not-gguf` / a bad version is final.
-    if (meta.reason !== 'truncated') {
-      hfCache.set(key, { at: now, data: null });
-      return null;
-    }
+/** A failed header read is remembered briefly so re-expanding a card does not
+ *  pay the whole 15 s probe budget again while the mirror is stalling. */
+const HF_PROBE_MISS_TTL_MS = 30_000;
+
+/** Wait for a shared read, but never longer than the caller's budget. The
+ *  shared read is not aborted: it may warm the cache for the next expand. */
+function withinSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value); },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (err instanceof HfRateLimitError) reject(err);
+        else resolve(null);
+      },
+    );
+  });
+}
+
+function writeHfProbe(key: string, data: HfGgufProbe | null, order: number, generation: number): void {
+  if (generation !== cacheGeneration || (hfProbeCache.get(key)?.order ?? 0) > order) return;
+  hfProbeCache.delete(key);
+  hfProbeCache.set(key, { at: Date.now(), order, data });
+  while (hfProbeCache.size > HF_PROBE_CACHE_MAX_ENTRIES) {
+    const oldest = hfProbeCache.keys().next().value;
+    if (oldest === undefined) break;
+    hfProbeCache.delete(oldest);
   }
-  return null;
 }
 
-async function probeGgufArch(url: string, signal?: AbortSignal): Promise<string | null> {
-  return (await probeGgufMeta(url, signal))?.arch ?? null;
+async function readGgufProbe(url: string, key: string, scope: string): Promise<HfGgufProbe | null> {
+  // ONE deadline bounds every window of a probe: a slow mirror must not get a
+  // fresh timeout per window and stack them into a minute-long expand.
+  const deadlineController = new AbortController();
+  const deadline = deadlineController.signal;
+  const timer = setTimeout(() => deadlineController.abort(new Error('hf probe deadline')), HF_READ_TIMEOUT_MS);
+  const resetSignal = cacheResetController.signal;
+  const onReset = () => deadlineController.abort(resetSignal.reason);
+  if (resetSignal.aborted) deadlineController.abort(resetSignal.reason);
+  else resetSignal.addEventListener('abort', onReset, { once: true });
+  const auth = hfAuthHeaders();
+  const order = ++readSequence;
+  const generation = cacheGeneration;
+  const miss = (): null => {
+    writeHfProbe(key, null, order, generation);
+    return null;
+  };
+  try {
+    // The arch key sits near the top of the metadata; the tokenizer arrays that
+    // follow it are the bulk. One 16 MB read therefore wasted the whole 15 s
+    // deadline on a slow mirror and answered "unknown" for EVERY repo — so the
+    // window starts small and only grows when the parser says it was cut off.
+    for (const windowSize of GGUF_PROBE_WINDOWS) {
+      if (deadline.aborted) return miss();
+      let window: Buffer;
+      try {
+        const res = await gatedTransport(url, {
+          headers: { 'User-Agent': USER_AGENT, ...auth, Range: `bytes=0-${windowSize - 1}` },
+          signal: deadline,
+        }, deadline, scope);
+        if (!res.ok && res.status !== 206) {
+          if (res.status === 429) {
+            noteHfRateLimit(res.headers.get('retry-after'), scope);
+            await res.body?.cancel().catch(() => undefined);
+            throw hfStatusError(429, scope);
+          }
+          await res.body?.cancel().catch(() => undefined);
+          return miss();
+        }
+        // Read AT MOST the window, so a mirror that ignores Range cannot pull a
+        // multi-GB body while the deadline runs out.
+        const chunks: Uint8Array[] = [];
+        let received = 0;
+        if (res.body) {
+          const reader = res.body.getReader();
+          while (received < windowSize) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value) {
+              chunks.push(value);
+              received += value.length;
+            }
+          }
+          await reader.cancel().catch(() => undefined);
+          window = Buffer.concat(chunks);
+        } else {
+          window = Buffer.from(await res.arrayBuffer());
+        }
+      } catch (err) {
+        if (err instanceof HfRateLimitError) throw err;
+        // A timeout/abort is not evidence about the file; a bigger window would
+        // only be slower, so this probe reports "unknown" for this read.
+        return miss();
+      }
+      const meta = readGgufMetaFromBytes(window, { fileType: true });
+      if (meta.ok) {
+        const probe: HfGgufProbe = {
+          ...(typeof meta.arch === 'string' ? { arch: meta.arch } : {}),
+          ...(meta.fileType != null ? { fileType: meta.fileType } : {}),
+        };
+        writeHfProbe(key, probe, order, generation);
+        return probe;
+      }
+      // Only a short window is retryable; `not-gguf` / a bad version is final.
+      if (meta.reason !== 'truncated') {
+        const invalid: HfGgufProbe = { invalid: true };
+        writeHfProbe(key, invalid, order, generation);
+        return invalid;
+      }
+    }
+    return miss();
+  } finally {
+    clearTimeout(timer);
+    resetSignal.removeEventListener('abort', onReset);
+  }
 }
 
-export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], signal?: AbortSignal): Promise<HfEngineCompat | null> {
+async function probeGgufMeta(url: string, signal?: AbortSignal, opts?: { refresh?: boolean }): Promise<HfGgufProbe | null> {
+  if (signal?.aborted) return null;
+  const key = `gguf|${hfDataKey(url)}`;
+  const now = Date.now();
+  const hit = hfProbeCache.get(key);
+  const refresh = opts?.refresh ?? hfReadContext.getStore()?.refresh;
+  if (hit && !refresh) {
+    const ttl = hit.data === null ? HF_PROBE_MISS_TTL_MS : HF_COMPAT_TTL_MS;
+    if (now - hit.at < ttl) {
+      // Re-insert so eviction drops the least recently READ probe.
+      hfProbeCache.delete(key);
+      hfProbeCache.set(key, hit);
+      return hit.data;
+    }
+    hfProbeCache.delete(key);
+  }
+  const flightKey = `${hfCooldownScope()}|${key}|${refresh === true}`;
+  const pending = hfProbeInFlight.get(flightKey);
+  if (pending) return withinSignal(pending, signal);
+  const scope = hfCooldownScope();
+  const request = readGgufProbe(url, key, scope)
+    .finally(() => {
+      if (hfProbeInFlight.get(flightKey) === request) hfProbeInFlight.delete(flightKey);
+    });
+  hfProbeInFlight.set(flightKey, request);
+  return withinSignal(request, signal);
+}
+
+async function probeGgufArch(url: string, signal?: AbortSignal, opts?: { refresh?: boolean }): Promise<string | null> {
+  return (await probeGgufMeta(url, signal, opts))?.arch ?? null;
+}
+
+export async function fetchHfEngineCompat(
+  repo: string,
+  files: HfFileEntry[],
+  signal?: AbortSignal,
+  opts?: { refresh?: boolean },
+): Promise<HfEngineCompat | null> {
   const lower = (p: string) => p.toLowerCase();
   // Only engines that DECLARE what they serve can answer this question; an
   // engine that accepts every GGUF proves nothing before the file is read,
@@ -831,7 +1700,8 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
     if (inplace) tiers[engine.id] = 'inplace';
   }
 
-  const pending = engines.filter((engine) => tiers[engine.id] === undefined && (hasGguf || lowerPaths.includes('config.json')));
+  const hasConfig = lowerPaths.includes('config.json');
+  const pending = engines.filter((engine) => tiers[engine.id] === undefined && (hasGguf || hasConfig));
   // Both evidence reads are independent and the header outranks a config
   // hint: a config `model_type` means something to an engine declaring the
   // map, the GGUF header to one declaring its arch set. An engine with a map
@@ -839,16 +1709,33 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
   // whenever config.json existed, and an engine with arches only (Magnitude)
   // got NO verdict at all then — the header read must not be gated on the
   // config read's absence.
-  const usesConfig = pending.some((engine) => typeof engine.runtime?.archForModelType === 'function');
+  const usesConfig = hasConfig && pending.some((engine) => typeof engine.runtime?.archForModelType === 'function');
   const usesArches = pending.some((engine) => engineServedArches(engine).length > 0);
-  let config: Record<string, unknown> | null = null;
-  if (usesConfig) {
-    try {
-      config = await hfJson<Record<string, unknown>>(`${hfEndpoint()}/${repo}/resolve/main/config.json`, HF_COMPAT_TTL_MS, signal);
-    } catch {
-      config = null;
-    }
-  }
+  // Shard 1 of the MODEL, not the smallest GGUF — an imatrix or calibration
+  // dump is smaller than any weight shard and its header proves nothing
+  // about the model. The `-00001-of-` name is the writer's own shard mark.
+  const ggufs = files.filter((file) => lower(file.path).endsWith('.gguf'));
+  const shard1 = ggufs.find((file) => /-00001-of-\d+\.gguf$/i.test(file.path))
+    ?? ggufs.find((file) => !/-\d+-of-\d+\.gguf$/i.test(file.path) && !isCalibrationGguf(file.path))
+    ?? ggufs[0];
+  // A tree without a root config.json is not asked for one: most GGUF uploads
+  // strip it, and an uncached 404 added a whole round trip to every expand.
+  // The config read is a cacheable Hub read and stays signal-free; the caller's
+  // budget bounds only how long THIS call waits for it.
+  const configTask = usesConfig && !signal?.aborted
+    ? hfJson<Record<string, unknown>>(`${hfEndpoint()}/${repo}/resolve/main/config.json`, HF_COMPAT_TTL_MS, undefined, undefined, { refresh: opts?.refresh }).catch((err) => {
+      if (err instanceof HfRateLimitError) throw err;
+      return null;
+    })
+    : Promise.resolve(null);
+  const headerTask = usesArches && shard1 && !signal?.aborted
+    ? probeGgufArch(hfFileUrl(repo, shard1.path), signal, opts)
+    : Promise.resolve(null);
+  const [configRaw, arch] = await Promise.all([
+    withinSignal(configTask, signal),
+    headerTask,
+  ]);
+  const config = configRaw as Record<string, unknown> | null;
   if (config) {
     const modelType = config.model_type;
     for (const engine of pending) {
@@ -864,28 +1751,14 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
       tiers[engine.id] = mapArch(modelType) ? 'possible' : 'unsupported';
     }
   }
-  if (usesArches) {
-    // The GGUF header of shard 1 is the physical evidence — the arch string
-    // llama.cpp wrote, read over a Range probe, not a name guess. It runs even
-    // when config.json existed, because the header IS the file's identity and
-    // overrides the weaker `possible` / `unsupported` config hint.
-    // Shard 1 of the MODEL, not the smallest GGUF — an imatrix or calibration
-    // dump is smaller than any weight shard and its header proves nothing
-    // about the model. The `-00001-of-` name is the writer's own shard mark.
-    const ggufs = files.filter((file) => lower(file.path).endsWith('.gguf'));
-    const shard1 = ggufs.find((file) => /-00001-of-\d+\.gguf$/i.test(file.path))
-      ?? ggufs.find((file) => !/-\d+-of-\d+\.gguf$/i.test(file.path) && !isCalibrationGguf(file.path))
-      ?? ggufs[0];
-    const arch = shard1 ? await probeGgufArch(hfFileUrl(repo, shard1.path), signal) : null;
-    if (arch) {
-      for (const engine of pending) {
-        const arches = engineServedArches(engine);
-        if (arches.length === 0) continue;
-        // The header arch IS the file's own identity: the engine parses
-        // exactly this string, so a whitelisted arch here is VERIFIED — the
-        // pack build is the only step left, never a "maybe it runs".
-        tiers[engine.id] = arches.includes(arch) ? 'verified' : 'unsupported';
-      }
+  if (arch) {
+    for (const engine of pending) {
+      const arches = engineServedArches(engine);
+      if (arches.length === 0) continue;
+      // The header arch IS the file's own identity: the engine parses
+      // exactly this string, so a whitelisted arch here is VERIFIED — the
+      // pack build is the only step left, never a "maybe it runs".
+      tiers[engine.id] = arches.includes(arch) ? 'verified' : 'unsupported';
     }
   }
 
@@ -893,6 +1766,137 @@ export async function fetchHfEngineCompat(repo: string, files: HfFileEntry[], si
   if (values.length === 0) return null;
   const tier = values.reduce((best, next) => (COMPAT_RANK[next] > COMPAT_RANK[best] ? next : best));
   return { tier, engines: tiers };
+}
+
+/** The route budget the console waits behind; the same budget bounds the
+ *  background warmer so no single repo can hold a worker longer than an
+ *  interactive expand would. */
+export const HF_MODEL_ROUTE_BUDGET_MS = 17_000;
+export const HF_MODEL_ENRICH_MAX_MS = 8_000;
+
+interface HfModelPayloadBuild {
+  body: Record<string, unknown>;
+  treeAt: number;
+  complete: boolean;
+}
+
+async function assembleHfModelPayload(repo: string, queueSignal?: AbortSignal, refresh?: boolean): Promise<HfModelPayloadBuild> {
+  const startedAt = Date.now();
+  const treeKey = hfDataKey(hfTreeUrl(repo));
+  const files = await fetchHfModelFiles(repo, undefined, queueSignal, { refresh, allowStale: false });
+  const treeAt = hfCache.get(treeKey)?.at ?? startedAt;
+  const grouped = groupHfShards(files.filter((file) => file.path.toLowerCase().endsWith('.gguf')));
+  const { weights, companions } = splitHfArtifacts(grouped, repo);
+  // Compat rides the tree response: the expand is the decision moment, and
+  // the tier needs exactly the files this route already fetched. Rows whose
+  // filename carries no standard quant tag (`…-IQ2-Quality.gguf`) still
+  // declare their type in the GGUF header; a cached Range read of the
+  // group's shard 1 labels them with the quant the picker renders. Both
+  // enrichments share one budget and run in parallel.
+  const enrichMs = Math.min(HF_MODEL_ENRICH_MAX_MS, HF_MODEL_ROUTE_BUDGET_MS - (Date.now() - startedAt));
+  let engineCompat: HfEngineCompat | null = null;
+  let labeled = weights;
+  let complete = false;
+  if (enrichMs > 0) {
+    const budget = AbortSignal.timeout(enrichMs);
+    let failed = false;
+    const [compat, tagResult] = await Promise.all([
+      fetchHfEngineCompat(repo, files, budget, { refresh }).catch((err) => {
+        if (err instanceof HfRateLimitError) throw err;
+        failed = true;
+        return null;
+      }),
+      fillHfQuantTags(repo, weights, budget, { refresh }).catch((err) => {
+        if (err instanceof HfRateLimitError) throw err;
+        failed = true;
+        return { groups: weights, incomplete: true };
+      }),
+    ]);
+    engineCompat = compat;
+    labeled = tagResult.groups;
+    complete = !budget.aborted && !failed && !tagResult.incomplete;
+  }
+  const entry = (group: HfShardGroup) => {
+    if (group.parts.length === 1) return group.primary;
+    const { sha256: _shardSha, ...primary } = group.primary;
+    return {
+      ...primary,
+      size: group.totalSize,
+      shardCount: group.parts.length,
+      parts: group.parts.map((part) => ({ path: part.path, size: part.size, ...(part.sha256 ? { sha256: part.sha256 } : {}) })),
+    };
+  };
+  const body = {
+    status: 'ok' as const,
+    repo,
+    files: labeled.map(entry),
+    companions: companions.map((group) => ({
+      ...entry(group),
+      role: group.role,
+      ...(group.kind ? { kind: group.kind } : {}),
+    })),
+    engineCompat,
+  };
+  return { body, treeAt, complete };
+}
+
+/** One flight per repo payload: an interactive expand and a background warm
+ *  asking for the same repo share one assembly. The cache key is captured
+ *  before the read so an egress/engine flip mid-flight cannot mislabel it. */
+export function loadHfModelPayload(
+  repo: string,
+  opts?: { background?: boolean; queueSignal?: AbortSignal; refresh?: boolean },
+): Promise<Record<string, unknown>> {
+  const foreground = opts?.background !== true;
+  if (opts?.queueSignal?.aborted) {
+    return Promise.reject(opts.queueSignal.reason ?? new DOMException('aborted', 'AbortError'));
+  }
+  const trackForeground = (p: Promise<Record<string, unknown>>): Promise<Record<string, unknown>> => {
+    if (!foreground) return p;
+    foregroundLoads += 1;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      foregroundLoads -= 1;
+      if (foregroundLoads === 0) pumpWarmQueue();
+    };
+    p.then(release, release);
+    return p;
+  };
+  const key = hfModelPayloadKey(repo);
+  const flightKey = `${hfCooldownScope()}|${key}|${opts?.refresh === true}`;
+  let flight = hfModelPayloadInFlight.get(flightKey);
+  if (!flight) {
+    const generation = cacheGeneration;
+    const cached = hfModelPayloads.get(key);
+    const order = ++readSequence;
+    const token = hfToken();
+    const created = createSharedFlight<Record<string, unknown>>(
+      (flightSignal) =>
+        hfReadContext
+          .run(
+            { priority: foreground ? 'interactive' : 'background', token, refresh: opts?.refresh },
+            () => assembleHfModelPayload(repo, flightSignal, opts?.refresh),
+          )
+          .then(({ body, treeAt, complete }) => {
+            if (generation === cacheGeneration) writeHfModelPayloadKey(key, body, !complete, treeAt, order);
+            return body;
+          })
+          .catch((err) => {
+            if (cached && generation === cacheGeneration && hfModelPayloads.get(key) === cached) {
+              cached.retryAt = Date.now() + (hfRateLimitDetails(err)?.retryAfterMs || 60_000);
+            }
+            throw err;
+          }),
+      () => {
+        if (hfModelPayloadInFlight.get(flightKey) === created) hfModelPayloadInFlight.delete(flightKey);
+      },
+    );
+    flight = created;
+    hfModelPayloadInFlight.set(flightKey, created);
+  }
+  return trackForeground(flight.attach(opts?.queueSignal));
 }
 
 /**

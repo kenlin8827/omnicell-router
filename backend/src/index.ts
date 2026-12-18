@@ -489,6 +489,16 @@ async function main() {
     })
     .catch((err: unknown) => console.warn(`[OCR] library auto-sync not started: ${err instanceof Error ? err.message : String(err)}`));
 
+  // Warm the Recommended tab's repo payloads ahead of a console visit: one
+  // unref'd 10-minute beat that refreshes the trending snapshot and its first
+  // screenful of repo-keyed model payloads. Failures stay quiet (the cache
+  // serves the previous answer); never blocks or crashes boot.
+  void import('./local/hf-warm.js')
+    .then(({ startHfWarmScheduler }) => {
+      startHfWarmScheduler();
+    })
+    .catch((err: unknown) => console.warn(`[OCR] marketplace warm loop not started: ${err instanceof Error ? err.message : String(err)}`));
+
   try {
     await app.listen({ port: config.port, host: config.host });
     // A supervisor-spawned gateway must self-register: the pid/info files

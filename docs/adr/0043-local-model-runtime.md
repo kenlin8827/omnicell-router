@@ -41,15 +41,13 @@ verifies the staged bytes before the model is registered. A mismatch fails the
 transfer and keeps the partial file out of the registry; import of a local file
 is byte-neutral and skips the check (the operator IS the source).
 
-The two metadata reads (`searchHfModels`, `fetchHfModelFiles`) pass through an
-in-memory read-through window in `backend/src/local/hf.ts`: a search answer
-lives 60 s, a repo tree 10 min, keyed by the full request URL (the mirror in
-effect is part of the key) and bounded to 200 entries with least-recently-read
-eviction. The marketplace probes every curated repo on each visit, so without
-the window that is a dozen Hub requests per navigation against an anonymous
-quota. Only successful reads are cached — saving a token, or retrying after a
-429, reaches the Hub on the very next call. The window is process-local:
-restarting the gateway is the fresh-start contract.
+The gateway owns the Hugging Face marketplace cache. Searches are fresh for
+5 minutes (with stale-while-revalidate and a disk-persisted default-search
+snapshot); repository trees are fresh for 12 hours from the last successful
+read. Entries are scoped to the effective credential and shared across mirrors
+and egress choices. An explicit refresh waits for a read via the selected route.
+Failed refreshes leave the prior tree's age intact. The browser holds display
+state for the current page and delegates reads to the gateway.
 
 ### 2. One engine, many build targets — the state key is `engine:target`
 
@@ -391,18 +389,10 @@ model-file downloads, engine release lookups and asset downloads, the mirror lat
 probe, and the DFlash2 drafter fetch (a CHILD process, so it receives the endpoint as
 `https_proxy`/`HTTP_PROXY` in its environment instead of through the transport).
 
-The HuggingFace read-through window keys by `(side, url)` and the settings PUT drops it
-on a side change, so the NEXT read over the new path cannot be answered from the old
-side's cached bytes. The release-availability cache (`availabilityCache` in
-`routes/local-models.ts`) is the same story: its rows were probed over one side, so a
-flip drops it too and the next console read re-probes over the new one. Flipping the
-switch itself re-reads nothing: rows already on screen
-describe which files a repo has, not which route carried them, so an automatic re-read
-would blank the cards and lose the browsing position for data that did not change — and
-would turn a switch into a burst of failures when the newly picked side cannot dial. The
-console's refresh control is what re-issues the active tab's read over the new path
-(the engines page re-runs its availability probe on a flip, so a chip that read
-"unavailable" over a dead direct dial flips to the truth over the proxy).
+Hugging Face metadata is shared across mirrors and egress choices. Rate-limit
+cooldowns are scoped to the route and credential. Switching egress still clears
+the release-availability cache because that probe measures the selected route.
+The marketplace's refresh control reads Hugging Face via the selected route.
 
 The child-process rendering (`localProxyEnv()`) follows the environment-variable
 convention rather than inventing one, and two behaviours there are deliberate:
@@ -418,7 +408,7 @@ convention rather than inventing one, and two behaviours there are deliberate:
   point of the switch, so `direct` is the honest default rather than a bypass promise.
 
 Pinned by `backend/tests/local/egress.test.ts` (direct-by-absence, refusal without an
-endpoint, the endpoint wire-up, and the side-scoped cache key).
+endpoint, the endpoint wire-up, and metadata reuse across routes).
 
 ## Amendment — 2026-12-04: Hub metadata reads have a deadline
 

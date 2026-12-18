@@ -17,6 +17,7 @@ import { matchesModelFamily } from '../../lib/model-families';
 import {
   type LocalCatalogGates,
   type LocalDetectResponse,
+  type LocalEgress,
   type LocalEngineCatalog,
   type LocalEngineCatalogMeta,
   type LocalHfCompanionEntry,
@@ -25,6 +26,47 @@ import {
 } from '../../lib/api';
 
 export const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+/** Remaining seconds on a structured rate-limit cooldown; 0 once expired. */
+export function cooldownSecondsLeft(until: number | null | undefined, now = Date.now()): number {
+  if (until == null || until <= now) return 0;
+  return Math.ceil((until - now) / 1000);
+}
+
+/** The HuggingFace route a rate-limit cooldown belongs to: egress + mirror. */
+export function hfRateLimitScopeKey(egress: string, endpoint: string): string {
+  return `${egress}|${endpoint}`;
+}
+
+/** Whether a stored cooldown belongs to the route currently in effect.
+ *  A cooldown recorded while settings were still unknown has no scope string;
+ *  it matches the initial resolution but stops matching once that request's
+ *  settings epoch changes (a mirror/egress switch). */
+export function rateLimitMatches(
+  scope: string | null | undefined,
+  epoch: number | undefined,
+  currentScope: string | null,
+  currentEpoch: number,
+): boolean {
+  if (scope != null) return currentScope == null || scope === currentScope;
+  if (epoch != null) return epoch === currentEpoch;
+  return true;
+}
+
+/** Re-render on a short cadence while a cooldown is active so the localised
+ *  countdown ticks down and the retry control unlocks at expiry. */
+export function useCooldownSeconds(until: number | null | undefined): number {
+  const [, tick] = React.useReducer((n: number) => n + 1, 0);
+  React.useEffect(() => {
+    if (until == null || until <= Date.now()) return;
+    const timer = setInterval(() => {
+      tick();
+      if (Date.now() >= until) clearInterval(timer);
+    }, 250);
+    return () => clearInterval(timer);
+  }, [until]);
+  return cooldownSecondsLeft(until);
+}
 
 /** One width for every action-column button (download / re-download / view
  *  versions), so the column never shifts when a row changes state. */
@@ -790,6 +832,11 @@ export interface MarketEngineSummary {
 export interface RepoFilesMemoryEntry {
   loading: boolean;
   error?: string;
+  /** Epoch ms until a structured rate-limit cooldown expires. */
+  rateLimitedUntil?: number;
+  /** Route key (`egress|endpoint`) + settings epoch the cooldown belongs to. */
+  rateLimitScope?: string | null;
+  rateLimitEpoch?: number;
   files?: LocalHfFileEntry[];
   companions?: LocalHfCompanionEntry[];
   engineCompat?: LocalHfModelFilesResponse['engineCompat'];
@@ -807,12 +854,6 @@ export interface CatalogMemory {
    *  not "not asked yet" — the remembered-tab reset depends on the difference. */
   answered: boolean;
   tables: Record<string, CatalogMemoryTable>;
-  /** Repo tree cache remembered across route switches so returning to the
-   *  market does not re-probe HuggingFace for repos already loaded. */
-  repoFiles: Record<string, RepoFilesMemoryEntry>;
-  /** Last HuggingFace search answer + query remembered across route switches. */
-  market: LocalHfSearchResponse | null;
-  marketQuery: string;
 }
 export let catalogMemory: CatalogMemory | null = null;
 const EMPTY_CATALOG_MEMORY: CatalogMemory = {
@@ -821,26 +862,96 @@ const EMPTY_CATALOG_MEMORY: CatalogMemory = {
   compatEngines: [],
   answered: false,
   tables: {},
-  repoFiles: {},
-  market: null,
-  marketQuery: '',
 };
 export const rememberCatalog = (patch: Partial<Omit<CatalogMemory, 'tables'>>): void => {
   catalogMemory = { ...EMPTY_CATALOG_MEMORY, ...catalogMemory, ...patch };
 };
-export const rememberRepoFiles = (repo: string, entry: RepoFilesMemoryEntry): void => {
-  const base: CatalogMemory = catalogMemory ?? { ...EMPTY_CATALOG_MEMORY };
-  catalogMemory = {
-    ...base,
-    repoFiles: { ...base.repoFiles, [repo]: entry },
-  };
-};
+/** Repo trees are large; keep the most recently touched ones and stop the
+ *  display state from growing throughout a market visit. */
+export const REPO_FILES_MEMORY_MAX_ENTRIES = 80;
+export function rememberRepoFilesIn<T>(map: Record<string, T>, repo: string, entry: T): Record<string, T> {
+  const next: Record<string, T> = { ...map };
+  delete next[repo];
+  next[repo] = entry;
+  const keys = Object.keys(next);
+  for (let i = 0; i < keys.length - REPO_FILES_MEMORY_MAX_ENTRIES; i += 1) {
+    delete next[keys[i]!];
+  }
+  return next;
+}
 export const rememberTable = (engineId: string, patch: Partial<CatalogMemoryTable>): void => {
   const base: CatalogMemory = catalogMemory ?? { ...EMPTY_CATALOG_MEMORY, answered: true };
   catalogMemory = {
     ...base,
     tables: { ...base.tables, [engineId]: { ...(base.tables[engineId] ?? { pending: false, catalog: null, meta: null, gates: {}, error: null }), ...patch } },
   };
+};
+
+export const HF_SEARCH_MEMORY_MAX_ENTRIES = 20;
+export const HF_SEARCH_CLIENT_FRESH_MS = 30_000;
+
+export interface HfSearchMemoryEntry {
+  response: LocalHfSearchResponse;
+  fetchedAt: number;
+}
+
+export interface HfBrowseMemory {
+  lastQuery: string;
+  lastResult: LocalHfSearchResponse | null;
+  searches: Record<string, HfSearchMemoryEntry>;
+  repoFiles: Record<string, RepoFilesMemoryEntry>;
+  egressAtRead: LocalEgress | null;
+  mirrorAtRead: string | null;
+}
+
+export let hfBrowseMemory: HfBrowseMemory | null = null;
+
+const EMPTY_HF_BROWSE_MEMORY: HfBrowseMemory = {
+  lastQuery: '',
+  lastResult: null,
+  searches: {},
+  repoFiles: {},
+  egressAtRead: null,
+  mirrorAtRead: null,
+};
+
+export function normalizeHfSearchKey(query: string): string {
+  return query.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function rememberHfSearchIn<T>(map: Record<string, T>, query: string, entry: T): Record<string, T> {
+  const key = normalizeHfSearchKey(query);
+  const next: Record<string, T> = { ...map };
+  delete next[key];
+  next[key] = entry;
+  const keys = Object.keys(next);
+  for (let i = 0; i < keys.length - HF_SEARCH_MEMORY_MAX_ENTRIES; i += 1) {
+    delete next[keys[i]!];
+  }
+  return next;
+}
+
+export function isRepoFilesSettled(entry: RepoFilesMemoryEntry | undefined): boolean {
+  return entry != null && !entry.loading && entry.files != null && !entry.error;
+}
+
+export function sanitizeRememberedRepoFiles(
+  map: Record<string, RepoFilesMemoryEntry>,
+): Record<string, RepoFilesMemoryEntry> {
+  const out: Record<string, RepoFilesMemoryEntry> = {};
+  for (const [repo, entry] of Object.entries(map)) {
+    if (!entry.files) continue;
+    out[repo] = entry.loading ? { ...entry, loading: false } : entry;
+  }
+  return out;
+}
+
+export const rememberHfBrowse = (patch: Partial<HfBrowseMemory>): void => {
+  hfBrowseMemory = { ...EMPTY_HF_BROWSE_MEMORY, ...hfBrowseMemory, ...patch };
+};
+
+export const resetHfBrowseMemory = (): void => {
+  hfBrowseMemory = null;
 };
 
 /**
