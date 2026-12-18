@@ -16,7 +16,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { fetchHfJson, hfEndpoint, type HfModelSummary } from './hf.js';
+import { fetchHfJson, hfCredentialKey, hfEndpoint, type HfModelSummary } from './hf.js';
 import { modelsRoot } from './model-store.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 
@@ -93,6 +93,8 @@ export interface HfRecommendedReadOptions {
 
 let memory: HfRecommendedSnapshot | null = null;
 let memoryLoaded = false;
+let credential: string | undefined;
+let generation = 0;
 let origin: HfRecommendedMeta['source'] = 'fallback';
 let inflight: Promise<void> | null = null;
 let ttlJitter = Math.round((Math.random() * 2 - 1) * TTL_JITTER_MS);
@@ -121,7 +123,7 @@ function loadSnapshot(): HfRecommendedSnapshot | null {
   memoryLoaded = true;
   try {
     const parsed = JSON.parse(fs.readFileSync(snapshotFile(), 'utf8')) as unknown;
-    if (isSnapshot(parsed)) {
+    if (isSnapshot(parsed) && 'credential' in parsed && parsed.credential === credential) {
       memory = parsed;
       origin = 'disk';
       return memory;
@@ -141,7 +143,7 @@ function saveSnapshot(snapshot: HfRecommendedSnapshot): void {
     fs.mkdirSync(modelsRoot(), { recursive: true });
     const target = snapshotFile();
     const temp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(temp, `${JSON.stringify({ ...snapshot, credential }, null, 2)}\n`, 'utf8');
     renameWithRetry(temp, target);
   } catch {
     // The snapshot is a cache; the in-memory copy still serves this process.
@@ -357,16 +359,19 @@ async function fetchRecommendedCandidates(): Promise<HfModelSummary[]> {
 function startRefresh(fetchCandidates: () => Promise<HfModelSummary[]>): Promise<void> {
   if (inflight) return inflight;
   const now = Date.now();
+  const startedGeneration = generation;
+  const isCurrent = () => startedGeneration === generation && credential === hfCredentialKey();
   inflight = (async () => {
     try {
       const candidates = recommendedFromSummaries(await fetchCandidates());
+      if (!isCurrent()) return;
       saveSnapshot(evolveRecommended(loadSnapshot(), candidates, Date.now()));
       origin = 'live';
     } catch (err) {
-      recordFailure(err, now);
+      if (isCurrent()) recordFailure(err, now);
       throw err;
     } finally {
-      inflight = null;
+      if (startedGeneration === generation) inflight = null;
     }
   })();
   return inflight;
@@ -397,6 +402,14 @@ function answerFrom(snapshot: HfRecommendedSnapshot | null, now: number, ttlMs: 
  *    backoff is armed; `force` bypasses that arm.
  */
 export async function readHfRecommended(options: HfRecommendedReadOptions = {}): Promise<HfRecommendedAnswer> {
+  const currentCredential = hfCredentialKey();
+  if (credential !== currentCredential) {
+    credential = currentCredential;
+    generation += 1;
+    memory = null;
+    memoryLoaded = false;
+    inflight = null;
+  }
   const before = options.now ?? Date.now();
   const ttlMs = options.ttlMs ?? HF_RECOMMENDED_TTL_MS + ttlJitter;
   const snapshot = loadSnapshot();
@@ -410,12 +423,14 @@ export async function readHfRecommended(options: HfRecommendedReadOptions = {}):
   } else if (options.wait && inflight) {
     await inflight.catch(() => undefined);
   }
-  const after = loadSnapshot();
+  const after = currentCredential === hfCredentialKey() && currentCredential === credential ? loadSnapshot() : null;
   return answerFrom(after, options.now ?? Date.now(), ttlMs);
 }
 
 /** Test hook: drop the in-memory copy and the persisted snapshot. */
 export function resetHfRecommendedForTests(): void {
+  credential = undefined;
+  generation += 1;
   memory = null;
   memoryLoaded = false;
   origin = 'fallback';
@@ -431,6 +446,8 @@ export function resetHfRecommendedForTests(): void {
 /** Test hook: keep the persisted snapshot, forget the process-local copy (a
  *  simulated restart). */
 export function resetHfRecommendedMemoryForTests(): void {
+  credential = undefined;
+  generation += 1;
   memory = null;
   memoryLoaded = false;
   origin = 'fallback';

@@ -3,6 +3,9 @@ import type { LocalEngineCatalogFamily, LocalEngineCatalogModel, LocalHfRecommen
 import {
   CURATED,
   catalogRoleGroups,
+  cooldownSecondsLeft,
+  hfRateLimitScopeKey,
+  rateLimitMatches,
   mergeRecommended,
   compareCatalogModelsBySize,
   filterCatalogFamilies,
@@ -13,6 +16,14 @@ import {
   groupCatalogByModel,
   persistCatalogEngines,
   readPersistedCatalogEngines,
+  rememberRepoFilesIn,
+  REPO_FILES_MEMORY_MAX_ENTRIES,
+  HF_SEARCH_MEMORY_MAX_ENTRIES,
+  isRepoFilesSettled,
+  normalizeHfSearchKey,
+  rememberHfSearchIn,
+  sanitizeRememberedRepoFiles,
+  type RepoFilesMemoryEntry,
 } from './shared';
 
 const KEY = 'ocr.modelMarket.catalogEngines.v1';
@@ -295,6 +306,48 @@ describe('mergeRecommended ordering', () => {
   });
 });
 
+describe('rememberRepoFilesIn', () => {
+  it('caps the repo tree memory and keeps the most recently touched entries', () => {
+    let map: Record<string, string> = {};
+    for (let i = 0; i < REPO_FILES_MEMORY_MAX_ENTRIES + 5; i += 1) {
+      map = rememberRepoFilesIn(map, `acme/repo-${i}`, `v${i}`);
+    }
+    expect(Object.keys(map)).toHaveLength(REPO_FILES_MEMORY_MAX_ENTRIES);
+    expect(map['acme/repo-0']).toBeUndefined();
+    map = rememberRepoFilesIn(map, 'acme/repo-5', 'touched');
+    map = rememberRepoFilesIn(map, 'acme/new', 'vnew');
+    expect(map['acme/repo-5']).toBe('touched');
+    expect(map['acme/repo-6']).toBeUndefined();
+  });
+});
+
+describe('cooldownSecondsLeft', () => {
+  it('rounds up to whole seconds and reaches zero at expiry', () => {
+    const now = 1_000_000;
+    expect(cooldownSecondsLeft(now + 1, now)).toBe(1);
+    expect(cooldownSecondsLeft(now + 1_001, now)).toBe(2);
+    expect(cooldownSecondsLeft(now, now)).toBe(0);
+    expect(cooldownSecondsLeft(null, now)).toBe(0);
+  });
+});
+
+describe('rate limit scoping', () => {
+  it('binds a cooldown to the egress and mirror that produced it', () => {
+    const a = hfRateLimitScopeKey('direct', 'https://huggingface.co');
+    const b = hfRateLimitScopeKey('direct', 'https://hf-mirror.com');
+    expect(a).not.toBe(b);
+    expect(rateLimitMatches(a, 0, a, 1)).toBe(true);
+    expect(rateLimitMatches(a, 0, b, 0)).toBe(false);
+    expect(rateLimitMatches(a, 0, hfRateLimitScopeKey('proxy', 'https://huggingface.co'), 0)).toBe(false);
+  });
+
+  it('keeps an unknown-settings cooldown only until a settings switch commits', () => {
+    expect(rateLimitMatches(null, 0, null, 0)).toBe(true);
+    expect(rateLimitMatches(null, 0, 'direct|https://huggingface.co', 0)).toBe(true);
+    expect(rateLimitMatches(null, 0, 'direct|https://hf-mirror.com', 1)).toBe(false);
+  });
+});
+
 describe('fitBucket', () => {
   const GB = 1_073_741_824;
   const vram = 8 * GB;
@@ -320,5 +373,46 @@ describe('fitBucket', () => {
     expect(fitBucketFits('split', vram)).toBe(true);
     expect(fitBucketFits('toobig', null)).toBe(false);
     expect(fitBucketFits(null, null)).toBe(true);
+  });
+});
+
+describe('HF browse memory helpers', () => {
+  it('normalizes search query keys by trimming, collapsing spaces and lowercasing', () => {
+    expect(normalizeHfSearchKey('  Qwen   3.5  ')).toBe('qwen 3.5');
+    expect(normalizeHfSearchKey('')).toBe('');
+  });
+
+  it('caps remembered searches with LRU eviction and recency touch', () => {
+    let map: Record<string, string> = {};
+    for (let i = 0; i < HF_SEARCH_MEMORY_MAX_ENTRIES + 3; i += 1) {
+      map = rememberHfSearchIn(map, `query-${i}`, `r${i}`);
+    }
+    expect(Object.keys(map)).toHaveLength(HF_SEARCH_MEMORY_MAX_ENTRIES);
+    expect(map['query-0']).toBeUndefined();
+    map = rememberHfSearchIn(map, '  QUERY-3  ', 'touched');
+    map = rememberHfSearchIn(map, 'fresh', 'vfresh');
+    expect(map['query-3']).toBe('touched');
+    expect(map['query-4']).toBeUndefined();
+  });
+
+  it('identifies settled repo entries and sanitizes transient loading states', () => {
+    const settled: RepoFilesMemoryEntry = { loading: false, files: [] };
+    const loading: RepoFilesMemoryEntry = { loading: true, files: [] };
+    const errored: RepoFilesMemoryEntry = { loading: false, files: [], error: '502' };
+    const emptyLoading: RepoFilesMemoryEntry = { loading: true };
+
+    expect(isRepoFilesSettled(undefined)).toBe(false);
+    expect(isRepoFilesSettled(loading)).toBe(false);
+    expect(isRepoFilesSettled(errored)).toBe(false);
+    expect(isRepoFilesSettled(settled)).toBe(true);
+
+    const sanitized = sanitizeRememberedRepoFiles({
+      'acme/ok': settled,
+      'acme/loading-with-files': loading,
+      'acme/loading-empty': emptyLoading,
+    });
+    expect(sanitized['acme/ok']).toEqual(settled);
+    expect(sanitized['acme/loading-with-files']).toEqual({ loading: false, files: [] });
+    expect(sanitized['acme/loading-empty']).toBeUndefined();
   });
 });

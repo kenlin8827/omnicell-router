@@ -15,6 +15,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExtern
 import { Download, Loader2, RefreshCw } from 'lucide-react';
 import {
   api,
+  MarketRateLimitError,
   type LocalCatalogGates,
   type LocalDetectResponse,
   type LocalEgress,
@@ -28,7 +29,7 @@ import {
   type LocalHfEngineCompatTier,
   type LocalHfModelSummary,
   type LocalHfRecommendedMeta,
-  type LocalHfModelFilesResponse,
+  type LocalHfRecommendedResponse,
   type LocalHfSearchResponse,
   type LocalModelDownloadResult,
 } from '../../lib/api';
@@ -37,13 +38,17 @@ import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { useLocalModelEgress } from '../../lib/useLocalModelEgress';
 import type { LocalModelMirrorState } from '../../lib/useLocalModelMirror';
-import { primeSwr, useSwr } from '../../lib/swr-store';
 import { readLocalEngines, readLocalModels } from '../../lib/local-cache';
 import {
   ACTION_BTN_STYLE,
+  HF_SEARCH_CLIENT_FRESH_MS,
   PINNED_REPOS,
+  hfBrowseMemory,
+  isRepoFilesSettled,
   mergeRecommended,
+  normalizeHfSearchKey,
   type RecommendedItem,
+  type RepoFilesMemoryEntry,
   SPIN,
   activeFraction,
   catalogMemory,
@@ -56,12 +61,17 @@ import {
   fmtBytes,
   fmtSpeed,
   fmtSize,
+  hfRateLimitScopeKey,
   quantBits,
   persistCatalogEngines,
+  rateLimitMatches,
   readPersistedCatalogEngines,
   rememberCatalog,
-  rememberRepoFiles,
+  rememberHfBrowse,
+  rememberHfSearchIn,
+  rememberRepoFilesIn,
   rememberTable,
+  sanitizeRememberedRepoFiles,
   OPTIONAL_ATTACHMENT_ROLES,
   type CatalogKind,
   type TabId,
@@ -74,9 +84,6 @@ const INITIAL_RECOMMENDED_PROBES = 8;
  *  and starve navigation to other console pages. */
 const MAX_BG_PROBE_CONCURRENCY = 2;
 
-/** Stable SWR key: the pinned set is module data, not view state. */
-const PINNED_REPOS_KEY = `local-models:hf-pinned-summaries:${PINNED_REPOS.join(',')}`;
-
 /** The object `useMarketCore` returns: everything the shell and the three tab
  *  components read. Presentation state rides along so the tabs stay pure
  *  renderers (they unmount on every tab switch; this hook never does). */
@@ -86,7 +93,12 @@ export interface MarketCore {
   marketQuery: string;
   setMarketQuery: React.Dispatch<React.SetStateAction<string>>;
   marketLoading: boolean;
-  runSearch: (query: string, opts?: { keepStale?: boolean }) => Promise<void>;
+  /** Search failure message shown inline when the result list stays empty or stale. */
+  marketError: string | null;
+  /** Epoch ms until a structured search rate-limit cooldown expires. */
+  marketRateLimitedUntil: number | null;
+  lastSearchQuery: string | null;
+  runSearch: (query: string, opts?: { keepStale?: boolean; auto?: boolean; refresh?: boolean }) => Promise<void>;
   /** The repo a `?repo=` deep link names, validated by the shell. The search
    *  tab pins and expands it; its initial query is this id. */
   focusRepo: string | null;
@@ -103,13 +115,13 @@ export interface MarketCore {
   setCompatEngine: React.Dispatch<React.SetStateAction<string>>;
   /** One repo's compat tier for the selected engine (or the aggregate). */
   compatTierFor: (repo: string) => LocalHfEngineCompatTier | null;
-  // Repo trees (the search results expand inline)
-  repoFiles: Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; companions?: LocalHfCompanionEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>;
-  loadRepoFiles: (repo: string, opts?: { keepStale?: boolean }) => Promise<void>;
+  /** Repo trees (the search results expand inline) */
+  repoFiles: Record<string, RepoFilesMemoryEntry>;
+  loadRepoFiles: (repo: string, opts?: { keepStale?: boolean; refresh?: boolean; signal?: AbortSignal }) => Promise<void>;
   /** Probe the trees a first screen needs; already-loaded/in-flight repos are
    *  skipped, so filters and remounts never re-burst the Hub. `concurrency`
    *  overrides the background pool width for an explicit, blocking filter. */
-  ensureRepoFiles: (repos: string[], opts?: { concurrency?: number }) => Promise<void>;
+  ensureRepoFiles: (repos: string[], opts?: { keepStale?: boolean; refresh?: boolean; concurrency?: number }) => Promise<void>;
   loadCurated: (keepStale?: boolean) => Promise<void>;
   /** The Recommended tab's merged rows: pinned curated + live Hub trending. */
   recommended: RecommendedItem[];
@@ -240,10 +252,28 @@ export function useMarketCore(
   const toast = useToast();
   const { egress, known: egressKnown } = egressState;
   const { endpoint: mirrorEndpoint, known: mirrorKnown } = mirrorState;
+  const rateLimitScope = egressKnown && mirrorKnown ? hfRateLimitScopeKey(egress, mirrorEndpoint) : null;
+  const settingsBusy = egressState.busy || mirrorState.busy;
 
-  const [market, setMarket] = useState<LocalHfSearchResponse | null>(() => (focusRepo ? null : (catalogMemory?.market ?? null)));
-  const [marketQuery, setMarketQuery] = useState(() => focusRepo ?? catalogMemory?.marketQuery ?? '');
+  const [market, setMarket] = useState<LocalHfSearchResponse | null>(() => {
+    if (focusRepo) return hfBrowseMemory?.searches[normalizeHfSearchKey(focusRepo)]?.response ?? null;
+    return hfBrowseMemory?.lastResult ?? null;
+  });
+  const [marketQuery, setMarketQuery] = useState(() => focusRepo ?? hfBrowseMemory?.lastQuery ?? '');
+  const [lastSearchQuery, setLastSearchQuery] = useState<string | null>(() => {
+    if (focusRepo) {
+      const key = normalizeHfSearchKey(focusRepo);
+      return hfBrowseMemory?.searches[key] ? key : null;
+    }
+    return hfBrowseMemory?.lastResult ? normalizeHfSearchKey(hfBrowseMemory.lastQuery) : null;
+  });
   const [marketLoading, setMarketLoading] = useState(false);
+  const [searchRefreshing, setSearchRefreshing] = useState(false);
+  const [marketError, setMarketError] = useState<string | null>(null);
+  /** Search cooldown tagged with the route it was charged to, so switching
+   *  mirror/egress never inherits the previous route's countdown. */
+  const [marketRateLimit, setMarketRateLimit] = useState<{ scope: string | null; epoch: number; until: number } | null>(null);
+  const [scopeEpoch, setScopeEpoch] = useState(0);
   /** Fit + category filter pills (recommended tab; fit-only on search). */
   const [fitOnly, setFitOnly] = useState(false);
   const [cat, setCat] = useState<'all' | CatKey>('all');
@@ -260,45 +290,33 @@ export function useMarketCore(
    *  catalog tab are decided by `/engines`, and a fresh page must dispatch
    *  that request first (the browser's per-origin queue is shallow). */
   const [enginesAnswered, setEnginesAnswered] = useState(catalogMemory?.answered === true);
-  const recommendedSwr = useSwr('local-models:hf-recommended', (signal) => api.getHfRecommended({ signal }), {
-    staleTime: 10 * 60_000,
-    revalidateOnFocus: 'throttled',
-    enabled: enginesAnswered,
-  });
-  /** Pinned picks are editorial, not trending, so the snapshot need not carry
-   *  them; their exact Hub figures come from one batch read. A pinned card
-   *  renders from the curated copy immediately and gains its downloads/likes
-   *  when this answers (a repo the Hub no longer serves stays figureless). */
-  const pinnedStatsSwr = useSwr(
-    PINNED_REPOS_KEY,
-    (signal) => api.getHfModelSummaries(PINNED_REPOS, { signal }),
-    {
-      staleTime: 10 * 60_000,
-      revalidateOnFocus: 'throttled',
-      enabled: enginesAnswered && PINNED_REPOS.length > 0,
-    },
-  );
+  const [recommendedAnswer, setRecommendedAnswer] = useState<LocalHfRecommendedResponse>();
+  const [pinnedModels, setPinnedModels] = useState<LocalHfModelSummary[]>([]);
+  const [recommendedLoading, setRecommendedLoading] = useState(false);
   const pinnedStats = useMemo(() => {
     const map: Record<string, LocalHfModelSummary> = {};
-    for (const row of pinnedStatsSwr.data?.models ?? []) map[row.id] = row;
+    for (const row of pinnedModels) map[row.id] = row;
     return map;
-  }, [pinnedStatsSwr.data]);
-  const recommended = useMemo(() => mergeRecommended(recommendedSwr.data?.items, pinnedStats), [recommendedSwr.data, pinnedStats]);
-  const recommendedMeta = recommendedSwr.data?.meta ?? null;
-  const recommendedLoading = recommendedSwr.loading && recommendedSwr.data === undefined;
+  }, [pinnedModels]);
+  const recommended = useMemo(() => mergeRecommended(recommendedAnswer?.items, pinnedStats), [recommendedAnswer, pinnedStats]);
+  const recommendedMeta = recommendedAnswer?.meta ?? null;
   const recommendedRef = useRef<RecommendedItem[]>(recommended);
   useEffect(() => {
     recommendedRef.current = recommended;
   }, [recommended]);
-  /** Repo → GGUF tree cache, shared by both tabs and remembered across route switches. */
-  const [repoFiles, setRepoFiles] = useState<Record<string, { loading: boolean; error?: string; files?: LocalHfFileEntry[]; companions?: LocalHfCompanionEntry[]; engineCompat?: LocalHfModelFilesResponse['engineCompat'] }>>(
-    () => catalogMemory?.repoFiles ?? {},
-  );
-  /** Synchronous window over the tree cache for the probe guard below. */
+  /** Repo files currently rendered by the market. Reads always go through the gateway. */
+  const [repoFiles, setRepoFiles] = useState<Record<string, RepoFilesMemoryEntry>>(() => (
+    hfBrowseMemory ? sanitizeRememberedRepoFiles(hfBrowseMemory.repoFiles) : {}
+  ));
   const repoFilesRef = useRef(repoFiles);
-  useEffect(() => {
-    repoFilesRef.current = repoFiles;
-  }, [repoFiles]);
+  const updateRepoFiles = useCallback((
+    updater: (prev: Record<string, RepoFilesMemoryEntry>) => Record<string, RepoFilesMemoryEntry>,
+  ) => {
+    const next = updater(repoFilesRef.current);
+    repoFilesRef.current = next;
+    rememberHfBrowse({ repoFiles: sanitizeRememberedRepoFiles(next) });
+    setRepoFiles(next);
+  }, []);
   /** Cancels in-flight background HF probes on unmount so leaving the market
    *  immediately frees browser connections for the destination page. */
   const unmountAbortRef = useRef<AbortController>(new AbortController());
@@ -310,6 +328,11 @@ export function useMarketCore(
     };
   }, []);
   const searchAbortRef = useRef<AbortController | null>(null);
+  const marketAutoRetriedRef = useRef(false);
+  const marketQueryRef = useRef(marketQuery);
+  useEffect(() => {
+    marketQueryRef.current = marketQuery;
+  }, [marketQuery]);
   /** Repo → companion paths the operator picked. Absent = the default set
    *  (projectors, no drafter). */
   const [selectedCompanions, setSelectedCompanions] = useState<Record<string, string[]>>({});
@@ -418,21 +441,55 @@ export function useMarketCore(
    *  lets the page say "this list is stale" — the industry-standard way to
    *  surface a setting that applies to the NEXT read instead of re-reading
    *  under the operator. `null` = nothing read yet. */
-  const [egressAtRead, setEgressAtRead] = useState<LocalEgress | null>(null);
+  const [egressAtRead, setEgressAtReadState] = useState<LocalEgress | null>(() => hfBrowseMemory?.egressAtRead ?? null);
+  const egressAtReadRef = useRef<LocalEgress | null>(egressAtRead);
+  const setEgressAtRead: React.Dispatch<React.SetStateAction<LocalEgress | null>> = useCallback((value) => {
+    const next = typeof value === 'function' ? value(egressAtReadRef.current) : value;
+    egressAtReadRef.current = next;
+    rememberHfBrowse({ egressAtRead: next });
+    setEgressAtReadState(next);
+  }, []);
   const egressRef = useRef<LocalEgress>('direct');
   const knownRef = useRef(false);
   /** The effective mirror the rows currently on screen were read from. Same
    *  stale-list contract as the egress stamp: a switch applies to the NEXT
    *  read, and the notice points the operator at the refresh button. */
-  const [mirrorAtRead, setMirrorAtRead] = useState<string | null>(null);
+  const [mirrorAtRead, setMirrorAtReadState] = useState<string | null>(() => hfBrowseMemory?.mirrorAtRead ?? null);
+  const mirrorAtReadRef = useRef<string | null>(mirrorAtRead);
+  const setMirrorAtRead: React.Dispatch<React.SetStateAction<string | null>> = useCallback((value) => {
+    const next = typeof value === 'function' ? value(mirrorAtReadRef.current) : value;
+    mirrorAtReadRef.current = next;
+    rememberHfBrowse({ mirrorAtRead: next });
+    setMirrorAtReadState(next);
+  }, []);
   const mirrorRef = useRef('');
   const mirrorKnownRef = useRef(false);
+  const rateLimitScopeRef = useRef(rateLimitScope);
+  const settingsBusyRef = useRef(settingsBusy);
+  const scopeEpochRef = useRef(scopeEpoch);
+  const prevSettingsBusyRef = useRef(settingsBusy);
   useEffect(() => {
     egressRef.current = egress;
     knownRef.current = egressKnown;
     mirrorRef.current = mirrorEndpoint;
     mirrorKnownRef.current = mirrorKnown;
-  }, [egress, egressKnown, mirrorEndpoint, mirrorKnown]);
+    rateLimitScopeRef.current = rateLimitScope;
+    settingsBusyRef.current = settingsBusy;
+    scopeEpochRef.current = scopeEpoch;
+  }, [egress, egressKnown, mirrorEndpoint, mirrorKnown, rateLimitScope, settingsBusy, scopeEpoch]);
+  /** A committed settings switch starts a fresh cooldown epoch: reads that
+   *  began under the previous settings can no longer lend their 429 to the
+   *  new mirror. Initial settings loading alone does not bump it. */
+  useEffect(() => {
+    if (settingsBusy) {
+      prevSettingsBusyRef.current = true;
+      return;
+    }
+    if (prevSettingsBusyRef.current) {
+      prevSettingsBusyRef.current = false;
+      setScopeEpoch((epoch) => epoch + 1);
+    }
+  }, [settingsBusy]);
   /** Stamp the egress and mirror a finished read used. Skipped while a saved
    *  setting is still unknown: the backend read the SAVED value, which the page
    *  has not seen yet, so stamping the local default would invent a stale
@@ -440,38 +497,52 @@ export function useMarketCore(
   const markRead = useCallback(() => {
     if (knownRef.current) setEgressAtRead(egressRef.current);
     if (mirrorKnownRef.current) setMirrorAtRead(mirrorRef.current);
-  }, []);
+  }, [setEgressAtRead, setMirrorAtRead]);
+  /** Route metadata captured at read start (a settings switch must not file
+   *  the late answer under the new route). Requests issued while a settings
+   *  PUT is still saving carry no scope string; the epoch bump on commit hides
+   *  them instead. */
+  const captureRateLimitRoute = useCallback((): { scope: string | null; epoch: number } => ({
+    scope: settingsBusyRef.current ? null : rateLimitScopeRef.current,
+    epoch: scopeEpochRef.current,
+  }), []);
 
   /** Fetch one repo's GGUF tree once; concurrent callers share the flight.
    *  `keepStale` re-reads WITHOUT dropping the rows already on screen (a
    *  refresh, unlike a first read): the operator sees the old quants until the
    *  new answer lands, instead of the list collapsing to spinners. */
-  const loadRepoFiles = useCallback((repo: string, opts?: { keepStale?: boolean; signal?: AbortSignal }): Promise<void> => {
-    if (!opts?.keepStale && repoFilesRef.current[repo]?.files) return Promise.resolve();
-    const shared = inFlight.current.get(repo);
+  const loadRepoFiles = useCallback((repo: string, opts?: { keepStale?: boolean; refresh?: boolean; signal?: AbortSignal }): Promise<void> => {
+    const forceRefresh = opts?.refresh === true || opts?.keepStale === true;
+    const refreshKey = `refresh:${repo}`;
+    const flightKey = forceRefresh ? refreshKey : repo;
+    const shared = inFlight.current.get(refreshKey) ?? (forceRefresh ? undefined : inFlight.current.get(repo));
     if (shared) return shared;
-    setRepoFiles((prev) => ({
-      ...prev,
-      [repo]: opts?.keepStale ? { ...prev[repo], loading: true, error: undefined } : { loading: true },
-    }));
-    const flight = (async () => {
+    if (!forceRefresh && isRepoFilesSettled(repoFilesRef.current[repo])) {
+      return Promise.resolve();
+    }
+    const route = captureRateLimitRoute();
+    updateRepoFiles((prev) => rememberRepoFilesIn(
+      prev,
+      repo,
+      { ...prev[repo], loading: true, error: undefined, rateLimitedUntil: undefined, rateLimitScope: undefined, rateLimitEpoch: undefined },
+    ));
+    let flight!: Promise<void>;
+    flight = (async () => {
       try {
-        const data = await api.getHfModelFiles(repo, { signal: opts?.signal });
+        const data = await api.getHfModelFiles(repo, { signal: opts?.signal, refresh: forceRefresh });
+        if (inFlight.current.get(flightKey) !== flight) return;
         const entry = {
           loading: false,
           files: data.files.filter((f) => f.path.toLowerCase().endsWith('.gguf')),
           companions: data.companions ?? [],
           engineCompat: data.engineCompat ?? null,
         };
-        rememberRepoFiles(repo, entry);
-        setRepoFiles((prev) => ({
-          ...prev,
-          [repo]: entry,
-        }));
+        updateRepoFiles((prev) => rememberRepoFilesIn(prev, repo, entry));
         markRead();
       } catch (err) {
+        if (inFlight.current.get(flightKey) !== flight) return;
         if ((err instanceof DOMException && err.name === 'AbortError') || opts?.signal?.aborted) {
-          setRepoFiles((prev) => {
+          updateRepoFiles((prev) => {
             const cur = prev[repo];
             if (!cur) return prev;
             if (cur.files) return { ...prev, [repo]: { ...cur, loading: false } };
@@ -482,25 +553,35 @@ export function useMarketCore(
           return;
         }
         const message = err instanceof Error ? err.message : String(err);
-        setRepoFiles((prev) => ({
-          ...prev,
-          [repo]: opts?.keepStale
-            ? { ...prev[repo], loading: false, error: message }
-            : { loading: false, error: message },
-        }));
+        const rateLimited = err instanceof MarketRateLimitError;
+        const rateLimitFields = rateLimited
+          ? {
+              rateLimitedUntil: Date.now() + Math.max(0, err.retryAfterMs),
+              rateLimitScope: route.scope,
+              rateLimitEpoch: route.epoch,
+            }
+          : { rateLimitedUntil: undefined, rateLimitScope: undefined, rateLimitEpoch: undefined };
+        updateRepoFiles((prev) => rememberRepoFilesIn(
+          prev,
+          repo,
+          forceRefresh
+            ? { ...prev[repo], loading: false, error: message, ...rateLimitFields }
+            : { loading: false, error: message, ...rateLimitFields },
+        ));
       }
     })();
-    inFlight.current.set(repo, flight);
+    if (forceRefresh) inFlight.current.delete(repo);
+    inFlight.current.set(flightKey, flight);
     void flight.finally(() => {
-      if (inFlight.current.get(repo) === flight) inFlight.current.delete(repo);
+      if (inFlight.current.get(flightKey) === flight) inFlight.current.delete(flightKey);
     }).catch(() => undefined);
     return flight;
-  }, [markRead]);
+  }, [markRead, captureRateLimitRoute, updateRepoFiles]);
 
   /** Run a batch of background repo-tree probes with a low concurrency cap so
    *  they never saturate the browser's 6-connection per-origin pool. */
-  const probeReposPool = useCallback(async (repos: string[], opts?: { keepStale?: boolean; signal?: AbortSignal; concurrency?: number }): Promise<void> => {
-    const queue = repos.filter((repo) => opts?.keepStale || !repoFilesRef.current[repo]?.files);
+  const probeReposPool = useCallback(async (repos: string[], opts?: { keepStale?: boolean; refresh?: boolean; signal?: AbortSignal; concurrency?: number }): Promise<void> => {
+    const queue = [...new Set(repos)];
     if (queue.length === 0) return;
     const signal = opts?.signal ?? unmountAbortRef.current.signal;
     let cursor = 0;
@@ -508,7 +589,7 @@ export function useMarketCore(
       while (cursor < queue.length && !signal.aborted) {
         const repo = queue[cursor++];
         if (!repo) break;
-        await loadRepoFiles(repo, { keepStale: opts?.keepStale, signal });
+        await loadRepoFiles(repo, { keepStale: opts?.keepStale, refresh: opts?.refresh, signal });
       }
     };
     const width = Math.min(opts?.concurrency ?? MAX_BG_PROBE_CONCURRENCY, queue.length);
@@ -517,32 +598,157 @@ export function useMarketCore(
   }, [loadRepoFiles]);
 
 
-  const runSearch = useCallback(async (query: string, opts?: { keepStale?: boolean }) => {
+  const runSearch = useCallback(async (query: string, opts?: { keepStale?: boolean; auto?: boolean; refresh?: boolean }) => {
+    if (opts?.auto !== true) marketAutoRetriedRef.current = false;
+    const routeStale =
+      (knownRef.current && egressAtReadRef.current != null && egressAtReadRef.current !== egressRef.current)
+      || (mirrorKnownRef.current && mirrorAtReadRef.current != null && mirrorAtReadRef.current !== mirrorRef.current);
+    const effectiveRefresh = opts?.refresh === true || (routeStale && opts?.auto !== true);
+    const normalizedKey = normalizeHfSearchKey(query);
+    const cachedEntry = hfBrowseMemory?.searches[normalizedKey];
+
+    if (!effectiveRefresh && !opts?.keepStale && cachedEntry) {
+      const fresh =
+        !cachedEntry.response.stale
+        && !cachedEntry.response.lastError
+        && Date.now() - cachedEntry.fetchedAt < HF_SEARCH_CLIENT_FRESH_MS;
+      if (fresh) {
+        searchAbortRef.current?.abort();
+        searchSeqRef.current += 1;
+        setMarketError(null);
+        setMarketRateLimit(null);
+        setMarketLoading(false);
+        setMarket(cachedEntry.response);
+        setLastSearchQuery(normalizedKey);
+        rememberHfBrowse({ lastQuery: query, lastResult: cachedEntry.response });
+        const firstScreen = cachedEntry.response.models
+          .slice(0, INITIAL_RECOMMENDED_PROBES)
+          .map((model) => model.id)
+          .filter((id) => !isRepoFilesSettled(repoFilesRef.current[id]));
+        if (firstScreen.length > 0) {
+          void probeReposPool(firstScreen, { signal: unmountAbortRef.current.signal });
+        }
+        return;
+      }
+    }
+
     const seq = ++searchSeqRef.current;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
     const signal = AbortSignal.any([controller.signal, unmountAbortRef.current.signal]);
+    const route = captureRateLimitRoute();
     setMarketLoading(true);
-    if (!opts?.keepStale) setMarket(null); // drop the previous result list while the new one loads
+    setMarketError(null);
+    setMarketRateLimit(null);
+    if (!opts?.keepStale) {
+      if (cachedEntry) {
+        setMarket(cachedEntry.response);
+        setLastSearchQuery(normalizedKey);
+      } else {
+        setMarket(null); // drop the previous result list while the new one loads
+        setLastSearchQuery(null);
+      }
+    }
     try {
-      const results = await api.searchHfModels(query, 24, { signal });
+      const results = await api.searchHfModels(query, 24, { signal, refresh: effectiveRefresh });
       if (seq !== searchSeqRef.current || signal.aborted) return;
       setMarket(results);
-      rememberCatalog({ market: results, marketQuery: query });
+      setLastSearchQuery(normalizedKey);
+      rememberHfBrowse({
+        lastQuery: query,
+        lastResult: results,
+        searches: rememberHfSearchIn(hfBrowseMemory?.searches ?? {}, query, {
+          response: results,
+          fetchedAt: Date.now(),
+        }),
+      });
       markRead();
       // Paint results IMMEDIATELY once the search API answers; repo trees
       // hydrate progressively in the background with a 2-slot pool instead of
       // holding a blank spinner across 24 HuggingFace round trips.
       setMarketLoading(false);
-      void probeReposPool(results.models.slice(0, INITIAL_RECOMMENDED_PROBES).map((m) => m.id), { keepStale: opts?.keepStale, signal });
+      const firstScreen = results.models.slice(0, INITIAL_RECOMMENDED_PROBES).map((model) => model.id);
+      if (effectiveRefresh) {
+        const probeTargets = [
+          ...firstScreen,
+          ...results.models
+            .slice(INITIAL_RECOMMENDED_PROBES)
+            .map((model) => model.id)
+            .filter((id) => repoFilesRef.current[id] != null),
+        ];
+        setSearchRefreshing(true);
+        try {
+          await probeReposPool(probeTargets, { keepStale: true, refresh: true, signal });
+        } finally {
+          if (seq === searchSeqRef.current) setSearchRefreshing(false);
+        }
+      } else {
+        const uncached = firstScreen.filter((id) => !isRepoFilesSettled(repoFilesRef.current[id]));
+        if (uncached.length > 0) void probeReposPool(uncached, { signal });
+      }
     } catch (err) {
       if ((err instanceof DOMException && err.name === 'AbortError') || signal.aborted) return;
-      if (seq === searchSeqRef.current) toast.error(err instanceof Error ? err.message : String(err));
+      if (seq !== searchSeqRef.current) return;
+      if (err instanceof MarketRateLimitError) {
+        setMarketError(err.message);
+        setMarketRateLimit({
+          scope: route.scope,
+          epoch: route.epoch,
+          until: Date.now() + Math.max(0, err.retryAfterMs),
+        });
+        return;
+      }
+      const message = err instanceof Error ? err.message : String(err);
+      setMarketError(message);
+      toast.error(message);
     } finally {
       if (seq === searchSeqRef.current) setMarketLoading(false);
     }
-  }, [toast, markRead, probeReposPool]);
+  }, [toast, markRead, probeReposPool, captureRateLimitRoute]);
+
+  const marketRateLimitActive = marketRateLimit != null &&
+    rateLimitMatches(marketRateLimit.scope, marketRateLimit.epoch, rateLimitScope, scopeEpoch);
+  const marketRateLimitedUntil = marketRateLimitActive ? marketRateLimit!.until : null;
+  const visibleMarketError = marketRateLimit != null && !marketRateLimitActive ? null : marketError;
+
+  useEffect(() => {
+    if (marketRateLimitedUntil == null || marketAutoRetriedRef.current) return;
+    const delay = marketRateLimitedUntil - Date.now();
+    if (delay <= 0) return;
+    const timer = setTimeout(() => {
+      if (marketAutoRetriedRef.current) return;
+      marketAutoRetriedRef.current = true;
+      void runSearch(marketQueryRef.current, { keepStale: true, auto: true });
+    }, delay + 100);
+    return () => clearTimeout(timer);
+  }, [marketRateLimitedUntil, runSearch]);
+
+  /** Switching mirror/egress after a rate-limited search retries the current
+   *  query on the new route once the settings save settles. */
+  useEffect(() => {
+    if (settingsBusy || marketRateLimit == null) return;
+    if (rateLimitMatches(marketRateLimit.scope, marketRateLimit.epoch, rateLimitScope, scopeEpoch)) return;
+    setMarketRateLimit(null);
+    setMarketError(null);
+    void runSearch(marketQueryRef.current, { keepStale: true, refresh: true });
+  }, [settingsBusy, marketRateLimit, rateLimitScope, scopeEpoch, runSearch]);
+
+  const visibleRepoFiles = useMemo<Record<string, RepoFilesMemoryEntry>>(() => {
+    let changed = false;
+    const next: Record<string, RepoFilesMemoryEntry> = {};
+    for (const [repo, entry] of Object.entries(repoFiles)) {
+      if (entry.rateLimitedUntil == null ||
+          rateLimitMatches(entry.rateLimitScope, entry.rateLimitEpoch, rateLimitScope, scopeEpoch)) {
+        next[repo] = entry;
+        continue;
+      }
+      changed = true;
+      const { rateLimitedUntil: _until, rateLimitScope: _scope, rateLimitEpoch: _epoch, ...rest } = entry;
+      next[repo] = rest;
+    }
+    return changed ? next : repoFiles;
+  }, [repoFiles, rateLimitScope, scopeEpoch]);
 
   const runDetect = useCallback(async () => {
     try {
@@ -693,8 +899,12 @@ export function useMarketCore(
     }
   }, [probeReposPool]);
 
-  const ensureRepoFiles = useCallback(async (repos: string[], opts?: { concurrency?: number }) => {
-    await probeReposPool(repos, opts);
+  const ensureRepoFiles = useCallback(async (repos: string[], opts?: { keepStale?: boolean; refresh?: boolean; concurrency?: number }) => {
+    const forceRefresh = opts?.refresh === true || opts?.keepStale === true;
+    const pending = forceRefresh
+      ? repos
+      : repos.filter((repo) => !isRepoFilesSettled(repoFilesRef.current[repo]));
+    await probeReposPool(pending, opts);
   }, [probeReposPool]);
 
   // A selected engine judges the whole recommendation list. Track unresolved
@@ -711,26 +921,37 @@ export function useMarketCore(
     }
   }, [tab, compatEngine, recommended, ensureRepoFiles]);
 
-  /** Re-read the trending list and publish it into the shared SWR key, so the
-   *  refresh button and a later remount agree. The pinned cards' exact figures
-   *  refresh alongside in the background: six Hub reads must not hold the
-   *  trending answer (or the button's spinner) behind them. A gateway-side Hub
-   *  failure comes back as `meta.lastError` (HTTP 200), so it is primed too; a
-   *  summary read that fails leaves the old figures in place. */
-  const refreshRecommended = useCallback(async () => {
+  const recommendedRead = useRef<AbortController | null>(null);
+  const readRecommended = useCallback(async (refresh = false) => {
+    recommendedRead.current?.abort();
+    const controller = new AbortController();
+    recommendedRead.current = controller;
+    const signal = controller.signal;
+    setRecommendedLoading(true);
     if (PINNED_REPOS.length > 0) {
-      void api.getHfModelSummaries(PINNED_REPOS)
-        .then((value) => primeSwr(PINNED_REPOS_KEY, value))
+      void api.getHfModelSummaries(PINNED_REPOS, { signal, refresh })
+        .then(({ models }) => {
+          if (!signal.aborted) setPinnedModels(models);
+        })
         .catch(() => undefined);
     }
     try {
-      const answer = await api.getHfRecommended({ refresh: true, wait: true });
-      primeSwr('local-models:hf-recommended', answer);
+      const answer = await api.getHfRecommended({ signal, refresh, wait: refresh, force: refresh });
+      if (!signal.aborted) {
+        setRecommendedAnswer(answer);
+        markRead();
+      }
     } catch {
-      // A network failure leaves the old answer in place; the SWR store's own
-      // retry path and the stale badge report it.
+      // Keep the current rows if the gateway cannot be reached.
+    } finally {
+      if (!signal.aborted) setRecommendedLoading(false);
     }
-  }, []);
+  }, [markRead]);
+  useEffect(() => {
+    if (tab !== 'recommended' || !enginesAnswered) return;
+    void readRecommended();
+    return () => recommendedRead.current?.abort();
+  }, [tab, enginesAnswered, readRecommended]);
 
   /**
    * Re-read whatever the ACTIVE tab is showing. The three tabs read from three
@@ -744,7 +965,7 @@ export function useMarketCore(
    */
   const refreshTab = useCallback(async () => {
     if (tab === 'recommended') {
-      await Promise.allSettled([refreshRecommended(), loadCurated(true)]);
+      await Promise.allSettled([readRecommended(true), loadCurated(true)]);
       return;
     }
     if (tab === 'catalog') {
@@ -758,15 +979,15 @@ export function useMarketCore(
       return;
     }
     // Search: re-run the query it was showing (empty query = the default listing).
-    await runSearch(marketQuery, { keepStale: true });
-  }, [tab, marketQuery, loadCurated, refreshRecommended, resolveCatalogEngines, loadCatalog, runSearch, catalogEngine?.id]);
+    await runSearch(marketQuery, { keepStale: true, refresh: true });
+  }, [tab, marketQuery, loadCurated, readRecommended, resolveCatalogEngines, loadCatalog, runSearch, catalogEngine?.id]);
 
   /** The active tab's own in-flight flag, so the header shows one spinner. */
   const refreshing = tab === 'recommended'
     ? tabLoading || recommendedLoading || recommendedCompatLoading
     : tab === 'catalog'
       ? catalogLoading
-      : marketLoading;
+      : marketLoading || searchRefreshing;
 
   const vramBudget = detect?.report.vramMb != null ? detect.report.vramMb * 1_048_576 * 0.92 : null;
   const ramBudget = detect?.report.ramMb != null ? detect.report.ramMb * 1_048_576 * 0.9 : null;
@@ -1359,6 +1580,9 @@ export function useMarketCore(
     marketQuery,
     setMarketQuery,
     marketLoading,
+    marketError: visibleMarketError,
+    marketRateLimitedUntil,
+    lastSearchQuery,
     runSearch,
     searchCat,
     setSearchCat,
@@ -1366,7 +1590,7 @@ export function useMarketCore(
     compatEngine,
     setCompatEngine,
     compatTierFor,
-    repoFiles,
+    repoFiles: visibleRepoFiles,
     loadRepoFiles,
     loadCurated,
     ensureRepoFiles,

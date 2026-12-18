@@ -2,7 +2,7 @@
  * The local-model plane's egress (ADR-0022 / ADR-0043): the console switch is a
  * stored setting, `direct` is stored by ABSENCE, and `proxy` with no usable
  * endpoint REFUSES instead of silently dialing direct. The HuggingFace window
- * keys by the egress too, so flipping the switch re-reads over the new one.
+ * shares metadata across egress choices. An explicit refresh reads over the selected one.
  */
 import '../helpers/sandbox-home.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -97,14 +97,15 @@ describe('the market transport', () => {
   });
 });
 
-describe('the HuggingFace window keys by the egress', () => {
-  test('flipping the egress re-reads instead of answering the old egress', async () => {
+describe('the HuggingFace window is shared across egress choices', () => {
+  test('switching egress reuses metadata until explicitly refreshed', async () => {
     await searchHfModels('');
     expect(fetches).toBe(1);
     writeLocalModelSettings({ egress: 'proxy' });
     initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' });
     await searchHfModels('');
-    // A second dial happened: the direct entry was NOT reused across the flip.
+    expect(fetches).toBe(1);
+    await searchHfModels('', 24, undefined, undefined, true);
     expect(fetches).toBe(2);
   });
 });

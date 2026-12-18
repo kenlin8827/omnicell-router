@@ -208,6 +208,15 @@ export function effectiveCatalog(engine: EngineDef): EngineCatalog | null {
   return state.snapshot?.catalog ?? seedOf(engine);
 }
 
+/** Lightweight version stamp for cache keys depending on an engine's catalog. */
+export function catalogVersionFor(engine: EngineDef): string {
+  if (!engine.runtime?.catalog && !engine.runtime?.catalogRefresh) return 'none';
+  const state = loadedState(engine);
+  if (state.snapshot) return `s:${state.snapshot.generatedAt}`;
+  const seed = seedOf(engine);
+  return seed ? `d:${seedFingerprint(seed).slice(0, 12)}` : 'none';
+}
+
 export function catalogMetaFor(engine: EngineDef): EngineCatalogMeta | null {
   const seed = seedOf(engine);
   if (!seed) return null;

@@ -198,10 +198,73 @@ describe('fetchHfEngineCompat — header evidence outranks a config hint', () =>
     }) as typeof fetch;
     try {
       resetHfCache();
-      const compat = await fetchHfEngineCompat('example/header-wins', [file('model.gguf')]);
+      const compat = await fetchHfEngineCompat('example/header-wins', [file('config.json'), file('model.gguf')]);
       expect(configReads).toBe(1);
       expect(headerReads).toBe(1);
       expect(compat!.engines[id]).toBe('verified');
+    } finally {
+      globalThis.fetch = realFetch;
+      unregisterEngine(id);
+      resetHfCache();
+    }
+  });
+});
+
+describe('fetchHfEngineCompat — evidence reads stay bounded', () => {
+  test('a tree without config.json never asks the Hub for one', async () => {
+    const id = 'compat-no-config-stub';
+    registerEngine(engineDef(id, {
+      placement: 'gateway',
+      accepts: { ngl: true, kv: false, spec: false, vision: false },
+      serves: () => ({ serves: true, family: true }),
+      spawnPlan: async () => ({ error: 'test double never launches' }),
+      familyArches: ['qwen3moe'],
+      archForModelType: () => 'qwen3moe',
+    }));
+    const realFetch = globalThis.fetch;
+    const urls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      urls.push(url);
+      return new Response(new Uint8Array(buildGguf([
+        { key: 'general.architecture', type: 'string', value: 'qwen3moe' },
+      ])), { status: 206 });
+    }) as typeof fetch;
+    try {
+      resetHfCache();
+      const compat = await fetchHfEngineCompat('example/no-config', [file('model.gguf')]);
+      expect(urls.some((url) => url.includes('/config.json'))).toBe(false);
+      expect(compat!.engines[id]).toBe('verified');
+    } finally {
+      globalThis.fetch = realFetch;
+      unregisterEngine(id);
+      resetHfCache();
+    }
+  });
+
+  test('the shared budget cuts a stalled header probe instead of holding the expand', async () => {
+    const id = 'compat-budget-stub';
+    registerEngine(engineDef(id, {
+      placement: 'gateway',
+      accepts: { ngl: true, kv: false, spec: false, vision: false },
+      serves: () => ({ serves: true, family: true }),
+      spawnPlan: async () => ({ error: 'test double never launches' }),
+      familyArches: ['qwen3moe'],
+    }));
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    })) as typeof fetch;
+    try {
+      resetHfCache();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 50);
+      const started = Date.now();
+      const compat = await fetchHfEngineCompat('example/budget', [file('model.gguf')], controller.signal);
+      clearTimeout(timer);
+      // Tree-local evidence still answers; the cut header probe proves nothing.
+      expect(compat?.engines[id]).toBeUndefined();
+      expect(Date.now() - started).toBeLessThan(2000);
     } finally {
       globalThis.fetch = realFetch;
       unregisterEngine(id);

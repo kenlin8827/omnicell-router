@@ -3461,10 +3461,35 @@ export class SourceOutcomeError extends Error {
  */
 const MARKET_READ_TIMEOUT_MS = 20_000;
 
+/** A Hub metadata read the gateway stopped on a long rate-limit cooldown.
+ *  `retryAfterMs` is the remaining pause the backend measured; the console
+ *  renders it as a countdown and keeps retry disabled until it expires. */
+export class MarketRateLimitError extends Error {
+  readonly code = 'rate_limited' as const;
+  readonly retryAfterMs: number;
+
+  constructor(message: string, retryAfterMs: number) {
+    super(message);
+    this.name = 'MarketRateLimitError';
+    this.retryAfterMs = Number.isFinite(retryAfterMs) ? Math.max(0, Math.round(retryAfterMs)) : 0;
+  }
+}
+
+function hfReadError(body: unknown, status: number): Error {
+  const row = body !== null && typeof body === 'object'
+    ? body as { message?: unknown; code?: unknown; retryAfterMs?: unknown }
+    : null;
+  const message = typeof row?.message === 'string' && row.message ? row.message : `HTTP ${status}`;
+  if (row?.code === 'rate_limited') {
+    return new MarketRateLimitError(message, typeof row.retryAfterMs === 'number' ? row.retryAfterMs : 0);
+  }
+  return new Error(message);
+}
+
 async function fetchWithDeadline(url: string, label: string, timeoutMs = MARKET_READ_TIMEOUT_MS, signal?: AbortSignal): Promise<Response> {
   const deadline = AbortSignal.timeout(timeoutMs);
   try {
-    return await fetch(url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+    return await fetch(url, { cache: 'no-store', signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'TimeoutError') {
       throw new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)} s`);
@@ -3992,7 +4017,14 @@ export interface LocalHfSearchResponse {
   models: LocalHfModelSummary[];
   /** The hub base the gateway serves the market from (mirror badge). */
   endpoint: string;
+  stale?: boolean;
+  fetchedAt?: number;
+  lastError?: string;
   message?: string;
+  /** Present when the Hub rate-limited the search: the request failed fast
+   *  with the cooldown the console should count down before retrying. */
+  code?: 'rate_limited';
+  retryAfterMs?: number;
 }
 
 /** Exact Hub metadata for repos the trending snapshot does not carry (the
@@ -4118,6 +4150,9 @@ export interface LocalHfModelFilesResponse {
    *  (absent = unknown). */
   engineCompat?: LocalHfEngineCompat | null;
   message?: string;
+  /** Cooldown metadata on a rate-limited tree read. */
+  code?: 'rate_limited';
+  retryAfterMs?: number;
   /** Drafters/projectors in the same tree, separate from the weight picker. */
   companions?: LocalHfCompanionEntry[];
 }
@@ -8053,49 +8088,54 @@ export const api = {
    * own Hub deadline (`local/hf.ts` `HF_READ_TIMEOUT_MS`); this is the
    * console-side backstop, one round-trip looser.
    */
-  async searchHfModels(query: string, limit = 24, opts: { signal?: AbortSignal } = {}): Promise<LocalHfSearchResponse> {
+  async searchHfModels(query: string, limit = 24, opts: { signal?: AbortSignal; refresh?: boolean } = {}): Promise<LocalHfSearchResponse> {
     const q = new URLSearchParams({ limit: String(limit) });
     if (query.trim()) q.set('q', query.trim());
+    if (opts.refresh) q.set('refresh', '1');
     const res = await fetchWithDeadline(`/api/admin/local-models/hf/search?${q}`, 'HuggingFace search', MARKET_READ_TIMEOUT_MS, opts.signal);
     const body = await res.json().catch(() => null);
-    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
-    return body as LocalHfSearchResponse;
+    if (!res.ok) throw hfReadError(body, res.status);
+    const payload = body as LocalHfSearchResponse | null;
+    if (payload?.code === 'rate_limited') {
+      throw new MarketRateLimitError(payload.message || 'HuggingFace rate limited the search', payload.retryAfterMs ?? 0);
+    }
+    if (opts.refresh && payload?.message) throw new Error(payload.message);
+    return payload as LocalHfSearchResponse;
   },
 
   /** Exact metadata for a few repos, in one round trip. The pinned picks are
    *  editorial and need not be trending, so the snapshot alone cannot give
    *  them downloads/likes; this is that read. */
-  async getHfModelSummaries(repos: string[], opts: { signal?: AbortSignal } = {}): Promise<LocalHfModelSummariesResponse> {
+  async getHfModelSummaries(repos: string[], opts: { signal?: AbortSignal; refresh?: boolean } = {}): Promise<LocalHfModelSummariesResponse> {
     const q = new URLSearchParams({ repos: repos.join(',') });
+    if (opts.refresh) q.set('refresh', '1');
     const res = await fetchWithDeadline(`/api/admin/local-models/hf/summaries?${q}`, 'HuggingFace model summaries', MARKET_READ_TIMEOUT_MS, opts.signal);
     const body: unknown = await res.json().catch(() => null);
-    if (!res.ok) {
-      const message = body !== null && typeof body === 'object' && 'message' in body && typeof body.message === 'string'
-        ? body.message
-        : `HTTP ${res.status}`;
-      throw new Error(message);
-    }
+    if (!res.ok) throw hfReadError(body, res.status);
     return body as LocalHfModelSummariesResponse;
   },
 
   /** The Recommended tab's list: the gateway's persisted Hub-trending snapshot.
    *  `refresh` re-reads upstream now; `wait` joins that read instead of taking
    *  the current snapshot. The SWR key around this call supplies caching. */
-  async getHfRecommended(opts: { signal?: AbortSignal; refresh?: boolean; wait?: boolean } = {}): Promise<LocalHfRecommendedResponse> {
+  async getHfRecommended(opts: { signal?: AbortSignal; refresh?: boolean; wait?: boolean; force?: boolean } = {}): Promise<LocalHfRecommendedResponse> {
     const q = new URLSearchParams();
     if (opts.refresh) q.set('refresh', '1');
     if (opts.wait) q.set('wait', '1');
+    if (opts.force) q.set('force', '1');
     const suffix = q.toString() ? `?${q.toString()}` : '';
     const res = await fetchWithDeadline(`/api/admin/local-models/hf/recommended${suffix}`, 'HuggingFace recommendations', MARKET_READ_TIMEOUT_MS, opts.signal);
     const body = await res.json().catch(() => null);
-    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    if (!res.ok) throw hfReadError(body, res.status);
     return body as LocalHfRecommendedResponse;
   },
 
-  async getHfModelFiles(repo: string, opts: { signal?: AbortSignal } = {}): Promise<LocalHfModelFilesResponse> {
-    const res = await fetchWithDeadline(`/api/admin/local-models/hf/model?id=${encodeURIComponent(repo)}`, 'HuggingFace model tree', MARKET_READ_TIMEOUT_MS, opts.signal);
+  async getHfModelFiles(repo: string, opts: { signal?: AbortSignal; refresh?: boolean } = {}): Promise<LocalHfModelFilesResponse> {
+    const q = new URLSearchParams({ id: repo });
+    if (opts.refresh) q.set('refresh', '1');
+    const res = await fetchWithDeadline(`/api/admin/local-models/hf/model?${q}`, 'HuggingFace model tree', MARKET_READ_TIMEOUT_MS, opts.signal);
     const body = await res.json().catch(() => null);
-    if (!res.ok) throw new Error((body as { message?: string } | null)?.message || `HTTP ${res.status}`);
+    if (!res.ok) throw hfReadError(body, res.status);
     return body as LocalHfModelFilesResponse;
   },
 
