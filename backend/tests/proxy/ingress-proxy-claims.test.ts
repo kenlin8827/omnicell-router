@@ -9,7 +9,7 @@ import { createIngressProxyServer } from '../../src/ingress-proxy/server.js';
 import { currentInterceptPosture, currentRules, resolveConnectEgress, resolveDialEgress, resolveUdpEgress, isEgressProxyEnabled, isProxyRouted, ruleDecision, setBootRules, setBootForward } from '../../src/ingress-proxy/egress.js';
 import { setTunDirectProxyUrlForTests, setTunUpstreamProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
 import { lintRules, RULE_WARNING_CODES, resolveHost, type ResolveOptions } from '../../src/ingress-proxy/rules.js';
-import { commitGateways, listClaimedEgress, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
+import { claimIngressFor, commitGateways, listClaimedEgress, listGateways, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
 import type { ClientGatewayPlugin } from '../../src/plugins/types.js';
 import { initProxyConfig } from '../../src/utils/proxy.js';
 
@@ -285,6 +285,68 @@ describe('ingress-proxy e2e: a claimed host is decrypted under a passthrough cat
   });
 });
 
+describe('ingress-proxy e2e: a plugin-declared passthrough blind-tunnels a claimed host (Revision 7)', () => {
+  const TUNNELED_HOST = 'claims-e2e-tunnel.test';
+  const rules = [{ match: '*', ingress: 'passthrough' as const, egress: 'direct' as const }];
+  let handleCalls = 0;
+  const tunneledGateway: ClientGatewayPlugin = {
+    hosts: [TUNNELED_HOST],
+    match: () => true,
+    handle: async (_req, res) => {
+      handleCalls += 1;
+      res.writeHead(200);
+      res.end('{}');
+    },
+    ingressFor: () => 'passthrough',
+  };
+
+  after(() => {
+    removeGateway('claims-e2e-tunnel');
+  });
+
+  it('leaves the claimed host undecrypted: no certificate, no interceptor, no handle()', async () => {
+    stageGateway('claims-e2e-tunnel', tunneledGateway);
+    commitGateways();
+    let intercepted = 0;
+    const handle = await createIngressProxyServer({
+      port: 0,
+      host: '127.0.0.1',
+      caDir: tmpCaDir(),
+      rules,
+      interceptPosture: 'claims',
+      intercept: async (_req, res) => {
+        intercepted += 1;
+        res.writeHead(200);
+        res.end('{"ok":true}');
+        return true;
+      },
+    });
+    let sock: net.Socket | undefined;
+    try {
+      const d = ruleDecision(TUNNELED_HOST);
+      assert.deepEqual([d.action, d.tunnel, d.reason], ['direct', true, 'claim']);
+
+      sock = await connectViaProxy(handle.port, TUNNELED_HOST, 443);
+      sock.on('error', () => {});
+      // The tunnel dials the real host (which does not resolve here) and dies;
+      // what matters is that no MITM certificate is minted and the interceptor
+      // (and plugin handle) never runs for a claimed host the plugin declared it
+      // has nothing to read on.
+      await new Promise<void>((resolve) => {
+        sock!.on('close', () => resolve());
+        setTimeout(resolve, 800);
+      });
+      assert.equal(intercepted, 0);
+      assert.equal(handleCalls, 0);
+    } finally {
+      try {
+        sock?.destroy();
+      } catch {}
+      await handle.close();
+    }
+  });
+});
+
 /**
  * The claim's outbound-egress declaration (ADR-0018 step 3). A claim has always
  * said who may PARSE a host; the declaration adds where that package's bytes
@@ -405,6 +467,93 @@ describe('resolveHost — the claim egress ladder', () => {
   });
 });
 
+/**
+ * The claim's INGRESS answer (ADR-0018 Revision 7). A claim says a package MAY
+ * read a host; `ingressFor()` lets the package say it NEEDS nothing decrypted on
+ * that host under its live config (its intercept switches are off, no model
+ * mapping, no monitoring target). Only that explicit, unanimous answer tunnels a
+ * claimed host; every other answer keeps the historical decrypt.
+ */
+describe('resolveHost — the claim ingress hook', () => {
+  const ONLY_CLAIM_TEST = (host: string, answer: 'intercept' | 'passthrough' | undefined) =>
+    (h: string) => (h === host ? answer : undefined);
+
+  it('a claimed host tunnels when the claim answers passthrough, keeping the claim egress', () => {
+    assert.deepEqual(
+      resolveHost('claim.test', CATCH_ALL_PASSTHROUGH, opts({
+        claimEgress: () => ({ action: 'proxy', source: 'manifest' }),
+        claimIngress: ONLY_CLAIM_TEST('claim.test', 'passthrough'),
+      })),
+      { action: 'proxy', tunnel: true, reason: 'claim', egressClaim: 'manifest' },
+      'the tunnel is blind, but the claim still routes it where it declared',
+    );
+    assert.deepEqual(
+      resolveHost('claim.test', [], opts({ claimIngress: ONLY_CLAIM_TEST('claim.test', 'passthrough') })),
+      { action: 'direct', tunnel: true, reason: 'claim' },
+      'no egress opinion: the catch-all (absent → direct) still carries the tunnel',
+    );
+  });
+
+  it('silence, undefined, or an explicit intercept keeps the claim decrypted', () => {
+    assert.deepEqual(resolveHost('claim.test', [], opts({ claimIngress: ONLY_CLAIM_TEST('claim.test', 'intercept') })), {
+      action: 'direct', tunnel: false, reason: 'claim',
+    });
+    assert.deepEqual(resolveHost('claim.test', [], opts({ claimIngress: ONLY_CLAIM_TEST('claim.test', undefined) })), {
+      action: 'direct', tunnel: false, reason: 'claim',
+    });
+    assert.deepEqual(resolveHost('claim.test', [], opts({ claimIngress: () => undefined })), {
+      action: 'direct', tunnel: false, reason: 'claim',
+    });
+    assert.deepEqual(resolveHost('claim.test', [], opts()), {
+      action: 'direct', tunnel: false, reason: 'claim',
+    });
+  });
+
+  it('reads only the host that answered, and lowercases before asking', () => {
+    const seen: string[] = [];
+    const answer = (h: string) => {
+      seen.push(h);
+      return h === 'claim.test' ? 'passthrough' as const : undefined;
+    };
+    assert.equal(resolveHost('CLAIM.test', [], opts({ claimIngress: answer })).tunnel, true);
+    assert.deepEqual(seen, ['claim.test']);
+    assert.equal(resolveHost('api.ai.jetbrains.com.cn', [], opts({ claimIngress: answer })).tunnel, false);
+  });
+
+  it('an unclaimed host is never reached by the hook', () => {
+    // Even under the audit posture, a hook that would answer passthrough for
+    // this host must not be consulted where there is no claim to ask.
+    assert.deepEqual(
+      resolveHost('unclaimed.test', [], opts({ claimed: new Set(), intercept: 'all', claimIngress: () => 'passthrough' })),
+      { action: 'direct', tunnel: false, reason: 'fallback' },
+    );
+  });
+
+  it('a specific rule row owns the ingress axis in both directions', () => {
+    const pinIntercept = [{ match: 'claim.test', ingress: 'intercept' as const, egress: 'direct' as const }];
+    const pinned = resolveHost('claim.test', [...pinIntercept, ...CATCH_ALL_PASSTHROUGH], opts({
+      claimIngress: () => 'passthrough',
+    }));
+    assert.equal(pinned.tunnel, false, 'the operator explicitly asked to decrypt this host');
+    assert.equal(pinned.reason, 'rule');
+
+    const pinTunnel = [{ match: 'claim.test', ingress: 'passthrough' as const, egress: 'direct' as const }];
+    const blinded = resolveHost('claim.test', [...pinTunnel, ...CATCH_ALL_PASSTHROUGH], opts({
+      claimIngress: () => 'intercept',
+    }));
+    assert.deepEqual(blinded, { action: 'direct', tunnel: true, reason: 'rule', ruleIndex: 0, match: 'claim.test' });
+  });
+
+  it('the audit posture does not override an explicit passthrough answer', () => {
+    const d = resolveHost('claim.test', CATCH_ALL_PASSTHROUGH, opts({
+      intercept: 'all',
+      claimIngress: () => 'passthrough',
+    }));
+    assert.equal(d.tunnel, true, 'an explicit statement about this host beats a blanket default');
+    assert.equal(d.reason, 'claim');
+  });
+});
+
 describe('listClaimedEgress — the registry half of the ladder', () => {
   const gw = (hosts: string[], egressFor?: ClientGatewayPlugin['egressFor']): ClientGatewayPlugin => ({
     hosts,
@@ -458,6 +607,94 @@ describe('listClaimedEgress — the registry half of the ladder', () => {
   });
 });
 
+describe('claimIngressFor — the registry half of the ingress answer', () => {
+  const gw = (hosts: string[], ingressFor?: ClientGatewayPlugin['ingressFor']): ClientGatewayPlugin => ({
+    hosts,
+    match: () => true,
+    handle: async () => {},
+    ingressFor,
+  });
+
+  it('returns undefined for a host nobody claims (and for a wildcard-only claim)', () => {
+    stageGateway('ingress-wild', gw(['*'], () => 'passthrough'));
+    commitGateways();
+    try {
+      assert.equal(claimIngressFor('any.example'), undefined, 'a wildcard claim never votes');
+      assert.equal(claimIngressFor('*'), undefined);
+    } finally {
+      removeGateway('ingress-wild');
+    }
+  });
+
+  it('does not let an exact passthrough blind a wildcard reader', () => {
+    const exactGw = gw(['shared.test'], () => 'passthrough');
+    stageGateway('ingress-exact', exactGw);
+    stageGateway('ingress-wild-reader', gw(['*'])); // no hook -> reads every host
+    commitGateways();
+    try {
+      assert.equal(claimIngressFor('shared.test'), 'intercept',
+        'a wildcard package with no hook still needs the bytes of every host it claims');
+      // A commit swaps the whole staged set, so stage both sides again.
+      stageGateway('ingress-exact', exactGw);
+      stageGateway('ingress-wild-pass', gw(['*'], () => 'passthrough'));
+      commitGateways();
+      assert.equal(claimIngressFor('shared.test'), 'passthrough',
+        'only the wildcard package own per-host passthrough clears the way');
+    } finally {
+      removeGateway('ingress-exact');
+      removeGateway('ingress-wild-reader');
+      removeGateway('ingress-wild-pass');
+    }
+  });
+
+  it('answers passthrough only when every exact claimant explicitly says so', () => {
+    stageGateway('ingress-a', gw(['only.test'], () => 'passthrough'));
+    commitGateways();
+    try {
+      assert.equal(claimIngressFor('only.test'), 'passthrough');
+      assert.equal(claimIngressFor('ONLY.test'), 'passthrough', 'manifests are hand-written');
+    } finally {
+      removeGateway('ingress-a');
+    }
+  });
+
+  it('keeps the host decrypted when another claimant wants to read it', () => {
+    const passA = gw(['shared.test'], () => 'passthrough');
+    stageGateway('ingress-a', passA);
+    stageGateway('ingress-b', gw(['shared.test'], () => 'intercept'));
+    commitGateways();
+    try {
+      assert.equal(claimIngressFor('shared.test'), 'intercept');
+      // A commit swaps the whole staged set, so re-stage `ingress-a` alongside `ingress-c`.
+      stageGateway('ingress-a', passA);
+      stageGateway('ingress-c', gw(['shared.test'], () => 'passthrough'));
+      commitGateways();
+      assert.equal(listGateways().has('ingress-a') && listGateways().has('ingress-c'), true);
+      assert.equal(claimIngressFor('shared.test'), 'passthrough', 'unanimous passthrough tunnels');
+    } finally {
+      removeGateway('ingress-a');
+      removeGateway('ingress-b');
+      removeGateway('ingress-c');
+    }
+  });
+
+  it('treats a missing hook, a throw, or an unknown answer as silence (decrypt)', () => {
+    stageGateway('ingress-none', gw(['none.test']));
+    stageGateway('ingress-throw', gw(['throw.test'], () => { throw new Error('plugin bug'); }));
+    stageGateway('ingress-junk', gw(['junk.test'], () => 'maybe' as never));
+    commitGateways();
+    try {
+      assert.equal(claimIngressFor('none.test'), 'intercept', 'a package written before the hook keeps decrypting');
+      assert.equal(claimIngressFor('throw.test'), 'intercept');
+      assert.equal(claimIngressFor('junk.test'), 'intercept');
+    } finally {
+      removeGateway('ingress-none');
+      removeGateway('ingress-throw');
+      removeGateway('ingress-junk');
+    }
+  });
+});
+
 describe('lintRules — claim-owns-egress', () => {
   const claimed = new Map([['claimed.test', 'proxy' as const]]);
   const codes = (raw: unknown): string[] => lintRules(raw, true, 'claims', claimed).map((w) => w.code);
@@ -501,10 +738,121 @@ describe('lintRules — claim-owns-egress', () => {
     );
   });
 
+  it('stays quiet when an earlier specific row shadows the claim (first match wins)', () => {
+    assert.deepEqual(
+      codes([
+        { match: 'claimed.test', ingress: 'reject', egress: 'direct' },
+        { match: '*.test', ingress: 'passthrough', egress: 'direct' },
+        { match: '*', ingress: 'passthrough', egress: 'direct' },
+      ]),
+      [],
+      'reject above already closed claimed.test before *.test',
+    );
+    assert.deepEqual(
+      codes([
+        { match: 'claimed.test', ingress: 'intercept', egress: 'proxy' },
+        { match: '*.test', ingress: 'passthrough', egress: 'direct' },
+        { match: '*', ingress: 'passthrough', egress: 'direct' },
+      ]),
+      [],
+      'an earlier specific row owns claimed.test before *.test is ever reached',
+    );
+  });
+
   it('emits a code the console vocabulary owns', () => {
     // The frontend union is parity-checked separately; this pins the emitted
     // code to the runtime list that has a sentence behind it.
     assert.ok(RULE_WARNING_CODES.includes('claim-owns-egress'));
+  });
+});
+
+describe('lintRules — claim-ingress-blinded', () => {
+  const claimedHosts = new Set(['api2.cursor.sh', 'quota.cursor.test']);
+  const warned = (raw: unknown, hosts?: ReadonlySet<string>) =>
+    lintRules(raw, true, 'claims', undefined, hosts);
+
+  it('flags a specific passthrough row that blinds a claimed host', () => {
+    const findings = warned([
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(findings.map((w) => w.code), ['claim-ingress-blinded']);
+    assert.equal(findings[0]?.ruleIndex, 0);
+    assert.match(findings[0]?.detail ?? '', /api2\.cursor\.sh/);
+  });
+
+  it('catches a glob row that covers claimed hosts and counts them', () => {
+    const findings = warned([
+      { match: '*.cursor.*', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(findings.map((w) => w.code), ['claim-ingress-blinded']);
+    assert.match(findings[0]?.detail ?? '', /\+1 more/);
+  });
+
+  it('stays quiet for intercept rows, the catch-all, unclaimed hosts, wildcards, and unknown claims', () => {
+    const clean = [
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: 'unclaimed.test', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ];
+    assert.deepEqual(warned(clean, claimedHosts).map((w) => w.code), []);
+    assert.deepEqual(warned(clean).map((w) => w.code), [], 'no claim snapshot (boot) stays silent');
+    assert.deepEqual(
+      warned([
+        { match: 'any.test', ingress: 'passthrough', egress: 'proxy' },
+        { match: '*', ingress: 'passthrough', egress: 'proxy' },
+      ], new Set(['*'])).map((w) => w.code),
+      [],
+      'a wildcard claim is not a host a specific row can blind',
+    );
+  });
+
+  it('does not accuse a dead row (after the catch-all or a duplicate) of blinding anyone', () => {
+    const afterCatchAll = warned([
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(afterCatchAll.map((w) => w.code), ['unreachable-rule']);
+
+    const duplicate = warned([
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(duplicate.map((w) => w.code), ['unreachable-rule']);
+  });
+
+  it('does not blame a broader passthrough row for a host already rescued above', () => {
+    // Only api2.cursor.sh matches *.cursor.* here, and row 0 already pinned it to intercept.
+    const rescuedOnly = warned([
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: '*.cursor.*', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], new Set(['api2.cursor.sh']));
+    assert.deepEqual(rescuedOnly, []);
+
+    // When another claimed host still falls through to row 1, only the unrescued host is named.
+    const partial = warned([
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: '*.cursor.*', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(partial.map((w) => w.code), ['claim-ingress-blinded']);
+    assert.equal(partial[0]?.ruleIndex, 1);
+    assert.equal(partial[0]?.detail, 'passthrough blinds quota.cursor.test');
+
+    // A broader earlier intercept row also shields a specific passthrough row below it.
+    const broaderAbove = warned([
+      { match: '*.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(broaderAbove, []);
+  });
+
+  it('emits a code the console vocabulary owns', () => {
+    assert.ok(RULE_WARNING_CODES.includes('claim-ingress-blinded'));
   });
 });
 

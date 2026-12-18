@@ -746,18 +746,21 @@ export const IngressPage: React.FC = () => {
    *  the probe must not invent a second name for what the operator just picked. */
   const ingressLabel = (tunnel: boolean): string =>
     tunnel ? t('ingressProxy.ingressPassthrough') : t('ingressProxy.ingressIntercept');
-  /** Columns of the "decrypted without a rule" dialog: the host, WHICH live
-   *  plugin declares it, and where its bytes actually exit — decided by the
-   *  SAME backend resolver the relay calls, so this list is not an
-   *  interpretation of the manifest. */
+  /** Columns of the claimed-host dialog: the host, WHICH live plugin declares
+   *  it, and the resolved ingress / egress — both modes come from the SAME
+   *  backend resolver the relay calls, so this list is not an interpretation
+   *  of the manifest. Whether the plugin's client is hooked up is NOT a column:
+   *  it is a separate fact (Client-side), shown as a marker inside the ingress
+   *  cell only when the client is not attached. */
   const claimColumns: ScrollTableColumn[] = [
-    // Host takes whatever the two fixed tracks leave: it is the one column whose
+    // Host takes whatever the fixed tracks leave: it is the one column whose
     // content is unbounded, so it stretches with the dialog instead of wrapping a
-    // domain at a fixed percentage. Plugin and egress widths are pinned to their
-    // content, so a wide dialog buys the host ALL the extra room.
+    // domain at a fixed percentage. The other widths are pinned to their content,
+    // so a wide dialog buys the host ALL the extra room.
     { key: 'host', label: t('ingressProxy.ruleClaimsColHost') },
-    { key: 'plugin', label: t('ingressProxy.ruleClaimsColPlugin'), width: 190 },
-    { key: 'egress', label: t('ingressProxy.ruleClaimsColEgress'), width: 96 },
+    { key: 'plugin', label: t('ingressProxy.ruleClaimsColPlugin'), width: 170 },
+    { key: 'ingress', label: t('ingressProxy.ruleClaimsColIngress'), width: 130 },
+    { key: 'egress', label: t('ingressProxy.ruleClaimsColEgress'), width: 110 },
   ];
   /** The plugin picker is driven by the LIVE claim set, and a selection whose
    *  plugin disappeared (uninstalled while the dialog was open) falls back to
@@ -786,6 +789,27 @@ export const IngressPage: React.FC = () => {
     if (o.reason === 'rule') return t('ingressProxy.ruleClaimsEgressFromRule');
     return t('ingressProxy.ruleClaimsEgressFromCatchAll');
   };
+  /** The ingress half of a claimed host's resolved decision, in the SAME words
+   *  the rule table uses. `reject` is an admission verdict, not a tunnel mode,
+   *  so it keeps its own label instead of collapsing into intercept/passthrough. */
+  const claimIngressLabel = (o: ClaimHostOutcome): string => {
+    if (o.action === 'reject') return t('ingressProxy.ingressReject');
+    return ingressLabel(o.tunnel);
+  };
+  /** Client-side half of a claim: which /clients/proxy rows belong to this
+   *  gateway package and whether any is hooked up. A gateway whose client is
+   *  NOT hooked up still claims the host and still intercepts a connection
+   *  that reaches the proxy (e.g. under Global Proxy), so the resolved ingress
+   *  answer stays as-is and the cell carries a dim marker explaining that the
+   *  traffic normally never arrives. A package that ships no client adapter
+   *  has nothing to attach, so it gets no marker. */
+  const claimNotAttached = (src: ClaimSource): boolean =>
+    src.clients.length > 0 && !src.clients.some(c => c.hooked);
+  const claimNotAttachedTip = (src: ClaimSource): string => {
+    const names = src.clients.filter(c => !c.hooked).map(c => c.displayName).join(' / ');
+    const tip = t('ingressProxy.ruleClaimsClientNotAttachedTip');
+    return names ? `${names} — ${tip}` : tip;
+  };
   /** Row-level lint sentence for EVERY code in the mirrored union. Banner-level
    *  codes return null (the note above the table already says it); the `never`
    *  assertion makes a new backend code a typecheck failure here rather than a
@@ -798,6 +822,9 @@ export const IngressPage: React.FC = () => {
       // their gateway claim owns the egress — the operator must be told, not left
       // to debug a rule that looks correct.
       case 'claim-owns-egress': return t('ingressProxy.ruleClaimOwnsEgress');
+      // Row-level: the row's `passthrough` wins the ingress over a claiming
+      // gateway, which blinds it. Same fact the claims dialog shows in red.
+      case 'claim-ingress-blinded': return t('ingressProxy.ruleClaimIngressBlinded');
       // Banner-level, like the two below: the finding belongs to the CONDITION,
       // not to a row (it carries no `ruleIndex`), and its sentence needs the host
       // name — returned here it would render an unsubstituted `{host}`.
@@ -1872,9 +1899,10 @@ export const IngressPage: React.FC = () => {
           {caInvPanel}
         </Dialog>
       )}
-      {/* Who gets decrypted without a rule: the live claim set, attributed per
-          plugin. A table (not an inline sentence) because the operator's real
-          answer is "which plugin drags THIS host into the pipeline". */}
+      {/* Hosts declared by live gateway plugins, attributed per plugin. A table
+          (not an inline sentence) because the operator's real question is which
+          plugin declares THIS host and what the resolver actually does with
+          it. */}
       {claimsOpen && (
         <Dialog
           title={t('ingressProxy.ruleClaimsTitle')}
@@ -1905,9 +1933,10 @@ export const IngressPage: React.FC = () => {
           )}
           {/* The horizontal floor keeps the auto host track from crushing a domain on a
               narrow window; below it the body scrolls sideways instead. */}
-          <ScrollTable columns={claimColumns} maxHeight={420} minWidth={600} empty={t('ingressProxy.ruleClaimsEmpty')}>
-            {visibleClaimSources.flatMap(src =>
-              src.hosts.map(host => {
+          <ScrollTable columns={claimColumns} maxHeight={420} minWidth={640} empty={t('ingressProxy.ruleClaimsEmpty')}>
+            {visibleClaimSources.flatMap(src => {
+              const notAttached = claimNotAttached(src);
+              return src.hosts.map(host => {
                 const o = src.outcomes.find(x => x.host === host);
                 return (
                   <tr key={`${src.pluginId}:${host}`}>
@@ -1925,24 +1954,54 @@ export const IngressPage: React.FC = () => {
                     <td style={{ padding: '8px 10px', color: 'var(--text-dim)', fontSize: 'var(--text-sm)', ...CLAIM_CELL_WRAP }}>{src.pluginId}</td>
                     <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
                       {o ? (
-                        <span data-tip={claimEgressSource(o)}>
-                          {exitLabel(o.action)}
-                          {/* A row that names a claimed host with `passthrough`
-                              blinds the gateway that claims it — the exit still
-                              resolves, but nothing parses it. This is the one
-                              place an operator looking at claims can see that. */}
-                          {o.tunnel && (
-                            <span style={{ color: '#f87171', marginLeft: '6px' }}>
-                              {t('ingressProxy.ruleClaimsEgressBlinded')}
-                            </span>
-                          )}
+                        /* Two ways a claimed host resolves to passthrough, and
+                           they are NOT the same fact:
+                           - `reason: 'rule'` — a rule row blinds the gateway
+                             that claims it (alert colour: the operator's row
+                             is fighting the plugin);
+                           - `reason: 'claim'` — the plugin ITSELF declared it
+                             has nothing to read on this host under its live
+                             config (no model mapping / its intercept switch is
+                             off), so the core blind-tunnels instead of
+                             decrypting bytes nobody consumes (neutral: normal
+                             state, not a misconfiguration). */
+                        <span
+                          style={o.tunnel
+                            ? (o.reason === 'rule' ? { color: '#f87171' } : { color: 'var(--text-dim)' })
+                            : undefined}
+                          data-tip={o.tunnel
+                            ? (o.reason === 'rule'
+                              ? t('ingressProxy.ruleClaimsEgressBlinded')
+                              : o.reason === 'claim'
+                                ? t('ingressProxy.ruleClaimsPluginPassthroughTip')
+                                : undefined)
+                            : undefined}
+                        >
+                          {claimIngressLabel(o)}
                         </span>
+                      ) : '—'}
+                      {/* Client-side note, not a second ingress state: an
+                          unhooked client sends nothing here unless Global Proxy
+                          is on, but the resolved answer above stays the proxy's
+                          own fact. */}
+                      {notAttached && (
+                        <span
+                          style={{ marginLeft: '6px', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
+                          data-tip={claimNotAttachedTip(src)}
+                        >
+                          {t('ingressProxy.ruleClaimsClientNotAttached')}
+                        </span>
+                      )}
+                    </td>
+                    <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
+                      {o ? (
+                        <span data-tip={claimEgressSource(o)}>{exitLabel(o.action)}</span>
                       ) : '—'}
                     </td>
                   </tr>
                 );
-              }),
-            )}
+              });
+            })}
           </ScrollTable>
           {/* There is deliberately NO egress control in this dialog. Over a
               claimed host the claim owns the egress (ADR-0018 Revision 5), so the

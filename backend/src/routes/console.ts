@@ -14,7 +14,7 @@ import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
 import { pluginPackageZip, pluginProviderOrigins } from '../plugins/host.js';
 import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '../plugins/types.js';
-import { listGateways, getGatewayById } from '../plugins/gateways.js';
+import { listGateways, getGatewayById, claimsWildcard } from '../plugins/gateways.js';
 import { globMatchAny } from '../utils/glob.js';
 import { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { getRawConfig, loadConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
@@ -53,7 +53,7 @@ import {
   osBypassHosts,
   resolveHost,
 } from '../ingress-proxy/rules.js';
-import { listGatewayHosts, listClaimedEgress, claimEgressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
+import { listGatewayHosts, listClaimedEgress, claimEgressFor, claimIngressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
 import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, forgetProxyAccessRingEvents, flushProxyAccessLogPersistence, proxyAccessLogSettings, proxyAccessBodyPath, proxyAccessLogPersistDir, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
@@ -1475,7 +1475,7 @@ export function registerConsoleRoutes(
     }
     for (const { id } of trafficDecoders()) {
       const gw = getGatewayById(id);
-      if (!gw || typeof gw.dissect !== 'function') continue;
+      if (!gw || (claimsWildcard(gw) && typeof gw.dissect !== 'function')) continue;
       const dir = path.join(trafficRoot(), id);
       const events: TrafficExchange[] = [];
       try {
@@ -1565,7 +1565,7 @@ export function registerConsoleRoutes(
     clearProxyAccessLog();
     const cleared: string[] = [];
     for (const [id, gw] of listGateways()) {
-      if (typeof gw.dissect !== 'function') continue;
+      if (claimsWildcard(gw) && typeof gw.dissect !== 'function') continue;
       const dir = path.join(trafficRoot(), id);
       try {
         if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
@@ -1648,7 +1648,7 @@ export function registerConsoleRoutes(
   const trafficDecoders = (): { id: string; label: string }[] => {
     const out: { id: string; label: string }[] = [];
     for (const [id, gw] of listGateways()) {
-      if (typeof gw.dissect !== 'function') continue;
+      if (claimsWildcard(gw) && typeof gw.dissect !== 'function') continue;
       out.push({ id, label: gw.hosts.join(', ') });
     }
     return out;
@@ -1716,7 +1716,7 @@ export function registerConsoleRoutes(
   app.get('/api/admin/plugin-traffic/:decoder', async (req, reply) => {
     const decoderId = String((req.params as Record<string, string>).decoder ?? '');
     const gw = getGatewayById(decoderId);
-    if (!gw || typeof gw.dissect !== 'function') {
+    if (!gw || (claimsWildcard(gw) && typeof gw.dissect !== 'function')) {
       reply.code(404);
       return { status: 'error', message: `no traffic decoder registered for '${decoderId}'` };
     }
@@ -1888,7 +1888,7 @@ export function registerConsoleRoutes(
     // in this list would print as a host name. The set is exact claims only;
     // the wildcard's own attribution stays visible through `claimSources`.
     const claimed = [...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM).sort();
-    // Per-plugin attribution for the console's "decrypted without a rule" list:
+    // Per-plugin attribution for the console's claimed-host list:
     // the SAME live registry the proxy transports read, so the two can never disagree —
     // one is the host set, the other says who claimed it and what egress that claim
     // owns (ADR-0018 Revision 5). The preview asks `claimEgressFor` — the very callback
@@ -1896,7 +1896,7 @@ export function registerConsoleRoutes(
     // the plugin's code, and a preview of a snapshot would be a second opinion.
     const claimOutcomes = (hosts: string[]) => hosts.map((host) => {
       const d = resolveHost(host, rules, {
-        claimed: new Set(claimed), claimEgress: claimEgressFor, intercept,
+        claimed: new Set(claimed), claimEgress: claimEgressFor, claimIngress: claimIngressFor, intercept,
       });
       return {
         host,
@@ -1907,6 +1907,23 @@ export function registerConsoleRoutes(
         ruleIndex: d.ruleIndex,
       };
     });
+    // Client-side half of the same claim: WHICH Clients-page rows (/clients/proxy)
+    // belong to a gateway package and whether each is hooked up. A loaded gateway
+    // claims its hosts even when its client has not been hooked up yet, so the
+    // console has to be able to say which side of the claim is missing. The roster
+    // is the same SWR-cached read the Clients page renders, never rebuilt per host.
+    const clientsByPlugin = new Map<string, Array<{ name: string; displayName: string; hooked: boolean }>>();
+    for (const c of await getAllClientStatuses()) {
+      // A plugin-provided hook is stamped with its providing package (`pluginId`);
+      // a hook whose model surface is gateway-owned also names that package
+      // (`catalogPlugin`). Either spelling points at the gateway package id.
+      const owners = new Set([c.pluginId, c.catalogPlugin].filter((id): id is string => Boolean(id)));
+      for (const owner of owners) {
+        const list = clientsByPlugin.get(owner) ?? [];
+        list.push({ name: c.name, displayName: c.displayName, hooked: c.hooked });
+        clientsByPlugin.set(owner, list);
+      }
+    }
     const claimSources = [...listGateways().entries()]
       .map(([pluginId, gw]) => {
         const hosts = [...new Set(gw.hosts.filter((h) => h !== WILDCARD_HOST_CLAIM))].sort();
@@ -1917,7 +1934,7 @@ export function registerConsoleRoutes(
         const egress = [...new Set(hosts.map((h) => claimEgressFor(h)?.action))]
           .filter((e): e is 'proxy' | 'direct' => e !== undefined)
           .sort();
-        return { pluginId, hosts, egress, outcomes: claimOutcomes(hosts) };
+        return { pluginId, hosts, egress, clients: clientsByPlugin.get(pluginId) ?? [], outcomes: claimOutcomes(hosts) };
       })
       .filter((s) => s.hosts.length > 0)
       .sort((a, b) => a.pluginId.localeCompare(b.pluginId));
@@ -1925,7 +1942,7 @@ export function registerConsoleRoutes(
     return {
       status: 'ok',
       rules,
-      warnings: lintRules(rawRules, proxyEnabled, intercept, listClaimedEgress()),
+      warnings: lintRules(rawRules, proxyEnabled, intercept, listClaimedEgress(), new Set(claimed)),
       proxyEnabled,
       intercept,
       claimed,
@@ -1935,7 +1952,9 @@ export function registerConsoleRoutes(
       // ride in here too: omitting them would make an unsaved table preview as
       // `direct` while the relay already goes `proxy`.
       decision: host
-        ? resolveHost(host, rules, { claimed: new Set(claimed), claimEgress: claimEgressFor, intercept })
+        ? resolveHost(host, rules, {
+            claimed: new Set(claimed), claimEgress: claimEgressFor, claimIngress: claimIngressFor, intercept,
+          })
         : null,
     };
   });
@@ -1970,7 +1989,13 @@ export function registerConsoleRoutes(
       status: 'ok',
       rules,
       intercept: DEFAULT_INGRESS_PROXY_INTERCEPT,
-      warnings: lintRules(rules, live?.proxy?.enabled === true, DEFAULT_INGRESS_PROXY_INTERCEPT, listClaimedEgress()),
+      warnings: lintRules(
+        rules,
+        live?.proxy?.enabled === true,
+        DEFAULT_INGRESS_PROXY_INTERCEPT,
+        listClaimedEgress(),
+        new Set([...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM)),
+      ),
     };
   });
 
@@ -5589,6 +5614,7 @@ export function registerConsoleRoutes(
       // views only — a read route must not clear+rebuild the live registry
       // (in-flight dispatch/probe would see an empty plugin set mid-rebuild)
       const { listInstalledPluginsWithEnvironment } = await import('../plugins/host.js');
+      const { PLUGIN_AXIS_API } = await import('../plugins/manifest.js');
       const plugins = listInstalledPluginsWithEnvironment();
       // `?type=` narrows to the packages occupying that extension AXIS
       // (ADR-0028): membership in `types`, never equality with the primary
@@ -5596,7 +5622,11 @@ export function registerConsoleRoutes(
       // empty/blank value is no filter, not "match nothing".
       const query = req.query as Record<string, string | undefined>;
       const type = typeof query.type === 'string' ? query.type.trim() : '';
-      return { status: 'ok', plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins };
+      return {
+        status: 'ok',
+        plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins,
+        supportedApi: PLUGIN_AXIS_API,
+      };
     });
     /**
      * Environment preflight for the loaded packages (ADR-0042).
@@ -5741,9 +5771,11 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/plugins/:id/config`, async (req, reply) => {
       const { id } = req.params as { id: string };
       const { getPluginConfig } = await import('../plugins/host.js');
+      const { getGatewayClientModels } = await import('../plugins/gateways.js');
       const cfg = getPluginConfig(id);
       if (!cfg) return reply.code(404).send({ status: 'error', error: 'unknown or unloaded plugin' });
-      return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values };
+      const clientModels = await getGatewayClientModels(id);
+      return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values, clientModels };
     });
 
     // Job-level activity (check-in etc.) — day JSONL under plugins/activity/<id>/,
@@ -5810,9 +5842,11 @@ export function registerConsoleRoutes(
       }
       try {
         const { applyPluginConfig } = await import('../plugins/host.js');
+        const { getGatewayClientModels } = await import('../plugins/gateways.js');
         const result = await applyPluginConfig(id, body.values as Record<string, unknown>);
         const surfaces = await refreshOwnedModelSurfaces(id);
-        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces };
+        const clientModels = await getGatewayClientModels(id);
+        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces, clientModels };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // Unknown/unloaded plugin = 404 (same as GET); schema/value problems = 400.

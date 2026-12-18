@@ -18,6 +18,7 @@ import {
 import {
   api,
   opencodeApi,
+  type ClientModelOption,
   type ClientStatus,
   type ApiKeyItem,
   type ClientProfileMemoryEntry,
@@ -28,6 +29,7 @@ import {
   type PluginConfigSectionInfo,
 } from '../../lib/api';
 import { gatewayBaseUrl } from '../../lib/gateway-url';
+import { PLUGIN_MODEL_MAPPINGS_KEY } from '../../lib/defaults';
 import { formatMappingSpec, gatewayModeValue, gatewayVocabulary, parseGatewayCfg, type MappingRow, type GatewayCfgDraft } from '../../lib/plugin-config';
 import { pluginClientText, pluginWarningText } from '../../lib/warnings';
 import { useI18n } from '../../i18n/I18nContext';
@@ -183,10 +185,10 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
    *  live in `cardEdits` as a spec array: a half-typed row (no target yet) is
    *  not a spec and would disappear on the next keystroke. The draft keeps row
    *  OBJECTS; only a save folds them back into `clientId=target[#label]`. */
-  const [mappingEdits, setMappingEdits] = useState<Record<string, { key: string; rows: MappingRow[] }>>({});
-  /** Batch-add draft per plugin: a wildcard over the client's reported ids and
-   *  the OCR model every match should map to. */
-  const [mappingBatch, setMappingBatch] = useState<Record<string, { pattern: string; target: string }>>({});
+  const [mappingEdits, setMappingEdits] = useState<Record<string, MappingRow[]>>({});
+  /** Client-owned models reported by each gateway's `clientModels()` hook,
+   *  fetched through `getPluginConfig` / `putPluginConfig`. */
+  const [gatewayClientModels, setGatewayClientModels] = useState<Record<string, ClientModelOption[]>>({});
   /** Schema + sections of each gateway plugin, kept so the card renders its
    *  `placement: 'card'` fields from the plugin's own declaration (no console
    *  knowledge of plugin keys). */
@@ -372,6 +374,21 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
           setPluginClientTexts(texts);
         })
         .catch(err => console.error('gateway plugin status:', err));
+      // If a gateway card declaring `modelMappings` is already open, refresh
+      // its client-owned model list on roster refresh without touching drafts.
+      const focusedId = focusedClient ? list.find((c) => c.name === focusedClient)?.catalogPlugin : undefined;
+      if (
+        focusedId &&
+        gatewayCfg[focusedId] &&
+        (gatewaySchema[focusedId] ?? []).some((field) => field.key === PLUGIN_MODEL_MAPPINGS_KEY)
+      ) {
+        opencodeApi
+          .getPluginConfig(focusedId)
+          .then((cfg) => {
+            setGatewayClientModels((prev) => ({ ...prev, [focusedId]: cfg.clientModels ?? [] }));
+          })
+          .catch(() => {});
+      }
       // Role-table clients seed their link-table draft
       // from the slot echo (bare ref / native pin verbatim).
       setBindSel(prev => {
@@ -518,6 +535,7 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
         setGatewayCfg((prev) => ({ ...prev, [focusedPluginId]: parsed }));
         setGatewaySchema((prev) => ({ ...prev, [focusedPluginId]: cfg.schema ?? [] }));
         setGatewaySections((prev) => ({ ...prev, [focusedPluginId]: cfg.sections ?? [] }));
+        setGatewayClientModels((prev) => ({ ...prev, [focusedPluginId]: cfg.clientModels ?? [] }));
 
       })
       .catch((err) => { if (alive) console.error(`${focusedPluginId} plugin config:`, err); })
@@ -631,7 +649,6 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
         modelListMode: gatewayModeValue(draft, draft.modelListMode),
         models,
       };
-      const mappingField = (gatewaySchema[pluginId] ?? []).find((field) => field.control === 'mappings');
       const mappingRows = mappingEdits[pluginId];
       const values: Record<string, unknown> = {
         ...Object.fromEntries(Object.entries(draft.values).filter(([key]) => declared.has(key))),
@@ -639,13 +656,16 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
         // through takeover-driven saves exactly like the explicit Save button.
         ...Object.fromEntries(Object.entries(cardEdits[pluginId] ?? {}).filter(([key]) => declared.has(key))),
         ...Object.fromEntries(Object.entries(shared).filter(([key]) => declared.has(key))),
-        ...(mappingField && mappingRows
-          ? { [mappingField.key]: mappingRows.rows.map(formatMappingSpec).filter(Boolean) }
+        ...(declared.has(PLUGIN_MODEL_MAPPINGS_KEY) && mappingRows
+          ? { [PLUGIN_MODEL_MAPPINGS_KEY]: mappingRows.map(formatMappingSpec).filter(Boolean) }
           : {}),
         ...(draft.keyField ? { [draft.keyField]: picked.id } : {}),
       };
       const res = await opencodeApi.putPluginConfig(pluginId, values);
       setGatewayCfg((prev) => ({ ...prev, [pluginId]: parseGatewayCfg(res.values ?? values, draft) }));
+      if (res.clientModels) {
+        setGatewayClientModels((prev) => ({ ...prev, [pluginId]: res.clientModels ?? [] }));
+      }
       // The response values are the new committed baseline; the card-owned
       // overlay has nothing left to shadow. A FAILED save keeps it for retry.
       setCardEdits((prev) => (prev[pluginId] ? { ...prev, [pluginId]: {} } : prev));
@@ -1461,8 +1481,7 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
     setCardEdits,
     mappingEdits,
     setMappingEdits,
-    mappingBatch,
-    setMappingBatch,
+    gatewayClientModels,
     saveGatewayCfg,
     handleToggle,
     handleResetModel,

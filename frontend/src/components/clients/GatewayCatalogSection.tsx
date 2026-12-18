@@ -1,18 +1,15 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { X } from 'lucide-react';
 import { Combobox } from '../Combobox';
 import { SegGroup } from '../SegGroup';
 import { InfoTip } from '../InfoTip';
+import { ModelMappingsEditor } from '../ModelMappingsEditor';
 import { useI18n } from '../../i18n/I18nContext';
-import { useToast } from '../ToastProvider';
-import { FONT_MONO } from '../../lib/fonts';
 import { modelRefBadge } from '../../lib/modelRefBadge';
-import { effortOptionList, EFFORT_LADDER } from '../../lib/effort';
+import { PLUGIN_MODEL_MAPPINGS_KEY } from '../../lib/defaults';
 import { modelOption } from '../../lib/model-options';
 import {
   gatewayCardShape,
-  matchMappingPattern,
   parseMappingRows,
   pickLocaleText,
   SHARED_GATEWAY_CARD_KEYS,
@@ -21,6 +18,7 @@ import {
 } from '../../lib/plugin-config';
 import type {
   ApiKeyItem,
+  ClientModelOption,
   ClientStatus,
   PluginConfigFieldInfo,
   PluginConfigSectionInfo,
@@ -47,10 +45,9 @@ export interface GatewayCatalogSectionProps {
   onToggleChipsExpanded: (next: boolean) => void;
   cardEdits: Record<string, unknown>;
   onSetCardEdit: (key: string, value: string) => void;
-  mappingEdits?: { key: string; rows: MappingRow[] };
-  onSetMappingEdits: (key: string, rows: MappingRow[]) => void;
-  mappingBatch: { pattern: string; target: string };
-  onSetMappingBatch: (next: { pattern: string; target: string }) => void;
+  mappingEdits?: MappingRow[];
+  onSetMappingEdits: (rows: MappingRow[]) => void;
+  clientModels: readonly ClientModelOption[];
   savedNotice: boolean;
   onUpdateDraft: (patch: Partial<GatewayCfgDraft>) => void;
   onSave: () => void;
@@ -81,15 +78,13 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
   onSetCardEdit,
   mappingEdits,
   onSetMappingEdits,
-  mappingBatch,
-  onSetMappingBatch,
+  clientModels,
   savedNotice,
   onUpdateDraft: update,
   onSave,
   onOpenAdvanced,
 }) => {
   const { t, lang } = useI18n();
-  const toast = useToast();
   const pluginId = c.catalogPlugin;
   if (!pluginId) return null;
 
@@ -329,175 +324,20 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                                 placeholder={label}
                               />
                             ) : field.control === 'mappings' ? (
-                              <div style={{ gridColumn: 2, display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
+                              <div style={{ gridColumn: 2, minWidth: 0 }}>
                                 {(() => {
-                                  const committedSpecs = Array.isArray(committed[field.key])
-                                    ? (committed[field.key] as unknown[]).map(String)
+                                  const committedSpecs = Array.isArray(committed[PLUGIN_MODEL_MAPPINGS_KEY])
+                                    ? (committed[PLUGIN_MODEL_MAPPINGS_KEY] as unknown[]).map(String)
                                     : [];
-                                  const rows = mappingEdits?.rows ?? parseMappingRows(committedSpecs);
-                                  const catalogIds = [...new Set(c.catalogIds ?? [])];
-                                  const setRows = (next: MappingRow[]): void => onSetMappingEdits(field.key, next);
-                                  const patchRow = (index: number, patch: Partial<MappingRow>): void =>
-                                    setRows(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-                                  const levelOptionsFor = (target: string): readonly string[] => {
-                                    const declared = models.find((model) => model.id === target)?.efforts ?? [];
-                                    const levels = declared.filter((level) => (EFFORT_LADDER as readonly string[]).includes(level));
-                                    return levels.length > 0 ? levels : EFFORT_LADDER;
-                                  };
-                                  const rowGrid: React.CSSProperties = {
-                                    display: 'grid',
-                                    gridTemplateColumns: 'minmax(120px, 1fr) minmax(150px, 1.2fr) minmax(96px, 0.7fr) minmax(80px, 1fr) 24px',
-                                    gap: '6px',
-                                    alignItems: 'center',
-                                  };
+                                  const rows = mappingEdits ?? parseMappingRows(committedSpecs);
                                   return (
-                                    <>
-                                      <div style={{ ...rowGrid, color: 'var(--text-dim)' }}>
-                                        <span>{t('clients.mappingRowClientId')}</span>
-                                        <span>{t('clients.mappingRowTarget')}</span>
-                                        <span>{t('clients.mappingRowLevel')}</span>
-                                        <span>{t('clients.mappingRowLabel')}</span>
-                                        <span />
-                                      </div>
-                                      {rows.map((row, index) => (
-                                        <div key={index} style={rowGrid}>
-                                          {catalogIds.length > 0 ? (
-                                            <Combobox
-                                              value={row.clientId}
-                                              disabled={busy}
-                                              allowCustom
-                                              onChange={(v) => patchRow(index, { clientId: v ?? '' })}
-                                              options={[...new Set([row.clientId, ...catalogIds])].filter(Boolean).map((id) => ({ value: id, label: id }))}
-                                              placeholder="gemini-4-argon-high"
-                                              panelMinWidth={320}
-                                            />
-                                          ) : (
-                                            <input
-                                              className="input"
-                                              value={row.clientId}
-                                              disabled={busy}
-                                              onChange={(e) => patchRow(index, { clientId: e.target.value })}
-                                              placeholder="gemini-4-argon-high"
-                                              style={{ fontFamily: FONT_MONO }}
-                                            />
-                                          )}
-                                          <Combobox
-                                            value={row.target}
-                                            disabled={busy}
-                                            onChange={(v) => {
-                                              const target = v ?? '';
-                                              patchRow(index, levelOptionsFor(target).includes(row.effort) ? { target } : { target, effort: '' });
-                                            }}
-                                            options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                                            placeholder={t('clients.mappingRowTarget')}
-                                            panelMinWidth={320}
-                                          />
-                                          <Combobox
-                                            value={row.effort}
-                                            disabled={busy}
-                                            clearable
-                                            onChange={(v) => patchRow(index, { effort: v ?? '' })}
-                                            options={effortOptionList(t, levelOptionsFor(row.target)).filter((option) => option.value !== '')}
-                                            placeholder={t('clients.mappingRowLevel')}
-                                            panelMinWidth={200}
-                                          />
-                                          <input
-                                            className="input"
-                                            value={row.label}
-                                            disabled={busy}
-                                            onChange={(e) => patchRow(index, { label: e.target.value })}
-                                            placeholder={row.target ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '') : t('clients.mappingRowLabel')}
-                                          />
-                                          <button
-                                            type="button"
-                                            disabled={busy}
-                                            onClick={() => setRows(rows.filter((_, i) => i !== index))}
-                                            title={t('clients.mappingRowRemove')}
-                                            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)' }}
-                                          >
-                                            <X size={12} />
-                                          </button>
-                                        </div>
-                                      ))}
-                                      {rows.length === 0 && (
-                                        <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('clients.mappingEmpty')}</span>
-                                      )}
-                                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                        <button
-                                          type="button"
-                                          className="btn btn-sm"
-                                          disabled={busy}
-                                          onClick={() => setRows([...rows, { clientId: '', target: '', effort: '', label: '' }])}
-                                        >
-                                          {t('clients.mappingAdd')}
-                                        </button>
-                                        <span style={{ width: 12 }} />
-                                        {catalogIds.length > 0 ? (
-                                          <Combobox
-                                            style={{ width: 150, fontFamily: FONT_MONO }}
-                                            value={mappingBatch.pattern}
-                                            disabled={busy}
-                                            allowCustom
-                                            onChange={(v) => onSetMappingBatch({ ...mappingBatch, pattern: v ?? '' })}
-                                            options={catalogIds.map((id) => ({ value: id, label: id }))}
-                                            placeholder={t('clients.mappingPatternPlaceholder')}
-                                            panelMinWidth={240}
-                                          />
-                                        ) : (
-                                          <input
-                                            className="input"
-                                            style={{ width: 150, fontFamily: FONT_MONO }}
-                                            value={mappingBatch.pattern}
-                                            disabled={busy}
-                                            onChange={(e) => onSetMappingBatch({ ...mappingBatch, pattern: e.target.value })}
-                                            placeholder={t('clients.mappingPatternPlaceholder')}
-                                            title={t('clients.mappingPatternHint')}
-                                          />
-                                        )}
-                                        <InfoTip text={t('clients.mappingPatternHint')} />
-                                        {catalogIds.length > 0 ? (
-                                          <Combobox
-                                            style={{ width: 220 }}
-                                            value={mappingBatch.target}
-                                            disabled={busy}
-                                            onChange={(v) => onSetMappingBatch({ ...mappingBatch, target: v })}
-                                            options={models.map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
-                                            placeholder={t('clients.mappingRowTarget')}
-                                            panelMinWidth={320}
-                                          />
-                                        ) : null}
-                                        <button
-                                          type="button"
-                                          className="btn btn-sm"
-                                          disabled={busy || catalogIds.length === 0 || !mappingBatch.pattern.trim()}
-                                          onClick={() => {
-                                            if (!mappingBatch.target) {
-                                              toast.error(t('clients.mappingPatternNeedsTarget'));
-                                              return;
-                                            }
-                                            const matches = matchMappingPattern(mappingBatch.pattern, catalogIds).filter(
-                                              (id) => !rows.some((row) => row.clientId === id),
-                                            );
-                                            if (matches.length === 0) {
-                                              toast.error(t('clients.mappingPatternNoMatch'));
-                                              return;
-                                            }
-                                            setRows([
-                                              ...rows,
-                                              ...matches.map((id) => ({ clientId: id, target: mappingBatch.target, effort: '', label: '' })),
-                                            ]);
-                                            onSetMappingBatch({ pattern: '', target: mappingBatch.target });
-                                          }}
-                                        >
-                                          {t('clients.mappingAddByPattern')}
-                                        </button>
-                                      </div>
-                                      {catalogIds.length === 0 ? (
-                                        <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                                          {t('clients.mappingCatalogEmpty')}
-                                        </span>
-                                      ) : null}
-                                    </>
+                                    <ModelMappingsEditor
+                                      rows={rows}
+                                      onChange={onSetMappingEdits}
+                                      clientModels={clientModels}
+                                      ocrModels={models}
+                                      disabled={busy}
+                                    />
                                   );
                                 })()}
                               </div>

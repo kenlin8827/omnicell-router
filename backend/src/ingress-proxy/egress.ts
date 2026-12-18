@@ -8,7 +8,7 @@ import {
   DEFAULT_INGRESS_FORWARD_TCP,
   DEFAULT_INGRESS_FORWARD_UDP,
 } from '../config/defaults.js';
-import { listGatewayHosts, claimEgressFor } from '../plugins/gateways.js';
+import { listGatewayHosts, claimEgressFor, claimIngressFor } from '../plugins/gateways.js';
 import { resolveHost, type RuleDecision } from './rules.js';
 import {
   activeTunDirectProxyUrl,
@@ -99,6 +99,7 @@ export function ruleDecision(host: string): RuleDecision {
   return resolveHost(host, currentRules(), {
     claimed: listGatewayHosts(),
     claimEgress: claimEgressFor,
+    claimIngress: claimIngressFor,
     intercept: currentInterceptPosture(),
   });
 }

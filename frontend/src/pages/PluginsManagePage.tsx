@@ -8,7 +8,7 @@ import { Drawer } from '../components/Drawer';
 import { Prose } from '../components/Prose';
 import { PluginConfigDrawer } from '../components/PluginConfigDrawer';
 import { PluginFamilyNav, usePendingPluginUpdates } from '../components/PluginFamilyNav';
-import { opencodeApi, type PluginViewInfo } from '../lib/api';
+import { opencodeApi, type PluginAxisApiWindow, type PluginViewInfo } from '../lib/api';
 import { isDesktopShell } from '../lib/download';
 import { startDownload } from '../lib/download-manager';
 import { useI18n } from '../i18n/I18nContext';
@@ -68,6 +68,7 @@ export function PluginsManagePage(): React.ReactElement {
    *  not), so it needs the answer the plain `useConfirm` drops on purpose. */
   const confirmChoice = useConfirmChoice();
   const [plugins, setPlugins] = useState<PluginViewInfo[]>([]);
+  const [supportedApi, setSupportedApi] = useState<Record<string, PluginAxisApiWindow>>({});
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
@@ -94,6 +95,7 @@ export function PluginsManagePage(): React.ReactElement {
     try {
       const res = await opencodeApi.listPlugins();
       setPlugins(res.plugins ?? []);
+      if (res.supportedApi) setSupportedApi(res.supportedApi);
     } finally {
       setLoading(false);
     }
@@ -545,11 +547,35 @@ export function PluginsManagePage(): React.ReactElement {
               {/* Two facts, two lines: the package release and the contract it
                   targets. Sharing one line read as a single version string. */}
               <div>{p.version}</div>
-              {p.apiVersion !== undefined && (
-                <div style={{ color: 'var(--text-dim)', marginTop: 2 }} title={t('pluginPage.apiVersionTip', { apiVersion: p.apiVersion })}>
-                  {t('pluginPage.apiVersionLabel', { apiVersion: p.apiVersion })}
-                </div>
-              )}
+              {(() => {
+                const axes = p.types?.length ? p.types : [p.type];
+                const entries = axes
+                  .map((axis) => [axis, p.apiVersions?.[axis] ?? p.apiVersion] as const)
+                  .filter((e): e is readonly [string, number] => typeof e[1] === 'number');
+                if (entries.length === 0 && p.apiVersion === undefined) return null;
+                const unique = [...new Set(entries.map(([, v]) => v))];
+                const displayApi =
+                  entries.length > 0
+                    ? unique.length === 1
+                      ? String(unique[0])
+                      : entries.map(([, v]) => v).join(' / ')
+                    : String(p.apiVersion);
+                const detail =
+                  entries.length > 0
+                    ? entries
+                        .map(([axis, v]) => {
+                          const w = supportedApi[axis];
+                          const range = w ? (w.min === w.current ? String(w.current) : `${w.min}–${w.current}`) : '';
+                          return range ? `${axis}: ${v} (${range})` : `${axis}: ${v}`;
+                        })
+                        .join(', ')
+                    : String(p.apiVersion);
+                return (
+                  <div style={{ color: 'var(--text-dim)', marginTop: 2 }} title={t('pluginPage.apiVersionTip', { detail })}>
+                    {t('pluginPage.apiVersionLabel', { apiVersion: displayApi })}
+                  </div>
+                );
+              })()}
             </td>
             <td style={CELL}>
               {/* One label per part (ADR-0028): a package that is both an

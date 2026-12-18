@@ -15,6 +15,7 @@ import {
   gatewayModeValue,
   gatewayVocabulary,
   groupVisibleFields,
+  isCoreCaptureField,
   isFieldVisible,
   matchMappingPattern,
   parseMappingRows,
@@ -236,18 +237,20 @@ describe('gatewayCardShape', () => {
 });
 
 describe('mapping rows', () => {
-  it('parses `clientId=target[@effort][#label]` and drops entries that could never match', () => {
+  it('parses `[!]clientId=target[@effort][#label]` and drops entries that could never match', () => {
     expect(parseMappingSpec('gemini-4-argon-high=kimi-code-plan-cn/k3#OCR · K3')).toEqual({
       clientId: 'gemini-4-argon-high',
       target: 'kimi-code-plan-cn/k3',
       effort: '',
       label: 'OCR · K3',
+      enabled: true,
     });
     expect(parseMappingSpec('gemini-4-argon-high=workbuddy/default-model')).toEqual({
       clientId: 'gemini-4-argon-high',
       target: 'workbuddy/default-model',
       effort: '',
       label: '',
+      enabled: true,
     });
     // A trailing ladder token pins the level; the label may still follow.
     expect(parseMappingSpec('gemini-4-hydrogen-high=deepseek/deepseek-flash@high#OCR · Flash')).toEqual({
@@ -255,30 +258,53 @@ describe('mapping rows', () => {
       target: 'deepseek/deepseek-flash',
       effort: 'high',
       label: 'OCR · Flash',
+      enabled: true,
     });
     // Only a LADDER token is a level — anything else stays part of the id.
-    expect(parseMappingSpec('a=vendor/model@2026-11')).toEqual({ clientId: 'a', target: 'vendor/model@2026-11', effort: '', label: '' });
+    expect(parseMappingSpec('a=vendor/model@2026-11')).toEqual({
+      clientId: 'a',
+      target: 'vendor/model@2026-11',
+      effort: '',
+      label: '',
+      enabled: true,
+    });
+    // Leading `!` marks a disabled row while keeping all fields intact.
+    expect(parseMappingSpec('!a=b')).toEqual({ clientId: 'a', target: 'b', effort: '', label: '', enabled: false });
+    expect(parseMappingSpec('  !! a=b@high#Label ')).toEqual({
+      clientId: 'a',
+      target: 'b',
+      effort: 'high',
+      label: 'Label',
+      enabled: false,
+    });
+    expect(parseMappingSpec('!')).toBeUndefined();
+    expect(parseMappingSpec('!=b')).toBeUndefined();
+    expect(parseMappingSpec('!a=')).toBeUndefined();
     expect(parseMappingSpec('no-equals')).toBeUndefined();
     expect(parseMappingSpec('=target')).toBeUndefined();
     expect(parseMappingSpec('client=')).toBeUndefined();
-    expect(parseMappingRows(['a=b', 'junk', 'c=d#L'])).toEqual([
-      { clientId: 'a', target: 'b', effort: '', label: '' },
-      { clientId: 'c', target: 'd', effort: '', label: 'L' },
+    expect(parseMappingRows(['a=b', 'junk', '!c=d#L'])).toEqual([
+      { clientId: 'a', target: 'b', effort: '', label: '', enabled: true },
+      { clientId: 'c', target: 'd', effort: '', label: 'L', enabled: false },
     ]);
   });
 
   it('formats a row back into the stored spelling, and refuses an incomplete one', () => {
-    expect(formatMappingSpec({ clientId: ' a ', target: 'b/c', effort: '', label: '' })).toBe('a=b/c');
-    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: '', label: 'OCR · X' })).toBe('a=b/c#OCR · X');
-    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: 'xhigh', label: '' })).toBe('a=b/c@xhigh');
-    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: 'none', label: 'OCR · X' })).toBe('a=b/c@none#OCR · X');
-    expect(formatMappingSpec({ clientId: 'a', target: '  ', effort: '', label: '' })).toBe('');
-    expect(formatMappingSpec({ clientId: '', target: 'b', effort: '', label: '' })).toBe('');
+    expect(formatMappingSpec({ clientId: ' a ', target: 'b/c', effort: '', label: '', enabled: true })).toBe('a=b/c');
+    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: '', label: 'OCR · X', enabled: true })).toBe('a=b/c#OCR · X');
+    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: 'xhigh', label: '', enabled: true })).toBe('a=b/c@xhigh');
+    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: 'none', label: 'OCR · X', enabled: true })).toBe('a=b/c@none#OCR · X');
+    expect(formatMappingSpec({ clientId: 'a', target: 'b/c', effort: 'high', label: 'Off', enabled: false })).toBe('!a=b/c@high#Off');
+    expect(formatMappingSpec({ clientId: '!a', target: 'b/c', effort: '', label: '', enabled: true })).toBe('a=b/c');
+    expect(formatMappingSpec({ clientId: 'a', target: '  ', effort: '', label: '', enabled: true })).toBe('');
+    expect(formatMappingSpec({ clientId: '', target: 'b', effort: '', label: '', enabled: false })).toBe('');
   });
 
-  it('round-trips a level-pinned row', () => {
+  it('round-trips a level-pinned row (enabled and disabled)', () => {
     const spec = 'gemini-4-hydrogen-xhigh=deepseek/deepseek-flash@xhigh#OCR · Flash XL';
     expect(formatMappingSpec(parseMappingSpec(spec)!)).toBe(spec);
+    const disabledSpec = `!${spec}`;
+    expect(formatMappingSpec(parseMappingSpec(disabledSpec)!)).toBe(disabledSpec);
   });
 });
 
@@ -323,5 +349,13 @@ describe('drawerFields', () => {
     const schema = [field('a', { essential: true }), field('b'), field('c', { essential: true })];
     expect(drawerFields(schema, 'quick').map((f) => f.key)).toEqual(['a', 'c']);
     expect(drawerFields(schema, 'advanced').map((f) => f.key)).toEqual(['a', 'b', 'c']);
+  });
+});
+
+describe('isCoreCaptureField', () => {
+  it('matches only boolean captureTraffic injected by core', () => {
+    expect(isCoreCaptureField({ key: 'captureTraffic', type: 'boolean' })).toBe(true);
+    expect(isCoreCaptureField({ key: 'captureTraffic', type: 'string' })).toBe(false);
+    expect(isCoreCaptureField({ key: 'logFrames', type: 'boolean' })).toBe(false);
   });
 });

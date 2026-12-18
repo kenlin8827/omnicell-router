@@ -66,6 +66,14 @@ export type PluginType = 'model-service' | 'client-gateway' | 'client-adapter' |
  *  egress. */
 export type PluginDeclaredEgress = PluginEgressMode;
 
+/** The inbound ingress a client gateway asks for one of its claimed hosts
+ *  (ADR-0018 Revision 7). Two states only, because "no opinion" is the absent
+ *  hook (or `undefined`), which keeps the claim's historical default (decrypt):
+ *  `intercept` = the package (or the built-in universal gateway behind it) reads
+ *  the decrypted traffic; `passthrough` = the package owns nothing decrypted on
+ *  this host, so the connection is a blind tunnel. */
+export type PluginDeclaredIngress = 'intercept' | 'passthrough';
+
 /**
  * One slot a package fills. `wires` belongs to a model-service part, `hosts`
  * and `egress` to a client-gateway part; a client-adapter part carries none of
@@ -73,6 +81,10 @@ export type PluginDeclaredEgress = PluginEgressMode;
  */
 export interface PluginPart {
   type: PluginType;
+  /** Per-axis plugin contract version (ADR-0036 Amendment 6). Required on each
+   *  part of a multi-part manifest unless the manifest uses the legacy
+   *  top-level `apiVersion` spelling (never both). */
+  apiVersion?: number;
   /** Wire names this part provides executors for (e.g. ['qoder']).
    *  Required non-empty on a model-service part, rejected elsewhere. */
   wires?: string[];
@@ -90,20 +102,19 @@ export interface PluginManifest {
   id: string;
   name: string;
   version: string;
-  /** Plugin contract version (ADR-0017 §6): the surface this package was
-   *  written against. Must sit inside the host's supported contract window
-   *  (`[MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API]`). That window belongs
-   *  to the HOST — since ADR-0036 Amendment 5 it may span more than one
-   *  contract (2–3 today), so an older declaration stays loadable while the
-   *  engine moves on.
+  /** Plugin contract version (ADR-0017 §6, ADR-0036 Amendment 6): the surface
+   *  this package was written against, evaluated per plugin type against
+   *  `PLUGIN_AXIS_API[type]`.
    *
-   *  THIS is the engine declaration (ADR-0036 Amendment 1): the engine version
-   *  is the contract version, so a package names the ONE engine it was
-   *  developed against and nothing else. There used to be a separate
-   *  `engines: { plugin: <semver window> }` map beside it; it was removed
-   *  because it could only ever restate this integer in a second vocabulary,
-   *  which is two truths for one fact. A legacy `engines` key is ignored. */
-  apiVersion: number;
+   *  - Single-part manifests (`type` declared): required here at the top level.
+   *  - Multi-part manifests (`parts` declared): omitted here when each `part`
+   *    declares its own `apiVersion` (preferred), or declared here for legacy
+   *    packages where every part shares one contract number (never mixed).
+   *
+   *  There used to be a separate `engines: { plugin: <semver window> }` map
+   *  beside it; it was removed because it could only ever restate the contract
+   *  integer in a second vocabulary. A legacy `engines` key is ignored. */
+  apiVersion?: number;
   /** Single-part shorthand (ADR-0028). Present on every one-axis package;
    *  a multi-part package declares `parts` instead and omits this — the two
    *  are mutually exclusive so the manifest never states its axes twice. */
@@ -271,8 +282,9 @@ export interface PluginConfigSection {
  *  a control, never a layout, ordering or markup: 'text' is the default for a
  *  `string`, 'textarea' a multi-line box, 'model' a single model-ref picker
  *  bound to the gateway catalog, 'models' a multi-pick list of model refs,
- *  'mappings' a row table of `client=target[#label]` mapping specs (a client's
- *  own model id on the left, an OCR model on the right).
+ *  'mappings' a row table of `[!]client=target[@effort][#label]` mapping specs
+ *  (a client's own model id on the left, an OCR model on the right; leading
+ *  `!` disables a row without deleting it).
  *  A control that cannot drive the field's type fails the manifest. */
 export type PluginConfigControl = 'text' | 'textarea' | 'model' | 'models' | 'mappings' | 'segmented' | 'apiKey';
 
@@ -570,6 +582,7 @@ export interface ModelServicePlugin {
  *  the feed stores bytes, decode runs at read time. Bodies are base64,
  *  capped by the writing plugin. */
 export interface TrafficExchange {
+  id?: string;
   ts?: string;
   authority?: string;
   method?: string;
@@ -582,6 +595,9 @@ export interface TrafficExchange {
   resBody?: string;
   reqTruncated?: boolean;
   resTruncated?: boolean;
+  /** Wire protocol the exchange rode in on ('h1' | 'h2'), stamped by the
+   *  core capture tap (`ingress-proxy/gateway-capture.ts`). */
+  wire?: 'h1' | 'h2';
   [k: string]: unknown;
 }
 
@@ -773,6 +789,12 @@ export interface ModelServicePluginHost {
  * gateway that cannot answer a path must relay it upstream itself — the
  * core falls back to h1 forwarding, which h2-only vendors reject.
  */
+/** One client-owned model entry returned by a gateway plugin for mapping/picker UIs. */
+export interface ClientModelOption {
+  id: string;
+  label?: string;
+}
+
 export interface ClientGatewayPlugin {
   /**
    * Claimed SNI hosts (e.g. ['api2.cursor.sh']), or the single wildcard `'*'`
@@ -827,6 +849,48 @@ export interface ClientGatewayPlugin {
    * traffic this package does not own.
    */
   egressFor?(info: { host: string }): PluginDeclaredEgress | undefined;
+  /**
+   * The INBOUND ingress this gateway asks for one of its hosts (ADR-0018
+   * Revision 7). The mirror of `egressFor` on the other axis: a claim is a
+   * statement that the package MAY read the host, not that it NEEDS to. A
+   * package whose configuration leaves nothing to do on a host (a master
+   * intercept switch turned off, no model mapping and no monitoring target)
+   * answers `'passthrough'` so the core blind-tunnels the connection instead of
+   * minting a certificate and decrypting bytes nobody reads.
+   *
+   * Evaluated PER REQUEST like `egressFor`, so the answer follows the live
+   * config without a reload. `'intercept'` is the claim's default and
+   * `undefined` is "no opinion" — both mean decrypt, and the hook being absent
+   * keeps that default, so a package written before this hook behaves exactly
+   * as it did. A throwing hook or an unknown value is silence (never a broken
+   * proxy transport).
+   *
+   * Two rules keep the blast radius equal to the claim (compare `egressFor`):
+   *  - a WILDCARD claim (`'*'`) never ORIGINATES a decision (a host claimed
+   *    only by `'*'` keeps the caller's table / posture), but once a host IS
+   *    exactly claimed, any wildcard gateway counts as a fellow reader and must
+   *    explicitly answer `'passthrough'` for that host to clear the way;
+   *  - when multiple gateways read the same host, ONLY unanimous
+   *    `'passthrough'` tunnels it; any claimant that says `'intercept'` or has
+   *    no opinion keeps the host decrypted, because the other package may still
+   *    need to read it.
+   *
+   * A specific rule row still owns the ingress axis (as it does over a claim in
+   * Revision 4): an explicit `intercept` / `passthrough` / `reject` row wins
+   * over this hook in both directions. The `intercept: 'all'` audit posture does
+   * NOT override an explicit `'passthrough'` answer, for the same reason a
+   * specific `passthrough` row wins over it — an explicit statement about this
+   * host beats the blanket default.
+   */
+  ingressFor?(info: { host: string }): PluginDeclaredIngress | undefined;
+  /**
+   * Optional: client-owned models this gateway knows locally (from observed
+   * upstream catalog reads, built-in client tiers, or lightweight local state).
+   * Must read memory or cheap local facts only — never dial the network or
+   * spawn a process. Throwing or malformed entries are ignored so a plugin bug
+   * never breaks `/api/admin/plugins/:id/config`.
+   */
+  clientModels?(): readonly (string | ClientModelOption)[] | Promise<readonly (string | ClientModelOption)[]>;
 }
 
 /** One decrypted `Upgrade:` handshake handed to a client gateway. */
@@ -1184,11 +1248,13 @@ export interface PluginView {
   id: string;
   name: string;
   version: string;
-  /** The plugin contract version this package declares (`manifest.apiVersion`,
-   *  ADR-0036). The host implements `PLUGIN_ENGINE_VERSION` with a floor of
-   *  `MIN_SUPPORTED_PLUGIN_API`; a row refused on engine grounds carries the
-   *  refusal in `error`. Absent only for a view whose manifest was unreadable. */
+  /** Summary plugin contract version for backward compatibility (ADR-0036):
+   *  equals the single declared version when all parts share one, or the max
+   *  across parts. Absent only for a view whose manifest was unreadable. */
   apiVersion?: number;
+  /** Per-axis contract versions declared by this package (ADR-0036 Amendment 6),
+   *  keyed by `PluginType`. Present for every readable manifest. */
+  apiVersions?: Partial<Record<PluginType, number>>;
   /** Primary part type (`types[0]`) — kept because every existing consumer
    *  reads a row as one kind; multi-part rows are described by `types`. */
   type: string;

@@ -57,7 +57,9 @@ const IDS = [
 
 /** The refusal sentence for a contract newer than this engine, built from the
  *  shipped constant so an engine bump moves the assertion instead of rotting it. */
-const TOO_NEW = new RegExp(`targets plugin contract ${SUPPORTED_PLUGIN_API + 1}, newer than this gateway's ${SUPPORTED_PLUGIN_API}`);
+const TOO_NEW = new RegExp(
+  `targets model-service plugin contract ${SUPPORTED_PLUGIN_API + 1}, newer than this gateway's ${SUPPORTED_PLUGIN_API}`
+);
 
 function packageZip(id: string, version: string, apiVersion = SUPPORTED_PLUGIN_API): Uint8Array {
   const manifest = { id, name: id, version, apiVersion, type: 'model-service', wires: [id] };

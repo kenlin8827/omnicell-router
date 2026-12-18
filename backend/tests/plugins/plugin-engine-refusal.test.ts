@@ -81,7 +81,7 @@ describe('engine compatibility: a refused package at LOAD', () => {
     assert.equal(row.disabled, true);
     assert.equal(row.incompatible, true);
     assert.deepEqual(row.wires, [], 'a refused package claims no wire');
-    assert.match(row.error ?? '', /targets plugin contract \d+, newer than this gateway's/);
+    assert.match(row.error ?? '', /targets model-service plugin contract \d+, newer than this gateway's/);
     assert.match(row.error ?? '', /update OmniCellRouter/);
 
     // Bytes stay: an upgrade of the gateway (or of the package) must be able to
@@ -175,5 +175,85 @@ describe('engine compatibility: the compatibility floor (ADR-0036 Amendment 5)',
     assert.equal(row?.incompatible, undefined);
     assert.notEqual(row?.disabled, true, 'the old contract is not an operator-disable state');
     assert.ok(existsSync(join(pluginsRoot(), `${ID}.zip`)), 'bytes are untouched');
+  });
+
+  it('loads BOTH legacy top-level multi-part packages and per-part multi-part packages, and parks a partial-mismatch package', async () => {
+    const multiZip = (manifestBody: Record<string, unknown>) =>
+      zipSync({
+        'plugin.json': strToU8(JSON.stringify(manifestBody)),
+        'index.js': strToU8(
+          [
+            'export function createPlugin() {',
+            '  return {',
+            '    clientAdapter: {',
+            '      name: "engine-probe-client",',
+            '      async getStatus() { return { installed: false, configured: false }; },',
+            '      async setup() { return { ok: true }; },',
+            '      async teardown() { return { ok: true }; },',
+            '    },',
+            '    gateway: {',
+            '      hosts: ["probe.example.com"],',
+            '      match() { return false; },',
+            '      async handle() {},',
+            '    },',
+            '  };',
+            '}',
+          ].join('\n')
+        ),
+      });
+
+    // Legacy multi-part package (top-level apiVersion: 2, no per-part apiVersion).
+    mkdirSync(pluginsRoot(), { recursive: true });
+    writeFileSync(
+      join(pluginsRoot(), `${ID}.zip`),
+      multiZip({
+        id: ID,
+        name: ID,
+        version: '1.0.0',
+        apiVersion: 2,
+        parts: [{ type: 'client-adapter' }, { type: 'client-gateway', hosts: ['probe.example.com'] }],
+      })
+    );
+    let loaded = await loadInstalledPlugins();
+    let row = loaded.find((p) => p.id === ID);
+    assert.equal(row?.loaded, true);
+    assert.deepEqual(row?.apiVersions, { 'client-adapter': 2, 'client-gateway': 2 });
+
+    // Refactored per-part multi-part package (per-part apiVersion, no top-level apiVersion).
+    writeFileSync(
+      join(pluginsRoot(), `${ID}.zip`),
+      multiZip({
+        id: ID,
+        name: ID,
+        version: '1.1.0',
+        parts: [
+          { type: 'client-adapter', apiVersion: 2 },
+          { type: 'client-gateway', apiVersion: 3, hosts: ['probe.example.com'] },
+        ],
+      })
+    );
+    loaded = await loadInstalledPlugins();
+    row = loaded.find((p) => p.id === ID);
+    assert.equal(row?.loaded, true);
+    assert.deepEqual(row?.apiVersions, { 'client-adapter': 2, 'client-gateway': 3 });
+
+    // Multi-part package with one incompatible part must be parked without loading any part.
+    writeFileSync(
+      join(pluginsRoot(), `${ID}.zip`),
+      multiZip({
+        id: ID,
+        name: ID,
+        version: '1.2.0',
+        parts: [
+          { type: 'client-adapter', apiVersion: 2 },
+          { type: 'client-gateway', apiVersion: SUPPORTED_PLUGIN_API + 1, hosts: ['probe.example.com'] },
+        ],
+      })
+    );
+    loaded = await loadInstalledPlugins();
+    assert.equal(loaded.some((p) => p.id === ID), false);
+    const parked = listInstalledPlugins().find((p) => p.id === ID);
+    assert.equal(parked?.incompatible, true);
+    assert.match(parked?.error ?? '', /client-gateway/);
   });
 });

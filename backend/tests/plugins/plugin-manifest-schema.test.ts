@@ -116,7 +116,7 @@ describe('configSchema: control vocabulary', () => {
           { key: 'label', type: 'string', control: 'text' },
           { key: 'model', type: 'string', control: 'model' },
           { key: 'models', type: 'string[]', control: 'models' },
-          { key: 'mappings', type: 'string[]', control: 'mappings' },
+          { key: 'modelMappings', type: 'string[]', control: 'mappings' },
           { key: 'mode', type: 'enum', values: ['none', 'custom', 'follow'], control: 'segmented' },
         ],
         'plugin'
@@ -149,6 +149,17 @@ describe('configSchema: control vocabulary', () => {
     assert.throws(
       () => validateConfigSchema(wrap({ key: 's', type: 'string', control: 'segmented' }), 'plugin'),
       /control 'segmented' cannot drive a string field/
+    );
+  });
+
+  it('requires control "mappings" to use the global contract key modelMappings', () => {
+    assert.throws(
+      () => validateConfigSchema(wrap({ key: 'junieModelMappings', type: 'string[]', control: 'mappings' }), 'plugin'),
+      /must use the contract key 'modelMappings'/
+    );
+    assert.throws(
+      () => validateConfigSchema(wrap({ key: 'mappings', type: 'string[]', control: 'mappings' }), 'plugin'),
+      /must use the contract key 'modelMappings'/
     );
   });
 });
@@ -491,3 +502,24 @@ if (fs.existsSync(jetbrainsPluginJson)) {
     });
   });
 }
+
+describe('core-owned configSchema reservations', () => {
+  it('rejects manifests that declare captureTraffic directly', () => {
+    assert.throws(
+      () =>
+        validatePluginManifest(
+          {
+            id: 'gw-test',
+            name: 'GW',
+            version: '1.0.0',
+            apiVersion: 2,
+            type: 'client-gateway',
+            hosts: ['api.example.test'],
+            configSchema: [{ key: 'captureTraffic', type: 'boolean' }],
+          },
+          'plugin',
+        ),
+      /traffic-capture switch belongs to core/,
+    );
+  });
+});

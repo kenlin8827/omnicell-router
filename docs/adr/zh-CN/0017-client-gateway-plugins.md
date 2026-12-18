@@ -19,7 +19,7 @@
 
 client-gateway 插件声明接管入站 ingress proxy 上的整台 SNI 主机，并拥有这些主机解密流量的处置权。模块导出 `createPlugin(host: ClientGatewayHost): ClientGatewayPlugin`：
 
-- `hosts: readonly string[]` —— 接管的主机。声明只携带一条传输事实：这些主机的出站 egress（ADR-0018 修订 5）——它指定的是某个 **egress**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然决定 `ingress`。
+- `hosts: readonly string[]` —— 接管的主机。声明携带两条传输事实（ADR-0018）：这些主机的出站 egress（修订 5）——它指定的是某个 **egress**，永远不是地址；取值按「运营者的插件级开关 → 网关自己的 `egressFor()` → manifest 的 `egress`」决定；以及该包是否真的**需要**它声明主机的解密后字节（修订 7）——它自己的 `ingressFor()` 回答 `'passthrough'` 时，核心可以对这台只会被原样转发的被声明主机走盲隧道。SPECIFIC 行的 `egress` 对这些主机不生效；行仍然在声明回答之上双向决定 `ingress`。
 - `match(info)` / `handle(req, res)` —— 每请求准入与完整生命周期。网关在 h1 传输看到 node-http req/res，在 h2 传输看到 http2 兼容层（同形 API）。
 - `ClientGatewayHost` SDK（自包含，与 model-service host SDK 同规则 —— 打包插件永不按路径 import backend 模块）：`chat(body, sink, signal)` 让一次规范 OpenAI 形态的补全走与 `/v1/chat/completions` 完全相同的 `dispatchSurface` 管线（模型解析、tier、熔断、捕获全部生效）；`catalog()` 暴露路由面供模型目录类应答构造；`ocrHome()` 供工件状态使用。`resolveModel(modelId)` 用与 `chat` **完全相同**的寻址阶梯描述一个 id 指向什么 —— 只读取注册表，不抽选、不推进 tier/combo 轮询游标。显式引用（registered id / variant 兄弟 id / 裸上游名）指向**一个**物理模型；虚拟引用（tier 别名 / combo / auto）逐请求解析成员，因此不携带家族声明。需要在首次补全**之前**陈述模型家族元数据的网关从这里读取；没有物理模型就是真实答案，绝不猜。每个答案都回显 `rawModelId`；显式引用还会给出 `factModelId` 与 `factModelName` —— 后者是按 `factModelId` 从 provider def 反查的目录展示名（`models.dev` `name`），也是注册 id 为不透明部署别名时、provider 之前的家族信号。目录未声明的名字保持缺省，绝不猜。
 
@@ -138,6 +138,8 @@ advisory code，就在本包 manifest 的 `warningLabels` 里声明文案（沿�
 | 前端行类型/函数 `AliasRow`、`parseAliasSpec`、`formatAliasSpec`、`matchAliasPattern` | `MappingRow`、`parseMappingSpec`、`formatMappingSpec`、`matchMappingPattern` |
 
 不存在也不需要兼容路径：`PLUGIN_ENGINE_VERSION` 为 2，且没有任何已发布版本携带旧拼写，因此旧名**直接删除**，不做兼容读取。行语法 `<客户端>=<目标>[@<档位>][#<标签>]` 不变。未来的采用者只发 `modelMappings`。
+
+**2026-12-18 修订（`modelMappings` 升级为清单校验的全局契约，由 `clientModels()` 供数，并支持按行启用/禁用）：** `modelMappings` 不再只是命名约定，而是强制契约——`validateConfigSchema` 会拒绝任何 `control: 'mappings'` 但键名不是 `modelMappings` 的字段（消除 `junieModelMappings` 这类自定义拼写，并保证每个插件最多只声明一张映射表），控制台在插件声明该键时直接按该契约键读写。行语法扩展为 `[!]<客户端>=<目标>[@<档位>][#<标签>]`：行首 `!` 表示禁用行，控制台将其原样持久化并保留编辑能力以便临时开关而不删行，各消费端网关在解析时跳过禁用行（不占位、全部禁用等效于空映射表）。同时在 `ClientGatewayPlugin` 上引入可选的 `clientModels()` 钩子（只读内存或轻量本地事实，禁止网络请求或起进程）返回 `{ id, label? }` 客户端模型列表；`GET/PUT /api/admin/plugins/:id/config` 随 `schema` 与 `values` 一并返回 `clientModels`，取代原有挂在 `ClientStatus.catalogIds` 上的侧路，Client Hub 卡片与插件设置抽屉共同复用同一个 `ModelMappingsEditor` 组件。
 
 ## 后果
 

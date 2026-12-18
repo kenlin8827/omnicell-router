@@ -1,6 +1,6 @@
 # ADR-0036 — 插件引擎版本机制：一个整数，一个被拒绝的插件包
 
-- Status: Accepted (implemented)，修正案 1 —— 引擎版本即契约版本；修正案 2 —— 引擎升到 2
+- Status: Accepted (implemented)，修正案 1 —— 引擎版本即契约版本；修正案 2 —— 引擎升到 2；修正案 6 —— 按插件类型独立契约版本（`PLUGIN_AXIS_API`）；修正案 7 —— 各轴契约统一到 4 + 顶层 `apiVersion` 镜像
 - Date: 2026-11-24
 - 修正: 2026-11-27 —— `engines` 语义化窗口被**移除**，见下方"修正案 1"。本文档的背景、控制台/安装/加载的后果，以及每一处用户可见行为仍然有效；原决策的第 1–3 节被取代。
 
@@ -158,3 +158,26 @@
 > **不会**发生修正案 2 那种批量拒绝。`MIN_SUPPORTED_PLUGIN_API` 与 `SUPPORTED_PLUGIN_API` 解绑，固定为 **2**——这是 §2 的下界第一次不是用来退役契约，而是用来保留契约。引擎 3 完整实现契约 2 能看见的一切：没有移除任何宿主方法、没有改变任何回答形状，新轴也只有声明它的包才够得着。因此仓内 9 个 `apiVersion: 2` 的包逐字节照常加载，无需重新发布、不会出现停放行、运维无需任何动作。两份实现都在网关手里，所以只有网关有资格说「哪些旧契约我还在跑」。
 >
 > 这**不是**恢复修正案 1 移除的包侧 `engines.plugin` 窗口。包依旧只声明**一个**整数，绝不替自己断言与未知更新引擎的兼容性；`[MIN, SUPPORTED]` 是**宿主侧**窗口，唯一的读取点仍是 `pluginEngineCompatibility()`。两个拒绝方向不变：`1` 是 `contract-too-old`（「更新插件」，如今写明 `2–3`），`4` 是 `contract-too-new`（「更新 OmniCellRouter」）。行的形状、禁用台账豁免、安装期停放、以及测试夹具规则（一律用 `SUPPORTED_PLUGIN_API`，绝不写字面量）全部保留。日后要退役契约 2，只需一次编辑——抬高下界。
+
+## 修正案 6 —— 按插件类型独立契约版本（`PLUGIN_AXIS_API`，2026-12-18）
+
+修正案 5 暴露了全局单区间 `[MIN, SUPPORTED]` 的局限：四条扩展轴（`model-service`、`client-gateway`、`client-adapter`、`local-engine`）各自依赖正交的宿主契约（`ModelServicePluginHost`、`ClientGatewayHost`、`ClientAdapterHost`、`EngineHostSdk`），演进节奏不同。全局单区间无法在不连坐其它三轴旧插件的前提下，单独淘汰快速演进轴（例如 `local-engine`）的旧契约。
+
+变更内容：
+
+- **按轴维护独立窗口（`PLUGIN_AXIS_API`）。** `backend/src/plugins/manifest.ts` 改为按 `PluginType` 查表：
+  - `model-service`：`2–3`
+  - `client-gateway`：`2–3`
+  - `client-adapter`：`2–3`
+  - `local-engine`：`3–3`
+  编号沿用历史全局引擎 3，确保既有已发布插件无需修改即可加载；日后仅某条轴发生破坏性变更时，只调整该轴的窗口。（`PLUGIN_ENGINE_VERSION`、`SUPPORTED_PLUGIN_API`、`MIN_SUPPORTED_PLUGIN_API` 保留为 `@deprecated` 派生兼容常量。）
+- **多部件包按 `part` 声明版本（ADR-0028）。** `parts[]` 中每一项独立声明正整数 `apiVersion`，省略顶层 `apiVersion`；单部件包继续在顶层 `type` 旁声明 `apiVersion`。
+- **完整向后兼容旧插件。** 既有单部件包（如 `apiVersion: 2` 的 `model-service`、`apiVersion: 3` 的 `local-engine`）以及使用顶层 `apiVersion` 的旧版多部件包（`parts[]` 未声明 `apiVersion`）仍可通过 `normalizePluginParts` 继承顶层声明并正常加载运行；禁止混用顶层 `apiVersion` 与 `parts[].apiVersion`，避免双份真理漂移。
+- **拒绝提示指明具体轴。** `pluginEngineCompatibility()` 逐 `part` 校验 `PLUGIN_AXIS_API[part.type]`，`pluginEngineRefusal()` 在错误句中明确点出不兼容的插件类型。
+
+## 修正案 7 —— 各轴契约统一到 4 + 顶层 `apiVersion` 镜像（2026-12-18）
+
+对修正案 6 的两点收紧，与 6 同一版本落地：
+
+- **每条轴的 `current` 都升到 4。** 下界不动（三条客户端/模型轴为 `2`，`local-engine` 为 `3`），契约 4 不新增、不修改任何宿主方法或回答形状——它只是一个版本戳，不是新表面。这个版本戳是专为旧网关准备的：先于按轴窗口的网关只读顶层 `apiVersion` 并对照全局上限 3，若按轴包仍标 `3`，它会被当作「兼容」照常运行，而那台网关根本无法裁决包内的按轴部件。标为 `4` 之后，这类网关会以 `contract-too-new`（「更新 OmniCellRouter」）拒绝它，而不是错误地跑起来。
+- **多部件包的顶层 `apiVersion` 是镜像，不是第二份真理。** 本条**取代**修正案 6 的「禁止混用」条款。旧版多部件包本就携带顶层 `apiVersion`，而先于按轴窗口的网关**只读**这个字段——所以它必须等于最高的 `parts[].apiVersion`，否则旧网关会按一个新网关并不认可的数字去裁决这个包。`validatePluginManifest` 强制这一相等性；镜像低于最高部件时被拒绝（「必须等于最高的 `parts[].apiVersion`——它是旧网关读取的兼容性镜像」）。

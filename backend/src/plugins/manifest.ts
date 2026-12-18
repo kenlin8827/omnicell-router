@@ -12,58 +12,60 @@
  */
 import type { PluginDeclaredEgress, PluginConfigField, PluginManifest, PluginPart, PluginType } from './types.js';
 
-/** The plugin ENGINE version the host implements — the version of the plugin
- *  surface core offers package code (`createPlugin(host)` and everything
- *  reachable from it).
- *
- *  ONE INTEGER, on purpose (ADR-0036). The engine version IS the plugin
- *  contract version: an engine release that does not change the surface a
- *  package can see is not a different engine where compatibility is concerned,
- *  and `createPlugin` has no second dimension for a package to depend on.
- *  A behaviour fix that a package can notice therefore ships as a contract
- *  bump — which is exactly what it is — and `engines` has no room to say
- *  anything `apiVersion` does not already say.
- *
- *  Bump discipline: raising this constant is the ONLY step a surface change
- *  needs. Nothing else in core reads it. It does NOT by itself decide what
- *  happens to packages declaring the previous value — that is the lower bound's
- *  job (see {@link MIN_SUPPORTED_PLUGIN_API}): when the older surface is still
- *  implemented verbatim, the host keeps running those packages instead of
- *  refusing them.
- *
- *  Engine 3 (ADR-0049, ADR-0036 Amendment 5) is the first bump that OPENS that
- *  choice: the fourth plugin axis (`local-engine`) and the `PluginEntryResult`
- *  member it returns are a new generation of the `createPlugin(host)` surface,
- *  while everything an apiVersion-2 package could see is unchanged. */
-export const PLUGIN_ENGINE_VERSION = 3;
+/** Per-axis plugin contract window supported by this host (ADR-0036 Amendment 6). */
+export interface PluginAxisApiWindow {
+  readonly min: number;
+  readonly current: number;
+}
 
-/** The plugin CONTRACT this host implements — the same number by another name.
- *  Kept as its own constant because readers come at it from two directions: a
- *  package DECLARES `apiVersion`, this host boasts `SUPPORTED_PLUGIN_API`, and
- *  the comparison between them is the whole rule (see
- *  `pluginEngineCompatibility`). Equal to {@link PLUGIN_ENGINE_VERSION} by
- *  construction, never by coincidence — see ADR-0036 on why there is one
- *  number. */
+/**
+ * The plugin CONTRACT windows this host implements, one per plugin axis
+ * (`PluginType`, ADR-0036 Amendment 6).
+ *
+ * Each extension axis (`model-service`, `client-gateway`, `client-adapter`,
+ * `local-engine`) has its own independent host SDK and lifecycle surface, so
+ * bumping or retiring a contract on one axis never forces unrelated plugin
+ * types to republish or sit inside an unguarded global range.
+ *
+ * Numbering continues seamlessly from the historical global engine; every axis
+ * is at contract 4 (ADR-0036 Amendment 7) so a gateway that predates per-axis
+ * windows (ceiling 3) refuses every current package as `contract-too-new`
+ * instead of running it. The floors are unchanged, so every older package keeps
+ * loading here:
+ *  - `model-service`, `client-gateway`, `client-adapter` accept `2–4`
+ *    (contract 1 stays retired).
+ *  - `local-engine` was introduced in engine 3, so its floor is `3`.
+ * Contract 4 changes no host method or answer shape: it is a version stamp, not
+ * a new surface.
+ */
+export const PLUGIN_AXIS_API: Readonly<Record<PluginType, PluginAxisApiWindow>> = {
+  'model-service': { min: 2, current: 4 },
+  'client-gateway': { min: 2, current: 4 },
+  'client-adapter': { min: 2, current: 4 },
+  'local-engine': { min: 3, current: 4 },
+};
+
+/** Current contract version implemented by this host for `type`. */
+export function supportedPluginApi(type: PluginType): number {
+  return PLUGIN_AXIS_API[type].current;
+}
+
+/** Lowest contract version still accepted by this host for `type`. */
+export function minSupportedPluginApi(type: PluginType): number {
+  return PLUGIN_AXIS_API[type].min;
+}
+
+/**
+ * @deprecated Derived from `PLUGIN_AXIS_API` for legacy callers/tests; new code
+ * should read `PLUGIN_AXIS_API[type]` or `supportedPluginApi(type)` per axis.
+ */
+export const PLUGIN_ENGINE_VERSION = Math.max(...Object.values(PLUGIN_AXIS_API).map((w) => w.current));
+
+/** @deprecated Derived from `PLUGIN_AXIS_API`; see {@link PLUGIN_ENGINE_VERSION}. */
 export const SUPPORTED_PLUGIN_API = PLUGIN_ENGINE_VERSION;
 
-/** Lower bound of the CONTRACT WINDOW this host still implements (ADR-0036
- *  §2, first opened by Amendment 5). It is deliberately NOT tied to
- *  `SUPPORTED_PLUGIN_API`: engine 3 still implements everything engine 2 did,
- *  because the new axis is additive and no old axis moved. A package declaring
- *  `apiVersion: 2` therefore keeps loading byte-for-byte — the nine in-tree
- *  packages need no republish, and the operator sees no disabled row.
- *
- *  This is a fact about the HOST, not a window a package declares. The retired
- *  `engines: { plugin: <semver range> }` spelling (ADR-0036 Amendment 1) stays
- *  retired: a package still states the ONE contract it was written against,
- *  and never asserts compatibility with contracts it cannot know. Only the
- *  gateway can say which older contracts it still runs.
- *
- *  Raising this bound is the one step that RETIRES a contract: packages
- *  declaring anything in `[MIN, SUPPORTED)` are then refused with
- *  `contract-too-old`, exactly like a too-new one. Keeping it at 2 is what
- *  makes engine 3 a compatibility floor instead of a cliff. */
-export const MIN_SUPPORTED_PLUGIN_API = 2;
+/** @deprecated Derived from `PLUGIN_AXIS_API`; see {@link minSupportedPluginApi}. */
+export const MIN_SUPPORTED_PLUGIN_API = Math.min(...Object.values(PLUGIN_AXIS_API).map((w) => w.min));
 
 /** Why a package was refused. Two directions, never one sentence: a package
  *  that targeted a retired contract is fixed by installing its newer release;
@@ -71,53 +73,124 @@ export const MIN_SUPPORTED_PLUGIN_API = 2;
  *  reinstalling it moves nothing. */
 export type PluginEngineRefusalReason = 'contract-too-old' | 'contract-too-new';
 
-/** Whether a package may load on THIS host, and if not, which side is behind
- *  and therefore what the operator has to do about it. */
+/** One incompatible extension axis inside a manifest. */
+export interface PluginAxisIncompatibility {
+  type: PluginType;
+  reason: PluginEngineRefusalReason;
+  required: number;
+  supported: PluginAxisApiWindow;
+}
+
+/** Whether a package may load on THIS host, and if not, which axis/axes
+ *  failed, which side is behind, and what the operator has to do about it. */
 export type PluginEngineCompatibility =
-  | { compatible: true; required: number }
-  | { compatible: false; reason: PluginEngineRefusalReason; required: number };
+  | { compatible: true; required: number; apiVersions: Partial<Record<PluginType, number>> }
+  | {
+      compatible: false;
+      reason: PluginEngineRefusalReason;
+      required: number;
+      axis: PluginType;
+      supported: PluginAxisApiWindow;
+      mismatches: PluginAxisIncompatibility[];
+      apiVersions: Partial<Record<PluginType, number>>;
+    };
+
+/** Map every normalized part's plugin type to its resolved `apiVersion`. */
+export function pluginApiVersions(manifest: PluginManifest): Partial<Record<PluginType, number>> {
+  const out: Partial<Record<PluginType, number>> = {};
+  for (const part of normalizePluginParts(manifest)) {
+    const version = part.apiVersion ?? manifest.apiVersion;
+    if (typeof version === 'number') out[part.type] = version;
+  }
+  return out;
+}
+
+/** Summary `apiVersion` for single-number legacy consumers: top-level if
+ *  present, else the single shared part version, else the highest part version. */
+export function primaryPluginApiVersion(manifest: PluginManifest): number | undefined {
+  if (typeof manifest.apiVersion === 'number') return manifest.apiVersion;
+  const versions = Object.values(pluginApiVersions(manifest)).filter((v): v is number => typeof v === 'number');
+  if (versions.length === 0) return undefined;
+  return Math.max(...versions);
+}
+
+function formatWindow(window: PluginAxisApiWindow): string {
+  return window.min === window.current ? `${window.current}` : `${window.min}–${window.current}`;
+}
 
 /**
- * The whole compatibility rule, in ONE place (ADR-0036). One declaration, one
- * comparison:
+ * The whole compatibility rule, in ONE place (ADR-0036 + Amendment 6).
+ * Checks every declared part against `PLUGIN_AXIS_API[part.type]`:
  *
- *  - `apiVersion` ABOVE `SUPPORTED_PLUGIN_API` — the package was written
- *    against a surface this build does not have. Fixed by updating the
- *    GATEWAY; reinstalling the same file moves nothing.
- *  - `apiVersion` BELOW `MIN_SUPPORTED_PLUGIN_API` — the contract it targets
- *    has been retired. Fixed by installing the package's newer release.
- *  - Otherwise it loads.
- *
- * There is no PACKAGE-side window and no ceiling a package can declare: a
- * package states the ONE engine it was developed against, and the integers
- * compare. A package that wanted to say "and any later engine of this line"
- * would be asserting compatibility it cannot know, which is why the retired
- * `engines.plugin` spelling is not read (ADR-0036 Amendment 1).
- *
- * `[MIN_SUPPORTED_PLUGIN_API, SUPPORTED_PLUGIN_API]` is the HOST's window —
- * which older contracts THIS build still implements. When it is wider than one
- * contract, a package on the floor is as loadable as one on the ceiling; only
- * a declaration below the floor or above the ceiling is refused. Today that
- * window is 2–3 (ADR-0036 Amendment 5).
+ *  - `apiVersion` ABOVE `supported.current` — the package was written against
+ *    an axis surface this build does not have. Fixed by updating the GATEWAY.
+ *  - `apiVersion` BELOW `supported.min` — the axis contract it targets has
+ *    been retired. Fixed by installing the package's newer release.
+ *  - Otherwise all parts load.
  */
 export function pluginEngineCompatibility(manifest: PluginManifest): PluginEngineCompatibility {
-  const required = manifest.apiVersion;
-  if (required > SUPPORTED_PLUGIN_API) return { compatible: false, reason: 'contract-too-new', required };
-  if (required < MIN_SUPPORTED_PLUGIN_API) return { compatible: false, reason: 'contract-too-old', required };
-  return { compatible: true, required };
+  const parts = normalizePluginParts(manifest);
+  const apiVersions = pluginApiVersions(manifest);
+  const mismatches: PluginAxisIncompatibility[] = [];
+  for (const part of parts) {
+    const supported = PLUGIN_AXIS_API[part.type];
+    const required = part.apiVersion ?? manifest.apiVersion ?? 0;
+    if (required > supported.current) {
+      mismatches.push({ type: part.type, reason: 'contract-too-new', required, supported });
+    } else if (required < supported.min) {
+      mismatches.push({ type: part.type, reason: 'contract-too-old', required, supported });
+    }
+  }
+  if (mismatches.length === 0) {
+    return {
+      compatible: true,
+      required: primaryPluginApiVersion(manifest) ?? 0,
+      apiVersions,
+    };
+  }
+  const first = mismatches[0]!;
+  return {
+    compatible: false,
+    reason: first.reason,
+    required: first.required,
+    axis: first.type,
+    supported: first.supported,
+    mismatches,
+    apiVersions,
+  };
 }
 
 /** The operator-facing sentence for a refused package. ONE wording, produced
  *  by CORE, never by a package: it is an instruction about what the operator
- *  must DO, and it has to name the right side to act on. */
+ *  must DO, and it names both the failing plugin type and the right side to
+ *  act on. */
 export function pluginEngineRefusal(manifest: PluginManifest): string | undefined {
   const verdict = pluginEngineCompatibility(manifest);
   if (verdict.compatible) return undefined;
   const who = `'${manifest.id}' ${manifest.version}`;
-  if (verdict.reason === 'contract-too-new') {
-    return `plugin ${who} targets plugin contract ${verdict.required}, newer than this gateway's ${SUPPORTED_PLUGIN_API} — update OmniCellRouter to use this plugin`;
+  if (verdict.mismatches.length === 1) {
+    const m = verdict.mismatches[0]!;
+    if (m.reason === 'contract-too-new') {
+      return `plugin ${who} targets ${m.type} plugin contract ${m.required}, newer than this gateway's ${m.supported.current} — update OmniCellRouter to use this plugin`;
+    }
+    return `plugin ${who} targets ${m.type} plugin contract ${m.required}, which this gateway no longer supports (supported: ${formatWindow(m.supported)}) — update the plugin to a newer release`;
   }
-  return `plugin ${who} targets plugin contract ${verdict.required}, which this gateway no longer supports (supported: ${MIN_SUPPORTED_PLUGIN_API}–${SUPPORTED_PLUGIN_API}) — update the plugin to a newer release`;
+  const details = verdict.mismatches
+    .map((m) =>
+      m.reason === 'contract-too-new'
+        ? `${m.type} ${m.required} > ${m.supported.current}`
+        : `${m.type} ${m.required} < ${formatWindow(m.supported)}`
+    )
+    .join('; ');
+  const hasTooNew = verdict.mismatches.some((m) => m.reason === 'contract-too-new');
+  const hasTooOld = verdict.mismatches.some((m) => m.reason === 'contract-too-old');
+  const remedy =
+    hasTooNew && hasTooOld
+      ? 'update OmniCellRouter and the plugin'
+      : hasTooNew
+        ? 'update OmniCellRouter to use this plugin'
+        : 'update the plugin to a newer release';
+  return `plugin ${who} targets incompatible plugin contracts (${details}) — ${remedy}`;
 }
 
 /** Reject a package the host cannot run. Called at LOAD (and by the installer
@@ -219,6 +292,7 @@ export function resolvePluginStatePath(id: string, raw: unknown): string[] | und
  */
 export const PLUGIN_EGRESS_CONFIG_KEY = 'egress';
 export const PLUGIN_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
+export const PLUGIN_CAPTURE_CONFIG_KEY = 'captureTraffic';
 
 /** The four extension axes (ADR-0017 / ADR-0027 / ADR-0049), in the order a console row
  *  prefers to label them: a package that is both an ingress hook and a traffic
@@ -237,9 +311,22 @@ export function isPluginType(value: unknown): value is PluginType {
  * Assumes a validated manifest.
  */
 export function normalizePluginParts(manifest: PluginManifest): PluginPart[] {
-  if (Array.isArray(manifest.parts) && manifest.parts.length > 0) return manifest.parts;
+  if (Array.isArray(manifest.parts) && manifest.parts.length > 0) {
+    return manifest.parts.map((part) => ({
+      ...part,
+      apiVersion: part.apiVersion ?? manifest.apiVersion,
+    }));
+  }
   if (!isPluginType(manifest.type)) return [];
-  return [{ type: manifest.type, wires: manifest.wires, hosts: manifest.hosts, egress: manifest.egress }];
+  return [
+    {
+      type: manifest.type,
+      apiVersion: manifest.apiVersion,
+      wires: manifest.wires,
+      hosts: manifest.hosts,
+      egress: manifest.egress,
+    },
+  ];
 }
 
 /** The hosts a manifest's client-gateway part claims, under BOTH spellings
@@ -314,6 +401,45 @@ export function withPluginEgressField(manifest: PluginManifest): PluginManifest 
   return { ...manifest, configSchema: [pluginEgressField(), ...schema] };
 }
 
+/**
+ * True when this manifest claims at least one concrete SNI host as a client gateway.
+ * Wildcard gateways (`'*'`) and model-service packages do not get the per-gateway
+ * traffic-capture switch.
+ */
+export function hasGatewayClaim(manifest: PluginManifest): boolean {
+  return gatewayClaimedHosts(manifest).some((h) => String(h).trim() !== '*');
+}
+
+/** Core-owned traffic-capture switch injected into concrete-host gateway schemas. */
+export function pluginCaptureField(): PluginConfigField {
+  return {
+    key: PLUGIN_CAPTURE_CONFIG_KEY,
+    type: 'boolean',
+    default: false,
+    essential: true,
+  };
+}
+
+/** Operator's boolean traffic-capture choice out of a merged plugin config. */
+export function operatorCaptureChoice(values: Record<string, unknown>): boolean {
+  return values[PLUGIN_CAPTURE_CONFIG_KEY] === true;
+}
+
+/**
+ * Inject the core traffic-capture switch into a concrete-host gateway manifest,
+ * idempotently, right after `egress` when present (so `egress` stays index 0
+ * and `captureTraffic` stays index 1).
+ */
+export function withPluginCaptureField(manifest: PluginManifest): PluginManifest {
+  if (!hasGatewayClaim(manifest)) return manifest;
+  const schema = manifest.configSchema ?? [];
+  if (schema.some((f) => f.key === PLUGIN_CAPTURE_CONFIG_KEY)) return manifest;
+  const egressAt = schema.findIndex((f) => f.key === PLUGIN_EGRESS_CONFIG_KEY);
+  const next = [...schema];
+  next.splice(egressAt >= 0 ? egressAt + 1 : 0, 0, pluginCaptureField());
+  return { ...manifest, configSchema: next };
+}
+
 /** A plugin id is a PATH COMPONENT — `<pluginsRoot>/<id>.zip`,
  *  `<pluginsRoot>/unpacked/<id>/`, `<pluginsRoot>/bundled/<id>.zip` — so the
  *  manifest id is a slug: lowercase alphanumerics and dashes, starting
@@ -352,14 +478,10 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
   }
   if (typeof m.name !== 'string' || !m.name) fail('name must be a non-empty string');
   if (typeof m.version !== 'string' || !m.version) fail('version must be a non-empty string');
-  if (typeof m.apiVersion !== 'number' || !Number.isInteger(m.apiVersion) || m.apiVersion < 1) {
-    fail(`apiVersion must be a positive integer (the plugin contract version; supported: ${MIN_SUPPORTED_PLUGIN_API}–${SUPPORTED_PLUGIN_API})`);
-  }
+  const isPositiveInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 1;
   // `engines` is RETIRED (ADR-0036 Amendment 1): the engine version is the
-  // contract version, so `apiVersion` above is the whole declaration. A
-  // package that still carries the field is not rejected for it — it is simply
-  // not read, the same way any other unknown key is not read — because a
-  // refusal here would fail packages for a field that used to be required.
+  // contract version, so `apiVersion` (per part or top-level) is the whole
+  // declaration. A package that still carries `engines` is not rejected for it.
   // --- Extension axes: `type` (exactly one) or `parts` (any subset) -------
   // ADR-0028: the axes are independent capabilities, so the manifest states
   // which slots a package fills. Both spellings are accepted, never together:
@@ -383,6 +505,9 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
     }
   };
   if (m.type === undefined && m.parts === undefined) {
+    if (m.apiVersion !== undefined && !isPositiveInt(m.apiVersion)) {
+      fail('apiVersion must be a positive integer (the plugin contract version)');
+    }
     fail('needs `type` (one axis) or `parts` (the axes this package occupies)');
   }
   if (m.type !== undefined && m.parts !== undefined) {
@@ -401,7 +526,11 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
     if (Array.isArray(m.hosts) && m.hosts.length > 0) {
       fail('a multi-part manifest declares `hosts` on its client-gateway part, not at the top level');
     }
+    if (m.apiVersion !== undefined && !isPositiveInt(m.apiVersion)) {
+      fail('apiVersion must be a positive integer (the plugin contract version)');
+    }
     const seen = new Set<string>();
+    const partVersions: number[] = [];
     (m.parts as unknown[]).forEach((raw, i) => {
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) fail(`parts[${i}] must be an object`);
       const part = raw as Record<string, unknown>;
@@ -413,6 +542,13 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
       // per package id, so a second entry would silently lose.
       if (seen.has(partType)) fail(`parts declares '${partType}' twice — one part per extension axis`);
       seen.add(partType);
+      if (part.apiVersion !== undefined && !isPositiveInt(part.apiVersion)) {
+        fail(`parts[${i}].apiVersion must be a positive integer`);
+      }
+      if (m.apiVersion === undefined && !isPositiveInt(part.apiVersion)) {
+        fail(`parts[${i}].apiVersion must be a positive integer (or declare top-level apiVersion for legacy packages)`);
+      }
+      partVersions.push((part.apiVersion ?? m.apiVersion) as number);
       if (part.wires !== undefined) stringArray(part.wires, `parts[${i}].wires`);
       if (part.hosts !== undefined) stringArray(part.hosts, `parts[${i}].hosts`);
       if (partType === 'model-service' && (!Array.isArray(part.wires) || part.wires.length === 0)) {
@@ -434,8 +570,25 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
         fail(`parts[${i}] is a local-engine part — it contributes an engine definition, not wires or hosts`);
       }
     });
+    // The top-level `apiVersion` of a multi-part manifest is a MIRROR for older
+    // gateways (ADR-0036 Amendment 7): they only read that field, so it must
+    // equal the highest per-part contract — otherwise an old gateway would judge
+    // the package by a number the new one does not.
+    if (m.apiVersion !== undefined) {
+      const highest = Math.max(...partVersions);
+      if (m.apiVersion !== highest) {
+        fail(
+          `top-level apiVersion ${String(m.apiVersion)} must equal the highest parts[].apiVersion (${highest}) — it is the compatibility mirror read by older gateways`
+        );
+      }
+    }
   } else {
     if (!isPluginType(m.type)) fail(`unknown plugin type '${String(m.type)}'`);
+    const singleType = m.type as PluginType;
+    if (!isPositiveInt(m.apiVersion)) {
+      const w = PLUGIN_AXIS_API[singleType];
+      fail(`apiVersion must be a positive integer (the plugin contract version for ${singleType}; supported: ${formatWindow(w)})`);
+    }
     if (m.type === 'model-service' && (!Array.isArray(m.wires) || m.wires.length === 0)) {
       fail('a model-service manifest needs a non-empty wires array');
     }
@@ -470,6 +623,12 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
     (m.configSchema as Array<Record<string, unknown>>).some((f) => f?.key === PLUGIN_EGRESS_CONFIG_KEY)
   ) {
     fail(`configSchema may not declare '${PLUGIN_EGRESS_CONFIG_KEY}' — the outbound-egress switch belongs to core`);
+  }
+  if (
+    Array.isArray(m.configSchema) &&
+    (m.configSchema as Array<Record<string, unknown>>).some((f) => f?.key === PLUGIN_CAPTURE_CONFIG_KEY)
+  ) {
+    fail(`configSchema may not declare '${PLUGIN_CAPTURE_CONFIG_KEY}' — the traffic-capture switch belongs to core`);
   }
   if (m.logo !== undefined && typeof m.logo !== 'string') fail('logo must be a string');
   // `state` paths are resolved against the OCR home and deleted on uninstall,
@@ -595,6 +754,11 @@ export function validatePluginManifest(manifest: unknown, label: string): void {
 
 const CONFIG_FIELD_TYPES: Record<string, true> = { string: true, number: true, boolean: true, 'string[]': true, enum: true };
 
+/** Global contract key for every plugin config field using `control: 'mappings'`.
+ *  Any plugin declaring a `mappings` control MUST use this key (and since keys
+ *  are unique per schema, a plugin can declare at most one mapping table). */
+export const PLUGIN_MODEL_MAPPINGS_KEY = 'modelMappings';
+
 /** Closed console widget vocabulary → the field types each control can drive.
  *  A new widget is a CONSOLE capability (added here, in the renderer and in the
  *  ADR), never something a plugin can invent. */
@@ -603,8 +767,9 @@ const CONFIG_CONTROLS: Record<string, Record<string, true>> = {
   textarea: { string: true, 'string[]': true },
   model: { string: true },
   models: { 'string[]': true },
-  // A mapping table of `client=target[#label]` specs; each row maps one of the
-  // client's OWN model ids onto an OCR model the gateway rewrites to.
+  // A mapping table of `[!]client=target[@effort][#label]` specs; each row maps
+  // one of the client's OWN model ids onto an OCR model the gateway rewrites to
+  // (a leading `!` marks a disabled row that stays stored without firing).
   mappings: { 'string[]': true },
   // A short closed choice rendered as joined buttons instead of a dropdown --
   // the console's own mode switches (none / custom / follow) use the same shape.
@@ -693,6 +858,9 @@ export function validateConfigSchema(schema: unknown, label: string, sections?: 
       if (!drives) fail(`'${key}' has unknown control '${String(field.control)}'`);
       if ((drives as Record<string, true>)[field.type as string] !== true) {
         fail(`'${key}' control '${String(field.control)}' cannot drive a ${String(field.type)} field`);
+      }
+      if (field.control === 'mappings' && key !== PLUGIN_MODEL_MAPPINGS_KEY) {
+        fail(`'${key}' control 'mappings' must use the contract key '${PLUGIN_MODEL_MAPPINGS_KEY}'`);
       }
     }
     if (field.placement !== undefined && !CONFIG_PLACEMENTS.includes(field.placement as never)) {
