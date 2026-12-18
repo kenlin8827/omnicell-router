@@ -114,16 +114,6 @@ export interface ClientHookStatus {
   /** Extra concrete models exposed in the client's model switcher (opencode provider models list) */
   extraModels?: string[];
 
-  /**
-   * Client-owned model ids this hook OBSERVED at runtime. A client that
-   * compiles its model table into its binary publishes the list only in its
-   * own catalog read, so traffic is the one place it can be learned. The
-   * console OFFERS these ids where an operator must name one (a mapping row's
-   * left side); it never injects entries into the client's list. Absent =
-   * nothing observed yet.
-   */
-  catalogIds?: string[];
-
   /** Additional files this adapter owns beyond `configPath` (e.g. a second
    *  launcher for another binary the client ships). `exists` is probed at
    *  status time so the console can list every artifact without a second

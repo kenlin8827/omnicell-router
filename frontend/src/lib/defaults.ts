@@ -176,6 +176,14 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 export const PLUGIN_EGRESS_CONFIG_KEY = 'egress';
 export const PLUGIN_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
 
+/** The core-injected per-gateway traffic-capture switch — mirrors backend
+ *  `PLUGIN_CAPTURE_CONFIG_KEY` (`backend/src/plugins/manifest.ts`). */
+export const PLUGIN_CAPTURE_CONFIG_KEY = 'captureTraffic';
+
+/** Global contract key for every plugin config field using `control: 'mappings'`.
+ *  Mirrors backend `PLUGIN_MODEL_MAPPINGS_KEY` (`backend/src/plugins/manifest.ts`). */
+export const PLUGIN_MODEL_MAPPINGS_KEY = 'modelMappings';
+
 /** `client.bodyLimits.maxBytes` backend default (32 MiB) — mirrors
  *  `GATEWAY_MAX_BODY_BYTES` (backend/src/config/defaults.ts), the inference-plane
  *  request-body admission cap. Update both copies in the same commit. */

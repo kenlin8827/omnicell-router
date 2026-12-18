@@ -102,9 +102,14 @@ Shipped in the dev-tree packages: `opencode-gateway` answers `'passthrough'`
 when `intercept` is off (the claim exists only to relay verbatim, not to
 dispatch), reading its config per request so the console's toggle flips the
 answer on the next connection without a reload; `antigravity-gateway` answers
-`'passthrough'` when
-`interceptGenerate` is off **and** no `modelMappings` row exists (and, with
-interception on, nothing would be mapped or monitored either). The gateways
+`'passthrough'` unless at least one `modelMappings` row exists or a non-empty
+`monitoringModel` is set on its v1internal hosts. Core injects a per-gateway
+`captureTraffic` switch (`default: false`) for concrete-host gateways: when
+enabled, `claimIngressFor` overrides `'passthrough'` to `'intercept'` and the
+proxy interceptor records raw request/response bytes into
+`<ocrHome>/plugins/traffic/<pluginId>/` outside the plugin, keeping every
+gateway's `ingressFor()` purely about business need and `dissect()` a pure
+read-time decoder. The gateways
 whose catalog/stub surface always answers something locally (`qoder-gateway`,
 `cursor-gateway`, `jetbrains-gateway`) keep the default (decrypt).
 

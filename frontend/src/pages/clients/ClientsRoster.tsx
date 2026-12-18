@@ -99,8 +99,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
     setCardEdits,
     mappingEdits,
     setMappingEdits,
-    mappingBatch,
-    setMappingBatch,
+    gatewayClientModels,
     saveGatewayCfg,
     handleToggle,
     handleResetModel,
@@ -234,12 +233,11 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
           setCardEdits((prev) => ({ ...prev, [pluginId]: { ...(prev[pluginId] ?? {}), [key]: value } }));
         }}
         mappingEdits={mappingEdits[pluginId]}
-        onSetMappingEdits={(key, rows) => {
+        onSetMappingEdits={(rows) => {
           setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));
-          setMappingEdits((prev) => ({ ...prev, [pluginId]: { key, rows } }));
+          setMappingEdits((prev) => ({ ...prev, [pluginId]: rows }));
         }}
-        mappingBatch={mappingBatch[pluginId] ?? { pattern: '', target: '' }}
-        onSetMappingBatch={(next) => setMappingBatch((prev) => ({ ...prev, [pluginId]: next }))}
+        clientModels={gatewayClientModels[pluginId] ?? []}
         savedNotice={!!gatewaySavedNotice[pluginId]}
         onUpdateDraft={(patch) => {
           setGatewaySavedNotice((prev) => (prev[pluginId] ? { ...prev, [pluginId]: false } : prev));

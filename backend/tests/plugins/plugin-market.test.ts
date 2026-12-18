@@ -287,11 +287,37 @@ describe('market rows', () => {
     expect(row.types).toEqual(['model-service']);
     expect(row.wires).toEqual(['widget']);
     expect(row.compatible).toBe(true);
+    expect(row.apiVersions).toEqual({ 'model-service': SUPPORTED_PLUGIN_API });
     expect(row.logo).toBe(true);
     // The logo landed in the market cache, with the MIME the route serves.
     const logos = fs.readdirSync(marketCacheDir()).filter((f) => f.includes('.logo'));
     expect(logos.length).toBe(1);
     expect(logoMimeFor(logos[0]!)).toBe('image/svg+xml');
+  });
+
+  it('populates per-axis apiVersions and incompatibleReason for multi-part market cards', async () => {
+    writeRegistry(`export const plugins = ['${REPO}'];`);
+    const multiPartIncompatible = {
+      id: 'widget-gateway',
+      name: 'Widget Gateway',
+      version: '2.0.0',
+      parts: [
+        { type: 'client-adapter', apiVersion: 2 },
+        { type: 'client-gateway', apiVersion: SUPPORTED_PLUGIN_API + 1, hosts: ['api.example.com'] },
+      ],
+    };
+    const file = (body: string) =>
+      response(JSON.stringify({ content: Buffer.from(body, 'utf8').toString('base64') }), { type: 'application/json' });
+    const snapshot = await loadMarket({
+      refresh: true,
+      fetchImpl: marketFetch({
+        '/contents/plugin.json': () => file(JSON.stringify(multiPartIncompatible)),
+      }),
+    } as never);
+    const row = snapshot.rows[0]!;
+    expect(row.apiVersions).toEqual({ 'client-adapter': 2, 'client-gateway': SUPPORTED_PLUGIN_API + 1 });
+    expect(row.compatible).toBe(false);
+    expect(row.incompatibleReason).toMatch(/targets client-gateway plugin contract/);
   });
 
   it('a card with no installable package says so and stays a card', async () => {

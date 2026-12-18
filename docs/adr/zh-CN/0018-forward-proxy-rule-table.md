@@ -40,7 +40,7 @@
 
 控制台的被声明主机弹窗对两种透传分开呈现：被规则行遮蔽的主机用告警色（「被透传规则遮蔽」），插件自己声明透传的主机用中性色，悬停给出插件自己的回答。同一事实也出现在运营者写下规则的地方：一条**具体**的 `passthrough` 行覆盖了被认领主机的，`lintRules` 会给出 `claim-ingress-blinded` 并点名主机，因此一条宽泛的 glob 行不能毫无提示地把已安装网关弄瞎。不需要任何配置：在本修订之前写的包没有这个钩子，因此保持原样解密。
 
-开发树里已落地的包：`opencode-gateway` 在 `intercept` 关闭时回答 `'passthrough'`（此时声明只为逐字节转发、不派发），且按请求实时读取配置——控制台切换开关后下一条连接即翻转，无需重载；`antigravity-gateway` 在 `interceptGenerate` 关闭**且**没有任何 `modelMappings` 时回答 `'passthrough'`（接管打开但既无映射也无监控目标时同样无事可做，回答 `'passthrough'`）。目录/本地应答面始终工作的网关（`qoder-gateway`、`cursor-gateway`、`jetbrains-gateway`）保持默认（解密）。
+开发树里已落地的包：`opencode-gateway` 在 `intercept` 关闭时回答 `'passthrough'`（此时声明只为逐字节转发、不派发），且按请求实时读取配置——控制台切换开关后下一条连接即翻转，无需重载；`antigravity-gateway` 除非配置了 `modelMappings` 或在其 v1internal 主机上配置了非空 `monitoringModel`，否则一律回答 `'passthrough'`。核心为声明具体域名的网关统一注入 `captureTraffic`（默认 `false`）：开启后 `claimIngressFor` 会把 `'passthrough'` 覆盖为 `'intercept'`，并由代理拦截器在插件外层将原始请求/响应字节录进 `<ocrHome>/plugins/traffic/<pluginId>/`，使各插件的 `ingressFor()` 只表达业务诉求、`dissect()` 保持纯读时解码器。目录/本地应答面始终工作的网关（`qoder-gateway`、`cursor-gateway`、`jetbrains-gateway`）保持默认（解密）。
 
 由 `backend/tests/proxy/ingress-proxy-claims.test.ts` 中的 `resolveHost` 钩子测试、`claimIngressFor` 注册表测试与「插件声明透传确实走盲隧道」的 e2e、`ingress-proxy-resolve-claims-route.test.ts` 里按声明输出的 `outcomes`，以及网关自己的 `ingressFor` 测试套件钉住。
 

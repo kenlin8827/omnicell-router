@@ -212,6 +212,15 @@ const MarketLogo: React.FC<{ row: PluginMarketRow; size?: number }> = ({ row, si
 };
 
 /** One card's install state → the button it gets. */
+function formatMarketApiVersion(row: PluginMarketRow): string {
+  const vals = row.apiVersions ? Object.values(row.apiVersions).filter((v): v is number => typeof v === 'number') : [];
+  if (vals.length > 0) {
+    const unique = [...new Set(vals)];
+    return unique.length === 1 ? String(unique[0]) : vals.join('/');
+  }
+  return String(row.apiVersion ?? '');
+}
+
 const InstallAction: React.FC<{
   row: PluginMarketRow;
   busy: boolean;
@@ -241,14 +250,22 @@ const InstallAction: React.FC<{
   }
   if (row.compatible === false) {
     return (
-      <button className="btn btn-sm" disabled title={t('pluginMarket.incompatibleHint', { apiVersion: row.apiVersion ?? '' })}>
+      <button
+        className="btn btn-sm"
+        disabled
+        title={row.incompatibleReason ?? t('pluginMarket.incompatibleHint', { apiVersion: formatMarketApiVersion(row) })}
+      >
         {t('pluginMarket.incompatible')}
       </button>
     );
   }
   if (state?.incompatible) {
     return (
-      <button className="btn btn-sm" disabled title={t('pluginMarket.incompatibleHint', { apiVersion: row.apiVersion ?? '' })}>
+      <button
+        className="btn btn-sm"
+        disabled
+        title={row.incompatibleReason ?? t('pluginMarket.incompatibleHint', { apiVersion: formatMarketApiVersion(row) })}
+      >
         {t('pluginMarket.incompatible')}
       </button>
     );

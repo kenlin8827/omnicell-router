@@ -1,6 +1,7 @@
-import { describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { writePluginConfig, mergedPluginConfig, validatePluginConfig, invalidatePluginConfigCache, pluginConfigPath, readStoredConfig } from '../../src/plugins/config.js';
 import type { PluginConfigField } from '../../src/plugins/types.js';
@@ -102,6 +103,20 @@ const cursorGatewayPluginJson = path.join(sourceTree, 'cursor-gateway/plugin.jso
 if (fs.existsSync(cursorGatewayPluginJson)) {
   process.env.OCR_PLUGIN_SRC_DIR = sourceTree;
   describe('plugin config: host read/apply against the dev tree', () => {
+    let tmpHome = '';
+    let prevHome: string | undefined;
+
+    before(() => {
+      tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-plugin-cfg-'));
+      prevHome = process.env.OCR_HOME;
+      process.env.OCR_HOME = tmpHome;
+    });
+
+    after(() => {
+      if (prevHome === undefined) delete process.env.OCR_HOME;
+      else process.env.OCR_HOME = prevHome;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    });
     it('cursor-gateway declares its schema and answers merged values', async () => {
       const { loadInstalledPlugins, getPluginConfig, applyPluginConfig } = await import('../../src/plugins/host.js');
       await loadInstalledPlugins();
@@ -112,24 +127,34 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       // instead of an exact key list, which would be a drift twin of the
       // manifest and red-flag every new field.
       const keys = cfg!.schema.map((f) => f.key);
-      assert.ok(keys.includes('logFrames'), 'the capture group is declared');
+      assert.ok(keys.includes('captureTraffic'), 'the capture switch is injected');
       assert.ok(keys.includes('previewBytes'));
       const fields = Object.fromEntries(cfg!.schema.map((f) => [f.key, f]));
-      assert.equal(fields.logFrames.type, 'boolean');
+      assert.equal(fields.captureTraffic.type, 'boolean');
       assert.equal(fields.previewBytes.type, 'number');
       assert.deepEqual([fields.previewBytes.min, fields.previewBytes.max], [256, 65536]);
       const sectionIds = new Set(cfg!.sections.map((s) => s.id));
       for (const field of cfg!.schema) {
         if (field.section !== undefined) assert.ok(sectionIds.has(field.section), `field '${field.key}' names a declared section`);
       }
-      assert.equal(cfg!.values.logFrames, true);
+      assert.equal(cfg!.values.captureTraffic, false);
       assert.equal(cfg!.values.previewBytes, 2048);
 
-      const applied = await applyPluginConfig('cursor-gateway', { logFrames: false, previewBytes: 4096 });
-      assert.equal(applied.values.logFrames, false);
+      const applied = await applyPluginConfig('cursor-gateway', { captureTraffic: true, previewBytes: 4096 });
+      assert.equal(applied.values.captureTraffic, true);
       assert.equal(applied.values.previewBytes, 4096);
       const artifact = JSON.parse(fs.readFileSync(pluginConfigPath('cursor-gateway'), 'utf8')) as Record<string, unknown>;
-      assert.deepEqual(artifact, { logFrames: false, previewBytes: 4096 });
+      assert.deepEqual(artifact, { captureTraffic: true, previewBytes: 4096 });
+
+      // Concrete-host gateways receive core `egress` first and `captureTraffic` second.
+      assert.deepEqual(
+        cfg!.schema.slice(0, 2).map((f) => f.key),
+        ['egress', 'captureTraffic'],
+      );
+      const { isGatewayCaptureEnabled } = await import('../../src/plugins/gateways.js');
+      assert.equal(isGatewayCaptureEnabled('cursor-gateway'), true);
+      await applyPluginConfig('cursor-gateway', { captureTraffic: false, previewBytes: 4096 });
+      assert.equal(isGatewayCaptureEnabled('cursor-gateway'), false);
 
       // The schema's bounds are the write contract, not decoration.
       const clamped = await applyPluginConfig('cursor-gateway', { previewBytes: 128 });
@@ -152,11 +177,13 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       assert.ok(cfg, 'workbuddy-models must be loaded from the dev tree');
       const keys = cfg!.schema.map((f) => f.key);
       assert.equal(keys[0], 'egress', 'the core switch is injected first');
+      assert.equal(keys.includes('captureTraffic'), false, 'model-service packages do not get captureTraffic');
       for (const own of ['autoCheckin', 'checkinNow']) {
         assert.ok(keys.includes(own), `package field '${own}' survives alongside the injected row`);
       }
       assert.equal(cfg!.values.egress, 'inherit');
-      assert.equal(cfg!.values.autoCheckin, false, 'a package default is merged, never invented');
+      const expectedAutoCheckin = readStoredConfig('workbuddy-models').autoCheckin ?? false;
+      assert.equal(cfg!.values.autoCheckin, expectedAutoCheckin, 'a package default or stored value is merged, never invented');
       const applied = await applyPluginConfig('workbuddy-models', { x: 1, egress: 'direct' });
       assert.equal(applied.values.egress, 'direct');
       assert.ok(applied.warnings.some((w) => w.includes('x')), 'an undeclared key is dropped, not stored');
@@ -189,7 +216,7 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       await loadInstalledPlugins();
       initProxyConfig(undefined);
       try {
-        const applied = await applyPluginConfig('cursor-gateway', { egress: 'direct', logFrames: true, previewBytes: 4096 });
+        const applied = await applyPluginConfig('cursor-gateway', { egress: 'direct', captureTraffic: true, previewBytes: 4096 });
         assert.equal(applied.values.egress, 'direct');
       } finally {
         initProxyConfig(undefined);
@@ -208,11 +235,11 @@ if (fs.existsSync(cursorGatewayPluginJson)) {
       await applyPluginConfig('cursor-gateway', { egress: 'proxy' });
       initProxyConfig(undefined);
       try {
-        const applied = await applyPluginConfig('cursor-gateway', { egress: 'proxy', logFrames: false, previewBytes: 4096 });
+        const applied = await applyPluginConfig('cursor-gateway', { egress: 'proxy', captureTraffic: false, previewBytes: 4096 });
         assert.equal(applied.values.previewBytes, 4096);
       } finally {
         initProxyConfig(undefined);
-        await applyPluginConfig('cursor-gateway', { egress: 'inherit', logFrames: true, previewBytes: 4096 });
+        await applyPluginConfig('cursor-gateway', { egress: 'inherit', captureTraffic: false, previewBytes: 4096 });
       }
     });
   });
