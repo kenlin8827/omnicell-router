@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 /**
@@ -40,6 +40,12 @@ vi.mock('../../lib/api', () => ({
     enableGlobalProxy: vi.fn(async () => ({})),
     disableGlobalProxy: (...a: unknown[]) => disableGlobalProxy(...a),
   },
+  // The claims dialog renders each package's own mark through the shared
+  // `/logo` route (the mock never resolves an image, so ProviderLogo's
+  // jsdom <img> stays pending — harmless, nothing asserts on pixels).
+  opencodeApi: {
+    pluginLogoUrl: (id: string) => `/api/admin/plugins/${id}/logo`,
+  },
 }));
 
 vi.mock('../../lib/clipboard', () => ({
@@ -62,6 +68,9 @@ if (!('ResizeObserver' in globalThis)) {
     }
   );
 }
+// jsdom ships no scrollIntoView either; the claims-filter Combobox scrolls its
+// active option into view on open (same stub the Combobox tests install).
+Element.prototype.scrollIntoView = vi.fn();
 
 const CONFIG = {
   ingressProxy: {
@@ -174,21 +183,105 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     fireEvent.click(await screen.findByRole('button', { name: /3 host name\(s\) declared by gateway plugins/i }));
     expect(await screen.findByText('Ingress')).toBeTruthy();
     expect(screen.getByText('Egress')).toBeTruthy();
-    // No standalone claim-status column any more: attachment is a dim note
-    // inside the ingress cell, and only for the gateway whose client is off.
+    // No standalone claim-status column any more: attachment is an amber
+    // InfoTip inside the ingress cell, and only for the gateway whose client
+    // is off — the sentence lives in the icon's bubble, not inline.
     expect(screen.queryByText('Claim status')).toBeNull();
     expect(screen.getAllByText('Intercept').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Passthrough').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Reject').length).toBeGreaterThan(0);
-    const notes = screen.getAllByText('Client not hooked up');
+    const notes = screen.getAllByRole('button', { name: /not hooked up/i });
     expect(notes).toHaveLength(1);
-    expect(notes[0].closest('span')?.getAttribute('data-tip')).toContain('Qoder (Proxy Mode)');
+    expect(notes[0].getAttribute('aria-label')).toContain('Qoder (Proxy Mode)');
     // Both passthrough cells say "Passthrough", but only the rule-blinded one
     // carries the blinded warning; the claim-declared one says the plugin has
     // nothing to decrypt under its config.
     const tips = [...document.querySelectorAll('[data-tip]')].map(el => el.getAttribute('data-tip') ?? '');
     expect(tips.some(t => t.includes('blinded by a passthrough row'))).toBe(true);
     expect(tips.some(t => t.includes('nothing to decrypt'))).toBe(true);
+  });
+
+  it('groups the rows per plugin and folds a group without losing the others', async () => {
+    resolveIngressProxyRules.mockImplementation(async () => ({
+      ...(await resolveWith([], ['api2.cursor.sh', 'api.jetbrains.ai', 'api.blocked.test'])()),
+      claimSources: [
+        {
+          pluginId: 'cursor-gateway',
+          hosts: ['api2.cursor.sh', 'api.jetbrains.ai'],
+          egress: ['proxy'],
+          clients: [],
+          outcomes: [
+            { host: 'api2.cursor.sh', action: 'proxy', tunnel: false, reason: 'claim', egressClaim: 'manifest' },
+            { host: 'api.jetbrains.ai', action: 'direct', tunnel: true, reason: 'rule', ruleIndex: 1 },
+          ],
+        },
+        {
+          pluginId: 'qoder-gateway',
+          hosts: ['api.blocked.test'],
+          egress: [],
+          clients: [],
+          outcomes: [
+            { host: 'api.blocked.test', action: 'reject', tunnel: false, reason: 'rule', ruleIndex: 2 },
+          ],
+        },
+      ],
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /3 host name\(s\) declared by gateway plugins/i }));
+    // One band per plugin, each carrying the plugin id and its host count.
+    expect(await screen.findByText('2 host(s)')).toBeTruthy();
+    expect(screen.getByText('1 host(s)')).toBeTruthy();
+    expect(screen.getByText('api.blocked.test')).toBeTruthy();
+
+    // Folding the one-host band hides only that band's rows: cursor's hosts
+    // stay on screen and nothing else disappears.
+    fireEvent.click(screen.getByText('1 host(s)'));
+    await waitFor(() => expect(screen.queryByText('api.blocked.test')).toBeNull());
+    expect(screen.getByText('api2.cursor.sh')).toBeTruthy();
+    expect(screen.getByText('api.jetbrains.ai')).toBeTruthy();
+
+    // Unfolding brings the rows back verbatim.
+    fireEvent.click(screen.getByText('1 host(s)'));
+    expect(await screen.findByText('api.blocked.test')).toBeTruthy();
+
+    // Every band numbers its rows from #1 — a per-group index, never a
+    // table-wide counter. (Scoped to the claims table: the rule grid behind
+    // the dialog numbers ITS rows the same way.)
+    const claimsTable = screen.getByText('api2.cursor.sh').closest('table')!;
+    expect(within(claimsTable).getAllByText('#1')).toHaveLength(2);
+    expect(within(claimsTable).getAllByText('#2')).toHaveLength(1);
+
+    // Folding again, then picking the plugin in the filter: the pick is a
+    // navigation act and must answer with ROWS — never a single closed band
+    // that reads as the filter being broken. (The trigger carries no author
+    // name — role="combobox" takes none — so it is reached by its visible
+    // placeholder text.)
+    fireEvent.click(screen.getByText('1 host(s)'));
+    await waitFor(() => expect(screen.queryByText('api.blocked.test')).toBeNull());
+    fireEvent.click(screen.getByText('All plugins').closest('button')!);
+    fireEvent.click(await screen.findByRole('option', { name: /qoder-gateway/ }));
+    await waitFor(() => expect(screen.getByText('api.blocked.test')).toBeTruthy());
+
+    // The filter control carries NO hover bubbles at all (hideTips): the
+    // selected id is the trigger's own text, and a panel row's meta is a bare
+    // count shown inline — bubbling either restates the row.
+    const trigger = screen.getAllByText('qoder-gateway')
+      .map(el => el.closest('button'))
+      .find(b => b?.classList.contains('input'));
+    expect(trigger?.getAttribute('data-tip')).toBeNull();
+    fireEvent.click(trigger!);
+    const opt = await screen.findByRole('option', { name: /qoder-gateway/ });
+    expect(opt.getAttribute('data-tip')).toBeNull();
+    fireEvent.click(opt);
+
+    // One button sweeps every band on screen, then brings them all back; the
+    // bands themselves stay visible while folded (they carry the counts).
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+    await waitFor(() => expect(screen.queryByText('api.blocked.test')).toBeNull());
+    expect(screen.getByText('1 host(s)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
+    expect(await screen.findByText('api.blocked.test')).toBeTruthy();
   });
 
   it('carries unrendered ingressProxy keys through a save instead of deleting them', async () => {

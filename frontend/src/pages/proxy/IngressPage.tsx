@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Undo2, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
-import { api, type GatewayStatusResponse, type GlobalProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
+import { api, opencodeApi, type GatewayStatusResponse, type GlobalProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { Switch } from '../../components/Switch';
@@ -15,6 +15,7 @@ import { formatTimestamp } from '../../lib/format';
 import { FONT_MONO } from '../../lib/fonts';
 import { FONT_MONO_COLOR, SEC_TITLE } from '../../lib/pageStyle';
 import { Dialog } from '../../components/Dialog';
+import { ProviderLogo } from '../../components/ProviderLogo';
 import { ScrollTable, type ScrollTableColumn } from '../../components/ScrollTable';
 
 /**
@@ -536,6 +537,20 @@ export const IngressPage: React.FC = () => {
   /** Plugin filter of the claims dialog ('' = every plugin). Reset on open so a
    *  stale selection never hides rows the operator just asked to see. */
   const [claimPlugin, setClaimPlugin] = useState('');
+  /** Collapsed claim groups, by plugin id. Rows are grouped per plugin and each
+   *  band folds its own rows; the state deliberately survives close/reopen — a
+   *  plugin the operator folded stays folded while they work the next one. */
+  const [collapsedClaims, setCollapsedClaims] = useState<Record<string, boolean>>({});
+  const toggleClaimGroup = (pluginId: string) =>
+    setCollapsedClaims(prev => ({ ...prev, [pluginId]: !prev[pluginId] }));
+  /** Picking a plugin — or clearing back to all — is a navigation act: the
+   *  operator is asking for ROWS, so every group re-expands. Otherwise a
+   *  folded plugin could answer the filter with a single closed band and no
+   *  rows, which reads as the filter being broken. */
+  const selectClaimPlugin = (pluginId: string) => {
+    setClaimPlugin(pluginId);
+    setCollapsedClaims({});
+  };
   const [tightening, setTightening] = useState(false);
 
   /** The config AS LOADED — the diff baseline for boot-frozen fields. The live
@@ -745,14 +760,34 @@ export const IngressPage: React.FC = () => {
    *  plugin disappeared (uninstalled while the dialog was open) falls back to
    *  "all" instead of an empty table nobody can explain. */
   const activeClaimPlugin = claimSources.some(s => s.pluginId === claimPlugin) ? claimPlugin : '';
+  /** The packages' own marks (manifest `logo`, ADR-0036 shape) served from the
+   *  per-plugin `/logo` route — the same source the plugin pages use; the core
+   *  keeps no plugin→logo table of its own. A package without the asset 404s
+   *  and `ProviderLogo` steps down to its initial-letter chip. */
+  const claimLogoMap = Object.fromEntries(
+    claimSources.map(s => [s.pluginId, opencodeApi.pluginLogoUrl(s.pluginId)]),
+  );
+  const claimPluginMark = (pluginId: string, size: number) => (
+    <ProviderLogo providerId={pluginId} logoMap={claimLogoMap} size={size} />
+  );
   const claimPluginOptions: ComboboxOption[] = claimSources.map(s => ({
     value: s.pluginId,
     label: s.pluginId,
+    icon: claimPluginMark(s.pluginId, 20),
     meta: String(s.hosts.length),
   }));
   const visibleClaimSources = activeClaimPlugin
     ? claimSources.filter(s => s.pluginId === activeClaimPlugin)
     : claimSources;
+  /** The one-button fold answer: the label names the ACTION (what clicking
+   *  does), derived from what is on screen right now. Folding acts on the
+   *  VISIBLE groups only, so a filtered view never silently folds a plugin
+   *  the operator is not looking at. */
+  const claimAnyCollapsed = visibleClaimSources.some(s => collapsedClaims[s.pluginId] === true);
+  const toggleAllClaimGroups = () => {
+    if (claimAnyCollapsed) setCollapsedClaims({});
+    else setCollapsedClaims(Object.fromEntries(visibleClaimSources.map(s => [s.pluginId, true])));
+  };
   /** Claim rows: host names and plugin ids are single unbreakable tokens, and the
    *  table is `table-layout: fixed`, so such a token paints straight over the next
    *  column instead of widening its own. Break them inside the track. */
@@ -1815,96 +1850,171 @@ export const IngressPage: React.FC = () => {
           closeLabel={t('common.close')}
           width={780}
         >
-          {/* A view control, not a config one: on a long claim set "which plugin
-              drags THIS host in" is usually asked about one plugin at a time. */}
-          {claimSources.length > 1 && (
+          {/* View controls, not config ones: on a long claim set "which plugin
+              drags THIS host in" is usually asked about one plugin at a time,
+              and the fold button sweeps the bands that are on screen. */}
+          {claimSources.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                {t('ingressProxy.ruleClaimsColPlugin')}
-              </span>
-              <Combobox
-                value={activeClaimPlugin}
-                onChange={setClaimPlugin}
-                options={claimPluginOptions}
-                placeholder={t('ingressProxy.ruleClaimsFilterAll')}
-                // Five plugins today, but the operator types a name to jump to it;
-                // the shared threshold (options > 8) would hide the search box.
-                forceFilter
-                clearable
-                style={{ width: '240px' }}
-              />
+              {claimSources.length > 1 && (
+                <>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                    {t('ingressProxy.ruleClaimsColPlugin')}
+                  </span>
+                  <Combobox
+                    value={activeClaimPlugin}
+                    onChange={selectClaimPlugin}
+                    options={claimPluginOptions}
+                    placeholder={t('ingressProxy.ruleClaimsFilterAll')}
+                    // Five plugins today, but the operator types a name to jump to it;
+                    // the shared threshold (options > 8) would hide the search box.
+                    forceFilter
+                    clearable
+                    // The rows already carry everything inline (id + mark + host
+                    // count); a hover bubble restating the row is noise.
+                    hideTips
+                    style={{ width: '240px' }}
+                  />
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ marginLeft: 'auto', flexShrink: 0 }}
+                onClick={toggleAllClaimGroups}
+              >
+                {claimAnyCollapsed
+                  ? t('ingressProxy.ruleClaimsUnfoldAll')
+                  : t('ingressProxy.ruleClaimsFoldAll')}
+              </button>
             </div>
           )}
           {/* The horizontal floor keeps the auto host track from crushing a domain on a
               narrow window; below it the body scrolls sideways instead. */}
           <ScrollTable columns={claimColumns} maxHeight={420} minWidth={640} empty={t('ingressProxy.ruleClaimsEmpty')}>
-            {visibleClaimSources.flatMap(src => {
+            {/* One collapsible band per plugin, then that plugin's host rows.
+                The band is a colSpan row (ScrollTable's column measurement skips
+                it and reads the tracks off the first host row below), and each
+                band folds only its own rows — a plugin folded stays folded. */}
+            {visibleClaimSources.map(src => {
               const notAttached = claimNotAttached(src);
-              return src.hosts.map(host => {
-                const o = src.outcomes.find(x => x.host === host);
-                return (
-                  <tr key={`${src.pluginId}:${host}`}>
-                    <td style={{ padding: '8px 10px', fontFamily: FONT_MONO, fontSize: 'var(--text-sm)', ...CLAIM_CELL_WRAP }}>
-                      {/* A break opportunity AFTER each dot: a wrap lands on a label boundary
-                          (`generativelanguage.` / `googleapis.com`) instead of the arbitrary
-                          point `overflow-wrap: anywhere` would otherwise pick. */}
-                      {host.split('.').map((part, i, parts) => (
-                        <React.Fragment key={i}>
-                          {part}
-                          {i < parts.length - 1 ? <>.<wbr /></> : null}
-                        </React.Fragment>
-                      ))}
-                    </td>
-                    <td style={{ padding: '8px 10px', color: 'var(--text-dim)', fontSize: 'var(--text-sm)', ...CLAIM_CELL_WRAP }}>{src.pluginId}</td>
-                    <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
-                      {o ? (
-                        /* Two ways a claimed host resolves to passthrough, and
-                           they are NOT the same fact:
-                           - `reason: 'rule'` — a rule row blinds the gateway
-                             that claims it (alert colour: the operator's row
-                             is fighting the plugin);
-                           - `reason: 'claim'` — the plugin ITSELF declared it
-                             has nothing to read on this host under its live
-                             config (no model mapping / its intercept switch is
-                             off), so the core blind-tunnels instead of
-                             decrypting bytes nobody consumes (neutral: normal
-                             state, not a misconfiguration). */
-                        <span
-                          style={o.tunnel
-                            ? (o.reason === 'rule' ? { color: '#f87171' } : { color: 'var(--text-dim)' })
-                            : undefined}
-                          data-tip={o.tunnel
-                            ? (o.reason === 'rule'
-                              ? t('ingressProxy.ruleClaimsEgressBlinded')
-                              : o.reason === 'claim'
-                                ? t('ingressProxy.ruleClaimsPluginPassthroughTip')
-                                : undefined)
-                            : undefined}
-                        >
-                          {claimIngressLabel(o)}
+              const collapsed = collapsedClaims[src.pluginId] === true;
+              return (
+                <React.Fragment key={src.pluginId}>
+                  <tr
+                    style={{
+                      cursor: 'pointer',
+                      // A whisper of the accent, NOT `--accent-bg` (11%): five
+                      // bands stacked in one column read as stripes at that
+                      // strength. 5% keeps the band identifiable without
+                      // painting the whole dialog teal.
+                      background: 'color-mix(in srgb, var(--accent) 5%, transparent)',
+                    }}
+                    tabIndex={0}
+                    aria-label={src.pluginId}
+                    onClick={() => toggleClaimGroup(src.pluginId)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleClaimGroup(src.pluginId);
+                      }
+                    }}
+                  >
+                    <td colSpan={claimColumns.length} style={{ padding: '6px 10px', borderTop: '1px solid var(--divider)' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <ChevronDown
+                          size={13}
+                          style={{
+                            flexShrink: 0,
+                            color: 'var(--text-dim)',
+                            transform: collapsed ? 'rotate(-90deg)' : undefined,
+                            transition: 'transform 0.15s ease',
+                          }}
+                        />
+                        {claimPluginMark(src.pluginId, 18)}
+                        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', overflowWrap: 'anywhere' }}>
+                          {src.pluginId}
                         </span>
-                      ) : '—'}
-                      {/* Client-side note, not a second ingress state: an
-                          unhooked client sends nothing here unless Global Proxy
-                          is on, but the resolved answer above stays the proxy's
-                          own fact. */}
-                      {notAttached && (
-                        <span
-                          style={{ marginLeft: '6px', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
-                          data-tip={claimNotAttachedTip(src)}
-                        >
-                          {t('ingressProxy.ruleClaimsClientNotAttached')}
+                        <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                          {t('ingressProxy.ruleClaimsGroupHosts', { n: String(src.hosts.length) })}
                         </span>
-                      )}
-                    </td>
-                    <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
-                      {o ? (
-                        <span data-tip={claimEgressSource(o)}>{exitLabel(o.action)}</span>
-                      ) : '—'}
+                      </div>
                     </td>
                   </tr>
-                );
-              });
+                  {!collapsed && src.hosts.map((host, i) => {
+                    const o = src.outcomes.find(x => x.host === host);
+                    return (
+                      <tr key={`${src.pluginId}:${host}`}>
+                        <td style={{ padding: '8px 10px', fontFamily: FONT_MONO, fontSize: 'var(--text-sm)', ...CLAIM_CELL_WRAP }}>
+                          {/* Per-group row number (`#1` restarts at every band):
+                              a host row carries no identity of its own, and the
+                              band's count is easier to reason about when each
+                              row is addressable within its group. */}
+                          <span style={{ color: 'var(--text-dim)', marginRight: 6 }}>#{i + 1}</span>
+                          {/* A break opportunity AFTER each dot: a wrap lands on a label boundary
+                              (`generativelanguage.` / `googleapis.com`) instead of the arbitrary
+                              point `overflow-wrap: anywhere` would otherwise pick. */}
+                          {host.split('.').map((part, j, parts) => (
+                            <React.Fragment key={j}>
+                              {part}
+                              {j < parts.length - 1 ? <>.<wbr /></> : null}
+                            </React.Fragment>
+                          ))}
+                        </td>
+                        <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)', ...CLAIM_CELL_WRAP }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            {claimPluginMark(src.pluginId, 18)}
+                            <span style={{ color: 'var(--text-dim)', minWidth: 0 }}>{src.pluginId}</span>
+                          </span>
+                        </td>
+                        <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
+                          {o ? (
+                            /* Two ways a claimed host resolves to passthrough, and
+                               they are NOT the same fact:
+                               - `reason: 'rule'` — a rule row blinds the gateway
+                                 that claims it (alert colour: the operator's row
+                                 is fighting the plugin);
+                               - `reason: 'claim'` — the plugin ITSELF declared it
+                                 has nothing to read on this host under its live
+                                 config (no model mapping / its intercept switch is
+                                 off), so the core blind-tunnels instead of
+                                 decrypting bytes nobody consumes (neutral: normal
+                                 state, not a misconfiguration). */
+                            <span
+                              style={o.tunnel
+                                ? (o.reason === 'rule' ? { color: '#f87171' } : { color: 'var(--text-dim)' })
+                                : undefined}
+                              data-tip={o.tunnel
+                                ? (o.reason === 'rule'
+                                  ? t('ingressProxy.ruleClaimsEgressBlinded')
+                                  : o.reason === 'claim'
+                                    ? t('ingressProxy.ruleClaimsPluginPassthroughTip')
+                                    : undefined)
+                                : undefined}
+                            >
+                              {claimIngressLabel(o)}
+                            </span>
+                          ) : '—'}
+                          {/* Client-side note, not a second ingress state: an
+                              unhooked client sends nothing here unless Global Proxy
+                              is on, but the resolved answer above stays the proxy's
+                              own fact. The amber InfoTip icon replaces the inline
+                              sentence — the explanation lives in its bubble. */}
+                          {notAttached && (
+                            <span style={{ marginLeft: '6px', display: 'inline-flex', verticalAlign: 'middle' }}>
+                              <InfoTip variant="warning" text={claimNotAttachedTip(src)} />
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ padding: '8px 10px', fontSize: 'var(--text-sm)' }}>
+                          {o ? (
+                            <span data-tip={claimEgressSource(o)}>{exitLabel(o.action)}</span>
+                          ) : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </React.Fragment>
+              );
             })}
           </ScrollTable>
           {/* There is deliberately NO egress control in this dialog. Over a
