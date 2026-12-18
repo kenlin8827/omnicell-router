@@ -141,6 +141,14 @@ type ComboboxBaseProps = {
    */
   hoverMetaOnly?: boolean;
   /**
+   * Suppress EVERY hover bubble this control would produce: the closed
+   * trigger's restating tip AND each option's `tip`/`badgeTip`/`meta`
+   * fallback bubble. For pickers whose rows already say everything inline —
+   * a bubble that restates the row (a plugin id, a bare count) is noise,
+   * not help.
+   */
+  hideTips?: boolean;
+  /**
    * Multi-select only: drop the "selected only" filter toggle. Use when every
    * selected row is guaranteed to stay in the list (e.g. a picker that keeps
    * chosen values visible), so the filter can only add chrome.
@@ -178,7 +186,7 @@ export type ComboboxProps = ComboboxBaseProps &
 const FILTER_THRESHOLD = 8;
 
 export const Combobox: React.FC<ComboboxProps> = (props) => {
-  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, allowCustom, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
+  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, allowCustom, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, hideTips, invalid, triggerRef: externalTriggerRef } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -377,7 +385,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
         aria-haspopup="listbox"
         aria-invalid={invalid || undefined}
         aria-label={multiple && values.length > 0 ? t('combobox.selectedCount', { n: values.length }) : undefined}
-        data-tip={triggerTip}
+        data-tip={hideTips ? undefined : triggerTip}
         disabled={disabled}
         onClick={() => { if (disabled) return; (open ? close() : openPanel()); }}
         onKeyDown={onTriggerKeyDown}
@@ -610,8 +618,8 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     role="option"
                     aria-selected={isSelected}
                     aria-disabled={o.disabled === true}
-                    data-tip={showSublabel ? o.tip ?? o.badgeTip ?? o.meta : o.tip ?? o.badgeTip ?? o.meta ?? o.sublabel}
-                    data-tip-side={hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined}
+                    data-tip={hideTips ? undefined : (showSublabel ? o.tip ?? o.badgeTip ?? o.meta : o.tip ?? o.badgeTip ?? o.meta ?? o.sublabel)}
+                    data-tip-side={hideTips ? undefined : (hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined)}
                     onMouseEnter={() => { if (!o.disabled) setActive(i); }}
                     onClick={() => pick(o)}
                     style={{
