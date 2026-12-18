@@ -1444,30 +1444,32 @@ export const IngressPage: React.FC = () => {
                     {t('ingressProxy.forwardTcp')}
                     <InfoTip text={t('ingressProxy.forwardHint')} />
                   </label>
-                  <select
-                    className="input"
+                  <Combobox
                     value={fp.forward?.tcp ?? 'rules'}
-                    onChange={e => setFp({ ...fp, forward: { ...(fp.forward || {}), tcp: e.target.value as 'rules' | 'proxy' | 'direct' } })}
-                  >
-                    <option value="rules">{t('ingressProxy.forwardTcpRules')}</option>
-                    <option value="proxy">{t('ingressProxy.forwardTcpProxy')}</option>
-                    <option value="direct">{t('ingressProxy.forwardTcpDirect')}</option>
-                  </select>
+                    onChange={v => setFp({ ...fp, forward: { ...(fp.forward || {}), tcp: v as 'rules' | 'proxy' | 'direct' } })}
+                    options={[
+                      { value: 'rules', label: t('ingressProxy.forwardTcpRules') },
+                      { value: 'proxy', label: t('ingressProxy.forwardTcpProxy') },
+                      { value: 'direct', label: t('ingressProxy.forwardTcpDirect') },
+                    ]}
+                    style={{ width: '100%' }}
+                  />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                     {t('ingressProxy.forwardUdp')}
                     <InfoTip text={t('ingressProxy.forwardHint')} />
                   </label>
-                  <select
-                    className="input"
+                  <Combobox
                     value={fp.forward?.udp ?? 'reject'}
-                    onChange={e => setFp({ ...fp, forward: { ...(fp.forward || {}), udp: e.target.value as 'reject' | 'proxy' | 'direct' } })}
-                  >
-                    <option value="reject">{t('ingressProxy.forwardUdpReject')}</option>
-                    <option value="proxy">{t('ingressProxy.forwardUdpProxy')}</option>
-                    <option value="direct">{t('ingressProxy.forwardUdpDirect')}</option>
-                  </select>
+                    onChange={v => setFp({ ...fp, forward: { ...(fp.forward || {}), udp: v as 'reject' | 'proxy' | 'direct' } })}
+                    options={[
+                      { value: 'reject', label: t('ingressProxy.forwardUdpReject') },
+                      { value: 'proxy', label: t('ingressProxy.forwardUdpProxy') },
+                      { value: 'direct', label: t('ingressProxy.forwardUdpDirect') },
+                    ]}
+                    style={{ width: '100%' }}
+                  />
                 </div>
               </div>
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', borderTop: '1px solid var(--divider)', paddingTop: '10px' }}>
