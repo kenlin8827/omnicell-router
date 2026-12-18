@@ -354,6 +354,8 @@ export function lintRules(
   const entries = Array.isArray(raw) ? raw : [];
   const warnings: RuleWarning[] = [];
   const seen = new Set<string>();
+  const priorSpecificMatches: string[] = [];
+  const matchedEarlier = (host: string): boolean => priorSpecificMatches.some((p) => globMatch(p, host));
   let catchAllAt = -1;
   let catchAllIngress: RuleIngress | undefined;
   entries.forEach((entry, ruleIndex) => {
@@ -385,7 +387,8 @@ export function lintRules(
     // A row after the catch-all or a duplicate of an earlier match never
     // decides anything (`resolveHost` stops at the first match), so it cannot
     // blind a claim or shadow an egress either — only `unreachable-rule` is
-    // true about it.
+    // true about it. And for a reachable row, any host already matched by an
+    // earlier specific rule never reaches this row (`matchedEarlier`).
     const reachable = catchAllAt < 0 && !seen.has(key);
     if (catchAllAt >= 0) {
       warnings.push({ code: 'unreachable-rule', ruleIndex, detail: 'after the catch-all rule' });
@@ -407,7 +410,7 @@ export function lintRules(
     // gateway. `intercept` rows are not reported: forcing decryption over a
     // plugin's "nothing to read" answer is an explicit audit pin, not a blind.
     if (reachable && match !== '*' && rule.ingress === 'passthrough' && claimedHosts?.size) {
-      const blinded = [...claimedHosts].filter((host) => host !== '*' && globMatch(match, host));
+      const blinded = [...claimedHosts].filter((host) => host !== '*' && globMatch(match, host) && !matchedEarlier(host));
       if (blinded.length > 0) {
         warnings.push({
           code: 'claim-ingress-blinded',
@@ -423,7 +426,7 @@ export function lintRules(
     // rows that are genuinely inert in `detail`. A `reject` row is exempt too:
     // there is no egress to route, so its `egress` is not being shadowed.
     if (reachable && claimedEgress?.size && match !== '*' && rule.ingress !== 'reject' && raw.egress !== undefined) {
-      const shadowed = [...claimedEgress].filter(([host, action]) => action !== egress && globMatch(match, host));
+      const shadowed = [...claimedEgress].filter(([host, action]) => action !== egress && globMatch(match, host) && !matchedEarlier(host));
       if (shadowed.length > 0) {
         const [host, action] = shadowed[0];
         warnings.push({
@@ -435,6 +438,7 @@ export function lintRules(
         });
       }
     }
+    if (reachable && match !== '*') priorSpecificMatches.push(match);
   });
   if (catchAllAt < 0) warnings.push({ code: 'no-catch-all' });
   else if (catchAllIngress === 'intercept' && intercept === 'claims') {

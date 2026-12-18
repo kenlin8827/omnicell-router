@@ -9,7 +9,7 @@ import { createIngressProxyServer } from '../../src/ingress-proxy/server.js';
 import { currentInterceptPosture, currentRules, resolveDialEgress, isEgressProxyEnabled, isProxyRouted, ruleDecision, setBootRules } from '../../src/ingress-proxy/egress.js';
 import { setTunDirectProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
 import { lintRules, RULE_WARNING_CODES, resolveHost, type ResolveOptions } from '../../src/ingress-proxy/rules.js';
-import { claimIngressFor, commitGateways, listClaimedEgress, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
+import { claimIngressFor, commitGateways, listClaimedEgress, listGateways, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
 import type { ClientGatewayPlugin } from '../../src/plugins/types.js';
 import { initProxyConfig } from '../../src/utils/proxy.js';
 
@@ -659,14 +659,17 @@ describe('claimIngressFor — the registry half of the ingress answer', () => {
   });
 
   it('keeps the host decrypted when another claimant wants to read it', () => {
-    stageGateway('ingress-a', gw(['shared.test'], () => 'passthrough'));
+    const passA = gw(['shared.test'], () => 'passthrough');
+    stageGateway('ingress-a', passA);
     stageGateway('ingress-b', gw(['shared.test'], () => 'intercept'));
     commitGateways();
     try {
       assert.equal(claimIngressFor('shared.test'), 'intercept');
-      removeGateway('ingress-b');
+      // A commit swaps the whole staged set, so re-stage `ingress-a` alongside `ingress-c`.
+      stageGateway('ingress-a', passA);
       stageGateway('ingress-c', gw(['shared.test'], () => 'passthrough'));
       commitGateways();
+      assert.equal(listGateways().has('ingress-a') && listGateways().has('ingress-c'), true);
       assert.equal(claimIngressFor('shared.test'), 'passthrough', 'unanimous passthrough tunnels');
     } finally {
       removeGateway('ingress-a');
@@ -735,6 +738,27 @@ describe('lintRules — claim-owns-egress', () => {
     );
   });
 
+  it('stays quiet when an earlier specific row shadows the claim (first match wins)', () => {
+    assert.deepEqual(
+      codes([
+        { match: 'claimed.test', ingress: 'reject', egress: 'direct' },
+        { match: '*.test', ingress: 'passthrough', egress: 'direct' },
+        { match: '*', ingress: 'passthrough', egress: 'direct' },
+      ]),
+      [],
+      'reject above already closed claimed.test before *.test',
+    );
+    assert.deepEqual(
+      codes([
+        { match: 'claimed.test', ingress: 'intercept', egress: 'proxy' },
+        { match: '*.test', ingress: 'passthrough', egress: 'direct' },
+        { match: '*', ingress: 'passthrough', egress: 'direct' },
+      ]),
+      [],
+      'an earlier specific row owns claimed.test before *.test is ever reached',
+    );
+  });
+
   it('emits a code the console vocabulary owns', () => {
     // The frontend union is parity-checked separately; this pins the emitted
     // code to the runtime list that has a sentence behind it.
@@ -797,6 +821,34 @@ describe('lintRules — claim-ingress-blinded', () => {
       { match: '*', ingress: 'passthrough', egress: 'proxy' },
     ], claimedHosts);
     assert.deepEqual(duplicate.map((w) => w.code), ['unreachable-rule']);
+  });
+
+  it('does not blame a broader passthrough row for a host already rescued above', () => {
+    // Only api2.cursor.sh matches *.cursor.* here, and row 0 already pinned it to intercept.
+    const rescuedOnly = warned([
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: '*.cursor.*', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], new Set(['api2.cursor.sh']));
+    assert.deepEqual(rescuedOnly, []);
+
+    // When another claimed host still falls through to row 1, only the unrescued host is named.
+    const partial = warned([
+      { match: 'api2.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: '*.cursor.*', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(partial.map((w) => w.code), ['claim-ingress-blinded']);
+    assert.equal(partial[0]?.ruleIndex, 1);
+    assert.equal(partial[0]?.detail, 'passthrough blinds quota.cursor.test');
+
+    // A broader earlier intercept row also shields a specific passthrough row below it.
+    const broaderAbove = warned([
+      { match: '*.cursor.sh', ingress: 'intercept', egress: 'proxy' },
+      { match: 'api2.cursor.sh', ingress: 'passthrough', egress: 'proxy' },
+      { match: '*', ingress: 'passthrough', egress: 'proxy' },
+    ], claimedHosts);
+    assert.deepEqual(broaderAbove, []);
   });
 
   it('emits a code the console vocabulary owns', () => {
