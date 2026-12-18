@@ -14,25 +14,13 @@
  * Both modes feed ONE OCR target: the ingress proxy. The outbound core's mixed
  * port is never exposed as a proxy target.
  */
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { MonitorCog, Network, Undo2, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square } from 'lucide-react';
-import { api, type GlobalProxyMode, type GlobalProxyStatus, type InstallTunResult } from '../../lib/api';
+import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle } from 'lucide-react';
+import { api, type GlobalProxyMode, type GlobalProxyStatus } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { Dialog } from '../../components/Dialog';
-import { InfoTip } from '../../components/InfoTip';
-import {
-  canPauseTransfer,
-  canRestartTransfer,
-  cancelTransfer,
-  getTransferSnapshot,
-  pauseTransfer,
-  restartTransfer,
-  resumeTransfer,
-  startTransfer,
-  subscribeTransfers,
-} from '../../lib/transferStore';
 import { copyToClipboard } from '../../lib/clipboard';
 import { FONT_MONO } from '../../lib/fonts';
 
@@ -49,10 +37,6 @@ const MODE_CARD_DESC: React.CSSProperties = {
   color: 'var(--text-dim)',
   lineHeight: 'var(--leading-normal)',
 };
-
-const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
-const TUN_TRANSFER_ID = 'mihomo:tun';
-const TUN_BACKEND_TRANSFER_ID = 'tun';
 
 type PillTone = 'success' | 'warning' | 'muted';
 
@@ -116,9 +100,8 @@ export const GlobalProxyPage: React.FC = () => {
   const toast = useToast();
   const [gp, setGp] = useState<GlobalProxyStatus | null>(null);
   const [selectedMode, setSelectedMode] = useState<GlobalProxyMode | null>(null);
-  const [busy, setBusy] = useState<'apply' | 'restore' | null>(null);
+  const [busy, setBusy] = useState<'apply' | 'clear' | null>(null);
   const [pacOpen, setPacOpen] = useState(false);
-  const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
 
   const load = useCallback(async () => {
     try {
@@ -134,20 +117,6 @@ export const GlobalProxyPage: React.FC = () => {
   }, [load]);
 
   const pacUrl = gp?.pacUrl ?? '';
-  const tunEntry = transfers[TUN_TRANSFER_ID];
-  const tunRun = tunEntry && (tunEntry.phase === 'active' || tunEntry.phase === 'paused')
-    ? (tunEntry.run ?? { stage: 'download' as const, asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 })
-    : undefined;
-  /** Install button label: percentage while the size is known, MB otherwise. */
-  const tunInstallLabel = (): string => {
-    if (!tunRun) return t('proxyLog.gpModeTunInstallBtn');
-    if (tunRun.total > 0) {
-      const pct = Math.min(100, Math.floor((tunRun.downloaded / tunRun.total) * 100));
-      return t('proxy.installingPct', { pct });
-    }
-    if (tunRun.downloaded > 0) return t('proxy.installingSize', { mb: (tunRun.downloaded / 1048576).toFixed(1) });
-    return t('proxy.installing');
-  };
   const copyPac = async () => {
     if (!pacUrl) return;
     if (await copyToClipboard(pacUrl)) toast.success(t('common.copied'));
@@ -179,13 +148,11 @@ export const GlobalProxyPage: React.FC = () => {
         'binary-missing': 'proxyLog.gpModeTunReasonBinary',
         'privilege-required': 'proxyLog.gpModeTunReasonPrivilege',
         'driver-missing': 'proxyLog.gpModeTunReasonDriver',
-        'system-proxy-restore-failed': 'proxyLog.gpModeTunErrRestore',
+        'system-proxy-clear-failed': 'proxyLog.gpModeTunErrClear',
         'port-alloc-failed': 'proxyLog.gpModeTunErrPort',
         'tun-start-failed': 'proxyLog.gpModeTunErrStart',
-        'tun-stop-failed': 'proxyLog.gpModeTunErrStop',
         'core-start-failed': 'proxyLog.gpModeTunErrCore',
         'adopted-core': 'proxyLog.gpModeTunErrCore',
-        'udp-egress-missing': 'proxyLog.gpModeTunErrUdpEgress',
       };
       // `ingress-not-running` has two different truths: the switch is simply
       // off, or it IS on but the listener only starts with the next boot.
@@ -199,45 +166,16 @@ export const GlobalProxyPage: React.FC = () => {
     }
   };
 
-  const restore = async () => {
-    setBusy('restore');
+  const clearProxy = async () => {
+    setBusy('clear');
     try {
       setGp(await api.disableGlobalProxy());
       setSelectedMode(null);
     } catch (err: any) {
-      const message = err?.message === 'tun-stop-failed'
-        ? t('proxyLog.gpModeTunErrStop')
-        : err?.message || String(err);
-      toast.error(t('proxyLog.sysRestoreBtn') + ': ' + message);
+      toast.error(t('proxyLog.sysClearBtn') + ': ' + (err?.message || err));
     } finally {
       setBusy(null);
     }
-  };
-
-  /** Install the missing TUN runtime pieces (core when absent, Wintun on Windows). */
-  const installTun = () => {
-    void startTransfer<InstallTunResult>(TUN_TRANSFER_ID, {
-      initial: { stage: 'download', asset: '', downloaded: 0, total: 0, assetIndex: 1, assetTotal: 1 },
-      cancelRemote: () => api.cancelMihomoTransfer(TUN_BACKEND_TRANSFER_ID),
-      request: (signal, onEvent, runOpts) => api.installTunRuntime(onEvent, {
-        signal,
-        ...(runOpts?.restart ? { restart: true } : {}),
-      }),
-      onOk: (result) => {
-        if (result.code === 'download-aborted') return;
-        if (result.ok === false || result.status === 'error') {
-          const detail = result.error ? `: ${result.error}` : '';
-          toast.error(`${t('proxyLog.gpModeTunInstallFailed')}${detail}`);
-        } else {
-          toast.success(t('proxyLog.gpModeTunInstallDone'));
-        }
-        void load();
-      },
-      onError: (message) => {
-        toast.error(message);
-        void load();
-      },
-    });
   };
 
   if (!gp) return <div style={{ color: 'var(--text-dim)' }}>{t('common.loading')}</div>;
@@ -262,11 +200,6 @@ export const GlobalProxyPage: React.FC = () => {
   const tunConfigured = gp.tun?.configured ?? gp.mode === 'tun';
   const tunStale = gp.mode === 'tun' && tunConfigured && !tunActive;
   const tunAvailable = gp.tun ? gp.tun.available : gp.availableModes ? gp.availableModes.includes('tun') : tunActive;
-  // Offer installation only where it can actually fix the refusal: a missing
-  // binary is downloadable on every supported platform; a missing TUN driver
-  // is downloadable only on Windows (Linux needs /dev/net/tun; macOS ships utun).
-  const tunInstallable = gp.tun?.reason === 'binary-missing'
-    || (gp.platform === 'win32' && gp.tun?.reason === 'driver-missing');
   const tunBadgeTone: PillTone = tunActive ? 'success' : tunStale || !tunAvailable ? 'warning' : 'muted';
   const tunBadgeLabel = tunActive
     ? t('proxyLog.sysActiveBtn')
@@ -290,25 +223,6 @@ export const GlobalProxyPage: React.FC = () => {
   const tunReason = gp.tun?.reason
     ? t(tunReasonKeys[gp.tun.reason] ?? 'proxyLog.gpModeTunUnavailable')
     : t('proxyLog.gpModeTunUnavailable');
-  // Non-HTTP TCP / UDP forwarding switches (set on the Ingress Proxy page) —
-  // both capture modes hand raw TCP/UDP to the loopback SOCKS5 inlet.
-  const forward = gp.forward ?? { tcp: 'rules', udp: 'reject' };
-  const tcpForwardKey =
-    forward.tcp === 'proxy'
-      ? 'ingressProxy.forwardTcpProxy'
-      : forward.tcp === 'direct'
-        ? 'ingressProxy.forwardTcpDirect'
-        : 'ingressProxy.forwardTcpRules';
-  const udpForwardKey =
-    forward.udp === 'proxy'
-      ? 'ingressProxy.forwardUdpProxy'
-      : forward.udp === 'direct'
-        ? 'ingressProxy.forwardUdpDirect'
-        : 'ingressProxy.forwardUdpReject';
-  const forwardSummary = t('proxyLog.gpForwardSummary', {
-    tcp: t(tcpForwardKey),
-    udp: t(udpForwardKey),
-  });
 
   const ingressEnabled = gp.ingress?.enabled === true;
   const ingressRunning = gp.ingress?.running === true;
@@ -351,18 +265,20 @@ export const GlobalProxyPage: React.FC = () => {
               <span>{t('proxy.pacOpen')}</span>
             </button>
             {ownsCapture && (
-              // The header restore is the ONLY exit action once Global Proxy is
+              // The header clear is the ONLY exit action once Global Proxy is
               // active (the mode buttons turn into disabled "Active" badges), so
               // it is never a quiet ghost button. Rose (btn-danger) matches this
-              // console's teardown/restore convention and reads as an action,
-              // unlike accent primary which means confirm/enable.
+              // console's teardown convention and reads as an action, unlike
+              // accent primary which means confirm/enable. The action CLEARS the
+              // OS proxy (2026-12 amendment, ADR-0022) — it never replays the
+              // snapshot — so the eraser icon, not an undo arrow.
               <button
                 className="btn btn-sm btn-danger"
                 disabled={busy !== null}
-                onClick={() => void restore()}
+                onClick={() => void clearProxy()}
               >
-                <Undo2 size={12} />
-                <span>{t('proxyLog.sysRestoreBtn')}</span>
+                <Eraser size={12} />
+                <span>{t('proxyLog.sysClearBtn')}</span>
               </button>
             )}
           </div>
@@ -486,25 +402,13 @@ export const GlobalProxyPage: React.FC = () => {
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                   <span style={{ fontFamily: FONT_MONO, wordBreak: 'break-all' }}>127.0.0.1:{port}</span>
                 </div>
-                {gp.socksServer && (
-                  <MetaRow label={t('proxyLog.gpSocksLabel')}>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ fontFamily: FONT_MONO }}>{gp.socksServer}</span>
-                      <InfoTip text={t('ingressProxy.socksPortHint')} />
-                    </span>
-                  </MetaRow>
-                )}
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                  <span>{forwardSummary}</span>
-                  <InfoTip text={t('ingressProxy.forwardHint')} />
-                </div>
                 {gp.currentServer && <MetaRow label={t('proxyLog.sysCurrentLabel')}>{gp.currentServer}</MetaRow>}
                 {gp.override && <MetaRow label={t('proxyLog.sysOverrideLabel')}>{gp.override}</MetaRow>}
                 {systemStale && (
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysStaleHint')}</div>
                 )}
                 {ownsSystemSnapshot && gp.ingress?.enabled === false && (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysRestoreBarHint')}</div>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysClearBarHint')}</div>
                 )}
               </>
             )}
@@ -556,9 +460,6 @@ export const GlobalProxyPage: React.FC = () => {
 
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxyLog.gpModeTunDesc')}</div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxyLog.gpModeTunReq')}</div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-              {forwardSummary}
-            </div>
             {tunStale && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.gpModeTunStaleHint')}</div>
             )}
@@ -568,41 +469,6 @@ export const GlobalProxyPage: React.FC = () => {
                   <AlertTriangle size={13} aria-hidden style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>{tunReason}</span>
                 </div>
-                {tunInstallable && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <button
-                      className="btn btn-sm btn-primary"
-                      disabled={tunRun !== undefined}
-                      onClick={() => installTun()}
-                    >
-                      {tunRun ? <Loader2 size={13} style={SPIN} /> : <Download size={13} />}
-                      <span>{tunInstallLabel()}</span>
-                    </button>
-                    {tunEntry && (tunEntry.phase === 'active' || tunEntry.phase === 'paused') && (
-                      <>
-                        {tunEntry.phase === 'active' && canPauseTransfer(TUN_TRANSFER_ID) && (
-                          <button className="btn btn-sm" onClick={() => pauseTransfer(TUN_TRANSFER_ID)}>
-                            {t('localModels.modelDownloadPause')}
-                          </button>
-                        )}
-                        {tunEntry.phase === 'paused' && (
-                          <button className="btn btn-sm" onClick={() => resumeTransfer(TUN_TRANSFER_ID)}>
-                            {t('localModels.modelDownloadResume')}
-                          </button>
-                        )}
-                        {canRestartTransfer(TUN_TRANSFER_ID) && (
-                          <button className="btn btn-sm" onClick={() => restartTransfer(TUN_TRANSFER_ID)}>
-                            {t('localModels.modelDownloadRestart')}
-                          </button>
-                        )}
-                        <button className="btn btn-sm" onClick={() => cancelTransfer(TUN_TRANSFER_ID)}>
-                          <Square size={13} />
-                          <span>{t('common.cancel')}</span>
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
                 {gp.tun?.reason === 'privilege-required' && (
                   <div
                     style={{

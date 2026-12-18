@@ -179,7 +179,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     await waitFor(() => expect(enableGlobalProxy).toHaveBeenCalledWith('tun'));
   });
 
-  it('renders an active TUN capture and restores it from the header action', async () => {
+  it('renders an active TUN capture and clears it from the header action', async () => {
     getGlobalProxy.mockResolvedValue(status({
       mode: 'tun',
       state: 'on',
@@ -192,14 +192,14 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
 
     expect(await screen.findByText('127.0.0.1:4666')).toBeTruthy();
     expect(screen.getByRole('radio', { name: 'TUN mode' }).getAttribute('aria-checked')).toBe('true');
-    const restore = screen.getByRole('button', { name: /restore settings/i });
+    const clear = screen.getByRole('button', { name: /clear proxy/i });
     // The only exit action while active must never be a quiet ghost button.
-    expect(restore.className).toContain('btn-danger');
-    fireEvent.click(restore);
+    expect(clear.className).toContain('btn-danger');
+    fireEvent.click(clear);
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
-  it('flags a stale TUN marker and offers restore', async () => {
+  it('flags a stale TUN marker and offers clear', async () => {
     getGlobalProxy.mockResolvedValue(status({
       mode: 'tun',
       state: 'stale',
@@ -211,7 +211,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
 
     expect(await screen.findByText(/A TUN ownership marker exists, but capture is not active/i)).toBeTruthy();
     expect(screen.getAllByText('TUN not active').length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole('button', { name: /restore settings/i }));
+    fireEvent.click(screen.getByRole('button', { name: /clear proxy/i }));
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
@@ -230,7 +230,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(await screen.findByText(/Restart the gateway elevated/i)).toBeTruthy();
   });
 
-  it('offers restore when the snapshot is stale without re-snapshotting', async () => {
+  it('offers clear when the snapshot is stale', async () => {
     getGlobalProxy.mockResolvedValue(status({ state: 'stale', currentServer: '127.0.0.1:7890' }));
     disableGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));
     const { container } = renderPage();
@@ -238,9 +238,9 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(await screen.findByText(/no longer points at OCR/i)).toBeTruthy();
     expect(screen.getAllByText('System proxy changed').length).toBeGreaterThan(0);
     expect(container.querySelector('.badge svg')).toBeTruthy();
-    const restore = screen.getByRole('button', { name: /restore settings/i });
-    expect(restore.className).toContain('btn-danger');
-    fireEvent.click(restore);
+    const clear = screen.getByRole('button', { name: /clear proxy/i });
+    expect(clear.className).toContain('btn-danger');
+    fireEvent.click(clear);
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 

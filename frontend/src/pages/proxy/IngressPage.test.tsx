@@ -456,19 +456,19 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     copyToClipboard.mockReset();
   });
 
-  it('offers a direct restore on the default config tab', async () => {
+  it('offers a direct clear on the default config tab', async () => {
     renderPage();
 
     // Recovery must not depend on finding the wizard's client-routing sub-route.
-    fireEvent.click(await screen.findByRole('button', { name: 'Restore now' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear now' }));
     await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
-  it('keeps the wizard restore panel read-only when it has no steps', async () => {
+  it('keeps the wizard clear panel read-only when it has no steps', async () => {
     renderPage();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
-    expect(await screen.findByRole('button', { name: 'Restore Settings' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Clear proxy' })).toBeTruthy();
     // Pointing the OS at a port nobody listens on must never be one click away.
     expect(screen.queryByRole('button', { name: 'Enable Global Proxy' })).toBeNull();
   });

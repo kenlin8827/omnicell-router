@@ -22,7 +22,7 @@ import {
  * through the same policy instead of reaching the outbound core's mixed port
  * directly (that listener is sealed with authentication).
  *
- * Model — snapshot-and-restore, never blind-off:
+ * Model — snapshot-and-CLEAR, never blind-off (2026-12 amendment, ADR-0022):
  *  - `enable` reads the CURRENT OS proxy settings (whatever they point at),
  *    snapshots them to `<ocrHome>/ingress-proxy/global-proxy.json`, then
  *    points the OS proxy at 127.0.0.1:<port> with a bypass list.
@@ -30,12 +30,19 @@ import {
  *    state. Re-enabling refreshes; a changed target rewrites the OS pointer
  *    while keeping the pre-OCR payload — it never re-reads the OS, whose
  *    values at that moment are ours.
- *  - `disable` restores the snapshot verbatim and deletes it. Without a
- *    snapshot Global Proxy owns nothing, so disable is a NO-OP — it never
- *    blind-offs a proxy it did not set.
+ *  - `disable` CLEARS the OS proxy settings and deletes the snapshot — it
+ *    never replays the snapshot. A verbatim restore could re-point the OS at
+ *    a proxy that no longer runs, or clobber whatever another application
+ *    re-asserted while the state read `stale`; the machine always leaves
+ *    Global Proxy direct. The snapshot payload stays on disk (and is only
+ *    removed once the clear succeeded) as the record of what was overwritten,
+ *    and still feeds the retired-Clash boot restore below — that boot path is
+ *    EXEMPT from this amendment.
+ *  - Without a snapshot Global Proxy owns nothing, so disable is a NO-OP — it
+ *    never blind-offs a proxy it did not set.
  *  - The snapshot file doubles as crash detection: if it exists while the OS
  *    no longer points at our target, the state reads `stale` and the console
- *    offers one-click restore.
+ *    offers one-click clear.
  *
  * Snapshots written by the retired System Proxy module
  * (`ingress-proxy/system-proxy.json`) are still read as migration input and
@@ -81,7 +88,8 @@ export interface GlobalProxyStatus {
   socksServer?: string;
   override?: string;
   caPath: string;
-  /** Present when OCR owns (or owned) the OS proxy — the restore payload. */
+  /** Present when OCR owns (or owned) the OS proxy — the pre-OCR record
+   *  (informational; the clear action never replays it). */
   snapshot?: GlobalProxySnapshot;
   /** TUN capture availability / ownership facts. */
   tun?: GlobalProxyTunInfo;
@@ -155,7 +163,8 @@ function clearSnapshot(): void {
   }
 }
 
-/** True when OCR holds an OS-proxy restore snapshot it should give back. */
+/** True when OCR holds an OS-proxy ownership snapshot (Global Proxy set, or
+ *  once set, the OS pointer). */
 export function hasOwnedSystemProxySnapshot(): boolean {
   return readSnapshot() !== undefined;
 }
@@ -253,6 +262,18 @@ async function winRestore(s: WinSnapshot): Promise<void> {
   if (s.AutoConfigURL) await exec('reg', args('AutoConfigURL', 'REG_SZ', s.AutoConfigURL)).catch(() => {});
 }
 
+/** Wipe the OS proxy settings outright: proxy off, fields blanked, and any
+ *  PAC the OS picked up while we owned the pointer removed with them. */
+async function winClear(): Promise<void> {
+  const args = (v: string, t: string, d: string): string[] => ['add', WIN_KEY, '/v', v, '/t', t, '/d', d, '/f'];
+  await exec('reg', args('ProxyEnable', 'REG_DWORD', '0'));
+  await exec('reg', args('ProxyServer', 'REG_SZ', ''));
+  await exec('reg', args('ProxyOverride', 'REG_SZ', ''));
+  // winSet parks AutoConfigURL for the same reason: a PAC surviving the clear
+  // would keep routing traffic after Global Proxy is gone.
+  await exec('reg', ['delete', WIN_KEY, '/v', 'AutoConfigURL', '/f']).catch(() => {});
+}
+
 /* ── darwin ────────────────────────────────────────────────────────────── */
 
 async function macServices(): Promise<string[]> {
@@ -320,6 +341,15 @@ async function macRestore(s: MacServiceSnapshot): Promise<void> {
   }
 }
 
+/** Wipe the OS proxy settings outright on every service; the bypass list is
+ *  left alone — it is inert once both proxies are off. */
+async function macClear(services: string[]): Promise<void> {
+  await Promise.all(services.flatMap(svc => [
+    exec('networksetup', ['-setwebproxystate', svc, 'off']),
+    exec('networksetup', ['-setsecurewebproxystate', svc, 'off']),
+  ]));
+}
+
 /* ── linux GNOME ───────────────────────────────────────────────────────── */
 
 async function gnomeRead(): Promise<GnomeSnapshot> {
@@ -380,6 +410,13 @@ async function gnomeRestore(snap: GnomeSnapshot): Promise<void> {
     }
     await set('ignore-hosts', JSON.stringify(snap.ignoreHosts));
   }
+}
+
+/** Wipe the OS proxy settings outright: mode none. Host/port values are left
+ *  in place — gsettings has no wipe, and an inert `none` mode is the cleared
+ *  state GNOME's own settings UI shows. */
+async function gnomeClear(): Promise<void> {
+  await exec('gsettings', ['set', 'org.gnome.system.proxy', 'mode', "'none'"]);
 }
 
 /* ── public surface ────────────────────────────────────────────────────── */
@@ -623,7 +660,10 @@ async function restoreSnapshotPayload(snapshot: GlobalProxySnapshot): Promise<vo
 /**
  * Retired System Proxy snapshots that owned the Clash mixed port are restored
  * at sidecar start-up: the mixed port is now sealed, so leaving the OS
- * pointing at it would cut the machine off the network.
+ * pointing at it would cut the machine off the network. This boot path still
+ * RESTORES (the 2026-12 clear amendment does not apply): the machine is
+ * stranded on a sealed port, and returning the actual pre-Clash state is the
+ * honest fix.
  */
 export async function restoreRetiredClashProxy(): Promise<boolean> {
   const platform = process.platform;
@@ -647,18 +687,26 @@ export async function restoreRetiredClashProxy(): Promise<boolean> {
   return true;
 }
 
-/** Restore whatever the OS proxy was before Global Proxy took ownership. */
+/**
+ * Exit Global Proxy by CLEARING the OS proxy settings (2026-12 amendment,
+ * ADR-0022 — the action never replays the snapshot): a verbatim restore could
+ * re-point the OS at a proxy that no longer runs, or clobber whatever another
+ * application re-asserted while the state read `stale`.
+ */
 export async function disableGlobalProxy(targetPort: number, bypassList: string[]): Promise<GlobalProxyStatus> {
+  const platform = process.platform;
   const snapshot = readSnapshot();
   if (!snapshot) {
-    // Nothing owned — deliberately a no-op: without a snapshot we cannot
-    // know what to restore, so touching the OS proxy here could blind-off
+    // Nothing owned — deliberately a no-op: without a snapshot Global Proxy
+    // never held the pointer, so touching the OS proxy here could blind-off
     // a proxy OCR never set (a user's clash/v2ray).
     return getGlobalProxyStatus(targetPort, bypassList);
   }
-  // Keep the snapshot if the OS restore fails: it is the only copy of the
+  // Keep the snapshot if the OS clear fails: it is the only copy of the
   // pre-OCR state and the console offers a retry through the same action.
-  await restoreSnapshotPayload(snapshot);
+  if (platform === 'win32') await winClear();
+  else if (platform === 'darwin') await macClear(await macServices());
+  else await gnomeClear();
   clearSnapshot();
   return getGlobalProxyStatus(targetPort, bypassList);
 }

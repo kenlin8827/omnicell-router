@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Undo2, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
+import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Eraser, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
 import { api, opencodeApi, type GatewayStatusResponse, type GlobalProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
@@ -357,12 +357,12 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
     return () => clearInterval(iv);
   }, [load]);
 
-  const restore = async () => {
+  const clearProxy = async () => {
     setBusy(true);
     try {
       setSt(await api.disableGlobalProxy());
     } catch (err: any) {
-      toast.error(t('proxyLog.sysRestoreBtn') + ': ' + (err?.message || err));
+      toast.error(t('proxyLog.sysClearBtn') + ': ' + (err?.message || err));
     } finally {
       setBusy(false);
     }
@@ -404,9 +404,9 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
               <MonitorCog size={12} />
               <span>{t('proxyLog.sysOpenPage')}</span>
             </Link>
-            <button className="btn btn-danger btn-sm" disabled={busy || (st.state !== 'on' && st.state !== 'stale')} onClick={() => void restore()}>
-              <Undo2 size={12} />
-              <span>{t('proxyLog.sysRestoreBtn')}</span>
+            <button className="btn btn-danger btn-sm" disabled={busy || (st.state !== 'on' && st.state !== 'stale')} onClick={() => void clearProxy()}>
+              <Eraser size={12} />
+              <span>{t('proxyLog.sysClearBtn')}</span>
             </button>
           </div>
         )}
@@ -512,20 +512,20 @@ export const IngressPage: React.FC = () => {
    *  never on a 5s poll: the win32 probe spawns `reg`, and the wizard card
    *  polls on its own while it is mounted. */
   const [sysStatus, setSysStatus] = useState<GlobalProxyStatus | null>(null);
-  const [restoring, setRestoring] = useState(false);
+  const [clearing, setClearing] = useState(false);
   useEffect(() => {
     let alive = true;
     void api.getGlobalProxy().then(s => { if (alive) setSysStatus(s); }).catch(() => {});
     return () => { alive = false; };
   }, [wizardOpen]);
-  const restoreOsProxy = async () => {
-    setRestoring(true);
+  const clearOsProxy = async () => {
+    setClearing(true);
     try {
       setSysStatus(await api.disableGlobalProxy());
     } catch (err: any) {
-      toast.error(t('proxyLog.sysRestoreBarBtn') + ': ' + (err?.message || err));
+      toast.error(t('proxyLog.sysClearBarBtn') + ': ' + (err?.message || err));
     } finally {
-      setRestoring(false);
+      setClearing(false);
     }
   };
   /** Config-tab fold state. Traffic logging is ON by default and writes
@@ -1162,20 +1162,21 @@ export const IngressPage: React.FC = () => {
   );
 
   /** A disabled ingress proxy can leave the machine pointed at a dead port
-   *  (`on`) or leave an un-restored snapshot (`stale`). Both are visible here
-   *  with a direct restore, so recovery never depends on finding the wizard
-   *  sub-route. `proxyEnabled` is the RUNTIME flag, not the form draft. */
-  const sysRestoreRow = sysStatus && sysStatus.proxyEnabled === false && (sysStatus.state === 'on' || sysStatus.state === 'stale') ? (
+   *  (`on`) or leave a snapshot the OS no longer honours (`stale`). Both are
+   *  visible here with a direct clear, so recovery never depends on finding
+   *  the wizard sub-route. `proxyEnabled` is the RUNTIME flag, not the form
+   *  draft. */
+  const sysClearRow = sysStatus && sysStatus.proxyEnabled === false && (sysStatus.state === 'on' || sysStatus.state === 'stale') ? (
     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: 'var(--text-sm)' }}>
       <span className="badge" style={{ fontSize: 'var(--text-2xs)', border: '1px solid var(--divider)', color: 'var(--accent-amber)', background: 'var(--chip-bg)' }}>
-        {t('proxyLog.sysRestoreBarTitle')}
+        {t('proxyLog.sysClearBarTitle')}
       </span>
       <span style={{ color: 'var(--text-dim)' }}>
-        {t(sysStatus.mode === 'tun' ? 'proxyLog.gpModeTunStaleHint' : 'proxyLog.sysRestoreBarHint')}
+        {t(sysStatus.mode === 'tun' ? 'proxyLog.gpModeTunStaleHint' : 'proxyLog.sysClearBarHint')}
       </span>
-      <button className="btn btn-sm" style={{ gap: '6px' }} disabled={restoring} onClick={() => void restoreOsProxy()}>
-        <Undo2 size={12} />
-        <span>{t('proxyLog.sysRestoreBarBtn')}</span>
+      <button className="btn btn-sm" style={{ gap: '6px' }} disabled={clearing} onClick={() => void clearOsProxy()}>
+        <Eraser size={12} />
+        <span>{t('proxyLog.sysClearBarBtn')}</span>
       </button>
     </div>
   ) : null;
@@ -1384,9 +1385,9 @@ export const IngressPage: React.FC = () => {
         {/* Machine-level fault (OS proxy left pointing at a dead port) — the
             only thing that stays outside the two-column grid, because recovery
             must be reachable no matter which card the operator is looking at. */}
-        {sysRestoreRow && (
+        {sysClearRow && (
           <div style={{ marginBottom: '12px', padding: '10px 12px', borderRadius: '10px', border: '1px solid var(--card-border)', background: 'var(--well-bg)' }}>
-            {sysRestoreRow}
+            {sysClearRow}
           </div>
         )}
 

@@ -3776,12 +3776,12 @@ hiddenBadge: string;
     sysStateUnsupported: string;
     sysStaleHint: string;
     /** Config-tab warning when the ingress proxy is off but the OS proxy still
-     *  points at OCR (or a snapshot is pending): badge / hint / direct restore. */
-    sysRestoreBarTitle: string;
-    sysRestoreBarHint: string;
-    sysRestoreBarBtn: string;
+     *  points at OCR (or a snapshot is pending): badge / hint / direct clear. */
+    sysClearBarTitle: string;
+    sysClearBarHint: string;
+    sysClearBarBtn: string;
     sysEnableBtn: string;
-    sysRestoreBtn: string;
+    sysClearBtn: string;
     sysOverrideLabel: string;
     sysUnsupportedNote: string;
     /** Dedicated Global Proxy page: one machine-wide slot, ONE OCR target
@@ -3809,7 +3809,7 @@ hiddenBadge: string;
     gpModeTunGuideUnix: string;
     gpModeTunStaleBadge: string;
     gpModeTunStaleHint: string;
-    gpModeTunErrRestore: string;
+    gpModeTunErrClear: string;
     gpModeTunErrPort: string;
     gpModeTunErrStart: string;
     gpModeTunErrStop: string;
