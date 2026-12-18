@@ -806,8 +806,8 @@ bypass list even when its egress was "via proxy".
 > TUN activation is a machine-wide ownership: it requires a core spawned by
 > the gateway (an adopted operator core is refused, never reloaded with TUN,
 > so gateway exit cannot leave the machine captured), the mode is mutually
-> exclusive with the OS system-proxy mode (enabling TUN first restores a
-> gateway-owned OS snapshot; enabling system proxy or restoring clears TUN),
+> exclusive with the OS system-proxy mode (enabling TUN first clears a
+> gateway-owned OS pointer; enabling system proxy or clearing exits TUN),
 > and the marker `<ocrHome>/ingress-proxy/tun.json` (platform, ingress port,
 > direct bypass port and listener name) drives crash/boot/ingress-ready
 > recovery. Activation is confirmed from the core controller reporting TUN
@@ -820,18 +820,19 @@ bypass list even when its egress was "via proxy".
 > /api/admin/proxy/global/enable` with `{ mode: 'tun' }` answers precondition
 > refusals as 409 (`ingress-not-running`, `platform-unsupported`,
 > `binary-missing`, `privilege-required`, `driver-missing`,
-> `system-proxy-restore-failed`, `port-alloc-failed`) and activation failures
+> `system-proxy-clear-failed`, `port-alloc-failed`) and activation failures
 > as 500 (`tun-start-failed`, `core-start-failed`); an unknown mode is 400
 > `invalid-mode`. The console renders the concrete reason and never implies
 > TUN is active unless the backend reports it active.
 > The dedicated Global Proxy page (`/proxy/global`) is the only surface that
-> enables or restores the OS pointer; every other surface keeps status, copy
-> and restore and links to that page. The snapshot slot stays SINGLE and always
+> enables or clears the OS pointer; every other surface keeps status, copy
+> and clear and links to that page. The snapshot slot stays SINGLE and always
 > holds the PRE-OCR state: the first enable records it and re-enabling only
 > refreshes, without re-reading the OS (whose values at that moment are ours);
 > repointing after an ingress port change rewrites the pointer while keeping
-> the pre-OCR payload. Restore returns what the OS held before OCR first took
-> ownership. Snapshots left by the retired System Proxy module
+> the pre-OCR payload. Clearing exits Global Proxy by wiping the OS proxy
+> settings rather than replaying the snapshot (2026-12 amendment, ADR-0022).
+> Snapshots left by the retired System Proxy module
 > (`system-proxy.json`) are read as migration input; one whose OS pointer still
 > targets the retired Clash mixed port is restored at sidecar start-up instead
 > of being retargeted, because that port is now sealed. Enabling is gated on

@@ -42,7 +42,7 @@ import { getIngressProxyStatus } from './status.js';
 export type TunCaptureErrorCode =
   | 'ingress-not-running'
   | TunUnavailableReason
-  | 'system-proxy-restore-failed'
+  | 'system-proxy-clear-failed'
   | 'port-alloc-failed'
   | 'tun-start-failed'
   | 'core-start-failed'
@@ -163,8 +163,8 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
         await disableGlobalProxy(ingressPort, opts.bypassList ?? []);
       } catch (err) {
         throw new TunCaptureError(
-          'system-proxy-restore-failed',
-          `could not restore the OS system proxy snapshot (${safeLogError(err)})`,
+          'system-proxy-clear-failed',
+          `could not clear the OS system proxy (${safeLogError(err)})`,
         );
       }
     }
