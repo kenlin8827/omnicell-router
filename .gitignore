@@ -16,8 +16,10 @@ tmp-*.html
 .kimi-code/
 .omp/
 .ocp/
-.workbuddy/memory/
-.workbuddy/reviews/
+# Workbuddy agent scratch space (probes, downloaded JSONs, backups, local
+# memory/reviews): per-machine tooling state, never shipped — same class as
+# .kimi-code/.omp/ above.
+.workbuddy/
 # JetBrains project metadata (.idea/ + the root module file) is per-machine IDE
 # state, not project config — never shipped.
 .idea/
