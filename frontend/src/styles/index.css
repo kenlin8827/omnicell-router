@@ -754,6 +754,102 @@ td, th {
   padding: 16px;
 }
 
+/* Mihomo general: answer the operator's three questions in reading order —
+   is the core up, how does traffic leave, and which node picks it up. The two
+   policy cards share a row when the PANE has room, then collapse independently
+   of the window width (the navigation rail also consumes horizontal space). */
+.mihomo-core-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scroll-margin-top: 14px;
+}
+.mihomo-core-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mihomo-core-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+}
+.mihomo-core-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+.mihomo-core-actions,
+.mihomo-core-action-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.mihomo-core-actions {
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.mihomo-core-binary-actions {
+  margin-left: auto;
+}
+.mihomo-general-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+  align-items: stretch;
+  gap: 14px;
+}
+.mihomo-settings-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+}
+.mihomo-core-heading,
+.mihomo-settings-card > :first-child,
+.mihomo-geo-card > :first-child {
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--divider);
+}
+.mihomo-setting-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.mihomo-setting-hint {
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  line-height: var(--leading-normal);
+}
+.mihomo-port-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.mihomo-probe-setting {
+  padding-top: 12px;
+  border-top: 1px solid var(--divider);
+}
+.mihomo-probe-field {
+  display: flex;
+  gap: 6px;
+}
+.mihomo-probe-field .input {
+  min-width: 0;
+}
+
 /* Settings cards: one hairline under every card title, so the body reads as
    a section instead of floating directly beneath the heading. */
 .settings-cards > .sub-card > :first-child {

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeProxyServer, planGlobalProxyAction, osProxyBypasses } from '../../src/ingress-proxy/global-proxy.js';
+import { normalizeProxyServer, planGlobalProxyAction, osProxyBypasses, winProxyServerString } from '../../src/ingress-proxy/global-proxy.js';
+import { mihomoDirectSocksEndpoint, mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 
 /**
  * Global Proxy's only authoritative input is the OS setting itself — not
@@ -86,5 +87,31 @@ describe('OS proxy bypass matching', () => {
   it('proxies an unmatched public host', () => {
     assert.equal(osProxyBypasses('www.google.com', ['localhost', '127.*', '192.168.*']), false);
     assert.equal(osProxyBypasses('8.8.8.8', ['192.168.*']), false);
+  });
+});
+
+describe('global proxy SOCKS5 wiring', () => {
+  it('WinINET per-scheme value carries http, https and socks endpoints', () => {
+    assert.equal(
+      winProxyServerString('127.0.0.1:4555', '127.0.0.1:4556'),
+      'http=127.0.0.1:4555;https=127.0.0.1:4555;socks=127.0.0.1:4556',
+    );
+    assert.equal(winProxyServerString('127.0.0.1:4555'), 'http=127.0.0.1:4555;https=127.0.0.1:4555');
+    // The HTTP(S) target is still extracted for ownership comparison.
+    assert.equal(
+      normalizeProxyServer(winProxyServerString('127.0.0.1:4555', '127.0.0.1:4556'), 1, ''),
+      '127.0.0.1:4555',
+    );
+  });
+
+  it('the sealed direct listener exposes both an HTTP and a SOCKS5 endpoint', () => {
+    const http = mihomoDirectProxyEndpoint(4666, 'secret');
+    const socks = mihomoDirectSocksEndpoint(4666, 'secret');
+    assert.ok(http.url.startsWith('http://ocr:') && http.url.endsWith('@127.0.0.1:4666'));
+    assert.ok(socks.url.startsWith('socks5://ocr:') && socks.url.endsWith('@127.0.0.1:4666'));
+    assert.equal(http.origin, 'http://127.0.0.1:4666');
+    assert.equal(socks.origin, 'socks5://127.0.0.1:4666');
+    // No secret -> bare loopback URL (never a broken credential pair).
+    assert.equal(mihomoDirectSocksEndpoint(4666, '').url, 'socks5://127.0.0.1:4666');
   });
 });

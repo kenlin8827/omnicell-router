@@ -13,7 +13,7 @@ import { initProxyConfig } from './utils/proxy.js';
 import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import {
-  clearTunCaptureOnIngressFailure,
+  quarantineTunCaptureOnIngressFailure,
   reconcileGlobalTunAtBoot,
   resumeTunAfterIngressReady,
 } from './ingress-proxy/global-tun-controller.js';
@@ -529,9 +529,15 @@ async function main() {
       const fpHost = fpCfg.host || '127.0.0.1';
       void startIngressProxy(fpCfg, orchestrator)
         .then((fp) => {
-          setIngressProxyStatus({ running: true, port: fp.port, host: fpHost, startedAt: Date.now() });
+          setIngressProxyStatus({
+            running: true,
+            port: fp.port,
+            ...(fp.socksPort != null ? { socksPort: fp.socksPort } : {}),
+            host: fpHost,
+            startedAt: Date.now(),
+          });
           console.log(
-            `👉 Ingress Proxy     : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
+            `👉 Ingress Proxy     : http://${fpHost}:${fp.port} (SOCKS5 ${fpHost}:${fp.socksPort ?? '?'}; set HTTP_PROXY / HTTPS_PROXY on clients)`
           );
           void resumeTunAfterIngressReady().catch((resumeErr: unknown) => {
             const message = resumeErr instanceof Error ? resumeErr.message : String(resumeErr);
@@ -541,7 +547,10 @@ async function main() {
         .catch((fpErr: any) => {
           const message = fpErr?.message || String(fpErr);
           setIngressProxyStatus({ running: false, error: message });
-          clearTunCaptureOnIngressFailure();
+          void quarantineTunCaptureOnIngressFailure().catch((tunErr: unknown) => {
+            const tunMessage = tunErr instanceof Error ? tunErr.message : String(tunErr);
+            console.warn(`[OCR] TUN quarantine after ingress failure threw: ${tunMessage}`);
+          });
           console.warn(`[OCR] Ingress proxy failed to start (gateway continues without it): ${message}`);
         });
     }

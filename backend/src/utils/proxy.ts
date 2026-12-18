@@ -3,6 +3,14 @@ import { applyOutboundIdentity } from './client-identity.js';
 import { globMatch } from './glob.js';
 import { nodeProxiedFetch } from './proxy-node.js';
 import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
+import { ingressUdpProxyEndpointFrom } from './proxy-endpoint.js';
+import {
+  activeTunDirectProxyUrl,
+  resolveTunProxyEndpoint,
+  tunCaptureRequiresDirectBypass,
+  TUN_DIRECT_UNAVAILABLE_MESSAGE,
+  TUN_UPSTREAM_UNAVAILABLE_MESSAGE,
+} from '../ingress-proxy/global-tun.js';
 
 /**
  * Outbound proxy resolution for upstream HTTP calls.
@@ -32,10 +40,11 @@ import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
  * charge, which is the default for every core dial.
  *
  * proxiedFetch passes the resolved proxy via Bun's fetch `proxy` option
- * (verified on bun 1.3.14). Node's fetch ignores that option, so the Node
- * path opens the proxy itself (absolute-form HTTP, CONNECT for HTTPS) —
- * see utils/proxy-node.ts. In `mihomo` mode the endpoint is the local
- * mixed-port; loopback targets, including the controller, stay direct.
+ * (verified on bun 1.3.14) for HTTP(S) proxies. Node's fetch ignores that
+ * option, and Bun's native `proxy` option does not cover SOCKS5, so both
+ * runtimes open a SOCKS5 endpoint through utils/proxy-node.ts (SOCKS5
+ * CONNECT then HTTP/1.1 on the tunnel). In `mihomo` mode the endpoint is the
+ * local mixed-port; loopback targets, including the controller, stay direct.
  */
 
 let activeConfig: ProxyConfig | undefined;
@@ -114,19 +123,37 @@ function globalProxyEndpoint(): { url: string; origin: string } | undefined {
   }
   const url = (cfg?.url || '').trim();
   if (!url) return undefined;
-  // Fail-safe: an unparseable / non-http(s) proxy URL would break every upstream
+  // Fail-safe: an unparseable / unsupported proxy URL would break every upstream
   // call at fetch time — warn once and fall back to direct instead.
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('scheme');
-    return { url, origin: parsed.origin };
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'socks5:' &&
+      parsed.protocol !== 'socks5h:'
+    ) {
+      throw new Error('scheme');
+    }
+    return { url, origin: proxyOrigin(parsed) };
   } catch {
     if (!warnedInvalidProxyUrl) {
-      console.warn(`[Proxy] Invalid proxy.url "${url}" — expected http(s)://[user:pass@]host:port; ignoring proxy (direct).`);
+      console.warn(
+        `[Proxy] Invalid proxy.url "${url}" — expected http(s):// or socks5(h):// [user:pass@]host:port; ignoring proxy (direct).`,
+      );
       warnedInvalidProxyUrl = true;
     }
     return undefined;
   }
+}
+
+/**
+ * Display-safe origin for any proxy scheme. `URL.origin` is the string "null"
+ * for non-special schemes (`socks5:`), so derive `scheme://host[:port]`
+ * ourselves — userinfo is dropped for every scheme.
+ */
+function proxyOrigin(parsed: URL): string {
+  return `${parsed.protocol}//${parsed.host}`;
 }
 
 /**
@@ -149,6 +176,65 @@ export function egressEndpointUrl(): string | undefined {
   if (!cfg || cfg.enabled !== true) return undefined;
   return globalProxyEndpoint()?.url;
 }
+
+/**
+ * Outbound endpoint for the INGRESS proxy's own dials (ADR-0018): unlike the
+ * gateway's model fetch (http/https only), ingress egress accepts a `socks5://`
+ * manual URL because the ingress dialer speaks SOCKS5 directly (CONNECT and
+ * UDP ASSOCIATE). `mihomo` mode still names the loopback mixed port; callers
+ * that need UDP translate it to SOCKS5 via {@link ingressUdpProxyEndpoint}.
+ */
+export type IngressProxyEndpointScheme = 'http' | 'https' | 'socks5';
+
+export interface IngressProxyEndpoint {
+  url: string;
+  scheme: IngressProxyEndpointScheme;
+  origin: string;
+}
+
+export function ingressProxyEndpoint(): IngressProxyEndpoint | undefined {
+  const cfg = activeConfig;
+  if (!cfg || cfg.enabled !== true) return undefined;
+  if (cfg.mode === 'mihomo') {
+    const port = cfg.mihomo?.mixedPort;
+    const controller = cfg.mihomo?.controllerPort;
+    if (!Number.isInteger(port) || port! < 1 || port! > 65535 || port === controller) return undefined;
+    const endpoint = mihomoMixedProxyEndpoint(port!, cfg.mihomo?.controllerSecret);
+    return { url: endpoint.url, scheme: 'http', origin: endpoint.origin };
+  }
+  const raw = (cfg.url || '').trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    const scheme =
+      parsed.protocol === 'socks5:' || parsed.protocol === 'socks5h:'
+        ? 'socks5'
+        : parsed.protocol === 'http:'
+          ? 'http'
+          : parsed.protocol === 'https:'
+            ? 'https'
+            : undefined;
+    if (!scheme) return undefined;
+    return { url: raw, scheme, origin: proxyOrigin(parsed) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * UDP-capable upstream for the ingress UDP path (SOCKS5 UDP ASSOCIATE).
+ * HTTP/HTTPS proxies cannot carry datagrams — those yield `undefined` (the
+ * caller answers a refusal instead of silently dropping traffic).
+ * `mihomo` mode dials the loopback mixed port with SOCKS5 auth: the mixed
+ * inbound is HTTP + SOCKS5 on the same port, and its UDP relay honours the
+ * same derived credential.
+ */
+export function ingressUdpProxyEndpoint(): { url: string; origin: string } | undefined {
+  return ingressUdpProxyEndpointFrom(activeConfig);
+}
+
+/** Pure form re-exported for existing importers; implementation lives in a leaf module. */
+export { ingressUdpProxyEndpointFrom } from './proxy-endpoint.js';
 
 /** The live mihomo controller secret, used to derive the sealed loopback
  *  listener credentials (mixed port / TUN direct bypass). */
@@ -321,7 +407,7 @@ export function resolveProxyUrl(
  */
 export function redactProxyUrl(url: string): string {
   try {
-    return new URL(url).origin;
+    return proxyOrigin(new URL(url));
   } catch {
     return 'invalid-proxy-url';
   }
@@ -357,6 +443,36 @@ export class OutboundEgressRefusedError extends Error {
   }
 }
 
+function fetchInputUrl(input: Parameters<typeof fetch>[0]): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+async function proxyFetchInit(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<RequestInit> {
+  if (!(input instanceof Request)) return init ?? {};
+  const method = init?.method ?? input.method;
+  const headers = new Headers(input.headers);
+  if (init?.headers) new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+  const body = init?.body ?? (method === 'GET' || method === 'HEAD' ? undefined : await input.clone().arrayBuffer());
+  return { ...init, method, headers, ...(body !== undefined ? { body } : {}), signal: init?.signal ?? input.signal };
+}
+
+/**
+ * A genuinely direct application request, with the TUN safety boundary applied.
+ * Without TUN this is byte-for-byte the runtime fetch path. With a marker, all
+ * non-loopback requests enter the sealed DIRECT listener; an unavailable
+ * listener is an explicit failure, never a raw-dial fallback.
+ */
+export const directFetch: typeof fetch = async (input, init) => {
+  const url = fetchInputUrl(input);
+  if (isLoopbackUrl(url)) return fetch(input, init);
+  const bypass = activeTunDirectProxyUrl();
+  if (bypass) return fetchViaProxy(url, await proxyFetchInit(input, init), bypass);
+  if (tunCaptureRequiresDirectBypass()) throw new Error(TUN_DIRECT_UNAVAILABLE_MESSAGE);
+  return fetch(input, init);
+};
+
 /** fetch wrapper honoring proxy.url + includes/excludes matching. `egress` is
  *  the plugin-level answer folded by the host SDK (see {@link PluginEgressMode}). */
 export async function proxiedFetch(
@@ -388,7 +504,7 @@ export async function proxiedFetch(
   // model-scoped split did not select the proxy" — never a claim about the
   // machine's own IP. A proxy-bypass guarantee needs an explicit `fetchViaProxy`
   // or a scrubbed child, not a direct verdict.
-  return fetch(url, outbound);
+  return directFetch(url, outbound);
 }
 
 /**
@@ -398,8 +514,20 @@ export async function proxiedFetch(
  * the `proxy` option; Node's fetch cannot, so the request opens the proxy.
  */
 export async function fetchViaProxy(url: string, init: RequestInit, proxy: string): Promise<Response> {
-  if (isBunRuntime()) {
-    return fetch(url, { ...init, proxy } as RequestInit & { proxy: string });
+  const endpoint = resolveTunProxyEndpoint(proxy);
+  if (endpoint.mode === 'blocked') throw new Error(TUN_UPSTREAM_UNAVAILABLE_MESSAGE);
+  if (isBunRuntime() && !isSocksProxyUrl(endpoint.url)) {
+    return fetch(url, { ...init, proxy: endpoint.url } as RequestInit & { proxy: string });
   }
-  return nodeProxiedFetch(url, init, proxy);
+  return nodeProxiedFetch(url, init, endpoint.url);
+}
+
+/** True when the endpoint speaks SOCKS5 (either `socks5://` or remote-DNS `socks5h://`). */
+function isSocksProxyUrl(proxyUrl: string): boolean {
+  try {
+    const protocol = new URL(proxyUrl).protocol;
+    return protocol === 'socks5:' || protocol === 'socks5h:';
+  } catch {
+    return false;
+  }
 }

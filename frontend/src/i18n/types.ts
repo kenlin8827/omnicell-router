@@ -3528,6 +3528,19 @@ hiddenBadge: string;
     hint: string;
     port: string;
     portHint: string;
+    socksPort: string;
+    socksPortHint: string;
+    socksPortNote: string;
+    socksEnvNote: string;
+    forwardTcp: string;
+    forwardTcpRules: string;
+    forwardTcpProxy: string;
+    forwardTcpDirect: string;
+    forwardUdp: string;
+    forwardUdpReject: string;
+    forwardUdpProxy: string;
+    forwardUdpDirect: string;
+    forwardHint: string;
     ruleTable: string;
     ruleTableHint: string;
     /** Column labels of the rule table's head row (ADR-0018). */
@@ -3594,6 +3607,9 @@ hiddenBadge: string;
     caCardCopied: string;
     /** Installed-root DETECTION (read-only, on demand — never monitoring). */
     caInvDetect: string;
+    /** Config-card entry into the inventory dialog + its title. */
+    caInvOpen: string;
+    caInvDialogTitle: string;
     caInvHint: string;
     caInvSummary: string;
     caInvError: string;
@@ -3742,6 +3758,8 @@ hiddenBadge: string;
     auto: string;
     sysTitle: string;
     sysHint: string;
+    gpSocksLabel: string;
+    gpForwardSummary: string;
     sysStateOn: string;
     sysStateOff: string;
     sysStateExternal: string;
@@ -3785,10 +3803,15 @@ hiddenBadge: string;
     gpModeTunErrRestore: string;
     gpModeTunErrPort: string;
     gpModeTunErrStart: string;
+    gpModeTunErrStop: string;
     gpModeTunErrCore: string;
+    gpModeTunErrUdpEgress: string;
     gpModeTunIngressLabel: string;
     gpModeTunDirectLabel: string;
     gpModeTunEnableBtn: string;
+    gpModeTunInstallBtn: string;
+    gpModeTunInstallDone: string;
+    gpModeTunInstallFailed: string;
     gpModeUnavailableBadge: string;
     /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
      *  the state vocabulary without its own "system proxy" prefix. */

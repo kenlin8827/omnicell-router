@@ -82,6 +82,40 @@ describe('mihomo binary lookup', () => {
     });
     expect(result.ok).toBe(true);
     expect(fs.readFileSync(dest, 'utf8')).toBe('MZ-fake');
+    expect(result.extras).toBeUndefined();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('windows zip keeps wintun.dll beside the installed executable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-mihomo-zip-dll-'));
+    const dest = path.join(dir, 'mihomo.exe');
+    const zipped = zipSync({
+      'mihomo.exe': Buffer.from('MZ-fake'),
+      'wintun.dll': Buffer.from('WINTUN-DLL'),
+      'README.txt': Buffer.from('ignore me'),
+    });
+    const tag = 'v9.9.9';
+    const fetchImpl = (async (url: string) => {
+      if (String(url).includes('/releases/')) {
+        return new Response(JSON.stringify({
+          tag_name: tag,
+          assets: [{ name: mihomoAssetName('win32', 'x64', tag)!.name, browser_download_url: 'https://example.test/mihomo.zip' }],
+        }), { status: 200 });
+      }
+      return new Response(zipped, { status: 200 });
+    }) as typeof fetch;
+    const result = await installMihomoBinary({
+      destPath: dest,
+      version: '9.9.9',
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.extras).toEqual(['wintun.dll']);
+    expect(fs.readFileSync(dest, 'utf8')).toBe('MZ-fake');
+    expect(fs.readFileSync(path.join(dir, 'wintun.dll'), 'utf8')).toBe('WINTUN-DLL');
+    expect(fs.existsSync(path.join(dir, 'README.txt'))).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

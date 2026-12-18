@@ -9,6 +9,7 @@ import { setIngressProxyStatus } from '../../src/ingress-proxy/status.js';
 import {
   TUN_STATE_FILE,
   activeTunDirectProxyUrl,
+  activeTunUpstreamProxyUrl,
   checkTunAvailability,
   clearTunCaptureState,
   markTunCaptureActive,
@@ -17,12 +18,15 @@ import {
   resetTunPrivilegeCacheForTests,
   setTunAvailabilityForTests,
   setTunDirectProxyUrlForTests,
+  setTunUpstreamProxyUrlForTests,
+  resolveTunProxyEndpoint,
+  tunCaptureRequiresDirectBypass,
   writeTunCaptureState,
   type TunCaptureState,
 } from '../../src/ingress-proxy/global-tun.js';
 import {
   TunCaptureError,
-  clearTunCaptureOnIngressFailure,
+  quarantineTunCaptureOnIngressFailure,
   disableTunCapture,
   enableTunCapture,
   reconcileGlobalTunAtBoot,
@@ -65,7 +69,7 @@ function marker(over: Partial<TunCaptureState> = {}): TunCaptureState {
   };
 }
 
-function fakeCore(opts: { tunEverEnabled?: boolean; capturedLines?: string[] } = {}) {
+function fakeCore(opts: { tunEverEnabled?: boolean; failTunPatch?: boolean; capturedLines?: string[] } = {}) {
   let running = false;
   let tun = false;
   const spawned: Array<{ cmd: string; args: string[] }> = [];
@@ -85,6 +89,7 @@ function fakeCore(opts: { tunEverEnabled?: boolean; capturedLines?: string[] } =
       return new Response(null, { status: 204 });
     }
     if (url.endsWith('/configs') && method === 'PATCH') {
+      if (opts.failTunPatch) throw new Error('controller stalled');
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (typeof body?.tun?.enable === 'boolean') tun = body.tun.enable;
       return new Response(null, { status: 204 });
@@ -148,6 +153,8 @@ describe('global TUN capture state', () => {
     expect(() => writeTunCaptureState(marker({ directListenerName: 'a,b' }))).toThrow(/invalid/);
     expect(() => writeTunCaptureState(marker({ directListenerName: 'a\nb' }))).toThrow(/invalid/);
     expect(() => writeTunCaptureState(marker({ ingressPort: 0 }))).toThrow(/invalid/);
+    expect(() => writeTunCaptureState(marker({ upstreamPort: 14666 }))).toThrow(/invalid/);
+    expect(() => writeTunCaptureState(marker({ upstreamPort: INGRESS_PORT }))).toThrow(/invalid/);
 
     fs.writeFileSync(ingressProxyDataPath(TUN_STATE_FILE), '{"version":1,"platform":"x","setAt":"now"}', 'utf8');
     resetTunCaptureStateCacheForTests();
@@ -197,6 +204,18 @@ describe('checkTunAvailability', () => {
       privilegeCheck: () => false,
     })).toEqual({ available: false, reason: 'privilege-required' });
     expect(checkTunAvailability({
+      platform: 'win32',
+      resolveBinary: okBin,
+      privilegeCheck: () => true,
+      hasWintun: () => false,
+    })).toEqual({ available: false, reason: 'driver-missing' });
+    expect(checkTunAvailability({
+      platform: 'win32',
+      resolveBinary: okBin,
+      privilegeCheck: () => true,
+      hasWintun: () => true,
+    })).toEqual({ available: true });
+    expect(checkTunAvailability({
       platform: 'linux',
       hasTunDevice: () => true,
       resolveBinary: okBin,
@@ -208,14 +227,16 @@ describe('checkTunAvailability', () => {
 describe('activeTunDirectProxyUrl', () => {
   afterEach(() => {
     setTunDirectProxyUrlForTests(undefined);
+    setTunUpstreamProxyUrlForTests(undefined);
     clearTunCaptureState();
     resetTunCaptureStateCacheForTests();
     registerRuntimeConfigRef(undefined);
   });
 
-  test('uses the test override and otherwise derives the URL from the marker', () => {
+  test('keeps the bypass armed whenever a marker exists and fails closed without its secret', () => {
     setTunDirectProxyUrlForTests(null);
     expect(activeTunDirectProxyUrl()).toBeUndefined();
+    expect(tunCaptureRequiresDirectBypass()).toBe(false);
     setTunDirectProxyUrlForTests('http://ocr:pw@127.0.0.1:4666');
     expect(activeTunDirectProxyUrl()).toBe('http://ocr:pw@127.0.0.1:4666');
     setTunDirectProxyUrlForTests(undefined);
@@ -223,12 +244,47 @@ describe('activeTunDirectProxyUrl', () => {
     expect(activeTunDirectProxyUrl()).toBeUndefined();
     writeTunCaptureState(marker());
     registerRuntimeConfigRef({ proxy: baseProxy() } as any);
-    // A marker alone (boot window, dead core) must not route dials at the bypass port.
-    expect(activeTunDirectProxyUrl()).toBeUndefined();
+    // An orphan core may still own the routes before this process marks the
+    // runtime active. The marker alone must therefore keep the bypass armed.
+    expect(activeTunDirectProxyUrl()).toBe(mihomoDirectProxyEndpoint(14666, SECRET).url);
+    expect(activeTunUpstreamProxyUrl()).toBeUndefined();
+    expect(resolveTunProxyEndpoint('http://remote-proxy.test:8080')).toEqual({
+      mode: 'blocked',
+      reason: 'tun-upstream-unavailable',
+    });
     markTunCaptureActive(true);
     expect(activeTunDirectProxyUrl()).toBe(mihomoDirectProxyEndpoint(14666, SECRET).url);
     registerRuntimeConfigRef({ proxy: { ...baseProxy(), mihomo: { ...baseProxy().mihomo!, controllerSecret: '' } } } as any);
     expect(activeTunDirectProxyUrl()).toBeUndefined();
+    expect(tunCaptureRequiresDirectBypass()).toBe(true);
+  });
+
+  test('derives the sealed manual upstream endpoint and never rewrites loopback proxies', () => {
+    writeTunCaptureState(marker({ upstreamPort: 14667 }));
+    registerRuntimeConfigRef({
+      proxy: {
+        ...baseProxy(),
+        mode: 'manual',
+        url: 'socks5://user:pw@remote-proxy.test:1080',
+      },
+    } as any);
+    const upstream = activeTunUpstreamProxyUrl();
+    expect(upstream).toBe(mihomoDirectProxyEndpoint(14667, SECRET).url);
+    expect(resolveTunProxyEndpoint('socks5://user:pw@remote-proxy.test:1080')).toEqual({
+      mode: 'endpoint',
+      url: upstream,
+    });
+    expect(resolveTunProxyEndpoint('http://127.0.0.1:7890')).toEqual({
+      mode: 'endpoint',
+      url: 'http://127.0.0.1:7890',
+    });
+    registerRuntimeConfigRef({
+      proxy: { ...baseProxy(), mode: 'manual', url: 'http://other-proxy.test:8080' },
+    } as any);
+    expect(resolveTunProxyEndpoint('socks5://user:pw@remote-proxy.test:1080')).toEqual({
+      mode: 'blocked',
+      reason: 'tun-upstream-unavailable',
+    });
   });
 });
 
@@ -244,6 +300,10 @@ describe('global TUN controller', () => {
     setupRuntime();
     core = fakeCore();
     globalThis.fetch = core.fetchImpl;
+    // The no-core scenarios model a previous OCR-owned child that has really
+    // exited, not merely a controller that failed to answer.
+    fs.writeFileSync(path.join(workDir, 'mihomo.pid'), '99999999');
+    fs.writeFileSync(path.join(workDir, 'owner'), 'spawned');
     setMihomoSidecarDepsForTests({
       config: baseProxy(),
       workDir,
@@ -276,6 +336,8 @@ describe('global TUN controller', () => {
     expect(state.ingressPort).toBe(INGRESS_PORT);
     expect(state.directPort).toBeGreaterThan(0);
     expect(state.directPort).not.toBe(INGRESS_PORT);
+    expect(state.upstreamPort).toBeGreaterThan(0);
+    expect(state.upstreamPort).not.toBe(state.directPort);
     expect(state.directListenerName).toBe('ocr-direct');
     expect(readTunCaptureState()).toEqual(state);
     expect(core.spawned).toHaveLength(1);
@@ -283,10 +345,45 @@ describe('global TUN controller', () => {
     expect(doc.tun.enable).toBe(true);
     expect(doc.listeners[0].port).toBe(state.directPort);
     expect(doc.rules[0]).toBe('IN-NAME,ocr-direct,DIRECT');
-    expect(doc.rules[2]).toBe('IN-TYPE,TUN,OCR-INGRESS');
+    expect(doc.rules).toContain('AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS');
+    expect(doc.rules).toContain('AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS');
     expect(core.tunState()).toBe(true);
     expect(activeTunDirectProxyUrl()).toBe(mihomoDirectProxyEndpoint(state.directPort, SECRET).url);
     expect(JSON.stringify(core.killed)).not.toContain(SECRET);
+  });
+
+  test('manual remote egress is rendered behind the sealed upstream listener', async () => {
+    const manual: ProxyConfig = {
+      ...baseProxy(),
+      mode: 'manual',
+      url: 'https://alice:secret@remote-proxy.example:8443',
+    };
+    setupRuntime(manual);
+    const state = await enableTunCapture({ ingressPort: INGRESS_PORT, proxy: manual });
+    const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.listeners).toHaveLength(2);
+    expect(doc.listeners[1]).toMatchObject({
+      name: 'ocr-upstream',
+      type: 'mixed',
+      listen: '127.0.0.1',
+      port: state.upstreamPort,
+      udp: true,
+    });
+    expect(doc.proxies).toContainEqual({
+      name: 'OCR-UPSTREAM',
+      type: 'http',
+      server: 'remote-proxy.example',
+      port: 8443,
+      username: 'alice',
+      password: 'secret',
+      tls: true,
+      sni: 'remote-proxy.example',
+    });
+    expect(doc.rules[0]).toBe('IN-NAME,ocr-direct,DIRECT');
+    expect(doc.rules[1]).toBe('IN-NAME,ocr-upstream,OCR-UPSTREAM');
+    expect(doc.rules[2]).toBe('AND,((IN-TYPE,TUN),(DOMAIN,remote-proxy.example),(DST-PORT,8443)),DIRECT');
+    expect(doc.dns['fake-ip-filter']).toContain('remote-proxy.example');
+    expect(activeTunUpstreamProxyUrl()).toBe(mihomoDirectProxyEndpoint(state.upstreamPort!, SECRET).url);
   });
 
   test('enable refuses when ingress is not running or TUN is unavailable', async () => {
@@ -341,6 +438,41 @@ describe('global TUN controller', () => {
     expect(again).toEqual({ stopped: false, state: null });
   });
 
+  test('a live core with a failing controller is never mistaken for a stopped core', async () => {
+    const stalled = fakeCore({ failTunPatch: true });
+    globalThis.fetch = stalled.fetchImpl;
+    setMihomoSidecarDepsForTests({
+      config: baseProxy(),
+      workDir,
+      fetchImpl: stalled.fetchImpl,
+      spawnImpl: stalled.spawnImpl,
+      killTreeImpl: (pid) => {
+        stalled.killed.push(pid);
+        return true;
+      },
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      persistSecret: () => {},
+      readyTimeoutMs: 1000,
+      pollIntervalMs: 10,
+    });
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    await expect(disableTunCapture()).rejects.toMatchObject({ code: 'tun-stop-failed' });
+    expect(readTunCaptureState()).not.toBeNull();
+    expect(stalled.tunState()).toBe(true);
+  });
+
+  test('disable keeps the marker and reports an error when TUN cannot be disarmed', async () => {
+    writeTunCaptureState(marker());
+    fs.rmSync(path.join(workDir, 'mihomo.pid'), { force: true });
+    fs.rmSync(path.join(workDir, 'owner'), { force: true });
+    setupRuntime({
+      ...baseProxy(),
+      mihomo: { ...baseProxy().mihomo!, controllerSecret: '' },
+    });
+    await expect(disableTunCapture()).rejects.toMatchObject({ code: 'tun-stop-failed' });
+    expect(readTunCaptureState()).not.toBeNull();
+  });
+
   test('boot reconciliation clears an invalid marker but keeps a valid one', async () => {
     writeTunCaptureState(marker());
     setTunAvailabilityForTests({ available: false, reason: 'platform-unsupported' });
@@ -367,14 +499,27 @@ describe('global TUN controller', () => {
     expect(core.spawned).toHaveLength(1);
     expect(core.tunState()).toBe(true);
     expect(readTunCaptureState()).not.toBeNull();
+    expect(readTunCaptureState()?.upstreamPort).toBeGreaterThan(0);
     const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
     expect(doc.tun.enable).toBe(true);
     expect(doc.listeners[0].port).toBe(14666);
   });
 
-  test('ingress failure clears the marker', () => {
+  test('ingress failure clears the marker only after TUN is confirmed off', async () => {
     writeTunCaptureState(marker());
-    clearTunCaptureOnIngressFailure();
+    await quarantineTunCaptureOnIngressFailure();
     expect(readTunCaptureState()).toBeNull();
+  });
+
+  test('ingress failure keeps the marker when the core cannot be disarmed', async () => {
+    writeTunCaptureState(marker());
+    fs.rmSync(path.join(workDir, 'mihomo.pid'), { force: true });
+    fs.rmSync(path.join(workDir, 'owner'), { force: true });
+    setupRuntime({
+      ...baseProxy(),
+      mihomo: { ...baseProxy().mihomo!, controllerSecret: '' },
+    });
+    await quarantineTunCaptureOnIngressFailure();
+    expect(readTunCaptureState()).not.toBeNull();
   });
 });

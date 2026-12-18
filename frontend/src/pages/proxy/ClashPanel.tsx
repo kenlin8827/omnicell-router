@@ -2100,13 +2100,13 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                     tracks the core's state: a running core offers stop/restart and
                     refuses start — and the binary cannot be swapped under a live
                     process. */}
-                <div id="mihomo-core-card" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                <div id="mihomo-core-card" className="sub-card mihomo-core-card">
+                  <div className="mihomo-core-heading">
                     <div style={sectionTitle}>
                       <Cpu size={14} />
                       <span>{t('proxy.statusTitle')}</span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                    <div className="mihomo-core-badges">
                       {/* State reads as two pills first (colour = recognizability), with the
                           version / pid as plain metadata after them. */}
                       <span
@@ -2127,7 +2127,7 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                       {status?.pid ? <span>{t('proxy.pid')} {status.pid}</span> : null}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <div className="mihomo-core-summary">
                     <div>{t('proxy.coreHint')}</div>
                     <div>{status?.secretConfigured ? t('proxy.secretSet') : t('proxy.secretMissing')}</div>
                     {status?.error && (
@@ -2161,21 +2161,29 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                       />
                     </span>
                   </label>
-                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <button className="btn btn-sm btn-primary" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.alreadyRunning') : undefined} onClick={() => void runCore('start')}><Play size={13} /><span>{t('proxy.start')}</span></button>
-                    <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('stop')}><Square size={13} /><span>{t('proxy.stop')}</span></button>
-                    <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('restart')}><RefreshCw size={13} style={busy === 'restart' ? SPIN : undefined} /><span>{t('proxy.restart')}</span></button>
-                    <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.stopFirst') : undefined} onClick={() => void runCore('install')}>
-                      {coreRun && <Loader2 size={13} style={SPIN} />}
-                      <span>{installLabel()}</span>
-                    </button>
-                    {/* Pause / Resume / Restart / Cancel: the gateway sees the
-                        stop, the bytes already fetched stay staged, and the next
-                        attempt resumes from them (ADR-0022). Restart discards the
-                        staged part and fetches from byte zero. */}
-                    {mihomoTransferActions('mihomo:core')}
+                  <div className="mihomo-core-actions">
+                    <div className="mihomo-core-action-group">
+                      <button className="btn btn-sm btn-primary" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.alreadyRunning') : undefined} onClick={() => void runCore('start')}><Play size={13} /><span>{t('proxy.start')}</span></button>
+                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('stop')}><Square size={13} /><span>{t('proxy.stop')}</span></button>
+                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('restart')}><RefreshCw size={13} style={busy === 'restart' ? SPIN : undefined} /><span>{t('proxy.restart')}</span></button>
+                    </div>
+                    <div className="mihomo-core-action-group mihomo-core-binary-actions">
+                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.stopFirst') : undefined} onClick={() => void runCore('install')}>
+                        {coreRun && <Loader2 size={13} style={SPIN} />}
+                        <span>{installLabel()}</span>
+                      </button>
+                      {/* Pause / Resume / Restart / Cancel: the gateway sees the
+                          stop, the bytes already fetched stay staged, and the next
+                          attempt resumes from them (ADR-0022). Restart discards the
+                          staged part and fetches from byte zero. */}
+                      {mihomoTransferActions('mihomo:core')}
+                    </div>
                   </div>
                 </div>
+                {/* Traffic policy and node selection are sibling decisions. On a
+                    wide pane they sit side by side; the grid falls back to one
+                    column before either control group becomes cramped. */}
+                <div className="mihomo-general-grid">
                 {/* Outbound mode + listening ports. `direct` is the quick kill switch
                     that keeps the core (and its subscription updates) alive while
                     traffic bypasses the tunnel; `rule` applies the generated MATCH
@@ -2183,27 +2191,30 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                     controller, so switching never restarts the core — the ports are
                     baked into the generated config instead, which is why they are
                     editable only while the core is stopped. */}
-                <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div className="sub-card mihomo-settings-card">
                   <div style={sectionTitle}>
                     <ArrowLeftRight size={14} />
                     <span>{t('proxy.outboundSection')}</span>
                   </div>
-                  <SegGroup
-                    value={mihomo.routingMode ?? 'rule'}
-                    onChange={v => void changeRoutingMode(v as MihomoRoutingMode)}
-                    options={[
-                      { value: 'rule', label: t('proxy.routingRule') },
-                      { value: 'global', label: t('proxy.routingGlobal') },
-                      { value: 'direct', label: t('proxy.routingDirect') },
-                    ]}
-                  />
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.routingHint')}</div>
-                  {coreReady && !routingPending && status?.liveRoutingMode && status.liveRoutingMode !== (mihomo.routingMode ?? 'rule') && (
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                      {t('proxy.routingLiveMismatch', { live: t(`proxy.routing${status.liveRoutingMode === 'rule' ? 'Rule' : status.liveRoutingMode === 'global' ? 'Global' : 'Direct'}`) })}
-                    </div>
-                  )}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', borderTop: '1px solid var(--divider)', paddingTop: '12px' }}>
+                  <div className="mihomo-setting-block">
+                    <label style={fieldLabel}>{t('proxy.routingModeLabel')}</label>
+                    <SegGroup
+                      value={mihomo.routingMode ?? 'rule'}
+                      onChange={v => void changeRoutingMode(v as MihomoRoutingMode)}
+                      options={[
+                        { value: 'rule', label: t('proxy.routingRule') },
+                        { value: 'global', label: t('proxy.routingGlobal') },
+                        { value: 'direct', label: t('proxy.routingDirect') },
+                      ]}
+                    />
+                    <div className="mihomo-setting-hint">{t('proxy.routingHint')}</div>
+                    {coreReady && !routingPending && status?.liveRoutingMode && status.liveRoutingMode !== (mihomo.routingMode ?? 'rule') && (
+                      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+                        {t('proxy.routingLiveMismatch', { live: t(`proxy.routing${status.liveRoutingMode === 'rule' ? 'Rule' : status.liveRoutingMode === 'global' ? 'Global' : 'Direct'}`) })}
+                      </div>
+                    )}
+                  </div>
+                  <div className="mihomo-port-grid">
                     <div>
                       <label style={fieldLabel}>{t('proxy.mixedPort')}</label>
                       <input
@@ -2232,21 +2243,24 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                 {/* Who picks the node. Applied by the generated config, so unlike
                     the outbound mode this one takes a save (and a core restart);
                     `url-test`/`fallback` also disable the console's own picker. */}
-                <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div className="sub-card mihomo-settings-card">
                   <div style={sectionTitle}>
                     <Network size={14} />
-                    <span>{t('proxy.groupTypeLabel')}</span>
+                    <span>{t('proxy.tabNodes')}</span>
                   </div>
-                  <SegGroup
-                    value={mihomo.groupType ?? 'select'}
-                    onChange={v => patchMihomo({ groupType: v as MihomoGroupType })}
-                    options={[
-                      { value: 'select', label: t('proxy.groupSelect') },
-                      { value: 'url-test', label: t('proxy.groupUrlTest') },
-                      { value: 'fallback', label: t('proxy.groupFallback') },
-                    ]}
-                  />
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.groupHint')}</div>
+                  <div className="mihomo-setting-block">
+                    <label style={fieldLabel}>{t('proxy.groupTypeLabel')}</label>
+                    <SegGroup
+                      value={mihomo.groupType ?? 'select'}
+                      onChange={v => patchMihomo({ groupType: v as MihomoGroupType })}
+                      options={[
+                        { value: 'select', label: t('proxy.groupSelect') },
+                        { value: 'url-test', label: t('proxy.groupUrlTest') },
+                        { value: 'fallback', label: t('proxy.groupFallback') },
+                      ]}
+                    />
+                    <div className="mihomo-setting-hint">{t('proxy.groupHint')}</div>
+                  </div>
                   {(mihomo.groupType ?? 'select') !== 'select' && (
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                       <div>
@@ -2282,9 +2296,9 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                       automatic group's own url-test uses this same URL, and the
                       generated provider health-check carries it too. That makes
                       it a basic setting, not a nodes-table filter. */}
-                  <div>
+                  <div className="mihomo-probe-setting">
                     <label style={fieldLabel}>{t('proxy.nodeTestUrl')}</label>
-                    <div style={{ display: 'flex', gap: '6px' }}>
+                    <div className="mihomo-probe-field">
                       <input
                         className="input"
                         style={{ flex: 1 }}
@@ -2311,6 +2325,7 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                     </div>
                   </div>
                 </div>
+                </div>
                 {/* Geo databases: GEOIP / GEOSITE rules read them from the core's
                     work dir. The core never updates them on its own — a failed
                     self-download kills it — and both the rule save and the core
@@ -2318,7 +2333,7 @@ export const ClashPanel: React.FC<{ mode?: ProxyMode }> = ({ mode: modeProp }) =
                     operator's explicit action on one of two routes, mirroring the
                     endpoint probe: the machine's own network (OS system proxy,
                     bypass list honoured) or the Clash node. */}
-                <div id="mihomo-geo-card" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <div id="mihomo-geo-card" className="sub-card mihomo-geo-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <div style={sectionTitle}>
                       <Database size={14} />

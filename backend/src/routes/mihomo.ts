@@ -8,17 +8,24 @@
  */
 import crypto from 'node:crypto';
 import net from 'node:net';
+import path from 'node:path';
 import type { ServerResponse } from 'node:http';
 import tls from 'node:tls';
 import type { FastifyInstance } from 'fastify';
 import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig } from '../config/index.js';
 import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
-import { clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
+import { checkTunAvailability, clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
 import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
-import { installMihomoBinary } from '../egress-proxy/mihomo-binary.js';
+import {
+  defaultMihomoBinaryPath,
+  installMihomoBinary,
+  resolveMihomoBinary,
+  type InstallMihomoResult,
+} from '../egress-proxy/mihomo-binary.js';
+import { findWintunDll, installWintunDriver, type InstallWintunResult } from '../egress-proxy/wintun-driver.js';
 import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
 import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchFor, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
 import { clearMihomoCoreLogs, mihomoCoreLogsSince } from '../egress-proxy/mihomo-logs.js';
@@ -38,7 +45,7 @@ import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
  * Asset transfers the gateway is running right now, keyed by transfer id (`core`,
- * `geo:machine`, `geo:node`). The console needs an explicit stop because a
+ * `tun`, `geo:machine`, `geo:node`). The console needs an explicit stop because a
  * walk-away is INVISIBLE here: measured on Bun 1.3.14, a client that abandons a
  * hijacked NDJSON response fires no `close` on the request, the response or the
  * socket until the response ends, and a queued write callback never runs. So
@@ -47,8 +54,9 @@ import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
  */
 const liveTransfers = new Map<string, AbortController>();
 
-/** NDJSON streams: one core install, one geo sync per egress route. */
+/** NDJSON streams: one core install, one TUN runtime install, one geo sync per egress route. */
 const CORE_TRANSFER = 'core';
+const TUN_TRANSFER = 'tun';
 const geoTransferId = (route: 'machine' | 'node'): string => `geo:${route}`;
 
 /**
@@ -353,6 +361,90 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       const aborted = t.signal.aborted;
       const message = err instanceof Error ? err.message : String(err);
       t.send({ type: 'result', status: 'error', ok: false, code: aborted ? 'download-aborted' : 'install-failed', error: aborted ? 'download cancelled' : message });
+    }
+    t.finish();
+  });
+
+  // Console-side installer for the TUN capture runtime: fills whichever piece
+  // `checkTunAvailability` reports missing so the operator never has to place
+  // files by hand. MetaCubeX release archives carry only mihomo.exe, so the
+  // Windows driver comes from the official Wintun archive (pinned SHA-256) and
+  // lands beside the core executable. Same NDJSON shape and cancel registry as
+  // the core install.
+  app.post('/api/admin/proxy/tun/install', async (req, reply) => {
+    const restart = (req.body as { restart?: unknown } | null)?.restart === true;
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+    const t = startAssetTransfer(raw, TUN_TRANSFER);
+    let lastSent = 0;
+    const progress = (asset: string) => (downloaded: number, total: number) => {
+      const now = Date.now();
+      if (now - lastSent < 100 && downloaded !== total) return;
+      lastSent = now;
+      t.send({ type: 'progress', stage: 'download', asset, downloaded, total });
+    };
+    const fail = (code: string, error: string, extra: Record<string, unknown> = {}) => {
+      t.send({ type: 'result', status: 'error', ok: false, code, error, ...extra });
+      t.finish();
+    };
+    const platform = process.platform;
+    if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
+      fail('platform-unsupported', `TUN capture is not supported on ${platform}`);
+      return;
+    }
+    try {
+      const proxy = currentProxy();
+      const configured = (proxy.mihomo?.binaryPath || '').trim();
+      let binaryPath = resolveMihomoBinary(configured).path;
+      let core: InstallMihomoResult | undefined;
+      if (!binaryPath) {
+        const destPath = configured ? path.resolve(configured) : defaultMihomoBinaryPath(platform);
+        core = await installMihomoBinary({
+          destPath,
+          ...(restart ? { restart: true } : {}),
+          signal: t.signal,
+          onProgress: progress('mihomo'),
+        });
+        if (!core.ok) {
+          fail(core.code ?? 'install-failed', core.error || 'could not install the Clash core', { core });
+          return;
+        }
+        binaryPath = core.path ?? destPath;
+      }
+      let driver: InstallWintunResult | undefined;
+      if (platform === 'win32' && !findWintunDll(binaryPath)) {
+        driver = await installWintunDriver({
+          binaryPath,
+          ...(restart ? { restart: true } : {}),
+          signal: t.signal,
+          onProgress: progress('wintun.dll'),
+        });
+        if (!driver.ok) {
+          fail(driver.code ?? 'install-failed', driver.error || 'could not install the Wintun driver', { core, driver });
+          return;
+        }
+      }
+      const availability = checkTunAvailability();
+      t.send({
+        type: 'result',
+        status: 'ok',
+        ok: true,
+        ...(core ? { core } : {}),
+        ...(driver ? { driver } : {}),
+        available: availability.available,
+        ...(availability.reason ? { reason: availability.reason } : {}),
+      });
+    } catch (err) {
+      const aborted = t.signal.aborted;
+      const message = err instanceof Error ? err.message : String(err);
+      t.send({
+        type: 'result',
+        status: 'error',
+        ok: false,
+        code: aborted ? 'download-aborted' : 'install-failed',
+        error: aborted ? 'download cancelled' : message,
+      });
     }
     t.finish();
   });

@@ -6,8 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { createIngressProxyServer } from '../../src/ingress-proxy/server.js';
-import { currentInterceptPosture, currentRules, resolveDialEgress, isEgressProxyEnabled, isProxyRouted, ruleDecision, setBootRules } from '../../src/ingress-proxy/egress.js';
-import { setTunDirectProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
+import { currentInterceptPosture, currentRules, resolveConnectEgress, resolveDialEgress, resolveUdpEgress, isEgressProxyEnabled, isProxyRouted, ruleDecision, setBootRules, setBootForward } from '../../src/ingress-proxy/egress.js';
+import { setTunDirectProxyUrlForTests, setTunUpstreamProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
 import { lintRules, RULE_WARNING_CODES, resolveHost, type ResolveOptions } from '../../src/ingress-proxy/rules.js';
 import { commitGateways, listClaimedEgress, removeGateway, stageGateway } from '../../src/plugins/gateways.js';
 import type { ClientGatewayPlugin } from '../../src/plugins/types.js';
@@ -635,8 +635,49 @@ describe('a proxy route with no outbound proxy is refused, never dialed direct',
         via: 'direct',
         bypassUrl: 'http://ocr:digest@127.0.0.1:4666',
       });
+      assert.deepEqual(resolveDialEgress('localhost'), { via: 'direct' });
+      assert.deepEqual(resolveConnectEgress('127.0.0.1'), { via: 'direct' });
     } finally {
       setTunDirectProxyUrlForTests(undefined);
+      initProxyConfig(undefined);
+      setBootRules(prevRules, prevPosture);
+    }
+  });
+
+  it('remote manual TCP and UDP egress use the sealed upstream listener or fail closed', () => {
+    const prevRules = currentRules();
+    const prevPosture = currentInterceptPosture();
+    setBootRules([{ match: '*', ingress: 'passthrough', egress: 'proxy' }], 'claims');
+    setBootForward({ tcp: 'rules', udp: 'proxy' });
+    initProxyConfig({
+      enabled: true,
+      mode: 'manual',
+      url: 'socks5://user:pw@remote-proxy.test:1080',
+    } as never);
+    setTunDirectProxyUrlForTests('http://ocr:digest@127.0.0.1:4666');
+    setTunUpstreamProxyUrlForTests('http://ocr:digest@127.0.0.1:4667');
+    try {
+      assert.deepEqual(resolveDialEgress('proxied-under-tun.test'), {
+        via: 'proxy',
+        url: 'http://ocr:digest@127.0.0.1:4667',
+      });
+      assert.deepEqual(resolveUdpEgress(), {
+        via: 'proxy',
+        url: 'socks5://ocr:digest@127.0.0.1:4667',
+      });
+      setTunUpstreamProxyUrlForTests(null);
+      assert.deepEqual(resolveDialEgress('proxied-under-tun.test'), {
+        via: 'blocked',
+        reason: 'tun-upstream-unavailable',
+      });
+      assert.deepEqual(resolveUdpEgress(), {
+        via: 'blocked',
+        reason: 'tun-upstream-unavailable',
+      });
+    } finally {
+      setTunDirectProxyUrlForTests(undefined);
+      setTunUpstreamProxyUrlForTests(undefined);
+      setBootForward({ tcp: 'rules', udp: 'reject' });
       initProxyConfig(undefined);
       setBootRules(prevRules, prevPosture);
     }

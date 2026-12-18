@@ -29,6 +29,7 @@ import path from 'node:path';
 import { getEnvRootDir } from '../config/env.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import { loadConfig, saveConfig } from '../config/index.js';
+import { getRuntimeConfigRef } from '../config/runtime.js';
 import {
   DEFAULT_MIHOMO_CONTROLLER_PORT,
   DEFAULT_MIHOMO_GROUP,
@@ -37,6 +38,7 @@ import {
 import type { ProxyConfig } from '../config/types.js';
 import { restoreRetiredClashProxy } from '../ingress-proxy/global-proxy.js';
 import { markTunCaptureActive, readTunCaptureState, tunRenderInputFor, type TunCaptureState } from '../ingress-proxy/global-tun.js';
+import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
 import { initProxyConfig } from '../utils/proxy.js';
 import { resolveMihomoBinary } from './mihomo-binary.js';
@@ -289,6 +291,20 @@ function writeGeneratedConfig(
   tun: TunCaptureState | null,
 ): { yamlPath: string; summary: string; changed: boolean } {
   const { mixed, controller, group } = portsOf(proxy);
+  let tunExtra: {
+    socksPort: number;
+    udpForward: 'reject' | 'proxy' | 'direct';
+    upstreamUrl?: string;
+  } | undefined;
+  if (tun) {
+    const fp = getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy;
+    const manualUrl = proxy.enabled === true && proxy.mode !== 'mihomo' ? (proxy.url || '').trim() : '';
+    tunExtra = {
+      socksPort: fp?.socksPort ?? resolveIngressSocksPort(undefined, fp?.port),
+      udpForward: fp?.forward?.udp ?? 'reject',
+      ...(manualUrl ? { upstreamUrl: manualUrl } : {}),
+    };
+  }
   const rendered = renderMihomoConfig({
     mixedPort: mixed,
     controllerPort: controller,
@@ -302,7 +318,7 @@ function writeGeneratedConfig(
     rules: proxy.mihomo?.rules ?? [],
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
-    ...(tun ? { tun: tunRenderInputFor(tun) } : {}),
+    ...(tun && tunExtra ? { tun: { ...tunRenderInputFor(tun), ...tunExtra } } : {}),
   });
   fs.mkdirSync(path.join(dir, 'providers'), { recursive: true });
   const yamlPath = path.join(dir, 'config.yaml');
@@ -488,8 +504,23 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   const { mixed, controller } = portsOf(proxy);
   if (mixed === controller) return fail('port-collision', 'Clash mixedPort and controllerPort must differ');
   if (tunState) {
-    markTunCaptureActive(false);
-    const ports = [mixed, controller, tunState.ingressPort, tunState.directPort];
+    // Do NOT disarm the bypass here. During a reload the old core may still
+    // own the OS routes; a raw fallback in that window is precisely the loop
+    // this listener exists to prevent. The marker keeps dials on the sealed
+    // listener until the core is confirmed stopped / TUN is confirmed off.
+    const fp = getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy;
+    // The SOCKS5 outlet is always rendered for TUN (raw non-80/443 TCP needs it
+    // even when UDP is rejected), so its port always participates in the
+    // collision check — not only when UDP forwarding is on.
+    const tunSocksPort = fp?.socksPort ?? resolveIngressSocksPort(undefined, fp?.port);
+    const ports = [
+      mixed,
+      controller,
+      tunState.ingressPort,
+      tunState.directPort,
+      ...(tunState.upstreamPort !== undefined ? [tunState.upstreamPort] : []),
+      tunSocksPort,
+    ];
     if (new Set(ports).size !== ports.length) {
       return fail('tun-failed', 'Clash TUN capture ports must differ from the mixed and controller ports');
     }
@@ -804,6 +835,21 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
     error: lastError.error,
     code: lastError.code,
   }));
+}
+
+/**
+ * Positive proof that a previously OCR-spawned core is gone. A failed HTTP
+ * probe alone is NOT such proof: a live core with a wrong secret, a stalled
+ * controller or a firewall error answers exactly the same way. Only a stale
+ * spawned-owner PID plus no live controller satisfies the fail-closed contract.
+ */
+export async function confirmSpawnedMihomoCoreStopped(extra?: MihomoSidecarDeps): Promise<boolean> {
+  const deps = merged(extra);
+  const dir = mihomoWorkDir(deps);
+  const recorded = readPid(path.join(dir, 'mihomo.pid'));
+  if (ownerOf(dir) !== 'spawned' || recorded == null || pidAlive(recorded)) return false;
+  const status = await getMihomoStatus(deps);
+  return !status.running && !status.managed && !status.adopted && status.pid === null;
 }
 
 export function startMihomoSidecar(extra?: MihomoSidecarDeps): Promise<MihomoOpResult> {

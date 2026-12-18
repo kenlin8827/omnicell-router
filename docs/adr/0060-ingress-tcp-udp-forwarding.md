@@ -1,0 +1,109 @@
+# ADR-0060 — Raw TCP / UDP Forwarding Through the Ingress Proxy (SOCKS5 Inlet + Forward Switches)
+
+- Status: Accepted (implemented)
+- Date: 2026-12-17
+- Extends: ADR-0018 (ingress-proxy rule table), ADR-0022 (mihomo outbound core), ADR-0008 (loopback/no-auth ingress contract).
+
+## Context
+
+The ingress proxy was an HTTP proxy listener: it carried HTTP/1.x, HTTP/2 and CONNECT-tunnelled HTTPS. The two machine-wide capture modes — OS system proxy and TUN capture — could therefore only deliver HTTP(S) traffic into the rule table. Raw TCP (SSH, databases, IMAP) and UDP (QUIC, DNS-over-UDP, games/voice) had no path through the same policy: system-proxy mode never set the OS SOCKS proxy, and TUN mode routed every TCP flow into the HTTP listener (which cannot parse non-HTTP bytes) and simply REJECTed captured UDP.
+
+Requirement: **both capture modes must forward TCP and UDP to the outbound proxy, gated by configurable switches**, while HTTP/HTTPS continues to follow the ordered rule table (MITM vs blind tunnel) as before.
+
+## Decision
+
+### 1. A loopback SOCKS5 inlet shares the rules and egress policy
+
+`ingressProxy.socksPort` (default **4556**, restart-gated like `port`) starts a loopback-only, no-auth SOCKS5 listener (`ingress-proxy/socks.ts`) in the same process as the HTTP ingress:
+
+- **CONNECT** (RFC 1928) and **UDP ASSOCIATE** are supported. BIND is refused (`0x07`), unsupported address types are refused (`0x08`), and UDP FRAG datagrams are rejected rather than reassembled.
+- It calls the **same** admission gate (`isRuleRejected`) and egress resolvers (`resolveConnectEgress` / `resolveUdpEgress`) as the HTTP ingress, so there is one policy point, not two.
+- Loopback-only binding follows the existing no-credential ingress contract: `host` must stay a literal loopback address; non-loopback binds are refused at start.
+
+### 2. `ingressProxy.forward.{tcp,udp}` switches
+
+New config section:
+
+```yaml
+ingressProxy:
+  socksPort: 4556          # default; must differ from port
+  forward:
+    tcp: rules             # rules (default) | proxy | direct
+    udp: reject            # reject (default) | proxy | direct
+```
+
+- `forward.tcp = rules` follows the ordered rule table per host (unmatched hosts stay direct). `proxy` forces the outbound proxy and **refuses** (`blocked`, SOCKS5 `0x03`) when no outbound endpoint is configured. `direct` forces a direct dial. Loopback targets are always direct, and `reject` rules always win over the switch.
+- `forward.udp = reject` refuses UDP ASSOCIATE (`0x07`) so QUIC falls back to TCP. `direct` relays datagrams straight out. `proxy` relays through the UDP-capable outbound endpoint; when none exists it refuses, never silently dropping or leaking direct.
+- **UDP requires a UDP-capable outbound proxy.** `proxy.mode=mihomo` (mixed port, credentials derived from the controller secret) or `proxy.mode=manual` with `proxy.enabled=true` and a `socks5://` URL only. HTTP/HTTPS proxies cannot carry datagrams. `saveConfig` / `saveRawConfig` reject `forward.udp=proxy` without such an endpoint with an explicit error; unknown switch values fall back to the defaults (`rules` / `reject`).
+- `forward` and `socksPort` are read from the live runtime config per request, so switching them hot-applies on save (the port bind itself is restart-gated).
+
+### 3. Outbound dialer supports SOCKS5 and HTTPS proxies
+
+`egress.ts` (`parseProxy` / `openViaProxy`) now accepts `socks5://` / `socks5h://` in addition to `http://` and `https://`:
+
+- SOCKS5 outbound: greeting, optional RFC 1929 username/password auth, CONNECT. `socks5UdpAssociate` opens the upstream UDP relay and wraps/unwraps RFC 1928 UDP headers.
+- `https://` proxies: TLS to the proxy itself (`servername` omitted for IP literals) then HTTP CONNECT.
+- `socks5-wire.ts` is shared by the outbound dialer and the inbound SOCKS5 listener so address encoding/decoding exists once.
+
+### 4. System-proxy mode also points the OS SOCKS setting at the inlet
+
+While owning the machine proxy, the OS snapshot/restore now covers SOCKS in addition to HTTP(S):
+
+- Windows WinINET: `ProxyServer` = `http=<target>;https=<target>;socks=<socksServer>`.
+- macOS `networksetup`: `-setsocksfirewallproxy <service> <host> <port>` (restored or switched off on disable).
+- GNOME `gsettings`: `org.gnome.system.proxy socks.host/socks.port`.
+- Snapshots predating the field restore only what they recorded. Re-enabling while already owning the same target re-asserts the pointer idempotently (keeping the pre-OCR payload) so a moved `socksPort` lands. The status payload exposes `socksServer` and the forward switches.
+
+### 5. TUN capture: sealed mixed direct listener + TUN rules for TCP and UDP
+
+The generated mihomo config for TUN capture gains:
+
+- A **sealed loopback `mixed` listener** (`ocr-direct`, `udp: true`, credentials derived from the controller secret via `mihomoAuthParts`) with the first rule `IN-NAME,ocr-direct,DIRECT`. It is the gateway's own direct-egress bypass for **both** transports: HTTP CONNECT for TCP, SOCKS5 UDP ASSOCIATE for UDP. A raw direct TCP dial or raw `udp.send` from this process under TUN would otherwise be captured and routed back into the ingress proxy (a loop); the mixed listener exits DIRECT outside TUN.
+- A **SOCKS5 outbound** `OCR-SOCKS` pointing at `127.0.0.1:<ingressProxy.socksPort>` (`udp: true`), included in the port-collision check with `mixedPort`, `controllerPort`, `ingressPort` and `directPort`.
+- Rules, in order (when the SOCKS5 outbound is present):
+  1. `IN-NAME,ocr-direct,DIRECT`
+  2. `AND,((NETWORK,UDP),(IN-TYPE,TUN)),OCR-SOCKS` when `forward.udp !== reject`, otherwise `...,REJECT`
+  3. `AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS`
+  4. `AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS`
+  5. `AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS`
+
+HTTP/HTTPS TCP still enters the decrypting HTTP ingress (rule table decides MITM vs blind tunnel). Other TCP ports are raw TCP and go to the SOCKS5 inlet under `forward.tcp`. Captured UDP goes to the SOCKS5 inlet under `forward.udp` (or is rejected). `IN-TYPE,TUN` keeps the OCR proxy's own mixed-port traffic out of these rules. Direct renders without `socksPort` (older callers/tests) keep the previous three-rule shape with UDP rejected.
+
+## Consequences
+
+- Raw TCP and UDP now traverse the same ordered admission/egress policy in both system-proxy and TUN modes, with explicit switches per transport.
+- The SOCKS5 inlet carries no credential and listens on loopback only, consistent with the HTTP ingress. It must never be widened.
+- `forward.udp=proxy` without a SOCKS5/mihomo outbound fails at config-save time rather than failing per packet.
+- Under active TUN, direct UDP is relayed via the sealed mixed listener instead of a raw socket, avoiding a capture loop.
+- Non-HTTP TCP addressed to ports 80/443 still enters the HTTP ingress (which peeks TLS/HTTP and blind-tunnels when appropriate).
+
+## Revision (2026-12-18) — sealed upstream bypass and fail-closed ownership
+
+A loopback-address exclusion alone does not prevent a TUN loop. With `proxy.mode=manual`, the gateway's first hop to a **remote** HTTP/HTTPS/SOCKS5 proxy leaves through the physical default route, is captured by TUN again, and can be routed back to the same ingress and proxy indefinitely. A global `DST-PORT` exclusion is not a valid fix: it would also exempt unrelated customer traffic that happens to use the same remote port.
+
+- **Two core-owned sealed listeners.** `ocr-direct` remains the DIRECT bypass. TUN state now also allocates `upstreamPort` for `ocr-upstream`, whose `IN-NAME,ocr-upstream,OCR-UPSTREAM` rule follows the DIRECT rule. For a non-loopback manual `proxy.url`, the core renders `OCR-UPSTREAM` as the actual remote HTTP/HTTPS/SOCKS5 outbound (`tls`/`sni` for HTTPS; `udp: true` for SOCKS5). The gateway connects only to the authenticated loopback listener; mihomo, protected by its own `auto-detect-interface`, dials the remote proxy and final destination. This covers TCP CONNECT and SOCKS5 UDP without hand-nesting a UDP relay in the gateway.
+- **Rule order is safety-critical.** Sealed DIRECT and UPSTREAM rules come first. An exact `(IN-TYPE,TUN + proxy host/IP + proxy port) -> DIRECT` rule is only a last-resort stray-dial guard; UDP, TCP 80/443 and the remaining-TCP rules come after it. Generated TUN config also excludes `127.0.0.0/8` and `::1/128` and adds a manual proxy hostname to `dns.fake-ip-filter`, so an exempt direct dial cannot receive a fake IP. No private-network, LAN, interface-name or global listener-port exclusion is added.
+- **All gateway egress uses the same decision.** Non-loopback DIRECT TCP/UDP uses `ocr-direct`; the currently configured remote manual proxy's first hop is rewritten to `ocr-upstream` (an unrelated explicit proxy is refused, never silently sent to the wrong outbound); literal loopback URLs stay direct. This applies to h1/h2, CONNECT, SOCKS5, UDP and Bun/Node `fetch`, including infrastructure/catalog/plugin requests. The rewrite is also enforced inside `openViaProxy`, not only by its callers.
+- **The persisted marker, not a volatile runtime boolean, is the safety boundary.** Whenever `tun.json` exists, an orphan or reloading core may still own the OS routes. A missing listener, controller secret or endpoint therefore returns `tun-direct-unavailable` / `tun-upstream-unavailable`; it never falls back to a raw direct dial. Reconcile no longer clears the runtime-active flag before reload.
+- **Ownership is cleared only after capture is confirmed off.** Disable, failed activation/resume, boot reconciliation and ingress-start failure may clear the marker only after the controller accepts `tun.enable=false`, or a previously spawned core is positively confirmed stopped (stale owned PID plus no live controller). A failed health probe alone is not proof of process exit. Otherwise they keep the marker and fail closed; an explicit disable reports `tun-stop-failed`. This also applies to an operator-owned core that cannot be disarmed.
+- **Legacy markers upgrade explicitly.** `upstreamPort` is optional only for reading old state. Enable/resume allocates it and forces the active core through reload/restart instead of mistaking the upgraded marker for an already-listening runtime.
+
+## Revision (2026-12-17) — gateway egress SOCKS5 + TUN completeness
+
+- **Gateway's own outbound fetches accept SOCKS5 too.** `globalProxyEndpoint` now validates `socks5://` / `socks5h://` alongside `http(s)://`, so `proxy.mode=manual` with a SOCKS5 URL applies to `proxiedFetch` / `fetchViaProxy` as well as the ingress dialer. Bun's native fetch `proxy` option is HTTP-only here, so SOCKS5 endpoints route through `nodeProxiedFetch` on **both** Node and Bun: HTTP targets open a SOCKS5 CONNECT tunnel and send origin-form HTTP/1.1 (absolute-form only for HTTP proxies), HTTPS targets reuse `openViaProxy` + TLS. Display origins are derived as `scheme://host[:port]` because WHATWG `URL.origin` is `"null"` for SOCKS schemes; credentials stay only in the dialable `url`.
+- **TUN IPv6 capture.** TUN-generated configs set top-level `ipv6: true`, DNS `ipv6: true` and `fake-ip-range6: fc00::/18`; the existing `IN-TYPE,TUN` rules are address-family agnostic, so IPv6 TCP/UDP now share the same ingress/SOCKS routing instead of leaking outside the tunnel. Non-TUN configs keep the historical `ipv6: false`.
+- **TUN DNS hijack covers DNS-over-TCP.** `dns-hijack` is `['any:53', 'tcp://any:53']`.
+- **Windows `wintun.dll`.** The binary installer keeps a `wintun.dll` entry from the release zip next to `mihomo.exe` (other entries still ignored; `InstallMihomoResult.extras` names what was installed). `checkTunAvailability` reports `driver-missing` after privilege passes when `wintun.dll` is absent from the binary directory, System32 and PATH.
+- **Console TUN runtime installer.** `POST /api/admin/proxy/tun/install` (NDJSON, transfer id `tun`) installs whatever `checkTunAvailability` reports missing so the operator never places files by hand: the core binary when `binary-missing` (honoring a configured `proxy.mihomo.binaryPath`), and on Windows the driver when `driver-missing` (MetaCubeX archives carry only `mihomo.exe`). The Wintun 0.14.1 archive is fetched from wintun.net with a pinned SHA-256, unpacked for the host architecture and written atomically beside the core. On Linux `/dev/net/tun` and elevation remain manual; the console offers the install action only where it can fix the refusal.
+- **Always check the SOCKS outlet port under TUN.** The sidecar renderer always supplies `socksPort` and mihomo always emits `OCR-SOCKS` (raw non-80/443 TCP needs it even when `forward.udp=reject`), so `socksPort` now always joins the TUN port-collision check instead of only when UDP forwarding is on.
+- **TUN enable re-checks UDP-capable egress.** `enableTunCapture` throws `udp-egress-missing` (HTTP 409, its own localized console message) when `forward.udp=proxy` has no mihomo mixed port / `socks5://` manual endpoint, covering hand-edited configs that skipped save-time validation.
+
+### 修订（2026-12-17）— 网关自身出站 SOCKS5 + TUN 完整性
+
+- **网关自身的出站请求也支持 SOCKS5。** `globalProxyEndpoint` 在 `http(s)://` 之外接受 `socks5://` / `socks5h://`，因此 `proxy.mode=manual` 的 SOCKS5 URL 同样作用于 `proxiedFetch` / `fetchViaProxy`，不再只限于入站拨号。Bun 原生 fetch 的 `proxy` 选项在这里只支持 HTTP 代理，所以 SOCKS5 端点无论 Node 还是 Bun 都走 `nodeProxiedFetch`：HTTP 目标先 SOCKS5 CONNECT 再发 origin-form HTTP/1.1（仅 HTTP 代理用 absolute-form），HTTPS 目标复用 `openViaProxy` + TLS。展示用 origin 用 `scheme://host[:port]` 推导（WHATWG `URL.origin` 对 SOCKS 方案返回 `"null"`）；凭据只留在可拨号的 `url` 中。
+- **TUN 补齐 IPv6 捕获。** 生成配置在 TUN 时设置顶层 `ipv6: true`、DNS `ipv6: true` 与 `fake-ip-range6: fc00::/18`；现有 `IN-TYPE,TUN` 规则与地址族无关，IPv6 TCP/UDP 因此进入同一入站/SOCKS 路由，不再从隧道外泄。非 TUN 配置保持历史的 `ipv6: false`。
+- **TUN DNS 劫持覆盖 TCP DNS。** `dns-hijack` 为 `['any:53', 'tcp://any:53']`。
+- **Windows `wintun.dll`。** 二进制安装器把 release zip 中的 `wintun.dll` 与 `mihomo.exe` 同目录落盘（其余条目仍忽略；`InstallMihomoResult.extras` 报告落盘的伴侣文件）。`checkTunAvailability` 在权限通过后若二进制目录、System32 与 PATH 均无 `wintun.dll`，返回 `driver-missing`。
+- **控制台 TUN 运行环境安装器。** `POST /api/admin/proxy/tun/install`（NDJSON，传输 ID `tun`）补齐 `checkTunAvailability` 报告的缺失项，用户无需手工放文件：`binary-missing` 时安装 Clash 核心（尊重配置的 `proxy.mihomo.binaryPath`），Windows `driver-missing` 时安装驱动（MetaCubeX 归档只含 `mihomo.exe`）。Wintun 0.14.1 归档从 wintun.net 下载并校验固定 SHA-256，按宿主架构解压后原子写入核心同目录。Linux 的 `/dev/net/tun` 与提权仍需手工处理；控制台只会在下载能解决该拒绝原因时显示安装按钮。
+- **TUN 下始终校验 SOCKS 出口端口。** sidecar 渲染始终传入 `socksPort`，mihomo 始终生成 `OCR-SOCKS`（`forward.udp=reject` 时其余原始 TCP 仍需要它），因此 `socksPort` 现在始终参与 TUN 端口冲突检查，而不是仅在开启 UDP 转发时。
+- **TUN 启用时复查 UDP 出站能力。** `enableTunCapture` 在 `forward.udp=proxy` 但无 mihomo 混合端口 / `socks5://` 手动端点时抛出 `udp-egress-missing`（HTTP 409，控制台有独立本地化报错），覆盖绕过保存校验的手改配置。

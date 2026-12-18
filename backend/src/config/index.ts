@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
+import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
+import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
@@ -13,6 +15,9 @@ import { missingNodeCredential, sanitizeTypedNode } from '../egress-proxy/manual
 import { ensureEnvScaffold, getEnvPaths, resolveEnvName } from './env.js';
 import {
   DEFAULT_INGRESS_PROXY_PORT,
+  DEFAULT_INGRESS_PROXY_SOCKS_PORT,
+  DEFAULT_INGRESS_FORWARD_TCP,
+  DEFAULT_INGRESS_FORWARD_UDP,
   DEFAULT_INGRESS_PROXY_HOST,
   DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
   DEFAULT_INGRESS_PROXY_RULES,
@@ -203,7 +208,9 @@ const DEFAULT_CONFIG: RouterConfig = {
   ingressProxy: {
     enabled: false, // opt-in: full-capture MITM proxy must be enabled consciously
     port: DEFAULT_INGRESS_PROXY_PORT,
+    socksPort: DEFAULT_INGRESS_PROXY_SOCKS_PORT,
     host: DEFAULT_INGRESS_PROXY_HOST,
+    forward: { tcp: DEFAULT_INGRESS_FORWARD_TCP, udp: DEFAULT_INGRESS_FORWARD_UDP },
     maxConnections: DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
     // Rule table (ADR-0018 Revision 4): the fresh-install seed routes everything
     // through the outbound proxy policy as a BLIND TUNNEL. Inert until BOTH this
@@ -570,6 +577,10 @@ function resolveIngressProxyConfig(raw: unknown): RouterConfig['ingressProxy'] {
   const declared = {
     enabled: fp.enabled,
     port: fp.port,
+    // SOCKS5 inlet for raw TCP CONNECT + UDP ASSOCIATE (same loopback/no-auth
+    // contract as the HTTP listener; normalized against a port collision).
+    socksPort: resolveIngressSocksPort(fp.socksPort, fp.port),
+    forward: normalizeForwardConfig(fp.forward),
     // The inbound proxy authenticates nobody, so a non-loopback bind would be
     // an unauthenticated full-capture MITM proxy on the LAN. The value is NOT
     // folded here (see `normalizeIngressProxyHost`): the listener refuses such a
@@ -604,6 +615,40 @@ function resolveIngressProxyConfig(raw: unknown): RouterConfig['ingressProxy'] {
  * is ignored and the safe posture applies. Junk must never buy machine-wide
  * decryption.
  */
+/**
+ * `ingressProxy.forward.udp = proxy` needs an outbound endpoint that can carry
+ * datagrams. HTTP/HTTPS proxies cannot — refuse the save instead of accepting a
+ * configuration whose UDP path could only silently drop or leak direct.
+ */
+function validateIngressForward(ingressProxyRaw: unknown, proxyRaw: unknown): string | null {
+  if (!ingressProxyRaw || typeof ingressProxyRaw !== 'object') return null;
+  const fwd = (ingressProxyRaw as { forward?: unknown }).forward;
+  if (!fwd || typeof fwd !== 'object') return null;
+  if ((fwd as { udp?: unknown }).udp !== 'proxy') return null;
+  if (ingressUdpProxyEndpointFrom(proxyRaw as ProxyConfig | undefined)) return null;
+  return (
+    'ingressProxy.forward.udp=proxy requires a UDP-capable outbound proxy: set proxy.mode=mihomo (mixed port) ' +
+    'or proxy.mode=manual with proxy.enabled=true and a socks5:// proxy.url — HTTP/HTTPS proxies cannot carry UDP.'
+  );
+}
+
+/** Forwarding switches (raw TCP / UDP → outbound proxy); unknown words fall back to defaults. */
+function normalizeForwardConfig(raw: unknown): {
+  tcp: 'rules' | 'proxy' | 'direct';
+  udp: 'reject' | 'proxy' | 'direct';
+} {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const tcp =
+    obj.tcp === 'proxy' || obj.tcp === 'direct' || obj.tcp === 'rules'
+      ? obj.tcp
+      : DEFAULT_INGRESS_FORWARD_TCP;
+  const udp =
+    obj.udp === 'reject' || obj.udp === 'proxy' || obj.udp === 'direct'
+      ? obj.udp
+      : DEFAULT_INGRESS_FORWARD_UDP;
+  return { tcp, udp };
+}
+
 function normalizeInterceptPosture(raw: unknown): InterceptPosture {
   return typeof raw === 'string' && (INTERCEPT_POSTURES as readonly string[]).includes(raw)
     ? (raw as InterceptPosture)
@@ -1774,6 +1819,12 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
         error: `github.mirrors must be HTTPS prefixes or {url} templates without credentials (rejected: ${parsedGitHub.rejected.slice(0, 3).join(', ')})`,
       };
     }
+    const diskRec = disk as unknown as { ingressProxy?: unknown; proxy?: unknown };
+    // Normalize the proxy section first: raw YAML legitimately omits defaulted
+    // keys (e.g. `mihomo.mixedPort`), and validation must judge the effective
+    // endpoint, not the literal subset the operator typed.
+    const forwardError = validateIngressForward(diskRec.ingressProxy, sanitizeProxyConfig(diskRec.proxy));
+    if (forwardError) return { success: false, error: forwardError };
     if (fs.existsSync(configPath)) {
       fs.copyFileSync(configPath, `${configPath}.bak`);
     }
@@ -1892,6 +1943,8 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
       };
     }
     merged.github = { mirrors: parsedGitHub.mirrors };
+    const forwardError = validateIngressForward(merged.ingressProxy, merged.proxy);
+    if (forwardError) return { success: false, error: forwardError };
     // `PORT` is a bootstrap lever, never a file value (see _diskPort): a save
     // that does not itself name a port keeps the file's own value, so a dev
     // boot's env port cannot relocate an installed gateway on its next restart.

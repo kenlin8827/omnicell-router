@@ -47,3 +47,20 @@ export function mihomoMixedProxyEndpoint(port: number, secret: string | undefine
 export function mihomoDirectProxyEndpoint(port: number, secret: string | undefined): { url: string; origin: string } {
   return loopbackProxyEndpoint(port, secret);
 }
+
+/**
+ * SOCKS5 spelling of the same sealed listener: used for direct UDP relay while
+ * TUN is active, because a raw `udp.send` would be captured by TUN and routed
+ * straight back into the OCR SOCKS5 inlet (a loop). The mixed listener answers
+ * UDP ASSOCIATE and its rule forwards DIRECT.
+ */
+export function mihomoDirectSocksEndpoint(port: number, secret: string | undefined): { url: string; origin: string } {
+  const origin = `socks5://127.0.0.1:${port}`;
+  const trimmed = (secret || '').trim();
+  if (!trimmed) return { url: origin, origin };
+  const { username, password } = mihomoAuthParts(trimmed);
+  return {
+    url: `socks5://${encodeURIComponent(username)}:${encodeURIComponent(password)}@127.0.0.1:${port}`,
+    origin,
+  };
+}

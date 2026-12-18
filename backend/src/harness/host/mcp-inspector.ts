@@ -6,6 +6,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { readMcpRawEntry } from './mcp-edit.js';
 import type { HarnessHostId, HarnessScope } from '../types.js';
+import { directFetch } from '../../utils/proxy.js';
 
 /**
  * Live MCP server inspector & debugger (Harness enhancement).
@@ -420,7 +421,7 @@ function makeHeaderFetch(headers: Record<string, string>): typeof fetch | undefi
     for (const [k, v] of Object.entries(headers)) {
       if (!merged.has(k)) merged.set(k, v);
     }
-    return fetch(input, { ...init, headers: merged });
+    return directFetch(input, { ...init, headers: merged });
   };
 }
 

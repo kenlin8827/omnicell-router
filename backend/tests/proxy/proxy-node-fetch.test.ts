@@ -110,3 +110,124 @@ describe('nodeProxiedFetch', () => {
     expect(seen.length).toBe(before);
   });
 });
+
+describe('nodeProxiedFetch over SOCKS5', () => {
+  let socks: net.Server;
+  let plain: http.Server;
+  let secure: https.Server;
+  let socksPort = 0;
+  let plainPort = 0;
+  let securePort = 0;
+  const connects: string[] = [];
+  const openSockets = new Set<net.Socket>();
+
+  beforeAll(async () => {
+    const tls = selfSigned();
+    plain = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ plain: true, method: req.method, url: req.url, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+    });
+    await new Promise<void>((resolve) => plain.listen(0, '127.0.0.1', () => resolve()));
+    plainPort = (plain.address() as AddressInfo).port;
+
+    secure = https.createServer(tls, (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ secure: true, path: req.url }));
+    });
+    await new Promise<void>((resolve) => secure.listen(0, '127.0.0.1', () => resolve()));
+    securePort = (secure.address() as AddressInfo).port;
+
+    socks = net.createServer((client) => {
+      openSockets.add(client);
+      client.on('close', () => openSockets.delete(client));
+      client.on('error', () => undefined);
+      let phase: 'greeting' | 'request' | 'tunnel' = 'greeting';
+      let buf = Buffer.alloc(0);
+      const onData = (chunk: Buffer): void => {
+        if (phase === 'tunnel') return;
+        buf = Buffer.concat([buf, chunk]);
+        if (phase === 'greeting') {
+          if (buf.length < 2) return;
+          const methods = buf[1];
+          if (buf.length < 2 + methods) return;
+          buf = buf.subarray(2 + methods);
+          client.write(Buffer.from([0x05, 0x00]));
+          phase = 'request';
+        }
+        if (phase !== 'request') return;
+        if (buf.length < 4) return;
+        const atyp = buf[3];
+        let host = '';
+        let offset = 4;
+        if (atyp === 0x01) {
+          if (buf.length < 10) return;
+          host = `${buf[4]}.${buf[5]}.${buf[6]}.${buf[7]}`;
+          offset = 8;
+        } else if (atyp === 0x03) {
+          if (buf.length < 5) return;
+          const len = buf[4];
+          if (buf.length < 5 + len + 2) return;
+          host = buf.subarray(5, 5 + len).toString('utf8');
+          offset = 5 + len;
+        } else {
+          client.destroy();
+          return;
+        }
+        const port = buf.readUInt16BE(offset);
+        const rest = buf.subarray(offset + 2);
+        connects.push(`${host}:${port}`);
+        phase = 'tunnel';
+        client.removeListener('data', onData);
+        const targetPort = port === 443 ? securePort : plainPort;
+        const upstream = net.connect(targetPort, '127.0.0.1', () => {
+          client.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]));
+          if (rest.length) upstream.write(rest);
+          client.pipe(upstream);
+          upstream.pipe(client);
+        });
+        openSockets.add(upstream);
+        upstream.on('close', () => openSockets.delete(upstream));
+        upstream.on('error', () => client.destroy());
+      };
+      client.on('data', onData);
+    });
+    await new Promise<void>((resolve) => socks.listen(0, '127.0.0.1', () => resolve()));
+    socksPort = (socks.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    for (const sock of openSockets) sock.destroy();
+    await new Promise<void>((resolve, reject) => socks.close((err) => err ? reject(err) : resolve()));
+    await new Promise<void>((resolve, reject) => plain.close((err) => err ? reject(err) : resolve()));
+    await new Promise<void>((resolve, reject) => secure.close((err) => err ? reject(err) : resolve()));
+  });
+
+  test('plain HTTP uses CONNECT then origin-form HTTP/1.1 on the tunnel', async () => {
+    const res = await nodeProxiedFetch(
+      'http://example.test/plain?q=1',
+      { method: 'POST', body: 'payload' },
+      `socks5://127.0.0.1:${socksPort}`,
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json() as { plain: boolean; method: string; url: string; body: string };
+    expect(body).toEqual({ plain: true, method: 'POST', url: '/plain?q=1', body: 'payload' });
+    expect(connects).toContain('example.test:80');
+  });
+
+  test('HTTPS runs TLS over the SOCKS5 tunnel', async () => {
+    const res = await nodeProxiedFetch(
+      'https://example.test/secure',
+      { method: 'GET' },
+      `socks5h://127.0.0.1:${socksPort}`,
+      { rejectUnauthorized: false },
+    );
+    expect(res.status).toBe(200);
+    const body = await res.json() as { secure: boolean; path: string };
+    expect(body).toEqual({ secure: true, path: '/secure' });
+    expect(connects).toContain('example.test:443');
+  });
+});

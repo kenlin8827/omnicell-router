@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -14,6 +15,8 @@ import zlib from 'node:zlib';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { defaultMihomoBinaryPath, mihomoAssetName } from '../../src/egress-proxy/mihomo-binary.js';
+import { findWintunDll, setWintunDownloadForTests } from '../../src/egress-proxy/wintun-driver.js';
+import { zipSync } from 'fflate';
 
 describe('mihomo admin routes', () => {
   const SECRET = 'route-secret-value';
@@ -577,6 +580,41 @@ describe('mihomo admin routes', () => {
     const result = events.find((evt) => evt.type === 'result') as { ok?: boolean; version?: string } | undefined;
     expect(result?.ok).toBe(true);
     expect(result?.version).toBe('v1.2.3');
+  });
+
+  test('TUN installer downloads the Wintun driver beside a configured core on Windows', async () => {
+    if (process.platform !== 'win32') return;
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ocr-tun-install-route-'));
+    const binary = path.join(dir, 'mihomo.exe');
+    const originalBinaryPath = loadConfig().proxy?.mihomo?.binaryPath ?? '';
+    try {
+      await fs.writeFile(binary, 'MZ');
+      // A system-wide copy would make the route skip the download; that is a
+      // valid success state but not the path this test observes.
+      if (findWintunDll(binary) !== null) return;
+      const archDir = process.arch === 'arm64' ? 'arm64' : process.arch === 'ia32' ? 'x86' : process.arch === 'arm' ? 'arm' : 'amd64';
+      const archive = zipSync({ [`wintun/bin/${archDir}/wintun.dll`]: Buffer.from('DLL-ROUTE') });
+      const digest = crypto.createHash('sha256').update(archive).digest('hex');
+      setWintunDownloadForTests({
+        fetchImpl: (async () => new Response(archive, { status: 200 })) as typeof fetch,
+        sha256: digest,
+      });
+      const saved = saveConfig({ proxy: { mihomo: { binaryPath: binary } } });
+      expect(saved.success).toBe(true);
+
+      const res = await app.inject({ method: 'POST', url: '/api/admin/proxy/tun/install', payload: {} });
+      expect(res.statusCode).toBe(200);
+      const events = res.payload.split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+      const result = events.find((evt) => evt.type === 'result') as { ok?: boolean; driver?: { ok?: boolean; path?: string } } | undefined;
+      expect(result?.ok).toBe(true);
+      expect(result?.driver?.ok).toBe(true);
+      expect(result?.driver?.path).toBe(path.join(dir, 'wintun.dll'));
+      expect(await fs.readFile(path.join(dir, 'wintun.dll'), 'utf8')).toBe('DLL-ROUTE');
+    } finally {
+      setWintunDownloadForTests(undefined);
+      saveConfig({ proxy: { mihomo: { binaryPath: originalBinaryPath } } });
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   // The regression this locks: a cancel used to be invisible to the gateway (no

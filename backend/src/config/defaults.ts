@@ -1,5 +1,11 @@
 import type { EffortFallback, ReasoningEffort } from '../types/router.js';
-import type { IngressProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
+import type {
+  IngressForwardTcpMode,
+  IngressForwardUdpMode,
+  IngressProxyRule,
+  InterceptPosture,
+  MihomoCustomRule,
+} from './types.js';
 
 /**
  * Single source of truth for magic defaults that previously lived as
@@ -130,6 +136,19 @@ export const DEFAULT_QUOTA_PROBE_INTERVAL_MS = 30_000;
 
 /** Ingress-proxy listen port when `ingressProxy.port` is unset. */
 export const DEFAULT_INGRESS_PROXY_PORT = 4555;
+
+/**
+ * Loopback SOCKS5 listener port when `ingressProxy.socksPort` is unset. The
+ * SOCKS5 inlet carries raw TCP CONNECT and SOCKS5 UDP ASSOCIATE into the same
+ * rule table / egress policy as the HTTP ingress: system-proxy mode points the
+ * OS SOCKS proxy at it and TUN capture hands UDP datagrams to it.
+ */
+export const DEFAULT_INGRESS_PROXY_SOCKS_PORT = 4556;
+
+/** Raw TCP forwarding policy default: follow the ordered ingress rule table. */
+export const DEFAULT_INGRESS_FORWARD_TCP: IngressForwardTcpMode = 'rules';
+/** UDP forwarding policy default: refuse UDP (QUIC falls back to TCP). */
+export const DEFAULT_INGRESS_FORWARD_UDP: IngressForwardUdpMode = 'reject';
 
 /**
  * Ingress-proxy listen host when `ingressProxy.host` is unset. The inbound

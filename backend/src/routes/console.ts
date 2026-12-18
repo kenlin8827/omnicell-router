@@ -59,6 +59,7 @@ import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffi
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
 import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy } from '../ingress-proxy/global-proxy.js';
+import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
 import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
@@ -1776,6 +1777,7 @@ export function registerConsoleRoutes(
     const live = getRuntimeConfigRef();
     const fp = live?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    const socksPort = fp?.socksPort ?? resolveIngressSocksPort(undefined, port);
     const gp = await getGlobalProxyStatus(port, osBypassHosts(fp?.rules));
     const ingressStatus = getIngressProxyStatus();
     const running = ingressStatus.running;
@@ -1783,11 +1785,19 @@ export function registerConsoleRoutes(
       status: 'ok',
       ...gp,
       proxyEnabled: Boolean(fp?.enabled),
+      // Raw TCP/UDP forwarding switches (ingressProxy.forward) — the console
+      // renders them on this page so the operator can see what the capture
+      // layer actually does with non-HTTP TCP and UDP.
+      forward: {
+        tcp: fp?.forward?.tcp ?? 'rules',
+        udp: fp?.forward?.udp ?? 'reject',
+      },
       // `running: false` while `enabled: true` is a PENDING RESTART, not a
       // missing switch — the console must say so instead of "enable it first".
       // `error` distinguishes a failed boot start from that pending state.
       ingress: {
         port,
+        socksPort,
         enabled: Boolean(fp?.enabled),
         running,
         ...(ingressStatus.error ? { error: ingressStatus.error } : {}),
@@ -1828,16 +1838,29 @@ export function registerConsoleRoutes(
       return globalProxyPayload(req);
     }
     // The capture modes are mutually exclusive; switching back to the system
-    // proxy stops TUN first so the machine is never captured twice.
-    await disableTunCapture();
-    await enableGlobalProxy(port, osBypassHosts(fp.rules));
+    // proxy stops TUN first so the machine is never captured twice. If capture
+    // cannot be confirmed off, keep the marker and do not arm a second mode.
+    try {
+      await disableTunCapture();
+    } catch (err) {
+      const code = err instanceof TunCaptureError ? err.code : 'tun-stop-failed';
+      reply.code(code === 'tun-stop-failed' ? 409 : 500);
+      return { status: 'error', code };
+    }
+    await enableGlobalProxy(port, osBypassHosts(fp.rules), fp.socksPort);
     return globalProxyPayload(req);
   });
 
-  app.post('/api/admin/proxy/global/disable', async (req) => {
+  app.post('/api/admin/proxy/global/disable', async (req, reply) => {
     const fp = getRuntimeConfigRef()?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    await disableTunCapture();
+    try {
+      await disableTunCapture();
+    } catch (err) {
+      const code = err instanceof TunCaptureError ? err.code : 'tun-stop-failed';
+      reply.code(code === 'tun-stop-failed' ? 409 : 500);
+      return { status: 'error', code };
+    }
     await disableGlobalProxy(port, osBypassHosts(fp?.rules));
     return globalProxyPayload(req);
   });

@@ -37,7 +37,9 @@ describe('/api/admin/proxy/global single ingress target', () => {
     assert.equal(body.ingress.port, cfg.ingressProxy?.port ?? 4555);
     assert.equal(body.ingress.enabled, false);
     assert.equal(body.ingress.running, false);
-    assert.equal('forward' in body, false);
+    assert.equal(typeof body.ingress.socksPort, 'number');
+    assert.notEqual(body.ingress.socksPort, body.ingress.port);
+    assert.deepEqual(body.forward, { tcp: 'rules', udp: 'reject' });
     assert.equal('clash' in body, false);
     await app.close();
   });

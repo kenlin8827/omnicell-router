@@ -1,6 +1,7 @@
 import { writeCacheFile, readCacheFile } from '../cache.js';
 import { CATALOG_USER_AGENT } from '../constants.js';
 import type { CatalogModel } from '../types.js';
+import { directFetch } from '../../../utils/proxy.js';
 
 /**
  * OpenRouter source — first-party model catalog with live pricing.
@@ -64,7 +65,7 @@ export async function syncOpenRouter(
   }
 
   try {
-    const res = await fetch(url, {
+    const res = await directFetch(url, {
       signal: AbortSignal.timeout(10000),
       headers: { 'User-Agent': CATALOG_USER_AGENT },
     });

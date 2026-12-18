@@ -695,7 +695,7 @@ export interface MihomoConfig {
 export interface ProxyConfig {
   enabled?: boolean; // master switch; default false — activates the allowlist, never routes by itself
   mode?: ProxyMode; // default 'manual' — pre-existing files keep proxy.url
-  url?: string; // manual-mode proxy URL, http(s)://[user:pass@]host:port — embedded credentials are sent as Proxy-Authorization (verified on Bun and Node, incl. CONNECT); empty = direct
+  url?: string; // manual-mode proxy URL: http(s):// or socks5(h)://[user:pass@]host:port — HTTP(S) credentials become Proxy-Authorization; SOCKS5 uses RFC 1929 auth with remote DNS; empty = direct
   includes?: string[]; // allowlist: ONLY matching models/providers go through proxy; empty = all direct
   excludes?: string[]; // matching models/providers force direct (evaluated before includes)
   mihomo?: MihomoConfig;
@@ -782,9 +782,44 @@ export interface IngressProxyRule {
  * nothing to answer — which is why `host` is pinned to loopback and why the
  * retired `ingressProxy.requireCredential` switch no longer exists.
  */
+/**
+ * Raw TCP forwarding policy for traffic entering the ingress proxy:
+ *   `rules`  → the ordered rule table / plugin claims decide (default)
+ *   `proxy`  → force the outbound proxy endpoint (blocked when none configured)
+ *   `direct` → force a direct dial
+ * Loopback stays direct regardless (cycle safety). Intercepted LLM traffic is
+ * unaffected — it is dispatched by the gateway, not tunneled.
+ */
+export type IngressForwardTcpMode = 'rules' | 'proxy' | 'direct';
+
+/**
+ * UDP forwarding policy for captured UDP (TUN helper / SOCKS5 UDP ASSOCIATE):
+ *   `reject` → refuse/drop UDP (default; forces QUIC to fall back to TCP)
+ *   `proxy`  → relay through the outbound proxy; requires a UDP-capable
+ *              endpoint (`socks5://` manual URL or the mihomo mixed port)
+ *   `direct` → dial the destination directly
+ */
+export type IngressForwardUdpMode = 'reject' | 'proxy' | 'direct';
+
+export interface IngressForwardConfig {
+  tcp?: IngressForwardTcpMode;
+  udp?: IngressForwardUdpMode;
+}
+
 export interface IngressProxyConfig {
   enabled?: boolean; // master switch; default false (opt-in — full-capture MITM must be enabled consciously)
   port?: number; // listen port; default 4555
+  /**
+   * Loopback SOCKS5 listener port (CONNECT + UDP ASSOCIATE). Default 4556;
+   * distinct from `port`. It carries no credential either and is loopback-only.
+   */
+  socksPort?: number;
+  /**
+   * Forwarding switches for raw TCP and UDP traffic entering through the HTTP
+   * proxy / SOCKS5 listener / TUN capture (see IngressForwardConfig). Hot-applies
+   * on save; `udp: 'proxy'` needs a UDP-capable outbound proxy.
+   */
+  forward?: IngressForwardConfig;
   /**
    * Listen address; default '127.0.0.1'. MUST be a literal loopback address:
    * the inbound proxy carries NO credential of its own (ADR-0008 §3), so a

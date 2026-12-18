@@ -6,7 +6,7 @@ import { bodyTooLargeMessage, bodyLimitFor } from '../surfaces/body-admission.js
 import {
   describeUpstreamFailure,
   resolveDialEgress,
-  EGRESS_UNAVAILABLE_MESSAGE,
+  egressBlockedMessage,
   openViaProxy,
   upstreamServernameOption,
 } from './egress.js';
@@ -479,7 +479,7 @@ export async function forwardH2(
     try {
       req.resume();
     } catch {}
-    failPlain(res, 502, EGRESS_UNAVAILABLE_MESSAGE);
+    failPlain(res, 502, egressBlockedMessage(egress.reason));
     return { owned: true };
   }
   const proxyUrl = egress.via === 'proxy'
