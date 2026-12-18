@@ -11,6 +11,8 @@ import {
 } from '../config/defaults.js';
 import { getRuntimeConfigRef, loadConfig } from '../config/index.js';
 import { createIngressProxyServer, openOriginCallCount, type IngressProxyHandle } from './server.js';
+import { createSocks5Server } from './socks.js';
+import { resolveIngressSocksPort } from './ports.js';
 import { createProxyInterceptor } from './interceptor.js';
 import { setIngressProxyLiveCounters } from './status.js';
 import { setGatewayChatServices, buildGatewayChatServices } from '../surfaces/gateway-chat.js';
@@ -19,6 +21,7 @@ import { setProxyAccessLogSettingsReader, setProxyAccessLogPersistDir, initProxy
 import { listGatewayHosts, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
 import { setUpstreamTlsReader } from './upstream-tls.js';
 import { migrateIngressProxyDataDir } from './data-dir.js';
+import { ingressUdpProxyEndpoint } from '../utils/proxy.js';
 
 /** Literal loopback bind/listen address — 0.0.0.0/:: count as exposed. */
 function isLiteralLoopbackHost(host: string): boolean {
@@ -119,6 +122,7 @@ export async function startIngressProxy(
     maxConnections: cfg.maxConnections,
     rules: cfg.rules,
     interceptPosture: cfg.intercept,
+    forward: cfg.forward,
     // Hot-apply seam: rules / intercept re-read the runtime ref per
     // request, so console saves need no restart.
     liveIngressProxy: () => getRuntimeConfigRef()?.ingressProxy,
@@ -129,12 +133,42 @@ export async function startIngressProxy(
     intercept,
     log: (m) => console.log(`[IngressProxy] ${m}`),
   });
+  // SOCKS5 inlet: raw TCP CONNECT + UDP ASSOCIATE over the SAME rule/egress
+  // resolvers as the HTTP listener (system-proxy mode points the OS SOCKS
+  // setting here; TUN hands captured UDP here). Loopback-only, no credential.
+  const socksPort = resolveIngressSocksPort(cfg.socksPort, cfg.port);
+  let socksHandle;
+  try {
+    socksHandle = await createSocks5Server({
+      host,
+      port: socksPort,
+      liveIngressProxy: () => getRuntimeConfigRef()?.ingressProxy,
+      log: (m) => console.log(`[IngressProxy] ${m}`),
+    });
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw new Error(
+      `SOCKS5 listener failed on ${host}:${socksPort}: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+  const combined: IngressProxyHandle = {
+    port: handle.port,
+    socksPort: socksHandle.port,
+    caCertPem: handle.caCertPem,
+    activeConnections: () => handle.activeConnections() + socksHandle.activeConnections(),
+    close: async () => {
+      await socksHandle.close();
+      await handle.close();
+    },
+  };
   setIngressProxyLiveCounters(() => ({
     connections: handle.activeConnections(),
     originCalls: openOriginCallCount(),
     maxConnections: loadConfig().ingressProxy?.maxConnections ?? DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
   }));
-  console.log(`[IngressProxy] ready on http://${host}:${handle.port} — MITM CA: ${path.join(caDir, CA_CERT_FILENAME)}`);
+  console.log(
+    `[IngressProxy] ready on http://${host}:${handle.port} (SOCKS5 ${host}:${socksHandle.port}) — MITM CA: ${path.join(caDir, CA_CERT_FILENAME)}`
+  );
   // One line that answers "who gets decrypted on this machine?" — the posture
   // and the claim count are the whole answer under the default (ADR-0018
   // Revision 4), so they belong in the boot log next to the table summary.
@@ -166,5 +200,10 @@ export async function startIngressProxy(
       '[IngressProxy] the rule table has "proxy" rules but proxy.enabled is not true — requests for those hosts are REFUSED (502) until an outbound proxy is configured.'
     );
   }
-  return handle;
+  if (cfg.forward?.udp === 'proxy' && !ingressUdpProxyEndpoint()) {
+    console.warn(
+      '[IngressProxy] ingressProxy.forward.udp=proxy but no UDP-capable outbound proxy is configured — SOCKS5 UDP ASSOCIATE is REFUSED until proxy.mode=mihomo or a socks5:// proxy.url is set.'
+    );
+  }
+  return combined;
 }

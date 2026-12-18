@@ -514,24 +514,93 @@ describe('renderMihomoConfig', () => {
       stack: 'gvisor',
       'auto-route': true,
       'auto-detect-interface': true,
-      'dns-hijack': ['any:53'],
+      'dns-hijack': ['any:53', 'tcp://any:53'],
     });
-    expect(doc.dns).toMatchObject({ enable: true, 'enhanced-mode': 'fake-ip' });
+    expect(doc.ipv6).toBe(true);
+    expect(doc.dns).toMatchObject({
+      enable: true,
+      ipv6: true,
+      'enhanced-mode': 'fake-ip',
+      'fake-ip-range6': 'fc00::/18',
+    });
     expect(doc.sniffer.enable).toBe(true);
     expect(doc.listeners).toHaveLength(1);
     const listener = doc.listeners[0];
-    expect(listener).toMatchObject({ name: 'ocr-direct', type: 'http', port: 4666, listen: '127.0.0.1' });
+    expect(listener).toMatchObject({ name: 'ocr-direct', type: 'mixed', port: 4666, listen: '127.0.0.1', udp: true });
     const [credUser, credPassword] = mihomoMixedAuthEntry(secret).split(':');
     expect(listener.users).toEqual([{ username: credUser, password: credPassword }]);
     expect(doc.proxies).toContainEqual({ name: 'OCR-INGRESS', type: 'http', server: '127.0.0.1', port: 4555 });
     expect(doc.rules.slice(0, 4)).toEqual([
       'IN-NAME,ocr-direct,DIRECT',
-      'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT',
       'IN-TYPE,TUN,OCR-INGRESS',
       `MATCH,${rendered.group}`,
     ]);
     expect(mihomoConfigSummary(rendered, { mixedPort: 7890, controllerPort: 9090 })).toContain('tun=on');
     expect(mihomoConfigSummary(rendered, { mixedPort: 7890, controllerPort: 9090 })).not.toContain(secret);
+  });
+
+  test('TUN manual upstream uses a sealed mixed listener and an endpoint-scoped DIRECT backstop', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      tun: {
+        ingressPort: 4555,
+        directPort: 4666,
+        upstreamPort: 4667,
+        upstreamUrl: 'socks5h://alice:secret@remote-proxy.example:1080',
+        socksPort: 4556,
+        udpForward: 'proxy',
+      },
+    });
+    expect(rendered.tun).toMatchObject({
+      upstreamProxyName: 'OCR-UPSTREAM',
+      upstreamListenerName: 'ocr-upstream',
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.tun['route-exclude-address']).toEqual(['127.0.0.0/8', '::1/128']);
+    expect(doc.dns['fake-ip-filter']).toContain('remote-proxy.example');
+    expect(doc.listeners).toHaveLength(2);
+    expect(doc.listeners[1]).toMatchObject({
+      name: 'ocr-upstream',
+      type: 'mixed',
+      port: 4667,
+      listen: '127.0.0.1',
+      udp: true,
+    });
+    expect(doc.proxies).toContainEqual({
+      name: 'OCR-UPSTREAM',
+      type: 'socks5',
+      server: 'remote-proxy.example',
+      port: 1080,
+      username: 'alice',
+      password: 'secret',
+      udp: true,
+    });
+    expect(doc.rules.slice(0, 7)).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'IN-NAME,ocr-upstream,OCR-UPSTREAM',
+      'AND,((IN-TYPE,TUN),(DOMAIN,remote-proxy.example),(DST-PORT,1080)),DIRECT',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),OCR-SOCKS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS',
+    ]);
+
+    const literal = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      tun: {
+        ingressPort: 4555,
+        directPort: 4666,
+        upstreamPort: 4667,
+        upstreamUrl: 'http://192.0.2.10:8080',
+      },
+    }).yaml) as any;
+    expect(literal.rules).toContain('AND,((IN-TYPE,TUN),(IP-CIDR,192.0.2.10/32),(DST-PORT,8080)),DIRECT');
+    expect(literal.dns['fake-ip-filter']).not.toContain('192.0.2.10');
   });
 
   test('TUN proxy name avoids collisions with operator nodes and the group', () => {
@@ -555,6 +624,9 @@ describe('renderMihomoConfig', () => {
     expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 9090 } })).toThrow(/must all differ/);
     expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4555 } })).toThrow(/must all differ/);
     expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, directListenerName: 'a,REJECT' } })).toThrow();
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, directListenerName: 'ocr-upstream' } })).toThrow(/collides/);
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, upstreamUrl: 'http://proxy.example:8080' } })).toThrow(/upstreamPort/);
+    expect(() => renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, upstreamPort: 4555 } })).toThrow(/must all differ/);
     const withRule = renderMihomoConfig({
       ...base,
       rules: [{ type: 'DOMAIN', payload: 'example.com', target: 'DIRECT' }],
@@ -563,17 +635,74 @@ describe('renderMihomoConfig', () => {
     const doc = parse(withRule.yaml) as any;
     expect(doc.rules).toEqual([
       'IN-NAME,ocr-direct,DIRECT',
-      'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT',
       'IN-TYPE,TUN,OCR-INGRESS',
       'DOMAIN,example.com,DIRECT',
       `MATCH,${withRule.group}`,
     ]);
   });
 
+  test('TUN with a SOCKS5 outlet routes raw TCP and UDP to the OCR SOCKS5 inlet', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      tun: { ingressPort: 4555, directPort: 4666, socksPort: 4556, udpForward: 'proxy' },
+    });
+    expect(rendered.tun).toEqual({
+      ingressProxyName: 'OCR-INGRESS',
+      directListenerName: 'ocr-direct',
+      socksProxyName: 'OCR-SOCKS',
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.proxies).toContainEqual({
+      name: 'OCR-SOCKS',
+      type: 'socks5',
+      server: '127.0.0.1',
+      port: 4556,
+      udp: true,
+    });
+    expect(doc.rules.slice(0, 5)).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),OCR-SOCKS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS',
+    ]);
+    // The sealed direct listener is mixed so direct UDP can bypass TUN too.
+    expect(doc.listeners[0]).toMatchObject({ name: 'ocr-direct', type: 'mixed', udp: true });
+  });
+
+  test('TUN with UDP rejected still routes raw TCP to SOCKS5 when a socksPort is given', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      tun: { ingressPort: 4555, directPort: 4666, socksPort: 4556, udpForward: 'reject' },
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.rules).toContain('AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT');
+    expect(doc.rules).toContain('AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS');
+  });
+
+  test('TUN refuses a SOCKS5 port that collides with any other generated port', () => {
+    const base = { mixedPort: 7890, controllerPort: 9090, secret };
+    expect(() =>
+      renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, socksPort: 7890 } }),
+    ).toThrow(/must all differ/);
+    expect(() =>
+      renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, socksPort: 4666 } }),
+    ).toThrow(/must all differ/);
+    expect(() =>
+      renderMihomoConfig({ ...base, tun: { ingressPort: 4555, directPort: 4666, udpForward: 'proxy' } }),
+    ).toThrow(/socksPort/);
+  });
+
   test('without TUN the generated file has no capture fields', () => {
     const rendered = renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret });
     const doc = parse(rendered.yaml) as any;
     expect(rendered.tun).toBeUndefined();
+    expect(doc.ipv6).toBe(false);
     expect('tun' in doc).toBe(false);
     expect('listeners' in doc).toBe(false);
     expect('dns' in doc).toBe(false);

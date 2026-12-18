@@ -72,7 +72,7 @@ describe('outbound proxy page mode-driven panel', () => {
     renderPage();
     await screen.findByRole('button', { name: /Built-in Clash/ });
 
-    expect(screen.getByPlaceholderText('http://user:pass@127.0.0.1:7890')).toBeTruthy();
+    expect(screen.getByPlaceholderText('http://user:pass@127.0.0.1:7890 · socks5://user:pass@127.0.0.1:1080')).toBeTruthy();
     expect(screen.queryByRole('button', { name: /^Subscriptions$/ })).toBeNull();
   });
 
@@ -82,12 +82,12 @@ describe('outbound proxy page mode-driven panel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Built-in Clash/ }));
     expect(await screen.findByRole('button', { name: /^Subscriptions$/ })).toBeTruthy();
-    expect(screen.queryByPlaceholderText('http://user:pass@127.0.0.1:7890')).toBeNull();
+    expect(screen.queryByPlaceholderText('http://user:pass@127.0.0.1:7890 · socks5://user:pass@127.0.0.1:1080')).toBeNull();
 
     // Switching back before saving hides the panel and restores the URL field.
     fireEvent.click(screen.getByRole('button', { name: /Manual proxy URL/ }));
     expect(screen.queryByRole('button', { name: /^Subscriptions$/ })).toBeNull();
-    expect(screen.getByPlaceholderText('http://user:pass@127.0.0.1:7890')).toBeTruthy();
+    expect(screen.getByPlaceholderText('http://user:pass@127.0.0.1:7890 · socks5://user:pass@127.0.0.1:1080')).toBeTruthy();
   });
 
   const headerOf = (name: RegExp) => screen.getByRole('button', { name }).closest('.card-header') as HTMLElement;
@@ -137,12 +137,12 @@ describe('outbound proxy page mode-driven panel', () => {
     renderPage();
     await screen.findByRole('button', { name: /Built-in Clash/ });
     expect(within(headerOf(/Built-in Clash/)).queryByRole('button', { name: /^Save settings$/ })).toBeNull();
-    const field = screen.getByPlaceholderText('http://user:pass@127.0.0.1:7890');
+    const field = screen.getByPlaceholderText('http://user:pass@127.0.0.1:7890 · socks5://user:pass@127.0.0.1:1080');
     expect(within(field.parentElement as HTMLElement).getByRole('button', { name: /^Save settings$/ })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Built-in Clash/ }));
     await screen.findByRole('button', { name: /^Subscriptions$/ });
-    expect(screen.queryByPlaceholderText('http://user:pass@127.0.0.1:7890')).toBeNull();
+    expect(screen.queryByPlaceholderText('http://user:pass@127.0.0.1:7890 · socks5://user:pass@127.0.0.1:1080')).toBeNull();
     expect(screen.queryByRole('button', { name: /^Save settings$/ })).toBeNull();
   });
 });

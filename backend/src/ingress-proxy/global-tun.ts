@@ -15,14 +15,22 @@ import { getRuntimeConfigRef } from '../config/runtime.js';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT } from '../config/defaults.js';
 import type { ProxyConfig } from '../config/types.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
-import { activeMihomoControllerSecret } from '../utils/proxy.js';
 import { resolveMihomoBinary } from '../egress-proxy/mihomo-binary.js';
-import { mihomoDirectProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
+import { findWintunDll } from '../egress-proxy/wintun-driver.js';
+import { mihomoDirectProxyEndpoint, mihomoDirectSocksEndpoint } from '../egress-proxy/mihomo-auth.js';
 import { MihomoClient } from '../egress-proxy/mihomo-client.js';
 import { ingressProxyDataPath } from './data-dir.js';
+import {
+  TUN_DIRECT_UNAVAILABLE_MESSAGE,
+  TUN_UPSTREAM_UNAVAILABLE_MESSAGE,
+} from './tun-messages.js';
+
+export { TUN_DIRECT_UNAVAILABLE_MESSAGE, TUN_UPSTREAM_UNAVAILABLE_MESSAGE };
 
 export const TUN_STATE_FILE = 'tun.json';
 export const DEFAULT_TUN_DIRECT_LISTENER = 'ocr-direct';
+export const DEFAULT_TUN_UPSTREAM_LISTENER = 'ocr-upstream';
+
 
 export interface TunCaptureState {
   version: 1;
@@ -30,6 +38,9 @@ export interface TunCaptureState {
   setAt: string;
   ingressPort: number;
   directPort: number;
+  /** Sealed manual-outbound listener. Optional only so pre-fix markers remain
+   *  readable; those markers fail closed until the controller upgrades them. */
+  upstreamPort?: number;
   directListenerName: string;
 }
 
@@ -51,7 +62,12 @@ function parseTunCaptureState(raw: unknown): TunCaptureState | null {
   if (typeof rec.platform !== 'string' || !rec.platform.trim()) return null;
   if (typeof rec.setAt !== 'string' || !rec.setAt.trim()) return null;
   if (!validPort(rec.ingressPort) || !validPort(rec.directPort)) return null;
-  if (rec.ingressPort === rec.directPort) return null;
+  if (rec.upstreamPort !== undefined && !validPort(rec.upstreamPort)) return null;
+  const upstreamPort = rec.upstreamPort as number | undefined;
+  if (
+    rec.ingressPort === rec.directPort
+    || (upstreamPort !== undefined && (upstreamPort === rec.ingressPort || upstreamPort === rec.directPort))
+  ) return null;
   const listener = safeListenerName(rec.directListenerName);
   if (!listener) return null;
   return {
@@ -60,18 +76,25 @@ function parseTunCaptureState(raw: unknown): TunCaptureState | null {
     setAt: rec.setAt,
     ingressPort: rec.ingressPort,
     directPort: rec.directPort,
+    ...(upstreamPort !== undefined ? { upstreamPort } : {}),
     directListenerName: listener,
   };
 }
 
 let cachedState: { path: string; state: TunCaptureState | null } | null = null;
-/** True only after the core actually activated TUN in this process; a marker
- *  alone (boot window, dead core, failed start) must not route egress dials
- *  into a direct-bypass listener that is not listening. */
+/** Controller-observed runtime state for status/observability only. Dial safety
+ *  uses the persisted marker instead: during boot, failure or reload an orphan
+ *  core may still own the routes even when this flag is false. */
 let runtimeTunActive = false;
 
 export function markTunCaptureActive(active: boolean): void {
   runtimeTunActive = active;
+}
+
+/** Controller-observed runtime state. Dial safety deliberately does NOT depend
+ *  on this flag: a marker can describe an orphan core whose routes are live. */
+export function isTunCaptureActive(): boolean {
+  return runtimeTunActive;
 }
 
 function tunStatePath(): string {
@@ -127,11 +150,13 @@ export function resetTunCaptureStateCacheForTests(): void {
 export function tunRenderInputFor(state: TunCaptureState): {
   ingressPort: number;
   directPort: number;
+  upstreamPort?: number;
   directListenerName: string;
 } {
   return {
     ingressPort: state.ingressPort,
     directPort: state.directPort,
+    ...(state.upstreamPort !== undefined ? { upstreamPort: state.upstreamPort } : {}),
     directListenerName: state.directListenerName,
   };
 }
@@ -155,6 +180,8 @@ export interface TunAvailabilityOptions {
   pathEnv?: string;
   privilegeCheck?: (platform: NodeJS.Platform) => boolean;
   hasTunDevice?: () => boolean;
+  /** Windows only: whether `wintun.dll` is loadable (beside the binary/System32/PATH). */
+  hasWintun?: (binaryPath: string) => boolean;
   resolveBinary?: (binaryPath?: string, pathEnv?: string) => { path: string | null };
 }
 
@@ -204,6 +231,16 @@ function probePrivilege(platform: NodeJS.Platform): boolean {
   return false;
 }
 
+/**
+ * Windows TUN needs wintun.dll loadable by mihomo. The console installer
+ * downloads it beside mihomo.exe from the official Wintun archive; Windows
+ * also honors a copy in System32 or anywhere on PATH. Missing it is a driver
+ * problem, not a privilege one, and deserves its own refusal reason.
+ */
+function windowsWintunPresent(binaryPath: string): boolean {
+  return findWintunDll(binaryPath) !== null;
+}
+
 function cachedPrivilege(platform: NodeJS.Platform): boolean {
   if (privilegeMemo?.platform === platform) return privilegeMemo.elevated;
   const elevated = probePrivilege(platform);
@@ -228,6 +265,11 @@ export function checkTunAvailability(opts: TunAvailabilityOptions = {}): TunAvai
   if (!resolved.path) return { available: false, reason: 'binary-missing' };
   const elevated = opts.privilegeCheck ? opts.privilegeCheck(platform) : cachedPrivilege(platform);
   if (!elevated) return { available: false, reason: 'privilege-required' };
+  if (platform === 'win32') {
+    const binary = resolved.path;
+    const hasWintun = opts.hasWintun ? opts.hasWintun(binary) : windowsWintunPresent(binary);
+    if (!hasWintun) return { available: false, reason: 'driver-missing' };
+  }
   return { available: true };
 }
 
@@ -255,30 +297,127 @@ export async function probeTunRuntime(
 }
 
 let directProxyUrlOverride: string | null | undefined;
+let directUdpProxyUrlOverride: string | null | undefined;
+let upstreamProxyUrlOverride: string | null | undefined;
+let upstreamUdpProxyUrlOverride: string | null | undefined;
 
 /** Test seam: `undefined` = live state, `null` = no TUN, string = explicit URL. */
 export function setTunDirectProxyUrlForTests(url: string | null | undefined): void {
   directProxyUrlOverride = url;
+  directUdpProxyUrlOverride = url === undefined ? undefined : url === null ? null : deriveUdpUrl(url);
+}
+
+/** Test seam for the UDP bypass alone; `undefined` follows the TCP seam. */
+export function setTunDirectUdpProxyUrlForTests(url: string | null | undefined): void {
+  directUdpProxyUrlOverride = url;
+}
+
+/** Test seam for the sealed manual-outbound listener. */
+export function setTunUpstreamProxyUrlForTests(url: string | null | undefined): void {
+  upstreamProxyUrlOverride = url;
+  upstreamUdpProxyUrlOverride = url === undefined ? undefined : url === null ? null : deriveUdpUrl(url);
+}
+
+function deriveUdpUrl(httpUrl: string): string {
+  if (!httpUrl.startsWith('http://')) return httpUrl;
+  return httpUrl.replace(/^http:\/\//, 'socks5://');
 }
 
 function activeMihomoSecret(): string | undefined {
   const runtime = getRuntimeConfigRef()?.proxy?.mihomo?.controllerSecret;
-  if (typeof runtime === 'string' && runtime.trim()) return runtime.trim();
-  return activeMihomoControllerSecret();
+  return typeof runtime === 'string' && runtime.trim() ? runtime.trim() : undefined;
+}
+
+function loopbackProxyUrl(proxyUrl: string): boolean {
+  try {
+    const host = new URL(proxyUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return host === 'localhost' || host.endsWith('.localhost') || host === '::1'
+      || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '0.0.0.0';
+  } catch {
+    return false;
+  }
+}
+
+/** A persisted marker means an orphan core may still own the routes even when
+ *  this process has not completed reconciliation. Raw direct egress is safe
+ *  only after that marker has been removed following a confirmed TUN disarm. */
+export function tunCaptureRequiresDirectBypass(): boolean {
+  if (directProxyUrlOverride !== undefined) return directProxyUrlOverride !== null;
+  return readTunCaptureState() !== null;
 }
 
 /**
- * When TUN capture is active, direct egress from the ingress proxy must not be
- * captured again by TUN. The generated core config owns a sealed loopback HTTP
- * listener whose rule forwards straight to DIRECT; this returns its dialable
- * URL (with the credential derived from the controller secret), or undefined
- * when TUN is not active.
+ * Sealed DIRECT bypass. It remains dialable whenever the ownership marker
+ * exists, including restart windows: if the listener is gone the connection
+ * fails closed, rather than falling back to a raw socket that TUN can capture.
  */
 export function activeTunDirectProxyUrl(): string | undefined {
   if (directProxyUrlOverride !== undefined) return directProxyUrlOverride ?? undefined;
   const state = readTunCaptureState();
-  if (!state || !runtimeTunActive) return undefined;
+  if (!state) return undefined;
   const secret = activeMihomoSecret();
   if (!secret) return undefined;
   return mihomoDirectProxyEndpoint(state.directPort, secret).url;
+}
+
+export function activeTunDirectUdpProxyUrl(): string | undefined {
+  if (directUdpProxyUrlOverride !== undefined) return directUdpProxyUrlOverride ?? undefined;
+  const state = readTunCaptureState();
+  if (!state) return undefined;
+  const secret = activeMihomoSecret();
+  if (!secret) return undefined;
+  return mihomoDirectSocksEndpoint(state.directPort, secret).url;
+}
+
+/** Sealed listener whose IN-NAME rule selects the configured manual outbound
+ *  proxy. mihomo, not this process, then dials the remote proxy endpoint. */
+export function activeTunUpstreamProxyUrl(): string | undefined {
+  if (upstreamProxyUrlOverride !== undefined) return upstreamProxyUrlOverride ?? undefined;
+  const state = readTunCaptureState();
+  if (!state?.upstreamPort) return undefined;
+  const secret = activeMihomoSecret();
+  if (!secret) return undefined;
+  return mihomoDirectProxyEndpoint(state.upstreamPort, secret).url;
+}
+
+export function activeTunUpstreamUdpProxyUrl(): string | undefined {
+  if (upstreamUdpProxyUrlOverride !== undefined) return upstreamUdpProxyUrlOverride ?? undefined;
+  const state = readTunCaptureState();
+  if (!state?.upstreamPort) return undefined;
+  const secret = activeMihomoSecret();
+  if (!secret) return undefined;
+  return mihomoDirectSocksEndpoint(state.upstreamPort, secret).url;
+}
+
+function upstreamServesProxy(proxyUrl: string): boolean {
+  // An explicit test override models a listener for the endpoint under test.
+  // Live state is stricter: the single rendered OCR-UPSTREAM outbound belongs
+  // only to the currently configured manual URL, never an arbitrary proxy.
+  if (upstreamProxyUrlOverride !== undefined) return true;
+  const proxy = getRuntimeConfigRef()?.proxy;
+  if (proxy?.enabled !== true || proxy.mode === 'mihomo') return false;
+  return (proxy.url || '').trim() === proxyUrl.trim();
+}
+
+export type TunProxyEndpoint =
+  | { mode: 'endpoint'; url: string }
+  | { mode: 'blocked'; reason: 'tun-upstream-unavailable' };
+
+/** Rewrite the FIRST hop to the sealed manual-outbound listener. Loopback
+ *  endpoints are already outside TUN. A missing listener under a live marker
+ *  is a refusal, never permission to dial the remote proxy directly. */
+export function resolveTunProxyEndpoint(proxyUrl: string): TunProxyEndpoint {
+  if (loopbackProxyUrl(proxyUrl)) return { mode: 'endpoint', url: proxyUrl };
+  const upstream = activeTunUpstreamProxyUrl();
+  if (upstream && upstreamServesProxy(proxyUrl)) return { mode: 'endpoint', url: upstream };
+  if (tunCaptureRequiresDirectBypass()) return { mode: 'blocked', reason: 'tun-upstream-unavailable' };
+  return { mode: 'endpoint', url: proxyUrl };
+}
+
+export function resolveTunUdpProxyEndpoint(proxyUrl: string): TunProxyEndpoint {
+  if (loopbackProxyUrl(proxyUrl)) return { mode: 'endpoint', url: proxyUrl };
+  const upstream = activeTunUpstreamUdpProxyUrl();
+  if (upstream && upstreamServesProxy(proxyUrl)) return { mode: 'endpoint', url: upstream };
+  if (tunCaptureRequiresDirectBypass()) return { mode: 'blocked', reason: 'tun-upstream-unavailable' };
+  return { mode: 'endpoint', url: proxyUrl };
 }

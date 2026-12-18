@@ -1,0 +1,89 @@
+# ADR-0060 — 入站代理的原始 TCP / UDP 转发（SOCKS5 入口 + 转发开关）
+
+- 状态: 已接受（已实现）
+- 日期: 2026-12-17
+- 扩展: ADR-0018（入站代理规则表）、ADR-0022（mihomo 出站核心）、ADR-0008（入站回环免认证契约）。
+
+## 背景
+
+入站代理原本只有 HTTP 代理监听器：承载 HTTP/1.x、HTTP/2 与 CONNECT 隧道的 HTTPS。两种整机流量捕获模式——系统代理与 TUN——因此只能把 HTTP(S) 流量送进规则表。原始 TCP（SSH、数据库、IMAP）与 UDP（QUIC、DNS-over-UDP、游戏/语音）没有穿过同一策略的通道：系统代理模式从不写 OS 的 SOCKS 设置；TUN 模式把所有 TCP 送进 HTTP 监听器（无法解析非 HTTP 字节），并直接 REJECT 捕获到的 UDP。
+
+要求：**两种捕获模式都必须能把 TCP 与 UDP 转发到出站代理，且由可配置开关控制**，同时 HTTP/HTTPS 继续按有序规则表（解密或盲隧道）处理。
+
+## 决定
+
+### 1. 回环 SOCKS5 入口共享规则与出口策略
+
+`ingressProxy.socksPort`（默认 **4556**，与 `port` 一样需要重启生效）在 HTTP 入站同一进程内启动一个仅回环、免认证的 SOCKS5 监听器（`ingress-proxy/socks.ts`）：
+
+- 支持 **CONNECT**（RFC 1928）与 **UDP ASSOCIATE**。BIND 被拒（`0x07`），不支持的地址类型被拒（`0x08`），UDP FRAG 分片直接拒绝而不重组。
+- 它调用与 HTTP 入站**相同**的准入闸门（`isRuleRejected`）和出口解析器（`resolveConnectEgress` / `resolveUdpEgress`）——只有一个策略点。
+- 仅回环绑定沿用现有免认证入站契约：`host` 必须是字面回环地址，非回环绑定启动时拒绝。
+
+### 2. `ingressProxy.forward.{tcp,udp}` 开关
+
+新增配置段：
+
+```yaml
+ingressProxy:
+  socksPort: 4556          # 默认；不得与 port 相同
+  forward:
+    tcp: rules             # rules（默认）| proxy | direct
+    udp: reject            # reject（默认）| proxy | direct
+```
+
+- `forward.tcp = rules` 逐主机按有序规则表决定（未命中主机保持直连）。`proxy` 强制走出站代理，未配置出站端点时**拒绝**（`blocked`，SOCKS5 `0x03`）。`direct` 强制直连。回环目标永远直连，`reject` 规则永远优先于开关。
+- `forward.udp = reject` 拒绝 UDP ASSOCIATE（`0x07`），QUIC 回退到 TCP。`direct` 直接转发数据报。`proxy` 经支持 UDP 的出站端点转发；没有时直接拒绝，绝不静默丢弃或泄露为直连。
+- **UDP 需要支持 UDP 的出站代理**：仅 `proxy.mode=mihomo`（混合端口，凭据由控制器密钥派生）或 `proxy.mode=manual` 且 `proxy.enabled=true` + `socks5://` URL。HTTP/HTTPS 代理无法承载数据报。`saveConfig` / `saveRawConfig` 在缺少此类端点时以明确错误拒绝 `forward.udp=proxy`；未知开关值回落默认值（`rules` / `reject`）。
+- `forward` 与 `socksPort` 逐请求读取实时运行时配置，保存即热生效（端口绑定本身仍需重启）。
+
+### 3. 出站拨号支持 SOCKS5 与 HTTPS 代理
+
+`egress.ts`（`parseProxy` / `openViaProxy`）在 `http://`、`https://` 之外新增 `socks5://` / `socks5h://`：
+
+- SOCKS5 出站：greeting、可选 RFC 1929 用户名/密码认证、CONNECT。`socks5UdpAssociate` 打开上游 UDP 中继并封装/解封 RFC 1928 UDP 头。
+- `https://` 代理：先与代理本身做 TLS（IP 字面量省略 `servername`），再发 HTTP CONNECT。
+- `socks5-wire.ts` 由出站拨号器与入站 SOCKS5 监听器共用，地址编解码只存在一处。
+
+### 4. 系统代理模式同时把 OS 的 SOCKS 设置指向该入口
+
+接管系统代理期间，OS 快照/还原除 HTTP(S) 外也覆盖 SOCKS：
+
+- Windows WinINET：`ProxyServer` = `http=<target>;https=<target>;socks=<socksServer>`。
+- macOS `networksetup`：`-setsocksfirewallproxy <service> <host> <port>`（关闭时还原或置 off）。
+- GNOME `gsettings`：`org.gnome.system.proxy` 的 `socks.host` / `socks.port`。
+- 旧版快照缺少该字段时只还原其记录过的内容。已拥有同一目标时再次启用会幂等地重写指针（保留接管前的快照载荷），使迁移后的 `socksPort` 生效。状态负载暴露 `socksServer` 与转发开关。
+
+### 5. TUN 捕获：密封的 mixed 直连监听器 + TCP/UDP 规则
+
+TUN 捕获生成的 mihomo 配置新增：
+
+- 一个**密封的回环 `mixed` 监听器**（`ocr-direct`，`udp: true`，凭据由控制器密钥经 `mihomoAuthParts` 派生），第一条规则 `IN-NAME,ocr-direct,DIRECT`。它是网关自身直连出口在两种传输上的绕行通道：TCP 用 HTTP CONNECT，UDP 用 SOCKS5 UDP ASSOCIATE。否则本进程的直连 TCP 或原始 `udp.send` 在 TUN 激活时会被再次捕获并送回入站代理（成环）；mixed 监听器在 TUN 之外直接 DIRECT 出网。
+- 一个指向 `127.0.0.1:<ingressProxy.socksPort>` 的 **SOCKS5 出站** `OCR-SOCKS`（`udp: true`），并与 `mixedPort`、`controllerPort`、`ingressPort`、`directPort` 一起参与端口冲突检查。
+- 规则顺序（存在 SOCKS5 出站时）：
+  1. `IN-NAME,ocr-direct,DIRECT`
+  2. `AND,((NETWORK,UDP),(IN-TYPE,TUN)),OCR-SOCKS`（`forward.udp !== reject` 时），否则 `...,REJECT`
+  3. `AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS`
+  4. `AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS`
+  5. `AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS`
+
+HTTP/HTTPS TCP 仍进入解密的 HTTP 入站（由规则表决定解密或盲隧道）。其余 TCP 端口属于原始 TCP，按 `forward.tcp` 进 SOCKS5 入口。捕获的 UDP 按 `forward.udp` 进 SOCKS5 入口（或拒绝）。`IN-TYPE,TUN` 保证 OCR 代理自身经混合端口的流量不会命中这些规则。不带 `socksPort` 的直接渲染（旧调用方/测试）保持原有的三条规则且 UDP 拒绝。
+
+## 后果
+
+- 原始 TCP 与 UDP 在系统代理和 TUN 两种模式下都走同一套有序准入/出口策略，且每种传输有独立开关。
+- SOCKS5 入口免认证且只监听回环，与 HTTP 入站一致，不得放宽。
+- 缺少 SOCKS5/mihomo 出站时 `forward.udp=proxy` 在保存配置时即失败，而不是逐包失败。
+- TUN 激活时直连 UDP 经密封 mixed 监听器中转，避免捕获环路。
+- 发往 80/443 的非 HTTP TCP 仍进入 HTTP 入站（其会窥探 TLS/HTTP，必要时盲隧道转发）。
+
+## 修订（2026-12-18）— 密封上游旁路与所有权 fail-closed
+
+只排除回环地址不能阻止 TUN 成环。`proxy.mode=manual` 下，网关连接**远端** HTTP/HTTPS/SOCKS5 代理的第一跳会经物理默认路由离开，本机再次被 TUN 捕获后，可能不断送回同一入站和代理。全局 `DST-PORT` 排除也不是正确修复：它会误放行业务目的地恰好使用相同远端端口的正常流量。
+
+- **两个由核心持有的密封监听器。** `ocr-direct` 继续作为 DIRECT 旁路；TUN 状态新增 `upstreamPort`，对应 `ocr-upstream`，其 `IN-NAME,ocr-upstream,OCR-UPSTREAM` 规则紧随 DIRECT 规则。非回环 manual `proxy.url` 会渲染为真实的远端 HTTP/HTTPS/SOCKS5 出站（HTTPS 带 `tls`/`sni`，SOCKS5 带 `udp: true`）。网关只连接带认证的回环监听器，由具备 `auto-detect-interface` 保护的 mihomo 连接远端代理及最终目标。TCP CONNECT 与 SOCKS5 UDP 共用此设计，不在网关内手工嵌套 UDP 中继。
+- **规则顺序属于安全边界。** 密封 DIRECT、UPSTREAM 规则最先匹配；精确的 `(IN-TYPE,TUN + 代理主机/IP + 代理端口) -> DIRECT` 只作为遗留原始拨号的最后兜底；UDP、TCP 80/443 和其余 TCP 规则排在其后。TUN 配置还排除 `127.0.0.0/8`、`::1/128`，并把 manual 代理域名加入 `dns.fake-ip-filter`，防止豁免的直连拿到 fake IP。不增加私网、局域网、网卡名或全局监听端口排除。
+- **网关所有出站共用同一决策。** 非回环 DIRECT TCP/UDP 走 `ocr-direct`；当前配置的远端 manual 代理第一跳重写到 `ocr-upstream`（无关的显式代理会被拒绝，绝不静默送往错误出站）；字面回环 URL 始终直连。覆盖 h1/h2、CONNECT、SOCKS5、UDP、Bun/Node `fetch` 以及基础设施、目录和插件请求。`openViaProxy` 内部也强制重写，不能由调用方绕过。
+- **持久标记而非易失运行时布尔值才是安全边界。** 只要 `tun.json` 存在，孤儿核心或重载中的核心就可能仍持有 OS 路由。监听器、控制器密钥或端点缺失时返回 `tun-direct-unavailable` / `tun-upstream-unavailable`，绝不回退原始直连。reconcile 不再于重载前提前清除 runtime-active 标志。
+- **只有确认解除捕获才能清除所有权标记。** 停用、启用/恢复失败、启动 reconcile 和入站启动失败，只有在控制器接受 `tun.enable=false`，或明确确认此前由 OCR 启动的核心已停止（拥有者 PID 已失效且控制器不再存活）后才清除标记。单纯健康探测失败不是进程退出证据。否则保留标记并 fail-closed；显式停用失败报告 `tun-stop-failed`，外部核心无法解除捕获时同样遵守。
+- **旧标记显式升级。** `upstreamPort` 仅在读取旧状态时可选。enable/resume 会补充分配，并强制现有核心 reload/restart，不能把刚补写的标记误认为运行时已经监听。

@@ -18,6 +18,7 @@ const getConfig = vi.fn();
 const resolveIngressProxyRules = vi.fn();
 const getProxyCaMeta = vi.fn();
 const getProxyCaInstalled = vi.fn();
+const getProxyCaTrust = vi.fn(async (..._args: unknown[]) => ({}));
 const copyToClipboard = vi.fn();
 const getGlobalProxy = vi.fn();
 const disableGlobalProxy = vi.fn();
@@ -30,7 +31,7 @@ vi.mock('../../lib/api', () => ({
     getStatus: (...a: unknown[]) => getStatus(...a),
     getProxyCaMeta: (...a: unknown[]) => getProxyCaMeta(...a),
     getProxyCaInstalled: (...a: unknown[]) => getProxyCaInstalled(...a),
-    getProxyCaTrust: vi.fn(async () => ({})),
+    getProxyCaTrust: (...a: unknown[]) => getProxyCaTrust(...a),
     getGlobalProxy: (...a: unknown[]) => getGlobalProxy(...a),
     getProxyTimeline: vi.fn(async () => ({ events: [], total: 0 })),
     listGatewayModels: vi.fn(async () => []),
@@ -453,5 +454,79 @@ describe('IngressPage — installed CA detection', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Setup Wizard' }));
     fireEvent.click(await screen.findByRole('button', { name: /Detect installed certs/i }));
     expect(await screen.findByText(/Detection failed: HTTP 500/i)).toBeTruthy();
+  });
+});
+
+/**
+ * The CA trust card carries a quiet entry into the SAME inventory panel the
+ * wizard renders inline: the table is too large for the rail card, so it opens
+ * in a Dialog. Opening the dialog is the ask — the first open runs the pass —
+ * while a second open replays the stored result and the panel's own button is
+ * the explicit re-run.
+ */
+describe('IngressPage — CA trust card opens the installed-root inventory', () => {
+  const ACTIVE_SHA1 = 'aaaa1111bbbb2222cccc3333dddd4444eeee5555';
+  const REPORT = {
+    state: 'ok' as const,
+    activeThumbprintSha1: ACTIVE_SHA1,
+    checkedAt: 1_800_000_000_000,
+    truncated: false,
+    stores: [{ store: 'win-user-root' as const, location: 'HKCU\\Software\\Microsoft\\SystemCertificates\\Root', status: 'ok' as const, matched: 1 }],
+    certs: [
+      {
+        store: 'win-user-root' as const,
+        location: 'HKCU\\Software\\Microsoft\\SystemCertificates\\Root',
+        thumbprintSha1: ACTIVE_SHA1,
+        subject: 'CN=OmniCellRouter Proxy CA, OU=CA 2b6f2b44',
+        commonName: 'OmniCellRouter Proxy CA',
+        isActive: true,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    getConfig.mockReset().mockResolvedValue(CONFIG);
+    resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
+    getProxyCaMeta.mockReset().mockResolvedValue(undefined);
+    getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
+    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    copyToClipboard.mockReset().mockResolvedValue(true);
+    getProxyCaTrust.mockReset().mockResolvedValue({});
+    getProxyCaInstalled.mockReset();
+  });
+
+  it('opens the dialog from the trust card without the wizard, running the pass on the first open', async () => {
+    getProxyCaInstalled.mockResolvedValue(REPORT);
+    renderPage();
+
+    const entry = await screen.findByRole('button', { name: /Check installed certs/i });
+    expect(getProxyCaInstalled).not.toHaveBeenCalled();
+
+    fireEvent.click(entry);
+    expect(await screen.findByText('Installed CA certificates')).toBeTruthy();
+    expect(await screen.findByText('Active')).toBeTruthy();
+    expect(getProxyCaInstalled).toHaveBeenCalledTimes(1);
+    // The wizard dialog stayed closed: its trust-step copy is not in the tree.
+    expect(screen.queryByText(/proxied clients must trust it/)).toBeNull();
+  });
+
+  it('keeps the stored result on reopen; the panel button is the explicit re-run', async () => {
+    getProxyCaInstalled.mockResolvedValue(REPORT);
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Check installed certs/i }));
+    await screen.findByText('Active');
+    fireEvent.click(screen.getByRole('button', { name: /Detect installed certs/i }));
+    await waitFor(() => expect(getProxyCaInstalled).toHaveBeenCalledTimes(2));
+  });
+
+  it('the trust card entry stays reachable when the trust probe itself failed', async () => {
+    // A rejected trust probe clears `caTrust` to null; the inventory entry is
+    // independent of that probe and must still be drawn (no chip, no recheck).
+    getProxyCaTrust.mockRejectedValue(new Error('probe failed'));
+    getProxyCaInstalled.mockResolvedValue(REPORT);
+    renderPage();
+
+    expect(await screen.findByRole('button', { name: /Check installed certs/i })).toBeTruthy();
   });
 });

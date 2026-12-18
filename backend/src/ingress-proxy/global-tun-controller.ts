@@ -17,6 +17,7 @@ import {
 } from '../config/defaults.js';
 import type { ProxyConfig } from '../config/types.js';
 import {
+  confirmSpawnedMihomoCoreStopped,
   getMihomoStatus,
   mihomoCoreIsSpawnedOwned,
   reconcileMihomoSidecar,
@@ -38,6 +39,8 @@ import {
   type TunUnavailableReason,
 } from './global-tun.js';
 import { getIngressProxyStatus } from './status.js';
+import { resolveIngressSocksPort } from './ports.js';
+import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 
 export type TunCaptureErrorCode =
   | 'ingress-not-running'
@@ -45,8 +48,10 @@ export type TunCaptureErrorCode =
   | 'system-proxy-restore-failed'
   | 'port-alloc-failed'
   | 'tun-start-failed'
+  | 'tun-stop-failed'
   | 'core-start-failed'
-  | 'adopted-core';
+  | 'adopted-core'
+  | 'udp-egress-missing';
 
 export class TunCaptureError extends Error {
   readonly code: TunCaptureErrorCode;
@@ -91,7 +96,7 @@ function mihomoConfig(proxy: ProxyConfig): { mixedPort: number; controllerPort: 
   };
 }
 
-async function allocateDirectPort(excluded: number[]): Promise<number | null> {
+async function allocateLoopbackPort(excluded: number[]): Promise<number | null> {
   const blocked = new Set(excluded);
   for (let attempt = 0; attempt < 8; attempt++) {
     const port = await new Promise<number | null>((resolve) => {
@@ -108,14 +113,46 @@ async function allocateDirectPort(excluded: number[]): Promise<number | null> {
   return null;
 }
 
-async function disarmRuntimeTun(proxy: ProxyConfig): Promise<void> {
-  const { controllerPort, secret } = mihomoConfig(proxy);
-  if (!secret) return;
-  try {
-    await new MihomoClient({ port: controllerPort, secret, timeoutMs: 2500 }).setTunEnabled(false);
-  } catch {
-    /* core not running or already without TUN */
+async function ensureUpstreamPort(state: TunCaptureState, proxy: ProxyConfig, socksPort: number): Promise<TunCaptureState> {
+  if (state.upstreamPort !== undefined) return state;
+  const { mixedPort, controllerPort } = mihomoConfig(proxy);
+  const upstreamPort = await allocateLoopbackPort([
+    mixedPort,
+    controllerPort,
+    state.ingressPort,
+    state.directPort,
+    socksPort,
+  ]);
+  if (upstreamPort == null) {
+    throw new TunCaptureError('port-alloc-failed', 'could not allocate a loopback port for the TUN upstream listener');
   }
+  const upgraded = { ...state, upstreamPort };
+  writeTunCaptureState(upgraded);
+  return upgraded;
+}
+
+async function disarmRuntimeTun(proxy: ProxyConfig): Promise<boolean> {
+  const { controllerPort, secret } = mihomoConfig(proxy);
+  if (secret) {
+    try {
+      await new MihomoClient({ port: controllerPort, secret, timeoutMs: 2500 }).setTunEnabled(false);
+      return true;
+    } catch {
+      // Fall through to positive process proof. An unreachable controller by
+      // itself says nothing about whether an orphan still owns the routes.
+    }
+  }
+  try {
+    return await confirmSpawnedMihomoCoreStopped({ config: proxy });
+  } catch {
+    return false;
+  }
+}
+
+async function disarmAndClear(proxy: ProxyConfig): Promise<boolean> {
+  const confirmed = await disarmRuntimeTun(proxy);
+  if (confirmed) clearTunCaptureState();
+  return confirmed;
 }
 
 function safeLogError(err: unknown): string {
@@ -137,11 +174,24 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
       const reason = availability.reason ?? 'platform-unsupported';
       throw new TunCaptureError(reason, `TUN capture is not available (${reason})`);
     }
+    const socksPort = resolveIngressSocksPort(fp.socksPort, fp.port);
     const ingressPort = opts.ingressPort;
     const proxy = currentProxy(opts.proxy);
+    // TUN hands captured UDP to the SOCKS5 inlet; that inlet can only forward
+    // UDP through a UDP-capable outbound endpoint. Saving already rejects this
+    // combination, but a hand-edited / legacy config can still reach here —
+    // refuse before touching the OS routing table instead of blackholing UDP.
+    if (fp.forward?.udp === 'proxy' && !ingressUdpProxyEndpointFrom(proxy)) {
+      throw new TunCaptureError(
+        'udp-egress-missing',
+        'ingressProxy.forward.udp=proxy requires a UDP-capable outbound proxy (proxy.mode=mihomo, or proxy.mode=manual with a socks5:// proxy.url)',
+      );
+    }
     const { mixedPort, controllerPort } = mihomoConfig(proxy);
-    const existing = readTunCaptureState();
-    if (existing && existing.ingressPort === ingressPort) {
+    let existing = readTunCaptureState();
+    const upgradingExisting = existing !== null && existing.upstreamPort === undefined;
+    if (existing) existing = await ensureUpstreamPort(existing, proxy, socksPort);
+    if (!upgradingExisting && existing && existing.ingressPort === ingressPort) {
       const probe = await new MihomoClient({
         port: controllerPort,
         secret: mihomoConfig(proxy).secret,
@@ -168,9 +218,14 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
         );
       }
     }
-    const directPort = await allocateDirectPort([mixedPort, controllerPort, ingressPort]);
+    const exclude = [mixedPort, controllerPort, ingressPort, socksPort];
+    const directPort = await allocateLoopbackPort(exclude);
     if (directPort == null) {
       throw new TunCaptureError('port-alloc-failed', 'could not allocate a loopback port for the TUN direct listener');
+    }
+    const upstreamPort = await allocateLoopbackPort([...exclude, directPort]);
+    if (upstreamPort == null) {
+      throw new TunCaptureError('port-alloc-failed', 'could not allocate a loopback port for the TUN upstream listener');
     }
     const state: TunCaptureState = {
       version: 1,
@@ -178,6 +233,7 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
       setAt: new Date().toISOString(),
       ingressPort,
       directPort,
+      upstreamPort,
       directListenerName: DEFAULT_TUN_DIRECT_LISTENER,
     };
     writeTunCaptureState(state);
@@ -200,12 +256,15 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
       };
     }
     if (!result.ok) {
-      clearTunCaptureState();
-      await disarmRuntimeTun(proxy);
-      try {
-        await reconcileMihomoSidecar(undefined, opts.proxy ? { config: opts.proxy } : undefined);
-      } catch (err) {
-        console.warn(`[GlobalTun] rollback after failed TUN start failed: ${safeLogError(err)}`);
+      const disarmed = await disarmAndClear(proxy);
+      if (disarmed) {
+        try {
+          await reconcileMihomoSidecar(undefined, opts.proxy ? { config: opts.proxy } : undefined);
+        } catch (err) {
+          console.warn(`[GlobalTun] rollback after failed TUN start failed: ${safeLogError(err)}`);
+        }
+      } else {
+        console.warn('[GlobalTun] failed TUN start could not be disarmed; keeping the ownership marker fail-closed');
       }
       const code: TunCaptureErrorCode = result.code === 'tun-failed' ? 'tun-start-failed' : 'core-start-failed';
       throw new TunCaptureError(code, result.error || 'TUN capture could not be started');
@@ -223,8 +282,12 @@ export function disableTunCapture(): Promise<DisableTunCaptureResult> {
     const state = readTunCaptureState();
     if (!state) return { stopped: false, state: null };
     const proxy = currentProxy();
-    await disarmRuntimeTun(proxy);
-    clearTunCaptureState();
+    if (!await disarmAndClear(proxy)) {
+      throw new TunCaptureError(
+        'tun-stop-failed',
+        'TUN capture could not be confirmed off; the ownership marker was kept so gateway egress remains fail-closed',
+      );
+    }
     try {
       await reconcileMihomoSidecar();
     } catch (err) {
@@ -251,10 +314,11 @@ export function reconcileGlobalTunAtBoot(): Promise<void> {
     const ingressOk = fp?.enabled === true && state.ingressPort === configuredPort;
     const availability = checkTunAvailability();
     if (!ingressOk || !availability.available) {
-      await disarmRuntimeTun(proxy);
-      clearTunCaptureState();
+      const disarmed = await disarmAndClear(proxy);
       const reason = !ingressOk ? 'ingress-disabled-or-port-moved' : availability.reason ?? 'unavailable';
-      console.warn(`[GlobalTun] TUN capture marker cleared at boot (${reason})`);
+      console.warn(disarmed
+        ? `[GlobalTun] TUN capture marker cleared at boot (${reason})`
+        : `[GlobalTun] TUN capture could not be disarmed at boot (${reason}); keeping the marker fail-closed`);
     }
   });
 }
@@ -262,32 +326,32 @@ export function reconcileGlobalTunAtBoot(): Promise<void> {
 /**
  * Called once the ingress proxy is listening: restore a persisted TUN marker.
  * The core must be gateway-owned so it dies with the gateway; a healthy foreign
- * core is restarted into our own spawned core. Failures clear the marker and
- * roll the core back to its normal config.
+ * core is restarted into our own spawned core. Failures roll the core back to
+ * its normal config only after capture is confirmed off; otherwise the marker
+ * remains as the fail-closed egress boundary.
  */
 export function resumeTunAfterIngressReady(): Promise<void> {
   return enqueue(async () => {
-    const state = readTunCaptureState();
-    if (!state) return;
+    const existing = readTunCaptureState();
+    if (!existing) return;
     const proxy = currentProxy();
     const fp = getRuntimeConfigRef()?.ingressProxy;
     const configuredPort = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     if (
       fp?.enabled !== true
       || !getIngressProxyStatus().running
-      || state.ingressPort !== configuredPort
+      || existing.ingressPort !== configuredPort
     ) {
-      await disarmRuntimeTun(proxy);
-      clearTunCaptureState();
+      await disarmAndClear(proxy);
       return;
     }
     const availability = checkTunAvailability();
     if (!availability.available) {
-      await disarmRuntimeTun(proxy);
-      clearTunCaptureState();
+      await disarmAndClear(proxy);
       console.warn(`[GlobalTun] TUN capture could not resume (${availability.reason ?? 'unavailable'})`);
       return;
     }
+    const state = await ensureUpstreamPort(existing, proxy, resolveIngressSocksPort(fp?.socksPort, configuredPort));
     const sidecarDeps = { tunState: state, ingressRunning: () => true } as const;
     let result: MihomoOpResult;
     if (mihomoCoreIsSpawnedOwned()) {
@@ -295,9 +359,10 @@ export function resumeTunAfterIngressReady(): Promise<void> {
     } else {
       const currentCore = await getMihomoStatus();
       if (currentCore.running && !currentCore.managed) {
-        clearTunCaptureState();
-        await disarmRuntimeTun(proxy);
-        console.warn('[GlobalTun] TUN capture not resumed: the running Clash core is operator-owned');
+        const disarmed = await disarmAndClear(proxy);
+        console.warn(disarmed
+          ? '[GlobalTun] TUN capture not resumed: the running Clash core is operator-owned'
+          : '[GlobalTun] operator-owned core could not be disarmed; keeping the TUN marker fail-closed');
         return;
       }
       result = await restartMihomoSidecar(sidecarDeps);
@@ -308,12 +373,15 @@ export function resumeTunAfterIngressReady(): Promise<void> {
       );
       return;
     }
-    clearTunCaptureState();
-    await disarmRuntimeTun(proxy);
-    try {
-      await reconcileMihomoSidecar();
-    } catch (err) {
-      console.warn(`[GlobalTun] rollback after TUN resume failure failed: ${safeLogError(err)}`);
+    const disarmed = await disarmAndClear(proxy);
+    if (disarmed) {
+      try {
+        await reconcileMihomoSidecar();
+      } catch (err) {
+        console.warn(`[GlobalTun] rollback after TUN resume failure failed: ${safeLogError(err)}`);
+      }
+    } else {
+      console.warn('[GlobalTun] failed TUN resume could not be disarmed; keeping the ownership marker fail-closed');
     }
     console.warn(
       `[GlobalTun] TUN capture could not resume (${result.code ?? 'failed'}): ${result.error ?? 'unknown error'}`,
@@ -321,9 +389,17 @@ export function resumeTunAfterIngressReady(): Promise<void> {
   });
 }
 
-/** Ingress failed to start during boot: its TUN marker can never be served. */
-export function clearTunCaptureOnIngressFailure(): void {
-  if (!readTunCaptureState()) return;
-  clearTunCaptureState();
-  console.warn('[GlobalTun] TUN capture marker cleared because the ingress proxy failed to start');
+/**
+ * Ingress failed to start during boot. An orphan core may still own the OS
+ * routes, so try to disarm it but never drop the ownership marker until that
+ * is confirmed. Keeping the marker makes every gateway egress fail closed.
+ */
+export function quarantineTunCaptureOnIngressFailure(): Promise<void> {
+  return enqueue(async () => {
+    if (!readTunCaptureState()) return;
+    const disarmed = await disarmAndClear(currentProxy());
+    console.warn(disarmed
+      ? '[GlobalTun] TUN capture disarmed after the ingress proxy failed to start'
+      : '[GlobalTun] ingress startup failed and TUN could not be disarmed; keeping the marker fail-closed');
+  });
 }

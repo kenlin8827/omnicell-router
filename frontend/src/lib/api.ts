@@ -750,10 +750,14 @@ export interface GlobalProxyStatus {
   state: 'off' | 'on' | 'external' | 'stale' | 'unsupported';
   currentServer?: string;
   targetServer?: string;
+  /** Loopback SOCKS5 listener written into the OS settings alongside HTTP(S). */
+  socksServer?: string;
   override?: string;
   caPath: string;
   proxyEnabled?: boolean;
-  ingress?: { port: number; enabled: boolean; running: boolean; error?: string };
+  /** Raw TCP/UDP forwarding switches (ingressProxy.forward). */
+  forward?: { tcp: 'rules' | 'proxy' | 'direct'; udp: 'reject' | 'proxy' | 'direct' };
+  ingress?: { port: number; socksPort?: number; enabled: boolean; running: boolean; error?: string };
   /** TUN capture layer status; older gateways omit the field. */
   tun?: GlobalProxyTunInfo;
   /** PAC URL on the gateway's own origin (request Host + gateway port), never
@@ -2415,6 +2419,29 @@ export interface InstallMihomoResult {
   resumedFrom?: number;
   /** True when the downloaded asset matched the publisher's checksum. */
   verified?: boolean;
+  /** Companion files extracted beside the binary (Windows `wintun.dll`). */
+  extras?: string[];
+}
+
+/** One piece installed by the TUN runtime route (core binary or Wintun DLL). */
+export interface TunInstallStepResult {
+  ok: boolean;
+  path?: string;
+  version?: string;
+  error?: string;
+  code?: string;
+  resumedFrom?: number;
+  verified?: boolean;
+  extras?: string[];
+  alreadyInstalled?: boolean;
+}
+
+export interface InstallTunResult extends LocalInstallResult {
+  core?: TunInstallStepResult;
+  driver?: TunInstallStepResult;
+  /** Availability after the install; elevation can still be required. */
+  available?: boolean;
+  reason?: string;
 }
 
 export interface MihomoProxyGroup {
@@ -3181,16 +3208,16 @@ async function readModelDownloadStream(
 }
 
 /** Shared result-draining for the engine/asset install NDJSON streams. */
-async function readInstallStream(
+async function readInstallStream<T extends LocalInstallResult = LocalInstallResult>(
   res: Response,
   onEvent?: (event: LocalInstallProgress) => void,
-): Promise<LocalInstallResult> {
+): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('ndjson')) {
     const body = await res.json().catch(() => null);
-    return (body ?? { status: 'error', ok: false, error: `HTTP ${res.status}` }) as LocalInstallResult;
+    return (body ?? { status: 'error', ok: false, error: `HTTP ${res.status}` }) as T;
   }
-  let out: LocalInstallResult | null = null;
+  let out: T | null = null;
   await readNdjsonLines(res, (line) => {
     let evt: Record<string, unknown>;
     try {
@@ -3199,12 +3226,12 @@ async function readInstallStream(
       return;
     }
     if (evt.type === 'result') {
-      out = evt as unknown as LocalInstallResult;
+      out = evt as unknown as T;
     } else {
       onEvent?.(evt as unknown as LocalInstallProgress);
     }
   });
-  if (!out) return { status: 'error', ok: false, error: `install stream ended without a result (HTTP ${res.status})` };
+  if (!out) return { status: 'error', ok: false, error: `install stream ended without a result (HTTP ${res.status})` } as T;
   return out;
 }
 
@@ -4776,7 +4803,14 @@ export const api = {
 
   async disableGlobalProxy(): Promise<GlobalProxyStatus> {
     const res = await fetch('/api/admin/proxy/global/disable', { method: 'POST' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      let code = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { code?: string };
+        if (body?.code) code = body.code;
+      } catch {}
+      throw new Error(code);
+    }
     return res.json();
   },
 
@@ -5079,6 +5113,25 @@ export const api = {
     });
     if (!out) throw new Error(`install stream ended without a result (HTTP ${res.status})`);
     return out;
+  },
+
+  /**
+   * Install the TUN capture runtime: the Clash core when missing, and on
+   * Windows the Wintun driver (official wintun.net archive, SHA-256 verified)
+   * beside it. Same NDJSON progress/result shape as `installMihomo`; progress
+   * events name the asset being fetched (`mihomo` or `wintun.dll`).
+   */
+  async installTunRuntime(
+    onEvent?: (event: LocalInstallProgress) => void,
+    opts: { signal?: AbortSignal; restart?: boolean } = {},
+  ): Promise<InstallTunResult> {
+    const res = await fetch('/api/admin/proxy/tun/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts.restart ? { restart: true } : {}),
+      signal: opts.signal,
+    });
+    return readInstallStream<InstallTunResult>(res, onEvent);
   },
 
   async getMihomoSubscriptions(): Promise<{ status: string; subscriptions: MihomoSubscription[]; providers: MihomoProviderInfo[] }> {

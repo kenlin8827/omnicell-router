@@ -80,6 +80,11 @@ function requestHttp(
 ): Promise<Response> {
   const proxy = parseProxy(proxyUrl);
   if (!proxy) return Promise.reject(new TypeError('invalid outbound proxy url'));
+  if (proxy.scheme === 'socks5') {
+    // SOCKS5 has no absolute-form request syntax: open the tunnel with
+    // CONNECT and speak origin-form HTTP/1.1 on it (same reader as HTTPS).
+    return requestHttpThroughTunnel(target, method, headers, body, proxyUrl, signal);
+  }
   const headersOut: Record<string, string> = { ...headers, host: target.host };
   if (proxy.auth) headersOut['proxy-authorization'] = proxy.auth;
   return new Promise((resolve, reject) => {
@@ -100,6 +105,28 @@ function requestHttp(
     if (body && body.length) req.end(body);
     else req.end();
   });
+}
+
+async function requestHttpThroughTunnel(
+  target: URL,
+  method: string,
+  headers: Record<string, string>,
+  body: Buffer | undefined,
+  proxyUrl: string,
+  signal: AbortSignal | null | undefined,
+): Promise<Response> {
+  const raw = await openViaProxy(proxyUrl, target.hostname, Number(target.port || 80));
+  if (signal?.aborted) {
+    raw.destroy();
+    throw new DOMException('The operation was aborted', 'AbortError');
+  }
+  const path = `${target.pathname || '/'}${target.search}`;
+  const head = encodeRequest(method, path, { ...headers, host: target.host });
+  const response = readHttpResponse(raw, head, body, signal);
+  // `openViaProxy` leaves the socket paused; attaching the reader alone does
+  // not resume it on every runtime (Bun), so resume explicitly after wiring.
+  raw.resume();
+  return response;
 }
 
 async function requestHttps(

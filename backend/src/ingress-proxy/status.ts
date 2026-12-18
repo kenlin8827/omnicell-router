@@ -11,6 +11,8 @@
 export interface IngressProxyRuntimeStatus {
   running: boolean;
   port?: number;
+  /** Loopback SOCKS5 inlet port (CONNECT + UDP ASSOCIATE), when running. */
+  socksPort?: number;
   host?: string;
   startedAt?: number;
   error?: string;

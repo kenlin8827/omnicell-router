@@ -32,6 +32,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { directFetch } from '../../utils/proxy.js';
 import {
   ClientAdapter,
   ClientActionResult,
@@ -350,7 +351,7 @@ async function runBridge() {
   }
   if (state[ACKED_KEY] !== cfg.nonce && typeof cfg.ackUrl === 'string' && cfg.ackUrl) {
     try {
-      const res = await fetch(cfg.ackUrl, {
+      const res = await directFetch(cfg.ackUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({

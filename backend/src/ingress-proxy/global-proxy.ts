@@ -5,6 +5,7 @@ import { getRuntimeConfigRef } from '../config/runtime.js';
 import { DEFAULT_INGRESS_PROXY_PORT } from '../config/defaults.js';
 import { caCertPath } from './ca.js';
 import { ingressProxyDataPath } from './data-dir.js';
+import { resolveIngressSocksPort } from './ports.js';
 import {
   checkTunAvailability,
   probeTunRuntime,
@@ -76,6 +77,8 @@ export interface GlobalProxyStatus {
   currentServer?: string;
   /** The server WE would set / have set. */
   targetServer?: string;
+  /** Loopback SOCKS5 server written into the OS settings alongside HTTP(S). */
+  socksServer?: string;
   override?: string;
   caPath: string;
   /** Present when OCR owns (or owned) the OS proxy — the restore payload. */
@@ -94,12 +97,14 @@ interface MacServiceSnapshot {
   service: string;
   web: { enabled: boolean; host: string; port: number };
   secure: { enabled: boolean; host: string; port: number };
+  socks?: { enabled: boolean; host: string; port: number };
   bypass: string[];
 }
 interface GnomeSnapshot {
   mode: string;
   http: { host: string; port: number };
   https: { host: string; port: number };
+  socks?: { host: string; port: number };
   ignoreHosts: string[];
 }
 export interface GlobalProxySnapshot {
@@ -230,6 +235,16 @@ async function winSet(server: string, override: string): Promise<void> {
   await exec('reg', ['delete', WIN_KEY, '/v', 'AutoConfigURL', '/f']).catch(() => {});
 }
 
+/**
+ * WinINET per-scheme ProxyServer string: HTTP + HTTPS point at the HTTP
+ * ingress listener, SOCKS at the SOCKS5 listener so SOCKS-aware applications
+ * get raw TCP + UDP through the same rule table.
+ */
+export function winProxyServerString(targetServer: string, socksServer?: string): string {
+  const schemes = `http=${targetServer};https=${targetServer}`;
+  return socksServer ? `${schemes};socks=${socksServer}` : schemes;
+}
+
 async function winRestore(s: WinSnapshot): Promise<void> {
   const args = (v: string, t: string, d: string): string[] => ['add', WIN_KEY, '/v', v, '/t', t, '/d', d, '/f'];
   await exec('reg', args('ProxyEnable', 'REG_DWORD', String(s.ProxyEnable)));
@@ -250,7 +265,7 @@ async function macServices(): Promise<string[]> {
 }
 
 async function macRead(service: string): Promise<MacServiceSnapshot> {
-  const trip = async (kind: 'web' | 'secure'): Promise<MacServiceSnapshot['web']> => {
+  const trip = async (kind: 'web' | 'secure' | 'socksfirewall'): Promise<{ enabled: boolean; host: string; port: number }> => {
     const { stdout } = await exec('networksetup', [`-get${kind}proxy`, service]);
     const enabled = /Enabled: Yes/.test(stdout);
     const host = /Server: (.*)/.exec(stdout)?.[1]?.trim() ?? '';
@@ -259,13 +274,23 @@ async function macRead(service: string): Promise<MacServiceSnapshot> {
   };
   const { stdout } = await exec('networksetup', ['-getproxybypassdomains', service]);
   const bypass = stdout.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('There aren'));
-  return { service, web: await trip('web'), secure: await trip('secure'), bypass };
+  return {
+    service,
+    web: await trip('web'),
+    secure: await trip('secure'),
+    socks: await trip('socksfirewall'),
+    bypass,
+  };
 }
 
-async function macSet(service: string, server: string, overrideHosts: string[]): Promise<void> {
+async function macSet(service: string, server: string, overrideHosts: string[], socksServer?: string): Promise<void> {
   const [host, port] = server.split(':');
   await exec('networksetup', ['-setwebproxy', service, host, port]);
   await exec('networksetup', ['-setsecurewebproxy', service, host, port]);
+  if (socksServer) {
+    const [socksHost, socksPort] = socksServer.split(':');
+    await exec('networksetup', ['-setsocksfirewallproxy', service, socksHost, socksPort]);
+  }
   await exec('networksetup', ['-setproxybypassdomains', service, ...overrideHosts]);
 }
 
@@ -281,6 +306,15 @@ async function macRestore(s: MacServiceSnapshot): Promise<void> {
   } else {
     await exec('networksetup', ['-setsecurewebproxystate', svc, 'off']);
   }
+  // Older snapshots predate the SOCKS5 inlet (`socks` absent) — restore only
+  // what was recorded, never invent a state for a field that did not exist.
+  if (s.socks) {
+    if (s.socks.enabled && s.socks.host) {
+      await exec('networksetup', ['-setsocksfirewallproxy', svc, s.socks.host, String(s.socks.port)]);
+    } else {
+      await exec('networksetup', ['-setsocksfirewallproxystate', svc, 'off']);
+    }
+  }
   if (s.bypass.length) {
     await exec('networksetup', ['-setproxybypassdomains', svc, ...s.bypass]);
   }
@@ -294,7 +328,7 @@ async function gnomeRead(): Promise<GnomeSnapshot> {
     return stdout.trim();
   };
   const parseHost = (v: string): string => (/^'(.*)'$/.exec(v)?.[1] ?? v.replace(/^'/, '').replace(/'$/, ''));
-  const trip = async (kind: 'http' | 'https'): Promise<GnomeSnapshot['http']> => ({
+  const trip = async (kind: 'http' | 'https' | 'socks'): Promise<GnomeSnapshot['http']> => ({
     host: parseHost(await g(`${kind}.host`)),
     port: parseInt(await g(`${kind}.port`), 10) || 0,
   });
@@ -303,10 +337,16 @@ async function gnomeRead(): Promise<GnomeSnapshot> {
   try {
     ignoreHosts = JSON.parse(ignoreRaw.replace(/^@as /, '')) as string[];
   } catch {}
-  return { mode: parseHost(await g('mode')), http: await trip('http'), https: await trip('https'), ignoreHosts };
+  return {
+    mode: parseHost(await g('mode')),
+    http: await trip('http'),
+    https: await trip('https'),
+    socks: await trip('socks'),
+    ignoreHosts,
+  };
 }
 
-async function gnomeSet(server: string, ignoreHosts: string[]): Promise<void> {
+async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: string): Promise<void> {
   const [host, port] = server.split(':');
   const s = async (key: string, val: string): Promise<void> => {
     await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val]);
@@ -316,6 +356,11 @@ async function gnomeSet(server: string, ignoreHosts: string[]): Promise<void> {
   await s('http.port', port);
   await s('https.host', `'${host}'`);
   await s('https.port', port);
+  if (socksServer) {
+    const [socksHost, socksPort] = socksServer.split(':');
+    await s('socks.host', `'${socksHost}'`);
+    await s('socks.port', socksPort);
+  }
   await s('ignore-hosts', JSON.stringify(ignoreHosts));
 }
 
@@ -329,6 +374,10 @@ async function gnomeRestore(snap: GnomeSnapshot): Promise<void> {
     await set('http.port', String(snap.http.port));
     await set('https.host', `'${snap.https.host}'`);
     await set('https.port', String(snap.https.port));
+    if (snap.socks) {
+      await set('socks.host', `'${snap.socks.host}'`);
+      await set('socks.port', String(snap.socks.port));
+    }
     await set('ignore-hosts', JSON.stringify(snap.ignoreHosts));
   }
 }
@@ -483,6 +532,8 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
   const platform = process.platform;
   const supported = platformSupported(platform);
   const targetServer = `127.0.0.1:${targetPort}`;
+  const socksPort = getRuntimeConfigRef()?.ingressProxy?.socksPort ?? resolveIngressSocksPort(undefined, targetPort);
+  const socksServer = `127.0.0.1:${socksPort}`;
   const tunState = readTunCaptureState();
   const tunAvailability = checkTunAvailability();
   let tunActive = false;
@@ -507,6 +558,7 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
     availableModes,
     state: supported ? 'off' : 'unsupported',
     targetServer,
+    ...(supported ? { socksServer } : {}),
     override: buildOverride(bypassList, platform),
     caPath: caCertPath(getRuntimeConfigRef()?.ingressProxy?.caDir),
     tun,
@@ -531,34 +583,32 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
 export async function enableGlobalProxy(
   targetPort: number,
   bypassList: string[],
+  socksPort?: number,
 ): Promise<GlobalProxyStatus> {
   const platform = process.platform;
   if (!platformSupported(platform)) throw new Error(`global proxy not supported on ${platform}`);
   const targetServer = `127.0.0.1:${targetPort}`;
+  const effectiveSocksPort = socksPort ?? getRuntimeConfigRef()?.ingressProxy?.socksPort ?? resolveIngressSocksPort(undefined, targetPort);
+  const socksServer = `127.0.0.1:${effectiveSocksPort}`;
   const snapshot = readSnapshot();
   const plan = planGlobalProxyAction(snapshot, targetServer);
-  if (plan === 'refresh') {
-    // Same endpoint: never re-read the OS here — it points at OUR server, and
-    // re-snapshotting would overwrite (and permanently lose) the user's
-    // original proxy configuration.
-    if (snapshot) writeSnapshot(snapshot);
-    return getGlobalProxyStatus(targetPort, bypassList);
-  }
   const overrideHosts = ['localhost', '127.0.0.1', '<local>', ...bypassList.filter(Boolean)];
-  /** `repoint` keeps the snapshot's PRE-OCR payload; only `snapshot` reads the OS. */
+  // `refresh` and `repoint` both keep the snapshot's PRE-OCR payload; only a
+  // first `snapshot` reads the OS. A refresh still re-asserts the pointer (and
+  // the SOCKS server) idempotently so a moved `ingressProxy.socksPort` lands.
   const original = plan === 'snapshot' ? undefined : snapshot;
   if (platform === 'win32') {
     const snap = original ? original.win! : await winRead();
-    await winSet(targetServer, buildOverride(bypassList, platform));
+    await winSet(winProxyServerString(targetServer, socksServer), buildOverride(bypassList, platform));
     writeSnapshot({ platform, setAt: Date.now(), targetServer, win: snap });
   } else if (platform === 'darwin') {
     const services = await macServices();
     const snaps = original ? original.mac! : await Promise.all(services.map(macRead));
-    await Promise.all(services.map(svc => macSet(svc, targetServer, overrideHosts)));
+    await Promise.all(services.map(svc => macSet(svc, targetServer, overrideHosts, socksServer)));
     writeSnapshot({ platform, setAt: Date.now(), targetServer, mac: snaps });
   } else {
     const snap = original ? original.gnome! : await gnomeRead();
-    await gnomeSet(targetServer, overrideHosts);
+    await gnomeSet(targetServer, overrideHosts, socksServer);
     writeSnapshot({ platform, setAt: Date.now(), targetServer, gnome: snap });
   }
   return getGlobalProxyStatus(targetPort, bypassList);

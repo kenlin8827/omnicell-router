@@ -17,6 +17,8 @@ export const DEFAULT_MAX_BODY_BYTES = 16_777_216;
 
 /** `ingressProxy.port` backend default. */
 export const DEFAULT_INGRESS_PROXY_PORT = 4555;
+/** Mirrors backend `DEFAULT_INGRESS_PROXY_SOCKS_PORT` (backend/src/config/defaults.ts). */
+export const DEFAULT_INGRESS_PROXY_SOCKS_PORT = 4556;
 
 /** `ingressProxy.host` backend default (loopback only). */
 export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';

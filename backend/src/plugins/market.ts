@@ -17,7 +17,7 @@ import {
   type SourceScanOutcome,
 } from './source-index.js';
 import { githubFetch, type GitHubTransport } from '../utils/github.js';
-import { egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
+import { directFetch, egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
 import { compareVersions } from '../utils/semver.js';
 import { PLUGIN_PACKAGE_MAX_BYTES } from '../config/defaults.js';
 import { listInstalledPlugins, pluginsRoot } from './host.js';
@@ -1271,7 +1271,7 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  * choice was meant to prevent.
  */
 function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): GitHubTransport {
-  if (settings.egress !== 'proxy') return githubFetch(fetchImpl ?? fetch, 'direct');
+  if (settings.egress !== 'proxy') return githubFetch(fetchImpl ?? directFetch, 'direct');
   const endpoint = marketEgressProxy(settings);
   const transport = ((input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;

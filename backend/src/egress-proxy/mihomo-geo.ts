@@ -24,7 +24,7 @@ import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import { githubFetch, githubSourcesFor, type GitHubTransport } from '../utils/github.js';
-import { fetchViaProxy } from '../utils/proxy.js';
+import { directFetch, fetchViaProxy } from '../utils/proxy.js';
 import { assetPartPaths, cleanupAssetPart, downloadAssetToFile, parseAssetDigest, withAssetLock } from './asset-download.js';
 import { mihomoMixedProxyEndpoint } from './mihomo-auth.js';
 
@@ -158,7 +158,7 @@ export async function geoFetchFor(route: MihomoGeoRoute, opts: GeoFetchOptions =
   return (input, init) => {
     const url = inputUrl(input);
     const proxy = machineRouteProxy(endpoint, url);
-    return proxy ? fetchViaProxy(url, init ?? {}, proxy) : fetch(input, init);
+    return proxy ? fetchViaProxy(url, init ?? {}, proxy) : directFetch(input, init);
   };
 }
 

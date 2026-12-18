@@ -5,12 +5,16 @@ import { MemoryRouter } from 'react-router-dom';
 const getGlobalProxy = vi.fn();
 const enableGlobalProxy = vi.fn();
 const disableGlobalProxy = vi.fn();
+const installTunRuntime = vi.fn();
+const cancelMihomoTransfer = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
     getGlobalProxy: (...a: unknown[]) => getGlobalProxy(...a),
     enableGlobalProxy: (...a: unknown[]) => enableGlobalProxy(...a),
     disableGlobalProxy: (...a: unknown[]) => disableGlobalProxy(...a),
+    installTunRuntime: (...a: unknown[]) => installTunRuntime(...a),
+    cancelMihomoTransfer: (...a: unknown[]) => cancelMihomoTransfer(...a),
   },
 }));
 
@@ -53,6 +57,8 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     getGlobalProxy.mockReset();
     enableGlobalProxy.mockReset();
     disableGlobalProxy.mockReset();
+    installTunRuntime.mockReset();
+    cancelMihomoTransfer.mockReset();
   });
 
   it('offers both capture modes and serves the PAC URL from the page', async () => {
@@ -99,6 +105,55 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     fireEvent.click(await screen.findByRole('radio', { name: 'TUN mode' }));
     expect(screen.getByText('Restart with elevation')).toBeTruthy();
     expect(screen.getByText(/Run as administrator/i)).toBeTruthy();
+  });
+
+  it('offers the TUN runtime install button for a missing Windows driver and starts the transfer', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      platform: 'win32',
+      availableModes: ['system-proxy'],
+      tun: { available: false, reason: 'driver-missing', active: false, configured: false },
+    }));
+    installTunRuntime.mockResolvedValue({ status: 'ok', ok: true });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('radio', { name: 'TUN mode' }));
+    const install = screen.getByRole('button', { name: /download and install tun components/i });
+    expect(install.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(install);
+    await waitFor(() => expect(installTunRuntime).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(getGlobalProxy.mock.calls.length).toBeGreaterThan(1));
+  });
+
+  it('does not offer the install button where the refusal cannot be fixed by downloading', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      platform: 'win32',
+      availableModes: ['system-proxy'],
+      tun: { available: false, reason: 'privilege-required', active: false, configured: false },
+    }));
+    const { unmount } = renderPage();
+    fireEvent.click(await screen.findByRole('radio', { name: 'TUN mode' }));
+    expect(screen.queryByRole('button', { name: /download and install tun components/i })).toBeNull();
+    unmount();
+
+    getGlobalProxy.mockResolvedValue(status({
+      platform: 'linux',
+      availableModes: ['system-proxy'],
+      tun: { available: false, reason: 'driver-missing', active: false, configured: false },
+    }));
+    const linux = renderPage();
+    fireEvent.click(await screen.findByRole('radio', { name: 'TUN mode' }));
+    expect(screen.queryByRole('button', { name: /download and install tun components/i })).toBeNull();
+    linux.unmount();
+
+    // A Linux host still gets the button when only the core binary is missing.
+    getGlobalProxy.mockResolvedValue(status({
+      platform: 'linux',
+      availableModes: ['system-proxy'],
+      tun: { available: false, reason: 'binary-missing', active: false, configured: false },
+    }));
+    renderPage();
+    fireEvent.click(await screen.findByRole('radio', { name: 'TUN mode' }));
+    expect(screen.getByRole('button', { name: /download and install tun components/i })).toBeTruthy();
   });
 
   it('enables TUN mode when this machine reports it available', async () => {

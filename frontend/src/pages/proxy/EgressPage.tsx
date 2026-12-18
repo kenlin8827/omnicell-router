@@ -185,7 +185,7 @@ export const EgressPage: React.FC = () => {
           <label style={fieldLabel}>{t('proxy.url')}</label>
           <input
             type="text"
-            placeholder="http://user:pass@127.0.0.1:7890"
+            placeholder="http://user:pass@127.0.0.1:7890 · socks5://user:pass@127.0.0.1:1080"
             value={proxy.url || ''}
             onChange={e => patch({ url: e.target.value })}
             className="input"

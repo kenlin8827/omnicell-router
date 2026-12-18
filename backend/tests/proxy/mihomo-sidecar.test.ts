@@ -709,11 +709,13 @@ describe('mihomo sidecar', () => {
     expect(started.action).toBe('start');
     const doc = parse(fs.readFileSync(path.join(dir, 'config.yaml'), 'utf8')) as any;
     expect(doc.tun.enable).toBe(true);
-    expect(doc.listeners[0]).toMatchObject({ name: 'ocr-direct', port: 4666 });
-    expect(doc.rules.slice(0, 3)).toEqual([
+    expect(doc.listeners[0]).toMatchObject({ name: 'ocr-direct', type: 'mixed', port: 4666, udp: true });
+    expect(doc.rules.slice(0, 5)).toEqual([
       'IN-NAME,ocr-direct,DIRECT',
-      'AND,((NETWORK,UDP),(DST-PORT,443)),REJECT',
-      'IN-TYPE,TUN,OCR-INGRESS',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS',
     ]);
     setMihomoSidecarDepsForTests(null);
     fs.rmSync(dir, { recursive: true, force: true });

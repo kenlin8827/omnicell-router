@@ -148,10 +148,22 @@ export interface InstallMihomoResult {
   resumedFrom?: number;
   /** True when the published asset digest was checked over the downloaded file. */
   verified?: boolean;
+  /** Companion files extracted next to the binary (Windows `wintun.dll`). */
+  extras?: string[];
 }
 
-function unpack(buf: Buffer, gzip: boolean): Buffer {
-  if (gzip) return zlib.gunzipSync(buf);
+interface UnpackedArchive {
+  exe: Buffer;
+  extras: Array<{ name: string; data: Buffer }>;
+}
+
+/**
+ * Windows TUN needs `wintun.dll` beside `mihomo.exe`. Official archives that
+ * bundle it carry it as a sibling entry — keep it instead of discarding every
+ * non-executable entry (which left TUN unable to start after an install).
+ */
+function unpack(buf: Buffer, gzip: boolean): UnpackedArchive {
+  if (gzip) return { exe: zlib.gunzipSync(buf), extras: [] };
   const entries = unzipSync(new Uint8Array(buf));
   const names = Object.keys(entries);
   const preferred = names.find((name) => /(^|\/)mihomo\.exe$/i.test(name))
@@ -159,7 +171,19 @@ function unpack(buf: Buffer, gzip: boolean): Buffer {
     ?? names.find((name) => name.toLowerCase().endsWith('.exe'))
     ?? names.find((name) => !name.endsWith('/'));
   if (!preferred) throw new Error('zip contained no executable');
-  return Buffer.from(entries[preferred]);
+  const extrasByName = new Map<string, Buffer>();
+  for (const name of names) {
+    if (name === preferred || name.endsWith('/')) continue;
+    const base = name.split(/[\\/]/).pop() || '';
+    // Only the wintun driver is needed at runtime; ignore docs/readmes.
+    if (/^wintun(?:\.dll|[-._].*\.dll)$/i.test(base)) {
+      extrasByName.set('wintun.dll', Buffer.from(entries[name]));
+    }
+  }
+  return {
+    exe: Buffer.from(entries[preferred]),
+    extras: [...extrasByName].map(([name, data]) => ({ name, data })),
+  };
 }
 
 /**
@@ -308,9 +332,9 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     const message = err instanceof Error ? err.message : 'read failed';
     return { ok: false, code: 'download-failed', error: `could not read the downloaded asset (${message})` };
   }
-  let bytes: Buffer;
+  let unpacked: UnpackedArchive;
   try {
-    bytes = unpack(packed, wanted.gzip);
+    unpacked = unpack(packed, wanted.gzip);
   } catch {
     // The asset arrived whole (and digest-verified when the API published one),
     // so a second copy would unpack just as badly — drop the part and let the
@@ -319,14 +343,25 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     return { ok: false, code: 'unpack-failed', error: 'Clash core archive could not be unpacked' };
   }
   cleanupAssetPart(partPath);
+  const bytes = unpacked.exe;
   if (bytes.length === 0) return { ok: false, code: 'unpack-failed', error: 'mihomo archive was empty' };
+  const destDir = path.dirname(dest);
   try {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.mkdirSync(destDir, { recursive: true });
     const tmp = `${dest}.download`;
     fs.writeFileSync(tmp, bytes);
     if (platform !== 'win32') fs.chmodSync(tmp, 0o755);
     renameWithRetry(tmp, dest);
     if (platform !== 'win32') fs.chmodSync(dest, 0o755);
+    for (const extra of unpacked.extras) {
+      // Extracted basename is fixed by `unpack` (wintun.dll); write atomically
+      // beside the executable so mihomo's LoadLibrary finds it.
+      const target = path.join(destDir, extra.name);
+      const tmpExtra = `${target}.download`;
+      fs.writeFileSync(tmpExtra, extra.data);
+      if (platform !== 'win32') fs.chmodSync(tmpExtra, 0o644);
+      renameWithRetry(tmpExtra, target);
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'write failed';
     return { ok: false, code: 'install-failed', error: `could not install mihomo (${message})` };
@@ -337,5 +372,6 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     version,
     resumedFrom: downloaded.resumedFrom,
     verified: downloaded.verified,
+    ...(unpacked.extras.length ? { extras: unpacked.extras.map((e) => e.name) } : {}),
   };
 }
