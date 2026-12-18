@@ -544,6 +544,7 @@ function lingPlan(vramBytes: number, ramBytes: number, ctx: number, vision: bool
 
 function lingFit(input: StrataShapeFitInput, cardBytes: number, cardGib: number, ctx: number): StrataShapeFit | null {
   if (input.modelId !== 'SQ-96') return null;
+  if (LING_N_EXP === 0 || LING32_MAX_SLAB <= 0) return null;
   const ramBytesInput = Number(input.ramBytes);
   if (!Number.isFinite(ramBytesInput) || ramBytesInput <= 0) return null;
   const vramBytesInput = Math.max(0, Math.trunc(cardBytes));
