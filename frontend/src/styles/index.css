@@ -3920,7 +3920,16 @@ tbody tr.is-current,
    grid needs the room: match input + ingress picker + egress + actions), the
    compact form cards (listener / CA trust / traffic log) stack in a narrow
    left rail. Below the cut the grid falls back to one column, with the rules
-   card still before the log/CA cards so the primary editor stays on top. */
+   card still before the log/CA cards so the primary editor stays on top.
+
+   The cut answers the SCROLL BODY's width, not the window's: the body is the
+   size container, and a shell sidebar (or any chrome the window spends) is
+   invisible to a media query — a 1200px window with a 400px rail kept the
+   two-column shape while the rules card fell under the width its own grid
+   needs, and the match input collapsed to nothing. */
+.ingress-scroll {
+  container-type: inline-size;
+}
 .ingress-layout {
   display: grid;
   gap: 12px;
@@ -3937,13 +3946,16 @@ tbody tr.is-current,
 .ingress-area-listener { grid-area: listener; }
 .ingress-area-ca { grid-area: ca; }
 .ingress-area-log { grid-area: log; }
-/* Stretched to span the same height as the left rail; content stays top-anchored. */
+/* Stretched to span the same height as the left rail; content stays top-anchored.
+   Also the rules grid's size container — the reflow below answers the CARD's
+   own width, whatever squeezed it. */
 .ingress-area-rules {
   grid-area: rules;
   align-self: stretch;
+  container-type: inline-size;
 }
 
-@media (max-width: 1100px) {
+@container (max-width: 1100px) {
   .ingress-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
@@ -3952,5 +3964,109 @@ tbody tr.is-current,
       'rules'
       'log'
       'ca';
+  }
+}
+/* Container queries are Chrome 105 / Safari 16 / Firefox 110. Without them the
+   page would keep the two-column shape at ANY width. Approximate the cut with
+   the viewport — less precise (it cannot see the sidebar), but it degrades
+   instead of breaking. */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1100px) {
+    .ingress-layout {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas:
+        'enable'
+        'listener'
+        'rules'
+        'log'
+        'ca';
+    }
+  }
+}
+
+/* The rule editor grid — the head row and every rule row are cells of the SAME
+   template, so a column label can never drift off the field it names (the
+   match input takes the slack, the controls hug their content).
+
+   The ingress track is `max-content`: sized to its own widest option label in
+   the active locale (zh's 2-char labels stay compact; pt/ja grow as needed),
+   never pinned. A fixed pin wide enough for the longest locale left a 2-char
+   zh trigger floating in dead space, and a narrower pin would ellipsize a label
+   that is now just the mode name. The decrypt consequence lives in the hint
+   above the table and the option's hover `meta`, never in the label.
+
+   The egress track floors at 96px: its content (label + switch) is only ~60px
+   in zh, and hugging that exactly crowded the egress label under the ingress
+   control instead of reading as its own column.
+
+   The match track is the only flexible one, and a flexible track with min 0
+   does not shrink gracefully — it VANISHES: once the rigid tracks (~330px +
+   gaps) outgrew the card, the input reached 0px and the nowrap match header
+   overflowed over the ingress label, so a rule rendered with no host field at
+   all. Below ~470px of card width — where the single line can no longer spare
+   the input ~140px — the grid reflows instead: the host field takes a full
+   line, the three controls share the second, and the header reflows with them
+   (same placement classes on both head and body cells keeps every label on its
+   field in either shape). */
+.ingress-rules-grid {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) max-content minmax(96px, max-content) max-content;
+  column-gap: 10px;
+  row-gap: 8px;
+  align-items: center;
+}
+/* Column label of that grid — dim, uppercase, never wrapping (it would re-flow the tracks). */
+.ingress-rule-head {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-label);
+  white-space: nowrap;
+}
+.ingress-rule-head.is-num { text-align: right; }
+.ingress-rule-head.is-center { text-align: center; }
+/* Row number — mono, dim, right against the match field. */
+.ingress-rule-num {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  text-align: right;
+}
+/* The picker trigger carries `.input` (width: 100%), so the wrapper cell is
+   the only thing placement needs to target. */
+.ingress-cell-egress { justify-self: center; }
+.ingress-cell-actions {
+  display: flex;
+  gap: 6px;
+  justify-self: center;
+}
+@container (max-width: 470px) {
+  .ingress-rules-grid {
+    grid-template-columns: 22px max-content minmax(96px, max-content) 1fr;
+  }
+  .ingress-cell-match { grid-column: 2 / -1; }
+  .ingress-cell-ingress { grid-column: 2; }
+  .ingress-cell-egress { grid-column: 3; }
+  .ingress-cell-actions { grid-column: 4; justify-self: end; }
+  /* The labels ride the same placements; the two that were centered over
+     hugging tracks re-align to the controls' new edges. */
+  .ingress-rule-head.is-ingress { text-align: left; }
+  .ingress-rule-head.is-actions { text-align: right; }
+}
+/* Same approximation story as the layout cut above: old engines keep the
+   single-line shape and get the reflow only where the stacked card is narrow
+   because the WINDOW is (≈ viewport − shell chrome). */
+@supports not (container-type: inline-size) {
+  @media (max-width: 560px) {
+    .ingress-rules-grid {
+      grid-template-columns: 22px max-content minmax(96px, max-content) 1fr;
+    }
+    .ingress-cell-match { grid-column: 2 / -1; }
+    .ingress-cell-ingress { grid-column: 2; }
+    .ingress-cell-egress { grid-column: 3; }
+    .ingress-cell-actions { grid-column: 4; justify-self: end; }
+    .ingress-rule-head.is-ingress { text-align: left; }
+    .ingress-rule-head.is-actions { text-align: right; }
   }
 }

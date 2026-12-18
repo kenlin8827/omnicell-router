@@ -940,17 +940,41 @@ set — that shape predates `mode` and still asks for the core.
 > Clash panel no longer hosts "Use as the system proxy": assigning the OS
 > pointer belongs to the dedicated Global Proxy page (`/proxy/global`, first in
 > the Proxy group), and that pointer always targets the inbound ingress proxy
-> (ADR-0018 amendment — one snapshot slot, retired snapshot cleanup, restore
-> returns the pre-OCR settings). Global Proxy uses the OS system proxy as its
-> capture mode. The outbound core's mixed port is never offered as a
-> system-proxy or PAC target, so other machine applications that honour the
-> OS proxy still enter through the ingress rule table and ride the outbound
-> egress per its rules. The action is immediate and deliberately outside any
-> tab's config save, and enabling is gated on the ingress proxy being enabled
-> and running. Every other surface keeps only status: the inbound card (and its
-> setup wizard), the Clash panel and the outbound page show state, the
-> bypass / env copy and a restore action, each linking to the Global Proxy page
-> (`/proxy/global`).
+> (ADR-0018 amendment — one snapshot slot, retired snapshot cleanup; the exit
+> action is governed by the 2026-12 clear amendment below). Global Proxy uses
+> the OS system proxy as its capture mode. The outbound core's mixed port is
+> never offered as a system-proxy or PAC target, so other machine applications
+> that honour the OS proxy still enter through the ingress rule table and ride
+> the outbound egress per its rules. The action is immediate and deliberately
+> outside any tab's config save, and enabling is gated on the ingress proxy
+> being enabled and running. Every other surface keeps only status: the
+> inbound card (and its setup wizard), the Clash panel and the outbound page
+> show state, the bypass / env copy and a clear action, each linking to the
+> Global Proxy page (`/proxy/global`).
+
+> **Amendment (2026-12) — Global Proxy's exit CLEARS the OS proxy; it never
+> replays the snapshot.** The restore action wrote the pre-OCR snapshot back
+> verbatim, and that replay had two failure modes the snapshot cannot see: the
+> restored proxy may no longer be running (the OS keeps pointing at a dead
+> port after the operator asked OCR to let go), and in the `stale` state it
+> overwrites whatever the OS currently holds — including a proxy another
+> application re-asserted after OCR's ownership lapsed. The exit action
+> (`disable`, the console's clear button, and the TUN pre-enable hand-off)
+> therefore clears the OS proxy outright — proxy off, fields wiped, a PAC
+> picked up during ownership removed with them — and deletes the snapshot only
+> after the clear succeeded, so a failed attempt stays retryable. The machine
+> always leaves Global Proxy direct. The snapshot keeps its other roles
+> unchanged: the single PRE-OCR record (never re-read while we own the
+> pointer, informational in the status payload), the crash-detection `stale`
+> marker, and the retired-Clash boot restore, which still RESTORES because a
+> machine stranded on the sealed mixed port returns to its actual pre-Clash
+> state. The no-snapshot no-op stands: without a snapshot Global Proxy owns
+> nothing and never blind-offs a proxy it did not set. The practical loss is
+> small by construction — proxy applications in this ecosystem re-assert their
+> own system proxy on launch — and the pre-OCR record stays on disk for manual
+> recovery. Console vocabulary follows the behavior: the action is named
+> clear everywhere (`sysClearBtn` / `sysClearBar*` / `gpModeTunErrClear`), and
+> the TUN precondition error code is `system-proxy-clear-failed`.
 
 > **Amendment — the mixed port is sealed.** The generated mihomo config carries
 > an `authentication` entry derived from the persisted `controllerSecret`

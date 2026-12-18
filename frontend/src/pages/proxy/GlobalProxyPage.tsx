@@ -16,7 +16,7 @@
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { MonitorCog, Network, Undo2, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square } from 'lucide-react';
+import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square } from 'lucide-react';
 import { api, type GlobalProxyMode, type GlobalProxyStatus, type InstallTunResult } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
@@ -116,7 +116,7 @@ export const GlobalProxyPage: React.FC = () => {
   const toast = useToast();
   const [gp, setGp] = useState<GlobalProxyStatus | null>(null);
   const [selectedMode, setSelectedMode] = useState<GlobalProxyMode | null>(null);
-  const [busy, setBusy] = useState<'apply' | 'restore' | null>(null);
+  const [busy, setBusy] = useState<'apply' | 'clear' | null>(null);
   const [pacOpen, setPacOpen] = useState(false);
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
 
@@ -179,7 +179,7 @@ export const GlobalProxyPage: React.FC = () => {
         'binary-missing': 'proxyLog.gpModeTunReasonBinary',
         'privilege-required': 'proxyLog.gpModeTunReasonPrivilege',
         'driver-missing': 'proxyLog.gpModeTunReasonDriver',
-        'system-proxy-restore-failed': 'proxyLog.gpModeTunErrRestore',
+        'system-proxy-clear-failed': 'proxyLog.gpModeTunErrClear',
         'port-alloc-failed': 'proxyLog.gpModeTunErrPort',
         'tun-start-failed': 'proxyLog.gpModeTunErrStart',
         'tun-stop-failed': 'proxyLog.gpModeTunErrStop',
@@ -199,8 +199,8 @@ export const GlobalProxyPage: React.FC = () => {
     }
   };
 
-  const restore = async () => {
-    setBusy('restore');
+  const clearProxy = async () => {
+    setBusy('clear');
     try {
       setGp(await api.disableGlobalProxy());
       setSelectedMode(null);
@@ -208,7 +208,7 @@ export const GlobalProxyPage: React.FC = () => {
       const message = err?.message === 'tun-stop-failed'
         ? t('proxyLog.gpModeTunErrStop')
         : err?.message || String(err);
-      toast.error(t('proxyLog.sysRestoreBtn') + ': ' + message);
+      toast.error(t('proxyLog.sysClearBtn') + ': ' + message);
     } finally {
       setBusy(null);
     }
@@ -340,7 +340,7 @@ export const GlobalProxyPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {/* PAC is a page-level reference, not a capture mode: it lives in
-                the header beside restore, and the dialog carries the how-to. */}
+                the header beside clear, and the dialog carries the how-to. */}
             <button
               className="btn btn-sm"
               disabled={!pacUrl}
@@ -351,18 +351,20 @@ export const GlobalProxyPage: React.FC = () => {
               <span>{t('proxy.pacOpen')}</span>
             </button>
             {ownsCapture && (
-              // The header restore is the ONLY exit action once Global Proxy is
+              // The header clear is the ONLY exit action once Global Proxy is
               // active (the mode buttons turn into disabled "Active" badges), so
               // it is never a quiet ghost button. Rose (btn-danger) matches this
-              // console's teardown/restore convention and reads as an action,
-              // unlike accent primary which means confirm/enable.
+              // console's teardown convention and reads as an action, unlike
+              // accent primary which means confirm/enable. The action CLEARS the
+              // OS proxy (2026-12 amendment, ADR-0022) — it never replays the
+              // snapshot — so the eraser icon, not an undo arrow.
               <button
                 className="btn btn-sm btn-danger"
                 disabled={busy !== null}
-                onClick={() => void restore()}
+                onClick={() => void clearProxy()}
               >
-                <Undo2 size={12} />
-                <span>{t('proxyLog.sysRestoreBtn')}</span>
+                <Eraser size={12} />
+                <span>{t('proxyLog.sysClearBtn')}</span>
               </button>
             )}
           </div>
@@ -504,7 +506,7 @@ export const GlobalProxyPage: React.FC = () => {
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysStaleHint')}</div>
                 )}
                 {ownsSystemSnapshot && gp.ingress?.enabled === false && (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysRestoreBarHint')}</div>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysClearBarHint')}</div>
                 )}
               </>
             )}
