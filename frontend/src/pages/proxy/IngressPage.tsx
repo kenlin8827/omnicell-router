@@ -154,38 +154,13 @@ const CodePre: React.FC<{ text: string; prompt?: string; flush?: boolean }> = ({
 
 
 /**
- * The rule table (ADR-0018) is ONE grid: the head row and every rule row are
- * cells of the same template, so a column label can never drift off the field
- * it names (the match input takes the slack, the controls hug their content).
- *
- * The ingress track is `max-content`: sized to its own widest option label in
- * the active locale (zh's 2-char labels stay compact; pt/ja grow as needed),
- * never pinned. A fixed pin wide enough for the longest locale left a 2-char
- * zh trigger floating in dead space, and a narrower pin would ellipsize a label
- * that is now just the mode name. The decrypt consequence lives in the hint
- * above the table and the option's hover `meta`, never in the label.
- *
- * The egress track floors at 96px: its content (label + switch) is only ~60px
- * in zh, and hugging that exactly crowded the egress label under the ingress
- * control instead of reading as its own column.
+ * The rule table (ADR-0018) is ONE grid (`.ingress-rules-grid` in
+ * styles/index.css): the head row and every rule row are cells of the same
+ * template, so a column label can never drift off the field it names (the
+ * match input takes the slack, the controls hug their content). The template
+ * itself — and the narrow-card two-line reflow — live in CSS next to the
+ * other ingress layout rules.
  */
-const RULE_GRID: React.CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: '22px minmax(0, 1fr) max-content minmax(96px, max-content) max-content',
-  columnGap: '10px',
-  rowGap: '8px',
-  alignItems: 'center',
-};
-/** Column label of that grid — dim, uppercase, never wrapping (it would re-flow the tracks). */
-const RULE_HEAD: React.CSSProperties = {
-  fontSize: 'var(--text-xs)',
-  fontWeight: 'var(--font-semibold)',
-  color: 'var(--text-dim)',
-  textTransform: 'uppercase',
-  letterSpacing: 'var(--tracking-label)',
-  whiteSpace: 'nowrap',
-};
-
 
 /**
  * Inline advisory strip for the egress card (ADR-0018).
@@ -1346,7 +1321,7 @@ export const IngressPage: React.FC = () => {
             <span>{t('ingressProxy.saveBtn')}</span>
           </button>
         </div>
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 20px 20px' }}>
+        <div className="ingress-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '16px 20px 20px' }}>
         <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '12px', whiteSpace: 'pre-line' }}>
           {t('ingressProxy.hint')}
         </div>
@@ -1507,19 +1482,17 @@ export const IngressPage: React.FC = () => {
               />
             )}
             {ruleRows.length > 0 && (
-              <div style={RULE_GRID}>
-                <span style={{ ...RULE_HEAD, textAlign: 'right' }}>#</span>
-                <span style={RULE_HEAD}>{t('ingressProxy.ruleColMatch')}</span>
-                <span style={{ ...RULE_HEAD, textAlign: 'center' }}>{t('ingressProxy.ruleColIngress')}</span>
-                <span style={{ ...RULE_HEAD, textAlign: 'center' }}>{t('ingressProxy.ruleColEgress')}</span>
-                <span style={{ ...RULE_HEAD, textAlign: 'center' }}>{t('ingressProxy.ruleColActions')}</span>
+              <div className="ingress-rules-grid">
+                <span className="ingress-rule-head is-num">#</span>
+                <span className="ingress-rule-head is-match ingress-cell-match">{t('ingressProxy.ruleColMatch')}</span>
+                <span className="ingress-rule-head is-center is-ingress ingress-cell-ingress">{t('ingressProxy.ruleColIngress')}</span>
+                <span className="ingress-rule-head is-center is-egress ingress-cell-egress">{t('ingressProxy.ruleColEgress')}</span>
+                <span className="ingress-rule-head is-center is-actions ingress-cell-actions">{t('ingressProxy.ruleColActions')}</span>
                 {ruleRows.map((row, idx) => {
                   const rowWarnings = ruleWarnings.filter(w => w.ruleIndex === idx);
                   return (
                     <React.Fragment key={idx}>
-                      <span style={{ ...FONT_MONO_COLOR, textAlign: 'right', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}>
-                        #{idx + 1}
-                      </span>
+                      <span className="ingress-rule-num">#{idx + 1}</span>
                       <input
                         type="text"
                         placeholder={t('ingressProxy.pattern')}
@@ -1529,27 +1502,29 @@ export const IngressPage: React.FC = () => {
                           next[idx] = { ...next[idx], match: e.target.value };
                           setRuleRows(next);
                         }}
-                        className="input"
+                        className="input ingress-cell-match"
                         style={rowWarnings.some(w => w.code === 'invalid-rule') ? { borderColor: '#f87171' } : undefined}
                       />
-                      <Combobox
-                        value={row.ingress}
-                        hideMetaInTrigger
-                        hoverMetaOnly
-                        onChange={v => {
-                          const next = [...ruleRows];
-                          // A reject row never sends bytes anywhere, so its
-                          // egress is pinned to direct (the toggle greys out).
-                          next[idx] = { ...next[idx], ingress: v as RuleIngress, egress: v === 'reject' ? 'direct' : next[idx].egress };
-                          setRuleRows(next);
-                        }}
-                        options={ingressOptions}
-                      />
+                      <div className="ingress-cell-ingress">
+                        <Combobox
+                          value={row.ingress}
+                          hideMetaInTrigger
+                          hoverMetaOnly
+                          onChange={v => {
+                            const next = [...ruleRows];
+                            // A reject row never sends bytes anywhere, so its
+                            // egress is pinned to direct (the toggle greys out).
+                            next[idx] = { ...next[idx], ingress: v as RuleIngress, egress: v === 'reject' ? 'direct' : next[idx].egress };
+                            setRuleRows(next);
+                          }}
+                          options={ingressOptions}
+                        />
+                      </div>
                       <label
                         title={row.egress === 'proxy' ? t('ingressProxy.ruleDescEgressProxy') : t('ingressProxy.ruleDescEgressDirect')}
+                        className="ingress-cell-egress"
                         style={{
                           display: 'inline-flex', alignItems: 'center', gap: '8px',
-                          justifySelf: 'center',
                           fontSize: 'var(--text-xs)', whiteSpace: 'nowrap',
                           color: row.ingress === 'reject' ? 'var(--text-dim)' : 'var(--text-muted)',
                           cursor: row.ingress === 'reject' ? 'not-allowed' : 'pointer',
@@ -1570,7 +1545,7 @@ export const IngressPage: React.FC = () => {
                           }}
                         />
                       </label>
-                      <div style={{ display: 'flex', gap: '6px', justifySelf: 'center' }}>
+                      <div className="ingress-cell-actions">
                         <button
                           className="btn btn-sm"
                           style={{ padding: '4px 6px' }}
