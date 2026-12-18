@@ -139,6 +139,8 @@ advisory code，就在本包 manifest 的 `warningLabels` 里声明文案（沿�
 
 不存在也不需要兼容路径：`PLUGIN_ENGINE_VERSION` 为 2，且没有任何已发布版本携带旧拼写，因此旧名**直接删除**，不做兼容读取。行语法 `<客户端>=<目标>[@<档位>][#<标签>]` 不变。未来的采用者只发 `modelMappings`。
 
+**2026-12-18 修订（`modelMappings` 升级为清单校验的全局契约，由 `clientModels()` 供数，并支持按行启用/禁用）：** `modelMappings` 不再只是命名约定，而是强制契约——`validateConfigSchema` 会拒绝任何 `control: 'mappings'` 但键名不是 `modelMappings` 的字段（消除 `junieModelMappings` 这类自定义拼写，并保证每个插件最多只声明一张映射表），控制台在插件声明该键时直接按该契约键读写。行语法扩展为 `[!]<客户端>=<目标>[@<档位>][#<标签>]`：行首 `!` 表示禁用行，控制台将其原样持久化并保留编辑能力以便临时开关而不删行，各消费端网关在解析时跳过禁用行（不占位、全部禁用等效于空映射表）。同时在 `ClientGatewayPlugin` 上引入可选的 `clientModels()` 钩子（只读内存或轻量本地事实，禁止网络请求或起进程）返回 `{ id, label? }` 客户端模型列表；`GET/PUT /api/admin/plugins/:id/config` 随 `schema` 与 `values` 一并返回 `clientModels`，取代原有挂在 `ClientStatus.catalogIds` 上的侧路，Client Hub 卡片与插件设置抽屉共同复用同一个 `ModelMappingsEditor` 组件。
+
 ## 后果
 
 - 厂商入站协议可插拔，core 不再增长；proto 语料与其漂移工具随需要它们的插件走（安装即授权）。**传输**是另一半，而且它不动：h2 重发属于核心（§3），并通过 `relayUpstream`（ADR-0018 准入门 + 实时规则表 egress + ADR-0019 上游信任 + h2/h1 回落）暴露给网关，所以插件作者只需要写语义或观测——什么都不装的运维方同样得到可用且完整落日志的 h2/gRPC 透传。

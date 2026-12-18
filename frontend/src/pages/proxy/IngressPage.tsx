@@ -1871,12 +1871,14 @@ export const IngressPage: React.FC = () => {
                              state, not a misconfiguration). */
                         <span
                           style={o.tunnel
-                            ? (o.reason === 'claim' ? { color: 'var(--text-dim)' } : { color: '#f87171' })
+                            ? (o.reason === 'rule' ? { color: '#f87171' } : { color: 'var(--text-dim)' })
                             : undefined}
                           data-tip={o.tunnel
-                            ? t(o.reason === 'claim'
-                              ? 'ingressProxy.ruleClaimsPluginPassthroughTip'
-                              : 'ingressProxy.ruleClaimsEgressBlinded')
+                            ? (o.reason === 'rule'
+                              ? t('ingressProxy.ruleClaimsEgressBlinded')
+                              : o.reason === 'claim'
+                                ? t('ingressProxy.ruleClaimsPluginPassthroughTip')
+                                : undefined)
                             : undefined}
                         >
                           {claimIngressLabel(o)}

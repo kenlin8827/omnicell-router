@@ -86,6 +86,12 @@ export interface ClientUpdateInfo {
   error?: string;
 }
 
+/** One client-owned model entry returned by a gateway plugin for mapping/picker UIs. */
+export interface ClientModelOption {
+  id: string;
+  label?: string;
+}
+
 export interface ClientStatus {
   name: string;
   displayName: string;
@@ -120,10 +126,6 @@ export interface ClientStatus {
   backupExists: boolean;
   /** Extra concrete models exposed in the client's model switcher (opencode) */
   extraModels?: string[];
-  /** Client-owned model ids the hook observed at runtime (a client whose model
-   *  table is compiled publishes it only in its own catalog read). The console
-   *  offers these ids when a mapping row names one; absent = none observed. */
-  catalogIds?: string[];
   /** Installed CLI version vs the adapter's minimum-compatible floor (absent =
    *  the adapter declares no probe). `state` says what the probe learned:
    *  `missing` is the ONLY one a console may render as "not installed". */
@@ -8611,13 +8613,19 @@ export interface PluginChangelogEntry {
   notes: string | Record<string, string>;
 }
 
+export interface PluginAxisApiWindow {
+  min: number;
+  current: number;
+}
+
 export interface PluginViewInfo {
   id: string;
   name: string;
   version: string;
-  /** The plugin contract version the package declares (backend `PluginView.apiVersion`,
-   *  manifest `apiVersion` / ADR-0036). The gateway implements contract 3 with a floor of 2. */
+  /** Summary plugin contract version (backend `PluginView.apiVersion`, ADR-0036). */
   apiVersion?: number;
+  /** Per-axis contract versions declared by this package (ADR-0036 Amendment 6). */
+  apiVersions?: Record<string, number>;
   /** Primary part type (`types[0]`) — keep reading this for a single label. */
   type: string;
   /** Every extension axis this package occupies, manifest order (ADR-0028).
@@ -8727,6 +8735,7 @@ export interface PluginMarketRow {
   name?: string;
   version?: string;
   apiVersion?: number;
+  apiVersions?: Record<string, number>;
   description?: string | Record<string, string>;
   types?: string[];
   wires?: string[];
@@ -8739,6 +8748,7 @@ export interface PluginMarketRow {
   updatedAt?: string;
   /** False when this gateway's engine could not run the package. */
   compatible?: boolean;
+  incompatibleReason?: string;
   /** `release` = download the published zip; `code` = build from repository source. */
   method: PluginMarketMethod;
   /** Which registry this card came from — `official` (the committed list) or
@@ -10067,7 +10077,11 @@ export const opencodeApi = {
     );
   },
 
-  async listPlugins(): Promise<{ status: string; plugins: PluginViewInfo[] }> {
+  async listPlugins(): Promise<{
+    status: string;
+    plugins: PluginViewInfo[];
+    supportedApi?: Record<string, PluginAxisApiWindow>;
+  }> {
     return ocJson(await fetch('/api/admin/plugins'));
   },
 
@@ -10374,7 +10388,13 @@ export const opencodeApi = {
   },
 
   /** Schema + current values (defaults already merged) for a plugin's settings drawer. */
-  async getPluginConfig(id: string): Promise<{ status: string; schema: PluginConfigFieldInfo[]; sections?: PluginConfigSectionInfo[]; values: Record<string, unknown> }> {
+  async getPluginConfig(id: string): Promise<{
+    status: string;
+    schema: PluginConfigFieldInfo[];
+    sections?: PluginConfigSectionInfo[];
+    values: Record<string, unknown>;
+    clientModels?: ClientModelOption[];
+  }> {
     const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/config`);
     const parsed = (await res.json()) as {
       status: string;
@@ -10382,6 +10402,7 @@ export const opencodeApi = {
       schema: PluginConfigFieldInfo[];
       sections?: PluginConfigSectionInfo[];
       values: Record<string, unknown>;
+      clientModels?: ClientModelOption[];
     };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
     return parsed;
@@ -10460,6 +10481,7 @@ export const opencodeApi = {
     /** Client model surfaces re-materialized from this save (gateway plugins own
      *  one; e.g. Junie's profile files). Empty when the plugin owns none. */
     surfaces?: Array<{ client: string; ok: boolean; message: string }>;
+    clientModels?: ClientModelOption[];
   }> {
     const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/config`, {
       method: 'PUT',
@@ -10472,9 +10494,16 @@ export const opencodeApi = {
       values?: Record<string, unknown>;
       warnings?: string[];
       surfaces?: Array<{ client: string; ok: boolean; message: string }>;
+      clientModels?: ClientModelOption[];
     };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
-    return { status: parsed.status, values: parsed.values ?? values, warnings: parsed.warnings ?? [], surfaces: parsed.surfaces };
+    return {
+      status: parsed.status,
+      values: parsed.values ?? values,
+      warnings: parsed.warnings ?? [],
+      surfaces: parsed.surfaces,
+      clientModels: parsed.clientModels,
+    };
   },
 
   async catalog(refresh = false): Promise<{ status: string; source: string; providers: OpenCodeCatalogProvider[] }> {

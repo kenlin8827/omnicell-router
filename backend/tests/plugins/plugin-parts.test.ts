@@ -28,7 +28,9 @@ describe('plugin parts: one axis, two spellings', () => {
     const parts = normalizePluginParts(
       base({ type: 'client-gateway', hosts: ['api.example.com'] }) as never
     );
-    assert.deepEqual(parts, [{ type: 'client-gateway', hosts: ['api.example.com'], wires: undefined, egress: undefined }]);
+    assert.deepEqual(parts, [
+      { type: 'client-gateway', apiVersion: SUPPORTED_PLUGIN_API, hosts: ['api.example.com'], wires: undefined, egress: undefined },
+    ]);
   });
 
   it("carries the single-part `egress` into the normalized part", () => {
@@ -40,14 +42,75 @@ describe('plugin parts: one axis, two spellings', () => {
     assert.equal(parts[0]?.egress, 'proxy');
   });
 
-  it('normalizes `parts` in declaration order', () => {
+  it('normalizes `parts` in declaration order and inherits legacy top-level apiVersion', () => {
     const manifest = base({
       parts: [{ type: 'client-adapter' }, { type: 'client-gateway', hosts: ['api.example.com'] }],
     });
     check(manifest);
     assert.deepEqual(
-      normalizePluginParts(manifest as never).map((p) => p.type),
-      ['client-adapter', 'client-gateway']
+      normalizePluginParts(manifest as never).map((p) => ({ type: p.type, apiVersion: p.apiVersion })),
+      [
+        { type: 'client-adapter', apiVersion: SUPPORTED_PLUGIN_API },
+        { type: 'client-gateway', apiVersion: SUPPORTED_PLUGIN_API },
+      ]
+    );
+  });
+
+  it('accepts per-part apiVersion without top-level apiVersion', () => {
+    const manifest = {
+      id: 'demo',
+      name: 'Demo',
+      version: '0.0.1',
+      parts: [
+        { type: 'client-adapter', apiVersion: 2 },
+        { type: 'client-gateway', apiVersion: 3, hosts: ['api.example.com'] },
+      ],
+    };
+    validatePluginManifest(manifest, 'demo/plugin.json');
+    assert.deepEqual(
+      normalizePluginParts(manifest as never).map((p) => ({ type: p.type, apiVersion: p.apiVersion })),
+      [
+        { type: 'client-adapter', apiVersion: 2 },
+        { type: 'client-gateway', apiVersion: 3 },
+      ]
+    );
+  });
+
+  it('rejects missing apiVersion on parts when top-level apiVersion is absent', () => {
+    assert.throws(
+      () =>
+        validatePluginManifest(
+          {
+            id: 'demo',
+            name: 'Demo',
+            version: '0.0.1',
+            parts: [{ type: 'client-adapter' }],
+          },
+          'demo/plugin.json'
+        ),
+      /parts\[0\]\.apiVersion must be a positive integer/
+    );
+  });
+
+  it('accepts a top-level apiVersion that mirrors the highest parts[].apiVersion', () => {
+    // The top-level `apiVersion` of a multi-part manifest is the compatibility
+    // MIRROR older gateways read, so it must equal the highest per-part
+    // contract — never a number the new one does not (ADR-0036 Amendment 6).
+    check({ apiVersion: 2, parts: [{ type: 'client-adapter', apiVersion: 2 }] });
+    // `base` pins the top level to SUPPORTED_PLUGIN_API; the gateway part here
+    // IS the highest, so the mirror holds while the adapter sits on its floor.
+    check({
+      parts: [
+        { type: 'client-adapter', apiVersion: 2 },
+        { type: 'client-gateway', apiVersion: SUPPORTED_PLUGIN_API, hosts: ['a.example.com'] },
+      ],
+    });
+  });
+
+  it('rejects a top-level apiVersion below the highest parts[].apiVersion', () => {
+    assert.throws(
+      () => check({ apiVersion: 2, parts: [{ type: 'client-adapter', apiVersion: SUPPORTED_PLUGIN_API }] }),
+      /top-level apiVersion 2 must equal the highest parts\[\]\.apiVersion \(\d+\)/
     );
   });
 

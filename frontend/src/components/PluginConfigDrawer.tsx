@@ -5,11 +5,31 @@ import { Combobox, type ComboboxOption } from './Combobox';
 import { Dialog } from './Dialog';
 import { Drawer } from './Drawer';
 import { Field } from './Form';
+import { ModelMappingsEditor } from './ModelMappingsEditor';
 import { SegGroup } from './SegGroup';
 import { Switch } from './Switch';
-import { api, opencodeApi, type ApiKeyItem, type PluginConfigFieldInfo, type PluginConfigSectionInfo, type PluginViewInfo } from '../lib/api';
+import {
+  api,
+  opencodeApi,
+  type ApiKeyItem,
+  type ClientModelOption,
+  type PluginConfigFieldInfo,
+  type PluginConfigSectionInfo,
+  type PluginViewInfo,
+} from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
-import { coreEgressScope, drawerFields, groupVisibleFields, isCoreEgressField, pickLocaleText } from '../lib/plugin-config';
+import { PLUGIN_MODEL_MAPPINGS_KEY } from '../lib/defaults';
+import {
+  coreEgressScope,
+  drawerFields,
+  formatMappingSpec,
+  groupVisibleFields,
+  isCoreCaptureField,
+  isCoreEgressField,
+  parseMappingRows,
+  pickLocaleText,
+  type MappingRow,
+} from '../lib/plugin-config';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import { useToast } from './ToastProvider';
 import { FONT_MONO } from '../lib/fonts';
@@ -192,6 +212,14 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
   /** Catalog model refs for the `model` / `models` controls. Loaded once; a
    *  plugin that declares neither control simply never uses it. */
   const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
+  /** Raw OCR models (with effort declarations) for `ModelMappingsEditor`. */
+  const [gatewayModels, setGatewayModels] = useState<
+    { id: string; name?: string; kind?: string; efforts?: string[] }[]
+  >([]);
+  /** Client-owned models reported by this gateway's `clientModels()` hook. */
+  const [clientModels, setClientModels] = useState<ClientModelOption[]>([]);
+  /** Structured rows when the schema declares `modelMappings`; null otherwise. */
+  const [mappingRows, setMappingRows] = useState<MappingRow[] | null>(null);
   /** Enabled gateway keys for the `apiKey` control (follow-model-list mode). */
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
 
@@ -214,6 +242,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
       .listGatewayModels()
       .then((models) => {
         if (cancelled) return;
+        setGatewayModels(models);
         // Same ordering as every other model dropdown (auto aliases, combos,
         // then registered ids) -- sortModelOptions is the single ordering rule.
         // These values land in a plugin's config, so the row is config-bound:
@@ -236,6 +265,8 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
     setOpenGroups({});
     setExpandTarget(null);
     setDraft({});
+    setClientModels([]);
+    setMappingRows(null);
     setError(null);
     setMode('quick');
     setWarnings([]);
@@ -249,6 +280,12 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
         setSchema(nextSchema);
         setSections(res.sections ?? []);
         setDraft(buildDraft(nextSchema, res.values ?? {}));
+        setClientModels(res.clientModels ?? []);
+        const hasMappings = nextSchema.some((field) => field.key === PLUGIN_MODEL_MAPPINGS_KEY);
+        const committed = Array.isArray(res.values?.[PLUGIN_MODEL_MAPPINGS_KEY])
+          ? (res.values[PLUGIN_MODEL_MAPPINGS_KEY] as unknown[]).map(String)
+          : [];
+        setMappingRows(hasMappings ? parseMappingRows(committed) : null);
       })
       .catch((err) => {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
@@ -287,8 +324,20 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
           models: view.models.filter((model) => model.allowed).map((model) => model.id).join('\n'),
         };
       }
-      const res = await opencodeApi.putPluginConfig(plugin.id, buildValues(schema, next));
+      const payload = buildValues(schema, next);
+      const hasMappings = schema.some((field) => field.key === PLUGIN_MODEL_MAPPINGS_KEY);
+      if (hasMappings && mappingRows !== null) {
+        payload[PLUGIN_MODEL_MAPPINGS_KEY] = mappingRows.map(formatMappingSpec).filter(Boolean);
+      }
+      const res = await opencodeApi.putPluginConfig(plugin.id, payload);
       setDraft(buildDraft(schema, res.values ?? {}));
+      if (res.clientModels) setClientModels(res.clientModels);
+      if (hasMappings) {
+        const savedSpecs = Array.isArray(res.values?.[PLUGIN_MODEL_MAPPINGS_KEY])
+          ? (res.values[PLUGIN_MODEL_MAPPINGS_KEY] as unknown[]).map(String)
+          : [];
+        setMappingRows(parseMappingRows(savedSpecs));
+      }
       setWarnings(res.warnings ?? []);
       setSaved(true);
       toast.success(t('pluginPage.configSaved'));
@@ -310,13 +359,16 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
 
   const renderConfigField = (field: PluginConfigFieldInfo): React.ReactNode => {
     const coreEgress = isCoreEgressField(field);
+    const coreCapture = isCoreCaptureField(field);
     // The switch reaches two kinds of package (ADR-0022 amendment): a gateway
     // owns the exit under its claimed hosts, a model-service owns the egress of its
     // own dials. The machine values are shared; the sentence is not.
     const egressWire = coreEgress && coreEgressScope(plugin.types) === 'wire';
     const declared = coreEgress
       ? t(egressWire ? 'pluginPage.egressWireTitle' : 'pluginPage.egressTitle')
-      : pickLocaleText(field.title, lang);
+      : coreCapture
+        ? t('pluginPage.captureTitle')
+        : pickLocaleText(field.title, lang);
     // A manifest may omit `title` entirely or ship it only for other locales
     // (the BCP-47 map falls through to en-US). Rather than print the raw
     // identifier as a heading, fall back to a spaced-out key; the exact key
@@ -325,7 +377,9 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
     const label = declared ?? humanizeKey(field.key);
     const hint = coreEgress
       ? t(egressWire ? 'pluginPage.egressWireDesc' : 'pluginPage.egressDesc')
-      : pickLocaleText(field.desc, lang);
+      : coreCapture
+        ? t('pluginPage.captureDesc')
+        : pickLocaleText(field.desc, lang);
     const raw = draft[field.key];
     const setField = (value: string | boolean): void => setDraft((prev) => ({ ...prev, [field.key]: value }));
 
@@ -376,6 +430,17 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
         );
         break;
       }
+      case 'mappings':
+        control = (
+          <ModelMappingsEditor
+            rows={mappingRows ?? []}
+            onChange={setMappingRows}
+            clientModels={clientModels}
+            ocrModels={gatewayModels}
+            disabled={saving}
+          />
+        );
+        break;
       case 'segmented':
         // A short closed choice (none / custom / follow) as joined buttons --
         // the console's own mode switches, so a 3-way plugin option does not

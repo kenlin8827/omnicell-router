@@ -14,7 +14,7 @@ import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
 import { pluginPackageZip, pluginProviderOrigins } from '../plugins/host.js';
 import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '../plugins/types.js';
-import { listGateways, getGatewayById } from '../plugins/gateways.js';
+import { listGateways, getGatewayById, claimsWildcard } from '../plugins/gateways.js';
 import { globMatchAny } from '../utils/glob.js';
 import { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { getRawConfig, loadConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
@@ -1475,7 +1475,7 @@ export function registerConsoleRoutes(
     }
     for (const { id } of trafficDecoders()) {
       const gw = getGatewayById(id);
-      if (!gw || typeof gw.dissect !== 'function') continue;
+      if (!gw || (claimsWildcard(gw) && typeof gw.dissect !== 'function')) continue;
       const dir = path.join(trafficRoot(), id);
       const events: TrafficExchange[] = [];
       try {
@@ -1565,7 +1565,7 @@ export function registerConsoleRoutes(
     clearProxyAccessLog();
     const cleared: string[] = [];
     for (const [id, gw] of listGateways()) {
-      if (typeof gw.dissect !== 'function') continue;
+      if (claimsWildcard(gw) && typeof gw.dissect !== 'function') continue;
       const dir = path.join(trafficRoot(), id);
       try {
         if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
@@ -1648,7 +1648,7 @@ export function registerConsoleRoutes(
   const trafficDecoders = (): { id: string; label: string }[] => {
     const out: { id: string; label: string }[] = [];
     for (const [id, gw] of listGateways()) {
-      if (typeof gw.dissect !== 'function') continue;
+      if (claimsWildcard(gw) && typeof gw.dissect !== 'function') continue;
       out.push({ id, label: gw.hosts.join(', ') });
     }
     return out;
@@ -1716,7 +1716,7 @@ export function registerConsoleRoutes(
   app.get('/api/admin/plugin-traffic/:decoder', async (req, reply) => {
     const decoderId = String((req.params as Record<string, string>).decoder ?? '');
     const gw = getGatewayById(decoderId);
-    if (!gw || typeof gw.dissect !== 'function') {
+    if (!gw || (claimsWildcard(gw) && typeof gw.dissect !== 'function')) {
       reply.code(404);
       return { status: 'error', message: `no traffic decoder registered for '${decoderId}'` };
     }
@@ -5614,6 +5614,7 @@ export function registerConsoleRoutes(
       // views only — a read route must not clear+rebuild the live registry
       // (in-flight dispatch/probe would see an empty plugin set mid-rebuild)
       const { listInstalledPluginsWithEnvironment } = await import('../plugins/host.js');
+      const { PLUGIN_AXIS_API } = await import('../plugins/manifest.js');
       const plugins = listInstalledPluginsWithEnvironment();
       // `?type=` narrows to the packages occupying that extension AXIS
       // (ADR-0028): membership in `types`, never equality with the primary
@@ -5621,7 +5622,11 @@ export function registerConsoleRoutes(
       // empty/blank value is no filter, not "match nothing".
       const query = req.query as Record<string, string | undefined>;
       const type = typeof query.type === 'string' ? query.type.trim() : '';
-      return { status: 'ok', plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins };
+      return {
+        status: 'ok',
+        plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins,
+        supportedApi: PLUGIN_AXIS_API,
+      };
     });
     /**
      * Environment preflight for the loaded packages (ADR-0042).
@@ -5766,9 +5771,11 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/plugins/:id/config`, async (req, reply) => {
       const { id } = req.params as { id: string };
       const { getPluginConfig } = await import('../plugins/host.js');
+      const { getGatewayClientModels } = await import('../plugins/gateways.js');
       const cfg = getPluginConfig(id);
       if (!cfg) return reply.code(404).send({ status: 'error', error: 'unknown or unloaded plugin' });
-      return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values };
+      const clientModels = await getGatewayClientModels(id);
+      return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values, clientModels };
     });
 
     // Job-level activity (check-in etc.) — day JSONL under plugins/activity/<id>/,
@@ -5835,9 +5842,11 @@ export function registerConsoleRoutes(
       }
       try {
         const { applyPluginConfig } = await import('../plugins/host.js');
+        const { getGatewayClientModels } = await import('../plugins/gateways.js');
         const result = await applyPluginConfig(id, body.values as Record<string, unknown>);
         const surfaces = await refreshOwnedModelSurfaces(id);
-        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces };
+        const clientModels = await getGatewayClientModels(id);
+        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces, clientModels };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // Unknown/unloaded plugin = 404 (same as GET); schema/value problems = 400.

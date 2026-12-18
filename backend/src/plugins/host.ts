@@ -56,7 +56,7 @@ import {
   commitPluginAckHandlerRebuild,
   registerPluginAckHandler,
 } from '../cli/clients/ack-registry.js';
-import { commitGateways, removeGateway, retainStagedGateways, setGatewayOperatorEgress, stageGateway, getGatewayById, WILDCARD_HOST_CLAIM } from './gateways.js';
+import { commitGateways, removeGateway, retainStagedGateways, setGatewayOperatorCapture, setGatewayOperatorEgress, stageGateway, getGatewayById, WILDCARD_HOST_CLAIM } from './gateways.js';
 import { getGatewayChatServices } from '../surfaces/gateway-chat.js';
 import { invalidatePluginConfigCache, mergedPluginConfig, pluginConfigPath, readStoredConfig, writePluginConfig } from './config.js';
 import {
@@ -64,10 +64,14 @@ import {
   assertSupportedPluginApi,
   isValidPluginId,
   normalizePluginParts,
+  operatorCaptureChoice,
   operatorEgressChoice,
+  pluginApiVersions,
   pluginEngineRefusal,
+  primaryPluginApiVersion,
   resolvePluginStatePath,
   validatePluginManifest,
+  withPluginCaptureField,
   withPluginEgressField,
 } from './manifest.js';
 import { compareVersions } from '../utils/semver.js';
@@ -561,7 +565,7 @@ function readManifest(dir: string): PluginManifest {
   // console drawer, the config merge, and a plugin's own `config()` closure —
   // then sees the SAME schema. Injected later, the drawer would offer a control
   // the merge drops.
-  return withPluginEgressField(raw as PluginManifest);
+  return withPluginCaptureField(withPluginEgressField(raw as PluginManifest));
 }
 
 /** `readManifest`, with an unreadable/invalid manifest answered as `undefined`
@@ -693,7 +697,8 @@ async function importPlugin(
     id: manifest.id,
     name: manifest.name,
     version: manifest.version,
-    apiVersion: manifest.apiVersion,
+    apiVersion: primaryPluginApiVersion(manifest),
+    apiVersions: pluginApiVersions(manifest),
     type: parts[0]?.type ?? 'model-service',
     types: parts.map((p) => p.type),
     wires: modelPart?.wires ?? manifest.wires ?? [],
@@ -820,10 +825,16 @@ async function importPlugin(
   // as `inherit`, which is not a choice — so it never reaches the registry and
   // never silences the plugin's per-host answer.
   if (loaded.gateway) {
-    stageGateway(manifest.id, loaded.gateway, {
-      manifest: gatewayPart?.egress,
-      operator: operatorEgressChoice(mergedPluginConfig(manifest.id, manifest.configSchema)),
-    });
+    const mergedCfg = mergedPluginConfig(manifest.id, manifest.configSchema);
+    stageGateway(
+      manifest.id,
+      loaded.gateway,
+      {
+        manifest: gatewayPart?.egress,
+        operator: operatorEgressChoice(mergedCfg),
+      },
+      operatorCaptureChoice(mergedCfg)
+    );
   }
   manifestsById.set(manifest.id, manifest);
   // The environment probe rides the SAME staging map as the registry (ADR-0042):
@@ -861,7 +872,8 @@ function failedView(
     id,
     name: declared?.name ?? id,
     version: declared?.version ?? '?',
-    apiVersion: declared?.apiVersion,
+    apiVersion: declared ? primaryPluginApiVersion(declared) : undefined,
+    apiVersions: declared ? pluginApiVersions(declared) : undefined,
     type: parts[0]?.type ?? 'model-service',
     types: parts.map((p) => p.type),
     wires: [],
@@ -906,7 +918,8 @@ function incompatibleView(
     id: declared.id || id,
     name: declared.name,
     version: declared.version,
-    apiVersion: declared.apiVersion,
+    apiVersion: primaryPluginApiVersion(declared),
+    apiVersions: pluginApiVersions(declared),
     type: parts[0]?.type ?? 'model-service',
     types: parts.map((p) => p.type),
     // No wire: an incompatible package answers nothing, and the console's wire
@@ -1465,6 +1478,8 @@ function stubDisabledView(
       id: m.id,
       name: m.name,
       version: m.version,
+      apiVersion: primaryPluginApiVersion(m),
+      apiVersions: pluginApiVersions(m),
       type: parts[0]?.type ?? 'model-service',
       types: parts.map((p) => p.type),
       // `wires` stays EMPTY on a dormant row, exactly like a refused one: the
@@ -2626,7 +2641,10 @@ export async function applyPluginConfig(
   // that warms its transports in that hook does so under the egress the operator
   // just chose.
   const gateway = getGatewayById(id);
-  if (gateway) setGatewayOperatorEgress(id, operatorEgressChoice(result.values));
+  if (gateway) {
+    setGatewayOperatorEgress(id, operatorEgressChoice(result.values));
+    setGatewayOperatorCapture(id, operatorCaptureChoice(result.values));
+  }
   const target = gateway ?? [...registry.values()].find((r) => r.view.id === id)?.plugin;
   try {
     await target?.onConfigChange?.(result.values);
