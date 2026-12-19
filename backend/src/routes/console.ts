@@ -12,7 +12,8 @@ import { refreshDirectPool } from '../providers/boot-direct.js';
 import { TIER_PURPOSE, VIRTUAL_CONTEXT_WINDOWS, findMemberCatalogRecords } from '../providers/virtual-meta.js';
 import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
-import { pluginPackageZip, pluginProviderOrigins } from '../plugins/host.js';
+import { pluginPackageZip, pluginProviderOrigins, getPluginConfig } from '../plugins/host.js';
+import { operatorEgressChoice, PLUGIN_EGRESS_CONFIG_KEY } from '../plugins/manifest.js';
 import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '../plugins/types.js';
 import { listGateways, getGatewayById, claimsWildcard } from '../plugins/gateways.js';
 import { globMatchAny } from '../utils/glob.js';
@@ -47,6 +48,7 @@ import { caCertPath, describeCa, ensureCa, resolveCaDir } from '../ingress-proxy
 import { probeCaTrustedCached } from '../ingress-proxy/ca-trust.js';
 import { listInstalledOcrCas } from '../ingress-proxy/ca-inventory.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
+import { reconcileIngressProxy, restartIngressProxy } from '../ingress-proxy/lifecycle.js';
 import {
   lintRules,
   normalizeRules,
@@ -55,10 +57,12 @@ import {
 } from '../ingress-proxy/rules.js';
 import { listGatewayHosts, listClaimedEgress, claimEgressFor, claimIngressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
 import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, forgetProxyAccessRingEvents, flushProxyAccessLogPersistence, proxyAccessLogSettings, proxyAccessBodyPath, proxyAccessLogPersistDir, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
+import { aggregateProxyHosts, type PluginTrafficExchange, type ProxyHostKind } from '../ingress-proxy/host-stats.js';
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
 import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy } from '../ingress-proxy/global-proxy.js';
+import { probeProxyPath } from '../ingress-proxy/path-probe.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
@@ -1513,6 +1517,65 @@ export function registerConsoleRoutes(
     };
   });
 
+  // 3A2b. Host summary — one row per destination hostname observed through
+  // the ingress proxy. Sources are the same two the traffic timeline
+  // federates: the proxy access log (persisted day JSONL merged with the live
+  // ring, deduplicated by event id so a just-persisted row is not counted
+  // twice) and the client-gateway plugin traffic feeds (intercepted model
+  // exchanges). Aggregation is read-time and pure (`host-stats.ts`), scoped by
+  // an optional sliding window (`since` epoch ms) and traffic kind.
+  app.get('/api/admin/proxy/ingress/hosts', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const sinceRaw = Number(q.since);
+    const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
+    const kind: ProxyHostKind | undefined =
+      q.kind === 'http' || q.kind === 'connect' || q.kind === 'plugin' ? q.kind : undefined;
+
+    const merged = new Map<string, ProxyAccessEvent>();
+    for (const ev of await readProxyAccessHistory()) merged.set(ev.id, ev);
+    for (const ev of listProxyAccessEvents()) {
+      if (!merged.has(ev.id)) merged.set(ev.id, ev);
+    }
+
+    const exchanges: PluginTrafficExchange[] = [];
+    for (const { id } of trafficDecoders()) {
+      const dir = path.join(trafficRoot(), id);
+      let files: string[] = [];
+      try {
+        files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
+      } catch {
+        continue; // fresh plugin / no feed yet
+      }
+      for (const f of files) {
+        let lines: string[] = [];
+        try {
+          lines = fs.readFileSync(path.join(dir, f), 'utf8').split('\n');
+        } catch {
+          continue;
+        }
+        for (const line of lines) {
+          if (!line) continue;
+          try {
+            exchanges.push({ source: id, ex: JSON.parse(line) as TrafficExchange });
+          } catch {
+            // Torn final line (crash mid-append) skips one row.
+          }
+        }
+      }
+    }
+
+    const hosts = aggregateProxyHosts([...merged.values()], exchanges, { since, kind });
+    const accessLogSettings = proxyAccessLogSettings();
+    return {
+      status: 'ok',
+      hosts,
+      totalHosts: hosts.length,
+      enabled: accessLogSettings.enabled,
+      persist: accessLogSettings.persist,
+      retentionDays: accessLogSettings.persistDays,
+    };
+  });
+
   app.post('/api/admin/proxy/ingress/log/clear', async () => {
     // Drain first: a queued row must not resurrect a file this wipe deletes.
     await flushProxyAccessLogPersistence();
@@ -1794,13 +1857,19 @@ export function registerConsoleRoutes(
       },
       // `running: false` while `enabled: true` is a PENDING RESTART, not a
       // missing switch — the console must say so instead of "enable it first".
-      // `error` distinguishes a failed boot start from that pending state.
+      // `error` distinguishes a failed boot start from that pending state;
+      // `errorCode` / `errorDetail` let the console NAME the cause (which
+      // listener, which port, which holder) instead of rendering prose, and
+      // `nextRetryAt` says a bind-class failure is being retried.
       ingress: {
         port,
         socksPort,
         enabled: Boolean(fp?.enabled),
         running,
         ...(ingressStatus.error ? { error: ingressStatus.error } : {}),
+        ...(ingressStatus.errorCode ? { errorCode: ingressStatus.errorCode } : {}),
+        ...(ingressStatus.errorDetail ? { errorDetail: ingressStatus.errorDetail } : {}),
+        ...(ingressStatus.nextRetryAt !== undefined ? { nextRetryAt: ingressStatus.nextRetryAt } : {}),
       },
       // The PAC URL follows the origin THIS request reached, never the console
       // document's origin (a dev console on Vite would advertise a URL that
@@ -1863,6 +1932,18 @@ export function registerConsoleRoutes(
     }
     await disableGlobalProxy(port, osBypassHosts(fp?.rules));
     return globalProxyPayload(req);
+  });
+
+  // "If this URL went through OCR, which layers would handle it?" — read-only
+  // explanation built from the same resolvers the transports use.
+  app.post('/api/admin/proxy/path-probe', async (req, reply) => {
+    const body = (req.body ?? {}) as { url?: unknown };
+    const outcome = await probeProxyPath(typeof body.url === 'string' ? body.url : '');
+    if (outcome.status === 'error') {
+      reply.code(400);
+      return { status: 'error', code: outcome.code };
+    }
+    return outcome.result;
   });
 
   // 3A4. Ingress-proxy rule table (ADR-0018): lint + dry-run resolution. The
@@ -1934,7 +2015,16 @@ export function registerConsoleRoutes(
         const egress = [...new Set(hosts.map((h) => claimEgressFor(h)?.action))]
           .filter((e): e is 'proxy' | 'direct' => e !== undefined)
           .sort();
-        return { pluginId, hosts, egress, clients: clientsByPlugin.get(pluginId) ?? [], outcomes: claimOutcomes(hosts) };
+        // The operator's plugin-level override (ADR-0018 Revision 8), read from
+        // the same merged plugin config the drawer edits. A package whose schema
+        // carries no core-injected switch gets no field, which is how the dialog
+        // knows not to draw a control for it.
+        const cfg = getPluginConfig(pluginId);
+        const hasEgressSwitch = cfg?.schema.some((f) => f.key === PLUGIN_EGRESS_CONFIG_KEY) ?? false;
+        return {
+          pluginId, hosts, egress, clients: clientsByPlugin.get(pluginId) ?? [], outcomes: claimOutcomes(hosts),
+          ...(hasEgressSwitch ? { operatorEgress: operatorEgressChoice(cfg!.values) ?? 'inherit' } : {}),
+        };
       })
       .filter((s) => s.hosts.length > 0)
       .sort((a, b) => a.pluginId.localeCompare(b.pluginId));
@@ -1966,6 +2056,34 @@ export function registerConsoleRoutes(
   // its egress) and pins the posture to `claims` — through the SAME save path
   // the console's Save button uses (config.yaml write + hot-apply), and ONLY
   // when the operator clicked: nothing here runs on boot.
+  // 3A4. Apply the saved ingress config to the LISTENERS without a gateway
+  // restart (ADR-0060 revision 2026-12-19): "Retry" after a failed start and
+  // "apply now" after editing a boot-frozen field both land here. The probe
+  // decides: while the new ports are not bindable the route refuses (409) and
+  // the running listeners stay UP. A disable saves through /api/admin/config
+  // (whose reconcile clears the failure state); this route with the switch off
+  // means stop-and-stay-stopped.
+  app.post('/api/admin/proxy/ingress/restart', async (_req, reply) => {
+    const result = await restartIngressProxy(orchestrator);
+    if (!result.ok) {
+      reply.code(result.code === 'ingress-start-failed' ? 500 : 409);
+      return {
+        status: 'error',
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.message ? { message: result.message } : {}),
+        ...(result.detail ? { detail: result.detail } : {}),
+      };
+    }
+    const fp = getRuntimeConfigRef()?.ingressProxy;
+    return {
+      status: 'ok',
+      ingressProxy: {
+        enabled: Boolean(fp?.enabled),
+        ...getIngressProxyStatus(),
+      },
+    };
+  });
+
   app.post('/api/admin/proxy/ingress/tighten', async (_req, reply) => {
     const live = getRuntimeConfigRef();
     const current = live?.ingressProxy ?? loadConfig().ingressProxy ?? {};
@@ -2722,7 +2840,16 @@ export function registerConsoleRoutes(
     initProxyConfig(loadConfig().proxy);
     void reconcileMihomoSidecar(loadConfig().proxy).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[Clash] reconcile after config save failed: ${message}`);
+      console.warn(`[Mihomo] reconcile after config save failed: ${message}`);
+    });
+    // Ingress listeners follow the saved config (ADR-0060 revision
+    // 2026-12-19): enabled + not running starts NOW (a save after a port-in-use
+    // failure must not wait out the retry ladder); disabled cancels a queued
+    // retry. A running listener is never stopped here — disable stays a
+    // pending stop, so live client tunnels are not cut by a save.
+    void reconcileIngressProxy(orchestrator).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[IngressProxy] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
@@ -2760,7 +2887,11 @@ export function registerConsoleRoutes(
     initProxyConfig(loadConfig().proxy); // hot-apply proxy policy (see handleSaveConfig)
     void reconcileMihomoSidecar(loadConfig().proxy).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[Clash] reconcile after config save failed: ${message}`);
+      console.warn(`[Mihomo] reconcile after config save failed: ${message}`);
+    });
+    void reconcileIngressProxy(orchestrator).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[IngressProxy] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too

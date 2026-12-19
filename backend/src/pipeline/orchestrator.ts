@@ -35,6 +35,7 @@ import { withDialContext } from '../ir/validate.js';
 import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
+import { droppedPortableChatTools } from '../ir/portable-chat-compat.js';
 
 /**
  * Gate codes a LATER step of the candidate loop can still cure for the same
@@ -2681,6 +2682,7 @@ export class PipelineOrchestrator {
     // overhead advisory. Reported, never acted on: `prefixBytesOf` explains why
     // the gateway hands these bytes to every model unchanged.
     const prefixBytes = prefixBytesOf(normalizedRequest);
+    const droppedToolDefs = droppedPortableChatTools(normalizedRequest, servedWire);
     const userPromptSummary = requestTurn.isPromptStart
       ? (envelopeHints.declaredPrompt ??
         clipDisplayText(displayPromptText(lastUserTextForSummary, { profile: envelopeHints.profile })))
@@ -2730,6 +2732,11 @@ export class PipelineOrchestrator {
         // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
         // encoder received, so a lossy degradation is countable and never silent.
         degradedToolResultParts: degradedToolResultParts(normalizedRequest, servedWire),
+        // Portable Chat wires drop hosted/builtin and custom tool definitions they
+        // cannot carry; count and names are stamped on the served wire so the loss
+        // is visible on the trace and the session console.
+        droppedToolDefs: droppedToolDefs.length,
+        ...(droppedToolDefs.length > 0 ? { droppedTools: droppedToolDefs } : {}),
         // Response shape actually written to the client (surface-owned: the
         // C-3-normalized ask, or `client.mode: always` forcing SSE).
         clientStream: context?.clientStream === true,

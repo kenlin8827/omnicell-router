@@ -77,6 +77,7 @@ mock.module('../../src/opencode/catalog/repository.js', () => ({
 }));
 
 mock.module('../../src/config/index.js', () => ({
+  getRuntimeConfigRef: () => undefined,
   loadConfig: () => ({ tiers: TIERS }),
   saveConfig: () => ({ success: true }),
   getConfigPath: () => '<memory>/config.yaml',

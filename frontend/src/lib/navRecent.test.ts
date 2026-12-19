@@ -4,17 +4,19 @@ import { NAV_RECENT_LIMIT, nextRecentRoutes, registryPathFor } from './navRecent
 // A trimmed nav table with the shapes that matter: the root, a page whose tabs
 // are routes, another routed-tab page, two rows sharing a prefix, and a page
 // with parameterised detail routes.
-const NAV = ['/', '/clients', '/model-market', '/proxy/ingress', '/proxy/ingress-log', '/harness/plugins'];
+const NAV = ['/', '/clients', '/model-market', '/proxy/ingress', '/proxy/egress', '/proxy/egress-patterns', '/harness/plugins'];
 
 describe('registryPathFor', () => {
   it('folds a routed tab back to its nav row', () => {
     expect(registryPathFor('/clients/proxy', NAV)).toBe('/clients');
     expect(registryPathFor('/clients/manual', NAV)).toBe('/clients');
     expect(registryPathFor('/model-market/catalog', NAV)).toBe('/model-market');
+    expect(registryPathFor('/proxy/ingress/log', NAV)).toBe('/proxy/ingress');
+    expect(registryPathFor('/proxy/ingress/hosts', NAV)).toBe('/proxy/ingress');
   });
 
   it('prefers an exact nav row over a shorter prefix', () => {
-    expect(registryPathFor('/proxy/ingress-log', NAV)).toBe('/proxy/ingress-log');
+    expect(registryPathFor('/proxy/egress-patterns', NAV)).toBe('/proxy/egress-patterns');
     expect(registryPathFor('/clients', NAV)).toBe('/clients');
   });
 

@@ -338,3 +338,35 @@ contract; fidelity decides only whether a member is skipped. Once the refusal
 ledger (ADR-0054) moves `openai-responses` off `toolResultError: 'none'`, no core
 wire refuses an error-marked tool result at all, and the skip path exists purely
 for genuine structural gaps.
+
+## Amendment — portable Chat drops non-function tool definitions (2026-12-18)
+
+Responses clients such as Codex and ChatGPT Desktop send hosted/builtin tools
+(`web_search`) and custom freeform tools (`apply_patch`) on every turn. A
+model whose only wire is the portable `openai-chat` contract used to fail the
+whole turn at the gate with `400 unsupported_parameter`. The portable Chat
+boundary now has ONE shared degradation rule (`ir/portable-chat-compat.ts`,
+`degradePortableChatTools`), applied by the `openai-chat` executor, the plugin
+Chat bridge and the dial-wire scan: builtin and custom tool DEFINITIONS are
+dropped, function tools and their schemas survive, `tool_choice` references to
+a dropped tool are removed (and a choice left with no tools is dropped), and
+the canonical request — capture, history, session state — is untouched. The
+loss is counted on `trace.request.droppedToolDefs` and named on
+`trace.request.droppedTools` (`DroppedToolDef[]`: `{ type: 'builtin' | 'custom',
+name }`), so a successful response never hides the loss. Session aggregates
+carry `droppedToolDefs`, `droppedToolTurns` and a per-tool grouped
+`droppedTools` list; the console surfaces the count and tool names on session
+rows, cards, the session summary and each request row in session observation.
+
+The strict gate itself is not widened: `assertCanonicalRequestSupported` and
+the direct `irToChatRequest` adapter still refuse builtin/custom tools on
+`openai-chat`. Degradation is a boundary policy, like the plugin compat fold,
+not a capability of the protocol matrix. Dial selection still runs its strict
+admission pass first, so a model that also declares a wire which can carry the
+request (`openai-responses`) keeps serving it; degraded chat is chosen only
+when no declared wire strictly admits the request. Foreign extension tool
+definitions, signed reasoning and cache markers remain explicit refusals. This
+is a deliberate, narrow exception to point 4's "never blanked" rule for tool
+definitions on the portable Chat boundary: the upstream cannot represent those
+tool kinds at all, dropping them lets ordinary function tools and the
+conversation continue, and the trace records what was lost.

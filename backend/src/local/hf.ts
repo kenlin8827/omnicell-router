@@ -210,16 +210,31 @@ const HF_CACHE_MAX_ENTRIES = 200;
 const hfCache = new Map<string, { at: number; data: unknown }>();
 const hfInFlight = new Map<string, Promise<unknown>>();
 
+/** ONE writer for the cache map: every insert re-inserts at the tail and then
+ *  trims the least-recently-used entries past the bound, so the guarantee
+ *  "the map never grows past 200" holds no matter which reader wrote. */
+function hfCacheSet(key: string, entry: { at: number; data: unknown }): void {
+  hfCache.delete(key);
+  hfCache.set(key, entry);
+  while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
+    const oldest = hfCache.keys().next().value;
+    if (oldest === undefined) break;
+    hfCache.delete(oldest);
+  }
+}
+
 /** Drop every cached Hub read (tests). */
 export function resetHfCache(): void {
   hfCache.clear();
   hfInFlight.clear();
 }
 
+/** Current cache entry count (tests). */
+export function hfCacheSizeForTests(): number {
+  return hfCache.size;
+}
+
 function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T> {
-  // A caller-supplied abort must not cancel a shareable read, so an aborted
-  // egress stays a direct, uncached fetch.
-  if (signal) return fetchHfJson<T>(url, signal);
   // The EGRESS is part of the key: the same URL read over the proxy and over a
   // direct dial are not interchangeable answers once the operator flips the
   // switch, and a shared entry would make the switch look like it did nothing.
@@ -227,22 +242,22 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
   const now = Date.now();
   const hit = hfCache.get(key);
   if (hit && now - hit.at < ttlMs) {
-    // Re-insert so the LRU bound evicts the least recently READ entry.
-    hfCache.delete(key);
-    hfCache.set(key, hit);
+    // Re-insert so the LRU bound evicts the least recently READ entry. A
+    // fresh cache hit answers even a caller that carries an abort signal:
+    // cancelling a UI request is no reason to re-dial the Hub.
+    hfCacheSet(key, hit);
     return Promise.resolve(hit.data as T);
   }
+  // The REFRESH below dials WITHOUT the caller's signal: an aborted flight
+  // would poison the cache window for every other reader. The signal's only
+  // role is the deadline contract of the caller's own await, and every Hub
+  // read already carries its own internal deadline, so the shared flight is
+  // bounded regardless.
   const pending = hfInFlight.get(key);
   if (pending) return pending as Promise<T>;
   const request = fetchHfJson<T>(url)
     .then((data) => {
-      hfCache.delete(key);
-      hfCache.set(key, { at: Date.now(), data });
-      while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
-        const oldest = hfCache.keys().next().value;
-        if (oldest === undefined) break;
-        hfCache.delete(oldest);
-      }
+      hfCacheSet(key, { at: Date.now(), data });
       return data;
     })
     .catch((err) => {
@@ -250,8 +265,7 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal): Promise<T>
       // beats a blank list or a 502 while the mirror is rate-limited. A read
       // with no prior success still fails loudly — failures are never cached.
       if (hit) {
-        hfCache.delete(key);
-        hfCache.set(key, { at: hit.at, data: hit.data });
+        hfCacheSet(key, { at: hit.at, data: hit.data });
         return hit.data as T;
       }
       throw err;
@@ -774,12 +788,12 @@ async function probeGgufMeta(url: string, signal?: AbortSignal): Promise<HfGgufP
         ...(typeof meta.arch === 'string' ? { arch: meta.arch } : {}),
         ...(meta.fileType != null ? { fileType: meta.fileType } : {}),
       };
-      hfCache.set(key, { at: now, data: probe });
+      hfCacheSet(key, { at: now, data: probe });
       return probe;
     }
     // Only a short window is retryable; `not-gguf` / a bad version is final.
     if (meta.reason !== 'truncated') {
-      hfCache.set(key, { at: now, data: null });
+      hfCacheSet(key, { at: now, data: null });
       return null;
     }
   }

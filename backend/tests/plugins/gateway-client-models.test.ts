@@ -73,4 +73,51 @@ describe('getGatewayClientModels', () => {
     );
     assert.deepEqual(await getGatewayClientModels('boom-gw'), []);
   });
+
+  it('carries a `preset` mark through, and lets an observed twin replace it in full', async () => {
+    mount(
+      'preset-gw',
+      stubGateway(() => [
+        { id: 'gemini-*-neon-*', label: 'Gemini Neon', preset: true, target: 'ultra' },
+        { id: 'seen', label: 'Seen', target: 'lite' },
+        { id: 'not-boolean', label: 'Not boolean', preset: 'yes' as unknown as boolean },
+      ]),
+    );
+    // Only a literal `true` is carried; an unmarked entry never gains the key.
+    // A `target` suggestion rides only on a preset row (trimmed).
+    assert.deepEqual(await getGatewayClientModels('preset-gw'), [
+      { id: 'gemini-*-neon-*', label: 'Gemini Neon', preset: true, target: 'ultra' },
+      { id: 'seen', label: 'Seen' },
+      { id: 'not-boolean', label: 'Not boolean' },
+    ]);
+
+    // What the client reported outranks what the plugin shipped, in FULL,
+    // whichever order they arrive in: the client's own label wins (c), and a
+    // labelless observation drops the shipped label instead of keeping it (b).
+    // A late preset adds nothing to an entry the client already reported (d).
+    // A missing label is still filled from a later duplicate of the SAME kind
+    // (a, e).
+    mount(
+      'twin-gw',
+      stubGateway(() => [
+        { id: 'a', preset: true },
+        { id: 'a', label: 'Observed' },
+        { id: 'b', label: 'Shipped label', preset: true, target: 'lite' },
+        'b',
+        { id: 'c', label: 'Shipped label', preset: true },
+        { id: 'c', label: 'Real' },
+        { id: 'd' },
+        { id: 'd', label: 'Late preset', preset: true },
+        { id: 'e', label: 'Same kind' },
+        { id: 'e', label: 'Later duplicate' },
+      ]),
+    );
+    assert.deepEqual(await getGatewayClientModels('twin-gw'), [
+      { id: 'a', label: 'Observed' },
+      { id: 'b' },
+      { id: 'c', label: 'Real' },
+      { id: 'd' },
+      { id: 'e', label: 'Same kind' },
+    ]);
+  });
 });

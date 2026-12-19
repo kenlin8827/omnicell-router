@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, sanitizeProxyConfig } from '../../src/config/index.js';
-import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
+import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_DNS_NAMESERVERS, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
 import { mihomoMixedAuthEntry, mihomoMixedProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { currentYaml } from '../helpers/current-config.js';
@@ -477,6 +477,54 @@ describe('renderMihomoConfig', () => {
     expect(cleaned.map((node) => node.id)).toEqual(['n2', 'n3']);
   });
 
+  test('DNS defaults are leak-safe and custom resolvers are validated', () => {
+    const defaults = sanitizeProxyConfig({ mihomo: {} }).mihomo?.dns;
+    expect(defaults).toEqual({ viaProxy: true, nameservers: DEFAULT_MIHOMO_DNS_NAMESERVERS });
+
+    const cleaned = sanitizeProxyConfig({
+      mihomo: {
+        dns: {
+          viaProxy: false,
+          nameservers: [
+            'https://1.1.1.1/dns-query',
+            '1.1.1.1',
+            'https://1.1.1.1/dns-query',
+            'system',
+            'tls://8.8.8.8',
+            'udp://9.9.9.9:53',
+            'tcp://[2606:4700:4700::1111]:53',
+            '2606:4700:4700::1111',
+            // Hostnames would need a bootstrap resolver — refused.
+            'dns.google',
+            'https://dns.google/dns-query',
+            // The renderer appends the outbound fragment itself.
+            'https://1.1.1.1/dns-query#PROXY',
+            'https://user:pw@1.1.1.1/dns-query',
+            'https://1.1.1.1/dns-query?x=1',
+            'ftp://1.1.1.1',
+            'not a server',
+          ],
+        },
+      },
+    });
+    expect(cleaned.mihomo?.dns).toEqual({
+      viaProxy: false,
+      nameservers: [
+        'https://1.1.1.1/dns-query',
+        '1.1.1.1',
+        'system',
+        'tls://8.8.8.8',
+        'udp://9.9.9.9:53',
+        'tcp://[2606:4700:4700::1111]:53',
+        '2606:4700:4700::1111',
+      ],
+    });
+
+    // An all-invalid list falls back to the encrypted defaults, never to none.
+    expect(sanitizeProxyConfig({ mihomo: { dns: { nameservers: ['dns.google', '', 42] } } }).mihomo?.dns?.nameservers)
+      .toEqual(DEFAULT_MIHOMO_DNS_NAMESERVERS);
+  });
+
   test('the delay-test URL is validated and rendered', () => {
     expect(sanitizeProxyConfig({ mihomo: {} }).mihomo?.testUrl).toBe(DEFAULT_MIHOMO_TEST_URL);
     let cleaned = sanitizeProxyConfig({ mihomo: { testUrl: 'https://probe.example/ping' } });
@@ -522,6 +570,14 @@ describe('renderMihomoConfig', () => {
       ipv6: true,
       'enhanced-mode': 'fake-ip',
       'fake-ip-range6': 'fc00::/18',
+      nameserver: DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#${rendered.group}`),
+      'proxy-server-nameserver': ['system'],
+      'nameserver-policy': {
+        '+.lan': 'system',
+        '+.local': 'system',
+        localhost: 'system',
+        '+.localhost': 'system',
+      },
     });
     expect(doc.sniffer.enable).toBe(true);
     expect(doc.listeners).toHaveLength(1);
@@ -561,6 +617,10 @@ describe('renderMihomoConfig', () => {
     const doc = parse(rendered.yaml) as any;
     expect(doc.tun['route-exclude-address']).toEqual(['127.0.0.0/8', '::1/128']);
     expect(doc.dns['fake-ip-filter']).toContain('remote-proxy.example');
+    // Real DNS rides the TUN upstream proxy, and the upstream hostname itself
+    // stays on the system resolver (bootstrapping the outbound).
+    expect(doc.dns.nameserver).toEqual(DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#OCR-UPSTREAM`));
+    expect(doc.dns['nameserver-policy']['remote-proxy.example']).toBe('system');
     expect(doc.listeners).toHaveLength(2);
     expect(doc.listeners[1]).toMatchObject({
       name: 'ocr-upstream',
@@ -705,10 +765,43 @@ describe('renderMihomoConfig', () => {
     expect(doc.ipv6).toBe(false);
     expect('tun' in doc).toBe(false);
     expect('listeners' in doc).toBe(false);
-    expect('dns' in doc).toBe(false);
     expect('sniffer' in doc).toBe(false);
+    // Non-TUN configs still pin the core's own resolutions to the encrypted
+    // upstream through the group instead of mihomo's built-in defaults.
+    expect(doc.dns).toEqual({
+      enable: true,
+      ipv6: false,
+      nameserver: DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#${rendered.group}`),
+      'proxy-server-nameserver': ['system'],
+      'nameserver-policy': {
+        '+.lan': 'system',
+        '+.local': 'system',
+        localhost: 'system',
+        '+.localhost': 'system',
+      },
+    });
     expect(doc.proxies).toBeUndefined();
     expect(doc.rules).toEqual([`MATCH,${rendered.group}`]);
     expect(mihomoConfigSummary(rendered, { mixedPort: 7890, controllerPort: 9090 })).not.toContain('tun=on');
+  });
+
+  test('DNS settings toggle proxy routing and allow an explicit system resolver', () => {
+    const direct = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      dns: { viaProxy: false, nameservers: ['1.1.1.1', 'system'] },
+    }).yaml) as any;
+    expect(direct.dns.nameserver).toEqual(['1.1.1.1', 'system']);
+
+    const viaProxy = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      dns: { viaProxy: true, nameservers: ['system', 'tls://8.8.8.8'] },
+    }).yaml) as any;
+    // `system` cannot carry a `#proxy` fragment; the explicit do-not-append rule
+    // keeps it as the OS resolver while the encrypted entry rides the group.
+    expect(viaProxy.dns.nameserver).toEqual(['system', 'tls://8.8.8.8#PROXY']);
   });
 });

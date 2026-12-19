@@ -3,6 +3,11 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 
+/** Mounted dialogs in mount order: Escape closes only the topmost layer, so a
+ *  dialog opened over another dismisses itself without taking the one beneath
+ *  it down. */
+const openDialogs: object[] = [];
+
 export type DialogProps = {
   /** Dialog title (usually an i18n string). */
   title: React.ReactNode;
@@ -66,14 +71,28 @@ export const Dialog: React.FC<DialogProps> = ({
 }) => {
   useBodyScrollLock(true);
 
+  const layerRef = useRef<object | null>(null);
+  if (!layerRef.current) layerRef.current = {};
+  const layer = layerRef.current;
+
+  useEffect(() => {
+    openDialogs.push(layer);
+    return () => {
+      const index = openDialogs.lastIndexOf(layer);
+      if (index >= 0) openDialogs.splice(index, 1);
+    };
+  }, [layer]);
+
   useEffect(() => {
     if (!backdropClose || closeDisabled) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      if (openDialogs[openDialogs.length - 1] !== layer) return;
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, backdropClose, closeDisabled]);
+  }, [onClose, backdropClose, closeDisabled, layer]);
 
   // Backdrop click closes only when press AND release both happen on the
   // overlay itself — a drag that starts inside the form (text selection)

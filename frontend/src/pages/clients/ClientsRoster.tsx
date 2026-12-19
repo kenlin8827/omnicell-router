@@ -281,9 +281,9 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
     const gatewayPlugin = pluginId ? gatewayPlugins[pluginId] : undefined;
     const pluginBlocked = !!pluginId && gatewayPlugin !== undefined && !gatewayPlugin.loaded;
     // A launcher hook only publishes a start script — no client state is taken
-    // over until `ocr <client>` launches it. Its buttons say "generate/delete
-    // launcher" instead of "take over/tear down (restore original)", which
-    // would imply a persistent modification that never happened.
+    // over until `ocr <client>` launches it. Its buttons share the unified
+    // takeover vocabulary; the rocket icon keeps the lighter launcher semantics
+    // visible.
     const isLauncher = c.hookKind === 'launcher';
     return c.hooked ? (
       <>
@@ -294,7 +294,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
           disabled={loading}
         >
           {isActionPending(c.name, 'teardown') ? spinIcon : <Undo2 size={12} />}
-          <span>{t(isLauncher ? 'clients.launcherTeardownBtn' : 'clients.teardownBtn')}</span>
+          <span>{t('clients.teardownBtn')}</span>
         </button>
         {/* Re-hook (the former extraModels-only "resync models" action,
             generalized): re-run setup on an ALREADY hooked client with the
@@ -316,9 +316,9 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                 ? t('clients.followSyncPendingBadge')
                 : pluginBlocked
                   ? t('clients.gatewayPluginRequired', { client: c.displayName })
-                  : t(isLauncher ? 'clients.launcherRehookBtn' : 'clients.rehookTitle')
+                  : t('clients.rehookTitle')
           }
-          aria-label={t(isLauncher ? 'clients.launcherRehookBtn' : 'clients.rehookBtn')}
+          aria-label={t('clients.rehookBtn')}
           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'setup', undefined, { resync: true }); }}
           style={
             c.followCatalogIssue?.status === 'failed'
@@ -329,7 +329,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
           }
         >
           <RefreshCw size={12} style={isActionPending(c.name, 'setup', undefined, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-          <span>{t(isLauncher ? 'clients.launcherRehookBtn' : 'clients.rehookBtn')}</span>
+          <span>{t('clients.rehookBtn')}</span>
         </button>
       </>
     ) : (
@@ -340,11 +340,10 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
         disabled={loading || pluginBlocked}
         title={pluginBlocked ? t('clients.gatewayPluginRequired', { client: c.displayName }) : undefined}
       >
-        {/* Same primary style as the takeover setup, but the icon names the
-            lighter semantics: a launcher only generates a start script, it
-            does not take the client's config over. */}
+        {/* Same primary style as the takeover setup; the rocket icon only
+            distinguishes a launcher (a start script) from a config rewrite. */}
         {isActionPending(c.name, 'setup') ? spinIcon : isLauncher ? <Rocket size={12} /> : <ArrowUpRight size={12} />}
-        <span>{t(isLauncher ? 'clients.launcherSetupBtn' : 'clients.setupBtn')}</span>
+        <span>{t('clients.setupBtn')}</span>
       </button>
     );
   };
@@ -814,9 +813,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                       {isActionPending(c.name, p.hooked ? 'teardown' : 'setup', p.id)
                                         ? spinIcon
                                         : p.hooked ? <Undo2 size={12} /> : <ArrowUpRight size={12} />}
-                                      <span>{t(p.hooked
-                                        ? (c.hookKind === 'launcher' ? 'clients.launcherTeardownBtn' : 'clients.teardownBtn')
-                                        : (c.hookKind === 'launcher' ? 'clients.launcherSetupBtn' : 'clients.setupBtn'))}</span>
+                                      <span>{t(p.hooked ? 'clients.teardownBtn' : 'clients.setupBtn')}</span>
                                     </button>
                                     {/* Same re-hook as the plain hooked card, scoped to
                                         this product: re-run its setup with the CURRENTLY
@@ -825,7 +822,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                     {p.hooked && (() => {
                                       const gatewayPlugin = c.catalogPlugin ? gatewayPlugins[c.catalogPlugin] : undefined;
                                       const pluginBlocked = !!c.catalogPlugin && gatewayPlugin !== undefined && !gatewayPlugin.loaded;
-                                      const rehookLabel = t(c.hookKind === 'launcher' ? 'clients.launcherRehookBtn' : 'clients.rehookBtn');
+                                      const rehookLabel = t('clients.rehookBtn');
                                       return (
                                         <button
                                           className="btn btn-sm"

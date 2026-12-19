@@ -14,88 +14,34 @@ const OPTIONS = [
   { value: 'frontier', label: 'frontier' },
 ];
 
-function renderCombobox(props: { allowCustom?: boolean; onChange?: (v: string) => void } = {}) {
-  const onChange = props.onChange ?? vi.fn();
+function renderCombobox() {
   const Harness = () => {
     const [value, setValue] = useState('');
-    return (
-      <Combobox
-        value={value}
-        options={OPTIONS}
-        allowCustom={props.allowCustom}
-        placeholder="pick"
-        onChange={(v) => {
-          setValue(v);
-          onChange(v);
-        }}
-      />
-    );
+    return <Combobox value={value} options={OPTIONS} placeholder="pick" onChange={setValue} />;
   };
   render(
     <I18nProvider>
       <Harness />
     </I18nProvider>
   );
-  return { onChange: onChange as ReturnType<typeof vi.fn> };
 }
 
-describe('Combobox allowCustom', () => {
-  it('commits a typed value that is not in the option list', async () => {
-    const user = userEvent.setup();
-    const { onChange } = renderCombobox({ allowCustom: true });
-
-    await user.click(screen.getByRole('combobox'));
-    const filter = screen.getByRole('textbox');
-    await user.type(filter, 'gpt-6.1-terra');
-
-    // The typed value is offered as the first row; the listed tiers are
-    // filtered out by the same query.
-    expect(screen.getByRole('option', { name: /gpt-6\.1-terra/ })).toBeTruthy();
-
-    await user.click(screen.getByRole('option', { name: /gpt-6\.1-terra/ }));
-    expect(onChange).toHaveBeenCalledWith('gpt-6.1-terra');
-    // The trigger shows the committed custom value, not the placeholder.
-    expect(screen.getByRole('combobox').textContent).toContain('gpt-6.1-terra');
-  });
-
-  it('commits the typed value with Enter', async () => {
-    const user = userEvent.setup();
-    const { onChange } = renderCombobox({ allowCustom: true });
-
-    await user.click(screen.getByRole('combobox'));
-    await user.type(screen.getByRole('textbox'), 'normal*');
-    await user.keyboard('{Enter}');
-
-    expect(onChange).toHaveBeenCalledWith('normal*');
-  });
-
-  it('still picks a listed option', async () => {
-    const user = userEvent.setup();
-    const { onChange } = renderCombobox({ allowCustom: true });
-
-    await user.click(screen.getByRole('combobox'));
-    await user.click(screen.getByRole('option', { name: /frontier/ }));
-
-    expect(onChange).toHaveBeenCalledWith('frontier');
-  });
-
-  it('shows no custom row when the typed text already is an option', async () => {
-    const user = userEvent.setup();
-    renderCombobox({ allowCustom: true });
-
-    await user.click(screen.getByRole('combobox'));
-    await user.type(screen.getByRole('textbox'), 'hard');
-
-    expect(screen.getAllByRole('option', { name: /hard/ })).toHaveLength(1);
-  });
-
-  it('offers no typed row without allowCustom', async () => {
+describe('Combobox', () => {
+  it('is a closed list: no value outside the options can be typed into it', async () => {
     const user = userEvent.setup();
     renderCombobox();
 
     await user.click(screen.getByRole('combobox'));
-    // Three options stay under the filter threshold, so there is no text input.
+    // Three options stay under the filter threshold, so there is no text input…
     expect(screen.queryByRole('textbox')).toBeNull();
     expect(screen.getAllByRole('option')).toHaveLength(3);
+    // …and nothing typed on the trigger can become a value. Free text that
+    // suggestions only help with is SuggestInput's job, not this picker's.
+    await user.keyboard('gpt-6.1-terra');
+    expect(screen.queryByRole('option', { name: /gpt-6\.1-terra/ })).toBeNull();
+
+    // Picking a listed option is the one way in.
+    await user.click(screen.getByRole('option', { name: /frontier/ }));
+    expect(screen.getByRole('combobox').textContent).toContain('frontier');
   });
 });

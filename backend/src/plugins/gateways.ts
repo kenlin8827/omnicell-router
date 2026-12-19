@@ -421,9 +421,12 @@ export function getGateway(id: string): ClientGatewayPlugin | undefined {
 
 /**
  * Query a live gateway's locally known client models for mapping/picker UIs.
- * Normalizes strings and `{ id, label }` objects, deduplicates by `id` (filling
- * in a missing `label` from a later duplicate if present), and returns `[]`
- * when the plugin is absent, omits `clientModels()`, or throws.
+ * Normalizes strings and `{ id, label, preset? }` objects and deduplicates by
+ * `id`: the first entry wins (a missing `label` is filled from a later
+ * duplicate of the same kind), while an observed twin replaces a preset one in
+ * full — the client's own entry outranks a shipped row whichever order they
+ * arrive in. Returns `[]` when the plugin is absent, omits `clientModels()`, or
+ * throws.
  */
 export async function getGatewayClientModels(id: string): Promise<ClientModelOption[]> {
   const gw = gateways.get(id);
@@ -439,22 +442,42 @@ export async function getGatewayClientModels(id: string): Promise<ClientModelOpt
   for (const item of raw) {
     let modelId = '';
     let label: string | undefined;
+    let target: string | undefined;
+    let preset = false;
     if (typeof item === 'string') {
       modelId = item.trim();
     } else if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const record = item as { id?: unknown; label?: unknown };
+      const record = item as { id?: unknown; label?: unknown; preset?: unknown; target?: unknown };
       if (typeof record.id === 'string') modelId = record.id.trim();
       if (typeof record.label === 'string') {
         const trimmed = record.label.trim();
         if (trimmed && trimmed !== modelId) label = trimmed;
       }
+      if (typeof record.target === 'string') {
+        const trimmed = record.target.trim();
+        if (trimmed) target = trimmed;
+      }
+      preset = record.preset === true;
     }
     if (!modelId) continue;
+    const entry: ClientModelOption = { id: modelId };
+    if (label) entry.label = label;
+    if (preset) entry.preset = true;
+    if (target && preset) entry.target = target;
     const existing = byId.get(modelId);
-    if (!existing) {
-      byId.set(modelId, label ? { id: modelId, label } : { id: modelId });
-    } else if (!existing.label && label) {
+    if (!existing || (existing.preset && !preset)) {
+      // First entry wins per id — except that what the client reported outranks
+      // what the plugin shipped, in FULL, whichever order they arrive in: an
+      // observed twin replaces the preset one (the client's own label).
+      byId.set(modelId, entry);
+    } else if (!existing.label && label && !preset) {
+      // Fill a missing label from a duplicate of the SAME kind only: a shipped
+      // row must not name an entry the client reported without one.
       existing.label = label;
+    } else if (!existing.target && target && preset) {
+      // Same-kind preset duplicates may fill a missing target; observed twins
+      // never gain a shipped suggestion.
+      existing.target = target;
     }
   }
   return [...byId.values()];

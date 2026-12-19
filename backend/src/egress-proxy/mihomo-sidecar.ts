@@ -28,6 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getEnvRootDir } from '../config/env.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
+import { pidByPort } from '../utils/port-holder.js';
 import { loadConfig, saveConfig } from '../config/index.js';
 import { getRuntimeConfigRef } from '../config/runtime.js';
 import {
@@ -42,10 +43,12 @@ import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
 import { initProxyConfig } from '../utils/proxy.js';
 import { resolveMihomoBinary } from './mihomo-binary.js';
+import { loopbackFetch, loopbackPortListening } from './loopback-http.js';
 import { MihomoClient } from './mihomo-client.js';
 import { mihomoConfigSummary, renderMihomoConfig } from './mihomo-config.js';
 import { geoAssetsPresent, rulesNeedGeo } from './mihomo-geo.js';
-import { appendMihomoCoreLog, attachMihomoCoreLog, clearMihomoCoreLogs } from './mihomo-logs.js';
+import { appendMihomoCoreLog, attachMihomoCoreLog, clearMihomoCoreLogs, clearMihomoDnsLogs } from './mihomo-logs.js';
+import { reapplyMihomoDnsCaptureLevel, resetMihomoDnsCaptureState } from './mihomo-dns-capture.js';
 
 export type MihomoSidecarCode =
   | 'disabled'
@@ -56,6 +59,7 @@ export type MihomoSidecarCode =
   | 'spawn-failed'
   | 'spawn-exited'
   | 'not-ready'
+  | 'probe-blocked'
   | 'pid-unknown'
   | 'kill-failed'
   | 'reload-failed'
@@ -75,7 +79,11 @@ export interface MihomoSidecarDeps {
   fetchImpl?: typeof fetch;
   spawnImpl?: MihomoSpawnLike;
   killTreeImpl?: (pid: number) => boolean;
-  pidByPortImpl?: (port: number) => number | null;
+  pidByPortImpl?: (port: number) => number | null | Promise<number | null>;
+  /** Answers "does something accept TCP on this loopback port". Defaults to a
+   *  raw connect (egress-proxy/loopback-http.ts); tests pin it so a not-ready
+   *  assertion never depends on the machine's live listeners. */
+  portProbeImpl?: (port: number) => boolean | Promise<boolean>;
   workDir?: string;
   binaryResolver?: typeof resolveMihomoBinary;
   persistSecret?: (secret: string) => void;
@@ -135,6 +143,8 @@ export function setMihomoSidecarDepsForTests(deps: MihomoSidecarDeps | null): vo
   lastError = { error: null, code: null };
   spawnedPid = null;
   clearMihomoCoreLogs();
+  clearMihomoDnsLogs();
+  resetMihomoDnsCaptureState();
 }
 
 function merged(extra?: MihomoSidecarDeps): MihomoSidecarDeps {
@@ -315,6 +325,7 @@ function writeGeneratedConfig(
     groupInterval: proxy.mihomo?.groupInterval,
     groupTolerance: proxy.mihomo?.groupTolerance,
     testUrl: proxy.mihomo?.testUrl,
+    dns: proxy.mihomo?.dns,
     rules: proxy.mihomo?.rules ?? [],
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
@@ -348,7 +359,7 @@ function ensureSecret(proxy: ProxyConfig, deps: MihomoSidecarDeps): string {
     (deps.persistSecret ?? persistMihomoSecret)(secret);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'persist failed';
-    console.warn(`[Clash] could not persist controller secret (${message})`);
+    console.warn(`[Mihomo] could not persist controller secret (${message})`);
   }
   return secret;
 }
@@ -372,7 +383,7 @@ async function trySelect(client: MihomoClient, group: string, node: string): Pro
     const snapshot = await client.proxies();
     if (!snapshot.proxies[group]?.all?.includes(node)) return false;
     await client.select(group, node);
-    console.log(`[Clash] selected "${node}" in group "${group}"`);
+    console.log(`[Mihomo] selected "${node}" in group "${group}"`);
     return true;
   } catch {
     return false;
@@ -406,7 +417,7 @@ async function applySelection(proxy: ProxyConfig, port: number, secret: string, 
       await new Promise((resolve) => setTimeout(resolve, SELECTION_POLL_MS));
       if (await trySelect(client, group, node)) return;
     }
-    console.warn(`[Clash] remembered node "${node}" is not in group "${group}"; leaving the core default`);
+    console.warn(`[Mihomo] remembered node "${node}" is not in group "${group}"; leaving the core default`);
   })();
 }
 
@@ -427,25 +438,6 @@ function defaultKill(pid: number): boolean {
   }
 }
 
-function defaultPidByPort(port: number): number | null {
-  try {
-    if (process.platform === 'win32') {
-      const res = spawnSync(
-        'powershell',
-        ['-NoProfile', '-Command', `(Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object -First 1).OwningProcess`],
-        { windowsHide: true, encoding: 'utf8' },
-      );
-      const pid = Number(res.stdout?.trim());
-      return Number.isInteger(pid) && pid > 0 ? pid : null;
-    }
-    const res = spawnSync('lsof', ['-ti', `tcp:${port}`], { encoding: 'utf8' });
-    const pid = Number(res.stdout?.trim().split(/\r?\n/)[0]);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
-}
-
 function fail(code: MihomoSidecarCode, error: string): MihomoOpResult {
   remember(error, code);
   return { ok: false, action: 'noop', reused: false, pid: null, version: null, error, code };
@@ -458,7 +450,7 @@ async function cleanupRetiredClashProxy(deps: MihomoSidecarDeps): Promise<void> 
     await restoreRetiredClashProxy();
   } catch (err) {
     const message = err instanceof Error ? err.message : 'restore failed';
-    console.warn(`[Clash] could not restore a retired Clash OS proxy pointer (${message})`);
+    console.warn(`[Mihomo] could not restore a retired OS proxy pointer (${message})`);
   }
 }
 
@@ -486,7 +478,7 @@ function capturedTunFailure(lines: string[], secret: string): string | null {
     let safe = line.trim().replace(/https?:\/\/\S+/gi, '[url]');
     if (secret) safe = safe.split(secret).join('[redacted]');
     if (safe.length > 240) safe = `${safe.slice(0, 237)}...`;
-    return `the Clash core could not start TUN capture (${safe})`;
+    return `the proxy core could not start TUN capture (${safe})`;
   }
   return null;
 }
@@ -499,10 +491,10 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     // i18n table, so this English text is a log/debug fallback, never the toast.
     // Reaching it means `autoStart` is false — the start route flips that flag
     // before calling in, so a direct caller is the only way here.
-    return fail('disabled', 'the Clash core is marked stopped (proxy.mihomo.autoStart is false)');
+    return fail('disabled', 'the proxy core is marked stopped (proxy.mihomo.autoStart is false)');
   }
   const { mixed, controller } = portsOf(proxy);
-  if (mixed === controller) return fail('port-collision', 'Clash mixedPort and controllerPort must differ');
+  if (mixed === controller) return fail('port-collision', 'proxy core mixedPort and controllerPort must differ');
   if (tunState) {
     // Do NOT disarm the bypass here. During a reload the old core may still
     // own the OS routes; a raw fallback in that window is precisely the loop
@@ -522,7 +514,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       tunSocksPort,
     ];
     if (new Set(ports).size !== ports.length) {
-      return fail('tun-failed', 'Clash TUN capture ports must differ from the mixed and controller ports');
+      return fail('tun-failed', 'proxy core TUN capture ports must differ from the mixed and controller ports');
     }
   }
   const secret = ensureSecret(proxy, deps);
@@ -536,17 +528,17 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     written = writeGeneratedConfig(dir, proxy, secret, tunState);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'config write failed';
-    if (tunState) return fail('tun-failed', `could not write the Clash config for TUN capture (${message})`);
-    return fail('spawn-failed', `could not write the Clash config (${message})`);
+    if (tunState) return fail('tun-failed', `could not write the proxy core config for TUN capture (${message})`);
+    return fail('spawn-failed', `could not write the proxy core config (${message})`);
   }
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchImpl = deps.fetchImpl ?? loopbackFetch;
   const pidFile = path.join(dir, 'mihomo.pid');
   // GEOIP / GEOSITE rows make the core download its geo databases while parsing
   // the config, and a failed download is fatal ("can't download MMDB"). The
   // files are an explicit console action, so a missing pair stops the start /
   // reload here with a code the console can explain, instead of a dead core.
   if (rulesNeedGeo(proxy.mihomo?.rules) && !geoAssetsPresent(dir)) {
-    return fail('geo-missing', 'GEOIP/GEOSITE rules need the geo databases — download them in the Clash panel first');
+    return fail('geo-missing', 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first');
   }
   const health = await probe(fetchImpl, controller, secret);
   if (health.ok) {
@@ -554,7 +546,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       // TUN routes the whole machine into the ingress proxy, so the core that
       // owns it must die with the gateway. Reloading TUN into an operator's
       // core would leave the machine captured after this process exits.
-      return fail('tun-failed', 'TUN capture requires an OCR-owned Clash core; the running core belongs to another process');
+      return fail('tun-failed', 'TUN capture requires an OCR-owned proxy core; the running core belongs to another process');
     }
     const client = clientFor(controller, secret, fetchImpl);
     let reloaded = false;
@@ -564,7 +556,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
         reloaded = true;
       } catch (err) {
         const message = err instanceof Error ? err.message : 'reload failed';
-        return fail('reload-failed', `Clash config reload failed (${message})`);
+        return fail('reload-failed', `proxy core config reload failed (${message})`);
       }
     }
     if (tunState) {
@@ -577,17 +569,20 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
           reloaded = true;
         } catch (err) {
           const message = err instanceof Error ? err.message : 'reload failed';
-          return fail('reload-failed', `Clash config reload failed (${message})`);
+          return fail('reload-failed', `proxy core config reload failed (${message})`);
         }
         enabled = await waitForTunEnabled(client, TUN_ACTIVATE_WAIT_MS);
       }
       if (!enabled) {
         return fail(
           'tun-failed',
-          'the Clash core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
+          'the proxy core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
         );
       }
     }
+    // A reload re-reads `log-level: warning` from the generated config; keep an
+    // active DNS capture session alive across a settings save.
+    if (reloaded) await reapplyMihomoDnsCaptureLevel(client);
     const recorded = readPid(pidFile);
     const owner = ownerOf(dir);
     if (!owner) writeOwner(dir, 'adopted');
@@ -602,7 +597,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     await applySelection(proxy, controller, secret, fetchImpl);
     if (tunState) markTunCaptureActive(true);
     remember(null, null);
-    console.log(`[Clash] ${reloaded ? 'reloaded' : 'adopted'} ${written.summary}`);
+    console.log(`[Mihomo] ${reloaded ? 'reloaded' : 'adopted'} ${written.summary}`);
     return {
       ok: true,
       action: reloaded ? 'reload' : 'adopt',
@@ -621,8 +616,8 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   // (`adopted`) is never killed, even when it looks deaf.
   const recorded = readPid(pidFile);
   if (ownerOf(dir) === 'spawned' && recorded != null && pidAlive(recorded)) {
-    const pidByPort = deps.pidByPortImpl ?? defaultPidByPort;
-    const holdsPort = pidByPort(mixed) === recorded || pidByPort(controller) === recorded;
+    const pidOfPort = deps.pidByPortImpl ?? pidByPort;
+    const holdsPort = (await pidOfPort(mixed)) === recorded || (await pidOfPort(controller)) === recorded;
     if (!holdsPort) {
       (deps.killTreeImpl ?? defaultKill)(recorded);
       if (spawnedPid === recorded) spawnedPid = null;
@@ -632,7 +627,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   }
 
   const resolved = (deps.binaryResolver ?? resolveMihomoBinary)(proxy.mihomo?.binaryPath);
-  if (!resolved.path) return fail('binary-missing', 'Clash core binary not found — install it or set proxy.mihomo.binaryPath');
+  if (!resolved.path) return fail('binary-missing', 'Proxy core binary not found — install it or set proxy.mihomo.binaryPath');
   const spawnImpl = deps.spawnImpl ?? defaultSpawn;
   const spawnState = { error: null as Error | null, exitCode: null as number | null };
   let child: MihomoChildLike;
@@ -649,13 +644,14 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'spawn failed';
-    return fail('spawn-failed', `failed to spawn the Clash core (${message})`);
+    return fail('spawn-failed', `failed to spawn the proxy core (${message})`);
   }
   const captured: string[] = [];
   attachMihomoCoreLog(child, (line) => {
     captured.push(line);
     if (captured.length > 40) captured.shift();
   });
+  resetMihomoDnsCaptureState();
   const childPid = child.pid ?? null;
   const reap = (): void => {
     // A kill that failed leaves a LIVE process behind; its markers must stay so
@@ -674,7 +670,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     const port = /:(\d{2,5})\b/.exec(bind)?.[1] ?? null;
     return fail(
       'port-in-use',
-      `the Clash core could not bind ${port ? `127.0.0.1:${port}` : 'its ports'} — another program is holding it`,
+      `the proxy core could not bind ${port ? `127.0.0.1:${port}` : 'its ports'} — another program is holding it`,
     );
   };
   child.on?.('error', (err: Error) => {
@@ -684,6 +680,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   child.on?.('exit', (code: number | null) => {
     spawnState.exitCode = code;
     if (tunState) markTunCaptureActive(false);
+    resetMihomoDnsCaptureState();
     appendMihomoCoreLog('gateway', `core process exited (code ${code ?? 'null'})`);
     // Markers describe a live managed process; a core that exited on its own
     // leaves nothing to manage (the log line above is the evidence).
@@ -702,20 +699,41 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
 
   const readyTimeoutMs = deps.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
   const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const portProbe = deps.portProbeImpl ?? loopbackPortListening;
   const deadline = Date.now() + readyTimeoutMs;
   for (;;) {
     if (spawnState.error) {
       const code = (spawnState.error as NodeJS.ErrnoException).code;
       reap();
       return bindFailure()
-        ?? fail('spawn-exited', `the Clash core exited immediately (${spawnState.error.message}${code ? ` [${code}]` : ''})`);
+        ?? fail('spawn-exited', `the proxy core exited immediately (${spawnState.error.message}${code ? ` [${code}]` : ''})`);
     }
     if (spawnState.exitCode !== null) {
       reap();
-      return bindFailure() ?? fail('spawn-exited', `the Clash core exited immediately (code ${spawnState.exitCode})`);
+      return bindFailure() ?? fail('spawn-exited', `the proxy core exited immediately (code ${spawnState.exitCode})`);
     }
     const again = await probe(fetchImpl, controller, secret);
     if (again.ok) {
+      // "Ready" is not "OURS": the probe dials a loopback port, and ANY
+      // listener that answers /version with the controller secret satisfies
+      // it — a second OCR instance sharing the secret (or any core already
+      // on the port) answers while OUR child is still dying of its bind
+      // refusal, and the start used to report success for a core that never
+      // bound. The boot path already demands the recorded pid hold the port;
+      // the spawn path applies the same identity rule. A null lookup is
+      // tolerated (the tool is best-effort), a resolvable FOREIGN holder
+      // fails the start as port-in-use.
+      const holder = await (deps.pidByPortImpl ?? pidByPort)(controller);
+      if (holder != null && holder !== childPid) {
+        reap();
+        return (
+          bindFailure() ??
+          fail(
+            'port-in-use',
+            `the controller port 127.0.0.1:${controller} is answered by another process (pid ${holder}) — the spawned core (pid ${childPid ?? 'unknown'}) never took its port`,
+          )
+        );
+      }
       if (tunState) {
         const enabled = await waitForTunEnabled(clientFor(controller, secret, fetchImpl), TUN_ACTIVATE_WAIT_MS);
         if (!enabled) {
@@ -723,22 +741,35 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
           reap();
           return fail(
             'tun-failed',
-            detail ?? 'the Clash core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
+            detail ?? 'the proxy core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
           );
         }
       }
       await applySelection(proxy, controller, secret, fetchImpl);
       if (tunState) markTunCaptureActive(true);
       remember(null, null);
-      console.log(`[Clash] started ${written.summary}${child.pid ? ` pid=${child.pid}` : ''}`);
+      console.log(`[Mihomo] started ${written.summary}${child.pid ? ` pid=${child.pid}` : ''}`);
       return { ok: true, action: 'start', reused: false, pid: child.pid ?? null, version: again.version, error: null, code: null };
     }
     if (Date.now() >= deadline) {
       // The core's own words decide the code: a listener that could not take
       // its port is a configuration/ownership conflict, not a slow start.
       reap();
-      return bindFailure()
-        ?? fail('not-ready', `the Clash core did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`);
+      const bind = bindFailure();
+      if (bind) return bind;
+      // A child that never exited AND holds its controller port is a healthy
+      // listener the probe could not see — the gateway's own dial is broken,
+      // not the core. Bun honours HTTP_PROXY/HTTPS_PROXY for loopback targets
+      // (verified on 1.3.14, no default exemption), and an ingress saturating
+      // behind its clients starves that probe, so the failure names the
+      // interceptor instead of reporting a bare timeout.
+      if (childPid != null && (await portProbe(controller))) {
+        return fail(
+          'probe-blocked',
+          `the proxy core (pid ${childPid}) is listening on 127.0.0.1:${controller} but this gateway's readiness probe could not reach it — loopback HTTP is being intercepted (machine HTTP_PROXY/HTTPS_PROXY without a NO_PROXY loopback exemption, or a saturated ingress proxy)`,
+        );
+      }
+      return fail('not-ready', `the proxy core did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`);
     }
     await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
@@ -757,27 +788,29 @@ async function stopUnlocked(deps: MihomoSidecarDeps, onlySpawned: boolean): Prom
   const kill = deps.killTreeImpl ?? defaultKill;
   let pid = recorded && pidAlive(recorded) ? recorded : null;
   if (pid == null && !onlySpawned) {
-    const fetchImpl = deps.fetchImpl ?? fetch;
+    const fetchImpl = deps.fetchImpl ?? loopbackFetch;
     const secret = (proxy.mihomo?.controllerSecret || '').trim();
     const health = await probe(fetchImpl, controller, secret);
     if (health.ok) {
-      pid = (deps.pidByPortImpl ?? defaultPidByPort)(controller);
-      if (pid == null) return fail('pid-unknown', 'the Clash core is listening but its pid could not be identified');
+      pid = await (deps.pidByPortImpl ?? pidByPort)(controller);
+      if (pid == null) return fail('pid-unknown', 'the proxy core is listening but its pid could not be identified');
     }
   }
   if (pid == null) {
     removeMarkers(dir);
     spawnedPid = null;
     markTunCaptureActive(false);
+    resetMihomoDnsCaptureState();
     remember(null, null);
     return { ok: true, action: 'noop', reused: false, pid: null, version: null, error: null, code: null };
   }
-  if (!kill(pid)) return fail('kill-failed', `failed to terminate the Clash core process ${pid}`);
+  if (!kill(pid)) return fail('kill-failed', `failed to terminate the proxy core process ${pid}`);
   removeMarkers(dir);
   spawnedPid = null;
   markTunCaptureActive(false);
+  resetMihomoDnsCaptureState();
   remember(null, null);
-  console.log(`[Clash] stopped pid=${pid}`);
+  console.log(`[Mihomo] stopped pid=${pid}`);
   return { ok: true, action: 'stop', reused: false, pid, version: null, error: null, code: null };
 }
 
@@ -791,6 +824,7 @@ async function stopUnlocked(deps: MihomoSidecarDeps, onlySpawned: boolean): Prom
  * adopts the survivor (taking ownership) or reaps it if it holds no port.
  */
 export function stopSpawnedMihomoSync(kill: (pid: number) => boolean = defaultKill): void {
+  resetMihomoDnsCaptureState();
   const pid = spawnedPid;
   spawnedPid = null;
   if (pid == null || !pidAlive(pid)) return;
@@ -815,7 +849,7 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
   const recorded = readPid(path.join(dir, 'mihomo.pid'));
   const alive = recorded != null && pidAlive(recorded);
   const owner = ownerOf(dir);
-  return probe(deps.fetchImpl ?? fetch, controller, secret).then((health) => ({
+  return probe(deps.fetchImpl ?? loopbackFetch, controller, secret).then((health) => ({
     installed: resolved.path != null,
     binaryPath: resolved.path,
     running: health.ok,

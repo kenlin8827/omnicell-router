@@ -36,9 +36,9 @@ export function nextRecentRoutes(previous: readonly string[], pathname: string):
 
 /**
  * Fold a routed VIEW (a tab or detail URL) back onto the nav row it belongs to.
- * Longest-first so `/proxy/ingress-log` resolves to its own row rather than
- * being swallowed by `/proxy/ingress`; the root matches exactly, never as a
- * prefix of every path. Returns undefined when no nav row owns the path.
+ * Longest-first so a nested view such as `/proxy/ingress/hosts` folds onto its
+ * own nav row rather than depending on registration order; the root matches
+ * exactly, never as a prefix of every path. Returns undefined when no nav row owns the path.
  */
 export function registryPathFor(pathname: string, navPaths: readonly string[]): string | undefined {
   return [...navPaths]

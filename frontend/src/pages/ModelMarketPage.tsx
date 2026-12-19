@@ -493,9 +493,8 @@ export const ModelMarketPage: React.FC = () => {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 18, borderBottom: '1px solid var(--divider)' }}>
           {/* A tab is a padded target, not a run of plain text with a 2px
-              seam — deliberately LARGER than the plugin family strip's
-              `8px 12px` geometry, since this strip sits alone at the top of
-              the market page (no sidebar-level nav above it) and is the
+              seam — the same geometry as the family tab strips, since this
+              strip sits alone at the top of the market page and is the
               page's first touch point. */}
           <div style={{ display: 'flex', gap: 4 }}>
             {/* The active tab is named by its SEGMENT, not its id: several

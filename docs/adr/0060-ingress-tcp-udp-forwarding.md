@@ -14,7 +14,7 @@ Requirement: **both capture modes must forward TCP and UDP to the outbound proxy
 
 ### 1. A loopback SOCKS5 inlet shares the rules and egress policy
 
-`ingressProxy.socksPort` (default **4556**, restart-gated like `port`) starts a loopback-only, no-auth SOCKS5 listener (`ingress-proxy/socks.ts`) in the same process as the HTTP ingress:
+`ingressProxy.socksPort` (default **4556**) starts a loopback-only, no-auth SOCKS5 listener (`ingress-proxy/socks.ts`) in the same process as the HTTP ingress (port changes apply through the listener lifecycle — revision 2026-12-19 below):
 
 - **CONNECT** (RFC 1928) and **UDP ASSOCIATE** are supported. BIND is refused (`0x07`), unsupported address types are refused (`0x08`), and UDP FRAG datagrams are rejected rather than reassembled.
 - It calls the **same** admission gate (`isRuleRejected`) and egress resolvers (`resolveConnectEgress` / `resolveUdpEgress`) as the HTTP ingress, so there is one policy point, not two.
@@ -35,7 +35,7 @@ ingressProxy:
 - `forward.tcp = rules` follows the ordered rule table per host (unmatched hosts stay direct). `proxy` forces the outbound proxy and **refuses** (`blocked`, SOCKS5 `0x03`) when no outbound endpoint is configured. `direct` forces a direct dial. Loopback targets are always direct, and `reject` rules always win over the switch.
 - `forward.udp = reject` refuses UDP ASSOCIATE (`0x07`) so QUIC falls back to TCP. `direct` relays datagrams straight out. `proxy` relays through the UDP-capable outbound endpoint; when none exists it refuses, never silently dropping or leaking direct.
 - **UDP requires a UDP-capable outbound proxy.** `proxy.mode=mihomo` (mixed port, credentials derived from the controller secret) or `proxy.mode=manual` with `proxy.enabled=true` and a `socks5://` URL only. HTTP/HTTPS proxies cannot carry datagrams. `saveConfig` / `saveRawConfig` reject `forward.udp=proxy` without such an endpoint with an explicit error; unknown switch values fall back to the defaults (`rules` / `reject`).
-- `forward` and `socksPort` are read from the live runtime config per request, so switching them hot-applies on save (the port bind itself is restart-gated).
+- `forward` and `socksPort` are read from the live runtime config per request, so switching them hot-applies on save; the port bind itself follows the saved config through the listener lifecycle (revision 2026-12-19) instead of waiting for a gateway restart.
 
 ### 3. Outbound dialer supports SOCKS5 and HTTPS proxies
 
@@ -76,6 +76,18 @@ HTTP/HTTPS TCP still enters the decrypting HTTP ingress (rule table decides MITM
 - `forward.udp=proxy` without a SOCKS5/mihomo outbound fails at config-save time rather than failing per packet.
 - Under active TUN, direct UDP is relayed via the sealed mixed listener instead of a raw socket, avoiding a capture loop.
 - Non-HTTP TCP addressed to ports 80/443 still enters the HTTP ingress (which peeks TLS/HTTP and blind-tunnels when appropriate).
+
+## Revision (2026-12-19) — listener lifecycle: diagnosis, retry, apply-without-restart
+
+The two listeners started exactly once, at boot, fire-and-forget: a failed start left Bun's raw `Failed to listen at 127.0.0.1` in the status and the only recovery was restarting the whole gateway — even when the cause was a port collision whose holder (a second OCR instance, another program) would eventually exit. A boot-frozen field edit (`enabled` / `port` / `socksPort` / `host` / `caDir`) waited for the same restart. Both ends of that contract moved into `ingress-proxy/lifecycle.ts`, the ONLY writer of the ingress runtime status:
+
+- **Both listeners live and die together.** One start, one decision: a SOCKS bind failure closes the HTTP listener that DID bind, and the report says so (`errorDetail.closedListener`) — a status that blames only the SOCKS port would hide that the whole ingress went down.
+- **Failures are classified before they are reported.** `startIngressProxy` bind-gates BOTH ports with temporary binds (`probeIngressPorts`) BEFORE any resource exists (no data-dir move, no access-log init, no CA work while a port is taken), and every failure carries a machine class — `port_in_use` (with the holder's pid and process name, best effort), `bind_refused` (an OS-refused errno), `start_failed` (everything else). The console localizes the known classes and falls back to the English line.
+- **Bind-class failures retry for as long as the config says the proxy should run.** Backoff 1s/2s/5s/10s/30s, then steady every 60s, unbounded — the holder may exit at any time, and every beat costs two refused binds (probe-first, nothing is created while a port is taken). Config-class failures never retry on a timer: only a save changes their cause, and the save reconciles.
+- **A save reconciles.** After every `saveConfig` / `saveRawConfig` (the only writers of the boot-frozen fields): enabled + not running starts NOW; disabled cancels a queued retry and clears the failure. A RUNNING listener is never stopped by a save — disable stays "stop pending", because killing it would cut live client tunnels.
+- **Apply now without a gateway restart.** `POST /api/admin/proxy/ingress/restart` probes the NEW ports first and refuses (409) without touching the working listeners while they are not bindable; otherwise close-old → await → start-new (the h2 pool is process-global, so the order is fixed). With the switch off it stops the listeners. TUN semantics are unchanged: a start failure quarantines, a deliberate stop quarantines with its own reason, and nothing here auto-resumes capture.
+- **Restart-safety prerequisites.** `initProxyAccessLogPersistence` is now one-init-per-directory (a repeated start used to re-append persisted history into a ring that already held it and stack a 24h sweeper per call), and a failed public listen clears the admission sweep with the inner listeners.
+- `utils/port-holder.ts` is the ONE "who listens on this local port" lookup (async, bounded); the sidecars' copies are gone.
 
 ## Revision (2026-12-18) — sealed upstream bypass and fail-closed ownership
 

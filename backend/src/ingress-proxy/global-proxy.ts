@@ -572,7 +572,7 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
   const socksPort = getRuntimeConfigRef()?.ingressProxy?.socksPort ?? resolveIngressSocksPort(undefined, targetPort);
   const socksServer = `127.0.0.1:${socksPort}`;
   const tunState = readTunCaptureState();
-  const tunAvailability = checkTunAvailability();
+  const tunAvailability = await checkTunAvailability();
   let tunActive = false;
   if (tunState) {
     const probe = await probeTunRuntime(getRuntimeConfigRef()?.proxy);

@@ -130,10 +130,9 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(asRecord(projected?.disk.client)?.port).toBe(4001);
     expect(asRecord(projected?.disk.routing)?.strategy).toBe('cost');
-    // v19 ADDS a path (upstream.clientIdentity), so unlike the v17→v18 removal
-    // the predecessor cannot express it: the projection must SAY so instead of
-    // silently losing the operator's policy on a downgrade.
-    expect(projected?.dropped).toEqual(['upstream.clientIdentity']);
+    // v20 adds no layout row (the DNS block rides inside upstream.proxy), so
+    // the immediate predecessor can express every path and nothing is dropped.
+    expect(projected?.dropped).toEqual([]);
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 
@@ -193,7 +192,7 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(live.client?.port).toBe(4333);
     // Expressibly edited there -> the old build's newer choice wins.
     expect(live.routing?.strategy).toBe('cost');
-    // v18 adds no path the predecessor lacks, so nothing is carried back.
+    // v20 adds no layout path the predecessor lacks, so nothing is carried back.
     expect(live.routing?.effortFallback).toBeUndefined();
   });
 

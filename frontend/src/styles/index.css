@@ -2364,7 +2364,7 @@ details.tool-call > summary::-webkit-details-marker {
    beneath them. Accent text is the house link colour (see ClientsPage), so this
    needs no chrome to read as clickable.
    The glyph is an ARROW, not a chevron: two chevrons side by side
-   ("Clash面板 › 代理分流 ›") parse as one breadcrumb trail, i.e. as a path the
+   ("代理内核面板 › 代理分流 ›") parse as one breadcrumb trail, i.e. as a path the
    reader is already on, while an arrow terminates and says "goes there". */
 .link-quiet {
   display: inline-flex;
@@ -3132,6 +3132,24 @@ input[type='number'] {
 .switch-sm:checked::before {
   transform: translateX(12px);
 }
+/* Egress toolbar: the master switch shares its line with the mode SegGroup,
+   whose 30px frame (1px border) holds a 28px segment fill. The stock 48×30
+   pill read a size larger than its neighbour — shrink the body to the segment
+   fill's 28px and narrow the track to 44px with a 22px knob so both controls
+   sit on the same visual line. */
+.egress-toolbar .switch {
+  width: 44px;
+  height: 28px;
+}
+.egress-toolbar .switch::before {
+  width: 22px;
+  height: 22px;
+  top: 2px;
+  left: 2px;
+}
+.egress-toolbar .switch:checked::before {
+  transform: translateX(16px);
+}
 
 /* Toggle setting row: label + switch framed as one obvious control. A bare
    text label with a small pill at the far edge reads as plain copy — users
@@ -3286,7 +3304,7 @@ input[type='checkbox']:not(.switch):disabled {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 460px;
+  max-width: min(460px, 100%);
   min-width: 0;
   padding: 5px 12px;
   border: 1px solid var(--card-border);
@@ -3926,7 +3944,13 @@ tbody tr.is-current,
    size container, and a shell sidebar (or any chrome the window spends) is
    invisible to a media query — a 1200px window with a 400px rail kept the
    two-column shape while the rules card fell under the width its own grid
-   needs, and the match input collapsed to nothing. */
+   needs, and the match input collapsed to nothing.
+
+   The cut itself is sized off what the two columns actually need, not off a
+   generic "narrow window" figure (the old 1100px was a viewport figure; as a
+   container cut it stacked nearly every desktop window): left rail 440 +
+   gap 12 + the rules card's own minimum ≈ 470 (below that the grid below
+   reflows to two lines, still usable in its ~350px floor) → 900px. */
 .ingress-scroll {
   container-type: inline-size;
 }
@@ -3955,7 +3979,7 @@ tbody tr.is-current,
   container-type: inline-size;
 }
 
-@container (max-width: 1100px) {
+@container (max-width: 900px) {
   .ingress-layout {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
@@ -3971,7 +3995,7 @@ tbody tr.is-current,
    the viewport — less precise (it cannot see the sidebar), but it degrades
    instead of breaking. */
 @supports not (container-type: inline-size) {
-  @media (max-width: 1100px) {
+  @media (max-width: 1000px) {
     .ingress-layout {
       grid-template-columns: minmax(0, 1fr);
       grid-template-areas:

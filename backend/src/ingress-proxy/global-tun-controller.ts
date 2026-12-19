@@ -76,6 +76,12 @@ export interface DisableTunCaptureResult {
 }
 
 let queue: Promise<unknown> = Promise.resolve();
+/** Tests only: the controller client's transport (default is loopbackFetch). */
+let controllerFetchOverride: typeof fetch | undefined;
+
+export function setGlobalTunControllerFetchForTests(fetchImpl: typeof fetch | null): void {
+  controllerFetchOverride = fetchImpl ?? undefined;
+}
 
 function enqueue<T>(fn: () => Promise<T>): Promise<T> {
   const run = queue.then(fn, fn);
@@ -135,7 +141,7 @@ async function disarmRuntimeTun(proxy: ProxyConfig): Promise<boolean> {
   const { controllerPort, secret } = mihomoConfig(proxy);
   if (secret) {
     try {
-      await new MihomoClient({ port: controllerPort, secret, timeoutMs: 2500 }).setTunEnabled(false);
+      await new MihomoClient({ port: controllerPort, secret, timeoutMs: 2500, fetchImpl: controllerFetchOverride }).setTunEnabled(false);
       return true;
     } catch {
       // Fall through to positive process proof. An unreachable controller by
@@ -169,7 +175,7 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
     if (fp?.enabled !== true || !getIngressProxyStatus().running) {
       throw new TunCaptureError('ingress-not-running', 'the inbound ingress proxy is not enabled and running');
     }
-    const availability = checkTunAvailability();
+    const availability = await checkTunAvailability();
     if (!availability.available) {
       const reason = availability.reason ?? 'platform-unsupported';
       throw new TunCaptureError(reason, `TUN capture is not available (${reason})`);
@@ -196,6 +202,7 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
         port: controllerPort,
         secret: mihomoConfig(proxy).secret,
         timeoutMs: 2000,
+        fetchImpl: controllerFetchOverride,
       }).tunEnabled().then((enabled) => enabled === true).catch(() => false);
       if (probe) return existing;
     }
@@ -205,7 +212,7 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
     if (currentCore.running && !currentCore.managed) {
       throw new TunCaptureError(
         'adopted-core',
-        'TUN capture requires an OCR-owned Clash core; stop the operator-owned core first',
+        'TUN capture requires an OCR-owned proxy core; stop the operator-owned core first',
       );
     }
     if (hasOwnedSystemProxySnapshot()) {
@@ -312,7 +319,7 @@ export function reconcileGlobalTunAtBoot(): Promise<void> {
     const fp = getRuntimeConfigRef()?.ingressProxy;
     const configuredPort = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     const ingressOk = fp?.enabled === true && state.ingressPort === configuredPort;
-    const availability = checkTunAvailability();
+    const availability = await checkTunAvailability();
     if (!ingressOk || !availability.available) {
       const disarmed = await disarmAndClear(proxy);
       const reason = !ingressOk ? 'ingress-disabled-or-port-moved' : availability.reason ?? 'unavailable';
@@ -345,7 +352,7 @@ export function resumeTunAfterIngressReady(): Promise<void> {
       await disarmAndClear(proxy);
       return;
     }
-    const availability = checkTunAvailability();
+    const availability = await checkTunAvailability();
     if (!availability.available) {
       await disarmAndClear(proxy);
       console.warn(`[GlobalTun] TUN capture could not resume (${availability.reason ?? 'unavailable'})`);
@@ -361,7 +368,7 @@ export function resumeTunAfterIngressReady(): Promise<void> {
       if (currentCore.running && !currentCore.managed) {
         const disarmed = await disarmAndClear(proxy);
         console.warn(disarmed
-          ? '[GlobalTun] TUN capture not resumed: the running Clash core is operator-owned'
+          ? '[GlobalTun] TUN capture not resumed: the running proxy core is operator-owned'
           : '[GlobalTun] operator-owned core could not be disarmed; keeping the TUN marker fail-closed');
         return;
       }
@@ -390,16 +397,19 @@ export function resumeTunAfterIngressReady(): Promise<void> {
 }
 
 /**
- * Ingress failed to start during boot. An orphan core may still own the OS
- * routes, so try to disarm it but never drop the ownership marker until that
- * is confirmed. Keeping the marker makes every gateway egress fail closed.
+ * The ingress listeners went down while a TUN marker exists — a failed boot
+ * start, a failed restart, or a deliberate stop through the console. An orphan
+ * core may still own the OS routes, so try to disarm it but never drop the
+ * ownership marker until that is confirmed. Keeping the marker makes every
+ * gateway egress fail closed. `reason` names the trigger so the log does not
+ * report a deliberate stop as a startup failure.
  */
-export function quarantineTunCaptureOnIngressFailure(): Promise<void> {
+export function quarantineTunCaptureOnIngressFailure(reason = 'the ingress proxy failed to start'): Promise<void> {
   return enqueue(async () => {
     if (!readTunCaptureState()) return;
     const disarmed = await disarmAndClear(currentProxy());
     console.warn(disarmed
-      ? '[GlobalTun] TUN capture disarmed after the ingress proxy failed to start'
-      : '[GlobalTun] ingress startup failed and TUN could not be disarmed; keeping the marker fail-closed');
+      ? `[GlobalTun] TUN capture disarmed after ${reason}`
+      : `[GlobalTun] ${reason} and TUN could not be disarmed; keeping the marker fail-closed`);
   });
 }

@@ -287,20 +287,6 @@ export function parseMappingRows(specs: readonly string[]): MappingRow[] {
   return specs.map(parseMappingSpec).filter((row): row is MappingRow => row !== undefined);
 }
 
-/** Client model ids a wildcard pattern selects (`*` = any run of characters,
- *  everything else literal, case-insensitive). Used by the mapping table's
- *  batch add: `gemini-4*` fills one row per matching id the client reported. */
-export function matchMappingPattern(pattern: string, ids: readonly string[]): string[] {
-  const text = pattern.trim();
-  if (!text) return [];
-  const source = text
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  const re = new RegExp(`^${source}$`, 'i');
-  return ids.filter((id) => re.test(id));
-}
-
 /** Stored spec for one edited row; '' for a row that is not yet complete. */
 export function formatMappingSpec(row: MappingRow): string {
   const clientId = row.clientId.trim().replace(/^!+/, '').trim();

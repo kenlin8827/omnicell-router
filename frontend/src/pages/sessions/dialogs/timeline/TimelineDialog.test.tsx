@@ -163,4 +163,46 @@ describe('TimelineDialog fold sections', () => {
     });
     expect(detail.getAttribute('aria-expanded')).toBe('true');
   });
+
+  it('surfaces dropped tool definitions in the session summary and request row', async () => {
+    const droppedSession = session({
+      droppedToolTurns: 1,
+      droppedToolDefs: 2,
+      droppedTools: [
+        { type: 'custom', name: 'apply_patch', count: 1 },
+        { type: 'builtin', name: 'web_search', count: 1 },
+      ],
+    });
+    const droppedTrace = {
+      ...trace(),
+      request: {
+        droppedToolDefs: 2,
+        droppedTools: [
+          { type: 'custom', name: 'apply_patch' },
+          { type: 'builtin', name: 'web_search' },
+        ],
+      },
+    } as TraceRecord;
+    getSessionTraces.mockResolvedValue([droppedTrace]);
+    render(
+      <I18nProvider>
+        <ToastProvider>
+          <TimelineDialog session={droppedSession} initialDetailOpen onClose={() => {}} />
+        </ToastProvider>
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(detailFold()).not.toBeNull());
+
+    expect(document.body.textContent).toContain('Dropped tools');
+    expect(document.body.textContent).toContain('apply_patch (custom) · web_search (builtin)');
+
+    fireEvent.click(document.querySelector('button[aria-label="Expand all turns"]')!);
+    const marker = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[aria-label="Dropped tools"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(marker.title).toContain('apply_patch (custom) · web_search (builtin)');
+    expect(marker.textContent).toContain('2');
+  });
 });

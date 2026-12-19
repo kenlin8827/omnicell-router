@@ -175,7 +175,10 @@ describe('config schema evolution (ADR-0016)', () => {
     const streaming = upstream.streaming as Record<string, unknown>;
     assert.equal('enabled' in streaming, false, 'the retired flag must not survive on disk');
     assert.deepEqual(streaming.upstream, { mode: 'buffered' });
-    assert.deepEqual(upstream.proxy, { url: 'http://127.0.0.1:7890' });
+    assert.deepEqual(upstream.proxy, {
+      url: 'http://127.0.0.1:7890',
+      mihomo: { dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'] } },
+    });
 
     // `enabled: true` meant the v3 defaults — nothing is written for it.
     const enabled = migrateConfig({ schemaVersion: 2, upstream: { streaming: { enabled: true } } }).disk as Record<
@@ -415,7 +418,10 @@ describe('v18 → v19: outbound client identity is MATERIALISED, not defaulted a
       stripRequestHeaders: ['x-anthropic-*'],
       appendRequestHeaders: [],
     });
-    assert.deepEqual(upstream.proxy, { mode: 'manual' }, 'the sibling section is untouched');
+    assert.deepEqual(upstream.proxy, {
+      mode: 'manual',
+      mihomo: { dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'] } },
+    });
   });
 
   it('NEVER overwrites an operator section that already exists', () => {
@@ -455,5 +461,91 @@ describe('v18 → v19: outbound client identity is MATERIALISED, not defaulted a
       stripRequestHeaders: ['x-anthropic-*'],
       appendRequestHeaders: [],
     });
+  });
+});
+
+
+describe('v19 → v20: leak-safe proxy core DNS defaults are MATERIALISED on disk', () => {
+  const DNS = {
+    viaProxy: true,
+    nameservers: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+  };
+  const v19 = (upstream?: Record<string, unknown>) => ({
+    schemaVersion: 19,
+    client: { port: 4000 },
+    ...(upstream ? { upstream } : {}),
+  });
+
+  it('writes the shipped DNS defaults into a file that has no section', () => {
+    const { disk } = migrateConfig(v19());
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    const proxy = upstream.proxy as Record<string, Record<string, unknown>>;
+    assert.deepEqual(proxy.mihomo.dns, DNS);
+  });
+
+  it('adds DNS to an existing mihomo block without touching siblings', () => {
+    const { disk } = migrateConfig(
+      v19({ proxy: { mode: 'mihomo', mihomo: { enabled: true, mixedPort: 7891 } } })
+    );
+    const proxy = (disk as Record<string, Record<string, Record<string, unknown>>>).upstream.proxy;
+    assert.equal(proxy.mode, 'mihomo');
+    assert.equal(proxy.mihomo.enabled, true);
+    assert.equal(proxy.mihomo.mixedPort, 7891);
+    assert.deepEqual(proxy.mihomo.dns, DNS);
+  });
+
+  it('NEVER overwrites an existing dns block (full, partial or explicit direct)', () => {
+    const custom = { viaProxy: false, nameservers: ['223.5.5.5'] };
+    const partial = { viaProxy: false };
+    const explicitNull = null;
+    for (const dns of [custom, partial, explicitNull]) {
+      const { disk } = migrateConfig(v19({ proxy: { mihomo: { dns } } }));
+      const mihomo = (disk as Record<string, Record<string, Record<string, unknown>>>).upstream.proxy.mihomo;
+      assert.deepEqual(mihomo.dns, dns);
+    }
+  });
+
+  it('leaves malformed parent nodes alone instead of replacing them', () => {
+    for (const bad of ['not-an-object', ['array'], 42, null]) {
+      const cases: Array<Record<string, unknown>> = [
+        { upstream: bad },
+        { upstream: { proxy: bad } },
+        { upstream: { proxy: { mihomo: bad } } },
+      ];
+      for (const upstream of cases) {
+        const disk = migrateConfig({ schemaVersion: 19, client: { port: 4000 }, ...upstream }).disk as Record<
+          string,
+          unknown
+        >;
+        assert.deepEqual(disk.upstream, upstream.upstream);
+      }
+    }
+  });
+
+  it('is idempotent — re-running the step changes nothing', () => {
+    const once = migrateConfig(v19()).disk as Record<string, unknown>;
+    const twice = migrateConfig(once).disk as Record<string, unknown>;
+    assert.deepEqual(twice, once);
+  });
+
+  it('the materialised DNS block round-trips through the runtime shape', () => {
+    const { disk } = migrateConfig(v19());
+    const flat = toRuntimeConfig(disk as never) as Record<string, unknown>;
+    assert.deepEqual((flat.proxy as Record<string, Record<string, unknown>>).mihomo.dns, DNS);
+    const redisk = { schemaVersion: SCHEMA_VERSION, ...toDiskConfig(flat as never) };
+    assert.deepEqual(
+      (redisk as Record<string, Record<string, Record<string, unknown>>>).upstream.proxy.mihomo.dns,
+      DNS
+    );
+  });
+
+  it('v18 → v20 materialises both clientIdentity and DNS defaults', () => {
+    const { disk } = migrateConfig({ schemaVersion: 18, client: { port: 4000 } });
+    const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
+    assert.deepEqual(upstream.clientIdentity, {
+      stripRequestHeaders: ['x-anthropic-*'],
+      appendRequestHeaders: [],
+    });
+    assert.deepEqual((upstream.proxy as Record<string, Record<string, unknown>>).mihomo.dns, DNS);
   });
 });

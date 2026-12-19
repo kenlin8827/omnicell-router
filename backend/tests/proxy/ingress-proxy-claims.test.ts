@@ -1031,3 +1031,52 @@ describe('a proxy route with no outbound proxy is refused, never dialed direct',
     }
   });
 });
+
+/**
+ * `egress: auto` (ADR-0018 Revision 9): use the outbound proxy when one is
+ * available (enabled + valid endpoint), otherwise connect direct. Explicit
+ * `proxy` keeps its refusal; `auto` is the only row that degrades.
+ */
+describe('an `egress: auto` row follows proxy availability at dial time', () => {
+  const withAutoTable = (fn: () => void) => {
+    const prevRules = currentRules();
+    const prevPosture = currentInterceptPosture();
+    setBootRules([{ match: '*', ingress: 'passthrough', egress: 'auto' }], 'claims');
+    try {
+      fn();
+    } finally {
+      initProxyConfig(undefined);
+      setBootRules(prevRules, prevPosture);
+    }
+  };
+
+  it('dials direct while the outbound proxy is off', () => {
+    withAutoTable(() => {
+      initProxyConfig({ enabled: false } as never);
+      assert.equal(ruleDecision('auto-off.test').action, 'auto');
+      assert.equal(isProxyRouted('auto-off.test'), false);
+      assert.deepEqual(resolveDialEgress('auto-off.test'), { via: 'direct' });
+    });
+  });
+
+  it('dials through the outbound proxy when it is enabled with a valid endpoint', () => {
+    withAutoTable(() => {
+      initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' } as never);
+      assert.deepEqual(resolveDialEgress('auto-on.test'), { via: 'proxy', url: 'http://127.0.0.1:7890' });
+    });
+  });
+
+  it('degrades to direct when the enabled proxy has no valid endpoint', () => {
+    withAutoTable(() => {
+      initProxyConfig({ enabled: true, url: 'not-a-url' } as never);
+      assert.deepEqual(resolveDialEgress('auto-bad.test'), { via: 'direct' });
+    });
+  });
+
+  it('loopback is still direct even with the proxy enabled', () => {
+    withAutoTable(() => {
+      initProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' } as never);
+      assert.deepEqual(resolveDialEgress('localhost'), { via: 'direct' });
+    });
+  });
+});

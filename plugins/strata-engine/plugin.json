@@ -2,7 +2,7 @@
   "id": "strata-engine",
   "name": "Strata Engine",
   "version": "0.1.0",
-  "apiVersion": 3,
+  "apiVersion": 4,
   "type": "local-engine",
   "description": {
     "en-US": "The Strata (Niko1221) local inference engine: MoE expert-offload GGUF serving behind its Python control bundle; OpenAI / Anthropic-compatible API.",

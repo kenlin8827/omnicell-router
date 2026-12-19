@@ -69,9 +69,10 @@ function asStringArray(raw: unknown): string[] {
  * built-in like `GLOBAL`): `true` maps it to `PROXY`, `false` drops it. Either
  * way the count is reported instead of guessed at.
  */
-export function importRulesFromYaml(
-  text: string,
-  options: { mapUnknownTarget?: boolean; sourceLabel?: string } = {},
+function flattenRules(
+  declared: string[],
+  groupNames: Set<string>,
+  options: { mapUnknownTarget?: boolean; sourceLabel?: string },
 ): RuleImportResult {
   const mapUnknownTarget = options.mapUnknownTarget !== false;
   const sourceLabel = (options.sourceLabel ?? '').trim().slice(0, 40);
@@ -79,21 +80,6 @@ export function importRulesFromYaml(
   const rules: MihomoCustomRule[] = [];
   const seen = new Set<string>();
   let mappedToProxy = 0;
-
-  let doc: any = null;
-  try {
-    doc = parse(text);
-  } catch {
-    return { rules, skipped: [{ reason: 'unparsable', count: 1 }], total: 0, mappedToProxy };
-  }
-
-  const declared = asStringArray(doc?.rules);
-  const groupNames = new Set<string>();
-  if (Array.isArray(doc?.['proxy-groups'])) {
-    for (const group of doc['proxy-groups']) {
-      if (group && typeof group.name === 'string') groupNames.add(group.name);
-    }
-  }
 
   for (const line of declared) {
     const parts = line.split(',').map(part => part.trim());
@@ -164,6 +150,56 @@ export function importRulesFromYaml(
     total: declared.length,
     mappedToProxy,
   };
+}
+
+/** Flatten a subscription document (YAML or JSON) and its `rules:` list. */
+export function importRulesFromYaml(
+  text: string,
+  options: { mapUnknownTarget?: boolean; sourceLabel?: string } = {},
+): RuleImportResult {
+  let doc: any = null;
+  try {
+    doc = parse(text);
+  } catch {
+    return { rules: [], skipped: [{ reason: 'unparsable', count: 1 }], total: 0, mappedToProxy: 0 };
+  }
+
+  const declared = asStringArray(doc?.rules);
+  const groupNames = new Set<string>();
+  if (Array.isArray(doc?.['proxy-groups'])) {
+    for (const group of doc['proxy-groups']) {
+      if (group && typeof group.name === 'string') groupNames.add(group.name);
+    }
+  }
+  return flattenRules(declared, groupNames, options);
+}
+
+/**
+ * Flatten pasted rule text. A full Clash document still goes through the YAML
+ * path so its `proxy-groups` are honoured; anything that is not a YAML mapping
+ * (the console's "one rule per line" textarea) is read as bare rule lines.
+ */
+export function importRulesFromText(
+  text: string,
+  options: { mapUnknownTarget?: boolean; sourceLabel?: string } = {},
+): RuleImportResult {
+  let doc: any = null;
+  let parsed = false;
+  try {
+    doc = parse(text);
+    parsed = true;
+  } catch {
+    parsed = false;
+  }
+  if (parsed && doc !== null && typeof doc === 'object' && !Array.isArray(doc)) {
+    return importRulesFromYaml(text, options);
+  }
+  const lines = text
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .map(line => line.replace(/^-\s+/, ''))
+    .filter(line => line.length > 0 && !line.startsWith('#'));
+  return flattenRules(lines, new Set(), options);
 }
 
 /** Cap for a subscription document: a rule list this large is a dump, not a profile. */

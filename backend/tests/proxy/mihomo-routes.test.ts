@@ -9,7 +9,9 @@ import { loadConfig, saveConfig } from '../../src/config/index.js';
 import { MIHOMO_CN_DIRECT_RULES, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { registerMihomoRoutes, setUrlProbeOsProxyReaderForTests } from '../../src/routes/mihomo.js';
 import { setMihomoDownloadFetchForTests } from '../../src/egress-proxy/mihomo-binary.js';
-import { appendMihomoCoreLog, clearMihomoCoreLogs } from '../../src/egress-proxy/mihomo-logs.js';
+import { lookupIpGeo, setIpGeoFetchForTests } from '../../src/egress-proxy/ip-geo.js';
+import { IpPurityError, setIpPurityQueryForTests } from '../../src/egress-proxy/ip-purity.js';
+import { appendMihomoCoreLog, clearMihomoCoreLogs, clearMihomoDnsLogs } from '../../src/egress-proxy/mihomo-logs.js';
 import { mihomoWorkDir, setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
 import zlib from 'node:zlib';
 import fs from 'node:fs/promises';
@@ -24,6 +26,8 @@ describe('mihomo admin routes', () => {
   let port = 0;
   let selected = 'node-a';
   let liveMode = 'rule';
+  let logLevel = 'warning';
+  let dnsQueryUrl = '';
   const app = Fastify();
 
   beforeAll(async () => {
@@ -37,6 +41,9 @@ describe('mihomo admin routes', () => {
       spawnImpl: () => ({ pid: 1, on() {}, unref() {} }),
       // A recorded pid in a failing-start path must never reach the real taskkill.
       killTreeImpl: () => true,
+      // The mock controller answers from THIS process's listener, so the
+      // spawn path's controller-identity check must see the spawned pid (1).
+      pidByPortImpl: () => 1,
     });
     controller = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -108,13 +115,75 @@ describe('mihomo admin routes', () => {
         }
         // The effective rule table. Only the generated MATCH rule exists here —
         // a subscription's own `rules:` never reach it.
+        if (url.startsWith('/dns/query')) {
+          dnsQueryUrl = url;
+          const query = new URL(url, 'http://mock').searchParams;
+          const name = query.get('name') ?? '';
+          if (name === 'timeout.example') {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ message: 'context deadline exceeded' }));
+            return;
+          }
+          if (name === 'disabled.example') {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ message: 'DNS section is disabled' }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          if (name === 'nx.example') {
+            res.end(JSON.stringify({ Status: 3, RD: true }));
+            return;
+          }
+          if (name === 'empty.example') {
+            res.end(JSON.stringify({ Status: 0, Answer: [] }));
+            return;
+          }
+          res.end(JSON.stringify({
+            Status: 0,
+            Answer: [
+              { name: 'example.com', type: 5, TTL: 300, data: 'edge.example.com.' },
+              { name: 'edge.example.com', type: 1, TTL: 60, data: '93.184.216.34' },
+              { name: 'example.com', type: 28, TTL: 120, data: '2606:2800:220:1:248:1893:25c8:1946' },
+            ],
+          }));
+          return;
+        }
         if (url === '/rules' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             rules: [
+              { type: 'InName', payload: 'ocr-direct', proxy: 'DIRECT' },
+              { type: 'AND', payload: '((Network,tcp) && (InType,TUN) && (DstPort,443))', proxy: 'OCR-INGRESS' },
               { type: 'DomainSuffix', payload: 'corp.internal', proxy: 'DIRECT' },
               { type: 'Match', payload: '', proxy: 'PROXY' },
             ],
+          }));
+          return;
+        }
+        if (url === '/connections' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            downloadTotal: 4096,
+            uploadTotal: 1024,
+            memory: 8192,
+            connections: [{
+              id: 'live-1',
+              metadata: {
+                host: 'api.example.com',
+                network: 'tcp',
+                type: 'HTTP',
+                sourceIP: '127.0.0.1',
+                sourcePort: '50000',
+                destinationIP: '203.0.113.1',
+                destinationPort: '443',
+              },
+              upload: 256,
+              download: 2048,
+              start: '2026-01-01T00:00:00Z',
+              chains: ['PROXY', 'node-a'],
+              rule: 'DomainSuffix',
+              rulePayload: 'example.com',
+            }],
           }));
           return;
         }
@@ -164,7 +233,9 @@ describe('mihomo admin routes', () => {
           return;
         }
         if (url === '/configs' && req.method === 'PATCH') {
-          liveMode = JSON.parse(Buffer.concat(chunks).toString('utf8')).mode;
+          const patched = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (typeof patched.mode === 'string') liveMode = patched.mode;
+          if (typeof patched['log-level'] === 'string') logLevel = patched['log-level'];
           res.writeHead(204);
           res.end();
           return;
@@ -288,6 +359,23 @@ describe('mihomo admin routes', () => {
     });
     expect(unknown.statusCode).toBe(502);
     expect(unknown.json().code).toBe('node-not-found');
+
+    const dashboard = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/dashboard' });
+    expect(dashboard.statusCode).toBe(200);
+    const dash = dashboard.json() as any;
+    expect(dash.status).toBe('ok');
+    expect(dash.downloadTotal).toBe(4096);
+    expect(dash.uploadTotal).toBe(1024);
+    expect(dash.memory).toBe(8192);
+    expect(dash.connections).toHaveLength(1);
+    expect(dash.connections[0]).toMatchObject({
+      id: 'live-1',
+      host: 'api.example.com',
+      chains: ['PROXY', 'node-a'],
+      upload: 256,
+      download: 2048,
+    });
+    expect(typeof dash.at).toBe('number');
   });
 
   test('a group batch test reports per-member delays or one stable timeout code', async () => {
@@ -348,6 +436,255 @@ describe('mihomo admin routes', () => {
     expect(cleared.statusCode).toBe(200);
     const after = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/logs' });
     expect((after.json() as { lines: unknown[] }).lines).toEqual([]);
+  });
+
+  test('DNS log capture raises debug, parses DNS lines and restores warning', async () => {
+    clearMihomoCoreLogs();
+    clearMihomoDnsLogs();
+    logLevel = 'warning';
+
+    const started = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/dns-logs/capture',
+      payload: { active: true },
+    });
+    expect(started.statusCode).toBe(200);
+    expect(started.json()).toMatchObject({ status: 'ok', active: true });
+    expect(logLevel).toBe('debug');
+
+    appendMihomoCoreLog('stdout', 'time="2026-12-19T00:00:00Z" level=debug msg="[DNS] resolve example.com A from 127.0.0.1:1234"');
+    appendMihomoCoreLog('stdout', 'time="2026-12-19T00:00:00Z" level=debug msg="[DNS] example.com --> [1.2.3.4] A from 127.0.0.1:1234"');
+    appendMihomoCoreLog('stdout', 'time="2026-12-19T00:00:00Z" level=debug msg="[TCP] dial example.com:443"');
+    appendMihomoCoreLog('stdout', 'time="2026-12-19T00:00:00Z" level=warning msg="[DNS] skip invalid nameserver policy: x"');
+
+    // Debug chatter that is not DNS never lands in the core ring; DNS lines
+    // stay in their own ring with the level preserved.
+    const core = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/logs' });
+    const coreTexts = (core.json() as { lines: Array<{ text: string }> }).lines.map((line) => line.text);
+    expect(coreTexts).toEqual(['time="2026-12-19T00:00:00Z" level=warning msg="[DNS] skip invalid nameserver policy: x"']);
+
+    const listed = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/dns-logs' });
+    expect(listed.statusCode).toBe(200);
+    const body = listed.json() as {
+      status: string;
+      active: boolean;
+      reset: boolean;
+      lines: Array<{ id: string; level: string; text: string }>;
+    };
+    expect(body.status).toBe('ok');
+    expect(body.active).toBe(true);
+    expect(body.lines.map((line) => [line.level, line.text])).toEqual([
+      ['debug', '[DNS] resolve example.com A from 127.0.0.1:1234'],
+      ['debug', '[DNS] example.com --> [1.2.3.4] A from 127.0.0.1:1234'],
+      ['warning', '[DNS] skip invalid nameserver policy: x'],
+    ]);
+
+    const incremental = await app.inject({
+      method: 'GET',
+      url: `/api/admin/proxy/mihomo/dns-logs?after=${encodeURIComponent(body.lines[0].id)}`,
+    });
+    const tail = incremental.json() as { lines: Array<{ text: string }>; reset: boolean };
+    expect(tail.reset).toBe(false);
+    expect(tail.lines.map((line) => line.text)).toEqual([
+      '[DNS] example.com --> [1.2.3.4] A from 127.0.0.1:1234',
+      '[DNS] skip invalid nameserver policy: x',
+    ]);
+
+    const stale = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/dns-logs?after=no-such-row' });
+    expect((stale.json() as { reset: boolean; lines: unknown[] }).reset).toBe(true);
+    expect((stale.json() as { lines: unknown[] }).lines).toHaveLength(3);
+
+    const cleared = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/dns-logs' });
+    expect(cleared.statusCode).toBe(200);
+    const empty = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/dns-logs' });
+    expect((empty.json() as { lines: unknown[] }).lines).toEqual([]);
+
+    const stopped = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/dns-logs/capture',
+      payload: { active: false },
+    });
+    expect(stopped.statusCode).toBe(200);
+    expect(stopped.json()).toMatchObject({ status: 'ok', active: false });
+    expect(logLevel).toBe('warning');
+  });
+
+  test('DNS lookup tests a domain through the running core and enriches IP answers', async () => {
+    setIpGeoFetchForTests(undefined);
+    expect(await lookupIpGeo('not-an-ip', { fetchImpl: (() => { throw new Error('should not fetch'); }) as unknown as typeof fetch })).toBeNull();
+
+    const geoUrls: string[] = [];
+    setIpGeoFetchForTests((async (url: string | URL) => {
+      const href = String(url);
+      geoUrls.push(href);
+      if (href.includes('93.184.216.34')) {
+        return new Response(JSON.stringify({
+          success: true,
+          country: 'United States',
+          country_code: 'US',
+          region: 'California',
+          city: 'Los Angeles',
+          connection: { asn: 15133, org: 'Edgecast Inc.', isp: 'Edgecast Inc.' },
+        }));
+      }
+      return new Response(JSON.stringify({ success: false, message: 'reserved range' }));
+    }) as typeof fetch);
+    try {
+      const badName = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'not a domain' },
+      });
+      expect(badName.statusCode).toBe(400);
+
+      const badType = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'example.com', type: 'MX' },
+      });
+      expect(badType.statusCode).toBe(400);
+
+      const ok = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'Example.COM.', type: 'a', lang: 'zh' },
+      });
+      expect(ok.statusCode).toBe(200);
+      const body = ok.json() as {
+        status: string;
+        name: string;
+        type: string;
+        rcode: number;
+        answers: Array<{ name: string; type: string; ttl: number; data: string; geo: Record<string, unknown> | null }>;
+      };
+      expect(body).toMatchObject({ status: 'ok', name: 'example.com', type: 'A', rcode: 0 });
+      expect(body.answers.map((answer) => [answer.type, answer.data])).toEqual([
+        ['CNAME', 'edge.example.com.'],
+        ['A', '93.184.216.34'],
+        ['AAAA', '2606:2800:220:1:248:1893:25c8:1946'],
+      ]);
+      // Non-A/AAAA records carry no geo and never trigger a geo request.
+      expect(body.answers[0]).toMatchObject({ ttl: 300, geo: null });
+      expect(body.answers[1].geo).toEqual({
+        country: 'United States',
+        countryCode: 'US',
+        region: 'California',
+        city: 'Los Angeles',
+        isp: 'Edgecast Inc.',
+        org: 'Edgecast Inc.',
+        asn: 15133,
+      });
+      // A geo failure stays null instead of losing the resolved address.
+      expect(body.answers[2].geo).toBeNull();
+      expect(dnsQueryUrl).toContain('name=example.com');
+      expect(dnsQueryUrl).toContain('type=A');
+      expect(geoUrls.some((href) => href === 'https://ipwho.is/93.184.216.34?lang=zh-CN')).toBe(true);
+      expect(geoUrls).toHaveLength(2);
+
+      const nx = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'nx.example' },
+      });
+      expect(nx.statusCode).toBe(200);
+      expect(nx.json()).toMatchObject({ status: 'ok', rcode: 3, answers: [] });
+
+      const empty = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'empty.example' },
+      });
+      expect(empty.statusCode).toBe(200);
+      expect(empty.json()).toMatchObject({ status: 'ok', rcode: 0, answers: [] });
+
+      // Resolver timeouts and a disabled DNS section get stable codes so the
+      // console can localize them instead of printing the controller's English.
+      const timedOut = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'timeout.example' },
+      });
+      expect(timedOut.statusCode).toBe(504);
+      expect(timedOut.json()).toMatchObject({ status: 'error', code: 'dns-timeout', message: 'DNS query timed out' });
+
+      const disabled = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'disabled.example' },
+      });
+      expect(disabled.statusCode).toBe(502);
+      expect(disabled.json()).toMatchObject({ status: 'error', code: 'dns-disabled', message: 'DNS section is disabled' });
+    } finally {
+      setIpGeoFetchForTests(undefined);
+    }
+
+    const saved = loadConfig().proxy;
+    try {
+      saveConfig({ proxy: { mihomo: { controllerSecret: '' } } });
+      const down = await app.inject({
+        method: 'POST',
+        url: '/api/admin/proxy/mihomo/dns-query',
+        payload: { name: 'example.com' },
+      });
+      expect(down.statusCode).toBe(409);
+      expect(down.json()).toMatchObject({ status: 'error', code: 'not-running' });
+    } finally {
+      saveConfig({ proxy: saved });
+    }
+  });
+
+
+  test('IP purity check runs through the core mixed port and maps failures', async () => {
+    const seen: string[] = [];
+    const fixture = {
+      ip: '183.15.21.223',
+      riskScore: 2,
+      riskLevel: 'very-clean' as const,
+      asn: { number: 4134, organization: 'CHINANET BACKBONE', isResidential: true, type: 'isp', cidr: '183.12.0.0/14' },
+      geo: { country: 'China', countryCode: 'CN', region: 'Guangdong', city: 'Shenzhen' },
+      traits: { isBroadcast: false, isWarp: false },
+      botRatio: { bot: 62.46, human: 37.54 },
+      checkedAt: 1700000000000,
+    };
+    setIpPurityQueryForTests(async (opts) => {
+      seen.push(opts.proxyUrl);
+      return fixture;
+    });
+    try {
+      const ok = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/ip-purity' });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json()).toEqual({ status: 'ok', result: fixture });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toMatch(/^http:\/\/ocr:[0-9a-f]{32}@127\.0\.0\.1:\d+$/);
+      expect(seen[0]).not.toContain(SECRET);
+
+      setIpPurityQueryForTests(async () => { throw new IpPurityError('ip-purity-timeout', 'timed out'); });
+      const timeout = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/ip-purity' });
+      expect(timeout.statusCode).toBe(504);
+      expect(timeout.json()).toMatchObject({ status: 'error', code: 'ip-purity-timeout' });
+
+      setIpPurityQueryForTests(async () => { throw new IpPurityError('ip-purity-proxy', 'proxy failed'); });
+      const proxyErr = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/ip-purity' });
+      expect(proxyErr.statusCode).toBe(502);
+      expect(proxyErr.json()).toMatchObject({ status: 'error', code: 'ip-purity-proxy' });
+
+      setIpPurityQueryForTests(async () => { throw new Error('boom'); });
+      const unknown = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/ip-purity' });
+      expect(unknown.statusCode).toBe(502);
+      expect(unknown.json()).toMatchObject({ status: 'error', code: 'ip-purity-upstream' });
+    } finally {
+      setIpPurityQueryForTests(undefined);
+    }
+
+    const saved = loadConfig().proxy;
+    try {
+      saveConfig({ proxy: { mihomo: { controllerSecret: '' } } });
+      const down = await app.inject({ method: 'POST', url: '/api/admin/proxy/mihomo/ip-purity' });
+      expect(down.statusCode).toBe(409);
+      expect(down.json()).toMatchObject({ status: 'error', code: 'not-running' });
+    } finally {
+      saveConfig({ proxy: saved });
+    }
   });
 
   test('subscription crud rejects a bad url and keeps the token out of the error', async () => {
@@ -780,10 +1117,12 @@ describe('mihomo admin routes', () => {
   test('exposes the rule table the core actually loaded', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/rules' });
     expect(res.statusCode).toBe(200);
-    const body = res.json() as { rules: { type: string; payload: string; proxy: string }[] };
+    const body = res.json() as { rules: { type: string; payload: string; proxy: string; system: boolean }[] };
     expect(body.rules).toEqual([
-      { type: 'DomainSuffix', payload: 'corp.internal', proxy: 'DIRECT' },
-      { type: 'Match', payload: '', proxy: 'PROXY' },
+      { type: 'InName', payload: 'ocr-direct', proxy: 'DIRECT', system: true },
+      { type: 'AND', payload: '((Network,tcp) && (InType,TUN) && (DstPort,443))', proxy: 'OCR-INGRESS', system: true },
+      { type: 'DomainSuffix', payload: 'corp.internal', proxy: 'DIRECT', system: false },
+      { type: 'Match', payload: '', proxy: 'PROXY', system: false },
     ]);
   });
 

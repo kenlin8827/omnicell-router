@@ -219,7 +219,7 @@ async function resolveTagFromReleasePage(fetchImpl: GitHubTransport, signal?: Ab
 }
 
 /**
- * Install the Clash core binary (ADR-0022). Serialised per destination: the
+ * Install the proxy core binary (ADR-0022). Serialised per destination: the
  * release lookup, the download, the unpack and the rename are ONE critical
  * section, so two clicks (or two console tabs) cannot interleave writes into the
  * same staging file and rename a half-written binary into place.
@@ -241,7 +241,7 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   let lookupFailure: InstallMihomoResult = {
     ok: false,
     code: 'release-lookup-failed',
-    error: 'Clash core release lookup failed',
+    error: 'Proxy core release lookup failed',
   };
   let lookupStatus = 0;
   try {
@@ -261,11 +261,11 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
       const hint = lookupStatus === 403 || lookupStatus === 429
         ? ' — GitHub API rate limit; set GITHUB_TOKEN or retry later'
         : '';
-      lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Clash core release lookup failed (${lookupStatus})${hint}` };
+      lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Proxy core release lookup failed (${lookupStatus})${hint}` };
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'network error';
-    lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Clash core release lookup failed (${message})` };
+    lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Proxy core release lookup failed (${message})` };
   }
 
   let version = '';
@@ -274,10 +274,10 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   let assetDigest: string | undefined;
   if (release) {
     version = typeof release.tag_name === 'string' && release.tag_name.trim() ? release.tag_name.trim() : tag;
-    if (!version) return { ok: false, code: 'release-lookup-failed', error: 'Clash core release has no tag' };
+    if (!version) return { ok: false, code: 'release-lookup-failed', error: 'Proxy core release has no tag' };
     wanted = mihomoAssetName(platform, arch, version);
     if (!wanted) {
-      return { ok: false, code: 'unsupported-platform', error: `no Clash core build for ${platform}/${arch}` };
+      return { ok: false, code: 'unsupported-platform', error: `no proxy core build for ${platform}/${arch}` };
     }
     const assets = Array.isArray(release.assets)
       ? release.assets as Array<{ name?: unknown; browser_download_url?: unknown; digest?: unknown }>
@@ -296,7 +296,7 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     if (!version) return lookupFailure;
     wanted = mihomoAssetName(platform, arch, version);
     if (!wanted) {
-      return { ok: false, code: 'unsupported-platform', error: `no Clash core build for ${platform}/${arch}` };
+      return { ok: false, code: 'unsupported-platform', error: `no proxy core build for ${platform}/${arch}` };
     }
     downloadUrl = `${DOWNLOAD_BASE}/${encodeURIComponent(version)}/${encodeURIComponent(wanted.name)}`;
   }
@@ -319,9 +319,9 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   });
   if (!downloaded.ok) {
     if (downloaded.code === 'download-too-large') {
-      return { ok: false, code: 'download-too-large', error: 'Clash core download exceeded 80MB' };
+      return { ok: false, code: 'download-too-large', error: 'Proxy core download exceeded 80MB' };
     }
-    return { ok: false, code: downloaded.code, error: `Clash core ${downloaded.error}` };
+    return { ok: false, code: downloaded.code, error: `Proxy core ${downloaded.error}` };
   }
 
   let packed: Buffer;
@@ -340,7 +340,7 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     // so a second copy would unpack just as badly — drop the part and let the
     // next attempt refetch rather than replay the same bad bytes.
     cleanupAssetPart(partPath);
-    return { ok: false, code: 'unpack-failed', error: 'Clash core archive could not be unpacked' };
+    return { ok: false, code: 'unpack-failed', error: 'Proxy core archive could not be unpacked' };
   }
   cleanupAssetPart(partPath);
   const bytes = unpacked.exe;

@@ -121,6 +121,30 @@ describe('pickDialWireDecision — structural refusals', () => {
     expect(decision.wire).toBe('openai-responses');
   });
 
+  it('admits portable Chat after dropping builtin/custom tool definitions', () => {
+    const builtinTool = { type: 'builtin', kind: 'web_search', config: {} } as const;
+    const decision = pickDialWireDecision(
+      ['openai-chat'],
+      'anthropic-messages',
+      req([userText], { tools: [customTool, builtinTool] }),
+    );
+    expect(decision.wire).toBe('openai-chat');
+    expect(decision.admitted).toBe(true);
+    expect(decision.refusal).toBeUndefined();
+  });
+
+  it('still refuses when degradation cannot cure the request', () => {
+    // Tool-kind degradation removes the tool refusal, not an unrelated one.
+    const decision = pickDialWireDecision(
+      ['openai-chat'],
+      'anthropic-messages',
+      req([userText], { tools: [customTool], reasoning: { summary: 'auto' } }),
+    );
+    expect(decision.wire).toBe('openai-chat');
+    expect(decision.admitted).toBe(false);
+    expect(decision.refusal?.code).toBe('reasoning_summary');
+  });
+
   it('keeps declaration order when the first wire absorbs what the later one places', () => {
     // ADR-0053 conformance with the ADR-0033 rule above it: an ABSORBED marker is an
     // ADMISSION, so it must not be traded for a wire that places it natively — swapping

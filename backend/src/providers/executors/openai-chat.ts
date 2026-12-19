@@ -3,6 +3,7 @@ import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { ChatCompletionChunk, ChatCompletionResponse } from '../../types/openai.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { chatResponseToIR, irToChatRequest, applyReasoningField } from '../../ir/adapters/openai-chat.js';
+import { degradePortableChatTools } from '../../ir/portable-chat-compat.js';
 import { ChatStreamDecoder } from '../../ir/adapters/openai-chat-stream.js';
 import { postProviderJson, setDefaultHeaderCaseInsensitive, setHeaderCaseInsensitive } from './http-json.js';
 import { postProviderStream } from './http-stream.js';
@@ -46,7 +47,10 @@ export class OpenAIChatProvider implements LLMProvider {
   /** One explicit, adapter-owned whitelist feeds both buffered and streaming calls. */
   private payload(request: CanonicalRequest, model: ModelRegistration, stream: boolean): Record<string, unknown> {
     const compat = model.compatibility ?? this.config.compatibility;
-    const chat = irToChatRequest(request, model.upstreamModel, { carrierExtensions: false, compatibility: compat });
+    const chat = irToChatRequest(degradePortableChatTools(request).request, model.upstreamModel, {
+      carrierExtensions: false,
+      compatibility: compat,
+    });
     if (model.temperature === false) delete chat.temperature;
     if (!stream) delete chat.stream_options;
     const useMaxCompletionTokens = usesMaxCompletionTokensParam(model.upstreamModel, model.usesMaxCompletionTokens);

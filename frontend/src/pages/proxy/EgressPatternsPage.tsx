@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeftRight, Info, ListFilter, Save, ShieldAlert } from 'lucide-react';
+import { Send, Info, ListFilter, Save, ShieldAlert } from 'lucide-react';
 import { api, opencodeApi } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
@@ -192,7 +192,7 @@ export const EgressPatternsPage: React.FC = () => {
               </code>
               <InfoTip text={t('proxyPatterns.endpointHint')} />
               <Link to="/proxy/egress" className="btn btn-sm">
-                <ArrowLeftRight size={13} />
+                <Send size={13} />
                 <span>{t('proxyPatterns.endpointManage')}</span>
               </Link>
             </div>

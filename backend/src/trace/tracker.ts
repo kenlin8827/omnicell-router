@@ -10,6 +10,15 @@ import { openTraceStore, type TraceStore } from './persist.js';
 import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
 
+export interface DroppedToolDef {
+  type: 'builtin' | 'custom';
+  name: string;
+}
+
+export interface SessionDroppedTool extends DroppedToolDef {
+  count: number;
+}
+
 /**
  * One request's observation record — the console trace plane.
  *
@@ -121,6 +130,19 @@ export interface ExecutionTrace {
      * tool-result parts natively (Anthropic, Responses).
      */
     degradedToolResultParts?: number;
+    /**
+     * Tool definitions the served portable-Chat wire dropped because it cannot
+     * carry their kind (hosted/builtin and custom tools, ADR-0033 amendment).
+     * Function tools always survive; the count keeps the loss visible on the
+     * trace instead of letting a degraded agent request look ordinary.
+     */
+    droppedToolDefs?: number;
+    /**
+     * The dropped definitions themselves, in request order. Absent on traces
+     * that dropped nothing or predate this field; the console lists these
+     * names beside the count so an operator sees WHICH capability was lost.
+     */
+    droppedTools?: DroppedToolDef[];
     /**
      * INBOUND stream tag: the response shape actually written to the client
      * (client `stream === true` after the C-3 normalization, or
@@ -926,6 +948,15 @@ export class TraceTracker {
      */
     degradedToolResultParts: number;
     degradedToolResultTurns: number;
+    /**
+     * Portable-Chat tool definitions the served wire dropped (builtin/custom,
+     * ADR-0033 amendment). Sum/count pair like the degradations above, plus
+     * the unique dropped tools with their occurrence counts so the console can
+     * name what was lost instead of showing a bare number.
+     */
+    droppedToolDefs: number;
+    droppedToolTurns: number;
+    droppedTools: SessionDroppedTool[];
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -946,6 +977,9 @@ export class TraceTracker {
     let absorbedCacheTurns = 0;
     let degradedToolResultParts = 0;
     let degradedToolResultTurns = 0;
+    let droppedToolDefs = 0;
+    let droppedToolTurns = 0;
+    const droppedToolCounts = new Map<string, SessionDroppedTool>();
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
@@ -999,6 +1033,22 @@ export class TraceTracker {
         degradedToolResultParts += t.request.degradedToolResultParts;
         degradedToolResultTurns++;
       }
+      const droppedList = Array.isArray(t.request.droppedTools) ? t.request.droppedTools : undefined;
+      const droppedCount = droppedList
+        ? droppedList.length
+        : typeof t.request.droppedToolDefs === 'number'
+          ? t.request.droppedToolDefs
+          : 0;
+      if (droppedCount > 0) {
+        droppedToolDefs += droppedCount;
+        droppedToolTurns++;
+        for (const tool of droppedList ?? []) {
+          const key = `${tool.type}\u0000${tool.name}`;
+          const existing = droppedToolCounts.get(key);
+          if (existing) existing.count++;
+          else droppedToolCounts.set(key, { type: tool.type, name: tool.name, count: 1 });
+        }
+      }
     }
     const last = traces[traces.length - 1];
     const byModel =
@@ -1037,6 +1087,14 @@ export class TraceTracker {
       absorbedCacheTurns,
       degradedToolResultParts,
       degradedToolResultTurns,
+      droppedToolDefs,
+      droppedToolTurns,
+      droppedTools: [...droppedToolCounts.values()].sort(
+        (a, b) =>
+          b.count - a.count ||
+          (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
+          (a.type < b.type ? -1 : a.type > b.type ? 1 : 0),
+      ),
     };
   }
 

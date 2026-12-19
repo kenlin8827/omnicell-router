@@ -6,6 +6,7 @@ import {
   DROPDOWN_PANEL_MAX_HEIGHT,
   DROPDOWN_PANEL_MIN_WIDTH,
   DROPDOWN_PANEL_Z,
+  dropdownBadgeStyle,
   dropdownOptionStyle,
   dropdownSurfaceStyle,
   positionDropdown,
@@ -106,14 +107,6 @@ type ComboboxBaseProps = {
    * the option count (e.g. Quick Connect key picker).
    */
   forceFilter?: boolean;
-  /**
-   * Accept a value that is not in `options`: the filter input is always
-   * rendered, and a typed query becomes the first "use this value" row,
-   * committed on click/Enter. For pickers whose list is only a SUGGESTION —
-   * e.g. a mapping row's client model id, where an id the client has not
-   * reported yet is still legal. Single-select only.
-   */
-  allowCustom?: boolean;
   /** Non-interactive trigger (e.g. a slot owned by another control). */
   disabled?: boolean;
   /** Validation error state — red border on the trigger, cleared by the caller. */
@@ -173,6 +166,8 @@ export type ComboboxProps = ComboboxBaseProps &
  * <select> popup cannot be themed (it ignores the custom themes), so ALL selects
  * render through this component for visual consistency.
  * The filter input only appears when it earns its place: options > FILTER_THRESHOLD.
+ * A CLOSED list: the trigger is a button and a value outside `options` cannot be
+ * typed here — free text that suggestions only help with is `SuggestInput`.
  *
  * Implementation notes (project-specific pitfalls):
  * - Panel is rendered via createPortal(document.body): `.card` has
@@ -186,7 +181,7 @@ export type ComboboxProps = ComboboxBaseProps &
 const FILTER_THRESHOLD = 8;
 
 export const Combobox: React.FC<ComboboxProps> = (props) => {
-  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, allowCustom, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, hideTips, invalid, triggerRef: externalTriggerRef } = props;
+  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, hideTips, invalid, triggerRef: externalTriggerRef } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -211,7 +206,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
       : [];
   const activeSingleValue = multiple ? '' : (props.value as string);
   const selected = multiple ? undefined : options.find((o) => o.value === activeSingleValue);
-  const showFilter = forceFilter || allowCustom || options.length > FILTER_THRESHOLD;
+  const showFilter = forceFilter || options.length > FILTER_THRESHOLD;
 
   const emitValues = (next: string[]) => {
     if (multiple) (props as { multiple: true; onChange: (v: string[]) => void }).onChange(next);
@@ -232,14 +227,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [options, query, multiple, selectedOnly, values]);
 
-  // Editable mode: a query matching no option is a committable value, offered
-  // as the first row so Enter takes it without arrowing past matches.
-  const customValue = allowCustom && !multiple ? query.trim() : '';
-  const customOption: ComboboxOption | null =
-    customValue && !options.some((o) => o.value.toLowerCase() === customValue.toLowerCase())
-      ? { value: customValue, label: customValue, meta: t('combobox.useCustom') }
-      : null;
-  const visible = customOption ? [customOption, ...filtered] : filtered;
+  const visible = filtered;
 
   const position = useCallback(() => {
     const el = triggerRef.current;
@@ -372,7 +360,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
   // tip when set (one-line rows: the id under a name), else the label
   // (config-bound rows: the name under an id trigger), else the value.
   const triggerTip = !open && !multiple
-    ? (selected?.tip ?? selected?.label ?? selected?.value ?? (allowCustom && activeSingleValue ? activeSingleValue : undefined))
+    ? (selected?.tip ?? selected?.label ?? selected?.value)
     : undefined;
   return (
     <>
@@ -452,14 +440,10 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              color: selected || (allowCustom && activeSingleValue) ? 'var(--text-main)' : 'var(--text-dim)',
+              color: selected ? 'var(--text-main)' : 'var(--text-dim)',
             }}
           >
-            {selected
-              ? (selected.triggerLabel ?? selected.label)
-              : allowCustom && activeSingleValue
-                ? activeSingleValue
-                : (placeholder ?? '')}
+            {selected ? (selected.triggerLabel ?? selected.label) : (placeholder ?? '')}
           </span>
         )}
         {!hideMetaInTrigger && selected?.meta && (
@@ -583,22 +567,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                   <span
                     data-tip={o.badgeTip}
                     data-tip-side={o.badgeTip ? 'right' : undefined}
-                    style={{
-                      fontSize: 'var(--text-2xs)',
-                      fontWeight: 'var(--font-bold)',
-                      textTransform: 'uppercase',
-                      letterSpacing: 'var(--tracking-wide)',
-                      lineHeight: 'var(--leading-snug)',
-                      padding: '0 6px',
-                      borderRadius: 999,
-                      flexShrink: 0,
-                      // A two-line row aligns its lines to the top; the chip
-                      // must sit on the row's vertical middle, not on the
-                      // sublabel line it used to live in.
-                      alignSelf: 'center',
-                      color: o.badgeColor || 'var(--text-dim)',
-                      border: `1px solid color-mix(in srgb, ${o.badgeColor || 'var(--text-dim)'} 45%, transparent)`,
-                    }}
+                    style={dropdownBadgeStyle(o.badgeColor)}
                   >
                     {o.badge}
                   </span>

@@ -51,7 +51,7 @@ function withPerUserDataRoot<T>(dir: string, fn: () => T): T {
  *
  *   1. only the manual-proxy keys are overridden — the operator's proxy auth,
  *      scheme flags and every unrelated component survive verbatim;
- *   2. PAC is switched OFF (a PAC URL pointing at a Clash mixed port is exactly
+ *   2. PAC is switched OFF (a PAC URL pointing at a proxy core mixed port is exactly
  *      the failure this adapter exists to remove);
  *   3. patching is idempotent, so a re-run cannot accumulate options;
  *   4. a missing component is created rather than crashing on a fresh config;

@@ -1,7 +1,7 @@
 # ADR-0018: The Forward-Proxy Rule Table
 
 Date: 2026-12
-Status: Accepted (revised seven times — see the Revision sections)
+Status: Accepted (revised nine times — see the Revision sections)
 Governs: `backend/src/ingress-proxy/rules.ts` (the resolver),
 `backend/src/ingress-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`),
@@ -46,6 +46,109 @@ An intermediate revision split this into two ordered tables (`egressRules` +
 complaint: one host's outcome lived in two lists, and the word "decrypt" became a
 first-class config concept. Interception is the product's default posture, not a
 mode — so it belongs in a DEFAULT, not in a table of its own.
+
+## Revision 9 — `egress: auto`: proxy when available, otherwise direct
+
+The egress axis had two explicit values and one implicit behaviour. `proxy` is a
+hard requirement on a machine with no outbound proxy (the dial is refused, 502 —
+Revision 5's loud failure), and `direct` never uses the proxy. But the common
+operator intent — "route through the outbound proxy when I have one configured,
+otherwise just connect directly" — was spelled by leaving the row on `proxy` and
+receiving refusals the day the proxy is turned off. The fresh-install catch-all
+carried exactly that intent and failed exactly that way.
+
+`egress` gains a third explicit value, **`auto`**:
+
+- `direct` — straight out, never the outbound proxy;
+- `proxy` — through the outbound proxy; **no endpoint is a refusal**, unchanged;
+- `auto` — through the outbound proxy when one is AVAILABLE, directly otherwise.
+  Availability is the same fact `resolveDialEgressFrom` already reads:
+  `ingressProxyEndpoint()` — `proxy.enabled` is on and resolves to a valid
+  endpoint (`manual` URL or the mihomo derived endpoint). There is no separate
+  live reachability probe; a configured endpoint that is later unreachable fails
+  as any proxied dial does.
+
+The split stays where the code already put it: `resolveHost` reports the
+declared intent (`RuleDecision.action: 'auto'`), and `resolveDialEgressFrom` is
+the only place that resolves intent against availability — `auto` branches
+before `isProxyRoutedFrom` (which keeps returning false for `auto`, since it
+names required routing, not conditional intent). Under active TUN the existing
+sealed-listener rules still apply through `proxyEgress` / `directEgress`:
+`auto` is not an escape from a missing TUN upstream/direct listener.
+
+What changed in the contract:
+
+- `RuleEgress = 'direct' | 'proxy' | 'auto'`; `RuleDecision.action` and the
+  console `RuleExit` widen by `'auto'`. The plugin/claim egress vocabulary
+  (`inherit | proxy | direct` and the claim ladder's `proxy | direct`) is
+  **unchanged** — a claim still names a definite side, never a conditional one.
+- `reject` rows must still be `egress: direct`; `reject + auto` is invalid
+  (`invalid-rule`, detail `reject with egress auto`), exactly like `reject +
+  proxy`.
+- `lintRules` never reports `proxy-rule-without-proxy` for an `auto` row: an
+  `auto` row without a proxy is its intended behaviour, not a warning. The
+  `claim-owns-egress` finding is unchanged (a row over a claimed host is inert
+  regardless of value).
+- `osBypassHosts` keeps only literal `direct` rows: `auto` rows may need the
+  ingress, so the OS bypass list still excludes them.
+- The fresh-install seed becomes `{ match: '*', ingress: passthrough, egress: auto }`.
+  Existing saved tables are **not** migrated — an operator's explicit `proxy`
+  row keeps its refusal semantics; only new installs and newly added rows
+  default to `auto`.
+- The console's egress cell is a three-option picker (`direct` / `proxy` /
+  `auto`) instead of a two-state switch, greyed out on `reject` rows; the rule
+  probe dialog and the resolver preview render `auto` as its own exit label.
+
+Pinned by `backend/tests/proxy/ingress-proxy-rules.test.ts` (vocabulary,
+normalize, reject+auto, lint and bypass exclusions),
+`backend/tests/proxy/ingress-proxy-claims.test.ts` (auto dials direct with the
+proxy off or invalid, proxies with a valid endpoint, and never escapes
+loopback), `backend/tests/proxy/ingress-proxy-rule-table-load.test.ts` (seed)
+and `frontend/src/pages/proxy/IngressPage.test.tsx` (picker save).
+
+## Revision 8 — the claims dialog carries the per-plugin egress picker
+
+Revision 5 put the operator's overrule in the plugin's own settings drawer and
+made the claims dialog read-only. The reasoning holds — one switch belongs to
+the plugin, not to a host and never to a rule row — but the entry point did
+not: the dialog is already grouped per plugin, and leaving it to open each
+plugin's drawer just to flip one plugin-level field is the long way around the
+very list the operator is reading.
+
+The band header of each plugin group now carries the same three-state choice
+(`inherit` / `direct` / `proxy`, the drawer's own wording) as a compact
+borderless value picker: the header shows only the current value, and the
+three options open on demand. A standing segmented
+control on every expanded band repeated the same three buttons down the whole
+dialog and painted the default (`inherit`) as the loudest accent on screen;
+the picker keeps the control always visible and keyboard-reachable without
+that wall. It writes the SAME plugin config field through the SAME route
+(`PUT /api/admin/plugins/:id/config`, with a fresh `GET` first because the
+PUT carries the full values object) and therefore keeps the same hot-apply,
+the same `proxy.enabled` refusal on a `proxy` save, and the same operator >
+code > manifest precedence. `inherit` is still "no opinion", never a fourth
+egress.
+
+What changed in the contract:
+
+- the preview's `claimSources[]` entries carry `operatorEgress`
+  (`inherit | direct | proxy`), read from the merged plugin config, only when
+  the package's schema contains the core-injected switch. Absence is the signal
+  that there is nothing to edit, so the dialog draws no control for a package
+  that has none;
+- the control lives only in the band header, never in a host row: the stored
+  field is per plugin and covers every claimed host, so a per-host control
+  would misstate its reach;
+- `inherit` leaves the row's exit source to the plugin's code / manifest (the
+  row cell's tooltip already names the tier); an explicit pick shows up as the
+  `operator` tier on the next resolver call because the save hot-applies before
+  the preview is re-run — no rule-table save is involved;
+- the rule table stays untouched: the dialog still writes no rule rows, so the
+  "no second truth, no residue after uninstall" half of Revision 5 holds.
+
+Pinned by the `claimSources` assertions in
+`backend/tests/proxy/ingress-proxy-resolve-claims-route.test.ts` and the dialog
+tests in `frontend/src/pages/proxy/IngressPage.test.tsx`.
 
 ## Revision 7 — a claim answers the INGRESS axis too (permission is not need)
 
@@ -331,11 +434,13 @@ Two consequences are load-bearing for the one-truth property of the resolver:
   preview of the same host reads `proxy`, the same preview/reality split from
   the other side.
 
-The console's claims dialog is therefore READ-ONLY: each claimed host's exit
-comes from the same resolver call (`claimSources[].outcomes`), and the
-operator's overrule lives in the plugin's settings drawer. There is deliberately
-no control that writes rule rows: a row meaning "the claim owns it" would be a
-second truth, and an uninstalled plugin would leave residue behind it.
+The console's claims dialog is therefore READ-ONLY for hosts: each claimed
+host's exit comes from the same resolver call (`claimSources[].outcomes`), and
+the operator's overrule is the plugin-level switch — in the plugin's settings
+drawer, and since Revision 8 also on the dialog's own plugin band header
+(writing the same config field). There is deliberately no control that writes
+rule rows: a row meaning "the claim owns it" would be a second truth, and an
+uninstalled plugin would leave residue behind it.
 
 `docs/adr/0017-client-gateway-plugins.md` §1 owns the claim contract itself; the
 side is the one transport fact that contract now carries. Everything else about
@@ -387,7 +492,7 @@ Consequences of that order, stated plainly because each one is a decision:
   Under `claims`, `{ match: '*', ingress: intercept }` decrypts nothing a plugin
   does not claim — the row reads stronger than it acts, so `lintRules` reports
   `catch-all-intercepts` (only when the posture is `claims`). The fresh-install
-  seed is `{ match: '*', ingress: passthrough, egress: proxy }`.
+  seed is `{ match: '*', ingress: passthrough, egress: auto }` (Revision 9).
 - **`reject` is unchanged.** A catch-all `reject` is still an admission gate for
   every host it covers, and no claim un-blocks it — a claim is permission to
   read, never permission to reach. Write a specific row above it for the

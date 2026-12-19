@@ -17,7 +17,6 @@ import {
   groupVisibleFields,
   isCoreCaptureField,
   isFieldVisible,
-  matchMappingPattern,
   parseMappingRows,
   parseMappingSpec,
   parseGatewayCfg,
@@ -306,24 +305,23 @@ describe('mapping rows', () => {
     const disabledSpec = `!${spec}`;
     expect(formatMappingSpec(parseMappingSpec(disabledSpec)!)).toBe(disabledSpec);
   });
-});
 
-describe('matchMappingPattern', () => {
-  const ids = ['gemini-4-argon-high', 'gemini-4-argon-low', 'gemini-4-neon-high', 'claude-opus-5-5-high', 'gpt-oss-120b-medium'];
-
-  it('expands `*` over the client ids and ignores case', () => {
-    expect(matchMappingPattern('gemini-4*', ids)).toEqual(['gemini-4-argon-high', 'gemini-4-argon-low', 'gemini-4-neon-high']);
-    expect(matchMappingPattern('*-high', ids)).toEqual(['gemini-4-argon-high', 'gemini-4-neon-high', 'claude-opus-5-5-high']);
-    expect(matchMappingPattern('GEMINI-4-ARGON-*', ids)).toEqual(['gemini-4-argon-high', 'gemini-4-argon-low']);
-    expect(matchMappingPattern('gpt-oss-120b-medium', ids)).toEqual(['gpt-oss-120b-medium']);
-  });
-
-  it('treats everything but `*` literally and matches nothing on an empty pattern', () => {
-    expect(matchMappingPattern('gemini.4*', ids)).toEqual([]);
-    expect(matchMappingPattern('gemini-4-*-(high|low)', ids)).toEqual([]);
-    expect(matchMappingPattern('   ', ids)).toEqual([]);
+  it('round-trips a `*` pattern id untouched — the glob is the gateway\'s to interpret', () => {
+    for (const spec of ['gemini-4-*=lite', '!gemini-4-*-high=deepseek/deepseek-flash@high#OCR · Flash Deep']) {
+      expect(formatMappingSpec(parseMappingSpec(spec)!)).toBe(spec);
+    }
+    // A leading `!` still means "disabled"; the `*` is never stripped, and it is
+    // not an effort token either.
+    expect(parseMappingSpec('gemini-4-*=lite')).toEqual({
+      clientId: 'gemini-4-*',
+      target: 'lite',
+      effort: '',
+      label: '',
+      enabled: true,
+    });
   });
 });
+
 describe('drawerFields', () => {
   const field = (key: string, extra: Record<string, unknown> = {}) =>
     ({ key, type: 'boolean' as const, ...extra });

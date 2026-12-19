@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import {
-  DROPDOWN_PANEL_MIN_WIDTH,
   DROPDOWN_PANEL_Z,
+  dropdownBadgeStyle,
   dropdownOptionStyle,
   dropdownSurfaceStyle,
   positionDropdown,
@@ -13,17 +13,45 @@ import {
 /** Suggestion lists are short (a scan captures literals, not a catalogue) — keep the panel compact. */
 const PANEL_MAX_HEIGHT = 240;
 
+const ellipsisStyle: React.CSSProperties = { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' };
+
+/**
+ * One suggestion. A bare string is the value and its own text; an object adds a
+ * display label above the value and an optional status chip (e.g. a "preset"
+ * mark on a row the plugin ships ready-made rather than one the client reported).
+ */
+export type SuggestSuggestion = {
+  value: string;
+  /** Shown above the value: a two-line row. Omit it for a one-line row. */
+  label?: string;
+  /** Tiny status chip at the row's right edge. Pair with `badgeTip`. */
+  badge?: string;
+  /** Hover bubble for the chip — the chip is a short mark; the row is where the WHY lives. */
+  badgeTip?: string;
+};
+
 export type SuggestInputProps = {
   value: string;
   onChange: (value: string) => void;
   /** Hint values, never a closed enum: the input always accepts text outside this list. */
-  suggestions: string[];
+  suggestions: readonly (string | SuggestSuggestion)[];
   placeholder?: string;
   title?: string;
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
+  disabled?: boolean;
+  /** Panel width floor in px: the panel never shrinks below it, even for a narrow input. */
+  panelMinWidth?: number;
   style?: React.CSSProperties;
   'aria-label'?: string;
 };
+
+/**
+ * A string suggestion is its own value. Whether a label is worth a second line
+ * is the CALLER's call (it knows its ids) — this only shapes the input.
+ */
+function toSuggestion(suggestion: string | SuggestSuggestion): SuggestSuggestion {
+  return typeof suggestion === 'string' ? { value: suggestion } : suggestion;
+}
 
 /**
  * Editable combobox: the input IS the value (free text), and `suggestions` open a themed
@@ -37,6 +65,8 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
   placeholder,
   title,
   inputMode,
+  disabled,
+  panelMinWidth,
   style,
   ...rest
 }) => {
@@ -50,26 +80,27 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
 
+  const items = useMemo(() => suggestions.map(toSuggestion), [suggestions]);
   const filtered = useMemo(() => {
     const q = (query ?? '').trim().toLowerCase();
-    if (!q) return suggestions;
-    return suggestions.filter((s) => s.toLowerCase().includes(q));
-  }, [suggestions, query]);
+    if (!q) return items;
+    return items.filter((s) => s.value.toLowerCase().includes(q) || (s.label ?? '').toLowerCase().includes(q));
+  }, [items, query]);
   const panelVisible = open && filtered.length > 0;
 
   const position = useCallback(() => {
     const el = inputRef.current;
     if (!el) return;
-    setPos(positionDropdown(el, DROPDOWN_PANEL_MIN_WIDTH, PANEL_MAX_HEIGHT));
-  }, []);
+    setPos(positionDropdown(el, panelMinWidth, PANEL_MAX_HEIGHT));
+  }, [panelMinWidth]);
 
   const openPanel = useCallback(() => {
-    if (suggestions.length === 0) return;
+    if (items.length === 0) return;
     position();
     setQuery(null);
-    setActive(Math.max(0, suggestions.findIndex((s) => s === value)));
+    setActive(Math.max(0, items.findIndex((s) => s.value === value)));
     setOpen(true);
-  }, [position, suggestions, value]);
+  }, [position, items, value]);
 
   const pick = (s: string) => {
     onChange(s);
@@ -123,7 +154,7 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
     if (e.key === 'Enter') {
       if (!panelVisible || !filtered[active]) return;
       e.preventDefault();
-      pick(filtered[active]!);
+      pick(filtered[active]!.value);
       return;
     }
     if (e.key === 'Escape' && open) {
@@ -151,6 +182,7 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
         title={title}
         placeholder={placeholder}
         inputMode={inputMode}
+        disabled={disabled}
         style={style}
         onChange={(e) => {
           onChange(e.target.value);
@@ -158,7 +190,7 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
           setActive(0);
           if (!open) {
             position();
-            setOpen(suggestions.length > 0);
+            setOpen(items.length > 0);
           }
         }}
         onClick={() => {
@@ -199,25 +231,47 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
               role="listbox"
               style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}
             >
-              {filtered.map((s, i) => (
-                <div
-                  key={s}
-                  id={`${listId}-${i}`}
-                  role="option"
-                  aria-selected={s === value}
-                  onMouseEnter={() => setActive(i)}
-                  onClick={() => pick(s)}
-                  style={{
-                    ...dropdownOptionStyle,
-                    background: i === active ? 'var(--accent-bg)' : 'transparent',
-                  }}
-                >
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {s}
-                  </span>
-                  {s === value && <Check size={12} color="var(--accent)" style={{ flexShrink: 0 }} />}
-                </div>
-              ))}
+              {filtered.map((s, i) => {
+                const selected = s.value === value;
+                return (
+                  <div
+                    // Index key: a filtered view is stateless per row, and two
+                    // suggestions may legitimately carry one value.
+                    key={i}
+                    id={`${listId}-${i}`}
+                    role="option"
+                    aria-selected={selected}
+                    onMouseEnter={() => setActive(i)}
+                    onClick={() => pick(s.value)}
+                    style={{
+                      ...dropdownOptionStyle,
+                      // A labelled row is two lines (label over value), top-aligned.
+                      alignItems: s.label ? 'flex-start' : 'center',
+                      background: i === active ? 'var(--accent-bg)' : 'transparent',
+                    }}
+                  >
+                    <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      {s.label && <span style={ellipsisStyle}>{s.label}</span>}
+                      <span
+                        style={{
+                          ...ellipsisStyle,
+                          fontSize: s.label ? 'var(--text-2xs)' : undefined,
+                          lineHeight: s.label ? 'var(--leading-14)' : undefined,
+                          color: s.label ? 'var(--text-dim)' : undefined,
+                        }}
+                      >
+                        {s.value}
+                      </span>
+                    </span>
+                    {s.badge && (
+                      <span data-tip={s.badgeTip} data-tip-side={s.badgeTip ? 'right' : undefined} style={dropdownBadgeStyle()}>
+                        {s.badge}
+                      </span>
+                    )}
+                    {selected && <Check size={12} color="var(--accent)" style={{ flexShrink: 0, alignSelf: 'center' }} />}
+                  </div>
+                );
+              })}
             </div>
           </div>,
           document.body

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- ZCode app icon from zcode.z.ai/favicon-192x192.png (transparent build):
+       dark rounded tile with the broken white Z mark. -->
+  <rect x="1" y="1" width="22" height="22" rx="4.5" fill="#2D2D2D"/>
+  <path fill="#FFFFFF" d="M5 5.8h6.9L10.7 7.7H5z"/>
+  <path fill="#FFFFFF" d="M13.3 5.8H19L10.5 18H4.9z"/>
+  <path fill="#FFFFFF" d="M13.2 16.4H18.9V18H11.9z"/>
+</svg>

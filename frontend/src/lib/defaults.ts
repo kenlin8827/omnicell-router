@@ -34,10 +34,17 @@ export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
  *  `DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS`. */
 export const DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS = 14;
 
-/** Clash core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
+/** Proxy core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
  *  (backend/src/utils/event-ring.ts). The console caps its merged incremental
  *  tail at the same number so it never renders more than the ring holds. */
 export const MIHOMO_LOG_RING_CAPACITY = 500;
+
+/** Proxy core DNS lookup ring capacity — mirrors backend `MIHOMO_DNS_LOG_RING_CAPACITY`. */
+export const MIHOMO_DNS_LOG_RING_CAPACITY = 1000;
+
+/** Prefilled domain in the DNS test dialog: a reachable name whose answer reveals
+ *  whether resolution really went through the outbound instead of a leaky local path. */
+export const DEFAULT_DNS_TEST_DOMAIN = 'www.google.com';
 
 /** `ingressProxy.accessLog.bodyBytes` backend default (per-side inline cap, 1 MiB). */
 export const DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES = 1_048_576;
@@ -104,6 +111,13 @@ export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
 
 /** `proxy.mihomo.testUrl` backend default (mihomo's 204 health-check URL). */
 export const DEFAULT_MIHOMO_TEST_URL = 'https://www.gstatic.com/generate_204';
+
+/** `proxy.mihomo.dns.nameservers` backend default — encrypted DoH endpoints
+ *  addressed by IP literal and dialed through the outbound group. */
+export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
+  'https://1.1.1.1/dns-query',
+  'https://8.8.8.8/dns-query',
+];
 
 /** `directives.prefix` backend default (`@ocr-*` reserved namespace). */
 export const DEFAULT_DIRECTIVE_PREFIX = '@ocr-';

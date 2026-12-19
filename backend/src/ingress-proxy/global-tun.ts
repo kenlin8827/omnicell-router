@@ -10,7 +10,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { getRuntimeConfigRef } from '../config/runtime.js';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT } from '../config/defaults.js';
 import type { ProxyConfig } from '../config/types.js';
@@ -178,7 +179,7 @@ export interface TunAvailabilityOptions {
   platform?: NodeJS.Platform;
   binaryPath?: string;
   pathEnv?: string;
-  privilegeCheck?: (platform: NodeJS.Platform) => boolean;
+  privilegeCheck?: (platform: NodeJS.Platform) => boolean | Promise<boolean>;
   hasTunDevice?: () => boolean;
   /** Windows only: whether `wintun.dll` is loadable (beside the binary/System32/PATH). */
   hasWintun?: (binaryPath: string) => boolean;
@@ -207,20 +208,31 @@ function linuxHasNetAdmin(): boolean {
   }
 }
 
-function windowsElevated(): boolean {
-  const res = spawnSync('net', ['session'], { windowsHide: true, stdio: 'ignore', timeout: 3000 });
-  if (res.status === 0) return true;
-  // `net session` also fails when the Server service is stopped on an elevated
-  // shell; the integrity level in `whoami /groups` is the fallback fact.
-  try {
-    const who = spawnSync('whoami', ['/groups'], { windowsHide: true, encoding: 'utf8', timeout: 3000 });
-    return who.status === 0 && /S-1-16-(?:12288|16384)/.test(who.stdout || '');
-  } catch {
-    return false;
-  }
+function windowsElevated(): Promise<boolean> {
+  // Async on purpose (same rule as local/runner.ts): the Windows privilege
+  // probes are process creations that routinely take seconds (`net session`,
+  // a `whoami /groups` fallback), and they run on the boot reconcile, the
+  // ingress-ready resume AND the Global Proxy status poll — a sync spawn here
+  // would freeze the event loop for every in-flight inference request.
+  const exec = promisify(execFile);
+  return (async () => {
+    try {
+      await exec('net', ['session'], { windowsHide: true, timeout: 3000 });
+      return true;
+    } catch {
+      // `net session` also fails when the Server service is stopped on an elevated
+      // shell; the integrity level in `whoami /groups` is the fallback fact.
+    }
+    try {
+      const { stdout } = await exec('whoami', ['/groups'], { windowsHide: true, timeout: 3000, encoding: 'utf8' });
+      return /S-1-16-(?:12288|16384)/.test(stdout);
+    } catch {
+      return false;
+    }
+  })();
 }
 
-function probePrivilege(platform: NodeJS.Platform): boolean {
+function probePrivilege(platform: NodeJS.Platform): boolean | Promise<boolean> {
   if (platform === 'win32') return windowsElevated();
   if (platform === 'darwin') {
     return typeof process.getuid === 'function' && process.getuid() === 0;
@@ -241,14 +253,14 @@ function windowsWintunPresent(binaryPath: string): boolean {
   return findWintunDll(binaryPath) !== null;
 }
 
-function cachedPrivilege(platform: NodeJS.Platform): boolean {
+async function cachedPrivilege(platform: NodeJS.Platform): Promise<boolean> {
   if (privilegeMemo?.platform === platform) return privilegeMemo.elevated;
-  const elevated = probePrivilege(platform);
+  const elevated = await probePrivilege(platform);
   privilegeMemo = { platform, elevated };
   return elevated;
 }
 
-export function checkTunAvailability(opts: TunAvailabilityOptions = {}): TunAvailability {
+export async function checkTunAvailability(opts: TunAvailabilityOptions = {}): Promise<TunAvailability> {
   if (availabilityOverride) return availabilityOverride;
   const platform = opts.platform ?? process.platform;
   if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
@@ -263,7 +275,9 @@ export function checkTunAvailability(opts: TunAvailabilityOptions = {}): TunAvai
     ? opts.resolveBinary(configuredBinary, opts.pathEnv)
     : resolveMihomoBinary(configuredBinary, opts.pathEnv);
   if (!resolved.path) return { available: false, reason: 'binary-missing' };
-  const elevated = opts.privilegeCheck ? opts.privilegeCheck(platform) : cachedPrivilege(platform);
+  const elevated = opts.privilegeCheck
+    ? await opts.privilegeCheck(platform)
+    : await cachedPrivilege(platform);
   if (!elevated) return { available: false, reason: 'privilege-required' };
   if (platform === 'win32') {
     const binary = resolved.path;

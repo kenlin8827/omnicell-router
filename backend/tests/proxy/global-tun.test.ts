@@ -31,6 +31,7 @@ import {
   enableTunCapture,
   reconcileGlobalTunAtBoot,
   resumeTunAfterIngressReady,
+  setGlobalTunControllerFetchForTests,
 } from '../../src/ingress-proxy/global-tun-controller.js';
 import { mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
@@ -177,45 +178,45 @@ describe('checkTunAvailability', () => {
     resetTunPrivilegeCacheForTests();
   });
 
-  test('honours the test override', () => {
+  test('honours the test override', async () => {
     setTunAvailabilityForTests({ available: true });
-    expect(checkTunAvailability({ platform: 'aix' })).toEqual({ available: true });
+    expect(await checkTunAvailability({ platform: 'aix' })).toEqual({ available: true });
     setTunAvailabilityForTests({ available: false, reason: 'privilege-required' });
-    expect(checkTunAvailability()).toEqual({ available: false, reason: 'privilege-required' });
+    expect(await checkTunAvailability()).toEqual({ available: false, reason: 'privilege-required' });
   });
 
-  test('reports each concrete refusal reason in order', () => {
-    expect(checkTunAvailability({ platform: 'aix' })).toEqual({ available: false, reason: 'platform-unsupported' });
+  test('reports each concrete refusal reason in order', async () => {
+    expect(await checkTunAvailability({ platform: 'aix' })).toEqual({ available: false, reason: 'platform-unsupported' });
     const okBin = () => ({ path: '/opt/mihomo', source: 'configured' as const });
-    expect(checkTunAvailability({
+    expect(await checkTunAvailability({
       platform: 'linux',
       hasTunDevice: () => false,
       resolveBinary: okBin,
       privilegeCheck: () => true,
     })).toEqual({ available: false, reason: 'driver-missing' });
-    expect(checkTunAvailability({
+    expect(await checkTunAvailability({
       platform: 'win32',
       resolveBinary: () => ({ path: null, source: 'missing' } as never),
       privilegeCheck: () => true,
     })).toEqual({ available: false, reason: 'binary-missing' });
-    expect(checkTunAvailability({
+    expect(await checkTunAvailability({
       platform: 'win32',
       resolveBinary: okBin,
       privilegeCheck: () => false,
     })).toEqual({ available: false, reason: 'privilege-required' });
-    expect(checkTunAvailability({
+    expect(await checkTunAvailability({
       platform: 'win32',
       resolveBinary: okBin,
       privilegeCheck: () => true,
       hasWintun: () => false,
     })).toEqual({ available: false, reason: 'driver-missing' });
-    expect(checkTunAvailability({
+    expect(await checkTunAvailability({
       platform: 'win32',
       resolveBinary: okBin,
       privilegeCheck: () => true,
       hasWintun: () => true,
     })).toEqual({ available: true });
-    expect(checkTunAvailability({
+    expect(await checkTunAvailability({
       platform: 'linux',
       hasTunDevice: () => true,
       resolveBinary: okBin,
@@ -300,6 +301,9 @@ describe('global TUN controller', () => {
     setupRuntime();
     core = fakeCore();
     globalThis.fetch = core.fetchImpl;
+    // MihomoClient defaults to the raw loopback transport; route its controller
+    // calls through whichever fake fetch the test installed on globalThis.
+    setGlobalTunControllerFetchForTests((input, init) => globalThis.fetch(input, init));
     // The no-core scenarios model a previous OCR-owned child that has really
     // exited, not merely a controller that failed to answer.
     fs.writeFileSync(path.join(workDir, 'mihomo.pid'), '99999999');
@@ -309,6 +313,10 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: core.fetchImpl,
       spawnImpl: core.spawnImpl,
+      // The spawn path's controller-identity check must resolve to the fake
+      // core's pid — a real lookup here would race a sibling worker's
+      // listeners and could report the fake core as a foreign holder.
+      pidByPortImpl: () => 5555,
       killTreeImpl: (pid) => {
         core.killed.push(pid);
         return true;
@@ -322,6 +330,7 @@ describe('global TUN controller', () => {
 
   afterEach(() => {
     globalThis.fetch = core.originalFetch;
+    setGlobalTunControllerFetchForTests(null);
     setMihomoSidecarDepsForTests(null);
     setTunAvailabilityForTests(undefined);
     setIngressProxyStatus({ running: false });
