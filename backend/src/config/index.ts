@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
@@ -12,6 +12,7 @@ import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
 import { missingNodeCredential, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
+import { sanitizeMihomoDnsNameservers } from '../egress-proxy/mihomo-dns.js';
 import { ensureEnvScaffold, getEnvPaths, resolveEnvName } from './env.js';
 import {
   DEFAULT_INGRESS_PROXY_PORT,
@@ -53,6 +54,7 @@ import {
   DEFAULT_MIHOMO_GROUP_TOLERANCE_MS,
   MIHOMO_GROUP_TOLERANCE_MAX_MS,
   DEFAULT_MIHOMO_TEST_URL,
+  DEFAULT_MIHOMO_DNS_NAMESERVERS,
   DEFAULT_RETENTION_DAYS,
   DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
   MIHOMO_LAN_DIRECT_RULES,
@@ -200,6 +202,10 @@ const DEFAULT_CONFIG: RouterConfig = {
       subscriptions: [],
       selectedGroup: DEFAULT_MIHOMO_GROUP,
       selectedNodes: {},
+      dns: {
+        viaProxy: true,
+        nameservers: [...DEFAULT_MIHOMO_DNS_NAMESERVERS],
+      },
     },
   },
   // Anonymous public GitHub mirrors (ADR-0048). Empty: the origin is the only
@@ -212,9 +218,10 @@ const DEFAULT_CONFIG: RouterConfig = {
     host: DEFAULT_INGRESS_PROXY_HOST,
     forward: { tcp: DEFAULT_INGRESS_FORWARD_TCP, udp: DEFAULT_INGRESS_FORWARD_UDP },
     maxConnections: DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS,
-    // Rule table (ADR-0018 Revision 4): the fresh-install seed routes everything
-    // through the outbound proxy policy as a BLIND TUNNEL. Inert until BOTH this
-    // listener and `proxy.enabled` are on, so it costs a fresh install nothing.
+    // Rule table (ADR-0018 Revision 4): the fresh-install seed blind-tunnels
+    // everything and follows the outbound proxy when one is configured (`auto`),
+    // direct otherwise. Inert until this listener is on, so it costs a fresh
+    // install nothing.
     rules: DEFAULT_INGRESS_PROXY_RULES,
     // Interception posture: decrypt only what a capability declares (live
     // client-gateway plugin claims + explicit `ingress: intercept` rows).
@@ -1250,6 +1257,15 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
   // choices, not this group type.
   const selectedNodes = sanitizeSelectedNodes(mihomoRaw.selectedNodes);
   if (groupType !== 'select') delete selectedNodes[group];
+  const dnsRaw = mihomoRaw.dns && typeof mihomoRaw.dns === 'object' && !Array.isArray(mihomoRaw.dns)
+    ? mihomoRaw.dns
+    : {};
+  const dns: MihomoDnsConfig = {
+    // Default ON: upstream DNS rides the outbound so resolutions never touch
+    // the local DNS path; only an explicit `false` opts into direct dialing.
+    viaProxy: dnsRaw.viaProxy !== false,
+    nameservers: sanitizeMihomoDnsNameservers(dnsRaw.nameservers),
+  };
   const mihomo: MihomoConfig = {
     enabled: mode === 'mihomo',
     // Tri-state passthrough (see MihomoConfig.autoStart): only an explicit
@@ -1276,6 +1292,7 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
       ? MIHOMO_LAN_DIRECT_RULES.map((rule) => ({ ...rule }))
       : sanitizeCustomRules(mihomoRaw.rules),
     selectedNodes,
+    dns,
   };
   return {
     enabled: src.enabled === true,

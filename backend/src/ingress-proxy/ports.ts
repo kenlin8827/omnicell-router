@@ -1,6 +1,6 @@
 import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_SOCKS_PORT } from '../config/defaults.js';
 
-function validPort(value: unknown): value is number {
+export function validPort(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
 }
 

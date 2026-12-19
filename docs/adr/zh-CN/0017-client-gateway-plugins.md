@@ -82,7 +82,7 @@ SURFACES 表对直连 `/v1` 面保持封闭。网关路由是主机作用域的�
 
 > **修订 2026-12-02：** 同一厂商产品的多个**版本**（edition）出于同一理由加入家族模型：各自的可执行文件、用户数据根与 CLI，但接线是**同一套**启动器手术。一张卡片、每个版本一行产品、逐版本的启动器与启动动词；版本永不另开 adapter id，`--product` 动作绝不触碰操作者未点名的版本。
 
-**控制台词表按 `hookKind` 分流（launcher vs config/service-env）。** launcher 的 setup 从不改动客户端 —— 它只写一个启动脚本，接管发生在 `ocr <client>` 启动那一下（进程启动注入，进程退出即消失）。因此 launcher 卡片用另一套词：「生成启动器」/「删除启动器」与「启动器就绪」/「未生成启动器」徽标，绝不用「接管」/「拆除（恢复原配置）」/「已接管」—— 后者暗示一个并不存在的持久状态，会误导操作者以为直接双击也已走代理。config 与 service-env hook 确实持有持久接管状态（改写的配置文件或托管服务 env），所以保留接管/拆除词表。config / service-env hook 不新增启动动词：该 hook 在 setup 后即已生效，直接运行应用就走代理，加启动器式动词反而会暗示相反的事实。提示语如实写「照常运行即可」，并保留 hook 自身的环境变量例外（standalone / serve / shell CLI 一类绕过该 hook 的变体）。
+**控制台词表按 `hookKind` 分流（launcher vs config/service-env）。** launcher 的 setup 从不改动客户端 —— 它只写一个启动脚本，接管发生在 `ocr <client>` 启动那一下（进程启动注入，进程退出即消失）。**修订 2026-12-19：** 操作按钮对所有 `hookKind` 统一使用接管/拆除词表（「一键接管」/「重新接入」/「拆除接管」），launcher 卡片不再使用「生成启动器」/「删除启动器」按钮；只有状态徽标与启动脚本定位标题保留 launcher 专属词表（「启动器就绪」/「未生成启动器」/「启动脚本定位：」），提示语继续如实说明接管发生在启动那一下而非直接双击（机器级流量本就走全局代理）。config 与 service-env hook 确实持有持久接管状态（改写的配置文件或托管服务 env），所以保留接管/拆除词表。config / service-env hook 不新增启动动词：该 hook 在 setup 后即已生效，直接运行应用就走代理，加启动器式动词反而会暗示相反的事实。提示语如实写「照常运行即可」，并保留 hook 自身的环境变量例外（standalone / serve / shell CLI 一类绕过该 hook 的变体）。
 
 **setup 绝不以该状态作为闸门。** 成功的 hook 在写入结果旁附带 advisory —— `ca_not_trusted` /
 `ca_trust_unknown` / `proxy_not_running`（共享构造器，`cli/clients/base.ts` 的
@@ -135,11 +135,13 @@ advisory code，就在本包 manifest 的 `warningLabels` 里声明文案（沿�
 |---|---|
 | 控件类型 `aliases` | `mappings` |
 | 插件配置键 `modelAliases`（唯一采用者：`antigravity-gateway`） | `modelMappings` |
-| 前端行类型/函数 `AliasRow`、`parseAliasSpec`、`formatAliasSpec`、`matchAliasPattern` | `MappingRow`、`parseMappingSpec`、`formatMappingSpec`、`matchMappingPattern` |
+| 前端行类型/函数 `AliasRow`、`parseAliasSpec`、`formatAliasSpec` | `MappingRow`、`parseMappingSpec`、`formatMappingSpec` |
 
 不存在也不需要兼容路径：`PLUGIN_ENGINE_VERSION` 为 2，且没有任何已发布版本携带旧拼写，因此旧名**直接删除**，不做兼容读取。行语法 `<客户端>=<目标>[@<档位>][#<标签>]` 不变。未来的采用者只发 `modelMappings`。
 
 **2026-12-18 修订（`modelMappings` 升级为清单校验的全局契约，由 `clientModels()` 供数，并支持按行启用/禁用）：** `modelMappings` 不再只是命名约定，而是强制契约——`validateConfigSchema` 会拒绝任何 `control: 'mappings'` 但键名不是 `modelMappings` 的字段（消除 `junieModelMappings` 这类自定义拼写，并保证每个插件最多只声明一张映射表），控制台在插件声明该键时直接按该契约键读写。行语法扩展为 `[!]<客户端>=<目标>[@<档位>][#<标签>]`：行首 `!` 表示禁用行，控制台将其原样持久化并保留编辑能力以便临时开关而不删行，各消费端网关在解析时跳过禁用行（不占位、全部禁用等效于空映射表）。同时在 `ClientGatewayPlugin` 上引入可选的 `clientModels()` 钩子（只读内存或轻量本地事实，禁止网络请求或起进程）返回 `{ id, label? }` 客户端模型列表；`GET/PUT /api/admin/plugins/:id/config` 随 `schema` 与 `values` 一并返回 `clientModels`，取代原有挂在 `ClientStatus.catalogIds` 上的侧路，Client Hub 卡片与插件设置抽屉共同复用同一个 `ModelMappingsEditor` 组件。
+
+**2026-12-18 修订（映射表像组合成员列表一样编辑）：** `ModelMappingsEditor` 渲染真实行加**一条**常驻的末尾新增行——虚线框、槽位里是 `+`、每个单元格都可编辑——与组合成员列表同一模型，因此空表本身就是一个可以直接输入的行。专用的「添加映射」按钮、「还没有映射行」提示与通配符批量添加一并退役。批量添加（「按模式添加」，经 `matchMappingPattern`——2026-12-03 更名前叫 `matchAliasPattern`）把一个模式展开成**当时**已观测到的每个客户端 id 各一行，只是冻结了一份更短的名单：带 `*` 的 `<客户端>` 本身就是一行（`gemini-4-*` 服务整个家族，并持续匹配客户端之后上报的 id），由消费端网关逐请求解析。新增行是**编辑器本地**状态，只在客户端 id 落定后才交给父组件——先选的目标会在它上面等着——提交时正在输入的行成为最后一条真实行，下方同时出现一条新的空行（正在输入的行保住自己的 DOM 节点与焦点）。始终凑不齐 `<客户端>` 与 `<目标>` 的行永远不会被写入：`formatMappingSpec` 对它返回 `''`，Client Hub 卡片与插件设置抽屉两个消费方都会丢弃空规格。「空行不保存」的全部含义就在这里——它是序列化的性质，不是编辑器里的第二条规则。
 
 ## 后果
 

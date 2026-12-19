@@ -16,6 +16,9 @@ tmp-*.html
 .kimi-code/
 .omp/
 .ocp/
+# zcode agent scratch space (plans, session notes): per-machine tooling state,
+# same class as .kimi-code/.omp above — never shipped.
+.zcode/
 # Workbuddy agent scratch space (probes, downloaded JSONs, backups, local
 # memory/reviews): per-machine tooling state, never shipped — same class as
 # .kimi-code/.omp/ above.

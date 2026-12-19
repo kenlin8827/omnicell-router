@@ -82,6 +82,15 @@ describe('POST /api/admin/proxy/ingress/rules/resolve — claim outcomes', () =>
     );
   });
 
+  it('offers no operator egress switch when the package declares none', async () => {
+    const body = await resolve([{ match: '*', ingress: 'passthrough', egress: 'direct' }]);
+    // The dialog draws the inline switch only from `operatorEgress`, which the
+    // route emits when the plugin's merged schema carries the core-injected
+    // switch (ADR-0018 Revision 8). A gateway with no such schema has nothing
+    // to edit, so the field must be absent rather than defaulted.
+    assert.equal('operatorEgress' in source(body), false);
+  });
+
   it("keeps a specific row's ingress and lets the claim own the exit", async () => {
     const body = await resolve([
       { match: HOST_A, ingress: 'intercept', egress: 'direct' },

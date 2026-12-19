@@ -1,5 +1,5 @@
 /**
- * Generated mihomo (Clash Meta) config (ADR-0022).
+ * Generated mihomo proxy core config (ADR-0022).
  *
  * The file is the sidecar's runtime config, not the gateway's config.yaml.
  * Subscription URLs and the controller secret belong in that file — mihomo
@@ -18,7 +18,8 @@ import {
   MIHOMO_GROUP_INTERVAL_MAX_SEC,
   MIHOMO_GROUP_INTERVAL_MIN_SEC,
 } from '../config/defaults.js';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
+import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
+import { sanitizeMihomoDnsNameservers } from './mihomo-dns.js';
 import { manualNodeMapping } from './manual-node-spec.js';
 import { mihomoAuthParts, mihomoMixedAuthEntry } from './mihomo-auth.js';
 
@@ -71,6 +72,8 @@ export interface RenderMihomoInput {
   manualNodes?: MihomoManualNode[];
   /** Operator-authored rules, rendered before the final MATCH. */
   rules?: MihomoCustomRule[];
+  /** DNS upstream + leak policy; omitted = the shipped encrypted defaults. */
+  dns?: MihomoDnsConfig;
   /** Global Proxy TUN capture layer (built-in, gateway-owned). */
   tun?: MihomoTunInput;
 }
@@ -94,6 +97,41 @@ const TUN_DIRECT_BASE_NAME = 'ocr-direct';
 const TUN_SOCKS_BASE_NAME = 'OCR-SOCKS';
 const TUN_UPSTREAM_BASE_NAME = 'OCR-UPSTREAM';
 const TUN_UPSTREAM_LISTENER_NAME = 'ocr-upstream';
+
+/**
+ * Whether a row from the core's live rule table (`GET /rules`) is one of the
+ * rules the gateway injects for TUN capture — the sealed-listener bypass
+ * (`InName` / `InType`) and the compound TUN routing rules (`AND`). Operator
+ * rule types (MIHOMO_CUSTOM_RULE_TYPES) can never produce these, so the console
+ * can group them apart without guessing from proxy names; the payload check
+ * keeps the match even if a future core renames the rule type.
+ */
+export function isGatewayTunRule(rule: { type: string; payload: string }): boolean {
+  const type = rule.type.trim().toLowerCase();
+  if (type === 'inname' || type === 'intype' || type === 'and') return true;
+  return /\(\s*in-?type\s*,\s*tun\s*\)/i.test(rule.payload);
+}
+
+/**
+ * LAN-only names are the fake-ip exemptions and have no public answer to
+ * encrypt; they stay on the OS resolver. Every public name follows
+ * `nameserver`, which by default is dialed through the outbound proxy.
+ */
+const LOCAL_DNS_POLICY: Record<string, string> = {
+  '+.lan': 'system',
+  '+.local': 'system',
+  localhost: 'system',
+  '+.localhost': 'system',
+};
+
+/** Append the outbound proxy/group fragment (`#name`) to each encrypted
+ *  resolver so a DNS query rides the tunnel instead of the local network. */
+function resolveDnsNameservers(dns: MihomoDnsConfig | undefined, outbound: string): string[] {
+  const viaProxy = dns?.viaProxy !== false;
+  return sanitizeMihomoDnsNameservers(dns?.nameservers).map((server) => (
+    viaProxy && server !== 'system' ? `${server}#${outbound}` : server
+  ));
+}
 
 function assertPort(label: string, value: number): number {
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
@@ -438,7 +476,17 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
           // address to DIRECT would blackhole the last-resort exemption.
           ...(upstream && !upstream.loopback && net.isIP(upstream.host) === 0 ? [upstream.host] : []),
         ],
-        nameserver: ['system'],
+        // Upstream DNS rides the outbound (the TUN upstream proxy when one is
+        // configured, otherwise the selected group) so real resolutions do not
+        // leave through the local resolver in plaintext.
+        nameserver: resolveDnsNameservers(input.dns, upstreamProxyName ?? group),
+        // Bootstrap only: proxy server hostnames must resolve before any tunnel
+        // exists; this resolves node/upstream hostnames, not request domains.
+        'proxy-server-nameserver': ['system'],
+        'nameserver-policy': {
+          ...LOCAL_DNS_POLICY,
+          ...(upstream && !upstream.loopback && net.isIP(upstream.host) === 0 ? { [upstream.host]: 'system' } : {}),
+        },
       },
       sniffer: {
         enable: true,
@@ -508,6 +556,18 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
     'unified-delay': true,
     profile: { 'store-selected': true },
     ...tunFields,
+    ...(tun ? {} : {
+      // Even without TUN the core resolves names for rules, provider refreshes
+      // and health checks; pin those to the encrypted upstream through the
+      // group instead of the core's built-in defaults.
+      dns: {
+        enable: true,
+        ipv6: false,
+        nameserver: resolveDnsNameservers(input.dns, group),
+        'proxy-server-nameserver': ['system'],
+        'nameserver-policy': { ...LOCAL_DNS_POLICY },
+      },
+    }),
     ...(proxies.length ? { proxies } : {}),
     'proxy-groups': [renderGroup(input, group, use, manualNames)],
     rules: [...tunRules, ...renderCustomRules(input), `MATCH,${group}`],

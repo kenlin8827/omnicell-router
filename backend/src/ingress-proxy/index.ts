@@ -1,4 +1,5 @@
 import path from 'node:path';
+import net from 'node:net';
 import { CA_CERT_FILENAME, resolveCaDir } from './ca.js';
 import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import type { IngressProxyConfig } from '../config/types.js';
@@ -11,8 +12,11 @@ import {
 } from '../config/defaults.js';
 import { getRuntimeConfigRef, loadConfig } from '../config/index.js';
 import { createIngressProxyServer, openOriginCallCount, type IngressProxyHandle } from './server.js';
+// Facade re-export: lifecycle.ts and the routes take the handle type from here.
+export type { IngressProxyHandle } from './server.js';
 import { createSocks5Server } from './socks.js';
-import { resolveIngressSocksPort } from './ports.js';
+import { resolveIngressSocksPort, validPort } from './ports.js';
+import type { IngressListenerId, IngressStartErrorDetail, IngressStartErrorCode } from './status.js';
 import { createProxyInterceptor } from './interceptor.js';
 import { setIngressProxyLiveCounters } from './status.js';
 import { setGatewayChatServices, buildGatewayChatServices } from '../surfaces/gateway-chat.js';
@@ -22,6 +26,7 @@ import { listGatewayHosts, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
 import { setUpstreamTlsReader } from './upstream-tls.js';
 import { migrateIngressProxyDataDir } from './data-dir.js';
 import { ingressUdpProxyEndpoint } from '../utils/proxy.js';
+import { findPortHolder, type PortHolder } from '../utils/port-holder.js';
 
 /** Literal loopback bind/listen address — 0.0.0.0/:: count as exposed. */
 function isLiteralLoopbackHost(host: string): boolean {
@@ -55,19 +60,162 @@ export function assertIngressProxyBindSafety(host: string): void {
 }
 
 /**
+ * A failed inbound-proxy start, CLASSIFIED (ADR-0060 revision 2026-12-19).
+ * The runtime used to surface Bun's raw `Failed to listen at 127.0.0.1` — no
+ * code, no port, no hint at which listener, so a port collision read as an
+ * inexplicable failure. Every start failure now carries a machine class
+ * (`code`), the facts behind it (`detail`), and an English sentence for the
+ * log. The console localizes the known classes and falls back to the message.
+ */
+export class IngressStartError extends Error {
+  readonly code: IngressStartErrorCode;
+  readonly detail: IngressStartErrorDetail;
+
+  constructor(code: IngressStartErrorCode, detail: IngressStartErrorDetail, message: string) {
+    super(message);
+    this.name = 'IngressStartError';
+    this.code = code;
+    this.detail = detail;
+  }
+}
+
+/** Injectable seams of one start. Tests pin `holderLookup` so a "port in use"
+ *  report never depends on the machine's live process table. */
+export interface IngressStartDeps {
+  holderLookup?: (port: number) => Promise<PortHolder | null>;
+}
+
+/** Errno classes that mean the OS itself refused the bind (a reserved Windows
+ *  port range, a privileged port) — distinct from "another process holds it". */
+const BIND_REFUSED_CODES = new Set(['EACCES', 'EPERM', 'EADDRNOTAVAIL']);
+
+function holderSuffix(holder: PortHolder | null): string {
+  if (!holder) return '';
+  return ` (pid ${holder.pid}${holder.name ? `, ${holder.name}` : ''})`;
+}
+
+/**
+ * Classify ONE bind failure. `EADDRINUSE` names the holder (best effort);
+ * refused errno classes carry the cause; anything else is a `start_failed` —
+ * a non-bind fault (a config or CA problem) must not masquerade as a busy
+ * port, or the retry supervisor would retry what only a save can fix.
+ */
+async function bindFailure(
+  err: unknown,
+  listener: IngressListenerId,
+  host: string,
+  port: number,
+  holderLookup?: IngressStartDeps['holderLookup'],
+  extra?: Partial<IngressStartErrorDetail>
+): Promise<IngressStartError> {
+  const cause = typeof (err as { code?: unknown })?.code === 'string' ? (err as { code: string }).code : undefined;
+  const raw = err instanceof Error ? err.message : String(err);
+  if (cause === 'EADDRINUSE') {
+    const holder = await (holderLookup ?? findPortHolder)(port).catch(() => null);
+    const holderFields = holder
+      ? { holderPid: holder.pid, ...(holder.name ? { holderName: holder.name } : {}) }
+      : {};
+    return new IngressStartError(
+      'port_in_use',
+      { listener, host, port, ...extra, ...holderFields },
+      `the ${listener} listener cannot bind ${host}:${port} — the port is already in use${holderSuffix(holder)}`
+    );
+  }
+  if (cause && BIND_REFUSED_CODES.has(cause)) {
+    return new IngressStartError(
+      'bind_refused',
+      { listener, host, port, cause, ...extra },
+      `the ${listener} listener cannot bind ${host}:${port} — the OS refused the bind (${cause})`
+    );
+  }
+  return new IngressStartError(
+    'start_failed',
+    { listener, host, port, ...extra },
+    `the ${listener} listener failed to start on ${host}:${port}: ${raw}`
+  );
+}
+
+/**
+ * One temporary bind on the endpoint the real listener will take. It binds the
+ * SAME host and port the real listener binds, so its verdict predicts the real
+ * bind faithfully — and it releases its socket before answering, so a passing
+ * probe holds nothing.
+ */
+function probeBind(
+  listener: IngressListenerId,
+  host: string,
+  port: number,
+  holderLookup?: IngressStartDeps['holderLookup']
+): Promise<IngressStartError | null> {
+  return new Promise((resolve) => {
+    // Refuse connections that land inside the probe window instead of letting
+    // them hold `srv.close()` open: active clients pointed at this port would
+    // otherwise hang the start indefinitely on the first accepted socket.
+    const srv = net.createServer((socket) => socket.destroy());
+    srv.once('error', (err) => {
+      resolve(bindFailure(err, listener, host, port, holderLookup));
+    });
+    srv.listen({ port, host }, () => {
+      srv.close(() => resolve(null));
+    });
+  });
+}
+
+export interface ProbedIngressEndpoints {
+  host: string;
+  port: number;
+  socksPort: number;
+}
+
+/**
+ * Bind-gate BOTH listeners BEFORE any real resource is created (ADR-0060
+ * revision 2026-12-19). A start whose port is already taken used to build the
+ * CA dir move, the access-log init and the gateway-chat services first and
+ * only then learn it cannot listen; the probe answers first, with the holder's
+ * identity, and creates nothing. `held` names endpoints this process already
+ * owns (a restart probes its NEW ports while the old listener is still up).
+ */
+export async function probeIngressPorts(
+  cfg: IngressProxyConfig,
+  deps: IngressStartDeps = {},
+  held: readonly { host: string; port: number }[] = []
+): Promise<ProbedIngressEndpoints> {
+  const host = cfg.host?.trim() || DEFAULT_INGRESS_PROXY_HOST;
+  const port = validPort(cfg.port) ? cfg.port : DEFAULT_INGRESS_PROXY_PORT;
+  const socksPort = resolveIngressSocksPort(cfg.socksPort, port);
+  const isHeld = (p: number) => held.some((h) => h.host === host && h.port === p);
+  if (!isHeld(port)) {
+    const httpFailure = await probeBind('http', host, port, deps.holderLookup);
+    if (httpFailure) throw httpFailure;
+  }
+  if (socksPort !== port && !isHeld(socksPort)) {
+    const socksFailure = await probeBind('socks5', host, socksPort, deps.holderLookup);
+    if (socksFailure) throw socksFailure;
+  }
+  return { host, port, socksPort };
+}
+
+/**
  * Start the inbound ingress proxy (HTTP_PROXY / HTTPS_PROXY server).
  * Enabled via config.yaml `ingressProxy.enabled`; defaults: port 4555,
  * loopback-only. The MITM CA lives in the machine-wide shared dir (see
  * `resolveCaDir`); the access log stays under this book-set's home.
+ *
+ * Throws `IngressStartError` on every failure path; `lifecycle.ts` is the
+ * caller that turns that into status, logs and retries.
  */
 export async function startIngressProxy(
   cfg: IngressProxyConfig,
-  orchestrator: PipelineOrchestrator
+  orchestrator: PipelineOrchestrator,
+  deps: IngressStartDeps = {}
 ): Promise<IngressProxyHandle> {
   const host = cfg.host?.trim() || DEFAULT_INGRESS_PROXY_HOST;
   // Bind gate BEFORE anything listens: the inbound proxy has no credential
   // (ADR-0008 §3), so only a literal loopback address is admissible.
   assertIngressProxyBindSafety(host);
+  // Bind-gate BOTH listeners before any resource exists: the probe answers a
+  // taken port with its holder and creates nothing.
+  await probeIngressPorts(cfg, deps);
   // Move the pre-rename state directory before ANY reader touches it. A failed
   // move keeps the legacy path serving (see data-dir.ts), so this is safe to
   // call unconditionally on every boot.
@@ -115,28 +263,38 @@ export async function startIngressProxy(
         'Every client trust store must carry this CA; set `intercept: claims` to decrypt only plugin-claimed hosts.'
     );
   }
-  const handle = await createIngressProxyServer({
-    port: cfg.port ?? DEFAULT_INGRESS_PROXY_PORT,
-    host,
-    caDir,
-    maxConnections: cfg.maxConnections,
-    rules: cfg.rules,
-    interceptPosture: cfg.intercept,
-    forward: cfg.forward,
-    // Hot-apply seam: rules / intercept re-read the runtime ref per
-    // request, so console saves need no restart.
-    liveIngressProxy: () => getRuntimeConfigRef()?.ingressProxy,
-    // The MITM Expect: 100-continue guard answers in the served surface's own
-    // envelope, so it needs the registry — passed in, not imported by server.ts
-    // (that import closes a load-time cycle; see IngressProxyDeps.detectSurface).
-    detectSurface,
-    intercept,
-    log: (m) => console.log(`[IngressProxy] ${m}`),
-  });
+  const port = validPort(cfg.port) ? cfg.port : DEFAULT_INGRESS_PROXY_PORT;
+  let handle: IngressProxyHandle;
+  try {
+    handle = await createIngressProxyServer({
+      port,
+      host,
+      caDir,
+      maxConnections: cfg.maxConnections,
+      rules: cfg.rules,
+      interceptPosture: cfg.intercept,
+      forward: cfg.forward,
+      // Hot-apply seam: rules / intercept re-read the runtime ref per
+      // request, so console saves need no restart.
+      liveIngressProxy: () => getRuntimeConfigRef()?.ingressProxy,
+      // The MITM Expect: 100-continue guard answers in the served surface's own
+      // envelope, so it needs the registry — passed in, not imported by server.ts
+      // (that import closes a load-time cycle; see IngressProxyDeps.detectSurface).
+      detectSurface,
+      intercept,
+      log: (m) => console.log(`[IngressProxy] ${m}`),
+    });
+  } catch (err) {
+    // The probe cannot close the race window (a port taken between probe and
+    // bind), and the server can fail for non-bind reasons too — both leave the
+    // same classified envelope for the caller. Nothing here owns a listener
+    // yet: createIngressProxyServer closed its inner listeners on failure.
+    throw await bindFailure(err, 'http', host, port, deps.holderLookup);
+  }
   // SOCKS5 inlet: raw TCP CONNECT + UDP ASSOCIATE over the SAME rule/egress
   // resolvers as the HTTP listener (system-proxy mode points the OS SOCKS
   // setting here; TUN hands captured UDP here). Loopback-only, no credential.
-  const socksPort = resolveIngressSocksPort(cfg.socksPort, cfg.port);
+  const socksPort = resolveIngressSocksPort(cfg.socksPort, port);
   let socksHandle;
   try {
     socksHandle = await createSocks5Server({
@@ -146,10 +304,15 @@ export async function startIngressProxy(
       log: (m) => console.log(`[IngressProxy] ${m}`),
     });
   } catch (err) {
+    // Both listeners live and die together (one policy point, one boot
+    // decision): the HTTP listener that DID bind is closed with the failure,
+    // and the report says so — a status that blames only the SOCKS port would
+    // hide that the HTTP ingress went down with it.
     await handle.close().catch(() => {});
-    throw new Error(
-      `SOCKS5 listener failed on ${host}:${socksPort}: ${err instanceof Error ? err.message : String(err)}`
-    );
+    throw await bindFailure(err, 'socks5', host, socksPort, deps.holderLookup, {
+      closedListener: 'http',
+      closedPort: handle.port,
+    });
   }
   const combined: IngressProxyHandle = {
     port: handle.port,

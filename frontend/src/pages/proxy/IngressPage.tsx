@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { ShieldCheck, Save, BookOpen, ChevronDown, ChevronLeft, ChevronRight, Plus, Trash2, RefreshCw, MonitorCog, Eraser, Copy, ArrowUp, ArrowDown, AlertTriangle, ScanSearch } from 'lucide-react';
-import { api, opencodeApi, type GatewayStatusResponse, type GlobalProxyStatus, type InterceptPosture, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
+import { api, opencodeApi, type GatewayStatusResponse, type GlobalProxyStatus, type InterceptPosture, type RuleEgress, type RuleIngress, type IngressProxyRule, type HostDecision, type RuleWarning, type CaMeta, type CaTrustResponse, type CaInventoryResponse, type CaInventoryStoreId, type CaRemoveHint, type CaStoreFailure, type ClaimSource, type ClaimHostOutcome } from '../../lib/api';
+import { ingressStartFailureText, ingressApplyPending } from '../../lib/ingress-status';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { Switch } from '../../components/Switch';
@@ -17,6 +18,9 @@ import { FONT_MONO_COLOR, SEC_TITLE } from '../../lib/pageStyle';
 import { Dialog } from '../../components/Dialog';
 import { ProviderLogo } from '../../components/ProviderLogo';
 import { ScrollTable, type ScrollTableColumn } from '../../components/ScrollTable';
+import { IngressFamilyNav, type IngressTab } from './IngressFamilyNav';
+import { IngressLogPage } from './IngressLogPage';
+import { IngressHostsPage } from './IngressHostsPage';
 
 /**
  * Proxy Access — the SETTINGS side of the inbound ingress proxy (HTTP_PROXY /
@@ -418,7 +422,27 @@ const stepCircle = (active: boolean): React.CSSProperties => ({
   flexShrink: 0,
 });
 
-export const IngressPage: React.FC = () => {
+/**
+ * Route guard for the inbound-proxy family: `/proxy/ingress` is settings,
+ * `/proxy/ingress/log` and `/proxy/ingress/hosts` are the other tabs, and any
+ * other segment normalizes to settings with `replace`.
+ */
+export const IngressRoute: React.FC = () => {
+  const { tab } = useParams();
+  if (tab === 'log' || tab === 'hosts') return <IngressPage tab={tab} />;
+  return <Navigate to="/proxy/ingress" replace />;
+};
+
+export const IngressPage: React.FC<{ tab?: IngressTab }> = ({ tab = 'settings' }) => (
+  <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+    <IngressFamilyNav tab={tab} />
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+      {tab === 'log' ? <IngressLogPage /> : tab === 'hosts' ? <IngressHostsPage /> : <IngressSettingsPage />}
+    </div>
+  </div>
+);
+
+const IngressSettingsPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [fp, setFp] = useState<IngressProxyShape | null>(null);
@@ -468,7 +492,7 @@ export const IngressPage: React.FC = () => {
   const deepView = new URLSearchParams(window.location.search).get('view');
   /** `/proxy/ingress?view=log` was the log tab of this page before it moved to
    *  its own route; saved links must keep resolving, so they redirect. */
-  if (deepView === 'log') return <Navigate to="/proxy/ingress-log" replace />;
+  if (deepView === 'log') return <Navigate to="/proxy/ingress/log" replace />;
   /** Current wizard step id */
   const [step, setStep] = useState(deepView === 'sys' ? '2' : '1');
   /** Client-routing sub-tab of wizard step 2: `env` = per-process proxy vars
@@ -527,6 +551,8 @@ export const IngressPage: React.FC = () => {
    *  band folds its own rows; the state deliberately survives close/reopen — a
    *  plugin the operator folded stays folded while they work the next one. */
   const [collapsedClaims, setCollapsedClaims] = useState<Record<string, boolean>>({});
+  /** Plugin id whose egress override is being written (one save at a time). */
+  const [claimEgressSaving, setClaimEgressSaving] = useState<string | null>(null);
   const toggleClaimGroup = (pluginId: string) =>
     setCollapsedClaims(prev => ({ ...prev, [pluginId]: !prev[pluginId] }));
   /** Picking a plugin — or clearing back to all — is a navigation act: the
@@ -538,6 +564,7 @@ export const IngressPage: React.FC = () => {
     setCollapsedClaims({});
   };
   const [tightening, setTightening] = useState(false);
+  const [applying, setApplying] = useState(false);
 
   /** The config AS LOADED — the diff baseline for boot-frozen fields. The live
    *  `fp` state already contains the operator's edits, so the restart-warning
@@ -691,10 +718,15 @@ export const IngressPage: React.FC = () => {
         },
       } as { ingressProxy: Record<string, unknown> };
       await api.saveConfig(next);
-      // Only enabled / port / host / caDir shape the listening socket and CA
-      // material — boot-frozen. Everything else on this page hot-applies
-      // (rules re-read the runtime ref per request), so the restart warning
-      // fires ONLY when a boot-frozen field actually changed.
+      // The saved section becomes the new diff baseline: the apply-pending
+      // chip compares the RUNTIME ports against what was SAVED, so a save
+      // followed by "Apply now" must not keep comparing against page load.
+      bootSnapshot.current = next.ingressProxy as IngressProxyShape;
+      // Only enabled / port / socksPort / host / caDir shape the listening
+      // socket and CA material. The save itself reconciles: a proxy that is
+      // not running starts NOW; a RUNNING listener keeps its ports until
+      // "Apply now" (the toast below says so) — no gateway restart involved
+      // on either path (ADR-0060 revision 2026-12-19).
       const boot = bootSnapshot.current;
       const saved = next.ingressProxy;
       const frozen = (v: unknown, fallback: unknown): unknown => (v === undefined || v === '' ? fallback : v);
@@ -713,6 +745,31 @@ export const IngressPage: React.FC = () => {
     }
   };
 
+  /** Retry / apply-now: hand the saved config to the listeners without a
+   *  gateway restart. A refusal (ports still taken) renders its reason; the
+   *  status poll picks up the new runtime state either way. */
+  const handleApplyNow = async () => {
+    setApplying(true);
+    try {
+      const r = await api.restartIngressProxy();
+      if (!r.ok) {
+        toast.error(t('ingressProxy.restartRefused', { message: r.message ?? r.code ?? '?' }));
+      } else if (r.ingressProxy?.running) {
+        toast.success(t('ingressProxy.restartDone', {
+          port: r.ingressProxy.port ?? '?',
+          socksPort: r.ingressProxy.socksPort ?? '?',
+        }));
+      } else {
+        toast.success(t('ingressProxy.restartStopped'));
+      }
+      api.getStatus().then(s => setStatus(s)).catch(() => {});
+    } catch (err: any) {
+      toast.error(t('common.failed') + err.message);
+    } finally {
+      setApplying(false);
+    }
+  };
+
   if (loading || !fp) {
     return <div style={{ color: 'var(--text-dim)' }}>Loading...</div>;
   }
@@ -727,11 +784,17 @@ export const IngressPage: React.FC = () => {
     { value: 'passthrough', label: t('ingressProxy.ingressPassthrough'), meta: t('ingressProxy.ruleDescIngressPassthrough') },
     { value: 'reject', label: t('ingressProxy.ingressReject'), meta: t('ingressProxy.ruleDescIngressReject') },
   ];
+  const egressOptions: ComboboxOption[] = [
+    { value: 'direct', label: t('ingressProxy.exitDirect'), meta: t('ingressProxy.ruleDescEgressDirect') },
+    { value: 'proxy', label: t('ingressProxy.exitProxy'), meta: t('ingressProxy.ruleDescEgressProxy') },
+    { value: 'auto', label: t('ingressProxy.exitAuto'), meta: t('ingressProxy.ruleDescEgressAuto') },
+  ];
   /** Translated label for a resolved exit (probe display) — RuleExit, not RuleIngress. */
   const exitLabel = (a: HostDecision['action']): string =>
     a === 'direct' ? t('ingressProxy.exitDirect')
       : a === 'proxy' ? t('ingressProxy.exitProxy')
-        : t('ingressProxy.exitReject');
+        : a === 'auto' ? t('ingressProxy.exitAuto')
+          : t('ingressProxy.exitReject');
   /** The ingress half of a decision, in the SAME words as the row's dropdown —
    *  the probe must not invent a second name for what the operator just picked. */
   const ingressLabel = (tunnel: boolean): string =>
@@ -806,6 +869,35 @@ export const IngressPage: React.FC = () => {
     if (o.action === 'reject') return t('ingressProxy.ingressReject');
     return ingressLabel(o.tunnel);
   };
+  /** Persist ONE plugin's operator egress override from its band header and
+   *  re-run the resolver preview right away, so the row cells (and the control
+   *  itself) show what the relay now does instead of waiting for the debounce.
+   *  Writes through the SAME plugin-config route the settings drawer uses — GET
+   *  first so the full-values PUT carries every sibling key — and the backend
+   *  guard still refuses `proxy` while the outbound proxy is off (the toast
+   *  shows that sentence and the control stays on its old value). */
+  const handleClaimEgressChange = async (pluginId: string, next: string) => {
+    const current = claimSources.find(s => s.pluginId === pluginId)?.operatorEgress ?? 'inherit';
+    if (claimEgressSaving || next === current) return;
+    setClaimEgressSaving(pluginId);
+    try {
+      const cfg = await opencodeApi.getPluginConfig(pluginId);
+      await opencodeApi.putPluginConfig(pluginId, { ...cfg.values, egress: next });
+      toast.success(t('ingressProxy.ruleClaimsEgressSaved'));
+      const host = probeHost.trim();
+      const r = await api.resolveIngressProxyRules({
+        host: host || undefined, rules: ruleRows, intercept: fp?.intercept,
+      });
+      setRuleWarnings(r.warnings);
+      setProbeDecision(r.decision);
+      setClaimedHosts(r.claimed ?? []);
+      setClaimSources(r.claimSources ?? []);
+    } catch (err: any) {
+      toast.error(t('common.failed') + (err?.message || err));
+    } finally {
+      setClaimEgressSaving(null);
+    }
+  };
   /** Client-side half of a claim: which /clients/proxy rows belong to this
    *  gateway package and whether any is hooked up. A gateway whose client is
    *  NOT hooked up still claims the host and still intercepts a connection
@@ -854,18 +946,25 @@ export const IngressPage: React.FC = () => {
 
   // ── status chip ──
   const fpStatus = status?.ingressProxy;
+  // `bootSnapshot` is the LAST SAVED section (updated by handleSave), so the
+  // hidden pending state — running on ports a previous config chose — compares
+  // the runtime against it, never against the page's unsaved draft.
+  const applyPending = fpStatus?.running ? ingressApplyPending(fpStatus, bootSnapshot.current) : null;
   let dotColor = 'var(--text-dim)';
   let statusText = t('ingressProxy.statusDisabled');
   if (fpStatus?.running) {
     // Running is a RUNTIME fact; `enabled` mirrors the saved config. Saved-off
-    // while still listening is a pending stop (the listener only exits with
-    // the next boot) — a plain green "running" next to an off switch reads as
-    // a contradiction.
+    // while still listening is a pending stop; saved ports that differ from
+    // the bound ones are a pending APPLY — both amber, both applied by the
+    // Apply-now button instead of a gateway restart (ADR-0060 2026-12-19).
     const host = fpStatus.host || DEFAULT_INGRESS_PROXY_HOST;
     const portLabel = String(fpStatus.port ?? port);
     if (fpStatus.enabled === false) {
       dotColor = 'var(--accent-amber)';
       statusText = t('ingressProxy.statusStopPending', { host, port: portLabel });
+    } else if (applyPending) {
+      dotColor = 'var(--accent-amber)';
+      statusText = t('ingressProxy.statusApplyPending', { bound: applyPending.bound, saved: applyPending.saved });
     } else {
       dotColor = 'var(--accent-emerald)';
       statusText = t('ingressProxy.statusRunning', {
@@ -876,11 +975,20 @@ export const IngressPage: React.FC = () => {
     }
   } else if (fpStatus?.error) {
     dotColor = '#f87171';
-    statusText = t('ingressProxy.statusError', { error: fpStatus.error });
+    statusText = ingressStartFailureText(fpStatus, t);
   } else if (fpStatus?.enabled ?? (fp.enabled ?? false)) {
     dotColor = 'var(--accent-amber)';
     statusText = t('ingressProxy.statusRestartPending');
   }
+  // One lifecycle button: retry after a failed start, apply after editing a
+  // listener-shaping field. The backend route decides — and while the new
+  // ports are not bindable it refuses WITHOUT stopping the working listeners.
+  const lifecycleActionable =
+    !!fpStatus?.error ||
+    applyPending !== null ||
+    (fpStatus?.running && fpStatus.enabled === false) ||
+    (!fpStatus?.running && (fpStatus?.enabled ?? (fp.enabled ?? false)));
+  const lifecycleLabel = fpStatus?.error ? t('ingressProxy.retryBtn') : t('ingressProxy.applyBtn');
 
   // ── help wizard steps (content only — configuration lives in the card above) ──
   // Wizard steps (display order — the i18n key numbers are historical: the old
@@ -1324,23 +1432,38 @@ export const IngressPage: React.FC = () => {
               </div>
               {/* Live runtime status — pinned to the fixed header so it stays in
                   view while the body scrolls instead of floating above card 1. */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
-                <span
-                  style={{
-                    width: '8px',
-                    height: '8px',
-                    borderRadius: '50%',
-                    background: dotColor,
-                    boxShadow: dotColor !== 'var(--text-dim)' ? `0 0 8px ${dotColor}` : undefined,
-                    flexShrink: 0,
-                  }}
-                />
-                <span>{statusText}</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>
+                  <span
+                    style={{
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '50%',
+                      background: dotColor,
+                      boxShadow: dotColor !== 'var(--text-dim)' ? `0 0 8px ${dotColor}` : undefined,
+                      flexShrink: 0,
+                    }}
+                  />
+                  <span>{statusText}</span>
+                </div>
+                {/* The ONE standing hint a port-in-use failure owes: two OCR
+                    book-sets on one machine collide exactly here. */}
+                {fpStatus?.running === false && fpStatus?.errorCode === 'port_in_use' && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                    {t('ingressProxy.failPortInUseHint')}
+                  </div>
+                )}
               </div>
             </div>
             {/* Secondary actions sit beside the title so Save stays the one
                 primary action alone on the right. */}
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+              {lifecycleActionable && (
+                <button className="btn btn-sm" style={{ gap: '6px' }} onClick={handleApplyNow} disabled={applying}>
+                  <RefreshCw size={13} style={applying ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                  <span>{lifecycleLabel}</span>
+                </button>
+              )}
               <button className="btn btn-sm" style={{ gap: '6px' }} onClick={() => { setStep('1'); setWizardOpen(true); }}>
                 <BookOpen size={13} />
                 <span>{t('ingressProxy.helpTitle')}</span>
@@ -1592,38 +1715,27 @@ export const IngressPage: React.FC = () => {
                           onChange={v => {
                             const next = [...ruleRows];
                             // A reject row never sends bytes anywhere, so its
-                            // egress is pinned to direct (the toggle greys out).
+                            // egress is pinned to direct (the picker greys out).
                             next[idx] = { ...next[idx], ingress: v as RuleIngress, egress: v === 'reject' ? 'direct' : next[idx].egress };
                             setRuleRows(next);
                           }}
                           options={ingressOptions}
                         />
                       </div>
-                      <label
-                        title={row.egress === 'proxy' ? t('ingressProxy.ruleDescEgressProxy') : t('ingressProxy.ruleDescEgressDirect')}
-                        className="ingress-cell-egress"
-                        style={{
-                          display: 'inline-flex', alignItems: 'center', gap: '8px',
-                          fontSize: 'var(--text-xs)', whiteSpace: 'nowrap',
-                          color: row.ingress === 'reject' ? 'var(--text-dim)' : 'var(--text-muted)',
-                          cursor: row.ingress === 'reject' ? 'not-allowed' : 'pointer',
-                        }}
-                      >
-                        {/* The switch IS the row's egress field, and its text
-                            reads in the same two words the probe uses. */}
-                        <span>{row.egress === 'proxy' ? t('ingressProxy.exitProxy') : t('ingressProxy.exitDirect')}</span>
-                        <Switch
-                          size="sm"
-                          checked={row.egress === 'proxy'}
+                      <div className="ingress-cell-egress">
+                        <Combobox
+                          value={row.egress}
+                          hideMetaInTrigger
+                          hoverMetaOnly
                           disabled={row.ingress === 'reject'}
-                          ariaLabel={t('ingressProxy.ruleColEgress')}
                           onChange={v => {
                             const next = [...ruleRows];
-                            next[idx] = { ...next[idx], egress: v ? 'proxy' : 'direct' };
+                            next[idx] = { ...next[idx], egress: v as RuleEgress };
                             setRuleRows(next);
                           }}
+                          options={egressOptions}
                         />
-                      </label>
+                      </div>
                       <div className="ingress-cell-actions">
                         <button
                           className="btn btn-sm"
@@ -1671,7 +1783,7 @@ export const IngressPage: React.FC = () => {
             <button
               className="btn btn-sm"
               style={{ alignSelf: 'flex-start', gap: '6px', marginTop: ruleRows.length > 0 ? '10px' : 0 }}
-              onClick={() => setRuleRows(insertRule(ruleRows, (c) => ({ match: '', ingress: 'intercept', egress: c?.egress ?? 'direct' })))}
+              onClick={() => setRuleRows(insertRule(ruleRows, (c) => ({ match: '', ingress: 'intercept', egress: c?.egress ?? 'auto' })))}
             >
               <Plus size={14} />
               <span>{t('ingressProxy.ruleAdd')}</span>
@@ -1966,9 +2078,11 @@ export const IngressPage: React.FC = () => {
               narrow window; below it the body scrolls sideways instead. */}
           <ScrollTable columns={claimColumns} maxHeight={420} minWidth={640} empty={t('ingressProxy.ruleClaimsEmpty')}>
             {/* One collapsible band per plugin, then that plugin's host rows.
-                The band is a colSpan row (ScrollTable's column measurement skips
-                it and reads the tracks off the first host row below), and each
-                band folds only its own rows — a plugin folded stays folded. */}
+                The band's label cell spans the leading columns and the picker
+                sits in the egress column's own track; its cell count stays
+                below the column count, so ScrollTable's column measurement
+                skips it and reads the tracks off the first host row below.
+                Each band folds only its own rows — a plugin folded stays folded. */}
             {visibleClaimSources.map(src => {
               const notAttached = claimNotAttached(src);
               const collapsed = collapsedClaims[src.pluginId] === true;
@@ -1993,7 +2107,7 @@ export const IngressPage: React.FC = () => {
                       }
                     }}
                   >
-                    <td colSpan={claimColumns.length} style={{ padding: '6px 10px', borderTop: '1px solid var(--divider)' }}>
+                    <td colSpan={claimColumns.length - 1} style={{ padding: '6px 10px', borderTop: '1px solid var(--divider)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                         <ChevronDown
                           size={13}
@@ -2012,6 +2126,50 @@ export const IngressPage: React.FC = () => {
                           {t('ingressProxy.ruleClaimsGroupHosts', { n: String(src.hosts.length) })}
                         </span>
                       </div>
+                    </td>
+                    {/* The picker sits in the egress column's OWN track (not pushed
+                        to the row's far edge), so it lines up with the header and
+                        the resolved cells below it. */}
+                    <td style={{ padding: '6px 4px', borderTop: '1px solid var(--divider)', verticalAlign: 'middle' }}>
+                      {src.operatorEgress !== undefined && (
+                        /* Per-plugin override right where its hosts are listed
+                           (ADR-0018 Revision 8) — the SAME plugin-level `egress`
+                           field the settings drawer edits. A ghost value picker,
+                           not a standing 3-segment switch: every expanded band
+                           shows only its current choice, and the three options
+                           open on demand, so a stack of bands stays quiet. The
+                           wrapper stops click/keydown bubbling so changing it
+                           never folds the band. */
+                        <span
+                          onClick={e => e.stopPropagation()}
+                          onKeyDown={e => e.stopPropagation()}
+                        >
+                          <Combobox
+                            variant="ghost"
+                            value={src.operatorEgress}
+                            onChange={v => void handleClaimEgressChange(src.pluginId, v)}
+                            disabled={claimEgressSaving !== null}
+                            options={[
+                              {
+                                value: 'inherit',
+                                label: t('ingressProxy.ruleClaimsEgressInherit'),
+                                tip: src.operatorEgress === 'inherit' ? t('ingressProxy.ruleClaimsEgressControlTip') : undefined,
+                              },
+                              {
+                                value: 'direct',
+                                label: t('ingressProxy.exitDirect'),
+                                tip: src.operatorEgress === 'direct' ? t('ingressProxy.ruleClaimsEgressControlTip') : undefined,
+                              },
+                              {
+                                value: 'proxy',
+                                label: t('ingressProxy.exitProxy'),
+                                tip: src.operatorEgress === 'proxy' ? t('ingressProxy.ruleClaimsEgressControlTip') : undefined,
+                              },
+                            ]}
+                            style={{ width: 'auto', maxWidth: '100%', padding: '2px 4px', fontSize: 'var(--text-xs)' }}
+                          />
+                        </span>
+                      )}
                     </td>
                   </tr>
                   {!collapsed && src.hosts.map((host, i) => {
@@ -2091,12 +2249,11 @@ export const IngressPage: React.FC = () => {
               );
             })}
           </ScrollTable>
-          {/* There is deliberately NO egress control in this dialog. Over a
-              claimed host the claim owns the egress (ADR-0018 Revision 5), so the
-              operator's switch lives with the plugin it speaks for — the
-              settings drawer — and this table is the read-only answer to "what
-              does that mean for each of my hosts?" The plugin picker above only
-              narrows that answer; it writes nothing. */}
+          {/* The egress switch lives on each plugin band, never in a rule row:
+              a claimed host's exit belongs to the claim (ADR-0018 Revision 5),
+              and the band's switch writes the SAME plugin-level `egress` field
+              the settings drawer edits (Revision 8). Host rows stay read-only —
+              they are the resolved answer, not a second config plane. */}
           {claimSources.length > 0 && (
             <div style={{ marginTop: '12px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
               {t('ingressProxy.ruleClaimsEgressDrawerHint')}

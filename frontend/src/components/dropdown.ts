@@ -73,3 +73,26 @@ export const dropdownOptionStyle: React.CSSProperties = {
   // Windows), which looks unlike the rest of the UI. Same stack as the .input rule.
   fontFamily: FONT_MONO,
 };
+
+/**
+ * The one status chip a dropdown row may carry at its right edge (a model-ref
+ * kind, a "preset" mark). Shared so Combobox and SuggestInput cannot drift.
+ * `alignSelf: center` because a two-line row top-aligns its lines and the chip
+ * belongs on the row's middle, not on either line.
+ */
+export function dropdownBadgeStyle(color?: string): React.CSSProperties {
+  const tint = color || 'var(--text-dim)';
+  return {
+    fontSize: 'var(--text-2xs)',
+    fontWeight: 'var(--font-bold)',
+    textTransform: 'uppercase',
+    letterSpacing: 'var(--tracking-wide)',
+    lineHeight: 'var(--leading-snug)',
+    padding: '0 6px',
+    borderRadius: 999,
+    flexShrink: 0,
+    alignSelf: 'center',
+    color: tint,
+    border: `1px solid color-mix(in srgb, ${tint} 45%, transparent)`,
+  };
+}

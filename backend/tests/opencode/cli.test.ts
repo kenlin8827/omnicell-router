@@ -18,7 +18,7 @@ import { getOcrHomeDir, getRestartStatusFilePath } from '../../src/cli/paths.js'
 import { OpenCodeClientAdapter } from '../../src/cli/clients/opencode.js';
 import { listOpenCodeAgents, listOpenCodeAgentsLive } from '../../src/opencode/agents.js';
 import { ClaudeClientAdapter } from '../../src/cli/clients/claude.js';
-import { CodexClientAdapter, type CodexStockModel } from '../../src/cli/clients/codex.js';
+import { CodexClientAdapter } from '../../src/cli/clients/codex.js';
 import { setupClient, getClientAdapter } from '../../src/cli/clients/index.js';
 import { retiredClientHint } from '../../src/cli/clients/reserved.js';
 import { PiClientAdapter } from '../../src/cli/clients/pi.js';
@@ -446,7 +446,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(restored.env.SOME_KEY).toBe('test');
   });
 
-  it('Codex adapter writes openai_base_url + merged catalog + auth, strips legacy provider, and reverts', async () => {
+  it('Codex adapter writes the native BYOK provider, leaves auth.json and sibling providers alone, and reverts', async () => {
     const configPath = path.join(tmpDir, 'config.toml');
     const authPath = path.join(tmpDir, 'auth.json');
     fs.writeFileSync(
@@ -458,18 +458,17 @@ describe('CLI Client Setup & Teardown Adapters', () => {
         '[mcp_servers.example]',
         'command = "echo"',
         '',
-        '[model_providers.omnicell-router]',
-        'name = "OmniCellRouter"',
-        'base_url = "http://127.0.0.1:9999/v1"',
+        '[model_providers.other]',
+        'name = "Other"',
+        'base_url = "https://other.example/v1"',
         '',
       ].join('\n'),
     );
-    fs.writeFileSync(authPath, JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'tok' } }, null, 2));
+    const authBefore = JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'tok' } }, null, 2);
+    fs.writeFileSync(authPath, authBefore);
 
     const adapter = new CodexClientAdapter();
     adapter.getConfigPath = () => configPath;
-    // Empty stock: assert OCR-only order; a later case covers OCR+stock merge.
-    adapter.stockCatalogLoader = () => [];
 
     let status = await adapter.getStatus();
     expect(status.hooked).toBe(false);
@@ -486,16 +485,29 @@ describe('CLI Client Setup & Teardown Adapters', () => {
 
     status = await adapter.getStatus();
     expect(status.hooked).toBe(true);
+    expect(status.details).toContain('model_providers.omnicell-router');
     expect(status.modelSlots[0].value).toBe('pro');
     expect(status.extraModels?.sort()).toEqual(['gpt-4o', 'prov/thinker']);
 
     const updated = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
-    expect(updated.openai_base_url).toBe('http://127.0.0.1:4000/v1');
     expect(updated.model).toBe('pro');
-    expect(updated.model_provider).toBe('openai');
-    expect(updated.model_providers).toBeUndefined();
+    expect(updated.model_provider).toBe('omnicell-router');
+    expect(updated.openai_base_url).toBeUndefined();
+    expect(updated._ocr_previous_openai_base_url).toBeUndefined();
+    const providers = updated.model_providers as TOML.JsonMap;
+    expect(providers.other).toEqual({ name: 'Other', base_url: 'https://other.example/v1' });
+    expect(providers['omnicell-router']).toEqual({
+      name: 'OmniCellRouter',
+      base_url: 'http://127.0.0.1:4000/v1',
+      wire_api: 'responses',
+      experimental_bearer_token: 'sk-test',
+    });
     // User tables survive the round-trip.
     expect((updated.mcp_servers as TOML.JsonMap).example).toBeTruthy();
+
+    // auth.json is untouched and no backup is minted for it.
+    expect(fs.readFileSync(authPath, 'utf8')).toBe(authBefore);
+    expect(fs.existsSync(`${authPath}.bak.ocr`)).toBe(false);
 
     const catalogPath = path.join(tmpDir, 'omnicell-router-models.json');
     expect(fs.existsSync(catalogPath)).toBe(true);
@@ -509,11 +521,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(fs.existsSync(gptProfile)).toBe(true);
     const thinkerBody = TOML.parse(fs.readFileSync(thinkerProfile, 'utf8')) as TOML.JsonMap;
     expect(thinkerBody.model).toBe('prov/thinker');
-    expect(thinkerBody.model_provider).toBe('openai');
-
-    const auth = JSON.parse(fs.readFileSync(authPath, 'utf8')) as Record<string, unknown>;
-    expect(auth.OPENAI_API_KEY).toBe('sk-test');
-    expect(auth.auth_mode).toBe('apikey');
+    expect(thinkerBody.model_provider).toBe('omnicell-router');
 
     const teardownRes = await adapter.teardown();
     expect(teardownRes.success).toBe(true);
@@ -526,10 +534,69 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(restored.model).toBe('gpt-5');
     expect(restored.model_provider).toBe('openai');
     expect(restored.model_catalog_json).toBeUndefined();
+    expect(restored.model_providers).toEqual({ other: { name: 'Other', base_url: 'https://other.example/v1' } });
     expect(fs.existsSync(catalogPath)).toBe(false);
     expect(fs.existsSync(thinkerProfile)).toBe(false);
     expect(fs.existsSync(gptProfile)).toBe(false);
+    expect(fs.readFileSync(authPath, 'utf8')).toBe(authBefore);
+  });
+
+  it('Codex setup migrates a legacy built-in-openai hook to the BYOK provider and restores auth.json', async () => {
+    const configPath = path.join(tmpDir, 'codex-migrate.toml');
+    const authPath = path.join(tmpDir, 'auth.json');
+    const pristine = ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n');
+    fs.writeFileSync(`${configPath}.bak.ocr`, pristine);
+    fs.writeFileSync(
+      configPath,
+      [
+        'model = "pro"',
+        'model_provider = "openai"',
+        'openai_base_url = "http://127.0.0.1:4000/v1"',
+        '_ocr_previous_openai_base_url = "https://my-openai.example/v1"',
+        `model_catalog_json = "${path.join(tmpDir, 'omnicell-router-models.json').replace(/\\/g, '/')}"`,
+        '',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      `${authPath}.bak.ocr`,
+      JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: 'tok' } }, null, 2),
+    );
+    fs.writeFileSync(authPath, JSON.stringify({ auth_mode: 'apikey', OPENAI_API_KEY: 'sk-old' }, null, 2));
+
+    const adapter = new CodexClientAdapter();
+    adapter.getConfigPath = () => configPath;
+
+    const before = await adapter.getStatus();
+    expect(before.hooked).toBe(true);
+    expect(before.details).toContain('legacy');
+
+    const res = await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'sk-test', virtualModels: [] });
+    expect(res.success).toBe(true);
+
+    const data = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
+    expect(data.model_provider).toBe('omnicell-router');
+    expect(data.openai_base_url).toBe('https://my-openai.example/v1');
+    expect(data._ocr_previous_openai_base_url).toBeUndefined();
+    expect((data.model_providers as TOML.JsonMap)['omnicell-router']).toEqual({
+      name: 'OmniCellRouter',
+      base_url: 'http://127.0.0.1:4000/v1',
+      wire_api: 'responses',
+      experimental_bearer_token: 'sk-test',
+    });
+
+    // The legacy hook clobbered auth.json; setup puts the ChatGPT snapshot back.
     expect(JSON.parse(fs.readFileSync(authPath, 'utf8')).auth_mode).toBe('chatgpt');
+    expect(fs.existsSync(`${authPath}.bak.ocr`)).toBe(false);
+
+    const status = await adapter.getStatus();
+    expect(status.hooked).toBe(true);
+    expect(status.details).toContain('model_providers.omnicell-router');
+
+    expect((await adapter.teardown()).success).toBe(true);
+    const restored = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
+    expect(restored.model).toBe('gpt-5');
+    expect(restored.model_provider).toBe('openai');
+    expect(restored.model_providers).toBeUndefined();
   });
 
   it('Codex follow-mode setup writes virtual tier profiles and keeps them out of the extras echo', async () => {
@@ -538,7 +605,6 @@ describe('CLI Client Setup & Teardown Adapters', () => {
 
     const adapter = new CodexClientAdapter();
     adapter.getConfigPath = () => configPath;
-    adapter.stockCatalogLoader = () => [];
 
     await adapter.setup({
       port: 4000,
@@ -575,7 +641,6 @@ describe('CLI Client Setup & Teardown Adapters', () => {
 
     const adapter = new CodexClientAdapter();
     adapter.getConfigPath = () => configPath;
-    adapter.stockCatalogLoader = () => [];
 
     await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'sk-test', virtualModels: [] });
     // The second setup re-backs-up the ALREADY-HOOKED config — teardown must
@@ -590,8 +655,9 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     const restored = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
     expect(restored.openai_base_url).toBeUndefined();
     expect(restored.model_catalog_json).toBeUndefined();
+    expect(restored.model_providers).toBeUndefined();
     // First-snapshot backup is kept across re-setup, so restore brings the
-    // pre-hook pins back; strip clears our openai_base_url if it survived.
+    // pre-hook pins back; strip clears our provider block if it survived.
     expect(restored.model).toBe('gpt-5');
     expect(restored.model_provider).toBe('openai');
   });
@@ -619,80 +685,14 @@ describe('CLI Client Setup & Teardown Adapters', () => {
 
     const adapter = new CodexClientAdapter();
     adapter.getConfigPath = () => configPath;
-    adapter.stockCatalogLoader = () => [];
 
     const res = await adapter.setup({ port: 4000, models: { main: 'auto' }, apiKey: 'sk-test', virtualModels: [] });
     expect(res.success).toBe(true);
     const data = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
     expect(data.profile).toBeUndefined();
     expect(data.profiles).toBeUndefined();
-    expect(data.openai_base_url).toBe('http://127.0.0.1:4000/v1');
-  });
-
-  const fixtureStockCatalog = (): CodexStockModel[] => [
-    {
-      slug: 'gpt-5.4',
-      display_name: 'GPT-5.4',
-      visibility: 'list',
-      hidden: false,
-      supported_in_api: true,
-      priority: 0,
-      base_instructions: 'fixture',
-    },
-    {
-      slug: 'gpt-5.3-codex',
-      display_name: 'GPT-5.3-Codex',
-      visibility: 'list',
-      hidden: false,
-      supported_in_api: true,
-      priority: 1,
-      base_instructions: 'fixture',
-    },
-    {
-      slug: 'o3',
-      display_name: 'o3',
-      visibility: 'list',
-      hidden: false,
-      supported_in_api: true,
-      priority: 2,
-      base_instructions: 'fixture',
-    },
-  ];
-
-  it('Codex catalog keeps stock OpenAI entries after the OCR selection', async () => {
-    const configPath = path.join(tmpDir, 'codex-stock.toml');
-    fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
-
-    const adapter = new CodexClientAdapter();
-    adapter.getConfigPath = () => configPath;
-    adapter.stockCatalogLoader = fixtureStockCatalog;
-
-    await adapter.setup({
-      port: 4000,
-      models: { main: 'pro' },
-      apiKey: 'sk-test',
-      extraModels: ['gpt-4o'],
-      virtualModels: ['pro'],
-    });
-
-    const catalog = JSON.parse(
-      fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8'),
-    ) as { models: Array<{ slug: string }> };
-    // OCR block first, then remaining stock (gpt-4o is OCR-only, not stock).
-    expect(catalog.models.map((m) => m.slug)).toEqual([
-      'pro',
-      'gpt-4o',
-      'gpt-5.4',
-      'gpt-5.3-codex',
-      'o3',
-    ]);
-    const data = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
-    expect(data.openai_base_url).toBe('http://127.0.0.1:4000/v1');
-    expect(data.model_provider).toBe('openai');
-    // Status extras are the OCR pick only — stock catalog rows must not echo
-    // as if the operator selected every OpenAI slug in "自定义".
-    const status = await adapter.getStatus();
-    expect(status.extraModels?.sort()).toEqual(['gpt-4o']);
+    expect(data.model_provider).toBe('omnicell-router');
+    expect((data.model_providers as TOML.JsonMap)['omnicell-router']).toBeTruthy();
   });
 
   it('Codex catalog writes schema-valid types, because one wrong field voids the whole file', async () => {
@@ -707,7 +707,6 @@ describe('CLI Client Setup & Teardown Adapters', () => {
 
     const adapter = new CodexClientAdapter();
     adapter.getConfigPath = () => configPath;
-    adapter.stockCatalogLoader = fixtureStockCatalog;
 
     await adapter.setup({
       port: 4000,
@@ -743,13 +742,12 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(JSON.parse(JSON.stringify(entry))).toEqual(entry);
   });
 
-  it('Codex teardown after double-setup restore-then-strips openai_base_url', async () => {
+  it('Codex teardown after double-setup strips the provider block', async () => {
     const configPath = path.join(tmpDir, 'codex-double-url.toml');
     fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
 
     const adapter = new CodexClientAdapter();
     adapter.getConfigPath = () => configPath;
-    adapter.stockCatalogLoader = fixtureStockCatalog;
 
     await adapter.setup({
       port: 4000,
@@ -769,6 +767,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     const restored = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
     expect(restored.openai_base_url).toBeUndefined();
     expect(restored.model_catalog_json).toBeUndefined();
+    expect(restored.model_providers).toBeUndefined();
     expect(restored.model).toBe('gpt-5');
     expect(restored.model_provider).toBe('openai');
   });

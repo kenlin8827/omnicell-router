@@ -1363,7 +1363,7 @@ const TrafficLogCard: React.FC = () => {
   );
 };
 
-/** The page IS the card: the log is the whole surface, no tab bar above it. */
+/** Tab body of the inbound-proxy family: the log fills the family strip's content zone. */
 export const IngressLogPage: React.FC = () => (
   <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <TrafficLogCard />

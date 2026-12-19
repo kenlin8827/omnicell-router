@@ -44,7 +44,7 @@ omnicell-router/
 │   │   ├── cli/                         # CLI entry points, subcommands, client synchronizers
 │   │   ├── compression/                 # Token Saver (rtk, headroom sidecar, caveman prompts)
 │   │   ├── config/                      # YAML config schema, env loader, hot-reloading
-│   │   ├── egress-proxy/                # Outbound Clash core (binary, subscriptions, nodes, PAC)
+│   │   ├── egress-proxy/                # Outbound proxy core (mihomo; binary, subscriptions, nodes, PAC)
 │   │   ├── ingress-proxy/               # Inbound MITM proxy engine & dynamic CA certificate
 │   │   ├── metrics/                     # FinOps cost calculations, token accounting
 │   │   ├── observability/               # Failure events ring buffer & SQLite ledger (ADR-0013)

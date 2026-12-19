@@ -1,0 +1,335 @@
+/** Shared types, constants and small presentational helpers for the proxy core panel. */
+import React from 'react';
+import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
+import { BrandIcon } from '../../../components/BrandIcons';
+import { InfoTip } from '../../../components/InfoTip';
+import { ProviderLogo } from '../../../components/ProviderLogo';
+import { logoPlateStyle } from '../../../lib/logo-plate';
+import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
+import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoNodeSource, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
+import { delayColor } from '../../../lib/delay';
+import { useI18n } from '../../../i18n/I18nContext';
+
+export type ProxyMode = 'manual' | 'mihomo';
+export type Tab = 'dashboard' | 'general' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
+
+export const MIHOMO_EGRESS_PATH = '/proxy/egress';
+
+/** Proxy core sections live under `/proxy/egress/mihomo/<section>`, so the URL
+ *  names which surface owns the section while staying under the one outbound
+ *  page. `/proxy/egress/clash/<section>` is the retired spelling: parsed here so
+ *  EgressPage can redirect it to the canonical address. */
+export const MIHOMO_SECTION_PATH = `${MIHOMO_EGRESS_PATH}/mihomo`;
+
+export const isMihomoTab = (value: string | undefined): value is Tab =>
+  value === 'dashboard' || value === 'general' || value === 'subscriptions'
+  || value === 'nodes' || value === 'rules' || value === 'dns' || value === 'logs';
+
+export const mihomoTabPath = (tab: Tab): string => `${MIHOMO_SECTION_PATH}/${tab}`;
+
+export type EgressRoute =
+  | { kind: 'root' }
+  | { kind: 'mihomo'; tab: Tab; legacy?: boolean; openTest?: boolean }
+  | { kind: 'invalid' };
+
+/** Parse the `*` splat below `/proxy/egress`. Only the bare page and an explicit
+ *  `/mihomo/<valid section>` are canonical; the retired `/clash/<valid section>`
+ *  spelling resolves to the same tab flagged `legacy` so EgressPage rewrites
+ *  the address. The retired `test` section (endpoint probe now a dialog on the
+ *  nodes page) lands on nodes flagged `openTest` so old links still open it.
+ *  Everything else is normalized by EgressPage (`root` in manual mode, dashboard
+ *  in proxy core mode). */
+export const parseEgressRoute = (splat: string | undefined): EgressRoute => {
+  const segments = (splat ?? '').split('/').filter(Boolean);
+  if (segments.length === 0) return { kind: 'root' };
+  if (segments.length === 2 && (segments[0] === 'mihomo' || segments[0] === 'clash')) {
+    if (segments[1] === 'test') return { kind: 'mihomo', tab: 'nodes', legacy: true, openTest: true };
+    if (isMihomoTab(segments[1])) return { kind: 'mihomo', tab: segments[1], legacy: segments[0] === 'clash' };
+  }
+  return { kind: 'invalid' };
+};
+
+/** Which route an endpoint probe takes: through a proxy core node, or the
+ *  machine's own egress (the OS system proxy when set, direct otherwise). */
+export type ProbeRoute = 'tunnel' | 'machine';
+
+/** One connectivity-check outcome, keyed by `<route>|<url>` in `urlProbes` so
+ *  switching routes never erases the other route's answer. `via`/`proxy` say how
+ *  the machine route left this box: directly, or through the OS system proxy. */
+export type UrlProbe = { state: 'testing' | 'ok' | 'fail'; ms?: number; node?: string; via?: 'direct' | 'system-proxy'; proxy?: string; error?: string };
+
+/** Rule types the renderer can evaluate. GEOIP / GEOSITE need the geo
+ *  databases the proxy core panel downloads (the backend refuses to save or
+ *  start a geo-rule list without them). The backend drops anything outside
+ *  this list, so the editor must not offer it either. */
+export const RULE_TYPE_OPTIONS: { value: string; label: string }[] = [
+  { value: 'DOMAIN', label: 'DOMAIN' },
+  { value: 'DOMAIN-SUFFIX', label: 'DOMAIN-SUFFIX' },
+  { value: 'DOMAIN-KEYWORD', label: 'DOMAIN-KEYWORD' },
+  { value: 'IP-CIDR', label: 'IP-CIDR' },
+  { value: 'IP-CIDR6', label: 'IP-CIDR6' },
+  { value: 'GEOIP', label: 'GEOIP' },
+  { value: 'GEOSITE', label: 'GEOSITE' },
+  { value: 'DST-PORT', label: 'DST-PORT' },
+  { value: 'SRC-PORT', label: 'SRC-PORT' },
+  { value: 'PROCESS-NAME', label: 'PROCESS-NAME' },
+  { value: 'PROCESS-PATH', label: 'PROCESS-PATH' },
+];
+
+export const RULE_TARGET_OPTIONS: { value: string; label: string }[] = [
+  { value: 'PROXY', label: 'PROXY' },
+  { value: 'DIRECT', label: 'DIRECT' },
+  { value: 'REJECT', label: 'REJECT' },
+];
+
+/** Payload syntax differs per type; an example beats an empty box. */
+export const RULE_PAYLOADS: Record<string, string> = {
+  DOMAIN: 'example.com',
+  'DOMAIN-SUFFIX': 'example.com',
+  'DOMAIN-KEYWORD': 'google',
+  'IP-CIDR': '192.168.0.0/16',
+  'IP-CIDR6': '2001:db8::/32',
+  GEOIP: 'CN',
+  GEOSITE: 'cn',
+  'DST-PORT': '443',
+  'SRC-PORT': '1024-65535',
+  'PROCESS-NAME': 'chrome.exe',
+  'PROCESS-PATH': 'C:/Apps/app.exe',
+};
+
+export interface ProxyShape {
+  enabled?: boolean;
+  mode?: ProxyMode;
+  url?: string;
+  includes?: string[];
+  excludes?: string[];
+  mihomo?: {
+    /** Derived by the backend from `proxy.mode`; read-only here. */
+    enabled?: boolean;
+    /** Whether the core should be RUNNING — orthogonal to `mode`. Tri-state:
+     *  absent = follow the mode (pre-split behaviour). */
+    autoStart?: boolean;
+    binaryPath?: string;
+    mixedPort?: number;
+    controllerPort?: number;
+    controllerSecret?: string;
+    subscriptions?: MihomoSubscription[];
+    selectedGroup?: string;
+    selectedNodes?: Record<string, string>;
+    routingMode?: MihomoRoutingMode;
+    groupType?: MihomoGroupType;
+    groupInterval?: number;
+    groupTolerance?: number;
+    /** Health-check / delay-test URL; absent = the factory default. */
+    testUrl?: string;
+    /** Operator-authored rules, rendered ahead of the final MATCH. */
+    rules?: MihomoCustomRule[];
+    /** Hand-authored nodes written into the generated config (ADR-0022). */
+    manualNodes?: MihomoManualNode[];
+    /** Upstream DNS + leak policy written into the generated config. */
+    dns?: {
+      viaProxy?: boolean;
+      nameservers?: string[];
+    };
+  };
+}
+
+export const fieldLabel: React.CSSProperties = {
+  fontSize: 'var(--text-xs)',
+  color: 'var(--text-dim)',
+  marginBottom: '4px',
+  display: 'block',
+};
+
+/** The custom-rule row grid, shared by its header and its edit rows so the two
+ *  never drift apart. `minmax(0, 1fr)` — not `1fr` — for the payload cell: an
+ *  `<input>` carries a browser min-width (~20 characters), which cannot shrink
+ *  and used to push the move/delete buttons past the card's right edge. The
+ *  action cell is `auto` so the three buttons always fit their own track. */
+/** Filter value that groups every row without a provenance label. */
+// The rules cards own their vertical rhythm: every child shares one centre line and
+// the parent's flex gap supplies the space below the header, so `.card-header`'s
+// own 12px trail (meant for cards whose body is not a flex column) is dropped.
+// Every cell carries the head's own horizontal padding: the head row is a separate
+// table, so a body cell without it shifts its content 10px away from the label above.
+export const RULE_CELL: React.CSSProperties = { padding: '6px 10px' };
+
+export const RULES_CARD_HEADER: React.CSSProperties = {
+  marginBottom: 0,
+  minHeight: 32,
+  alignItems: 'center',
+};
+export const MANUAL_RULE_SOURCE = '__manual__';
+export const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
+
+/** Candidate endpoints for the endpoint connectivity dialog. Presets only — the field
+ *  stays free text, because the right endpoint is whatever is reachable from
+ *  BOTH this machine and the selected nodes. Google's two presets carry the
+ *  official multicolor G (`google.color.svg`); Gemini keeps the provider glyph,
+ *  which IS the Gemini sparkle. */
+export type EndpointMark = { kind: 'provider'; id: string } | { kind: 'brand'; name: string };
+export type TestUrlPreset = { id: string; label: string; url: string; logo: EndpointMark };
+export const TEST_URL_PRESETS: TestUrlPreset[] = [
+  { id: 'google204', label: 'Google 204', url: DEFAULT_MIHOMO_TEST_URL, logo: { kind: 'brand', name: 'google' } },
+  { id: 'google', label: 'Google', url: 'https://www.google.com', logo: { kind: 'brand', name: 'google' } },
+  { id: 'youtube', label: 'YouTube', url: 'https://www.youtube.com/generate_204', logo: { kind: 'brand', name: 'youtube' } },
+  { id: 'cloudflare204', label: 'Cloudflare 204', url: 'https://cp.cloudflare.com/generate_204', logo: { kind: 'provider', id: 'cloudflare-workers-ai' } },
+  { id: 'github', label: 'GitHub', url: 'https://github.com', logo: { kind: 'brand', name: 'github' } },
+  { id: 'x', label: 'X (Twitter)', url: 'https://x.com', logo: { kind: 'brand', name: 'x' } },
+  { id: 'telegram', label: 'Telegram', url: 'https://telegram.org', logo: { kind: 'brand', name: 'telegram' } },
+  { id: 'discord', label: 'Discord', url: 'https://discord.com', logo: { kind: 'brand', name: 'discord' } },
+  { id: 'wikipedia', label: 'Wikipedia', url: 'https://www.wikipedia.org', logo: { kind: 'brand', name: 'wikipedia' } },
+  { id: 'steam', label: 'Steam', url: 'https://store.steampowered.com', logo: { kind: 'brand', name: 'steam' } },
+  { id: 'openai', label: 'OpenAI', url: 'https://api.openai.com/v1/models', logo: { kind: 'provider', id: 'openai' } },
+  { id: 'anthropic', label: 'Anthropic', url: 'https://api.anthropic.com/v1/models', logo: { kind: 'provider', id: 'anthropic' } },
+  { id: 'gemini', label: 'Gemini', url: 'https://generativelanguage.googleapis.com/v1beta/models', logo: { kind: 'provider', id: 'google' } },
+];
+
+/** A short default roster — the full catalogue stays one tick away in the
+ *  manage dialog instead of turning the tab into a wall of cards. */
+export const DEFAULT_TEST_PRESET_IDS = ['google204', 'cloudflare204', 'github', 'openai', 'anthropic', 'gemini'];
+export const TEST_PRESETS_STORAGE_KEY = 'ocr_proxy_test_presets';
+
+/** Browser-local visibility preference. Absent or malformed = defaults; an
+ *  explicit `[]` stays empty (the operator unticked everything on purpose). */
+export const loadVisibleTestPresetIds = (): string[] => {
+  try {
+    const raw = localStorage.getItem(TEST_PRESETS_STORAGE_KEY);
+    if (raw === null) return [...DEFAULT_TEST_PRESET_IDS];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_TEST_PRESET_IDS];
+    const known = new Set(TEST_URL_PRESETS.map(p => p.id));
+    return Array.from(new Set(parsed.filter((v): v is string => typeof v === 'string' && known.has(v))));
+  } catch {
+    return [...DEFAULT_TEST_PRESET_IDS];
+  }
+};
+
+/** Card subtitle: the host the probe will actually reach. */
+export const endpointHost = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+/** Endpoint mark at one weight for both sources: ProviderLogo draws its own
+ *  plate, so a colored brand icon gets the identical plate (a bare `img` would
+ *  read as a different size in the same grid). */
+export const EndpointLogo: React.FC<{ mark: EndpointMark; size?: number }> = ({ mark, size = ENDPOINT_LOGO_PX }) => {
+  if (mark.kind === 'provider') return <ProviderLogo providerId={mark.id} logoMap={{}} size={size} />;
+  return (
+    <div
+      style={logoPlateStyle(size)}
+    >
+      <BrandIcon name={mark.name} size={Math.round(size * 0.72)} fallback={null} />
+    </div>
+  );
+};
+
+/** Endpoint mark size: one constant so every card's plate stays identical. */
+export const ENDPOINT_LOGO_PX = 48;
+
+/** The answer to a reachability probe, spelled once. Every place that asks the
+ *  question — a preset card or the custom endpoint row — must render the same
+ *  outcome line, or the operator reads two different vocabularies for one
+ *  measurement. `route` picks the wording: `ms` is a round trip through the
+ *  tunnel, or the machine's own egress. */
+export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({ probe, route }) => {
+  const { t } = useI18n();
+  const okKey = route === 'machine' ? 'proxy.connMachineOk' : 'proxy.connOk';
+  const failKey = route === 'machine' ? 'proxy.connMachineFail' : 'proxy.connFail';
+  const timedOut = probe?.error === 'timeout';
+  const errorText = timedOut ? t('proxy.testUrlTimeout') : (probe?.error ?? 'error');
+  return (
+    <div style={{ minHeight: 18, fontSize: 'var(--text-xs)', display: 'flex', alignItems: 'center', gap: 6 }} title={timedOut ? undefined : probe?.error}>
+      {probe?.state === 'testing' && <><Loader2 size={12} style={SPIN} /><span style={{ color: 'var(--text-dim)' }}>{t('proxy.testUrlRunning')}</span></>}
+      {probe?.state === 'ok' && (
+        <>
+          <CheckCircle2 size={13} style={{ color: 'var(--accent-emerald)' }} />
+          <span style={{ color: delayColor({ state: 'measured', ms: probe.ms, at: 0 }), fontVariantNumeric: 'tabular-nums' }}>
+            {t(okKey, { ms: probe.ms ?? 0 })}
+          </span>
+          {route === 'machine' && probe.proxy && (
+            <span style={{ color: 'var(--text-dim)' }}>{t('proxy.connMachineViaProxy', { proxy: probe.proxy })}</span>
+          )}
+        </>
+      )}
+      {probe?.state === 'fail' && (
+        <>
+          <XCircle size={13} style={{ color: 'var(--accent-rose)' }} />
+          <span style={{ color: 'var(--accent-rose)' }}>{t(failKey, { error: errorText })}</span>
+          {timedOut && (
+            <InfoTip text={t(route === 'machine' ? 'proxy.testUrlTimeoutMachineHint' : 'proxy.testUrlTimeoutHint')} />
+          )}
+          {route === 'machine' && probe.proxy && (
+            <span style={{ color: 'var(--text-dim)' }}>{t('proxy.connMachineViaProxy', { proxy: probe.proxy })}</span>
+          )}
+        </>
+      )}
+      {!probe && <span style={{ color: 'var(--text-dim)' }}>—</span>}
+    </div>
+  );
+};
+
+/** Header of one `.sub-card` block on the general tab: icon + label, so every
+ *  section reads at the same weight instead of the old flat run of fields. */
+export const sectionTitle: React.CSSProperties = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: '6px',
+  fontSize: 'var(--text-md)',
+  fontWeight: 'var(--font-bold)',
+};
+
+/** Backend mihomo codes → localized copy. The sidecar/binary layers speak
+ *  English codes; the console never shows their raw message. */
+export const CORE_ERROR_KEYS: Record<string, string> = {
+  'not-running': 'proxy.notRunning',
+  'dns-timeout': 'proxy.dnsTestTimeout',
+  'dns-disabled': 'proxy.dnsTestDisabled',
+  'ip-purity-timeout': 'proxy.ipPurityTimeout',
+  'ip-purity-proxy': 'proxy.ipPurityProxyFailed',
+  'ip-purity-upstream': 'proxy.ipPurityFailed',
+  timeout: 'proxy.nodeTestTimeout',
+  disabled: 'proxy.errDisabled',
+  'port-collision': 'proxy.errPortCollision',
+  'port-in-use': 'proxy.errPortInUse',
+  'import-failed': 'proxy.errImport',
+  'geo-missing': 'proxy.errGeoMissing',
+  'geo-download-failed': 'proxy.errGeoDownload',
+  'geo-download-too-large': 'proxy.errGeoDownload',
+  'binary-missing': 'proxy.errBinaryMissing',
+  'spawn-failed': 'proxy.errStart',
+  'reload-failed': 'proxy.errReload',
+  'release-lookup-failed': 'proxy.errInstall',
+  'download-failed': 'proxy.errInstall',
+  'download-too-large': 'proxy.errInstall',
+  // An interrupted transfer and a bad checksum are different complaints: the
+  // first is retryable (the next click resumes from the `.part`), the second
+  // means the host served something that is not the published release file.
+  // A cancel is an interruption too, so it must never read as a failure.
+  'download-incomplete': 'proxy.errInstallInterrupted',
+  'download-aborted': 'proxy.errInstallInterrupted',
+  'checksum-failed': 'proxy.errInstallChecksum',
+  'asset-missing': 'proxy.errUnsupported',
+  'unsupported-platform': 'proxy.errUnsupported',
+  'unpack-failed': 'proxy.errUnpack',
+  // Lifecycle failures the sidecar reports as a plain result. Without these the
+  // toast would print the backend's English diagnostic instead of localized copy.
+  'not-ready': 'proxy.errNotReady',
+  'probe-blocked': 'proxy.errProbeBlocked',
+  'spawn-exited': 'proxy.errSpawnExited',
+  'kill-failed': 'proxy.errKillFailed',
+  'pid-unknown': 'proxy.errPidUnknown',
+  unauthorized: 'proxy.errUnauthorized',
+  'node-not-found': 'proxy.nodeNotFound',
+  'no-node': 'proxy.nodeNone',
+};
+
+/** Stable filter key for a node origin: subscriptions are keyed by their id,
+ *  manual/built-in rows by their kind. */
+export function nodeSourceKey(source: MihomoNodeSource): string {
+  return source.kind === 'subscription' ? `sub:${source.id ?? ''}` : source.kind;
+}

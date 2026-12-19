@@ -90,6 +90,10 @@ export interface ClientUpdateInfo {
 export interface ClientModelOption {
   id: string;
   label?: string;
+  /** A row the plugin ships ready-made (a preset), not an id reported by the client. */
+  preset?: boolean;
+  /** Suggested mapping target (an OCR ref) shipped with a preset row; prefilled when the row is added. */
+  target?: string;
 }
 
 export interface ClientStatus {
@@ -526,6 +530,58 @@ export interface BreakerScopeResponse {
   message?: string;
 }
 
+/** Which of the two loopback listeners a start failure is about (backend ingress-proxy/status.ts). */
+export type IngressListenerId = 'http' | 'socks5';
+
+/** The facts behind a classified start failure — enough for the console to name the fix. */
+export interface IngressStartErrorDetail {
+  listener: IngressListenerId;
+  host: string;
+  port: number;
+  holderPid?: number;
+  holderName?: string;
+  /** The runtime's errno code of a refused bind (`bind_refused`). */
+  cause?: string;
+  /** The sibling that DID bind in the same start and was closed with the failure. */
+  closedListener?: IngressListenerId;
+  closedPort?: number;
+}
+
+/** Inbound ingress-proxy runtime status — mirrors backend `IngressProxyRuntimeStatus` (ingress-proxy/status.ts). */
+export interface IngressProxyRuntimeStatus {
+  /** The saved switch (both admin payloads always set it). */
+  enabled: boolean;
+  /** ADR-0019: upstream certificate verification is OFF — a standing risk. */
+  upstreamInsecure?: boolean;
+  running: boolean;
+  port?: number;
+  /** Loopback SOCKS5 inlet port. */
+  socksPort?: number;
+  host?: string;
+  startedAt?: number;
+  /** Human-readable failure line (English); the localized fallback. */
+  error?: string;
+  /** Machine class of `error`; known classes render localized. */
+  errorCode?: 'port_in_use' | 'bind_refused' | 'start_failed';
+  errorDetail?: IngressStartErrorDetail;
+  /** Start attempts since the listener was last running in this process. */
+  attempts?: number;
+  /** Epoch ms of the next scheduled retry; absent when nothing is scheduled. */
+  nextRetryAt?: number;
+}
+
+/** POST /api/admin/proxy/ingress/restart — result-object answer; a refusal (ports taken) is a normal answer, not an HTTP error. */
+export interface IngressRestartResult {
+  ok: boolean;
+  status: 'ok' | 'error';
+  /** Live status after a successful apply. */
+  ingressProxy?: IngressProxyRuntimeStatus;
+  /** Machine reason for a refusal (`ingress-port-in-use` | `ingress-bind-refused` | `ingress-start-failed`). */
+  code?: string;
+  message?: string;
+  detail?: IngressStartErrorDetail;
+}
+
 // Masked provider entry from /api/admin/status (ProviderConfig with apiKey masked)
 // Mirrors backend /api/admin/status payload exactly (backend/src/routes/console.ts handleStatus)
 export interface GatewayStatusResponse {
@@ -579,16 +635,7 @@ export interface GatewayStatusResponse {
    */
   credentialHashes?: { provider: string; keyHashPrefix: string }[];
   /** Inbound ingress-proxy runtime status (backend ingress-proxy/status.ts). */
-  ingressProxy?: {
-    enabled: boolean;
-    /** ADR-0019: upstream certificate verification is OFF — a standing risk. */
-    upstreamInsecure?: boolean;
-    running: boolean;
-    port?: number;
-    host?: string;
-    startedAt?: number;
-    error?: string;
-  };
+  ingressProxy?: IngressProxyRuntimeStatus;
 }
 
 /** GET /api/admin/clients — roster only (backend console.ts §3'). */
@@ -655,6 +702,30 @@ export interface ProxyTimelineResponse {
   /** History scope: the served page / page count. */
   page?: number;
   pages?: number;
+}
+
+/** One host row of the ingress-proxy host summary (backend
+ *  ingress-proxy/host-stats.ts). */
+export interface ProxyHostStat {
+  host: string;
+  requests: number;
+  httpRequests: number;
+  connectRequests: number;
+  pluginRequests: number;
+  errors: number;
+  reqBytes: number;
+  respBytes: number;
+  firstSeen: number;
+  lastSeen: number;
+}
+
+export interface ProxyHostsResponse {
+  status: string;
+  hosts: ProxyHostStat[];
+  totalHosts: number;
+  enabled?: boolean;
+  persist?: boolean;
+  retentionDays?: number;
 }
 
 /** The ONE history-delete task (single-flight, no job id): the gateway runs
@@ -759,13 +830,72 @@ export interface GlobalProxyStatus {
   proxyEnabled?: boolean;
   /** Raw TCP/UDP forwarding switches (ingressProxy.forward). */
   forward?: { tcp: 'rules' | 'proxy' | 'direct'; udp: 'reject' | 'proxy' | 'direct' };
-  ingress?: { port: number; socksPort?: number; enabled: boolean; running: boolean; error?: string };
+  /** Ingress listeners live status (backend console.ts globalProxyPayload). */
+  ingress?: IngressProxyRuntimeStatus;
   /** TUN capture layer status; older gateways omit the field. */
   tun?: GlobalProxyTunInfo;
   /** PAC URL on the gateway's own origin (request Host + gateway port), never
    *  the console document's origin. Optional: older gateways omit it. The
    *  script points at the ingress proxy port, never at the sealed mixed port. */
   pacUrl?: string;
+}
+
+/** Why a URL would (or would not) be captured by Global Proxy
+ *  (backend ingress-proxy/path-probe.ts). */
+export type PathProbeCaptureReason =
+  | 'loopback'
+  | 'tun'
+  | 'system-proxy'
+  | 'system-proxy-bypass'
+  | 'inactive'
+  | 'stale'
+  | 'external'
+  | 'unsupported';
+
+/** Which ingress listener receives the connection under active capture. */
+export type PathProbeEntry = 'http-ingress' | 'socks-inlet';
+
+export interface PathProbeCapture {
+  mode: GlobalProxyMode;
+  state: GlobalProxyStatus['state'];
+  applies: boolean;
+  reason: PathProbeCaptureReason;
+  entry: PathProbeEntry;
+  ingress: { port: number; socksPort: number; enabled: boolean; running: boolean };
+  forward: { tcp: 'rules' | 'proxy' | 'direct'; udp: 'reject' | 'proxy' | 'direct' };
+}
+
+/** DNS step: honest about who resolves the hostname under the active mode. */
+export type PathProbeDns =
+  | {
+      state: 'core';
+      rcode: number;
+      answers: Array<{ name: string; type: string; ttl: number; data: string }>;
+    }
+  | { state: 'local'; addresses: string[] }
+  | { state: 'core-error'; code: 'not-running' | 'dns-timeout' | 'dns-disabled' | 'dns-failed' };
+
+/** Egress step: the same decision a live dial makes for this host. */
+export type PathProbeEgress =
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'manual' }
+  | { via: 'direct'; tunBypass: boolean }
+  | {
+      via: 'blocked';
+      reason: 'rejected' | 'no-endpoint' | 'tun-direct-unavailable' | 'tun-upstream-unavailable';
+    };
+
+/** POST /api/admin/proxy/path-probe response. */
+export interface ProxyPathProbeResult {
+  status: 'ok';
+  url: string;
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+  targetIps: string[];
+  capture: PathProbeCapture;
+  dns: PathProbeDns | null;
+  ingress: HostDecision | null;
+  egress: PathProbeEgress | null;
 }
 
 /**
@@ -874,7 +1004,7 @@ export interface CaInventoryResponse {
  * = MITM (a specific row means it; on the catch-all row it is only the default
  * posture for hosts nothing claims); `passthrough` = blind tunnel; `reject` =
  * 403 on admission) — and `egress` — where the bytes exit (`direct` /
- * `proxy`). A `reject` row uses `egress: 'direct'`. Loopback is always
+ * `proxy` / `auto`). A `reject` row uses `egress: 'direct'`. Loopback is always
  * passthrough + direct; an unmatched host takes the catch-all's `egress` and is
  * blind-tunneled unless a live client-gateway plugin CLAIMS it or the audit
  * posture (`intercept: 'all'`) is on (ADR-0018 Revision 4).
@@ -889,11 +1019,13 @@ export type RuleIngress = 'intercept' | 'passthrough' | 'reject';
  */
 export type InterceptPosture = 'claims' | 'all';
 
-/** Where the bytes exit. */
-export type RuleEgress = 'direct' | 'proxy';
+/** Where the bytes exit. `auto`: through the outbound proxy when it is enabled
+ *  with a valid endpoint, direct otherwise (ADR-0018 Revision 9). */
+export type RuleEgress = 'direct' | 'proxy' | 'auto';
 
-/** The exit half of a decision — where the bytes go. */
-export type RuleExit = 'direct' | 'proxy' | 'reject';
+/** The exit half of a decision — where the bytes go. `auto` is the declared
+ *  intent; a probe's resolved `egress` states what it currently dials. */
+export type RuleExit = 'direct' | 'proxy' | 'auto' | 'reject';
 
 /** One row of the rule table. `match` is a glob over the bare hostname. */
 export interface IngressProxyRule {
@@ -970,6 +1102,13 @@ export interface ClaimSource {
    */
   egress: Array<'proxy' | 'direct'>;
   /**
+   * The operator's plugin-level egress override (ADR-0018 Revision 8):
+   * `inherit` lets the plugin's own code / manifest answer, `direct` / `proxy`
+   * override every host this plugin claims. Absent when the package has no
+   * core-injected egress switch, so the dialog draws no control for it.
+   */
+  operatorEgress?: 'inherit' | 'direct' | 'proxy';
+  /**
    * The Clients-page rows (/clients/proxy) whose hook belongs to this gateway
    * package, with each one's live `hooked` state. A loaded gateway claims its
    * hosts whether or not its client is hooked up; the dialog uses this only to
@@ -1024,6 +1163,17 @@ export interface TightenRulesResponse {
  */
 export type ReasonParams = Record<string, string | number | boolean>;
 
+/** One tool definition dropped at a portable-Chat boundary (ADR-0033 amendment). */
+export interface DroppedToolDef {
+  type: 'builtin' | 'custom';
+  name: string;
+}
+
+/** Session-level occurrence count for one dropped tool definition. */
+export interface SessionDroppedTool extends DroppedToolDef {
+  count: number;
+}
+
 // Mirrors backend ExecutionTrace (backend/src/trace/tracker.ts) returned by /api/admin/traces
 export interface TraceRecord {
   /**
@@ -1053,6 +1203,9 @@ export interface TraceRecord {
     toolsSchemaBytes?: number;
     absorbedCacheMarkers?: number;
     degradedToolResultParts?: number;
+    /** Portable-Chat tool definitions the served wire dropped (count + names). */
+    droppedToolDefs?: number;
+    droppedTools?: DroppedToolDef[];
     midConversationSystemCount?: number;
     midConversationSystemPlacement?: 'mid-conversation' | 'fold' | 'clear-at-expired';
     messageCount: number;
@@ -1800,6 +1953,14 @@ export interface SessionRecord {
    */
   degradedToolResultParts: number;
   degradedToolResultTurns: number;
+  /**
+   * Portable-Chat tool definitions the served wire dropped (builtin/custom,
+   * ADR-0033 amendment): total count, affected request count, and the unique
+   * tools with occurrence counts. `0`/`0` means no request dropped any.
+   */
+  droppedToolDefs: number;
+  droppedToolTurns: number;
+  droppedTools: SessionDroppedTool[];
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
   apiKeys?: CaptureKeyIdentity[];
@@ -2296,8 +2457,8 @@ export interface MihomoStatus {
 }
 
 /** Rule types the backend whitelist accepts, mirrored here so the editor can
- *  only offer what renders. GEOIP / GEOSITE need the geo databases the Clash
- *  panel downloads; the backend refuses to save or start without them. */
+ *  only offer what renders. GEOIP / GEOSITE need the geo databases the proxy
+ *  core panel downloads; the backend refuses to save or start without them. */
 export type MihomoRuleType =
   | 'DOMAIN' | 'DOMAIN-SUFFIX' | 'DOMAIN-KEYWORD'
   | 'IP-CIDR' | 'IP-CIDR6'
@@ -2362,7 +2523,7 @@ export interface MihomoGeoFileInfo {
 }
 
 /** Which egress the geo download takes: the machine's own network (OS system
- *  proxy when one is enabled, bypass list honoured) or the Clash node. */
+ *  proxy when one is enabled, bypass list honoured) or the proxy core node. */
 export type MihomoGeoRoute = 'machine' | 'node';
 
 /** State of the geo databases GEOIP/GEOSITE rules are evaluated against. */
@@ -2411,7 +2572,7 @@ export interface MihomoProviderInfo {
   nodeCount?: number;
 }
 
-/** One captured line of the Clash core's own output. `gateway` marks a
+/** One captured line of the proxy core's own output. `gateway` marks a
  *  lifecycle marker written by the gateway (spawn/exit), not core output. */
 export interface MihomoCoreLogLine {
   id: string;
@@ -2425,6 +2586,89 @@ export interface MihomoCoreLogLine {
 export interface MihomoLogSlice {
   lines: MihomoCoreLogLine[];
   reset: boolean;
+}
+
+export type MihomoDnsLogLevel = 'debug' | 'info' | 'warning' | 'error';
+
+/** One DNS resolver/server line parsed from the core's debug output. */
+export interface MihomoDnsLogLine {
+  id: string;
+  ts: number;
+  level: MihomoDnsLogLevel;
+  text: string;
+}
+
+export interface MihomoDnsLogSlice {
+  lines: MihomoDnsLogLine[];
+  reset: boolean;
+  /** Whether the debug-level capture lease is active on the gateway. */
+  active: boolean;
+  expiresAt: number | null;
+}
+
+/** Best-effort geolocation for one resolved address (ipwho.is via the core). */
+export interface MihomoDnsAnswerGeo {
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  isp?: string;
+  org?: string;
+  asn?: number;
+}
+
+export interface MihomoDnsAnswer {
+  name: string;
+  type: string;
+  ttl: number;
+  data: string;
+  geo: MihomoDnsAnswerGeo | null;
+}
+
+export interface MihomoDnsQueryResult {
+  name: string;
+  type: string;
+  rcode: number;
+  answers: MihomoDnsAnswer[];
+}
+
+export type MihomoIpPurityRiskLevel = 'very-clean' | 'clean' | 'neutral' | 'light-risk' | 'medium-risk' | 'high-risk';
+
+export interface MihomoIpPurityAsn {
+  number?: number;
+  organization?: string;
+  isResidential?: boolean;
+  type?: string;
+  domain?: string;
+  cidr?: string;
+  prefix?: number;
+  range?: string;
+}
+
+export interface MihomoIpPurityGeo {
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  regionCode?: string;
+  city?: string;
+  postalCode?: string;
+  timeZone?: string;
+}
+
+export interface MihomoIpPurityBotRatio {
+  bot?: number;
+  human?: number;
+}
+
+export interface MihomoIpPurityResult {
+  ip: string;
+  riskScore: number;
+  riskLevel: MihomoIpPurityRiskLevel;
+  asn?: MihomoIpPurityAsn;
+  geo?: MihomoIpPurityGeo;
+  traits: { isBroadcast: boolean; isWarp: boolean };
+  botRatio?: MihomoIpPurityBotRatio;
+  checkedAt: number;
 }
 
 export interface InstallMihomoResult {
@@ -2475,6 +2719,38 @@ export interface MihomoRuleRow {
   type: string;
   payload: string;
   proxy: string;
+  /** Injected by the gateway's TUN capture layer, not operator-authored. */
+  system?: boolean;
+}
+
+/** One live connection in the core's `/connections` snapshot. */
+export interface MihomoConnectionInfo {
+  id: string;
+  host: string;
+  network: string;
+  type: string;
+  sourceIP: string;
+  sourcePort: string;
+  destinationIP: string;
+  destinationPort: string;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+  processPath: string;
+}
+
+/** Polled dashboard snapshot: cumulative counters since the core started plus
+ *  the active connections. Rates are derived from consecutive snapshots. */
+export interface MihomoDashboardSnapshot {
+  status?: string;
+  downloadTotal: number;
+  uploadTotal: number;
+  memory: number | null;
+  connections: MihomoConnectionInfo[];
+  at?: number;
 }
 
 /** How the running group picks a node: only `select` lets the console choose. */
@@ -4650,6 +4926,20 @@ export const api = {
     return res.json();
   },
 
+  /** Host summary of traffic observed through the ingress proxy: one row per
+   *  destination hostname aggregated from the proxy access log and the plugin
+   *  traffic feeds. `since` (epoch ms) narrows to a sliding window; `kind`
+   *  narrows to plain HTTP / CONNECT tunnels / intercepted model exchanges. */
+  async getProxyHosts(params: { since?: number; kind?: 'http' | 'connect' | 'plugin' } = {}): Promise<ProxyHostsResponse> {
+    const q = new URLSearchParams();
+    if (params.since) q.set('since', String(params.since));
+    if (params.kind) q.set('kind', params.kind);
+    const qs = q.toString();
+    const res = await fetch(`/api/admin/proxy/ingress/hosts${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
   /** HISTORY delete by FILTER — deletes every persisted row matching the
    *  same filter vocabulary the history query uses, across ALL sources
    *  (proxy day JSONL + plugin feeds). The rewrite runs as ONE background
@@ -4721,6 +5011,26 @@ export const api = {
   async getGlobalProxy(): Promise<GlobalProxyStatus> {
     const res = await fetch('/api/admin/proxy/global');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+  /** Explain which layers would handle a URL: capture, ingress rule, DNS, egress. */
+  async probeProxyPath(url: string): Promise<ProxyPathProbeResult> {
+    const res = await fetch('/api/admin/proxy/path-probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    if (!res.ok) {
+      let code = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { code?: string; message?: string };
+        if (body?.code) code = body.code;
+        else if (body?.message) code = body.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(code);
+    }
     return res.json();
   },
   async getProxyCaMeta(): Promise<CaMeta> {
@@ -4797,8 +5107,33 @@ export const api = {
   },
 
   /**
+   * Apply the saved ingress config to the listeners without a gateway restart.
+   * Result-object style (like `MihomoOpResult`): a refusal is a NORMAL answer
+   * (ports taken → 409), not an exception, so the caller renders it instead of
+   * a generic HTTP error.
+   */
+  async restartIngressProxy(): Promise<IngressRestartResult> {
+    const res = await fetch('/api/admin/proxy/ingress/restart', { method: 'POST' });
+    const body = (await res.json().catch(() => null)) as
+      | ({ status: 'ok'; ingressProxy?: IngressProxyRuntimeStatus })
+      | ({ status: 'error'; code?: string; message?: string; detail?: IngressStartErrorDetail })
+      | null;
+    if (!res.ok || !body || body.status !== 'ok') {
+      const err = (body ?? {}) as { code?: string; message?: string; detail?: IngressStartErrorDetail };
+      return {
+        ok: false,
+        status: 'error',
+        code: err.code ?? `HTTP ${res.status}`,
+        ...(err.message ? { message: err.message } : {}),
+        ...(err.detail ? { detail: err.detail } : {}),
+      };
+    }
+    return { ok: true, status: 'ok', ingressProxy: body.ingressProxy };
+  },
+
+  /**
    * Activate a Global Proxy capture mode. System proxy snapshots the pre-OCR
-   * OS settings once and keeps them for restore; TUN starts the Clash core
+   * OS settings once and keeps them for restore; TUN starts the proxy core
    * with the capture layer and its sealed direct bypass listener.
    */
   async enableGlobalProxy(mode: GlobalProxyMode = 'system-proxy'): Promise<GlobalProxyStatus> {
@@ -5027,7 +5362,7 @@ export const api = {
    * Download the geo databases GEOIP/GEOSITE rules need. NDJSON: `progress`
    * events carry the asset key and byte counts, then exactly one `result`
    * (total 0 = unknown size). `route` picks the egress: `machine` (default) is
-   * the machine's own network, `node` goes through the Clash core. `refresh`
+   * the machine's own network, `node` goes through the proxy core. `refresh`
    * replaces files that already exist; without it only missing files are
    * fetched.
    */
@@ -5135,7 +5470,7 @@ export const api = {
   },
 
   /**
-   * Install the TUN capture runtime: the Clash core when missing, and on
+   * Install the TUN capture runtime: the proxy core when missing, and on
    * Windows the Wintun driver (official wintun.net archive, SHA-256 verified)
    * beside it. Same NDJSON progress/result shape as `installMihomo`; progress
    * events name the asset being fetched (`mihomo` or `wintun.dll`).
@@ -5290,6 +5625,20 @@ export const api = {
     return res.json();
   },
 
+  async getMihomoDashboard(): Promise<MihomoDashboardSnapshot> {
+    const res = await fetch('/api/admin/proxy/mihomo/dashboard');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      status: typeof json.status === 'string' ? json.status : undefined,
+      downloadTotal: typeof json.downloadTotal === 'number' ? json.downloadTotal : 0,
+      uploadTotal: typeof json.uploadTotal === 'number' ? json.uploadTotal : 0,
+      memory: typeof json.memory === 'number' ? json.memory : null,
+      connections: Array.isArray(json.connections) ? (json.connections as MihomoConnectionInfo[]) : [],
+      at: typeof json.at === 'number' ? json.at : undefined,
+    };
+  },
+
   async selectMihomoProxy(group: string, name: string): Promise<{ status: string; group: string; name: string }> {
     const res = await fetch('/api/admin/proxy/mihomo/proxies/select', {
       method: 'POST',
@@ -5331,6 +5680,75 @@ export const api = {
       const json = await res.json().catch(() => ({}));
       throw mihomoError(json, res.status);
     }
+  },
+
+  /** DNS lookup lines captured while the time-bounded debug lease is active.
+   *  Polling renews the lease, so the gateway restores `warning` when the
+   *  console stops asking. */
+  async getMihomoDnsLogs(after?: string): Promise<MihomoDnsLogSlice> {
+    const q = after ? `?after=${encodeURIComponent(after)}` : '';
+    const res = await fetch(`/api/admin/proxy/mihomo/dns-logs${q}`);
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      lines: Array.isArray(json.lines) ? (json.lines as MihomoDnsLogLine[]) : [],
+      reset: json.reset === true,
+      active: json.active === true,
+      expiresAt: typeof json.expiresAt === 'number' ? json.expiresAt : null,
+    };
+  },
+
+  async setMihomoDnsCapture(active: boolean): Promise<{ active: boolean; expiresAt: number | null }> {
+    const res = await fetch('/api/admin/proxy/mihomo/dns-logs/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      active: json.active === true,
+      expiresAt: typeof json.expiresAt === 'number' ? json.expiresAt : null,
+    };
+  },
+
+  async clearMihomoDnsLogs(): Promise<void> {
+    const res = await fetch('/api/admin/proxy/mihomo/dns-logs', { method: 'DELETE' });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw mihomoError(json, res.status);
+    }
+  },
+
+  /** One-shot resolution through the running core's DNS resolver; A/AAAA
+   *  answers carry best-effort geo metadata. `lang` localizes the geo names. */
+  async queryMihomoDns(name: string, opts?: { type?: string; lang?: string }): Promise<MihomoDnsQueryResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/dns-query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, type: opts?.type ?? 'A', lang: opts?.lang }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      name: typeof json.name === 'string' ? json.name : name,
+      type: typeof json.type === 'string' ? json.type : 'A',
+      rcode: typeof json.rcode === 'number' ? json.rcode : 0,
+      answers: Array.isArray(json.answers) ? (json.answers as MihomoDnsAnswer[]) : [],
+    };
+  },
+
+  /** One-shot IP purity check through the running core's selected node
+   *  (ippure.com). Read-only: no gateway config is changed. */
+  async queryMihomoIpPurity(): Promise<MihomoIpPurityResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/ip-purity', { method: 'POST' });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    const result = (json as { result?: unknown }).result;
+    if (!result || typeof result !== 'object') {
+      throw mihomoError({ message: 'invalid IP purity response' }, 502);
+    }
+    return result as MihomoIpPurityResult;
   },
 
   async getTierPools(): Promise<TierPoolsResponse> {
@@ -7684,7 +8102,7 @@ export const api = {
   },
 
   /** GitHub integration token — a NEUTRAL credential shared by the harness,
-   *  plugin market, engine releases and Clash probe (not a local-model field).
+   *  plugin market, engine releases and proxy core probe (not a local-model field).
    *  GET/PUT are display-safe: presence + source + masked hint only. */
   async getGithubToken(): Promise<GithubTokenView> {
     const res = await fetch('/api/admin/integrations/github-token');

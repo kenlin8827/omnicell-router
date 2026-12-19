@@ -25,6 +25,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { getHeadroomPidFilePath } from '../cli/paths.js';
 import { DEFAULT_HEADROOM_PORT } from '../config/defaults.js';
+import { pidByPort } from '../utils/port-holder.js';
 
 /** Machine-readable failure codes — the console maps them to localized UI text. */
 export type HeadroomSidecarErrorCode =
@@ -46,7 +47,7 @@ export interface HeadroomChildLike {
 
 export type HeadroomSpawnLike = (cmd: string, args: string[], opts: Record<string, unknown>) => HeadroomChildLike;
 export type HeadroomKillTreeLike = (pid: number) => boolean;
-export type HeadroomPidByPortLike = (port: number) => number | null;
+export type HeadroomPidByPortLike = (port: number) => number | null | Promise<number | null>;
 
 /** Injectable seams so tests exercise the state machine without real processes. */
 export interface HeadroomSidecarDeps {
@@ -215,30 +216,6 @@ function defaultKillTree(pid: number): boolean {
   }
 }
 
-/**
- * Find the pid listening on a local port — lets the console stop a manually
- * started LOCAL sidecar it has no pid record for. Callers must have verified
- * via /health that the port currently serves headroom.
- */
-function defaultPidByPort(port: number): number | null {
-  try {
-    if (process.platform === 'win32') {
-      const res = spawnSync(
-        'powershell',
-        ['-NoProfile', '-Command', `(Get-NetTCPConnection -LocalPort ${port} -State Listen | Select-Object -First 1).OwningProcess`],
-        { windowsHide: true, encoding: 'utf8' }
-      );
-      const pid = Number(res.stdout?.trim());
-      return Number.isInteger(pid) && pid > 0 ? pid : null;
-    }
-    const res = spawnSync('lsof', ['-ti', `tcp:${port}`], { encoding: 'utf8' });
-    const pid = Number(res.stdout?.trim().split(/\r?\n/)[0]);
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
-  } catch {
-    return null;
-  }
-}
-
 /* ─── Operations ─────────────────────────────────────────────────────────── */
 
 export async function getHeadroomSidecarStatus(
@@ -377,7 +354,7 @@ export async function stopHeadroomSidecar(
         error: 'headroom is running on a remote host — stop it there manually',
       };
     }
-    const discovered = (deps.pidByPortImpl ?? defaultPidByPort)(derivePort(base));
+    const discovered = await (deps.pidByPortImpl ?? pidByPort)(derivePort(base));
     if (discovered === null) {
       return {
         ok: false,

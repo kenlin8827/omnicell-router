@@ -41,7 +41,7 @@ describe('console vocabulary parity (backend ⇄ frontend/src/lib/api.ts)', () =
     expect(union('RuleIngress')).toEqual(backend(RULE_INGRESSES));
   });
 
-  it('the egress axis names the same two values', () => {
+  it('the egress axis names the same three values', () => {
     expect(union('RuleEgress')).toEqual(backend(RULE_EGRESSES));
   });
 

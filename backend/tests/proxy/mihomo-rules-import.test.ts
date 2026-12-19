@@ -4,7 +4,7 @@
  * that make an import auditable instead of a silent egress change.
  */
 import { describe, expect, test } from 'bun:test';
-import { importRulesFromYaml } from '../../src/egress-proxy/mihomo-rules-import.js';
+import { importRulesFromText, importRulesFromYaml } from '../../src/egress-proxy/mihomo-rules-import.js';
 
 const SUBSCRIPTION = `
 proxies:
@@ -83,5 +83,38 @@ rules:
     const broken = importRulesFromYaml('rules: [unclosed\n\t:');
     expect(broken.rules).toEqual([]);
     expect(broken.skipped).toEqual([{ reason: 'unparsable', count: 1 }]);
+  });
+});
+
+describe('pasted rule text import', () => {
+  test('bare rule lines import one per line', () => {
+    const result = importRulesFromText('DOMAIN-SUFFIX,example.com,DIRECT');
+    expect(result.rules).toEqual([{ type: 'DOMAIN-SUFFIX', payload: 'example.com', target: 'DIRECT' }]);
+    expect(result.total).toBe(1);
+    expect(result.skipped).toEqual([]);
+  });
+
+  test('blank lines, comments and list markers are ignored', () => {
+    const result = importRulesFromText(
+      '# comment\n\n- DOMAIN-SUFFIX,a.com,DIRECT\nDOMAIN-KEYWORD,ads,REJECT\n',
+      { sourceLabel: 'paste' },
+    );
+    expect(result.rules).toEqual([
+      { type: 'DOMAIN-SUFFIX', payload: 'a.com', target: 'DIRECT', source: 'paste' },
+      { type: 'DOMAIN-KEYWORD', payload: 'ads', target: 'REJECT', source: 'paste' },
+    ]);
+    expect(result.total).toBe(2);
+  });
+
+  test('a pasted full Clash document still resolves proxy-groups', () => {
+    const result = importRulesFromText(`
+proxy-groups:
+  - { name: AUTO, type: url-test, proxies: [] }
+rules:
+  - DOMAIN-SUFFIX,a.com,AUTO
+`);
+    expect(result.rules).toEqual([{ type: 'DOMAIN-SUFFIX', payload: 'a.com', target: 'PROXY' }]);
+    expect(result.mappedToProxy).toBe(1);
+    expect(result.total).toBe(1);
   });
 });

@@ -3,6 +3,7 @@ import type { ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, InputItem, ReasoningItem, StreamEvent } from '../../ir/types.js';
 import { chatResponseToIR, irToChatRequest } from '../../ir/adapters/openai-chat.js';
 import { ChatStreamDecoder } from '../../ir/adapters/openai-chat-stream.js';
+import { degradePortableChatTools } from '../../ir/portable-chat-compat.js';
 import type { LLMProvider, UpstreamEventContext, CallCredential } from '../base.js';
 import type { ModelRegistration } from '../../config/types.js';
 
@@ -18,11 +19,13 @@ import type { ModelRegistration } from '../../config/types.js';
  *  - `text.verbosity`, `reasoning.summary`, `reasoning.include` and the
  *    Responses `include` list ask for output the Chat contract has no field to
  *    carry; they are dropped here instead of failing the whole request.
+ *  - Hosted/builtin tools and custom freeform tools have no portable Chat
+ *    shape; they are dropped while ordinary function tools keep working.
  *
- * Everything else — tool kinds, signed reasoning, cache markers, unrecognized
- * controls — still reaches the standard `openai-chat` gate unchanged and fails
- * visibly. The input is never mutated: capture and the session chain keep the
- * canonical request, and only the rendered wire sees the degraded copy.
+ * Signed reasoning, cache markers, unrecognized controls and non-tool refusals
+ * still reach the standard `openai-chat` gate unchanged and fail visibly. The
+ * input is never mutated: capture and the session chain keep the canonical
+ * request, and only the rendered wire sees the degraded copy.
  */
 export function toPluginChatRequest(ir: CanonicalRequest): CanonicalRequest {
   const out: CanonicalRequest = { ...ir, input: ir.input.map(foldReasoningSummary) };
@@ -40,7 +43,8 @@ export function toPluginChatRequest(ir: CanonicalRequest): CanonicalRequest {
     if (Object.keys(reasoning).length > 0) out.reasoning = reasoning;
     else delete out.reasoning;
   }
-  return out;
+  const degraded = degradePortableChatTools(out);
+  return degraded.dropped.length > 0 ? degraded.request : out;
 }
 
 function foldReasoningSummary(item: InputItem): InputItem {

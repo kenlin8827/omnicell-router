@@ -4,7 +4,7 @@ import { decodeRate, formatCost, formatCostCompact, formatSpeed } from '../../..
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { NO_VALUE } from '../constants';
-import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
+import { droppedToolsTip, fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
 import { IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine } from './cells';
@@ -273,6 +273,15 @@ export const SessionCard: React.FC<{
                 >
                   {' · '}
                   {t('sessions.toolResultDegraded')} {s.degradedToolResultParts}
+                </span>
+              )}
+              {s.droppedToolTurns > 0 && (
+                <span
+                  style={{ color: 'var(--accent-amber)' }}
+                  title={droppedToolsTip(s, t)}
+                >
+                  {' · '}
+                  {t('sessions.droppedTools')} {s.droppedToolDefs}
                 </span>
               )}
             </>

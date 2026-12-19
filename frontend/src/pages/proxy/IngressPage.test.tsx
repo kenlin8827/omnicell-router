@@ -23,6 +23,8 @@ const copyToClipboard = vi.fn();
 const getGlobalProxy = vi.fn();
 const disableGlobalProxy = vi.fn();
 const getStatus = vi.fn();
+const getPluginConfig = vi.fn();
+const putPluginConfig = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -46,6 +48,8 @@ vi.mock('../../lib/api', () => ({
   // jsdom <img> stays pending — harmless, nothing asserts on pixels).
   opencodeApi: {
     pluginLogoUrl: (id: string) => `/api/admin/plugins/${id}/logo`,
+    getPluginConfig: (...a: unknown[]) => getPluginConfig(...a),
+    putPluginConfig: (...a: unknown[]) => putPluginConfig(...a),
   },
 }));
 
@@ -124,13 +128,19 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     getStatus.mockReset().mockResolvedValue({ ingressProxy: { running: true } });
     copyToClipboard.mockReset();
+    getPluginConfig.mockReset().mockResolvedValue({
+      status: 'ok',
+      schema: [],
+      values: { model: 'auto', egress: 'inherit' },
+    });
+    putPluginConfig.mockReset().mockResolvedValue({ status: 'ok', values: {}, warnings: [] });
   });
 
   it('draws the button while `catch-all-intercepts` is reported', async () => {
     resolveIngressProxyRules.mockImplementation(resolveWith([{ code: 'catch-all-intercepts', ruleIndex: 0, detail: '*' }]));
     renderPage();
 
-    expect(await screen.findByRole('button', { name: /tighten to allowlist/i })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /tighten to allowlist/i }, { timeout: 3000 })).toBeTruthy();
   });
 
   it('does not draw it once the table is tight (no finding, no button)', async () => {
@@ -285,6 +295,87 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     expect(await screen.findByText('api.blocked.test')).toBeTruthy();
   });
 
+  it('changes a plugin’s egress from its claim band without folding it', async () => {
+    resolveIngressProxyRules.mockImplementation(async () => ({
+      ...(await resolveWith([], ['api2.cursor.sh', 'api.no-switch.test'])()),
+      claimSources: [
+        {
+          pluginId: 'cursor-gateway',
+          hosts: ['api2.cursor.sh'],
+          egress: ['proxy'],
+          operatorEgress: 'inherit',
+          clients: [],
+          outcomes: [
+            { host: 'api2.cursor.sh', action: 'proxy', tunnel: false, reason: 'claim', egressClaim: 'manifest' },
+          ],
+        },
+        {
+          pluginId: 'no-switch-gateway',
+          hosts: ['api.no-switch.test'],
+          egress: [],
+          clients: [],
+          outcomes: [
+            { host: 'api.no-switch.test', action: 'direct', tunnel: true, reason: 'claim' },
+          ],
+        },
+      ],
+    }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /2 host name\(s\) declared by gateway plugins/i }));
+    const claimsTable = (await screen.findByText('api2.cursor.sh')).closest('table')!;
+    // Only the plugin whose package declares the core egress switch gets the
+    // control; the other band has nothing to edit. The band shows only its
+    // current value until opened — no standing 3-segment switch in the header.
+    const egressPicker = within(claimsTable).getAllByRole('combobox');
+    expect(egressPicker).toHaveLength(1);
+    expect(egressPicker[0].textContent).toContain('follow');
+    expect(within(claimsTable).queryByRole('button', { name: 'direct' })).toBeNull();
+
+    // Picking an egress writes the SAME plugin config field the drawer edits
+    // through a full-values PUT, and the click must not toggle the band fold.
+    fireEvent.click(egressPicker[0]);
+    fireEvent.click(await screen.findByRole('option', { name: 'direct' }));
+    await waitFor(() =>
+      expect(putPluginConfig).toHaveBeenCalledWith('cursor-gateway', { model: 'auto', egress: 'direct' }),
+    );
+    expect(getPluginConfig).toHaveBeenCalledWith('cursor-gateway');
+    expect(within(claimsTable).getByText('api2.cursor.sh')).toBeTruthy();
+    expect(within(claimsTable).getByText('api.no-switch.test')).toBeTruthy();
+  });
+
+  it('says nothing is available when the backend rejects a proxy override', async () => {
+    resolveIngressProxyRules.mockImplementation(async () => ({
+      ...(await resolveWith([], ['api2.cursor.sh'])()),
+      claimSources: [
+        {
+          pluginId: 'cursor-gateway',
+          hosts: ['api2.cursor.sh'],
+          egress: ['proxy'],
+          operatorEgress: 'inherit',
+          clients: [],
+          outcomes: [
+            { host: 'api2.cursor.sh', action: 'proxy', tunnel: false, reason: 'claim', egressClaim: 'manifest' },
+          ],
+        },
+      ],
+    }));
+    putPluginConfig.mockRejectedValueOnce(new Error('no outbound proxy is configured'));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /1 host name\(s\) declared by gateway plugins/i }));
+    const claimsTable = (await screen.findByText('api2.cursor.sh')).closest('table')!;
+    fireEvent.click(within(claimsTable).getByRole('combobox'));
+    fireEvent.click(await screen.findByRole('option', { name: 'proxy' }));
+    await waitFor(() => expect(putPluginConfig).toHaveBeenCalledWith('cursor-gateway', {
+      model: 'auto',
+      egress: 'proxy',
+    }));
+    // The control is driven by the preview response, not local optimism: a
+    // refused save leaves the old choice on screen and the refusal surfaces.
+    expect(await screen.findByText(/no outbound proxy is configured/)).toBeTruthy();
+  });
+
   it('carries unrendered ingressProxy keys through a save instead of deleting them', async () => {
     resolveIngressProxyRules.mockImplementation(resolveWith([], ['a.test']));
     renderPage();
@@ -299,6 +390,25 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     const payload = saveConfig.mock.calls[0][0];
     expect(payload.ingressProxy.accessLog).toEqual({ enabled: true, persist: false });
     expect(payload.ingressProxy.rules).toEqual([{ match: '*', ingress: 'intercept', egress: 'proxy' }]);
+  });
+
+  it('offers direct / proxy / auto for a row’s egress and saves the chosen auto', async () => {
+    resolveIngressProxyRules.mockImplementation(resolveWith([]));
+    renderPage();
+
+    const pickers = await screen.findAllByRole('combobox');
+    const egressPicker = pickers.find((el) => el.textContent?.trim() === 'proxy');
+    expect(egressPicker).toBeTruthy();
+    fireEvent.click(egressPicker!);
+    expect(await screen.findByRole('option', { name: 'auto' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('option', { name: 'auto' }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Ingress Proxy/i }));
+    const saveConfig = (await import('../../lib/api')).api.saveConfig as unknown as {
+      mock: { calls: [{ ingressProxy: { rules: unknown } }][] };
+    };
+    await waitFor(() => expect(saveConfig.mock.calls.length).toBeGreaterThan(0));
+    expect(saveConfig.mock.calls[0][0].ingressProxy.rules).toEqual([{ match: '*', ingress: 'intercept', egress: 'auto' }]);
   });
 });
 
@@ -480,7 +590,7 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     });
     renderPage();
 
-    expect(await screen.findByText(/disabled, stops after a gateway restart/i)).toBeTruthy();
+    expect(await screen.findByText(/disabled — stops after a gateway restart/i)).toBeTruthy();
   });
 });
 

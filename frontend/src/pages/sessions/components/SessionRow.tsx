@@ -11,6 +11,7 @@ import type { SessionRowActions } from '../types';
 import {
   AbsorbedCacheRow,
   DegradedToolResultRow,
+  DroppedToolsRow,
   FixedPrefixRow,
   IdSourceBadge,
   LastActiveCell,
@@ -242,6 +243,8 @@ export const SessionRow: React.FC<{
           <AbsorbedCacheRow s={s} />
           {/* Tool-result attachments degraded to an omitted marker (ADR-0054). */}
           <DegradedToolResultRow s={s} />
+          {/* Builtin/custom tool definitions dropped at a portable-Chat boundary. */}
+          <DroppedToolsRow s={s} />
         </div>
       </td>
       <td style={{ padding: '10px 10px', textAlign: 'left' }}>

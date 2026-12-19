@@ -16,8 +16,9 @@
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square } from 'lucide-react';
+import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square, Route } from 'lucide-react';
 import { api, type GlobalProxyMode, type GlobalProxyStatus, type InstallTunResult } from '../../lib/api';
+import { ingressStartFailureText } from '../../lib/ingress-status';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
 import { Dialog } from '../../components/Dialog';
@@ -35,6 +36,7 @@ import {
 } from '../../lib/transferStore';
 import { copyToClipboard } from '../../lib/clipboard';
 import { FONT_MONO } from '../../lib/fonts';
+import { ProxyPathProbeDialog } from './ProxyPathProbeDialog';
 
 const STATE_KEYS: Record<GlobalProxyStatus['state'], string> = {
   on: 'proxyLog.sysStateOn',
@@ -118,6 +120,7 @@ export const GlobalProxyPage: React.FC = () => {
   const [selectedMode, setSelectedMode] = useState<GlobalProxyMode | null>(null);
   const [busy, setBusy] = useState<'apply' | 'clear' | null>(null);
   const [pacOpen, setPacOpen] = useState(false);
+  const [probeOpen, setProbeOpen] = useState(false);
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
 
   const load = useCallback(async () => {
@@ -156,13 +159,14 @@ export const GlobalProxyPage: React.FC = () => {
 
   /**
    * Why Global Proxy cannot activate right now. `enabled && !running` is a
-   * PENDING RESTART (the listener only starts with the next boot), never
-   * "enable the ingress proxy first" — the switch is already on. A boot-time
-   * start failure surfaces its concrete error instead of a misleading restart hint.
+   * PENDING RESTART or an APPLY-NOW away (the listener follows the saved
+   * config through the ingress lifecycle), never "enable the ingress proxy
+   * first" — the switch is already on. A start failure renders its classified
+   * cause through the ONE shared renderer.
    */
   const ingressGateHint = (): string => {
     if (gp?.ingress?.enabled !== true) return t('proxyLog.sysForwardOff');
-    if (gp.ingress.error) return t('ingressProxy.statusError', { error: gp.ingress.error });
+    if (gp.ingress.error) return ingressStartFailureText(gp.ingress, t);
     return t('proxyLog.sysForwardRestartPending');
   };
 
@@ -339,6 +343,16 @@ export const GlobalProxyPage: React.FC = () => {
             <StatusPill tone={headerTone} label={headerStateLabel} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {/* Read-only path explanation: shows which layers would handle a URL
+                without sending traffic. */}
+            <button
+              className="btn btn-sm"
+              title={t('proxyLog.gpProbeTitle')}
+              onClick={() => setProbeOpen(true)}
+            >
+              <Route size={12} />
+              <span>{t('proxyLog.gpProbeOpen')}</span>
+            </button>
             {/* PAC is a page-level reference, not a capture mode: it lives in
                 the header beside clear, and the dialog carries the how-to. */}
             <button
@@ -662,6 +676,7 @@ export const GlobalProxyPage: React.FC = () => {
             <input className="input" readOnly value={pacUrl} style={{ fontFamily: 'var(--font-mono)' }} onFocus={e => e.currentTarget.select()} />
           </Dialog>
         )}
+        {probeOpen && <ProxyPathProbeDialog onClose={() => setProbeOpen(false)} />}
       </div>
     </div>
   );

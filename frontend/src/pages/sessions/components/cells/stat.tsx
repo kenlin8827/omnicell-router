@@ -5,7 +5,7 @@ import { fmtLatency } from '../../../../lib/format';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { STALL_RATIO_WARN } from '../../constants';
-import { fixedPrefixAdvisory, fmtStallRatio } from '../../domain';
+import { droppedToolsTip, fixedPrefixAdvisory, fmtStallRatio } from '../../domain';
 
 /**
  * One labeled stat line inside the merged tokens cell. The fixed-width dim
@@ -132,6 +132,27 @@ export const DegradedToolResultRow: React.FC<{ s: SessionRecord }> = ({ s }) => 
       label={t('sessions.toolResultDegraded')}
       value={String(s.degradedToolResultParts)}
       title={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
+      color="var(--accent-amber)"
+    />
+  );
+};
+
+/**
+ * Dropped tool-definition row.
+ *
+ * Portable-Chat wires cannot carry builtin/hosted or custom tool definitions,
+ * so the boundary drops them while keeping function tools (ADR-0033 amendment).
+ * The turn still succeeds, which makes the loss invisible without this row;
+ * the tooltip names every dropped definition.
+ */
+export const DroppedToolsRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  if (!s.droppedToolTurns) return null;
+  return (
+    <TokenStatRow
+      label={t('sessions.droppedTools')}
+      value={String(s.droppedToolDefs)}
+      title={droppedToolsTip(s, t)}
       color="var(--accent-amber)"
     />
   );

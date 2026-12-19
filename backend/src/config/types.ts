@@ -548,7 +548,7 @@ export interface MihomoManualNode {
 }
 
 /**
- * Gateway-managed mihomo (Clash Meta) core. The sidecar listens on
+ * Gateway-managed mihomo proxy core. The sidecar listens on
  * `mixedPort` and exposes its external controller on loopback
  * `controllerPort`. The controller secret and subscription URLs are
  * operator secrets: redacted in env archives, never written to logs.
@@ -665,6 +665,30 @@ export interface MihomoConfig {
   rules?: MihomoCustomRule[];
   /** group name → node name. Restored via the controller after start. */
   selectedNodes?: Record<string, string>;
+  /** Upstream DNS + leak policy written into the generated config. */
+  dns?: MihomoDnsConfig;
+}
+
+/**
+ * DNS behavior of the generated proxy core config. The defaults are leak-safe:
+ * encrypted resolvers addressed by IP literal and dialed through the outbound
+ * proxy/group, because under TUN the OS resolver is the plaintext path the
+ * setting exists to close.
+ */
+export interface MihomoDnsConfig {
+  /**
+   * Route upstream DNS queries through the outbound (the generated proxy group,
+   * or the TUN upstream proxy when one is configured). Default `true`; `false`
+   * dials the resolvers directly from this machine.
+   */
+  viaProxy?: boolean;
+  /**
+   * Upstream resolvers: IP-literal endpoints (`https://1.1.1.1/dns-query`,
+   * `tls://8.8.8.8`, `223.5.5.5`, …) or `system` for the OS resolver. Hostname
+   * resolvers and `#proxy` fragments are refused — a hostname would need a
+   * resolver before the resolver exists. Absent = the shipped encrypted set.
+   */
+  nameservers?: string[];
 }
 
 /**
@@ -732,11 +756,16 @@ export type RuleIngress = 'intercept' | 'passthrough' | 'reject';
  */
 export type InterceptPosture = 'claims' | 'all';
 
-/** Where the bytes EXIT — out of this machine, or through `config.proxy`. */
-export type RuleEgress = 'direct' | 'proxy';
+/**
+ * Where the bytes EXIT — out of this machine (`direct`), through `config.proxy`
+ * (`proxy`), or through it when an endpoint is available and direct otherwise
+ * (`auto`, ADR-0018 Revision 9). `auto` is the catch-all's neutral default;
+ * `proxy` stays a refusal when no outbound proxy is configured.
+ */
+export type RuleEgress = 'direct' | 'proxy' | 'auto';
 
 /** The EXIT half of a decision — where the bytes go (`RuleDecision.action`). */
-export type RuleExit = 'direct' | 'proxy' | 'reject';
+export type RuleExit = 'direct' | 'proxy' | 'auto' | 'reject';
 
 /** One row of the ingress-proxy rule table — ordered, first match wins. */
 export interface IngressProxyRule {
@@ -761,7 +790,7 @@ export interface IngressProxyRule {
  *
  * ONE ordered rule table (ADR-0018): each row names the host's whole outcome
  * with two fields — `ingress` (intercept / passthrough / reject) and `egress`
- * (direct / proxy). First match wins: no specificity ranking, no category
+ * (direct / proxy / auto). First match wins: no specificity ranking, no category
  * precedence. `reject` is deny-first only because it is written first, and it
  * is an ADMISSION gate — 403 before any tunnel is opened or certificate minted.
  *

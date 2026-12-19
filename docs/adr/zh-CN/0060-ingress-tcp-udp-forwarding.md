@@ -14,7 +14,7 @@
 
 ### 1. 回环 SOCKS5 入口共享规则与出口策略
 
-`ingressProxy.socksPort`（默认 **4556**，与 `port` 一样需要重启生效）在 HTTP 入站同一进程内启动一个仅回环、免认证的 SOCKS5 监听器（`ingress-proxy/socks.ts`）：
+`ingressProxy.socksPort`（默认 **4556**）在 HTTP 入站同一进程内启动一个仅回环、免认证的 SOCKS5 监听器（`ingress-proxy/socks.ts`）（端口变更经监听器生命周期生效，见下方 2026-12-19 修订）：
 
 - 支持 **CONNECT**（RFC 1928）与 **UDP ASSOCIATE**。BIND 被拒（`0x07`），不支持的地址类型被拒（`0x08`），UDP FRAG 分片直接拒绝而不重组。
 - 它调用与 HTTP 入站**相同**的准入闸门（`isRuleRejected`）和出口解析器（`resolveConnectEgress` / `resolveUdpEgress`）——只有一个策略点。
@@ -35,7 +35,7 @@ ingressProxy:
 - `forward.tcp = rules` 逐主机按有序规则表决定（未命中主机保持直连）。`proxy` 强制走出站代理，未配置出站端点时**拒绝**（`blocked`，SOCKS5 `0x03`）。`direct` 强制直连。回环目标永远直连，`reject` 规则永远优先于开关。
 - `forward.udp = reject` 拒绝 UDP ASSOCIATE（`0x07`），QUIC 回退到 TCP。`direct` 直接转发数据报。`proxy` 经支持 UDP 的出站端点转发；没有时直接拒绝，绝不静默丢弃或泄露为直连。
 - **UDP 需要支持 UDP 的出站代理**：仅 `proxy.mode=mihomo`（混合端口，凭据由控制器密钥派生）或 `proxy.mode=manual` 且 `proxy.enabled=true` + `socks5://` URL。HTTP/HTTPS 代理无法承载数据报。`saveConfig` / `saveRawConfig` 在缺少此类端点时以明确错误拒绝 `forward.udp=proxy`；未知开关值回落默认值（`rules` / `reject`）。
-- `forward` 与 `socksPort` 逐请求读取实时运行时配置，保存即热生效（端口绑定本身仍需重启）。
+- `forward` 与 `socksPort` 逐请求读取实时运行时配置，保存即热生效；端口绑定本身经监听器生命周期（2026-12-19 修订）跟随已保存配置，不再等待网关重启。
 
 ### 3. 出站拨号支持 SOCKS5 与 HTTPS 代理
 
@@ -76,6 +76,18 @@ HTTP/HTTPS TCP 仍进入解密的 HTTP 入站（由规则表决定解密或盲�
 - 缺少 SOCKS5/mihomo 出站时 `forward.udp=proxy` 在保存配置时即失败，而不是逐包失败。
 - TUN 激活时直连 UDP 经密封 mixed 监听器中转，避免捕获环路。
 - 发往 80/443 的非 HTTP TCP 仍进入 HTTP 入站（其会窥探 TLS/HTTP，必要时盲隧道转发）。
+
+## 修订（2026-12-19）— 监听器生命周期：诊断、重试、免重启应用
+
+两个监听器过去只在启动时拉起一次（fire-and-forget）：启动失败只在状态里留一句 Bun 原文 `Failed to listen at 127.0.0.1`，唯一的恢复手段是重启整个网关——即使原因是端口被占，而占用者（另一个 OCR 实例、别的程序）迟早会退出。启动冻结字段（`enabled` / `port` / `socksPort` / `host` / `caDir`）的修改也要等同一次重启。这套契约的两端都移入 `ingress-proxy/lifecycle.ts`——它是入口运行时状态的唯一写入者：
+
+- **两个监听器同生共死。** 一次启动、一个决策：SOCKS 绑定失败会关闭已绑定成功的 HTTP 监听器，并且报告里说明这一点（`errorDetail.closedListener`）——只怪 SOCKS 端口的状态会掩盖整个入口已下线的事实。
+- **先分类，再上报。** `startIngressProxy` 在创建任何资源之前（端口被占时不做数据目录迁移、访问日志初始化、CA 工作），先用临时绑定对两个端口做绑定闸（`probeIngressPorts`）；每个失败都带机器类别——`port_in_use`（尽力给出占用者的 pid 与进程名）、`bind_refused`（操作系统拒绝的 errno）、`start_failed`（其余一切）。控制台对已知类别本地化，未知类别回落英文原句。
+- **绑定类失败只要配置说代理该跑就一直重试。** 退避 1s/2s/5s/10s/30s，之后每 60s 一次，无上限——占用者随时可能退出；每拍只花两次被拒的绑定（先探测，端口被占时不创建任何东西）。配置类失败从不在定时器上重试：只有保存会改变其原因，而保存会 reconcile。
+- **保存即 reconcile。** 每次成功的 `saveConfig` / `saveRawConfig` 之后（它们是启动冻结字段仅有的写入者）：已启用且未运行 → 立即拉起；已停用 → 取消排队的重试并清除失败记录。运行中的监听器绝不会被一次保存停掉——停用保持「待停止」状态，因为杀掉它会切断在途的客户端隧道。
+- **免重启立即应用。** `POST /api/admin/proxy/ingress/restart` 先探测新端口：绑不上就拒绝（409），绝不动正在工作的监听器；否则先关旧、等关完、再起新（h2 连接池是进程级的，顺序固定）。开关为关时即停止监听器。TUN 语义不变：启动失败仍解除捕获，主动停止以自己的原因解除捕获，这里不会自动恢复捕获。
+- **可重复启动的前提。** `initProxyAccessLogPersistence` 现在每个目录只初始化一次（过去重复启动会把已持久化的历史重复追加进环形缓冲、并每次调用叠一个 24h 清理器），公共监听失败时会连同内部监听一起清掉准入清扫定时器。
+- `utils/port-holder.ts` 是唯一的「本机这个端口谁在监听」查询（异步、有超时）；两个 sidecar 里的拷贝已删除。
 
 ## 修订（2026-12-18）— 密封上游旁路与所有权 fail-closed
 

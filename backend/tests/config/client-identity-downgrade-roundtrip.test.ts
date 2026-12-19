@@ -1,12 +1,11 @@
 /**
  * Outbound client identity across a DOWNGRADE round trip (ADR-0052 + ADR-0016 §2).
  *
- * v18 has no row for `upstream.clientIdentity`, so a downgrade CLEARS the
- * section by construction: an older build meets a v19 file, keeps it as
- * `config.yaml.v19` and swaps in the v18 shadow. "Will an operator who
- * downgraded and upgraded again still get their policy?" is the question this
- * file answers — for the shipped defaults, for an operator's own values, for an
- * explicitly disabled policy, and for the case where nothing at all survives.
+ * v19 already carries the layout row for `upstream.clientIdentity`; v20 adds no
+ * layout row (the proxy core DNS block rides inside `upstream.proxy`). A downgrade by
+ * one version therefore projects the section into the v19 shadow instead of
+ * clearing it, and the operator's policy — shipped, custom, explicitly empty or
+ * deliberately deleted — must survive the round trip unchanged.
  *
  * The downgrade is not faked by editing `schemaVersion`: `simulateOldBuildBoot`
  * reproduces what an older build's `restoreSupportedSnapshot` does on disk
@@ -63,7 +62,9 @@ function captureWarnings<T>(fn: () => T): { result: T; warnings: string[] } {
 
 /** The "this install has no usable identity policy" boot warnings. */
 function holeWarnings(warnings: string[]): string[] {
-  return warnings.filter((w) => w.includes('is absent') || w.includes('is not a mapping'));
+  return warnings.filter(
+    (w) => w.includes('clientIdentity') && (w.includes('is absent') || w.includes('is not a mapping'))
+  );
 }
 
 /** A current build's boot: template + upgrade + downgrade shadow. */
@@ -98,37 +99,38 @@ function simulateOldBuildBoot(): void {
   throw new Error('no snapshot an older build could read — it would refuse to boot');
 }
 
-/** An operator saving on the OLD build: v18 layout, so the section cannot exist. */
+/** An operator saving on the OLD build. */
 function simulateOldBuildSave(patch: (disk: Record<string, any>) => void): void {
   const disk = readDisk();
   patch(disk);
-  fs.writeFileSync(cfgPath, stringify({ schemaVersion: OLD, ...disk }), 'utf8');
+  fs.writeFileSync(cfgPath, stringify({ ...disk, schemaVersion: OLD }), 'utf8');
 }
 
 beforeEach(reset);
 
 describe('client identity survives a downgrade → upgrade round trip', () => {
-  it('the shipped defaults come back after a downgrade clears them', () => {
+  it('the shipped defaults survive a one-step downgrade', () => {
     bootCurrentBuild();
     expect(section()).toEqual(SHIPPED);
-    // The v18 shadow cannot express the section — that IS the clearing.
-    expect(projectDiskToPreviousVersion(readDisk())?.dropped).toEqual(['upstream.clientIdentity']);
+    // v19 can express the section, so the projection keeps it and drops nothing.
+    const projected = projectDiskToPreviousVersion(readDisk());
+    expect(projected?.dropped).toEqual([]);
+    expect((projected?.disk.upstream as Record<string, unknown> | undefined)?.clientIdentity).toEqual(SHIPPED);
 
     simulateOldBuildBoot();
     expect(readDisk().schemaVersion).toBe(OLD);
-    expect(section()).toBeUndefined();
+    expect(section()).toEqual(SHIPPED);
     expect(section(configSnapshotPath(SCHEMA_VERSION))).toEqual(SHIPPED);
 
     const { result, warnings } = captureWarnings(() => upgradeConfigFile());
     expect(result.migrated).toBe(true);
     expect(result.fromVersion).toBe(OLD);
     expect(section()).toEqual(SHIPPED);
-    // Restored from the preserved newer file, not silently re-defaulted.
-    expect(warnings.some((w) => w.includes('carried upstream.clientIdentity forward'))).toBe(true);
+    expect(warnings.some((w) => w.includes('carried upstream.clientIdentity forward'))).toBe(false);
     expect(holeWarnings(warnings)).toEqual([]);
   });
 
-  it("an operator's own values win over the shipped defaults", () => {
+  it("an operator's own values survive a downgrade and an edit on the old build", () => {
     bootCurrentBuild();
     const custom = {
       stripRequestHeaders: ['x-anthropic-*', 'x-custom-*'],
@@ -142,19 +144,18 @@ describe('client identity survives a downgrade → upgrade round trip', () => {
     expect(section()).toEqual(custom);
 
     simulateOldBuildBoot();
-    // Editing on the old build cannot reintroduce the section — v18 has no row.
     simulateOldBuildSave((disk) => {
       disk.client = { ...(disk.client ?? {}), port: 4002 };
     });
     expect(readDisk().schemaVersion).toBe(OLD);
-    expect(section()).toBeUndefined();
+    expect(section()).toEqual(custom);
 
     captureWarnings(() => upgradeConfigFile());
     expect(section()).toEqual(custom);
     expect(readDisk().client?.port).toBe(4002);
   });
 
-  it('an explicitly disabled policy is NOT resurrected by the upgrade', () => {
+  it('an explicitly disabled policy survives the round trip', () => {
     bootCurrentBuild();
     expect(
       saveRawConfig(
@@ -169,34 +170,19 @@ describe('client identity survives a downgrade → upgrade round trip', () => {
     expect(holeWarnings(warnings)).toEqual([]);
   });
 
-  it('materialises the defaults when nothing at all survived the downgrade', () => {
-    bootCurrentBuild();
+  it('a deleted section stays absent across the round trip and is reported, not resurrected', () => {
+    expect(saveRawConfig(`schemaVersion: ${SCHEMA_VERSION}\nclient:\n  port: 4000\n`).success).toBe(true);
+    expect(section()).toBeUndefined();
+
     simulateOldBuildBoot();
-    // The preserved newer file is gone too — a genuinely empty slate.
-    fs.rmSync(configSnapshotPath(SCHEMA_VERSION), { force: true });
+    expect(readDisk().schemaVersion).toBe(OLD);
     expect(section()).toBeUndefined();
 
     const { result, warnings } = captureWarnings(() => upgradeConfigFile());
 
     expect(result.migrated).toBe(true);
-    expect(section()).toEqual(SHIPPED);
-    expect(warnings.some((w) => w.includes('carried upstream.clientIdentity forward'))).toBe(false);
-    expect(holeWarnings(warnings)).toEqual([]);
-  });
-
-  it('falls back to the shipped defaults when the preserved file never had the section', () => {
-    // A v19 file whose section was deleted before the downgrade: carry-forward
-    // has nothing to restore, so the migration's materialisation is the answer.
-    fs.writeFileSync(cfgPath, stringify({ schemaVersion: SCHEMA_VERSION, client: { port: 4000 } }), 'utf8');
-    const projected = projectDiskToPreviousVersion(readDisk());
-    fs.writeFileSync(configSnapshotPath(OLD), stringify(projected!.disk), 'utf8');
-    fs.copyFileSync(cfgPath, configSnapshotPath(SCHEMA_VERSION));
-    expect(section(configSnapshotPath(SCHEMA_VERSION))).toBeUndefined();
-
-    simulateOldBuildBoot();
-    const { warnings } = captureWarnings(() => upgradeConfigFile());
-
-    expect(section()).toEqual(SHIPPED);
-    expect(warnings.some((w) => w.includes('carried upstream.clientIdentity forward'))).toBe(false);
+    expect(readDisk().schemaVersion).toBe(SCHEMA_VERSION);
+    expect(section()).toBeUndefined();
+    expect(warnings.some((w) => w.includes('`upstream.clientIdentity` is absent'))).toBe(true);
   });
 });

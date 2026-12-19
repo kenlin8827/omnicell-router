@@ -9,8 +9,7 @@ import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
 import { EgressPage } from './pages/proxy/EgressPage';
 import { GlobalProxyPage } from './pages/proxy/GlobalProxyPage';
 import { EgressPatternsPage } from './pages/proxy/EgressPatternsPage';
-import { IngressPage } from './pages/proxy/IngressPage';
-import { IngressLogPage } from './pages/proxy/IngressLogPage';
+import { IngressPage, IngressRoute } from './pages/proxy/IngressPage';
 import { TokenSaverPage } from './pages/TokenSaverPage';
 import { ApiKeysPage } from './pages/ApiKeysPage';
 import { GuardrailsPage } from './pages/GuardrailsPage';
@@ -167,18 +166,31 @@ export const App: React.FC = () => {
          *   global  = the machine-wide OS proxy entry (fixed to ingress)
          *   ingress = the listener this gateway OPENS and its rule table
          *   egress  = where outbound calls LEAVE (mode selector + its panel,
-         *             with the embedded Clash panel rendered below in `mihomo`)
+         *             with the embedded proxy core panel rendered below in `mihomo`)
          * Page file/component names derive from the path with the `proxy/`
          * directory carrying the parent: pages/proxy/IngressPage.tsx renders
          * IngressPage for /proxy/ingress, and so on (AGENTS.md console naming).
          */}
         <Route path="proxy">
           <Route path="global" element={<GlobalProxyPage />} />
+          {/* Inbound proxy family: `/proxy/ingress` is the settings tab and
+              `ingress/:tab` carries the log / hosts tabs. The retired flat
+              `/proxy/ingress-log` and `/proxy/ingress-hosts` addresses redirect
+              into the family. */}
           <Route path="ingress" element={<IngressPage />} />
-          <Route path="ingress-log" element={<IngressLogPage />} />
-          <Route path="egress" element={<EgressPage />} />
+          <Route path="ingress/:tab" element={<IngressRoute />} />
+          <Route path="ingress-log" element={<Navigate to="/proxy/ingress/log" replace />} />
+          <Route path="ingress-hosts" element={<Navigate to="/proxy/ingress/hosts" replace />} />
+          {/* The proxy core panel's sections are sub-routes of the outbound
+              page, nested under `mihomo` so the address says which surface owns
+              them. One `*` route covers bare `/proxy/egress` and every proxy
+              core section, so the page and its controller stay mounted across
+              mode and section changes. `/proxy/egress/clash/*` is the retired
+              spelling, canonicalised to `/mihomo/*` by EgressPage. */}
+          <Route path="egress/*" element={<EgressPage />} />
           <Route path="egress-patterns" element={<EgressPatternsPage />} />
-          <Route path="clash" element={<Navigate to="/proxy/egress" replace />} />
+          <Route path="mihomo" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
+          <Route path="clash" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
           <Route path="system" element={<Navigate to="/proxy/global" replace />} />
           <Route index element={<Navigate to="/proxy/global" replace />} />
         </Route>
@@ -186,23 +198,23 @@ export const App: React.FC = () => {
          * Retired addresses, oldest last. Each hop is one rename, so a bookmark
          * saved at ANY point in this history resolves in a single redirect:
          *   /proxy-access      -> /ingress-proxy        -> /proxy/ingress
-         *   /proxy-log         -> /ingress-proxy-log    -> /proxy/ingress-log
+         *   /proxy-log         -> /ingress-proxy-log    -> /proxy/ingress/log
          *   /proxy-upstream    -> /egress-proxy         -> /proxy/egress
          *   /proxy-patterns                             -> /proxy/egress-patterns
-         *   /proxy-clash                                -> /proxy/egress
+         *   /proxy-clash                                -> /proxy/egress/mihomo/dashboard
          *   /proxy-system                               -> /proxy/global
          */}
         <Route path="proxy-access" element={<Navigate to="/proxy/ingress" replace />} />
-        <Route path="proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
+        <Route path="proxy-log" element={<Navigate to="/proxy/ingress/log" replace />} />
         <Route path="proxy-upstream" element={<Navigate to="/proxy/egress" replace />} />
         <Route path="proxy-patterns" element={<Navigate to="/proxy/egress-patterns" replace />} />
-        <Route path="proxy-clash" element={<Navigate to="/proxy/egress" replace />} />
+        <Route path="proxy-clash" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
         <Route path="proxy-system" element={<Navigate to="/proxy/global" replace />} />
         <Route path="proxy-global" element={<Navigate to="/proxy/global" replace />} />
         <Route path="ingress-proxy" element={<Navigate to="/proxy/ingress" replace />} />
-        <Route path="ingress-proxy-log" element={<Navigate to="/proxy/ingress-log" replace />} />
+        <Route path="ingress-proxy-log" element={<Navigate to="/proxy/ingress/log" replace />} />
         <Route path="egress-proxy" element={<Navigate to="/proxy/egress" replace />} />
-        <Route path="proxy-mihomo" element={<Navigate to="/proxy/egress" replace />} />
+        <Route path="proxy-mihomo" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
         {/* /local-models was the engine-management page's address before the
             local-model registry moved to /installed-models; the path still
             described the old contents, so it became /local-engines. */}

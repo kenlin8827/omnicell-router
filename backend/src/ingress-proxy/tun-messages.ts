@@ -9,7 +9,7 @@
  * `global-tun` is the first module evaluated.
  */
 export const TUN_DIRECT_UNAVAILABLE_MESSAGE =
-  'TUN capture is still owned by a Clash core, but its sealed direct bypass is unavailable — ' +
+  'TUN capture is still owned by a proxy core, but its sealed direct bypass is unavailable — ' +
   'restore the core/controller credential or disable TUN; OCR will not make a raw direct dial that could loop.';
 
 export const TUN_UPSTREAM_UNAVAILABLE_MESSAGE =

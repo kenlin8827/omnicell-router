@@ -14,10 +14,11 @@ import type { IngressProxyRule, InterceptPosture, RuleEgress, RuleExit, RuleIngr
  *               the default posture for hosts nothing claims) / `passthrough`
  *               (blind tunnel) / `reject` (403 on admission);
  *   `egress`  — `direct` (straight out of the machine) / `proxy` (through the
- *               outbound proxy, `config.proxy`).
+ *               outbound proxy, `config.proxy`) / `auto` (through the outbound
+ *               proxy when one is available, otherwise direct — Revision 9).
  *
  * A `reject` row never sends bytes anywhere, so its `egress` MUST be `direct`
- * (reject + egress proxy is invalid; `lintRules` flags it).
+ * (reject + any other egress is invalid; `lintRules` flags it).
  *
  * Invariants no rule can override:
  *   - loopback targets are passthrough + direct (cycle safety + local dev);
@@ -44,7 +45,7 @@ import type { IngressProxyRule, InterceptPosture, RuleEgress, RuleExit, RuleIngr
 
 export const RULE_INGRESSES: readonly RuleIngress[] = ['intercept', 'passthrough', 'reject'];
 
-export const RULE_EGRESSES: readonly RuleEgress[] = ['direct', 'proxy'];
+export const RULE_EGRESSES: readonly RuleEgress[] = ['direct', 'proxy', 'auto'];
 
 /** The interception-posture vocabulary (ADR-0018 Revision 4), as RUNTIME data
  *  so the console's mirror is parity-checked instead of drifting silently. */
@@ -55,7 +56,7 @@ export const INTERCEPT_POSTURES: readonly InterceptPosture[] = ['claims', 'all']
  *
  * A row is valid iff it carries a non-empty `match`, an `ingress` in
  * `RULE_INGRESSES` and an `egress` in `RULE_EGRESSES`, and is not the one
- * invalid combination (`reject` + `egress: 'proxy'`). Anything else is invalid —
+ * invalid combination (`reject` + any egress other than `direct`). Anything else is invalid —
  * including a row written in a spelling this vocabulary does not have: there is
  * ONE spelling, and a row that does not parse is reported (position-preserving,
  * `lintRules` `invalid-rule`) rather than quietly reinterpreted, because
@@ -103,7 +104,9 @@ const INVALID_RULE: IngressProxyRule = { match: '', ingress: 'intercept', egress
 
 /** The full decision for one host — the ledger note and the console preview read this. */
 export interface RuleDecision {
-  /** The EXIT: `direct` / `proxy` / `reject` — where the bytes go. */
+  /** The EXIT: `direct` / `proxy` / `auto` / `reject` — where the bytes go.
+   *  `auto` is the declared intent; the dial resolves it against the live
+   *  outbound endpoint (`resolveDialEgressFrom`). */
   action: RuleExit;
   /** Intercept (false) or blind tunnel (true). */
   tunnel: boolean;
@@ -320,7 +323,8 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
  *
  * `proxyEnabled` is `config.proxy.enabled`: an `egress: 'proxy'` row on a
  * disabled outbound proxy is REFUSED at dial time (502, `resolveDialEgress`), so
- * the table would otherwise display a lie.
+ * the table would otherwise display a lie. An `egress: 'auto'` row never warns
+ * here: no outbound proxy is a valid state for it (it dials direct).
  *
  * `intercept` is the live posture (ADR-0018 Revision 4): a catch-all
  * `ingress: intercept` only DOES something when the posture is `'all'`. Under
@@ -366,8 +370,8 @@ export function lintRules(
     const rule = parseRule(raw as never);
     if (!rule) {
       const e = (entry ?? {}) as Record<string, unknown>;
-      if (e.ingress === 'reject' && e.egress === 'proxy') {
-        warnings.push({ code: 'invalid-rule', ruleIndex, detail: 'reject with egress proxy' });
+      if (e.ingress === 'reject' && e.egress !== 'direct') {
+        warnings.push({ code: 'invalid-rule', ruleIndex, detail: `reject with egress ${String(e.egress)}` });
       } else {
         const ingressBad = e.ingress !== undefined && !RULE_INGRESSES.includes(e.ingress as RuleIngress);
         const egressBad = e.egress !== undefined && !RULE_EGRESSES.includes(e.egress as RuleEgress);
@@ -483,10 +487,11 @@ export function normalizeRuleTable(raw: unknown): IngressProxyRule[] {
  *
  * Only LITERAL direct-egress INTERCEPT rows belong there: the OS bypass list
  * means "do not send this host to the proxy at all", which is exactly an
- * `egress: 'direct'` decision. `proxy` rows must reach the proxy; `reject` rows
- * must reach it too — that is where they are refused — so a rejected host in the
- * bypass list would silently un-block itself. A glob cannot be expressed in
- * either platform's bypass syntax.
+ * `egress: 'direct'` decision. `proxy` rows must reach the proxy; `auto` rows
+ * must reach the ingress so it can resolve against the live endpoint; `reject`
+ * rows must reach it too — that is where they are refused — so a rejected host
+ * in the bypass list would silently un-block itself. A glob cannot be expressed
+ * in either platform's bypass syntax.
  */
 export function osBypassHosts(rules?: IngressProxyRule[]): string[] {
   const out: string[] = [];

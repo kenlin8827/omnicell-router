@@ -11,7 +11,7 @@
  * Once installed the files are used offline; mihomo never re-fetches them
  * (the generated config leaves `geo-auto-update` off). Refreshing is an
  * operator action with two egress routes: the machine's own network (OS system
- * proxy when one is enabled, bypass list honoured) or the Clash node itself.
+ * proxy when one is enabled, bypass list honoured) or the proxy core node itself.
  * Each asset streams through the shared resumable downloader
  * (`proxy/asset-download.ts`), so an interrupted 8 MB database continues on the
  * next click instead of starting from zero.
@@ -98,7 +98,7 @@ export function geoAssetsPresent(dir: string): boolean {
 }
 
 /** Which egress the download takes (ADR-0022): the machine's own network or
- *  the Clash core's selected node. */
+ *  the proxy core's selected node. */
 export type MihomoGeoRoute = 'machine' | 'node';
 
 export interface GeoFetchOptions {

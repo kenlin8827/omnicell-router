@@ -1,5 +1,5 @@
 /**
- * In-memory ring of the Clash core's own stdout/stderr (ADR-0022).
+ * In-memory ring of the proxy core's own stdout/stderr (ADR-0022).
  *
  * The core is spawned with piped stdio and every line lands here, so the
  * console's Logs section can answer "why did it refuse to start / die" — the
@@ -10,6 +10,7 @@
  */
 import {
   EventRing,
+  MIHOMO_DNS_LOG_RING_CAPACITY,
   MIHOMO_LOG_RING_CAPACITY,
   nextRingEventId,
 } from '../utils/event-ring.js';
@@ -34,9 +35,86 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
 
 const ring = new EventRing<MihomoCoreLogLine>(undefined, MIHOMO_LOG_RING_CAPACITY);
 
+export type MihomoDnsLogLevel = 'debug' | 'info' | 'warning' | 'error';
+
+export interface MihomoDnsLogLine {
+  id: string;
+  ts: number;
+  level: MihomoDnsLogLevel;
+  text: string;
+}
+
+export interface MihomoDnsLogSlice {
+  lines: MihomoDnsLogLine[];
+  reset: boolean;
+}
+
+const dnsRing = new EventRing<MihomoDnsLogLine>(undefined, MIHOMO_DNS_LOG_RING_CAPACITY);
+
+/** logrus text format: `time="..." level=debug msg="..."` (values quoted when needed). */
+const LOGRUS_RE = /^time=(?:"([^"]*)"|(\S+))\s+level=(\w+)\s+msg=(?:"((?:[^"\\]|\\.)*)"|(.*))$/;
+
+interface ParsedLogLine {
+  level: MihomoDnsLogLevel;
+  msg: string;
+}
+
+function unescapeLogrus(value: string): string {
+  return value.replace(/\\(.)/g, (_m, ch: string) => {
+    if (ch === 'n') return '\n';
+    if (ch === 't') return '\t';
+    if (ch === 'r') return '\r';
+    return ch;
+  });
+}
+
+function parseLogrusLine(text: string): ParsedLogLine | null {
+  const m = LOGRUS_RE.exec(text);
+  if (!m) return null;
+  const rawLevel = m[3];
+  const level: MihomoDnsLogLevel =
+    rawLevel === 'trace' ? 'debug'
+      : rawLevel === 'debug' ? 'debug'
+        : rawLevel === 'info' ? 'info'
+          : rawLevel === 'warning' || rawLevel === 'warn' ? 'warning'
+            : rawLevel === 'error' || rawLevel === 'fatal' || rawLevel === 'panic' ? 'error'
+              : 'info';
+  const msg = m[4] != null ? unescapeLogrus(m[4]) : (m[5] ?? '');
+  return { level, msg };
+}
+
+/** Mihomo's DNS resolver and DNS server log under these three prefixes. */
+function isDnsMessage(msg: string): boolean {
+  return msg.startsWith('[DNS]') || msg.startsWith('[DNS Server]') || msg.startsWith('DNS [');
+}
+
+function appendDnsLog(level: MihomoDnsLogLevel, raw: string): void {
+  const text = raw.trim();
+  if (!text) return;
+  const ts = Date.now();
+  dnsRing.append({
+    id: nextRingEventId('d-', ts),
+    ts,
+    level,
+    text: text.length > LINE_MAX_CHARS ? `${text.slice(0, LINE_MAX_CHARS)}…` : text,
+  });
+}
+
 export function appendMihomoCoreLog(stream: MihomoLogStream, raw: string): void {
   const text = raw.replace(ANSI_RE, '').replace(/\r$/, '');
   if (!text.trim()) return;
+  if (stream !== 'gateway') {
+    const parsed = parseLogrusLine(text.trim());
+    if (parsed) {
+      if (parsed.level === 'debug') {
+        // Debug is only raised for DNS capture: keep DNS lines out of the core
+        // ring and drop the rest of the debug chatter entirely.
+        if (isDnsMessage(parsed.msg)) appendDnsLog(parsed.level, parsed.msg);
+        return;
+      }
+      if (isDnsMessage(parsed.msg)) appendDnsLog(parsed.level, parsed.msg);
+    }
+  }
   const ts = Date.now();
   ring.append({
     id: nextRingEventId('l-', ts),
@@ -79,6 +157,25 @@ export function mihomoCoreLogsSince(after?: string): MihomoLogSlice {
 
 export function clearMihomoCoreLogs(): void {
   ring.clear();
+}
+
+/** DNS lookup lines parsed out of the core's debug output, oldest first. */
+export function mihomoDnsLogs(limit?: number): MihomoDnsLogLine[] {
+  const rows = dnsRing.rows();
+  if (limit == null || limit >= rows.length) return rows;
+  return limit > 0 ? rows.slice(rows.length - limit) : [];
+}
+
+export function mihomoDnsLogsSince(after?: string): MihomoDnsLogSlice {
+  const rows = dnsRing.rows();
+  if (!after) return { lines: rows, reset: true };
+  const idx = rows.findIndex((r) => r.id === after);
+  if (idx < 0) return { lines: rows, reset: true };
+  return { lines: rows.slice(idx + 1), reset: false };
+}
+
+export function clearMihomoDnsLogs(): void {
+  dnsRing.clear();
 }
 
 /** The slice of a spawned child this module consumes (structural, so tests and

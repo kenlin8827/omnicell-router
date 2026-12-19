@@ -11,6 +11,7 @@ import {
 } from './base.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { compareVersions, parseVersion } from '../../utils/semver.js';
 
 function readVscodeJsonc(filePath: string): unknown {
   if (!fs.existsSync(filePath)) return null;
@@ -55,6 +56,169 @@ function isOcrProvider(value: unknown): value is ProviderRecord {
   );
 }
 
+function readJsonObject(filePath: string): ProviderRecord | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown;
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stable VS Code install roots per platform. The config path this adapter
+ * writes (`Code/User/...`) is the stable channel's, so only stable installs
+ * are read. `VSCODE_INSTALL_DIR` overrides the install root for custom
+ * locations and tests.
+ */
+export function vscodeInstallRoots(
+  platform: NodeJS.Platform = process.platform,
+  home = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const roots: string[] = [];
+  const push = (root: string): void => {
+    if (root && !roots.includes(root)) roots.push(root);
+  };
+  const override = env.VSCODE_INSTALL_DIR?.trim();
+  if (override) {
+    push(path.resolve(override));
+    return roots;
+  }
+  if (platform === 'win32') {
+    const local = env.LOCALAPPDATA?.trim() || path.join(home, 'AppData', 'Local');
+    push(path.join(local, 'Programs', 'Microsoft VS Code'));
+    for (const key of ['ProgramFiles', 'ProgramFiles(x86)'] as const) {
+      const base = env[key]?.trim();
+      if (base) push(path.join(base, 'Microsoft VS Code'));
+    }
+  } else if (platform === 'darwin') {
+    push('/Applications/Visual Studio Code.app');
+    push(path.join(home, 'Applications', 'Visual Studio Code.app'));
+  } else {
+    push('/usr/share/code');
+    push('/usr/lib/code');
+    push('/usr/lib64/code');
+    push('/opt/visual-studio-code');
+    push('/snap/code/current/usr/share/code');
+    push('/snap/code/current');
+    const dataHome = env.XDG_DATA_HOME?.trim() || path.join(home, '.local', 'share');
+    push(path.join(dataHome, 'flatpak', 'app', 'com.visualstudio.code', 'current', 'active', 'files', 'extra', 'vscode'));
+    push('/var/lib/flatpak/app/com.visualstudio.code/current/active/files/extra/vscode');
+  }
+  // A `code` launcher on PATH reveals the install root even when it is custom
+  // (e.g. C:\Programs\Microsoft VS Code, a tarball under /opt, or a Homebrew
+  // cask symlink). The launcher is only inspected as a file, never executed:
+  // on Windows `code` may resolve to Code.exe, so `code --version` opens a
+  // window instead of printing a version.
+  const pathValue = env.PATH ?? env.Path ?? '';
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const launcherNames = platform === 'win32' ? ['code.cmd', 'code.exe', 'code'] : ['code'];
+  for (const raw of pathValue.split(delimiter)) {
+    const entry = raw.trim().replace(/^"|"$/g, '');
+    if (!entry) continue;
+    try {
+      if (!fs.statSync(entry).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const launcher = launcherNames
+      .map((name) => path.join(entry, name))
+      .find((file) => fs.existsSync(file));
+    if (!launcher) continue;
+    if (path.basename(entry).toLowerCase() !== 'bin') push(entry);
+    try {
+      // A symlink (macOS / Linux /usr/local/bin/code) points into the real
+      // app's bin dir; its parent is the install root or the app dir itself.
+      const realDir = path.dirname(fs.realpathSync(launcher));
+      if (path.basename(realDir).toLowerCase() === 'bin') push(path.dirname(realDir));
+    } catch {
+      /* keep the PATH entry itself as the candidate root */
+    }
+  }
+  return roots;
+}
+
+const COMMIT_DIR_RE = /^[0-9a-f]{7,40}$/i;
+
+function vscodeAppDirsInRoot(root: string): string[] {
+  const dirs: string[] = [];
+  const push = (dir: string): void => {
+    if (dir && !dirs.includes(dir)) dirs.push(dir);
+  };
+  try {
+    if (!fs.statSync(root).isDirectory()) return dirs;
+  } catch {
+    return dirs;
+  }
+  // Classic layouts: .app bundle, resources/app, Linux package, Nix store.
+  const bases = [
+    root,
+    path.join(root, 'Contents', 'Resources'),
+    path.join(root, 'usr', 'share', 'code'),
+    path.join(root, 'usr', 'lib', 'code'),
+    path.join(root, 'share', 'vscode'),
+    path.join(root, 'lib', 'vscode'),
+  ];
+  for (const base of bases) {
+    push(base);
+    push(path.join(base, 'resources', 'app'));
+    push(path.join(base, 'app'));
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      entries = [];
+    }
+    // Newer installs nest the app under a commit-named build folder.
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !COMMIT_DIR_RE.test(entry.name)) continue;
+      push(path.join(base, entry.name, 'resources', 'app'));
+    }
+  }
+  return dirs;
+}
+
+function readVscodeVersionFromAppDir(appDir: string): string | null {
+  const product = readJsonObject(path.join(appDir, 'product.json'));
+  const pkg = readJsonObject(path.join(appDir, 'package.json'));
+  if (!product && !pkg) return null;
+  if (product) {
+    // Only stable Visual Studio Code: forks (Qoder IDE, Cursor, …) also ship a
+    // `code` launcher and `resources/app`, but their config dir is not `Code`.
+    const quality = typeof product.quality === 'string' ? product.quality : '';
+    if (quality && quality !== 'stable') return null;
+    const applicationName = typeof product.applicationName === 'string' ? product.applicationName : '';
+    const nameLong = typeof product.nameLong === 'string' ? product.nameLong : '';
+    if (applicationName !== 'code' && nameLong !== 'Visual Studio Code') return null;
+  } else if (pkg) {
+    const name = typeof pkg.name === 'string' ? pkg.name : '';
+    if (!/^(code|visual studio code)$/i.test(name)) return null;
+  }
+  for (const source of [product, pkg]) {
+    const version = typeof source?.version === 'string' ? source.version.trim() : '';
+    if (version && parseVersion(version)) return version;
+  }
+  return null;
+}
+
+/**
+ * Installed stable VS Code version read from the desktop install layout, or
+ * null when no known install is present. No subprocess is spawned; absence
+ * yields no version fact, never `missing` (ADR-0047).
+ */
+export function detectVscodeVersion(roots: string[] = vscodeInstallRoots()): string | null {
+  let newest: string | null = null;
+  for (const root of roots) {
+    for (const appDir of vscodeAppDirsInRoot(root)) {
+      const version = readVscodeVersionFromAppDir(appDir);
+      if (!version) continue;
+      if (!newest || compareVersions(version, newest) > 0) newest = version;
+    }
+  }
+  return newest;
+}
+
 export function vscodeConfigPath(
   platform: NodeJS.Platform = process.platform,
   home = os.homedir(),
@@ -90,6 +254,7 @@ export class VSCodeClientAdapter implements ClientAdapter {
       ? provider.models.filter(isRecord)
       : [];
     const main = typeof models[0]?.id === 'string' ? models[0].id : undefined;
+    const version = detectVscodeVersion();
 
     return {
       name: this.name,
@@ -103,6 +268,7 @@ export class VSCodeClientAdapter implements ClientAdapter {
         : exists && !Array.isArray(parsed)
           ? 'Could not parse VS Code chatLanguageModels.json'
           : 'VS Code Custom Endpoint is not configured',
+      ...(version ? { version: { current: version, state: 'ok' as const, meetsMin: true } } : {}),
       modelSlots: [{ key: 'main', value: main, default: 'auto' }],
       extraModels: models
         .slice(1)

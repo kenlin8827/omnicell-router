@@ -217,7 +217,7 @@ export async function buildPackageFromSource(
     token?: string;
     /**
      * The outbound egress the market is set to, resolved by the caller from
-     * `utils/proxy.ts` (`proxy.url` in manual mode, the Clash mixed port in
+     * `utils/proxy.ts` (`proxy.url` in manual mode, the proxy core mixed port in
      * mihomo mode). Omitted = direct: a market read and the build it starts
      * must not leave the machine on two different routes.
      *

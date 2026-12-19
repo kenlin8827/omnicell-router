@@ -5,22 +5,31 @@
  * One page-level card fills the page. A single toolbar line holds the master
  * switch and the mode selector; both commit immediately. The selected mode
  * renders the panel below — the URL field (with its own Save button) for
- * `manual`, or ClashPanel for `mihomo` embedded inside the same card and
+ * `manual`, or MihomoPanel for `mihomo` embedded inside the same card and
  * stretched to the remaining height (binary lifecycle, subscriptions, nodes,
- * rules, connectivity checks; ADR-0022 amendment). ClashPanel is its own
+ * rules, connectivity checks; ADR-0022 amendment). MihomoPanel is its own
  * component with its own `proxy.mihomo` draft and merge-on-write save, so it
  * stays maintainable on its own; the core's lifecycle is independent of the
- * outbound mode (ADR-0022). The retired `/proxy/clash` route redirects here.
+ * outbound mode (ADR-0022). Retired addresses (`/proxy/clash`, `/proxy-clash`
+ * and the `/proxy/egress/clash/<section>` spelling) redirect here.
+ *
+ * Each proxy core section is a sub-route (`/proxy/egress/mihomo/<section>`);
+ * manual mode keeps the bare `/proxy/egress` address, while proxy core mode
+ * canonicalizes the bare path to `/proxy/egress/mihomo/dashboard`. Unknown
+ * segments fall back to the dashboard, matching the other routed-tab pages in
+ * the console.
  *
  * Both surfaces write the same `proxy:` section of the config file, so a save
  * re-reads the document and merges only the fields owned here.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeftRight, Save } from 'lucide-react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Send, Save } from 'lucide-react';
 import { InfoTip } from '../../components/InfoTip';
 import { Switch } from '../../components/Switch';
 import { SegGroup } from '../../components/SegGroup';
-import { ClashPanel } from './ClashPanel';
+import { MihomoPanel } from './MihomoPanel';
+import { MIHOMO_EGRESS_PATH, mihomoTabPath, parseEgressRoute } from './mihomo/shared';
 import { api } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
@@ -45,19 +54,29 @@ const fieldLabel: React.CSSProperties = {
   display: 'block',
 };
 
+/** Shared height for the header toolbar controls. Pinned on both the mode
+ *  SegGroup and the switch's row so they stay edge-aligned regardless of the
+ *  loaded font's metric (the SegGroup's padding-only height drifts 27→30px
+ *  between font stacks). The switch's 28px body then sits on the segment
+ *  fill inside the SegGroup's 1px frame. */
+const TOOLBAR_CONTROL_HEIGHT = 30;
+
 export const EgressPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
+  const navigate = useNavigate();
+  const { '*': splat } = useParams();
   const [proxy, setProxy] = useState<ProxyShape | null>(null);
   const proxyRef = useRef<ProxyShape | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedKey, setSavedKey] = useState<string | null>(null);
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const inflight = useRef(0);
 
   // Only the fields this page owns enter the dirty check: a node selection saved
-  // in the Clash panel must not light up "unsaved changes" here.
+  // in the proxy core panel must not light up "unsaved changes" here.
   const keyOf = (p: ProxyShape) =>
     JSON.stringify({ enabled: p.enabled ?? false, mode: p.mode ?? 'manual', url: p.url ?? '' });
   const draftKey = proxy ? keyOf(proxy) : null;
@@ -73,6 +92,22 @@ export const EgressPage: React.FC = () => {
       setLoading(false);
     }).catch(console.error);
   }, []);
+
+  // Keep the URL and the visible panel aligned: manual mode owns the bare
+  // address, proxy core mode owns an explicit `/mihomo/<section>` segment (the
+  // retired `/clash/<section>` spelling rewrites to it). Runs after the config
+  // resolves so a deep link under the wrong mode corrects itself once.
+  useEffect(() => {
+    if (loading || !proxy) return;
+    const route = parseEgressRoute(splat);
+    const mode: ProxyMode = proxy.mode === 'mihomo' ? 'mihomo' : 'manual';
+    if (mode === 'manual') {
+      if (route.kind !== 'root') navigate(MIHOMO_EGRESS_PATH, { replace: true });
+      return;
+    }
+    if (route.kind !== 'mihomo') navigate(mihomoTabPath('dashboard'), { replace: true });
+    else if (route.legacy) navigate(mihomoTabPath(route.tab), { replace: true });
+  }, [loading, proxy, splat, navigate]);
 
   const patch = (partial: Partial<ProxyShape>) => {
     const next = { ...(proxyRef.current || {}), ...partial };
@@ -129,7 +164,7 @@ export const EgressPage: React.FC = () => {
   }
 
   const mode: ProxyMode = proxy.mode === 'mihomo' ? 'mihomo' : 'manual';
-  const showClash = mode === 'mihomo';
+  const showMihomo = mode === 'mihomo';
 
   const handleMode = (v: string) => {
     const nextMode = v as ProxyMode;
@@ -149,12 +184,12 @@ export const EgressPage: React.FC = () => {
         style={{ marginBottom: 0, flexShrink: 0, gap: '16px', flexWrap: 'wrap', justifyContent: 'flex-start' }}
       >
         <div className="card-title">
-          <ArrowLeftRight size={18} color="var(--accent)" />
+          <Send size={18} color="var(--accent)" />
           <span>{t('proxy.title')}</span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'stretch', gap: '10px', flexWrap: 'wrap' }}>
+        <div className="egress-toolbar" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <label
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', height: TOOLBAR_CONTROL_HEIGHT, cursor: 'pointer' }}
           >
             <span aria-hidden="true" className={`switch-state${proxy.enabled ? ' on' : ''}`}>
               {t(proxy.enabled ? 'proxy.stateOn' : 'proxy.stateOff')}
@@ -167,6 +202,7 @@ export const EgressPage: React.FC = () => {
           <SegGroup
             value={mode}
             onChange={handleMode}
+            height={TOOLBAR_CONTROL_HEIGHT}
             options={[
               { value: 'manual', label: t('proxy.modeManual') },
               { value: 'mihomo', label: t('proxy.modeMihomo') },
@@ -174,11 +210,19 @@ export const EgressPage: React.FC = () => {
           />
           {mode === 'manual' && <InfoTip text={t('proxy.saveHintMode')} />}
         </div>
+        {/* MihomoPanel portals its live-node pill here, at the header's leading
+            edge: controls stay left, status answers on the right. */}
+        {showMihomo && (
+          <div
+            ref={setHeaderSlot}
+            style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', minWidth: 0, maxWidth: '100%' }}
+          />
+        )}
       </div>
 
-      {showClash ? (
+      {showMihomo ? (
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-          <ClashPanel mode={mode} />
+          <MihomoPanel mode={mode} headerSlot={headerSlot} />
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>

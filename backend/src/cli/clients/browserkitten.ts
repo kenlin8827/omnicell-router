@@ -32,7 +32,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { directFetch } from '../../utils/proxy.js';
 import {
   ClientAdapter,
   ClientActionResult,
@@ -43,6 +42,7 @@ import {
 import { ClientHookStatus } from '../types.js';
 import { getOcrHomeDir } from '../paths.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
+import { compareVersions, parseVersion } from '../../utils/semver.js';
 
 export type BrowserKittenInstallation = {
   browser: string;
@@ -52,10 +52,43 @@ export type BrowserKittenInstallation = {
   extensionPath: string;
   /** The `Local Extension Settings/<id>` LevelDB directory (chrome.storage.local). */
   storageDir: string;
+  /** Manifest version read from the unpacked extension folder, falling back to
+   *  Chrome's recorded manifest snapshot. Absent when neither declares one. */
+  version?: string;
 };
 
 const BROWSERKITTEN_RE = /browser[\s_-]*kitten/i;
 const INSTALL_CACHE_TTL_MS = 10_000;
+/** Chrome manifest version: 1–4 dot-separated non-negative integers. */
+const EXTENSION_VERSION_RE = /^\d+(?:\.\d+){0,3}$/;
+
+function extensionVersion(value: unknown): string | null {
+  const version = typeof value === 'string' ? value.trim() : '';
+  return EXTENSION_VERSION_RE.test(version) ? version : null;
+}
+
+function readExtensionFolderVersion(extensionPath: string): string | null {
+  if (!extensionPath) return null;
+  try {
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(extensionRoot(extensionPath), 'manifest.json'), 'utf8')
+    ) as { version?: unknown };
+    return extensionVersion(manifest?.version);
+  } catch {
+    return null;
+  }
+}
+
+function compareExtensionVersions(a: string, b: string): number {
+  if (parseVersion(a) && parseVersion(b)) return compareVersions(a, b);
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff < 0 ? -1 : 1;
+  }
+  return 0;
+}
 
 const BRIDGE_FILE = 'ocr-bridge.js';
 const BRIDGE_CONFIG_FILE = 'ocr-bridge-config.js';
@@ -90,6 +123,7 @@ export function browserKittenUserDataDirs(
       path.join(app, 'Google', 'Chrome'),
       path.join(app, 'Microsoft Edge'),
       path.join(app, 'Chromium'),
+      path.join(app, 'BraveSoftware', 'Brave-Browser'),
     ];
   }
   const cfg = env.XDG_CONFIG_HOME?.trim() || path.join(home, '.config');
@@ -97,6 +131,7 @@ export function browserKittenUserDataDirs(
     path.join(cfg, 'google-chrome'),
     path.join(cfg, 'microsoft-edge'),
     path.join(cfg, 'chromium'),
+    path.join(cfg, 'BraveSoftware', 'Brave-Browser'),
   ];
 }
 
@@ -163,6 +198,9 @@ export function findBrowserKittenInstallations(
         ) {
           continue;
         }
+        const version =
+          readExtensionFolderVersion(extPath) ??
+          extensionVersion(manifest.version);
         found.push({
           browser: path.basename(path.dirname(userDataDir)) || 'chromium',
           userDataDir,
@@ -170,6 +208,7 @@ export function findBrowserKittenInstallations(
           extensionId,
           extensionPath: extPath,
           storageDir: path.join(profileDir, 'Local Extension Settings', extensionId),
+          ...(version ? { version } : {}),
         });
       }
     }
@@ -351,7 +390,7 @@ async function runBridge() {
   }
   if (state[ACKED_KEY] !== cfg.nonce && typeof cfg.ackUrl === 'string' && cfg.ackUrl) {
     try {
-      const res = await directFetch(cfg.ackUrl, {
+      const res = await fetch(cfg.ackUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -491,6 +530,33 @@ export function resolveBrowserKittenRoots(
   return roots;
 }
 
+/**
+ * Installed BrowserKitten version: the highest manifest version across the
+ * detected unpacked extension folders, falling back to the manifest snapshot
+ * Chrome recorded for the extension. Null when no version can be read — the
+ * row carries NO version fact rather than "not installed" (ADR-0047).
+ */
+export function detectBrowserKittenVersion(
+  roots: string[],
+  installations: BrowserKittenInstallation[] = []
+): string | null {
+  const candidates: string[] = [];
+  for (const root of roots) {
+    const version = readExtensionFolderVersion(root);
+    if (version) candidates.push(version);
+  }
+  if (candidates.length === 0) {
+    for (const installation of installations) {
+      if (installation.version) candidates.push(installation.version);
+    }
+  }
+  let newest: string | null = null;
+  for (const version of candidates) {
+    if (!newest || compareExtensionVersions(version, newest) > 0) newest = version;
+  }
+  return newest;
+}
+
 // ---------------------------------------------------------------------------
 // Persistent state (`<ocrHome>/browserkitten-state.json`)
 // ---------------------------------------------------------------------------
@@ -586,6 +652,7 @@ export class BrowserKittenClientAdapter implements ClientAdapter {
     const primary = installations[0];
     const state = readBrowserKittenState();
     const bridgeInstalled = roots.some((root) => isBrowserKittenBridgeInstalled(root));
+    const version = roots.length > 0 ? detectBrowserKittenVersion(roots, installations) : null;
     // One-time ack, not a live probe: whatever the last reloaded bridge
     // reported stays authoritative — but only while the bridge files are
     // still in the extension folder (a BrowserKitten update replaces them).
@@ -616,6 +683,9 @@ export class BrowserKittenClientAdapter implements ClientAdapter {
       backupExists: roots.some((root) => fs.existsSync(`${backgroundPath(root)}.bak.ocr`)),
       ...(primary?.extensionId ? { extensionId: primary.extensionId } : {}),
       details,
+      ...(version
+        ? { version: { current: version, state: 'ok' as const, meetsMin: true } }
+        : {}),
       modelSlots: [
         { key: 'main', value: state?.models?.main, default: 'auto' },
         { key: 'decision', value: state?.models?.decision, default: 'auto' },

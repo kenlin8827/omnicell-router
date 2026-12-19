@@ -281,6 +281,41 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     expect(trace.request.degradedToolResultParts).toBe(2);
   });
 
+  it('serves a portable-Chat model after dropping builtin/custom tool definitions and records them', async () => {
+    const upstream = await startChatUpstream();
+    const orchestrator = boot(upstream.base);
+    const requestBody = request('chat', [plainUser], {
+      tools: [
+        { type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } },
+        { type: 'custom', name: 'apply_patch', format: { type: 'text' } },
+        { type: 'builtin', kind: 'web_search' },
+      ],
+      toolChoice: { type: 'required' },
+    });
+
+    const result = await orchestrator.process(requestBody);
+
+    expect(result.structuralSkips).toBeUndefined();
+    expect(result.modelUsed).toBe('chat');
+    expect(upstream.hits()).toBe(1);
+    expect(upstream.bodies()[0]!.tools).toEqual([
+      { type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } },
+    ]);
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace.request.droppedToolDefs).toBe(2);
+    expect(trace.request.droppedTools).toEqual([
+      { type: 'custom', name: 'apply_patch' },
+      { type: 'builtin', name: 'web_search' },
+    ]);
+    const aggregate = orchestrator.getTraceTracker().getSessionAggregates(trace.sessionId);
+    expect(aggregate.droppedToolDefs).toBe(2);
+    expect(aggregate.droppedToolTurns).toBe(1);
+    expect(aggregate.droppedTools).toEqual([
+      { type: 'custom', name: 'apply_patch', count: 1 },
+      { type: 'builtin', name: 'web_search', count: 1 },
+    ]);
+  });
+
   it('reports NO structural skip when the request is encodable on the dialed wire', async () => {
     const upstream = await startChatUpstream();
     const orchestrator = boot(upstream.base);

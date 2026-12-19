@@ -452,8 +452,18 @@ function persistEvent(ev: ProxyAccessEvent): void {
  * chronological line order (newer days are read backwards from the last
  * line), since EventRing.append trims the EARLIEST-appended rows.
  */
+let initializedPersistDir: string | null = null;
+let retentionSweepTimer: NodeJS.Timeout | null = null;
+
 export function initProxyAccessLogPersistence(): void {
   if (!persistDir) return;
+  // ONE init per directory: a repeated start in the same process (the ingress
+  // lifecycle's restart / reconcile re-runs startIngressProxy) must not
+  // re-append the persisted history into a ring that already holds it, nor
+  // stack another 24h sweeper. A DIFFERENT directory re-inits deliberately —
+  // only tests do that, and each expects a fresh sweep of its own root.
+  if (initializedPersistDir === persistDir) return;
+  initializedPersistDir = persistDir;
   const windows: ProxyAccessEvent[][] = [];
   let need = PROXY_ACCESS_RING_CAPACITY;
   for (const f of persistedFiles(persistDir).reverse()) { // newest day first
@@ -503,7 +513,9 @@ export function initProxyAccessLogPersistence(): void {
     }
   };
   cleanup();
-  setInterval(cleanup, 24 * 3600_000).unref();
+  if (retentionSweepTimer) clearInterval(retentionSweepTimer);
+  retentionSweepTimer = setInterval(cleanup, 24 * 3600_000);
+  retentionSweepTimer.unref();
 }
 
 /** Record one CONNECT tunnel decision (no decrypted content exists). */

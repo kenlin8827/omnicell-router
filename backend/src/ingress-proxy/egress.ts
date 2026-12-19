@@ -132,12 +132,18 @@ export function ruleTunnels(host: string): boolean {
  * so the escape must not swallow it — relaying direct while every preview of the
  * same host reads `proxy` is the preview/reality split this module exists to
  * prevent.
+ *
+ * `auto` is NOT "wants proxy": it is a conditional intent resolved in
+ * {@link resolveDialEgressFrom} against the live endpoint, so this projection
+ * answers false for it.
  */
-export function isProxyRouted(host: string): boolean {
-  const decision = ruleDecision(host);
-  const rules = currentRules();
+function isProxyRoutedFrom(decision: RuleDecision, rules: IngressProxyRule[] | undefined): boolean {
   if ((!rules || rules.length === 0) && !decision.egressClaim) return false;
   return decision.action === 'proxy';
+}
+
+export function isProxyRouted(host: string): boolean {
+  return isProxyRoutedFrom(ruleDecision(host), currentRules());
 }
 
 /**
@@ -180,13 +186,33 @@ function directEgress(): DialEgress {
     : { via: 'direct' };
 }
 
-export function resolveDialEgress(host: string): DialEgress {
+/**
+ * The dial exit for an ALREADY-resolved rule decision and table snapshot.
+ * `resolveDialEgress` is this against the live module state; the console's
+ * path probe passes the same live snapshot it previewed with, so the preview
+ * stays honest even when the ingress listener has not been created yet in
+ * this process (the module's boot snapshot would still be empty).
+ */
+export function resolveDialEgressFrom(host: string, decision: RuleDecision, rules?: IngressProxyRule[]): DialEgress {
   // OS loopback never traverses TUN. Do not make local service access depend
   // on the sealed bypass being alive, and never send it through another proxy.
   if (isLoopbackAddress(host)) return { via: 'direct' };
-  if (!isProxyRouted(host)) return directEgress();
+  // `auto` (ADR-0018 Revision 9): the row declares "use the outbound proxy when
+  // one is available, otherwise direct". Availability is the same endpoint the
+  // `proxy` branch dials (`proxy.enabled` + a valid endpoint), never a live
+  // reachability probe. No endpoint falls through to directEgress(), which
+  // still fails closed under active TUN without the sealed bypass.
+  if (decision.action === 'auto') {
+    const url = ingressProxyEndpoint()?.url;
+    return url ? proxyEgress(url) : directEgress();
+  }
+  if (!isProxyRoutedFrom(decision, rules)) return directEgress();
   const url = ingressProxyEndpoint()?.url;
   return url ? proxyEgress(url) : { via: 'blocked', reason: 'no-endpoint' };
+}
+
+export function resolveDialEgress(host: string): DialEgress {
+  return resolveDialEgressFrom(host, ruleDecision(host), currentRules());
 }
 
 /** True when the operator's egress proxy is switched on at all. */
@@ -209,16 +235,24 @@ function isLoopbackAddress(host: string): boolean {
  * through the HTTP ingress (CONNECT tunnels, decrypted requests, upgrades)
  * keeps following the rule table via `resolveDialEgress`.
  */
-export function resolveConnectEgress(host: string): DialEgress {
-  if (isRuleRejected(host)) return { via: 'blocked', reason: 'no-endpoint' };
+export function resolveConnectEgressFrom(
+  host: string,
+  decision: RuleDecision,
+  rules: IngressProxyRule[] | undefined,
+  forwardTcp: Required<IngressForwardConfig>['tcp'],
+): DialEgress {
+  if (decision.action === 'reject') return { via: 'blocked', reason: 'no-endpoint' };
   if (isLoopbackAddress(host)) return { via: 'direct' };
-  const mode = currentForwardConfig().tcp;
-  if (mode === 'direct') return directEgress();
-  if (mode === 'proxy') {
+  if (forwardTcp === 'direct') return directEgress();
+  if (forwardTcp === 'proxy') {
     const url = ingressProxyEndpoint()?.url;
     return url ? proxyEgress(url) : { via: 'blocked', reason: 'no-endpoint' };
   }
-  return resolveDialEgress(host);
+  return resolveDialEgressFrom(host, decision, rules);
+}
+
+export function resolveConnectEgress(host: string): DialEgress {
+  return resolveConnectEgressFrom(host, ruleDecision(host), currentRules(), currentForwardConfig().tcp);
 }
 
 export type UdpEgress =
@@ -262,7 +296,7 @@ export function resolveUdpEgress(): UdpEgress {
  */
 export const EGRESS_UNAVAILABLE_MESSAGE =
   'Ingress proxy: this host is routed through the outbound proxy, but no outbound proxy is configured — ' +
-  'enable `proxy.enabled` with a URL (or a mihomo core), or switch the plugin\'s egress to direct.';
+  'enable `proxy.enabled` with a URL (or a mihomo core), or switch the plugin\'s egress to direct/auto.';
 
 export const TUN_DIRECT_UNAVAILABLE_MESSAGE =
   'Ingress proxy: ' + TUN_DIRECT_UNAVAILABLE_BASE;
@@ -522,7 +556,7 @@ const DNS_CODES: Record<string, true> = { ENOTFOUND: true, EAI_AGAIN: true, EAI_
  * Origin-connection failures that provably delivered nothing. An exchange is replayed
  * ONLY when nothing was written toward the origin (`sentBytes === 0`) and no
  * response byte reached the client, so the retry can never double-execute a
- * request the origin already saw. The outbound proxy in between (mihomo/Clash)
+ * request the origin already saw. The outbound proxy in between (mihomo proxy core)
  * does close freshly opened tunnels; without this, one dropped tunnel surfaces
  * as a 502 in the client and the hub gives up.
  */
@@ -531,7 +565,7 @@ const RETRYABLE_ORIGIN_CODES: Record<string, true> = {
   ECONNRESET: true,
   EPIPE: true,
   // Bun surfaces a tunnel that dies MID-TLS-HANDSHAKE as this code (verified on
-  // 1.3.14, with `rejectUnauthorized: false`): the outbound proxy (mihomo/Clash)
+  // 1.3.14, with `rejectUnauthorized: false`): the outbound proxy (mihomo proxy core)
   // accepts the CONNECT, the ClientHello goes out, then the tunnel is dropped —
   // the socket error Bun raises is "unknown certificate verification error",
   // not ECONNRESET. Without this entry the retry the drop exists for never

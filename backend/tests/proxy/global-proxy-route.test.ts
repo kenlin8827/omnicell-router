@@ -65,6 +65,36 @@ describe('/api/admin/proxy/global single ingress target', () => {
     }
   });
 
+  it('carries the classified failure (errorCode / errorDetail / nextRetryAt) on the ingress gate payload', async () => {
+    saveConfig({ ingressProxy: { enabled: true } });
+    setIngressProxyStatus({
+      running: false,
+      error: 'the socks5 listener cannot bind 127.0.0.1:4556 — the port is already in use (pid 424242, holder-proc)',
+      errorCode: 'port_in_use',
+      errorDetail: { listener: 'socks5', host: '127.0.0.1', port: 4556, holderPid: 424242, holderName: 'holder-proc' },
+      attempts: 3,
+      nextRetryAt: Date.now() + 30_000,
+    });
+    try {
+      const cfg = loadConfig();
+      cfg.host = '127.0.0.1';
+      cfg.webAuth = { enabled: false };
+      const { app } = createServer(cfg);
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/global' });
+      assert.equal(res.statusCode, 200);
+      const ingress = (res.json() as Record<string, any>).ingress;
+      assert.equal(ingress.errorCode, 'port_in_use');
+      assert.equal(ingress.errorDetail.listener, 'socks5');
+      assert.equal(ingress.errorDetail.holderPid, 424242);
+      assert.equal(ingress.errorDetail.holderName, 'holder-proc');
+      assert.notEqual(ingress.nextRetryAt, undefined, 'the gate says a retry beat is scheduled');
+      await app.close();
+    } finally {
+      saveConfig({ ingressProxy: { enabled: false } });
+      setIngressProxyStatus({ running: false });
+    }
+  });
+
   it('refuses to enable while ingress is disabled and has no retired target body', async () => {
     const cfg = loadConfig();
     cfg.host = '127.0.0.1';

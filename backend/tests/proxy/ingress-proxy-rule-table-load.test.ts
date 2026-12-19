@@ -47,9 +47,9 @@ describe('ingress-proxy: loading the rule table', () => {
     assert.deepEqual(empty.ingressProxy?.rules, [], 'an empty table is a decision, not "absent"');
   });
 
-  it('a section without `rules` gets the shipped default table (blind tunnel — ADR-0018 Revision 4)', () => {
+  it('a section without `rules` gets the shipped default table (blind tunnel, auto egress — ADR-0018 Revision 9)', () => {
     const cfg = loadConfig(writeConfig({}));
-    assert.deepEqual(cfg.ingressProxy?.rules, [{ match: '*', ingress: 'passthrough', egress: 'proxy' }]);
+    assert.deepEqual(cfg.ingressProxy?.rules, [{ match: '*', ingress: 'passthrough', egress: 'auto' }]);
     // The posture travels with it: the default decrypts nothing on its own.
     assert.equal(cfg.ingressProxy?.intercept, 'claims');
   });
@@ -88,7 +88,7 @@ describe('ingress-proxy: loading the rule table', () => {
     assert.equal(fp.viaOutboundProxy, undefined);
     assert.equal(fp.mitmHosts, undefined);
     // …and the table is untouched by them: the default posture stands.
-    assert.deepEqual(cfg.ingressProxy?.rules, [{ match: '*', ingress: 'passthrough', egress: 'proxy' }]);
+    assert.deepEqual(cfg.ingressProxy?.rules, [{ match: '*', ingress: 'passthrough', egress: 'auto' }]);
   });
 
   it('reads `intercept` strictly: exactly claims|all parse, junk falls back to claims', () => {

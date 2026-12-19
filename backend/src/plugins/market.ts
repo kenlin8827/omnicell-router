@@ -1267,7 +1267,7 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  *
  * `direct` dials the runtime's own fetch. `proxy` dials the operator's effective
  * outbound endpoint, resolved by the ONE resolver every other proxied call uses
- * (`utils/proxy.ts` — `proxy.url` in manual mode, the Clash mixed port in mihomo
+ * (`utils/proxy.ts` — `proxy.url` in manual mode, the proxy core mixed port in mihomo
  * mode) and dialed through `fetchViaProxy`. There is no third "guess" egress: the
  * model-scoped provider/model split is never consulted, because a market read is
  * console traffic, not a provider call.

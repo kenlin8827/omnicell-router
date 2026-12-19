@@ -7,6 +7,7 @@ const enableGlobalProxy = vi.fn();
 const disableGlobalProxy = vi.fn();
 const installTunRuntime = vi.fn();
 const cancelMihomoTransfer = vi.fn();
+const probeProxyPath = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -15,6 +16,7 @@ vi.mock('../../lib/api', () => ({
     disableGlobalProxy: (...a: unknown[]) => disableGlobalProxy(...a),
     installTunRuntime: (...a: unknown[]) => installTunRuntime(...a),
     cancelMihomoTransfer: (...a: unknown[]) => cancelMihomoTransfer(...a),
+    probeProxyPath: (...a: unknown[]) => probeProxyPath(...a),
   },
 }));
 
@@ -59,6 +61,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     disableGlobalProxy.mockReset();
     installTunRuntime.mockReset();
     cancelMihomoTransfer.mockReset();
+    probeProxyPath.mockReset();
   });
 
   it('offers both capture modes and serves the PAC URL from the page', async () => {
@@ -297,5 +300,181 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(enable.hasAttribute('disabled')).toBe(false);
     fireEvent.click(enable);
     await waitFor(() => expect(enableGlobalProxy).toHaveBeenCalledWith('system-proxy'));
+  });
+
+  it('opens the URL path probe dialog and renders capture, rule, DNS and egress', async () => {
+    getGlobalProxy.mockResolvedValue(status());
+    probeProxyPath.mockResolvedValue({
+      status: 'ok',
+      url: 'https://api.example.com/v1',
+      scheme: 'https',
+      host: 'api.example.com',
+      port: 443,
+      targetIps: ['93.184.216.34'],
+      capture: {
+        mode: 'tun',
+        state: 'on',
+        applies: true,
+        reason: 'tun',
+        entry: 'http-ingress',
+        ingress: { port: 4555, socksPort: 4556, enabled: true, running: true },
+        forward: { tcp: 'rules', udp: 'reject' },
+      },
+      ingress: { action: 'proxy', tunnel: false, reason: 'rule', ruleIndex: 0, match: 'api.example.com' },
+      dns: {
+        state: 'core',
+        rcode: 0,
+        answers: [{ name: 'api.example.com', type: 'A', ttl: 60, data: '93.184.216.34' }],
+      },
+      egress: { via: 'proxy', proxy: '127.0.0.1:7890', proxyMode: 'manual' },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /probe url/i }));
+    expect(await screen.findByText('URL path probe')).toBeTruthy();
+    const input = screen.getByLabelText('URL to probe') as HTMLInputElement;
+    expect(input.value).toBe('https://www.gstatic.com/generate_204');
+    const probeBtn = screen.getByRole('button', { name: /^probe$/i });
+    expect(input.style.height).toBe('36px');
+    expect(probeBtn.style.height).toBe(input.style.height);
+    fireEvent.change(input, { target: { value: 'https://api.example.com/v1' } });
+    fireEvent.click(probeBtn);
+
+    await waitFor(() => expect(probeProxyPath).toHaveBeenCalledWith('https://api.example.com/v1'));
+    expect(await screen.findByText('Captured by TUN and sent into OCR through the HTTP ingress.')).toBeTruthy();
+    expect(screen.getByText('Target')).toBeTruthy();
+    expect(screen.getByText('api.example.com:443')).toBeTruthy();
+    expect(screen.getByText('→ 93.184.216.34:443')).toBeTruthy();
+    expect(screen.getByText('Entry: the HTTP ingress (127.0.0.1:4555)')).toBeTruthy();
+    expect(screen.getByText('proxy · Intercept · rule #1: api.example.com')).toBeTruthy();
+    expect(screen.getByText('Resolved by the proxy core (rcode 0).')).toBeTruthy();
+    expect(screen.getByText('93.184.216.34')).toBeTruthy();
+    expect(screen.getByText('Through the outbound proxy: 127.0.0.1:7890')).toBeTruthy();
+    expect(Array.from(document.querySelectorAll('[data-tone]')).map((el) => el.getAttribute('data-tone'))).toEqual([
+      'ok',
+      'ok',
+      'ok',
+      'ok',
+      'default',
+    ]);
+  });
+
+  it('renders ingress claim provenance and blocked egress for a captured system-proxy URL', async () => {
+    getGlobalProxy.mockResolvedValue(status());
+    probeProxyPath.mockResolvedValue({
+      status: 'ok',
+      url: 'https://bypass.example.com/',
+      scheme: 'https',
+      host: 'bypass.example.com',
+      port: 443,
+      targetIps: ['198.51.100.20'],
+      capture: {
+        mode: 'system-proxy',
+        state: 'on',
+        applies: true,
+        reason: 'system-proxy',
+        entry: 'http-ingress',
+        ingress: { port: 4555, socksPort: 4556, enabled: true, running: true },
+        forward: { tcp: 'rules', udp: 'reject' },
+      },
+      ingress: { action: 'proxy', tunnel: true, reason: 'claim', egressClaim: 'manifest' },
+      dns: { state: 'local', addresses: ['198.51.100.20'] },
+      egress: { via: 'blocked', reason: 'no-endpoint' },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /probe url/i }));
+    const input = await screen.findByLabelText('URL to probe');
+    fireEvent.change(input, { target: { value: 'bypass.example.com' } });
+    fireEvent.submit(input.closest('form')!);
+
+    expect(await screen.findByText('Captured by the OS proxy — the client sends this URL to OCR.')).toBeTruthy();
+    expect(screen.getByText('bypass.example.com:443')).toBeTruthy();
+    expect(screen.getByText('→ 198.51.100.20:443')).toBeTruthy();
+    expect(screen.getByText('proxy · Passthrough · claimed by a gateway plugin')).toBeTruthy();
+    expect(screen.getByText('Declared by the plugin package')).toBeTruthy();
+    expect(screen.getByText('DNS')).toBeTruthy();
+    expect(screen.getByText('Resolved by the local DNS resolver (system-proxy mode).')).toBeTruthy();
+    expect(screen.getByText('198.51.100.20')).toBeTruthy();
+    expect(screen.getByText('Blocked — routed to the outbound proxy, but no outbound proxy is configured.')).toBeTruthy();
+    expect(Array.from(document.querySelectorAll('[data-tone]')).map((el) => el.getAttribute('data-tone'))).toEqual([
+      'ok',
+      'ok',
+      'ok',
+      'error',
+      'default',
+    ]);
+  });
+
+  it('stops at capture and hides downstream stages when Global Proxy is off or bypasses the host', async () => {
+    getGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: null }));
+    probeProxyPath.mockResolvedValue({
+      status: 'ok',
+      url: 'https://bypass.example.com/',
+      scheme: 'https',
+      host: 'bypass.example.com',
+      port: 443,
+      capture: {
+        mode: 'system-proxy',
+        state: 'off',
+        applies: false,
+        reason: 'inactive',
+        entry: 'http-ingress',
+        ingress: { port: 4555, socksPort: 4556, enabled: true, running: true },
+        forward: { tcp: 'rules', udp: 'reject' },
+      },
+      dns: null,
+      ingress: null,
+      egress: null,
+    });
+    const { unmount } = renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /probe url/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^probe$/i }));
+    expect(await screen.findByText('Global Proxy is off — this URL does not pass through OCR.')).toBeTruthy();
+    expect(screen.queryByText('DNS')).toBeNull();
+    expect(screen.queryByText('Ingress rule')).toBeNull();
+    expect(screen.queryByText('Egress')).toBeNull();
+    unmount();
+
+    probeProxyPath.mockResolvedValue({
+      status: 'ok',
+      url: 'https://bypass.example.com/',
+      scheme: 'https',
+      host: 'bypass.example.com',
+      port: 443,
+      capture: {
+        mode: 'system-proxy',
+        state: 'on',
+        applies: false,
+        reason: 'system-proxy-bypass',
+        entry: 'http-ingress',
+        ingress: { port: 4555, socksPort: 4556, enabled: true, running: true },
+        forward: { tcp: 'rules', udp: 'reject' },
+      },
+      dns: null,
+      ingress: null,
+      egress: null,
+    });
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /probe url/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^probe$/i }));
+    expect(await screen.findByText('Bypassed by the OS proxy — the client connects directly, outside OCR.')).toBeTruthy();
+    expect(screen.queryByText('DNS')).toBeNull();
+    expect(screen.queryByText('Ingress rule')).toBeNull();
+    expect(screen.queryByText('Egress')).toBeNull();
+  });
+
+  it('shows the invalid-URL message when the probe rejects input', async () => {
+    getGlobalProxy.mockResolvedValue(status());
+    probeProxyPath.mockRejectedValue(new Error('invalid-url'));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /probe url/i }));
+    const input = await screen.findByLabelText('URL to probe');
+    fireEvent.change(input, { target: { value: 'ftp://example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /^probe$/i }));
+
+    expect(await screen.findByText('Enter an http:// or https:// URL.')).toBeTruthy();
   });
 });

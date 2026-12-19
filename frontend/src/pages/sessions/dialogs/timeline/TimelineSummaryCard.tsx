@@ -8,7 +8,7 @@ import { useI18n } from '../../../../i18n/I18nContext';
 import { useToast } from '../../../../components/ToastProvider';
 import { Descriptions } from '../../../../components/Descriptions';
 import { NO_VALUE, STALL_RATIO_WARN } from '../../constants';
-import { fmtStallRatio, modelFullRef, tokenDisplay } from '../../domain';
+import { droppedToolsTip, fmtStallRatio, formatDroppedTools, modelFullRef, tokenDisplay } from '../../domain';
 import { ProtocolMap, StreamMap, SummarySeries, SummaryStat, TierBadge } from '../../components/cells';
 
 /** Session summary card inside the request-detail dialog (collapsible). */
@@ -480,6 +480,45 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                   />
                 ),
               },
+              ...(session.droppedToolTurns > 0
+                ? [
+                    {
+                      key: 'droppedTools',
+                      label: t('sessions.droppedTools'),
+                      title: droppedToolsTip(session, t),
+                      span: 2,
+                      children: (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'baseline',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            minWidth: 0,
+                            fontFamily: FONT_MONO,
+                          }}
+                        >
+                          <span style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-amber)' }}>
+                            {session.droppedToolDefs}
+                          </span>
+                          {formatDroppedTools(session.droppedTools) && (
+                            <span
+                              title={droppedToolsTip(session, t)}
+                              style={{
+                                fontSize: 'var(--text-xs)',
+                                color: 'var(--text-muted)',
+                                minWidth: 0,
+                                overflowWrap: 'anywhere',
+                              }}
+                            >
+                              {formatDroppedTools(session.droppedTools)}
+                            </span>
+                          )}
+                        </div>
+                      ),
+                    },
+                  ]
+                : []),
             ]}
           />
         </div>

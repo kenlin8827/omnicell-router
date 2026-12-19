@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { VSCodeClientAdapter, vscodeConfigPath } from '../../src/cli/clients/vscode.js';
+import {
+  VSCodeClientAdapter,
+  detectVscodeVersion,
+  vscodeConfigPath,
+  vscodeInstallRoots,
+} from '../../src/cli/clients/vscode.js';
 import { CORE_ADAPTERS } from '../../src/cli/clients/core-adapters.js';
 import { setGatewayMetaDeps, type GatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';
@@ -32,6 +37,127 @@ describe('VS Code client adapter', () => {
     expect(CORE_ADAPTERS.vscode).toBeInstanceOf(VSCodeClientAdapter);
     expect(vscodeConfigPath('win32', 'C:\\Users\\test', { APPDATA: 'C:\\Users\\test\\AppData\\Roaming' }))
       .toBe(path.join('C:\\Users\\test\\AppData\\Roaming', 'Code', 'User', 'chatLanguageModels.json'));
+  });
+
+  it('resolves stable install roots per platform and from a PATH code launcher', () => {
+    expect(
+      vscodeInstallRoots('win32', 'C:\\Users\\test', { LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local' })
+    ).toEqual([path.join('C:\\Users\\test\\AppData\\Local', 'Programs', 'Microsoft VS Code')]);
+    expect(vscodeInstallRoots('darwin', '/Users/test', {})).toEqual([
+      '/Applications/Visual Studio Code.app',
+      path.join('/Users/test', 'Applications', 'Visual Studio Code.app'),
+    ]);
+    const linuxRoots = vscodeInstallRoots('linux', '/home/test', {});
+    expect(linuxRoots).toContain('/usr/share/code');
+    expect(linuxRoots).toContain('/snap/code/current/usr/share/code');
+    expect(linuxRoots).toContain(
+      path.join('/home/test', '.local', 'share', 'flatpak', 'app', 'com.visualstudio.code', 'current', 'active', 'files', 'extra', 'vscode')
+    );
+    expect(linuxRoots).toContain('/var/lib/flatpak/app/com.visualstudio.code/current/active/files/extra/vscode');
+
+    // A custom install is found from its `bin/code.cmd` on PATH without executing it.
+    const customRoot = path.join(tempDir, 'custom-vscode');
+    fs.mkdirSync(path.join(customRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(customRoot, 'bin', 'code.cmd'), '@echo off\r\n', 'utf8');
+    const roots = vscodeInstallRoots('win32', 'C:\\Users\\test', {
+      LOCALAPPDATA: path.join(tempDir, 'no-std'),
+      PATH: path.join(customRoot, 'bin'),
+    });
+    expect(roots).toContain(customRoot);
+
+    // A Linux tarball layout exposes `bin/code`; its parent is the install root.
+    const tarballRoot = path.join(tempDir, 'VSCode-linux-x64');
+    fs.mkdirSync(path.join(tarballRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(tarballRoot, 'bin', 'code'), '#!/bin/sh\n', 'utf8');
+    const tarballRoots = vscodeInstallRoots('linux', '/home/test', {
+      PATH: path.join(tarballRoot, 'bin'),
+    });
+    expect(tarballRoots).toContain(tarballRoot);
+  });
+
+  it('reads the installed version across Windows, macOS, snap, flatpak and Nix layouts', () => {
+    const writeProduct = (appDir: string, version: string): void => {
+      fs.mkdirSync(appDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(appDir, 'product.json'),
+        JSON.stringify({
+          nameLong: 'Visual Studio Code',
+          applicationName: 'code',
+          quality: 'stable',
+          version,
+        }),
+        'utf8'
+      );
+    };
+
+    const windowsRoot = path.join(tempDir, 'win-install');
+    writeProduct(path.join(windowsRoot, 'resources', 'app'), '1.100.0');
+    expect(detectVscodeVersion([windowsRoot])).toBe('1.100.0');
+
+    const macRoot = path.join(tempDir, 'Visual Studio Code.app');
+    writeProduct(path.join(macRoot, 'Contents', 'Resources', 'app'), '1.101.0');
+    expect(detectVscodeVersion([macRoot])).toBe('1.101.0');
+
+    const macNewRoot = path.join(tempDir, 'New Code.app');
+    writeProduct(path.join(macNewRoot, 'Contents', 'Resources', 'd1e2f3a4', 'resources', 'app'), '1.102.0');
+    expect(detectVscodeVersion([macNewRoot])).toBe('1.102.0');
+
+    const snapRoot = path.join(tempDir, 'snap-current');
+    writeProduct(path.join(snapRoot, 'usr', 'share', 'code', 'resources', 'app'), '1.103.0');
+    expect(detectVscodeVersion([snapRoot])).toBe('1.103.0');
+
+    const flatpakRoot = path.join(
+      tempDir, 'flatpak', 'app', 'com.visualstudio.code', 'current', 'active', 'files', 'extra', 'vscode'
+    );
+    writeProduct(path.join(flatpakRoot, 'resources', 'app'), '1.104.0');
+    expect(detectVscodeVersion([flatpakRoot])).toBe('1.104.0');
+
+    const tarballRoot = path.join(tempDir, 'tarball');
+    writeProduct(path.join(tarballRoot, 'aa11bb22', 'resources', 'app'), '1.105.0');
+    expect(detectVscodeVersion([tarballRoot])).toBe('1.105.0');
+
+    const nixRoot = path.join(tempDir, 'nix-vscode');
+    writeProduct(path.join(nixRoot, 'share', 'vscode', 'resources', 'app'), '1.106.0');
+    expect(detectVscodeVersion([nixRoot])).toBe('1.106.0');
+  });
+
+  it('reads the installed version from standard and commit-folder layouts and rejects forks', async () => {
+    const installRoot = path.join(tempDir, 'vscode-install');
+    const commitAppDir = path.join(installRoot, 'c1c08d4bc3', 'resources', 'app');
+    fs.mkdirSync(commitAppDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(commitAppDir, 'product.json'),
+      JSON.stringify({
+        nameLong: 'Visual Studio Code',
+        applicationName: 'code',
+        quality: 'stable',
+        version: '1.150.0',
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(commitAppDir, 'package.json'), JSON.stringify({ version: '1.150.0' }), 'utf8');
+
+    // Fork layout (Qoder IDE) carries its own `code` launcher and product.json.
+    const forkRoot = path.join(tempDir, 'fork-install');
+    const forkAppDir = path.join(forkRoot, 'resources', 'app');
+    fs.mkdirSync(forkAppDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(forkAppDir, 'product.json'),
+      JSON.stringify({ nameLong: 'Qoder', applicationName: 'qoder', quality: 'stable', version: '1.106.3' }),
+      'utf8'
+    );
+
+    expect(detectVscodeVersion([installRoot, forkRoot])).toBe('1.150.0');
+
+    const previous = process.env.VSCODE_INSTALL_DIR;
+    process.env.VSCODE_INSTALL_DIR = installRoot;
+    try {
+      const status = await adapter.getStatus();
+      expect(status.version).toEqual({ current: '1.150.0', state: 'ok', meetsMin: true });
+    } finally {
+      if (previous === undefined) delete process.env.VSCODE_INSTALL_DIR;
+      else process.env.VSCODE_INSTALL_DIR = previous;
+    }
   });
 
   it('adds a Chat Completions endpoint and preserves unrelated providers through re-setup and teardown', async () => {

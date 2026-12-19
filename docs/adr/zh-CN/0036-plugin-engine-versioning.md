@@ -166,14 +166,14 @@
 变更内容：
 
 - **按轴维护独立窗口（`PLUGIN_AXIS_API`）。** `backend/src/plugins/manifest.ts` 改为按 `PluginType` 查表：
-  - `model-service`：`2–3`
-  - `client-gateway`：`2–3`
-  - `client-adapter`：`2–3`
-  - `local-engine`：`3–3`
+  - `model-service`：`2–4`
+  - `client-gateway`：`2–4`
+  - `client-adapter`：`2–4`
+  - `local-engine`：`3–4`
   编号沿用历史全局引擎 3，确保既有已发布插件无需修改即可加载；日后仅某条轴发生破坏性变更时，只调整该轴的窗口。（`PLUGIN_ENGINE_VERSION`、`SUPPORTED_PLUGIN_API`、`MIN_SUPPORTED_PLUGIN_API` 保留为 `@deprecated` 派生兼容常量。）
-- **多部件包按 `part` 声明版本（ADR-0028）。** `parts[]` 中每一项独立声明正整数 `apiVersion`，省略顶层 `apiVersion`；单部件包继续在顶层 `type` 旁声明 `apiVersion`。
-- **完整向后兼容旧插件。** 既有单部件包（如 `apiVersion: 2` 的 `model-service`、`apiVersion: 3` 的 `local-engine`）以及使用顶层 `apiVersion` 的旧版多部件包（`parts[]` 未声明 `apiVersion`）仍可通过 `normalizePluginParts` 继承顶层声明并正常加载运行；禁止混用顶层 `apiVersion` 与 `parts[].apiVersion`，避免双份真理漂移。
-- **拒绝提示指明具体轴。** `pluginEngineCompatibility()` 逐 `part` 校验 `PLUGIN_AXIS_API[part.type]`，`pluginEngineRefusal()` 在错误句中明确点出不兼容的插件类型。
+- **多部件包按 `part` 声明版本（ADR-0028）+ 顶层镜像。** `parts[]` 中每一项独立声明正整数 `apiVersion`。顶层 `apiVersion` 可省略，或声明为等于 `max(parts[].apiVersion)` 的兼容镜像，使旧版网关（上限 3）能正常解析清单并以 `contract-too-new` 优雅拒载，而非当作损坏清单；单部件包继续在顶层 `type` 旁声明 `apiVersion`。
+- **完整向后兼容旧插件。** 既有单部件包（如 `apiVersion: 2` 的 `model-service`、`apiVersion: 3` 的 `local-engine`）以及使用顶层 `apiVersion` 的旧版多部件包（`parts[]` 未声明 `apiVersion`）仍可通过 `normalizePluginParts` 继承顶层声明并正常加载运行；若多部件包顶层 `apiVersion` 与 `max(parts[].apiVersion)` 不一致则直接拒绝，防止漂移。
+- **拒绝提示指明具体轴 & 契约升至 4。** `pluginEngineCompatibility()` 逐 `part` 校验 `PLUGIN_AXIS_API[part.type]`，`pluginEngineRefusal()` 在错误句中明确点出不兼容的插件类型。仓内全部 13 个插件统一标记为 `apiVersion: 4`，避免旧引擎误加载新插件。
 
 ## 修正案 7 —— 各轴契约统一到 4 + 顶层 `apiVersion` 镜像（2026-12-18）
 

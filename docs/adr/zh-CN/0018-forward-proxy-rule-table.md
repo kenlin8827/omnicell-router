@@ -1,7 +1,7 @@
 # ADR-0018：前向代理规则表
 
 日期：2026-12
-状态：已接受（七次修订——见下方各节「修订」）
+状态：已接受（九次修订——见下方各节「修订」）
 治理对象：`backend/src/ingress-proxy/rules.ts`（解析器）、
 `backend/src/ingress-proxy/egress.ts`（`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`）、
@@ -26,6 +26,44 @@
 没有办法拒绝一个主机。也没有办法说「除了这些，全部走代理」而不去动一个同时管隧道和转发的开关。而「`*.internal.com` 直连」和「`*.internal.com` 不接管」写在两个毫不相干的地方，没人能只看一处就知道一个主机的完整结果。
 
 中间修订曾把它拆成两张有序表（`egressRules` + `decryptRules`）。那消掉了冗余，但没消掉操作者真正的抱怨：一个主机的结果分居两处，而「解密」成了配置里的一等概念。接管是这个产品的默认姿态，不是一种模式——所以它应该是一个**默认值**，而不是一张表。
+
+## 修订 9——`egress: auto`：代理可用则走代理，否则直连
+
+出站轴原先有两个显式值和一个隐含行为。`proxy` 在未配置出站代理的机器上是硬要求（拨号被拒、502——修订 5 的响亮失败），`direct` 从不走代理。但运营者常见的那句意图——「配了上游代理就走代理，没配就直接连」——此前只能靠把行留在 `proxy` 来表达，于是总开关一关就开始收到拒绝。新装兜底行恰好背着这份意图，也恰好这样失败。
+
+`egress` 新增第三个显式值 **`auto`**：
+
+- `direct`——直接从本机出网，永不走代理；
+- `proxy`——走上游代理；**没有端点就是拒绝**，语义不变；
+- `auto`——上游代理**可用**时走代理，否则直连。可用性与 `resolveDialEgressFrom` 已经读取的是同一个事实：`ingressProxyEndpoint()`——`proxy.enabled` 开启且解析出有效端点（`manual` 的 URL 或 mihomo 派生端点）。不做单独的实时可达性探测；已配置但后来不可达的端点，按任何代理拨号一样失败。
+
+拆分仍留在代码原本的位置：`resolveHost` 报出的是声明的**意图**（`RuleDecision.action: 'auto'`），`resolveDialEgressFrom` 是唯一把意图与可用性对照起来的地方——`auto` 在 `isProxyRoutedFrom` 之前分支（后者对 `auto` 仍返回 false，因为它命名的是必须代理，不是条件意图）。TUN 启用时，现有封口监听规则仍通过 `proxyEgress` / `directEgress` 生效：`auto` 不是绕过 TUN 上游/直连监听器缺失的逃生门。
+
+契约变化：
+
+- `RuleEgress = 'direct' | 'proxy' | 'auto'`；`RuleDecision.action` 与控制台 `RuleExit` 扩展出 `'auto'`。插件/声明的出口词表（`inherit | proxy | direct` 以及声明阶梯的 `proxy | direct`）**不变**——声明仍然只指定确定的一侧，从不表达条件出口。
+- `reject` 行仍必须 `egress: direct`；`reject + auto` 非法（`invalid-rule`，detail 为 `reject with egress auto`），与 `reject + proxy` 一致。
+- `lintRules` 对 `auto` 行绝不报 `proxy-rule-without-proxy`：没有代理的 `auto` 正是它的预期行为，不是告警。`claim-owns-egress` 不变（被声明主机上的行无论值为何都是惰性的）。
+- `osBypassHosts` 仍只收字面 `direct` 行：`auto` 行可能需要进入代理，OS 旁路列表继续排除它。
+- 新装种子变为 `{ match: '*', ingress: passthrough, egress: auto }`。已保存的表**不迁移**——运营者显式写的 `proxy` 行保留其拒绝语义；只有新安装与新增行默认 `auto`。
+- 控制台出站单元格从二态开关改为三选项选择器（`direct` / `proxy` / `auto`），`reject` 行置灰；规则探测弹窗与解析预览把 `auto` 渲染为独立的出口文案。
+
+由 `backend/tests/proxy/ingress-proxy-rules.test.ts`（词表、规范化、reject+auto、lint 与 bypass 排除）、`backend/tests/proxy/ingress-proxy-claims.test.ts`（代理关闭或无效时 auto 直连、端点有效时走代理、loopback 永不例外）、`backend/tests/proxy/ingress-proxy-rule-table-load.test.ts`（种子）与 `frontend/src/pages/proxy/IngressPage.test.tsx`（选择器保存）钉住。
+
+## 修订 8——声明对话框直接带插件级出口选择器
+
+修订 5 把运营者的否决入口放在插件自己的设置抽屉里，并把声明对话框定为只读。那条理由仍然成立——一个开关属于插件，不属于某台主机，更不属于规则行——但入口不对：对话框本来就按插件分组，为了改一个插件级字段而跳去逐个打开插件抽屉，是在运营者正在读的这份列表上绕远路。
+
+每个插件分组标题行现在直接带同一个三态选择（`inherit` / `direct` / `proxy`，沿用抽屉里的措辞），形式是无边框的紧凑取值选择器：标题行只显示当前值，三个选项按需展开。每个展开的分组都常驻一排三段开关，等于把同一组三按钮在整个对话框里重复铺开，还把默认态（`inherit`）画成屏幕上最显眼的主色；选择器保持控件始终可见、键盘可达，却没有这堵墙。它写的是同一个插件配置字段、走同一条路由（`PUT /api/admin/plugins/:id/config`，先 `GET` 是因为 PUT 携带完整 values 对象），因此保持同一套热生效、同一条 `proxy.enabled` 校验（未开启时拒绝保存 `proxy`）与同一条「运营者 > 代码 > manifest」优先级。`inherit` 仍然是「没有意见」，不是第四种出口。
+
+契约变化：
+
+- 预览响应的 `claimSources[]` 条目新增 `operatorEgress`（`inherit | direct | proxy`，取自合并后的插件配置），仅当包 schema 带有核心注入的开关时才出现。缺失即表示无可改项，对话框不为它绘制控件；
+- 控件只放在分组标题行，绝不放主机行：存储字段是插件级的、覆盖它认领的全部主机，逐主机控件会误报作用范围；
+- `inherit` 把该行的出口来源交回插件代码 / manifest（行单元格的悬停说明本来就标明层级）；显式选择在保存热生效后的下一次解析里即显示为 `operator` 层级，随后立即重跑预览——完全不涉及规则表的保存；
+- 规则表保持不动：对话框仍然不写任何规则行，修订 5「不造第二份真相、卸载不留残余」那一半继续成立。
+
+由 `backend/tests/proxy/ingress-proxy-resolve-claims-route.test.ts` 的 `claimSources` 断言与 `frontend/src/pages/proxy/IngressPage.test.tsx` 的对话框测试钉住。
 
 ## 修订 7——声明也回答入站轴（「可以读」不等于「需要读」）
 
@@ -107,7 +145,7 @@
 - `resolveHost` 保持纯函数：调用方注入 `ResolveOptions.claimEgress`，它是**回调**而不是快照，因为回答的层级可能是**本次请求**正在运行的插件代码。控制台的 dry-run 预览注入同一个回调（`/api/admin/proxy/ingress/rules/resolve`），`RuleDecision.egressClaim: 'operator' | 'code' | 'manifest'` 记录是哪一级决定的——即使行恰好写了同一条 egress，也会这样标，因为「声明拥有这个出口」两种情况下都是事实。
 - `isProxyRouted` 保留「空表 = 历史上直连」这条逃生通道，但**只在表本身就是决定者的地方保留**。声明的 egress 不是一行表，所以空表不得吞掉它——否则中继走直连、而同一主机的每个预览都写着 `proxy`，那是同一个预览/现实分裂的另一面。
 
-控制台的声明对话框因此是**只读**的：每台被声明主机的出口来自同一次解析调用（`claimSources[].outcomes`），运营者的否决入口在插件的设置抽屉里。这里刻意没有「写规则行」的控件：一行「意思是声明拥有它」的规则会是第二份真相，而且卸载一个插件会在它身后留下残余。
+控制台的声明对话框对主机行因此是**只读**的：每台被声明主机的出口来自同一次解析调用（`claimSources[].outcomes`），运营者的否决入口是插件级的开关——在插件设置抽屉里，自修订 8 起也在对话框自己的插件分组标题行上（写同一个配置字段）。这里刻意没有「写规则行」的控件：一行「意思是声明拥有它」的规则会是第二份真相，而且卸载一个插件会在它身后留下残余。
 
 声明这个契约本身归 `docs/adr/zh-CN/0017-client-gateway-plugins.md` §1；出口（egress）是它现在携带的唯一一条传输事实。其余传输仍然归核心（ADR-0017：`relayUpstream` 是唯一的拨号路径）。
 
@@ -138,7 +176,7 @@ ingressProxy:
 
 这个顺序带来的后果，逐条写清，因为每一条都是决策：
 
-- **兜底行的 `ingress` 是「默认姿态」，不是「通杀指令」。** 在 `claims` 下，`{ match: '*', ingress: intercept }` 并不会解密任何插件没声明的主机——这一行读起来比它实际做的强，所以 `lintRules` 报 `catch-all-intercepts`（仅在姿态为 `claims` 时）。新装种子是 `{ match: '*', ingress: passthrough, egress: proxy }`。
+- **兜底行的 `ingress` 是「默认姿态」，不是「通杀指令」。** 在 `claims` 下，`{ match: '*', ingress: intercept }` 并不会解密任何插件没声明的主机——这一行读起来比它实际做的强，所以 `lintRules` 报 `catch-all-intercepts`（仅在姿态为 `claims` 时）。新装种子是 `{ match: '*', ingress: passthrough, egress: auto }`（修订 9）。
 - **`reject` 语义不变。** 兜底的 `reject` 依然是它覆盖的每一台主机的准入门，任何声明都解不开它——声明是「可以读」的许可，永远不是「可以到达」的许可。要例外，就在它上面写一条具体行。
 - **`egress` 不随姿态改变。** 姿态只碰一根轴；`proxy` 行依然是 `proxy`，每条转发路径仍然调同一个解析器。（修订 5 把**被声明主机**的出口从行移到声明的阶梯上；没有被声明的主机仍然由表决定。）
 - **`reason` 增加 `claim`。** 账本与控制台探针现在能说清「这台主机被解密是因为插件声明了它」，而不是让人以为是运营者写了行。

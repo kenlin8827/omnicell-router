@@ -71,6 +71,44 @@ export function isLoopbackUrl(url: string): boolean {
   }
 }
 
+export interface ProxyEnvAdvisory {
+  /** The variable that was found set (`HTTP_PROXY` / `HTTPS_PROXY`). */
+  variable: string;
+  /** Its value — safe to log: it is the operator's own configured endpoint. */
+  value: string;
+}
+
+/**
+ * A machine `HTTP(S)_PROXY` without a `NO_PROXY` loopback exemption puts every
+ * runtime `fetch` to `127.0.0.1` — the proxy core controller probe, admin health
+ * checks, any client-adapter dial to a local service — into the machine
+ * proxy's queue instead of the local socket (Bun honours the env around every
+ * call and does NOT exempt loopback; verified on Bun 1.3.14). The gateway's
+ * own controller dials bypass it (egress-proxy/loopback-http.ts), but every
+ * other loopback fetch in the process still honours the env, and the machine
+ * proxy pointing at THIS gateway's ingress is a self-route worth naming out
+ * loud at boot. Returns the offending variable, or null when the env is clean.
+ */
+export function loopbackProxyEnvAdvisory(): ProxyEnvAdvisory | null {
+  const candidates: Array<[string, string | undefined]> = [
+    ['HTTP_PROXY', process.env.HTTP_PROXY],
+    ['http_proxy', process.env.http_proxy],
+    ['HTTPS_PROXY', process.env.HTTPS_PROXY],
+    ['https_proxy', process.env.https_proxy],
+  ];
+  const found = candidates.find(([, value]) => (value ?? '').trim());
+  if (!found) return null;
+  const noProxy = (process.env.NO_PROXY ?? process.env.no_proxy ?? '').toLowerCase();
+  const exempt = noProxy
+    .split(/[,\s]+/)
+    .map((token) => token.replace(/^\./, '').trim())
+    .filter(Boolean);
+  const loopbackExempt = ['127.0.0.1', 'localhost', '::1'].some((host) => exempt.includes(host));
+  if (loopbackExempt || exempt.includes('*')) return null;
+  const [variable] = found;
+  return { variable: variable.toUpperCase(), value: (found[1] ?? '').trim() };
+}
+
 /**
  * A pattern hits when it matches `provider/modelId`, the bare provider, the bare
  * model id, or — for a call that has no model at all — the provider's own

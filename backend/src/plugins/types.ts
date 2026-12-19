@@ -102,14 +102,17 @@ export interface PluginManifest {
   id: string;
   name: string;
   version: string;
-  /** Plugin contract version (ADR-0017 §6, ADR-0036 Amendment 6): the surface
-   *  this package was written against, evaluated per plugin type against
-   *  `PLUGIN_AXIS_API[type]`.
+  /** Plugin contract version (ADR-0017 §6, ADR-0036 Amendments 6 & 7): the
+   *  surface this package was written against, evaluated per plugin type
+   *  against `PLUGIN_AXIS_API[type]`.
    *
    *  - Single-part manifests (`type` declared): required here at the top level.
-   *  - Multi-part manifests (`parts` declared): omitted here when each `part`
-   *    declares its own `apiVersion` (preferred), or declared here for legacy
-   *    packages where every part shares one contract number (never mixed).
+   *  - Multi-part manifests (`parts` declared): each `part` declares its own
+   *    `apiVersion`, and top-level `apiVersion` may be declared as a
+   *    compatibility mirror equal to `max(parts[].apiVersion)` so older
+   *    gateways see a valid manifest and refuse it cleanly via `contract-too-new`
+   *    rather than failing manifest validation. Legacy multi-part packages may
+   *    also omit `parts[].apiVersion` and declare top-level `apiVersion` alone.
    *
    *  There used to be a separate `engines: { plugin: <semver window> }` map
    *  beside it; it was removed because it could only ever restate the contract
@@ -793,6 +796,20 @@ export interface ModelServicePluginHost {
 export interface ClientModelOption {
   id: string;
   label?: string;
+  /**
+   * A row the plugin SHIPS ready-made (a preset), not an id it observed in a
+   * client catalog read — a provenance mark for the console, nothing more. A
+   * preset is often a pattern that matches nothing in a given client build;
+   * the mapping row built on it is then simply inert. It is never fabricated
+   * into a catalog payload by the plugin that reported it.
+   */
+  preset?: boolean;
+  /**
+   * Suggested mapping target (an OCR ref such as a tier alias `lite`) shipped
+   * with a preset row. The console prefills it when the row is added; it is
+   * only a suggestion and the operator can still change it.
+   */
+  target?: string;
 }
 
 export interface ClientGatewayPlugin {
@@ -1061,7 +1078,7 @@ export interface ClientGatewayHost {
   resolveModel?(modelId: string): GatewayModelResolution;
   /**
    * Relay a decrypted exchange upstream through the CORE transport policy:
-   * `ingressProxy.rules` egress (direct / `proxy.url`) and upstream TLS trust
+   * `ingressProxy.rules` egress (direct / proxy / auto / `proxy.url`) and upstream TLS trust
    * (ADR-0019), re-originating h2 faithfully with an h1 fallback. The gateway
    * owns capture via `tap`; it must never dial an origin itself.
    *

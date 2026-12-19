@@ -1,7 +1,7 @@
 /**
  * Resumable release-asset downloads (ADR-0022).
  *
- * The Clash core binary and the two geo databases are tens of megabytes off a
+ * The proxy core binary and the two geo databases are tens of megabytes off a
  * GitHub release host, and a transfer that died at 99% used to lose every byte:
  * both callers buffered the whole body in memory and touched the disk only once
  * the stream had ended. This module streams to a `.part` file instead, so an

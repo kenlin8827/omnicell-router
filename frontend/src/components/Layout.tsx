@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, AlertOctagon, Archive, ArrowLeftRight,
+  Activity, AlertOctagon, Archive, Send,
   BarChart3, Boxes, BrainCircuit, Cable, ChevronDown, CloudDownload, Compass, Cpu,
   DoorOpen, FileCode2, FolderCog, FolderOpen, Gauge, Globe, KeyRound, Layers, LayoutGrid, ListFilter, LogOut, Menu,
   MessagesSquare, Monitor, MonitorCog, MonitorSmartphone, Moon, Network, Package, PanelLeftClose, PanelLeftOpen, Play, Plug,
@@ -116,8 +116,8 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
    *  Upstream group on the Proxy Patterns page. Global Proxy leads the group:
    *  it is the machine-wide entry that admits other applications, and it
    *  points at the ingress proxy. Inbound follows: a request enters here
-   *  before any egress decision is made, and its traffic lands on the log
-   *  page right next to the rules that admitted it.
+   *  before any egress decision is made, and its settings, traffic log and
+   *  host summary live together as tabs of the inbound-proxy family.
    *  Placed after BOTH model-side groups on purpose: `ingressProxy.enabled`,
    *  `proxy.enabled` and `proxy.mihomo.enabled` all default to false, so this
    *  group is an opt-in transport domain, not a step between defining a model
@@ -125,8 +125,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   { id: 'grp-proxy', headingKey: 'nav.grpProxy', shortKey: 'nav.shortProxy', icon: Globe, items: [
     { to: '/proxy/global', labelKey: 'nav.globalProxy', icon: MonitorCog },
     { to: '/proxy/ingress', labelKey: 'nav.proxyAccess', icon: DoorOpen },
-    { to: '/proxy/ingress-log', labelKey: 'nav.proxyLog', icon: ScrollText },
-    { to: '/proxy/egress', labelKey: 'nav.proxy', icon: ArrowLeftRight },
+    { to: '/proxy/egress', labelKey: 'nav.proxy', icon: Send },
   ] },
   { id: 'grp-safety', headingKey: 'nav.grpSafety', shortKey: 'nav.shortSafety', icon: ShieldCheck, items: [
     { to: '/guardrails', labelKey: 'nav.guardrails', icon: ShieldAlert },
@@ -178,9 +177,32 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/harness/mcp-debug': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcpBrowser' },
   '/proxy/global': { groupKey: 'nav.grpProxy', titleKey: 'nav.globalProxy' },
   '/proxy/egress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
-  // Retired: the Clash panel folded into `/proxy/egress` below the mode selector
-  // (ADR-0022 amendment); kept so a transient pre-redirect render stays in group.
+  // The proxy core panel's sections are routed under `/proxy/egress/mihomo/`:
+  // each keeps its own bookmark/Back entry and MRU folds them onto the Outbound
+  // Proxy row. The retired `/proxy/egress/mihomo/test` section (endpoint probe
+  // is now a nodes-page dialog, ADR-0022), `/proxy/egress/clash/*` and
+  // `/proxy/clash` keys stay listed for the transient pre-redirect render.
+  '/proxy/egress/mihomo/dashboard': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/general': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/subscriptions': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/nodes': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/rules': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/logs': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/dns': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/test': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/dashboard': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/general': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/subscriptions': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/nodes': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/rules': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/logs': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/dns': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/test': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  // Retired: the proxy core panel folded into `/proxy/egress` below the mode
+  // selector (ADR-0022 amendment); kept so a transient pre-redirect render stays
+  // in group.
   '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/mihomo': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
   '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
   '/local-engines': { groupKey: 'nav.grpLocal', titleKey: 'nav.localEngines' },
   // The market's tabs are routes, not view state; the bare path is the
@@ -196,7 +218,13 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/local-monitor': { groupKey: 'nav.grpLocal', titleKey: 'nav.localMonitor' },
   '/local-settings': { groupKey: 'nav.grpLocal', titleKey: 'nav.localSettings' },
   '/token-saver': { groupKey: 'nav.grpUpstream', titleKey: 'nav.tokenSaver' },
-  '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
+  '/proxy/ingress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress/log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress/hosts': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  // Retired flat addresses of the inbound-proxy family's tabs — kept so a
+  // transient pre-redirect render stays in the Proxy group.
+  '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress-hosts': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
   // The clients page's access-mode tabs are routes too: tab segments are
   // registered explicitly so breadcrumbs hit them exactly rather than through
   // the `/clients` prefix fallback, while MRU folds them back to `/clients`.
@@ -204,7 +232,6 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/clients/config': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
   '/clients/proxy': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
   '/clients/manual': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
-  '/proxy/ingress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
   '/guardrails': { groupKey: 'nav.grpSafety', titleKey: 'nav.guardrails' },
   '/breaker-rules': { groupKey: 'nav.grpSafety', titleKey: 'nav.breakerRules' },
   '/sessions': { groupKey: 'nav.grpObservability', titleKey: 'nav.sessions' },

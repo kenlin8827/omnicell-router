@@ -4,7 +4,7 @@
  *
  * One bearer token raises the GitHub REST ceiling from 60 to 5000 req/h for
  * EVERY reader: engine release lookups, the plugin market, the harness skill
- * and host resolvers, and the Clash download probe. The token is therefore
+ * and host resolvers, and the proxy core download probe. The token is therefore
  * owned by an integration module, NOT by `local/settings.ts` — the reader set
  * spans four subsystems, none of which is "local models".
  *

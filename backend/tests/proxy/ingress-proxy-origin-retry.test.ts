@@ -14,7 +14,7 @@ import { initProxyConfig } from '../../src/utils/proxy.js';
 import { setUpstreamTlsReader } from '../../src/ingress-proxy/upstream-tls.js';
 
 /**
- * Origin-call retry. An outbound proxy (mihomo/Clash) closes freshly opened
+ * Origin-call retry. An outbound proxy (mihomo proxy core) closes freshly opened
  * tunnels; the relay must retry ONCE on a fresh tunnel, but only when nothing
  * was delivered to the origin — replaying a partially written request would
  * double-execute it.

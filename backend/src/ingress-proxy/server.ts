@@ -60,7 +60,7 @@ import http2 from 'node:http2';
  *    everything else is forwarded transparently.
  *  - ONE ordered rule table decides both halves per host (ADR-0018,
  *    `ingressProxy.rules`): two fields per row — `ingress` = intercept (MITM) /
- *    passthrough (blind tunnel) / reject, `egress` = direct / proxy. First match
+ *    passthrough (blind tunnel) / reject, `egress` = direct / proxy / auto. First match
  *    wins; loopback is always passthrough (cycle safety + local dev); an
  *    unmatched host takes the catch-all's `egress` and is blind-tunneled unless
  *    claimed or the audit posture is on. `reject` is answered 403 on admission —
@@ -264,7 +264,7 @@ export interface IngressProxyDeps {
   /**
    * Rule table (ADR-0018): ordered, first match wins — two fields per row:
    * `ingress` = intercept (MITM) / passthrough (blind tunnel) / reject,
-   * `egress` = direct / proxy. Loopback is always passthrough. Boot snapshot —
+   * `egress` = direct / proxy / auto. Loopback is always passthrough. Boot snapshot —
    * `liveIngressProxy` (when provided) wins per request, so a console save
    * hot-applies.
    */
@@ -2349,7 +2349,10 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   } catch (err) {
     // Fault-tolerance: never leak the inner listeners when our public listen
     // fails (port busy etc.) — the caller logs the error and the gateway
-    // keeps running without the proxy.
+    // keeps running without the proxy. The admission sweep belongs to the
+    // same lifetime: a failed start that a retry supervisor repeats would
+    // otherwise stack one dead interval per attempt.
+    clearInterval(admissionSweep);
     try {
       inner.close();
     } catch {}
