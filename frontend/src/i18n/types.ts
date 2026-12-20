@@ -3311,6 +3311,7 @@ hiddenBadge: string;
     outboundSection: string;
     pacOpen: string;
     pacSummary: string;
+    pacPreviewUnavailable: string;
     nodeAllSources: string;
     nodeAllTypes: string;
     tabRules: string;
@@ -3981,6 +3982,12 @@ hiddenBadge: string;
     gpModeTunInstallDone: string;
     gpModeTunInstallFailed: string;
     gpModeUnavailableBadge: string;
+    /** Global Proxy page: shell env-variable guide dialog (set + clear). */
+    shellGuideOpen: string;
+    shellGuideTitle: string;
+    shellGuideHint: string;
+    shellGuideSetLabel: string;
+    shellGuideClearLabel: string;
     /** Global Proxy page: read-only URL path probe dialog. */
     gpProbeOpen: string;
     gpProbeTitle: string;

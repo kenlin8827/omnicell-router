@@ -16,7 +16,10 @@
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square, Route } from 'lucide-react';
+import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square, Route, Terminal } from 'lucide-react';
+import { Combobox } from '../../components/Combobox';
+import { CodePre } from '../../components/CodePre';
+import { ENV_SHELLS, setSnippet, clearSnippet, type EnvShell } from '../../lib/proxy-snippets';
 import { api, type GlobalProxyMode, type GlobalProxyStatus, type InstallTunResult } from '../../lib/api';
 import { ingressStartFailureText } from '../../lib/ingress-status';
 import { useI18n } from '../../i18n/I18nContext';
@@ -122,6 +125,8 @@ export const GlobalProxyPage: React.FC = () => {
   const [selectedMode, setSelectedMode] = useState<GlobalProxyMode | null>(null);
   const [busy, setBusy] = useState<'apply' | 'exit' | null>(null);
   const [pacOpen, setPacOpen] = useState(false);
+  const [shellGuideOpen, setShellGuideOpen] = useState(false);
+  const [shell, setShell] = useState<EnvShell>('sh');
   const [probeOpen, setProbeOpen] = useState(false);
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
 
@@ -138,6 +143,7 @@ export const GlobalProxyPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [load]);
 
+  const [pacPreview, setPacPreview] = useState<string | null>(null);
   const pacUrl = gp?.pacUrl ?? '';
   const tunEntry = transfers[TUN_TRANSFER_ID];
   const tunRun = tunEntry && (tunEntry.phase === 'active' || tunEntry.phase === 'paused')
@@ -158,6 +164,20 @@ export const GlobalProxyPage: React.FC = () => {
     if (await copyToClipboard(pacUrl)) toast.success(t('common.copied'));
     else toast.error(t('common.failed'));
   };
+  /** The dialog shows the script the URL serves, so the operator can confirm the
+   * port it points at and the DIRECT rules before pasting it anywhere. Fetched
+   * once per open from the SAME endpoint a client would read (`/proxy.pac`,
+   * generated from the live config), so preview and what a browser gets agree.
+   */
+  const openPacDialog = () => {
+    setPacPreview(null);
+    setPacOpen(true);
+    fetch(pacUrl)
+      .then(r => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then(setPacPreview)
+      .catch(() => setPacPreview(''));
+  };
+
 
   /**
    * Why Global Proxy cannot activate right now. `enabled && !running` is a
@@ -405,11 +425,21 @@ export const GlobalProxyPage: React.FC = () => {
             </button>
             {/* PAC is a page-level reference, not a capture mode: it lives in
                 the header beside clear, and the dialog carries the how-to. */}
+            {/* Shell env guide: same reference pattern as PAC — a header button
+                opening a dialog, never a resident card. Set + clear per shell. */}
+            <button
+              className="btn btn-sm"
+              title={t('proxyLog.shellGuideTitle')}
+              onClick={() => setShellGuideOpen(true)}
+            >
+              <Terminal size={12} />
+              <span>{t('proxyLog.shellGuideOpen')}</span>
+            </button>
             <button
               className="btn btn-sm"
               disabled={!pacUrl}
               title={t('proxy.pacSummary')}
-              onClick={() => setPacOpen(true)}
+              onClick={openPacDialog}
             >
               <Link2 size={12} />
               <span>{t('proxy.pacOpen')}</span>
@@ -735,6 +765,36 @@ export const GlobalProxyPage: React.FC = () => {
             }
           >
             <input className="input" readOnly value={pacUrl} style={{ fontFamily: 'var(--font-mono)' }} onFocus={e => e.currentTarget.select()} />
+            {pacPreview !== null && <CodePre flush text={pacPreview || t('proxy.pacPreviewUnavailable')} />}
+          </Dialog>
+        )}
+        {shellGuideOpen && (
+          <Dialog
+            title={t('proxyLog.shellGuideTitle')}
+            subtitle={<span>{t('proxyLog.shellGuideHint')}</span>}
+            onClose={() => setShellGuideOpen(false)}
+            closeLabel={t('common.close')}
+            width={620}
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <Combobox
+                value={shell}
+                onChange={v => setShell(v as EnvShell)}
+                options={ENV_SHELLS.map(s => ({ value: s, label: s }))}
+                style={{ width: '160px' }}
+              />
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
+                {t('proxyLog.shellGuideSetLabel')}
+              </div>
+              <CodePre flush text={setSnippet(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${gp.ingress?.socksPort ?? port}`, gp?.caPath)[shell]} prompt={shell === 'PowerShell' ? 'PS>' : '$'} />
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                {t('ingressProxy.socksEnvNote')}
+              </div>
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
+                {t('proxyLog.shellGuideClearLabel')}
+              </div>
+              <CodePre flush text={clearSnippet(shell)} prompt={shell === 'PowerShell' ? 'PS>' : '$'} />
+            </div>
           </Dialog>
         )}
         {probeOpen && <ProxyPathProbeDialog onClose={() => setProbeOpen(false)} />}
