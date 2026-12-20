@@ -1757,6 +1757,10 @@ export const jaJP: TranslationDict = {
     removeFailed: '削除に失敗:',
   },
   quotaPage: {
+    openCodeNoDebits: '保持されているトレースにワークスペース残高の課金は見つかりません',
+    openCodeDebits: '保持されているトレースにおけるワークスペース残高の課金：{cost}',
+    openCodePaymentFailure: '直近の上流支払い失敗（402）：{when}',
+    openCodeBalanceLink: 'Console → Billing でワークスペース残高を確認',
     pageTitle: 'クォータ追跡',
     pageSubtitle: '対象プロバイダーの接続済み (プロバイダー × 認証情報) ペアごとの追跡された割り当て — 表示専用で、ルーティングは制限しません',
     disabledBanner: 'クォータ同期はオフです (quota.enabled: false) — 過去の実行で保存されたスナップショットのみ表示され、同期は行われません',

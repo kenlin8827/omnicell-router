@@ -350,6 +350,7 @@ export interface ExecutionTrace {
      * read as "this request was free" and drag every aggregate toward a lie.
      */
     costUsd?: number;
+    openCodeBalanceCostUsd?: number;
   };
 }
 
@@ -367,6 +368,8 @@ export interface CredentialPairUsageRow {
   outputTokens: number;
   cachedTokens: number;
   costUsd: number;
+  /** Sum of reported OpenCode balance debits in the retained traces. */
+  openCodeBalanceCostUsd?: number;
   /** Turns of this pair whose model carried no price (excluded from `costUsd`). */
   unpricedRequests: number;
 }
@@ -845,6 +848,9 @@ export class TraceTracker {
       // excluded from the sum (a floor, not a confident total) and counted.
       if (t.finops.costUsd !== undefined) row.costUsd = Number((row.costUsd + t.finops.costUsd).toFixed(6));
       else row.unpricedRequests++;
+      if (t.finops.openCodeBalanceCostUsd !== undefined) {
+        row.openCodeBalanceCostUsd = (row.openCodeBalanceCostUsd ?? 0) + t.finops.openCodeBalanceCostUsd;
+      }
     }
     return [...byPair.values()].sort(
       (a, b) => a.provider.localeCompare(b.provider) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)

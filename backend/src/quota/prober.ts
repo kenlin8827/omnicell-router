@@ -489,7 +489,8 @@ export class QuotaProber {
     deadline: number
   ): Promise<QuotaRefreshReport> {
     // `probed` counts ATTEMPTS (a failed probe keeps its previous snapshot and
-    // is still an attempt — the console toast says "probed", never "refreshed").
+    // is still an attempt). The internal counter keeps this name; user-facing
+    // quota text renders "sync" (ADR-0009).
     let probed = 0;
     let pending = candidates.length;
     for (const pair of candidates) {

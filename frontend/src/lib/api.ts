@@ -9925,6 +9925,7 @@ export interface QuotaPairUsage {
  *  lifetime); `usage` present only once turns have been attributed. */
 export interface QuotaPairRow {
   providerId: string;
+  openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   keyHashPrefix: string;
   /** Operator-set credential name; absent = unnamed (render the masked key —
    *  the store id is never a display name). */

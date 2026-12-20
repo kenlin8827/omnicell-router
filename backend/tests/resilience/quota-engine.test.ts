@@ -294,6 +294,23 @@ describe('quota probe execution', () => {
     assert.equal(r401.outcome.ok ? '' : r401.outcome.reason, 'auth');
   });
 
+  it('uses the Go inference key for the documented allowance endpoint', async () => {
+    const target = buildEffectivePlan(undefined, () => undefined).byProvider.get('opencode-go');
+    assert.ok(target?.kind === 'dsl');
+    const fetchImpl = (async (url, init) => {
+      assert.equal(String(url), 'https://opencode.ai/inference/go/v1/usage');
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer go-fixture');
+      return Response.json({ usage: {
+        rolling: { status: 'ok', percent: 30, resetsAt: '2026-11-21T15:00:00Z' },
+        weekly: { status: 'rate-limited', percent: 100 },
+        monthly: { status: 'ok', percent: 50 },
+      } });
+    }) as typeof fetch;
+    const result = await runDslProbe(target.entry, { providerId: 'opencode-go', key: 'go-fixture', prefix: 'go', fetchImpl });
+    assert.ok(result.outcome.ok);
+    assert.deepEqual(result.outcome.windows.map((w) => w.remainingPct), [70, 0, 50]);
+  });
+
   it('probePair lands a snapshot on success and marks staleness (keeps values) on failure', async () => {
     const tmp = sandboxPaths('quota-engine');
     const store = new QuotaSnapshotStore({ paths: tmp, now: () => 1000 });
@@ -1380,6 +1397,46 @@ describe('quota console surface', () => {
         if (p.maskedKey !== undefined) assert.equal(typeof p.maskedKey, 'string');
       }
     } finally {
+      await app.close();
+    }
+  });
+
+  it('shows OpenCode billing without claiming Zen is probeable', async () => {
+    const { createServer } = await import('../../src/server.js');
+    const { loadConfig } = await import('../../src/config/index.js');
+    const { app, registry, orchestrator } = createServer(loadConfig(), true);
+    const log = new QuotaEventLog();
+    setQuotaEventLogForTests(log);
+    try {
+      const model = registry.getAllModels()[0];
+      assert.ok(model);
+      for (const provider of ['opencode', 'opencode-go']) {
+        registry.registerModel({ ...model, id: `${provider}/quota-test`, provider }, false);
+        registry.refreshCredentialChain(provider, [{ key: 'quota-fixture-key', keyHashPrefix: 'fixture-prefix' }]);
+        for (const [i, debit] of [0.004, 0.001, undefined].entries()) {
+          orchestrator.getTraceTracker().record({
+            requestId: `${provider}-billing-${i}`,
+            sessionId: 's', requestNumber: i, timestamp: Date.now(),
+            request: { model: model.id, userPromptSummary: '', messageCount: 1, hasSystemPrompt: false, hasToolsOrSchema: false },
+            routing: { decisionSource: 'default', targetTier: 'lite', confidence: 1, reason: 'test', sessionRatchetApplied: false },
+            execution: { modelUsed: model.id, provider, credentialKeyHashPrefix: 'fixture-prefix', tierUsed: 'lite', latencyMs: 1, fallbackOccurred: false },
+            finops: { inputTokens: 10, outputTokens: 1, cachedTokens: 0, costUsd: 99, openCodeBalanceCostUsd: debit },
+          });
+        }
+      }
+      log.record({ providerId: 'opencode', keyHashPrefix: 'fixture-prefix', statusCode: 402, reason: 'payment' }, 1000);
+      log.record({ providerId: 'opencode', keyHashPrefix: 'fixture-prefix', statusCode: 429, reason: 'rate limited' }, 3000);
+      const res = await app.inject({ method: 'GET', url: '/api/admin/quota' });
+      assert.equal(res.statusCode, 200);
+      const pairs = res.json().pairs.filter((p: { keyHashPrefix: string }) => p.keyHashPrefix === 'fixture-prefix');
+      assert.equal(pairs.length, 2);
+      const [zen, go] = pairs;
+      assert.equal(zen.covered, false);
+      assert.deepEqual(zen.openCodeBilling, { observedCostUsd: 0.005, lastPaymentFailureAt: 1000 });
+      assert.deepEqual(go.openCodeBilling, { observedCostUsd: 0.005 });
+      assert.ok(!res.body.includes('quota-fixture-key'));
+    } finally {
+      setQuotaEventLogForTests(undefined);
       await app.close();
     }
   });

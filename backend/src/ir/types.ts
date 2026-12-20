@@ -397,6 +397,8 @@ export interface Usage {
    * price table is an estimate, this is the invoice.
    */
   vendorCostUsd?: number;
+  /** OpenCode's reported workspace balance debit; never a remaining balance. */
+  openCodeBalanceCostUsd?: number;
 }
 
 export interface AssistantMessageItem {
