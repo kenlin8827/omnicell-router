@@ -2486,6 +2486,7 @@ export const zhCN: TranslationDict = {
     workbuddyHint: 'OCR 把自己的行合并进用户级 models.json 并保留你的行；卸装时只删除 OCR 行。接入后重新打开模型选择器。',
     zcodeHint: 'OCR 在 ~/.zcode/v2/provider_config.json 中新增自己的提供商并保留你的提供商；拆除时只删除 OCR 条目。ZCode 会在一秒内热加载该文件。',
     codexHint: '一次接入覆盖 Codex CLI 与 ChatGPT Desktop（共用 ~/.codex）：新增 OCR 自定义提供商（base URL 指向网关，密钥作为 bearer token），目录 = 你选的模型，不改动 ChatGPT 登录。接入后重启两个应用。',
+    grokBuildHint: 'Grok Build 桌面版 BYOK：把它的 OpenAI 兼容设置（Base URL + API Key）指向 OCR，并把 OCR 模型注册为自定义模型。设置前请先退出 Grok Build，然后重新打开并在「设置 → 模型」中选择模型。claude-/gemini- 开头的模型名仍走各自服务商的密钥。终端版请使用 Grok Build CLI 钩子。',
     versionOk: '已安装 CLI 版本满足最低兼容版本',
     versionMissing: '未安装',
     versionMissingTip: '本机找不到该客户端的版本命令 —— 它没有安装（或不在 PATH 上）',

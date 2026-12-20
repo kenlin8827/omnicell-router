@@ -2505,6 +2505,7 @@ export const jaJP: TranslationDict = {
     workbuddyHint: 'OCR はユーザー層の models.json に行をマージし、既存の設定は保持します。ティアダウンは OCR の行のみ削除します。セットアップ後にモデル選択を開き直してください。',
     zcodeHint: 'OCR は ~/.zcode/v2/provider_config.json に独自のプロバイダーを追加し、既存のプロバイダーは保持します。ティアダウンは OCR のエントリのみ削除します。ZCode は 1 秒以内にファイルを再読み込みします。',
     codexHint: '1 つのフックで Codex CLI と ChatGPT Desktop（共通 ~/.codex）をカバー。OCR カスタムプロバイダーを追加（base URL → ゲートウェイ、ゲートウェイキーは bearer トークン）、カタログ = 選択モデルのみ、ChatGPT のログインはそのまま。設定後に両アプリを再起動。',
+    grokBuildHint: 'Grok Build デスクトップ版 BYOK：OpenAI 互換設定（ベース URL + API キー）を OCR に向け、OCR のモデルをカスタムモデルとして登録します。設定前に Grok Build を終了し、再起動後に「設定 → モデル」でモデルを選んでください。claude-/gemini- で始まるモデル名は各プロバイダーのキーを使います。ターミナル版は Grok Build CLI フックを使ってください。',
     versionOk: 'インストール済み CLI バージョンは最小互換バージョンを満たしています',
     versionMissing: '未インストール',
     versionMissingTip: 'このマシンにこのクライアントのバージョンコマンドがありません — インストールされていない（または PATH にない）',

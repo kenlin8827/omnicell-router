@@ -2507,6 +2507,7 @@ export const deDE: TranslationDict = {
     workbuddyHint: 'OCR fügt seine Zeilen in die benutzerweite models.json ein und behält Ihre; der Abbau entfernt nur OCR-Zeilen. Danach die Modellauswahl neu öffnen.',
     zcodeHint: 'OCR fügt seinen eigenen Provider in ~/.zcode/v2/provider_config.json hinzu und behält Ihre Provider; der Abbau entfernt nur OCR-Einträge. ZCode lädt die Datei innerhalb einer Sekunde neu.',
     codexHint: 'Ein Hook deckt Codex CLI und ChatGPT Desktop ab (~/.codex): legt einen OCR-Custom-Provider an (Base-URL → Gateway, Gateway-Key als Bearer-Token), Katalog = nur deine Modelle, ChatGPT-Login bleibt unberührt. Beide Apps danach neu starten.',
+    grokBuildHint: 'Grok Build Desktop BYOK: setzt die OpenAI-kompatiblen Einstellungen (Base-URL + API-Key) auf OCR und registriert OCR-Modelle als eigene Modelle. Grok Build vor dem Einrichten beenden, danach neu starten und unter Einstellungen → Modelle ein Modell wählen. Modellnamen mit claude-/gemini- nutzen weiterhin ihre eigenen Provider-Keys. Das Terminal nutzt den Grok Build CLI-Hook.',
     versionOk: 'Installierte CLI-Version erfüllt die minimal kompatible Version',
     versionMissing: 'Nicht installiert',
     versionMissingTip: 'Auf diesem Rechner gibt es keinen Versionsbefehl für diesen Client — er ist nicht installiert (oder nicht im PATH)',

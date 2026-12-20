@@ -7,6 +7,7 @@ import { PiClientAdapter } from './pi.js';
 import { HermesClientAdapter } from './hermes.js';
 import { DshClientAdapter } from './dsh.js';
 import { GrokClientAdapter } from './grok.js';
+import { GrokBuildClientAdapter } from './grok-build.js';
 import { OmpClientAdapter } from './omp.js';
 import { KimiClientAdapter } from './kimi.js';
 import { ZCodeClientAdapter } from './zcode.js';
@@ -46,6 +47,7 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   hermes: new HermesClientAdapter(),
   omp: new OmpClientAdapter(),
   grok: new GrokClientAdapter(),
+  'grok-build': new GrokBuildClientAdapter(),
   kimi: new KimiClientAdapter(),
   zcode: new ZCodeClientAdapter(),
   openclaw: new OpenClawClientAdapter(),

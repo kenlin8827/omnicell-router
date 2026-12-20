@@ -32,7 +32,7 @@
 const POPULARITY_ROWS: readonly (readonly string[])[] = [
   ['claude'],
   ['codex'],
-  ['cursor'],
+  ['cursor', 'grok-build'],
   ['antigravity'],
   ['zed'],
   ['dsh'],

@@ -13,6 +13,7 @@ describe('client UI adapter registry', () => {
     expect(getClientUiAdapter('hermes')?.SlotsSection).toBeTypeOf('function');
     expect(getClientUiAdapter('claude')?.contextWindow).toBe(true);
     expect(getClientUiAdapter('workbuddy')?.configNoteKey).toBe('clients.workbuddyHint');
+    expect(getClientUiAdapter('grok-build')?.configNoteKey).toBe('clients.grokBuildHint');
   });
 
   it('browserkitten owns its reload notice and bounded roster watch', () => {

@@ -2773,6 +2773,8 @@ hiddenBadge: string;
     zcodeHint: string;
     /** Codex: one hook for CLI + Desktop (custom BYOK provider + OCR-only catalog, ChatGPT login untouched). */
     codexHint: string;
+    /** Grok Build desktop BYOK: byok.json + custom model list; quit before setup. */
+    grokBuildHint: string;
     versionOk: string;
     /** Version probe found no such command on this machine. */
     versionMissing: string;

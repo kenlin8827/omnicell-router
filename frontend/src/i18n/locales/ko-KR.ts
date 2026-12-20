@@ -2505,6 +2505,7 @@ export const koKR: TranslationDict = {
     workbuddyHint: 'OCR 은 자기 행을 사용자 수준 models.json 에 병합하고 기존 항목은 유지하며, 해제 시 OCR 행만 삭제합니다. 설정 후 모델 선택기를 다시 여세요.',
     zcodeHint: 'OCR은 ~/.zcode/v2/provider_config.json에 자체 제공자를 추가하고 기존 제공자는 유지하며, 해제 시 OCR 항목만 삭제합니다. ZCode는 1초 이내에 파일을 다시 불러옵니다.',
     codexHint: '훅 하나로 Codex CLI 와 ChatGPT Desktop(~/.codex)을 함께 연결합니다. OCR 사용자 지정 프로바이더 추가(base URL → 게이트웨이, 게이트웨이 키는 bearer 토큰), 카탈로그 = 선택한 모델만, ChatGPT 로그인은 그대로. 설정 후 두 앱을 재시작하세요.',
+    grokBuildHint: 'Grok Build 데스크톱 BYOK: OpenAI 호환 설정(Base URL + API 키)을 OCR로 연결하고 OCR 모델을 사용자 지정 모델로 등록합니다. 설정 전에 Grok Build를 종료한 뒤 다시 열고 설정 → 모델에서 모델을 선택하세요. claude-/gemini- 로 시작하는 모델 이름은 각 공급자의 키를 계속 사용합니다. 터미널 앱은 Grok Build CLI 훅을 사용하세요.',
     versionOk: '설치된 CLI 버전이 최소 호환 버전을 충족합니다',
     versionMissing: '설치되지 않음',
     versionMissingTip: '이 컴퓨터에 해당 클라이언트의 버전 명령이 없습니다 — 설치되지 않았거나 PATH에 없습니다',
