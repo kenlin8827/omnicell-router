@@ -4,6 +4,7 @@ import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_LADDER, EFFORT_TO_BUDGET, type ReasoningEffort } from '../../types/router.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
+import { openCodeBalanceCost } from './opencode-cost.js';
 import { upstreamToolCallId } from '../tool-identity.js';
 import { CLEAR_AT_NEXT_USER_MESSAGE, planSystemPlacement, systemItemCache, systemPlacementFor } from '../system-placement.js';
 import type {
@@ -633,6 +634,7 @@ function usageFromWire(raw: unknown): Usage | undefined {
     totalTokens: input + output,
     cachedInputTokens: cached,
     cacheWriteTokens: write,
+    ...openCodeBalanceCost(usage),
     ...(usage.cache_creation?.ephemeral_5m_input_tokens !== undefined
       ? { cacheWrite5mTokens: usage.cache_creation.ephemeral_5m_input_tokens }
       : {}),

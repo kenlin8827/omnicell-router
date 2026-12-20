@@ -1940,6 +1940,10 @@ hiddenBadge: string;
     removeFailed: string;
   };
   quotaPage: {
+    openCodeNoDebits: string;
+    openCodeDebits: string;
+    openCodePaymentFailure: string;
+    openCodeBalanceLink: string;
     pageTitle: string;
     pageSubtitle: string;
     disabledBanner: string;

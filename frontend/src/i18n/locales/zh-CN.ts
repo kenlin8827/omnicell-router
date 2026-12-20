@@ -1745,6 +1745,10 @@ export const zhCN: TranslationDict = {
     removeFailed: '删除失败：',
   },
   quotaPage: {
+    openCodeNoDebits: '保留的请求记录中尚未观测到工作区余额扣费',
+    openCodeDebits: '保留的请求记录中观测到的余额扣费：{cost}',
+    openCodePaymentFailure: '最近一次上游支付失败（402）：{when}',
+    openCodeBalanceLink: '前往 OpenCode Console → Billing 查看工作区余额',
     pageTitle: '额度跟踪',
     pageSubtitle: '被覆盖服务商的每个已连接（服务商 × 凭据）配对的额度余量——只展示、绝不门控路由',
     disabledBanner: '额度同步已关闭（quota.enabled: false）——仅展示上一运行期留盘的快照，不再向上游同步',

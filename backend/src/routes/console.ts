@@ -601,8 +601,11 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
   // ttlMs is defined exactly when the LIVE plan covers the provider.
   const ttlMs = prober?.getTtlFor(providerId);
   const store = getQuotaStore();
-  const snap = store.get(providerId, keyHashPrefix);
-  const failure = store.getFailure(providerId, keyHashPrefix);
+  const stored = store.get(providerId, keyHashPrefix);
+  // Retire old Zen percentage snapshots rather than presenting them as balance.
+  const retiredZenProbe = providerId === 'opencode' && stored?.source === 'probed' && stored.entryId === 'opencode';
+  const snap = retiredZenProbe ? undefined : stored;
+  const failure = retiredZenProbe ? undefined : store.getFailure(providerId, keyHashPrefix);
   // Uncovered rows carry no quota key at all. With the prober OFF
   // (quota.enabled:false) nothing can ever become `unverified` — the honest
   // surface is then ONLY what a previous lifetime left on disk (entryId in
@@ -663,6 +666,8 @@ interface QuotaPairRow {
   /** Live-plan coverage (built-in table / adapter / config entry). */
   covered: boolean;
   quota?: CredentialQuotaView;
+  /** OpenCode pay-as-you-go observations, not the current workspace balance. */
+  openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   /** Attributed usage from the trace ring (undefined = nothing attributed
    *  yet — turns recorded before the attribution field, or chain-less). */
   usage?: { requests: number; inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number; unpricedRequests: number };
@@ -691,6 +696,7 @@ async function buildQuotaPairRows(
       ...(machineLogin ? { machineLogin: true } : {}),
       covered: getQuotaProber()?.getPlan().byProvider.has(providerId) ?? false,
       quota: quotaViewFor(providerId, keyHashPrefix),
+      ...(providerId === 'opencode' || providerId === 'opencode-go' ? { openCodeBilling: {} } : {}),
     });
   };
 
@@ -765,6 +771,9 @@ async function buildQuotaPairRows(
   for (const row of usageRows) {
     const p = pairs.get(`${row.provider}#${row.keyHashPrefix}`);
     if (p) {
+      if (p.openCodeBilling && row.openCodeBalanceCostUsd !== undefined) {
+        p.openCodeBilling.observedCostUsd = row.openCodeBalanceCostUsd;
+      }
       p.usage = {
         requests: row.requests,
         inputTokens: row.inputTokens,
@@ -773,6 +782,13 @@ async function buildQuotaPairRows(
         costUsd: row.costUsd,
         unpricedRequests: row.unpricedRequests,
       };
+    }
+  }
+  for (const event of getQuotaEventLog().list()) {
+    if (event.statusCode !== 402 || !event.keyHashPrefix) continue;
+    const billing = pairs.get(`${event.providerId}#${event.keyHashPrefix}`)?.openCodeBilling;
+    if (billing && (billing.lastPaymentFailureAt ?? -Infinity) < event.ts) {
+      billing.lastPaymentFailureAt = event.ts;
     }
   }
   return [...pairs.values()].sort(

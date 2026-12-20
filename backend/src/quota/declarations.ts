@@ -228,49 +228,26 @@ export const BUILTIN_QUOTA_DECLARATIONS: QuotaProbeEntry[] = [
     builtin: true,
   },
   {
-    id: 'opencode',
-    providerId: 'opencode',
-    // Zen surface: GET https://opencode.ai/zen/v1/usage — same origin as the
-    // catalog inference base https://opencode.ai/inference/v1, same Bearer.
-    // Windows are percent-of-cap per rolling period.
-    url: 'https://opencode.ai/zen/v1/usage',
-    auth: 'bearer',
-    windows: {
-      form: 'eachObject',
-      path: 'usage',
-      window: {
-        nameSpec: {
-          from: '@key',
-          enumMap: { rolling: 'Rolling', weekly: 'Weekly', monthly: 'Monthly' },
-          enumCode: { rolling: 'rolling', weekly: 'weekly', monthly: 'monthly' },
-        },
-        used: { path: 'percent' },
-        total: { literal: 100 },
-        resetAt: { path: 'resetsAt', time: true },
-      },
-    },
-    builtin: true,
-  },
-  {
     id: 'opencode-go',
     providerId: 'opencode-go',
-    // GET https://opencode.ai/zen/go/v1/usage — same origin as the catalog
-    // inference base https://opencode.ai/inference/go/v1, same Bearer.
-    url: 'https://opencode.ai/zen/go/v1/usage',
+    // https://opencode.ai/docs/console/go/#usage — same key as inference.
+    // Zen pay-as-you-go has no public workspace balance probe.
+    url: 'https://opencode.ai/inference/go/v1/usage',
     auth: 'bearer',
     windows: {
-      form: 'eachObject',
-      path: 'usage',
-      window: {
-        nameSpec: {
-          from: '@key',
-          enumMap: { rolling: 'Rolling', weekly: 'Weekly', monthly: 'Monthly' },
-          enumCode: { rolling: 'rolling', weekly: 'weekly', monthly: 'monthly' },
-        },
-        used: { path: 'percent' },
+      form: 'static',
+      windows: [
+        ['rolling', 'Session (5h)', 'session5h'],
+        ['weekly', 'Weekly', 'weekly'],
+        ['monthly', 'Monthly', 'monthly'],
+      ].map(([key, name, nameCode]) => ({
+        name,
+        nameCode,
+        where: { path: `usage.${key}.percent`, exists: true },
+        used: { path: `usage.${key}.percent` },
         total: { literal: 100 },
-        resetAt: { path: 'resetsAt', time: true },
-      },
+        resetAt: { path: `usage.${key}.resetsAt`, time: true },
+      })),
     },
     builtin: true,
   },

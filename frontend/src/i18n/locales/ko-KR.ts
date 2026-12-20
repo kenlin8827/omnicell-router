@@ -1757,6 +1757,10 @@ export const koKR: TranslationDict = {
     removeFailed: '삭제 실패:',
   },
   quotaPage: {
+    openCodeNoDebits: '보관된 트레이스에서 워크스페이스 잔액 차감이 관찰되지 않았습니다',
+    openCodeDebits: '보관된 트레이스의 워크스페이스 잔액 차감: {cost}',
+    openCodePaymentFailure: '최근 업스트림 결제 실패(402): {when}',
+    openCodeBalanceLink: 'Console → Billing에서 워크스페이스 잔액 확인',
     pageTitle: '쿼터 추적',
     pageSubtitle: '커버되는 공급자의 연결된 (공급자 × 자격 증명) 페어마다 추적된 할당량 — 표시 전용이며 라우팅을 가리지 않습니다',
     disabledBanner: '쿼터 동기화가 꺼져 있습니다 (quota.enabled: false) — 이전 실행이 저장한 스냅샷만 표시되며 아무것도 동기화되지 않습니다',

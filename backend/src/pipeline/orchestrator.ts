@@ -2813,12 +2813,17 @@ export class PipelineOrchestrator {
         actualEffort,
         reasoningDegraded,
         effortSource,
+        ...(strippedSignatures ? { strippedSignatures } : {}),
       },
       finops: {
         inputTokens: usage?.inputTokens ?? 0,
         outputTokens: usage?.outputTokens ?? 0,
         cachedTokens,
         costUsd: rlUsage.costUsd,
+        ...((actualModel.provider === 'opencode' || actualModel.provider === 'opencode-go') &&
+          usage?.openCodeBalanceCostUsd !== undefined
+          ? { openCodeBalanceCostUsd: usage.openCodeBalanceCostUsd }
+          : {}),
       },
     });
 

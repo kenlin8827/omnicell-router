@@ -1768,6 +1768,10 @@ export const enUS: TranslationDict = {
     removeFailed: 'Failed to delete:',
   },
   quotaPage: {
+    openCodeNoDebits: 'No workspace balance charges observed in retained traces',
+    openCodeDebits: 'Workspace balance charges in retained traces: {cost}',
+    openCodePaymentFailure: 'Last upstream payment failure (402): {when}',
+    openCodeBalanceLink: 'Check workspace balance in Console → Billing',
     pageTitle: 'Quota Tracking',
     pageSubtitle: 'Every connected (provider × credential) pair of a covered provider with its tracked allowance — display-only, never gates routing',
     disabledBanner: 'Quota sync is OFF (quota.enabled: false) — only snapshots saved by a previous run are shown, nothing will be synced',
