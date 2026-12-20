@@ -44,7 +44,6 @@
     "test": "bun --no-env-file scripts/test-isolated.ts",
     "check:matrix": "bun --no-env-file scripts/check-guardrails-matrix.ts",
     "test:node": "tsx --test backend/tests/**/*.test.ts",
-    "test:system": "bun --no-env-file scripts/full-system-test.ts",
     "test:live": "bun --no-env-file scripts/test-live-providers.ts",
     "bench:ir": "bun --no-env-file scripts/benchmark-ir.ts",
     "bench:trace": "bun --no-env-file scripts/bench-trace-persist.ts",

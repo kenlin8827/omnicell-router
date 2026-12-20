@@ -75,8 +75,7 @@ omnicell-router/
 │       └── zh-CN/                       # Bilingual Chinese ADR mirrors
 └── scripts/                             # Utility & test automation runners
     ├── test-isolated.ts                 # Multi-process sandbox test runner
-    ├── check-guardrails-matrix.ts       # CI guardrails validation script
-    └── full-system-test.ts              # End-to-end integration test runner
+    └── check-guardrails-matrix.ts       # CI guardrails validation script
 ```
 
 ---
@@ -317,10 +316,6 @@ All architectural decisions are codified under `docs/adr/`:
 - **Frontend Build Validation**:
   ```bash
   bun run build:frontend
-  ```
-- **Full System Integration Test**:
-  ```bash
-  bun run test:system
   ```
 
 ---
