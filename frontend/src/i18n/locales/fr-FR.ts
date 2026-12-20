@@ -2520,7 +2520,7 @@ export const frFR: TranslationDict = {
     gatewayKeyRequired: 'Liez une clé API utilisable avant de connecter ce client — chaque requête routée par OCR lui est imputée',
     workbuddyHint: 'OCR fusionne ses lignes dans le models.json utilisateur et conserve les vôtres ; le teardown ne retire que les lignes OCR. Rouvrez le sélecteur de modèles après le setup.',
     codexHint: 'Un seul hook couvre Codex CLI et ChatGPT Desktop (~/.codex) : base URL → OCR, catalogue = vos modèles + les officiels, clé dans auth.json. Relancez les deux apps.',
-    grokBuildHint: 'Écrit le BYOK de Grok Build bureau dans son magasin de réglages : URL de base OpenAI, clé API et modèles personnalisés. Quittez d’abord l’app bureau. Le chat bureau est émis par les serveurs Grok Build, donc cette URL doit être joignable depuis Internet. Les identifiants Claude et Gemini restent chez ces fournisseurs. L’app terminal utilise le hook Grok Build CLI.',
+    grokBuildHint: 'Écrit dans Réglages → Modèles de Grok Build : utiliser une clé API compatible OpenAI, la clé et l’URL de base compatibles OpenAI, plus les modèles personnalisés. Quittez d’abord l’app bureau. Le chat bureau est émis par les serveurs Grok Build, donc cette URL doit être joignable depuis Internet. Les noms qui commencent par claude- ou gemini- restent chez ces fournisseurs. L’app terminal utilise le hook Grok Build CLI.',
     versionOk: 'La version du CLI installée satisfait le plancher minimal compatible',
     versionMissing: 'Non installé',
     versionMissingTip: "Aucune commande de version pour ce client sur cette machine — il n'est pas installé (ou absent du PATH)",

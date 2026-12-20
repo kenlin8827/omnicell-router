@@ -16,26 +16,34 @@ import { getOcrHomeDir } from '../paths.js';
 import { runCommand } from '../../utils/run-command.js';
 import {
   decryptSafeStorage,
+  decryptSafeStorageBase64,
   encryptSafeStorage,
   isSafeStorageAvailable,
 } from './safe-storage.js';
 
 /**
- * Hook target: the Grok Build desktop IDE (formerly Cursor). BYOK lives in
- * the Electron `state.vscdb` store, not a JSON file:
+ * Hook target: the Grok Build desktop IDE (formerly Cursor).
  *
- * - Base URL + enable flag: `openAIBaseUrl` / `useOpenAIKey` on the
- *   `applicationUser` JSON blob.
- * - Custom models: `aiSettings.userAddedModels` + `modelOverrideEnabled`.
- * - API key: `secret://cursorAuth/openAIKey` (Electron safeStorage) and the
- *   legacy plaintext cell `cursorAuth/openAIKey`.
+ * The Models settings page the operator sees (Use OpenAI-Compatible API Key,
+ * OpenAI-Compatible API Key, OpenAI-Compatible Base URL) is the Agents Window.
+ * That page reads `~/.grok/build-desktop/byok.json`, not the editor store.
+ * The file is either plaintext JSON or `{ sealed: <base64 safeStorage> }`.
+ * An unsealed file is accepted on load and re-sealed by the app when a key
+ * is present, so the hook writes plaintext and lets the app seal it.
+ *
+ * The classic editor still keeps a copy in `state.vscdb`:
+ * - Base URL + enable flag: `openAIBaseUrl` / `useOpenAIKey`
+ * - Custom models: `aiSettings.userAddedModels` + `modelOverrideEnabled`
+ * - API key: `secret://cursorAuth/openAIKey` and `cursorAuth/openAIKey`
+ * The Agents Window imports that copy only when `byok.json` was never saved,
+ * so both stores are written.
  *
  * The TUI (`grok`, `~/.grok/config.toml`) is a different product surface and
  * stays on the `grok` hook. Desktop BYOK requests are issued by Grok Build's
  * own servers, so a loopback gateway URL is reachable only when that install
  * calls locally — the setup message names that constraint.
  *
- * A running IDE rewrites this store from memory on exit, so a positive
+ * A running IDE rewrites these stores from memory on exit, so a positive
  * process detection is a consent stop (`ide_running`). The probe fails open.
  */
 
@@ -59,6 +67,34 @@ interface Sidecar {
   previousComposerModel: string | null;
   previousPlaintextKey: string | null;
   previousSecretCell: string | null;
+  byokCreated: boolean;
+}
+
+interface ByokRecord {
+  openAIKey: string;
+  claudeKey: string;
+  googleKey: string;
+  useOpenAIKey: boolean;
+  useClaudeKey: boolean;
+  useGoogleKey: boolean;
+  openAIBaseUrl: string | null;
+  useAzure: boolean;
+  azureBaseUrl: string;
+  azureDeployment: string;
+  azureApiKey: string;
+  useBedrock: boolean;
+  bedrockRegion: string;
+  bedrockAccessKey: string;
+  bedrockSecretKey: string;
+  teamBedrock: boolean;
+  [key: string]: unknown;
+}
+
+interface ByokSnapshot {
+  path: string;
+  exists: boolean;
+  readable: boolean;
+  record: ByokRecord;
 }
 
 interface StoreSnapshot {
@@ -69,10 +105,16 @@ interface StoreSnapshot {
 }
 
 let runningProbeForTests: (() => boolean | Promise<boolean>) | undefined;
+let byokPathForTests: string | undefined;
 
 /** Test seam: pin the running-IDE probe so the suite never depends on a live desktop app. */
 export function setGrokBuildRunningProbe(probe: (() => boolean | Promise<boolean>) | undefined): void {
   runningProbeForTests = probe;
+}
+
+/** Test seam: point the Agents Window BYOK file at a sandbox path. */
+export function setGrokBuildByokPathForTests(filePath: string | undefined): void {
+  byokPathForTests = filePath;
 }
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -128,6 +170,111 @@ export function grokBuildLocalStatePath(dbPath: string): string {
   return path.join(path.dirname(path.dirname(path.dirname(path.resolve(dbPath)))), 'Local State');
 }
 
+/**
+ * Agents Window BYOK file. The hosted desktop engine sets MOLTEN_GLASS_HOSTED
+ * and stores it under `~/.grok/build-desktop/byok.json` (a channel suffix is
+ * appended when the data folder is not the stable `.cursor` folder).
+ */
+export function grokBuildByokPath(
+  home = os.homedir(),
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (byokPathForTests) return byokPathForTests;
+  const daemonDir = env.MOLTEN_GLASS_DAEMON_DIR?.trim();
+  const dir = daemonDir
+    ? path.join(daemonDir, 'build-desktop')
+    : path.join(home, '.grok', 'build-desktop');
+  const stable = path.join(dir, 'byok.json');
+  if (fs.existsSync(stable)) return stable;
+  try {
+    const named = fs.readdirSync(dir).filter((name) => /^byok-[A-Za-z0-9._-]+\.json$/.test(name));
+    if (named.length === 1) return path.join(dir, named[0]!);
+  } catch {
+    /* directory is created on setup */
+  }
+  return stable;
+}
+
+function emptyByok(): ByokRecord {
+  return {
+    openAIKey: '',
+    claudeKey: '',
+    googleKey: '',
+    useOpenAIKey: false,
+    useClaudeKey: false,
+    useGoogleKey: false,
+    openAIBaseUrl: null,
+    useAzure: false,
+    azureBaseUrl: '',
+    azureDeployment: '',
+    azureApiKey: '',
+    useBedrock: false,
+    bedrockRegion: '',
+    bedrockAccessKey: '',
+    bedrockSecretKey: '',
+    teamBedrock: false,
+  };
+}
+
+function safeStorageOpts(): { appName: string; localStatePath: string } {
+  return { appName: 'Cursor', localStatePath: grokBuildLocalStatePath(grokBuildStateDbPath()) };
+}
+
+function parseByokText(text: string): ByokRecord | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+  if (typeof parsed.sealed === 'string') {
+    const opened = decryptSafeStorageBase64(parsed.sealed, safeStorageOpts());
+    if (!opened) return null;
+    try {
+      parsed = JSON.parse(opened) as unknown;
+    } catch {
+      return null;
+    }
+    if (!isRecord(parsed)) return null;
+  }
+  const base = emptyByok();
+  const record: ByokRecord = { ...base, ...parsed };
+  record.openAIKey = typeof parsed.openAIKey === 'string' ? parsed.openAIKey : '';
+  record.useOpenAIKey = parsed.useOpenAIKey === true;
+  record.openAIBaseUrl = typeof parsed.openAIBaseUrl === 'string' && parsed.openAIBaseUrl.trim()
+    ? parsed.openAIBaseUrl.trim()
+    : null;
+  return record;
+}
+
+export function readGrokBuildByok(filePath = grokBuildByokPath()): ByokSnapshot {
+  if (!fs.existsSync(filePath)) {
+    return { path: filePath, exists: false, readable: true, record: emptyByok() };
+  }
+  try {
+    const record = parseByokText(fs.readFileSync(filePath, 'utf8'));
+    if (!record) return { path: filePath, exists: true, readable: false, record: emptyByok() };
+    return { path: filePath, exists: true, readable: true, record };
+  } catch {
+    return { path: filePath, exists: true, readable: false, record: emptyByok() };
+  }
+}
+
+function writeGrokBuildByok(filePath: string, record: ByokRecord): void {
+  const next: ByokRecord = {
+    ...record,
+    secretsImported: true,
+  };
+  safeWriteJson(filePath, next);
+}
+
+function byokHooked(record: ByokRecord, sidecar: Sidecar | null): boolean {
+  const base = record.openAIBaseUrl?.trim() ?? '';
+  if (sidecar?.baseUrl && base === sidecar.baseUrl && record.useOpenAIKey) return true;
+  return record.useOpenAIKey && LOOPBACK_BASE_RE.test(base);
+}
+
 function sidecarPath(): string {
   return path.join(getOcrHomeDir(), 'clients', 'grok-build-byok.json');
 }
@@ -143,6 +290,7 @@ function readSidecar(): Sidecar | null {
     previousComposerModel: typeof parsed.previousComposerModel === 'string' ? parsed.previousComposerModel : null,
     previousPlaintextKey: typeof parsed.previousPlaintextKey === 'string' ? parsed.previousPlaintextKey : null,
     previousSecretCell: typeof parsed.previousSecretCell === 'string' ? parsed.previousSecretCell : null,
+    byokCreated: parsed.byokCreated === true,
   };
 }
 
@@ -330,8 +478,8 @@ function runningGate(action: 'setup' | 'teardown', acknowledge: boolean | undefi
     params: { products: 'Grok Build', action },
     message:
       action === 'setup'
-        ? 'Grok Build is running. Setup writes state.vscdb, and the IDE rewrites that store from memory when it exits. Quit Grok Build and retry, or continue with --force.'
-        : 'Grok Build is running. Teardown restores state.vscdb, and the IDE rewrites that store from memory when it exits. Quit Grok Build and retry, or continue with --force.',
+        ? 'Grok Build is running. Setup writes the Agents Window BYOK file and the editor store, and the IDE rewrites both from memory when it exits. Quit Grok Build and retry, or continue with --force.'
+        : 'Grok Build is running. Teardown restores the Agents Window BYOK file and the editor store, and the IDE rewrites both from memory when it exits. Quit Grok Build and retry, or continue with --force.',
   };
 }
 
@@ -364,34 +512,42 @@ export class GrokBuildClientAdapter implements ClientAdapter {
   icon = 'cursor';
 
   getConfigPath(): string {
+    return grokBuildByokPath();
+  }
+
+  getEditorPath(): string {
     return grokBuildStateDbPath();
   }
 
   async getStatus(): Promise<Omit<ClientHookStatus, 'hookKind'>> {
     const configPath = this.getConfigPath();
-    const exists = fs.existsSync(configPath);
+    const editorPath = this.getEditorPath();
+    const byok = readGrokBuildByok(configPath);
+    const editorExists = fs.existsSync(editorPath);
+    const exists = byok.exists || editorExists;
     const sidecar = readSidecar();
-    let hooked = false;
-    let details = exists
-      ? 'Grok Build desktop BYOK is not configured'
-      : 'Grok Build settings store not found — open the desktop app once so it creates state.vscdb';
+    let hooked = byok.readable && byokHooked(byok.record, sidecar);
+    let details = !byok.readable
+      ? `Could not read Grok Build Agents Window BYOK file at ${configPath}`
+      : exists
+        ? 'Grok Build desktop BYOK is not configured'
+        : 'Grok Build settings store not found — open the desktop app once, then retry';
     let main: string | undefined;
     let extras: string[] = [];
 
-    if (exists) {
+    if (editorExists) {
       try {
-        const snapshot = await readStore(configPath);
-        hooked = hookedBaseUrl(snapshot.blob, sidecar);
+        const snapshot = await readStore(editorPath);
         const models = stringList(aiSettings(snapshot.blob).userAddedModels);
         main = composerModel(snapshot.blob) ?? models[0];
         extras = models.filter((id) => id !== main && !VIRTUAL_AUTO_IDS.has(id));
-        if (hooked) {
-          const base = typeof snapshot.blob.openAIBaseUrl === 'string' ? snapshot.blob.openAIBaseUrl : sidecar?.baseUrl;
-          details = `Grok Build desktop BYOK routes OpenAI-compatible chat to OmniCellRouter (${base})`;
-        }
       } catch {
-        details = `Could not read Grok Build settings store at ${configPath}`;
+        if (!hooked) details = `Could not read Grok Build editor store at ${editorPath}`;
       }
+    }
+    if (hooked) {
+      const base = byok.record.openAIBaseUrl ?? sidecar?.baseUrl;
+      details = `Grok Build desktop BYOK routes OpenAI-compatible chat to OmniCellRouter (${base})`;
     }
 
     return {
@@ -415,35 +571,41 @@ export class GrokBuildClientAdapter implements ClientAdapter {
     virtualModels?: string[];
     acknowledgeRunning?: boolean;
   }): Promise<ClientActionResult> {
-    const configPath = this.getConfigPath();
-    if (!fs.existsSync(configPath)) {
-      return {
-        success: false,
-        message: `Grok Build settings store not found at ${configPath}. Open the desktop app once, then retry.`,
-      };
-    }
+    const byokPath = this.getConfigPath();
+    const editorPath = this.getEditorPath();
+    const editorExists = fs.existsSync(editorPath);
     if (await grokBuildIsRunning()) {
       const gate = runningGate('setup', options?.acknowledgeRunning);
       if (gate) return gate;
     }
 
     const previous = readSidecar();
-    let snapshot: StoreSnapshot;
-    try {
-      snapshot = await readStore(configPath);
-    } catch (err) {
+    const byok = readGrokBuildByok(byokPath);
+    if (byok.exists && !byok.readable) {
       return {
         success: false,
-        message: `Could not read Grok Build settings store at ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Could not read Grok Build Agents Window BYOK file at ${byokPath}. Quit Grok Build and retry.`,
       };
     }
 
+    let snapshot: StoreSnapshot | null = null;
+    if (editorExists) {
+      try {
+        snapshot = await readStore(editorPath);
+      } catch (err) {
+        return {
+          success: false,
+          message: `Could not read Grok Build editor store at ${editorPath}: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
+    }
+
     const incomingKey = options?.apiKey?.trim() ?? '';
-    const existingKey = storedKeyPresent(snapshot, configPath);
+    const existingKey = (snapshot ? storedKeyPresent(snapshot, editorPath) : false) || byok.record.openAIKey.trim().length > 0;
     if (!incomingKey && !existingKey) {
       return { success: false, message: 'Grok Build BYOK setup requires a gateway API key' };
     }
-    const keyToWrite = incomingKey || snapshot.plaintextKey.trim();
+    const keyToWrite = incomingKey || byok.record.openAIKey.trim() || snapshot?.plaintextKey.trim() || '';
 
     const port = options?.port || defaultGatewayPort();
     const baseUrl = `http://127.0.0.1:${port}/v1`;
@@ -451,8 +613,11 @@ export class GrokBuildClientAdapter implements ClientAdapter {
 
     if (!previous) {
       try {
-        await checkpoint(configPath);
-        createBackup(configPath);
+        if (editorExists) {
+          await checkpoint(editorPath);
+          createBackup(editorPath);
+        }
+        createBackup(byokPath);
       } catch {
         /* backup is best-effort; the sidecar still records the pre-hook fields */
       }
@@ -461,57 +626,76 @@ export class GrokBuildClientAdapter implements ClientAdapter {
     const sidecar: Sidecar = previous ?? {
       baseUrl,
       addedModels: [],
-      previousOpenAIBaseUrl: typeof snapshot.blob.openAIBaseUrl === 'string' ? snapshot.blob.openAIBaseUrl : null,
-      previousUseOpenAIKey: typeof snapshot.blob.useOpenAIKey === 'boolean' ? snapshot.blob.useOpenAIKey : null,
-      previousComposerModel: composerModel(snapshot.blob) ?? null,
-      previousPlaintextKey: snapshot.plaintextKey || null,
-      previousSecretCell: snapshot.secretCell || null,
+      previousOpenAIBaseUrl: typeof snapshot?.blob.openAIBaseUrl === 'string' ? snapshot.blob.openAIBaseUrl : null,
+      previousUseOpenAIKey: typeof snapshot?.blob.useOpenAIKey === 'boolean' ? snapshot.blob.useOpenAIKey : null,
+      previousComposerModel: snapshot ? composerModel(snapshot.blob) ?? null : null,
+      previousPlaintextKey: snapshot?.plaintextKey || null,
+      previousSecretCell: snapshot?.secretCell || null,
+      byokCreated: !byok.exists,
     };
     sidecar.baseUrl = baseUrl;
     sidecar.addedModels = ids;
 
-    const blob = snapshot.blob;
-    blob.openAIBaseUrl = baseUrl;
-    blob.useOpenAIKey = true;
-    applyModels(blob, ids, previous?.addedModels ?? [], main);
-
-    const encrypted = keyToWrite ? encryptKey(configPath, keyToWrite) : null;
-    const writes: Array<[string, string | null]> = [[APPLICATION_USER_KEY, JSON.stringify(blob)]];
-    if (keyToWrite) {
-      writes.push([AUTH_OPENAI_KEY, keyToWrite]);
-      if (encrypted) writes.push([AUTH_OPENAI_KEY_SECRET, encrypted]);
-    }
-
+    const nextByok: ByokRecord = {
+      ...byok.record,
+      openAIKey: keyToWrite || byok.record.openAIKey,
+      useOpenAIKey: true,
+      openAIBaseUrl: baseUrl,
+    };
     try {
-      await writeValues(configPath, writes);
+      writeGrokBuildByok(byokPath, nextByok);
     } catch (err) {
       return {
         success: false,
-        message: `Could not write Grok Build settings store at ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Could not write Grok Build Agents Window BYOK file at ${byokPath}: ${err instanceof Error ? err.message : String(err)}`,
       };
+    }
+
+    let encrypted: string | null = null;
+    if (snapshot) {
+      const blob = snapshot.blob;
+      blob.openAIBaseUrl = baseUrl;
+      blob.useOpenAIKey = true;
+      applyModels(blob, ids, previous?.addedModels ?? [], main);
+      encrypted = keyToWrite ? encryptKey(editorPath, keyToWrite) : null;
+      const writes: Array<[string, string | null]> = [[APPLICATION_USER_KEY, JSON.stringify(blob)]];
+      if (keyToWrite) {
+        writes.push([AUTH_OPENAI_KEY, keyToWrite]);
+        if (encrypted) writes.push([AUTH_OPENAI_KEY_SECRET, encrypted]);
+      }
+      try {
+        await writeValues(editorPath, writes);
+      } catch (err) {
+        return {
+          success: false,
+          message: `Could not write Grok Build editor store at ${editorPath}: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      }
     }
     writeSidecar(sidecar);
 
-    const secretPending = !!keyToWrite && !encrypted;
+    const secretPending = !!keyToWrite && snapshot !== null && !encrypted;
     const secretNote = !keyToWrite
       ? 'Existing API key left in place'
-      : encrypted
-        ? 'API key stored in Grok Build secure storage'
-        : 'API key written to the legacy plaintext cell; paste it again in Grok Build Settings → Models if the app does not pick it up';
+      : 'OpenAI-compatible API key written to the Agents Window BYOK file';
+    const editorNote = snapshot
+      ? ''
+      : ' Editor model list was skipped because state.vscdb is not there yet; open Grok Build once and run setup again to register models.';
     return {
       success: true,
       message:
-        `Grok Build desktop BYOK now points at OmniCellRouter (${baseUrl}, ${ids.length} model${ids.length === 1 ? '' : 's'}). ${secretNote}. ` +
-        'Desktop chat is issued by Grok Build servers, so that URL must be reachable from the internet. Claude and Gemini model ids stay on those providers. Restart Grok Build and pick a registered model in a new chat.',
+        `Grok Build desktop BYOK now points at OmniCellRouter (${baseUrl}, ${ids.length} model${ids.length === 1 ? '' : 's'}). ${secretNote}.${editorNote} ` +
+        'Desktop chat is issued by Grok Build servers, so that URL must be reachable from the internet. Models whose name starts with claude- or gemini- stay on those providers. Restart Grok Build, then open Settings → Models.',
       secretStoragePending: secretPending,
     };
   }
 
   async teardown(options?: { acknowledgeRunning?: boolean }): Promise<ClientActionResult> {
-    const configPath = this.getConfigPath();
-    if (!fs.existsSync(configPath)) {
+    const byokPath = this.getConfigPath();
+    const editorPath = this.getEditorPath();
+    if (!fs.existsSync(byokPath) && !fs.existsSync(editorPath)) {
       dropSidecar();
-      return { success: false, message: `Grok Build settings store not found at ${configPath}` };
+      return { success: false, message: `Grok Build BYOK file not found at ${byokPath}` };
     }
     if (await grokBuildIsRunning()) {
       const gate = runningGate('teardown', options?.acknowledgeRunning);
@@ -519,49 +703,69 @@ export class GrokBuildClientAdapter implements ClientAdapter {
     }
 
     const sidecar = readSidecar();
-    try {
-      await checkpoint(configPath);
-    } catch {
-      /* restore still attempts the file copy */
+    const byokRestored = restoreBackup(byokPath);
+    if (!byokRestored && fs.existsSync(byokPath)) {
+      if (sidecar?.byokCreated) {
+        fs.unlinkSync(byokPath);
+        const backup = `${byokPath}.bak.ocr`;
+        if (fs.existsSync(backup)) fs.unlinkSync(backup);
+      } else {
+        const current = readGrokBuildByok(byokPath);
+        if (current.readable && byokHooked(current.record, sidecar)) {
+          writeGrokBuildByok(byokPath, {
+            ...current.record,
+            openAIKey: '',
+            useOpenAIKey: false,
+            openAIBaseUrl: null,
+          });
+        }
+      }
     }
 
-    const restored = restoreBackup(configPath);
-    if (restored) dropWal(configPath);
-
-    if (!restored) {
+    let restored = false;
+    if (fs.existsSync(editorPath)) {
       try {
-        const snapshot = await readStore(configPath);
-        const blob = snapshot.blob;
-        if (sidecar) {
-          if (sidecar.previousOpenAIBaseUrl === null) delete blob.openAIBaseUrl;
-          else blob.openAIBaseUrl = sidecar.previousOpenAIBaseUrl;
-          if (sidecar.previousUseOpenAIKey === null) delete blob.useOpenAIKey;
-          else blob.useOpenAIKey = sidecar.previousUseOpenAIKey;
-          stripModels(blob, sidecar.addedModels, sidecar.previousComposerModel);
-        } else if (hookedBaseUrl(blob, null)) {
-          delete blob.openAIBaseUrl;
-          blob.useOpenAIKey = false;
+        await checkpoint(editorPath);
+      } catch {
+        /* restore still attempts the file copy */
+      }
+      restored = restoreBackup(editorPath);
+      if (restored) dropWal(editorPath);
+      if (!restored) {
+        try {
+          const snapshot = await readStore(editorPath);
+          const blob = snapshot.blob;
+          if (sidecar) {
+            if (sidecar.previousOpenAIBaseUrl === null) delete blob.openAIBaseUrl;
+            else blob.openAIBaseUrl = sidecar.previousOpenAIBaseUrl;
+            if (sidecar.previousUseOpenAIKey === null) delete blob.useOpenAIKey;
+            else blob.useOpenAIKey = sidecar.previousUseOpenAIKey;
+            stripModels(blob, sidecar.addedModels, sidecar.previousComposerModel);
+          } else if (hookedBaseUrl(blob, null)) {
+            delete blob.openAIBaseUrl;
+            blob.useOpenAIKey = false;
+          }
+          const writes: Array<[string, string | null]> = [[APPLICATION_USER_KEY, JSON.stringify(blob)]];
+          if (sidecar) {
+            writes.push([AUTH_OPENAI_KEY, sidecar.previousPlaintextKey]);
+            writes.push([AUTH_OPENAI_KEY_SECRET, sidecar.previousSecretCell]);
+          }
+          await writeValues(editorPath, writes);
+        } catch (err) {
+          return {
+            success: false,
+            message: `Could not restore Grok Build editor store at ${editorPath}: ${err instanceof Error ? err.message : String(err)}`,
+          };
         }
-        const writes: Array<[string, string | null]> = [[APPLICATION_USER_KEY, JSON.stringify(blob)]];
-        if (sidecar) {
-          writes.push([AUTH_OPENAI_KEY, sidecar.previousPlaintextKey]);
-          writes.push([AUTH_OPENAI_KEY_SECRET, sidecar.previousSecretCell]);
-        }
-        await writeValues(configPath, writes);
-      } catch (err) {
-        return {
-          success: false,
-          message: `Could not restore Grok Build settings store at ${configPath}: ${err instanceof Error ? err.message : String(err)}`,
-        };
       }
     }
 
     dropSidecar();
     return {
       success: true,
-      message: restored
-        ? `Grok Build desktop BYOK removed; settings store restored from backup.`
-        : 'Grok Build desktop BYOK removed from the settings store.',
+      message: restored || byokRestored
+        ? 'Grok Build desktop BYOK removed; settings restored from backup.'
+        : 'Grok Build desktop BYOK removed from the Agents Window settings.',
     };
   }
 }

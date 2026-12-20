@@ -187,6 +187,18 @@ export function encryptSafeStorage(plaintext: string, opts: SafeStorageOptions =
   return JSON.stringify({ type: 'Buffer', data: [...blob] });
 }
 
+/** Decrypt a base64 `safeStorage` blob. Empty string means "no usable text". */
+export function decryptSafeStorageBase64(stored: string, opts: SafeStorageOptions = {}): string {
+  if (!stored) return '';
+  try {
+    const blob = Buffer.from(stored, 'base64');
+    if (blob.length === 0) return '';
+    return decryptSafeStorage(JSON.stringify({ type: 'Buffer', data: [...blob] }), opts);
+  } catch {
+    return '';
+  }
+}
+
 /** Decrypt a stored secret cell. Empty string means "no usable key". */
 export function decryptSafeStorage(stored: string, opts: SafeStorageOptions = {}): string {
   if (!stored || stored === EMPTY_BUFFER_JSON) return '';

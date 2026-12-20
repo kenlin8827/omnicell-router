@@ -2501,7 +2501,7 @@ export const jaJP: TranslationDict = {
     gatewayKeyRequired: 'このクライアントを接続する前に有効な API キーを紐付けてください。OCR 経由のリクエストはすべてこのキーで計量されます',
     workbuddyHint: 'OCR はユーザー層の models.json に行をマージし、既存の設定は保持します。ティアダウンは OCR の行のみ削除します。セットアップ後にモデル選択を開き直してください。',
     codexHint: '1 つのフックで Codex CLI と ChatGPT Desktop（共通 ~/.codex）をカバー。base URL → OCR、カタログ = 選択モデル + 公式モデル、キーは auth.json へ。設定後に両アプリを再起動。',
-    grokBuildHint: 'Grok Build デスクトップの BYOK を設定ストアへ書き込みます（OpenAI Base URL、API キー、カスタムモデル）。先にデスクトップアプリを終了してください。デスクトップのチャットは Grok Build のサーバーから発行されるため、その URL はインターネットから到達できる必要があります。Claude / Gemini のモデル ID は各プロバイダに残ります。ターミナルアプリは Grok Build CLI フックを使います。',
+    grokBuildHint: 'Grok Build の設定 → モデルにある「OpenAI 互換 API キーを使用」、OpenAI 互換 API キー、OpenAI 互換ベース URL とカスタムモデルを書き込みます。先にデスクトップアプリを終了してください。デスクトップのチャットは Grok Build のサーバーから発行されるため、その URL はインターネットから到達できる必要があります。claude- または gemini- で始まるモデル名は各プロバイダに残ります。ターミナルアプリは Grok Build CLI フックを使います。',
     versionOk: 'インストール済み CLI バージョンは最小互換バージョンを満たしています',
     versionMissing: '未インストール',
     versionMissingTip: 'このマシンにこのクライアントのバージョンコマンドがありません — インストールされていない（または PATH にない）',
