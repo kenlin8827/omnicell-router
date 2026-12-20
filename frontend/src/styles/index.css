@@ -1881,16 +1881,34 @@ td, th {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  /* ONE line, always: a wrapped bar orphaned the utility icons onto their own
+     right-aligned row on narrow grid cards. */
+  flex-wrap: nowrap;
 }
-/* Natural-width buttons: bordered primaries left, borderless utility icons
-   pushed to the right edge so the bar spans the card on wide layouts. */
+/* Bordered primaries shrink and ellipsis their label before the borderless
+   utility icons (which never shrink) lose their row. */
 .provider-card-actions .btn {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 5px 8px;
   gap: 4px;
 }
+.provider-card-actions .btn > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.provider-card-actions .btn svg {
+  flex-shrink: 0;
+}
 .provider-card-label-long { display: none; }
+/* Below this the compact verb itself no longer fits beside the utility icons
+   (the card's min grid width minus the footer's 60px indent), so the primaries
+   go icon-only — the hover tip carries the words. */
+@container (max-width: 379px) {
+  .provider-card-label-short { display: none; }
+}
 @container (min-width: 460px) {
   .provider-card-label-short { display: none; }
   .provider-card-label-long { display: inline; }
@@ -1900,6 +1918,7 @@ td, th {
   align-items: center;
   gap: 2px;
   margin-left: auto;
+  flex-shrink: 0;
 }
 .provider-card-actions .btn.provider-card-util {
   padding: 5px 6px;
