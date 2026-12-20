@@ -152,7 +152,7 @@ export interface ProcessContext {
   /**
    * Hands the client-exchange context to entry points with no Fastify
    * response lifecycle (the MITM interceptor), so THEY can finalize the
-   * capture's gateway-response event when the raw response finishes.
+   * capture's client-response event when the raw response finishes.
    * Fastify paths finalize inside the Fastify transport adapter's terminal
    * sends instead and never provide this callback.
    */
@@ -594,7 +594,6 @@ export class PipelineOrchestrator {
     context: {
       isPrimary: boolean;
       turnIndex: number | null;
-      turnId?: string;
       sessionTier?: TierLevel;
     },
   ): Promise<RoutingDecision> {
@@ -627,7 +626,6 @@ export class PipelineOrchestrator {
           reasonParams: { tier: entry.tier, source: entry.source, hits: entry.hitCount },
           needsSchemaValidation: declaresJsonContract(request),
           isPrimary: true,
-          turnId: context.turnId,
           decisionSource: 'route_entry',
         };
       }
@@ -649,7 +647,6 @@ export class PipelineOrchestrator {
       {
         isPrimary: context.isPrimary,
         turnIndex: context.turnIndex,
-        turnId: context.turnId,
         sessionTier: context.sessionTier,
         judgeAdoptThreshold: this.config.judge?.adoptThreshold,
       },
@@ -714,7 +711,7 @@ export class PipelineOrchestrator {
   ): Promise<ExecutionResult> {
     const captureEnabled = this.captureRecorder.isEnabled();
 
-    // Turn identity (ADR-0021), minted ONCE per request:
+    // Request identity (ADR-0021), minted ONCE per request:
     //   - `requestId` — the record key / console row id (ours);
     //   - `clientRequestId` — the caller's correlation value (optional, may
     //     repeat across requests; correlation only, never a key).
@@ -801,7 +798,7 @@ export class PipelineOrchestrator {
       // CLIENT REQUEST event fires synchronously here — independent of any
       // response. Even if the upstream call hangs / times out / the handler
       // throws, the client request event is already on disk.
-      // (GATEWAY RESPONSE event is emitted by the transport adapter that
+      // (CLIENT RESPONSE event is emitted by the transport adapter that
       // owns this exchange: the Fastify transport finalizes at its terminal send
       // using the ctx attached back onto req; the MITM interceptor uses the
       // ctx handed to it via onClientExchange.)
@@ -1178,7 +1175,6 @@ export class PipelineOrchestrator {
     const clientEffort = effortOf(normalizedRequest);
     const turnIndex = requestTurn.turnIndex;
     const isPrimaryTurn = (requestTurn.isPromptStart || shouldResetRatchet) && turnIndex !== null;
-    const turnId = turnIndex !== null ? `${sessionId}:${turnIndex}` : undefined;
     const sessionTier = shouldResetRatchet
       ? undefined
       : this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
@@ -1191,13 +1187,11 @@ export class PipelineOrchestrator {
         reasonParams: { combo: comboId },
         needsSchemaValidation: false,
         isPrimary: isPrimaryTurn,
-        turnId,
         decisionSource: 'combo',
       }
       : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier, {
         isPrimary: isPrimaryTurn,
         turnIndex,
-        turnId,
         sessionTier,
       });
 
@@ -2764,7 +2758,6 @@ export class PipelineOrchestrator {
         sessionLookupType: preResolvedSession.lookupType,
         decisionSource: decision.decisionSource,
         isPrimary: decision.isPrimary,
-        turnId: decision.turnId ?? turnId,
         priorSignal: decision.priorSignal,
       },
       execution: {
@@ -2865,7 +2858,6 @@ export class PipelineOrchestrator {
       modelUsed: actualModel.id,
       decisionSource: decision.decisionSource,
       isPrimary: decision.isPrimary ?? isPrimaryTurn,
-      turnId: decision.turnId ?? turnId,
       priorSignal: decision.priorSignal,
       protocolUsed: protocolForWire(actualModel.wire ?? 'openai-chat'),
       responsesCompactionOrigin: finalResponse!.responsesCompactionOrigin,

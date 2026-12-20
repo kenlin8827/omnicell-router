@@ -31,7 +31,7 @@ export interface SessionFilters extends SessionQueryParams {
   viewMode: SessionsViewMode;
   setViewMode: (v: SessionsViewMode) => void;
   /** Accumulate client-family options from a loaded page (never pruned). */
-  absorbClientFamilies: (sessions: SessionRecord[]) => void;
+  collectClientFamilies: (sessions: SessionRecord[]) => void;
 }
 
 /**
@@ -193,7 +193,7 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     writeViewModePref(mode);
   }, []);
 
-  const absorbClientFamilies = useCallback((sessions: SessionRecord[]) => {
+  const collectClientFamilies = useCallback((sessions: SessionRecord[]) => {
     setClientOptions((prev) => {
       const byId = new Map(prev.map((o) => [o.id, o]));
       for (const s of sessions) {
@@ -229,6 +229,6 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     setHasChildren,
     viewMode,
     setViewMode,
-    absorbClientFamilies,
+    collectClientFamilies,
   };
 }

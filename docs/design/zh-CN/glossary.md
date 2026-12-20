@@ -43,15 +43,27 @@
 ### turn
 
 - 定义：**一次用户提示**及它驱动的全部 request。工具结果续接重发历史，但**不**新开
-  turn。
+  turn；helper 调用（标题命名、安全监控、ghost-text 建议、recap、压缩摘要器）也不新开
+  turn，即使它重发了整段历史：这些调用携带非 `chat` 的 `purpose`，永不进入计数器
+  （ADR-0024 修订）。
 - 身份：`turnIndex`，1 起、单个 `sessionId` 内单调递增、不可变，在准入闸口于最终
   会话绑定后一次性分配；键是 `(sessionId, turnIndex)`，没有 turn id。
   `turnIndex: null` 是一等值（无用户提示）。
 - 溯源：`isPromptStart`（开启者标志）与 `turnDecision`（`new_prompt` /
-  `continuation` / `ambiguous_compaction` / `no_prompt`）。
+  `continuation` / `ambiguous_compaction` / `compaction_handover` / `no_prompt`）。
+- 压缩交接：客户端若改写并压缩自己的历史，会在带内声明——恢复请求的第一条 `user`
+  消息以固定前导语开头。对照封闭表识别（`capture/compaction-handover.ts`）后，该判定
+  记为 `compaction_handover` 且**不分配**新 turn：这次恢复属于该历史原本所属的 turn。
+  `isPromptStart` 保持不变——它供给 bandit 归因与归档保留，计数器不得移动它
+  （ADR-0024 修订）。
+- 边界基线：每个会话**流**各有一个消息计数游标，按 `turnFamilyKey(instructions)` 作键，
+  存在会话的 `turnCounters` 状态里——一个 session id 可携带多条交错流，共享游标会让
+  每条流的计数看起来都像缩水（ADR-0024 修订）。
 - 子级：request。
-- 代码：`capture/turn-boundary.ts`（结构化边界）、`session-manager.ts
-  allocateTurnIndex()`（唯一写入者）、八语言 `thTurns` / `thTurnsTip`、
+- 代码：`capture/turn-boundary.ts`（结构化边界、`turnFamilyKey`）、
+  `session-manager.ts allocateTurnIndex()`（唯一写入者）、
+  `session-purpose.ts classifyRequestPurpose()`（哪些调用才算是 turn）、
+  八语言 `thTurns` / `thTurnsTip`、
   `session-row.ts promptTurnsOf()`（数 `isPromptStart` 的 trace）、
   `CaptureTurnIndexEntry` / `totalTurns`（全归档索引，按 `turnIndex` 作键）。
 - 不得称为：一次 HTTP 往返、一次入站请求、一个 exchange。
@@ -84,9 +96,36 @@
   （客户端方向）、`emitUpstreamRequest` / `emitUpstreamResponse`（上游方向）、
   `mintExchangeId()`。
 - 基数：每 request 2–N 个——客户端、上游、failover 每跳、路由判官调用。
-  每一跳都保持可见：读平面按 `(direction, attempt)` 分桶 `exchanges[]`，绝无
+  每一跳都保持可见：读平面按 `(direction, purpose, attempt)` 分桶 `exchanges[]`，绝无
   last-write-wins。
 - 不得称为：整个推理调用、配对容器、单条事件。
+
+### direction
+
+- 定义：网关在一次 HTTP exchange 中身处哪一**侧**——`client`（`client ↔ gateway`）
+  或 `upstream`（`gateway ↔ provider`）。它命名的是侧，不是向量：响应携带与其请求
+  相同的取值。
+- 网关没有第三个方向。路由判官调用是挂在上游方向上的 `purpose: 'judge'`，不是第三条边。
+- exchange 到达的监听器是独立轴：`transport`（`native` / `mitm`、`h1` / `h2`），
+  绝不并入 `direction`。
+- 不得称为：子进程、构建步骤、代码路径、一次级联尝试、传输/安装键，或一条源站连接——
+  那些分别是 `process`、`step`、`branch`、`LITE lead` / `escalation call` /
+  `failover hop`、`transferId`、`hop` / `connection`。
+
+### 已退役的三字母旧词（RETIRED）
+
+- 不存在这个轴。按 `l` + `e` + `g` 拼出的三字母旧词已从代码、注释、控制台文案与英文
+  文档中退役：它不是 RFC 词汇（RFC 3261 §6 已退役该拼写的 SIP 术语），却曾被拉伸到
+  六个互不相干的轴上。
+- 取事物真正需要的精确词：`direction`（client/upstream 侧）、`transport`
+  （native/MITM、h1/h2 监听器）、`exchange`（一对请求/响应）、`side`（抽屉标签页 /
+  chip 框架）、`hop` / `connection`（一次拨号）、`route`（机器 vs 节点出口）、
+  `process` / `sidecar`（派生的子进程）、`step`（构建或管线阶段）、
+  `branch` / `lead` / `call`（一次级联尝试）、`transferId`（下载 / 安装进度键）。
+- 曾携带该词的标识符已改名为 `EngineSpawnSpec`、`EnginePortAllocator`、`spawnPlan()`、
+  `buildSpawnPlan`、`spawnAuxSidecar`、`executeBuildSteps`、`spawnBuildStep`、
+  `CaptureExchange.direction` + `purpose`、`ClientStreamWatchdog`、`geoTransferId`、
+  `MihomoGeoRoute`，以及 native/MITM 轴的 `transport`。
 
 ### event
 
@@ -143,7 +182,24 @@ upstreamRequest` 是报文形状链（字段/调试视图），不是一组事�
 | `gatewayRequest` | `request` | 网关不会给自己发请求 |
 | `traceId`、`spanId` | `requestId`、`clientRequestId` | ADR-0021 |
 | `direction: 'gateway'` | `purpose: 'judge'` | 不存在该网络方向 |
+| 已退役的三字母旧词（`l` + `e` + `g`，任何用途） | `direction` / `transport` / `exchange` / `side` / `hop` / `route` / `process` / `sidecar` / `step` / `branch` / `lead` / `call` / `transferId` | 退役词：不是 RFC 词汇（RFC 3261 §6 已退役该拼写的 SIP 术语），且曾被拉伸到六个互不相干的轴上；取事物真正的词。`attempt` 仍是 `(requestId, direction)` 内的 HTTP 序号 |
 | 捕获平面之外的裸 `event` | `ledger event` | 三本观测账本存 ledger events |
+| 用户可见配额文案中的 `probe` | `sync` / `refresh` | `probe` 是控制台健康检查词（熔断半开探测、模型测试、节点延迟）；配额机制内部保留 `QuotaProber`，但渲染为「同步」（ADR-0009） |
+
+三字母旧词及其中文镜像（码位 U+817F）的禁用是绝对的，由守卫强制而非靠记忆。与
+typecheck 一并运行；发布流程也会运行：
+
+```bash
+bun run verify:vocabulary  # scripts/verify-retired-vocabulary.ts
+bun run verify:frozen-keys # scripts/verify-frozen-wire-keys.ts
+```
+
+没有幸存者：守卫用字符片段拼出两种禁用拼写，因此仓库中它们的出现次数为零——连本注记
+和守卫源码里也没有。也不存在为改名前载荷字段准备的兼容读取器，因为控制台与网关作为
+同一构建发布。守卫发现的任何命中都会让构建失败。
+
+线上字面值由 `bun run verify:frozen-keys` 冻结，而不是守卫：改名只改标识符，永不改动
+控制台标签页或外部脚本所匹配的字符串。
 
 ## 6. 已知例外
 

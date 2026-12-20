@@ -22,7 +22,7 @@
 
 ### 2. 入站线型别名——恰四个；Gemini 是上游 wire
 
-`/v1/chat/completions`（OpenAI-compatible）、`/v1/messages`（Anthropic-compatible）、`/v1/responses`（OpenAI Responses）、`/v1/systemone`（决策网关）。别名表封闭——其余一律 404。（2026-11-05 修订，ADR-0017：封闭表约束的是直连 `/v1` 面；client-gateway 插件可在 MITM 传输之后按整台 SNI 主机接管，其路由按主机作用域、永不成为表行。）Gemini `:generateContent` 是**出站** provider wire（出站集 `openai-chat|anthropic-messages|google-gemini|openai-responses|opencode-proxy`），不是入站别名。systemone 的 `detectSuffix '/systemone'` 刻意**宽于**其 routePath——让 MITM 传输认领途经的 typesafe.ai / bailian 同形决策流量。
+`/v1/chat/completions`（OpenAI-compatible）、`/v1/messages`（Anthropic-compatible）、`/v1/responses`（OpenAI Responses）、`/v1/systemone`（决策网关）。别名表封闭——其余一律 404。（2026-11-05 修订，ADR-0017：封闭表约束的是直连 `/v1` 面；client-gateway 插件可在 MITM 传输之后按整台 SNI 主机接管，其路由按主机作用域、永不成为表行。）Gemini `:generateContent` 是**出站** provider wire（出站规范集 `openai-chat|anthropic-messages|google-gemini|openai-responses|systemone` 加插件声明的 wire），不是入站别名。systemone 的 `detectSuffix '/systemone'` 刻意**宽于**其 routePath——让 MITM 传输认领途经的 typesafe.ai / bailian 同形决策流量。
 
 ### 3. MITM 转发代理——全捕获就是要点
 

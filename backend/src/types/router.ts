@@ -355,8 +355,6 @@ export interface RoutingDecision {
   decisionSource?: DecisionSource;
   /** `false` on every request of a turn after its first prompt-start HTTP call. */
   isPrimary?: boolean;
-  /** One id per user prompt turn (`sessionId:turnIndex`). */
-  turnId?: string;
   /** Judge answer when it was present, whether or not it was adopted. */
   priorSignal?: { tier: TierLevel; confidence: number };
   /**
@@ -378,7 +376,6 @@ export interface ExecutionResult {
   modelUsed: string;
   decisionSource?: DecisionSource;
   isPrimary?: boolean;
-  turnId?: string;
   priorSignal?: { tier: TierLevel; confidence: number };
   /**
    * OUTBOUND protocol id of the SERVED attempt (the provider protocol id the

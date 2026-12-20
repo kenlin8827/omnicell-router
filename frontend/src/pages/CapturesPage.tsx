@@ -69,12 +69,12 @@ const completionTokensFrom = (event?: CaptureEvent): number | null => {
  */
 const sideTiming = (
   request: CaptureRequestView,
-  side: 'upstream' | 'gateway'
+  side: 'upstream' | 'client'
 ): { ttftMs?: number; rate: number | null } | null => {
-  const genMs = side === 'upstream' ? request.upstreamGenMs : request.gatewayGenMs;
+  const genMs = side === 'upstream' ? request.upstreamGenMs : request.clientGenMs;
   if (genMs === undefined) return null;
   const resp = side === 'upstream' ? request.upstreamResponse : request.clientResponse;
-  const ttftMs = side === 'upstream' ? request.upstreamTtftMs : request.gatewayTtftMs;
+  const ttftMs = side === 'upstream' ? request.upstreamTtftMs : request.clientTtftMs;
   const tokens = completionTokensFrom(resp);
   return { ttftMs, rate: tokens !== null && tokens > 0 ? decodeRate(tokens, genMs) : null };
 };
@@ -84,7 +84,7 @@ const sideTiming = (
  * optional. Labels use fmtLatency smart units (sub-second ms → s → m s); the
  * chip's tooltip carries the exact raw ms (sideTimingTip) since labels turn.
  */
-const sideTimingText = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
+const sideTimingText = (request: CaptureRequestView, side: 'upstream' | 'client'): string => {
   const tr = sideTiming(request, side);
   if (!tr) return '';
   const ttft = tr.ttftMs !== undefined ? ` · TTFT ${fmtLatency(tr.ttftMs)}` : '';
@@ -94,7 +94,7 @@ const sideTimingText = (request: CaptureRequestView, side: 'upstream' | 'gateway
 
 /** Raw-ms appendix for the timing chip's tooltip: `TTFT 3002 ms`; '' when the
  *  side never streamed — the tooltip then stays the static timing gloss. */
-const sideTimingTip = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
+const sideTimingTip = (request: CaptureRequestView, side: 'upstream' | 'client'): string => {
   const tr = sideTiming(request, side);
   return tr?.ttftMs !== undefined ? `TTFT ${tr.ttftMs} ms` : '';
 };
@@ -102,7 +102,7 @@ const sideTimingTip = (request: CaptureRequestView, side: 'upstream' | 'gateway'
 /** Compact inline timing for TIMELINE ROWS: decode rate only. TTFT and the
  *  raw-ms details move to the chip tooltip so a two-side row stays narrow —
  *  the drawer header keeps the full inline text (width is uncontested there). */
-const sideRateText = (request: CaptureRequestView, side: 'upstream' | 'gateway'): string => {
+const sideRateText = (request: CaptureRequestView, side: 'upstream' | 'client'): string => {
   const tr = sideTiming(request, side);
   return tr?.rate != null ? ` · ${formatRate(tr.rate)} tok/s` : '';
 };
@@ -659,20 +659,20 @@ const CaptureDrawer: React.FC<{
               style={{ marginLeft: 2 }}
             />
           )}
-          {/* Per-direction latency: gateway = client cycle, upstream =
+          {/* Per-direction latency: client = client cycle, upstream =
               upstream cycle. Missing when one side never fired. */}
-          {request.gatewayLatencyMs !== undefined && (
+          {request.clientLatencyMs !== undefined && (
             <span
-              title={`${t('captures.gatewayLatency')} · ${request.gatewayLatencyMs} ms`}
+              title={`${t('captures.clientLatency')} · ${request.clientLatencyMs} ms`}
               style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
             >
-              <ArrowDownRight size={12} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.gatewayLatencyMs)}
-              <span title={[t('captures.timingTip'), sideTimingTip(request, 'gateway')].filter(Boolean).join(' · ')}>
-                {sideTimingText(request, 'gateway')}
+              <ArrowDownRight size={12} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.clientLatencyMs)}
+              <span title={[t('captures.timingTip'), sideTimingTip(request, 'client')].filter(Boolean).join(' · ')}>
+                {sideTimingText(request, 'client')}
               </span>
             </span>
           )}
-          {/* Client-side protocol tag, beside the gateway cycle it belongs to. */}
+          {/* Client-side protocol tag, beside the client cycle it belongs to. */}
           {clientStream !== undefined && <StreamChip stream={clientStream} tip={t('sessions.inboundStreamTip')} />}
           {request.upstreamLatencyMs !== undefined && (
             <span
@@ -2046,12 +2046,12 @@ export const CapturesPage: React.FC = () => {
       )
     : sessions;
 
-  // Header summary: sum of per-request gateway latency over the loaded tail
+  // Header summary: sum of per-request client latency over the loaded tail
   // window. Idle gaps between requests are deliberately excluded — in long
   // client sessions the wall-clock span is dominated by think time.
   const totalLatencyMs = useMemo(() => {
     let sum = 0;
-    for (const request of requests) sum += request.gatewayLatencyMs ?? request.upstreamLatencyMs ?? 0;
+    for (const request of requests) sum += request.clientLatencyMs ?? request.upstreamLatencyMs ?? 0;
     return sum;
   }, [requests]);
 
@@ -2363,7 +2363,7 @@ export const CapturesPage: React.FC = () => {
                           raw id), timestamp right-aligned on the same line.
                           Last-request status dot: emerald = ok, red = error,
                           dim gray = unknown (archive has the request half
-                          only — no gateway response was ever recorded). */}
+                          only — no client response was ever recorded). */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                         <span
                           title={
@@ -3060,16 +3060,16 @@ export const CapturesPage: React.FC = () => {
                                 {/* Compact side chips: latency + decode rate inline; TTFT,
                                     raw ms and the timing gloss move to the tooltip so a
                                     two-side row stays narrow. */}
-                                {request.gatewayLatencyMs !== undefined && (
+                                {request.clientLatencyMs !== undefined && (
                                   <span
                                     title={[
-                                      `${t('captures.gatewayLatency')} · ${request.gatewayLatencyMs} ms`,
-                                      sideTimingTip(request, 'gateway'),
+                                      `${t('captures.clientLatency')} · ${request.clientLatencyMs} ms`,
+                                      sideTimingTip(request, 'client'),
                                       t('captures.timingTip'),
                                     ].filter(Boolean).join('\n')}
                                     style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0 }}
                                   >
-                                    <ArrowDownRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.gatewayLatencyMs)}{sideRateText(request, 'gateway')}
+                                    <ArrowDownRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.clientLatencyMs)}{sideRateText(request, 'client')}
                                   </span>
                                 )}
                                 {request.upstreamLatencyMs !== undefined && (

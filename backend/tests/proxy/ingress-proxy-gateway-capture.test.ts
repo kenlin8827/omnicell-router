@@ -283,7 +283,7 @@ describe('ingress-proxy e2e: outer gateway capture toggles decrypt + capture wit
       tlsSock = await tlsOver(sock, HOST, handle.caCertPem);
       const reqBody = '{"prompt":"hello"}';
       const rawReply = await new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('timeout waiting for intercepted gateway response')), 5000);
+        const timer = setTimeout(() => reject(new Error('timeout waiting for intercepted client response')), 5000);
         let acc = '';
         tlsSock!.on('data', (d: Buffer) => {
           acc += d.toString('utf8');

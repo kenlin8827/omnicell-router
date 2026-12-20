@@ -13,7 +13,7 @@ export class UpstreamEventContext {
   readonly #sessionId: string;
   /** Caller correlation value, when it sent one (see CaptureEvent). */
   readonly clientRequestId?: string;
-  /** Gateway turn id (ADR-0021) — the capture turn-join key. */
+  /** Gateway request id (ADR-0021) — the capture request-join key. */
   readonly requestId: string;
   readonly model: string;
   readonly recorder: CaptureRecorder;

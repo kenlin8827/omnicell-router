@@ -47,7 +47,7 @@ export const SessionsPage: React.FC = () => {
     hideOneShot,
     hideSubagents,
     hasChildren,
-    absorbClientFamilies,
+    collectClientFamilies,
   } = filters;
 
   const query = useSessionsQuery({
@@ -62,7 +62,7 @@ export const SessionsPage: React.FC = () => {
     hideOneShot,
     hideSubagents,
     hasChildren,
-    onLoaded: absorbClientFamilies,
+    onLoaded: collectClientFamilies,
   });
   const { sessions, total, loading, refresh } = query;
 

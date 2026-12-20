@@ -224,7 +224,6 @@ export interface ExecutionTrace {
     sessionLookupType?: string;
     decisionSource?: DecisionSource;
     isPrimary?: boolean;
-    turnId?: string;
     priorSignal?: { tier: TierLevel; confidence: number };
   };
   execution: {
