@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { AlertOctagon, RefreshCw, Search, Inbox, Activity, Eraser, Trash2, Copy, Eye } from 'lucide-react';
+import { AlertOctagon, RefreshCw, Search, Inbox, Activity, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
 import { api, type FailureEvent, type FailureErrorClass, type FailureEventRole } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -28,11 +28,11 @@ import { copyToClipboard } from '../lib/clipboard';
 const REFRESH_MS = 3000;
 
 const CLASS_COLORS: Record<FailureErrorClass, string> = {
-  QUOTA_EXHAUSTED: '#ef4444',
-  AUTHENTICATION_ERROR: '#ef4444',
+  QUOTA_EXHAUSTED: 'var(--accent-rose)',
+  AUTHENTICATION_ERROR: 'var(--accent-rose)',
   RATE_LIMITED: 'var(--accent-amber)',
   SERVICE_UNAVAILABLE: 'var(--accent-amber)',
-  CLIENT_ERROR: 'var(--text-dim)',
+  CLIENT_ERROR: 'var(--accent)',
   MANUAL: 'var(--text-dim)',
   UNKNOWN: 'var(--text-dim)',
   TIMEOUT: 'var(--accent-amber)',
@@ -40,7 +40,7 @@ const CLASS_COLORS: Record<FailureErrorClass, string> = {
 
 const ROLE_COLORS: Record<FailureEventRole, string> = {
   serving: 'var(--accent)',
-  'judge': '#a855f7',
+  'judge': 'var(--accent-violet)',
   probe: 'var(--text-dim)',
 };
 
@@ -173,19 +173,19 @@ const TIME_RANGES: Record<string, number> = {
   '7d': 7 * 24 * 60 * 60_000,
 };
 
-interface PairAgg {
+type FailureTab = 'overview' | 'events';
+const FAILURE_TABS = ['overview', 'events'] as const;
+type FailurePair = Pick<FailureEvent, 'model' | 'provider' | 'keyHashPrefix'>;
+
+interface PairAgg extends FailurePair {
   key: string;
-  model: string;
-  provider: string;
-  keyHashPrefix?: string;
   total: number;
   classes: Partial<Record<FailureErrorClass, number>>;
   lastTs: number;
 }
 
-/** Pair identity — the credential axis is part of the name. */
-function pairKey(e: { provider: string; model: string; keyHashPrefix?: string }): string {
-  return `${e.provider}::${e.model}::${e.keyHashPrefix ?? ''}`;
+function pairKey({ provider, model, keyHashPrefix }: FailurePair): string {
+  return JSON.stringify([provider, model, keyHashPrefix ?? '']);
 }
 
 export const FailuresPage: React.FC = () => {
@@ -193,6 +193,8 @@ export const FailuresPage: React.FC = () => {
   const toast = useToast();
   const confirmDialog = useConfirm();
   const [events, setEvents] = useState<FailureEvent[]>([]);
+  const [activeTab, setActiveTab] = useState<FailureTab>('overview');
+  const [eventPair, setEventPair] = useState<FailurePair | null>(null);
   const [role, setRole] = useState('');
   const [errorClass, setErrorClass] = useState('');
   const [timeRange, setTimeRange] = useState('');
@@ -297,9 +299,15 @@ export const FailuresPage: React.FC = () => {
 
   const filteredEvents = useMemo(() => events.filter(matches), [events, matches]);
 
-  // Per-PAIR aggregation over the SAME filtered view — the strip and the
-  // table always answer the same question ("under the current filter, which
-  // pairs failed how often"). Sorted by total desc, then recency.
+  const tableEvents = useMemo(() => {
+    if (!eventPair) return filteredEvents;
+    const selectedKey = pairKey(eventPair);
+    return filteredEvents.filter((e) => pairKey(e) === selectedKey);
+  }, [eventPair, filteredEvents]);
+
+  // Both panels use the shared filters. The drill-down only narrows the ledger
+  // so the overview remains a way to discover and select other pairs.
+  // Sort by total desc, then recency.
   const pairAggs = useMemo(() => {
     const byPair = new Map<string, PairAgg>();
     for (const e of filteredEvents) {
@@ -392,16 +400,12 @@ export const FailuresPage: React.FC = () => {
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
-      {/* ── Per-model aggregation strip ──────────────────────────────────── */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', flex: '0 0 auto', maxHeight: '38%' }}>
-        <div className="card-header">
+    <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px', height: '100%', minHeight: 0 }}>
+      <div style={{ flexShrink: 0 }}>
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px', marginBottom: 0 }}>
           <div className="card-title">
             <AlertOctagon size={18} color="var(--accent-amber)" />
-            <span>{t('failuresPage.byPairTitle')}</span>
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginLeft: '8px' }}>
-              {t('failuresPage.shownOf', { shown: filteredEvents.length, total: events.length })}
-            </span>
+            <span>{t('nav.failures')}</span>
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button className="btn btn-sm" onClick={handleClear} disabled={events.length === 0} title={t('failuresPage.clear')}>
@@ -411,6 +415,7 @@ export const FailuresPage: React.FC = () => {
             <button
               className={`btn btn-sm ${auto ? 'btn-primary' : ''}`}
               onClick={() => setAuto((a) => !a)}
+              aria-pressed={auto}
               title={t('failuresPage.autoHint')}
             >
               <Activity size={12} />
@@ -422,78 +427,46 @@ export const FailuresPage: React.FC = () => {
             </button>
           </div>
         </div>
-        <div style={{ overflow: 'auto', padding: '0 14px 12px 14px' }}>
-          {pairAggs.length === 0 ? (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '18px' }}>
-              <Inbox size={20} />
-              <span>{events.length === 0 ? t('failuresPage.eventsEmpty') : t('failuresPage.filterEmpty')}</span>
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-              {pairAggs.map((agg) => (
-                <div
-                  key={agg.key}
-                  style={{
-                    border: '1px solid var(--divider)',
-                    borderRadius: '8px',
-                    padding: '8px 12px',
-                    flex: '1 1 260px',
-                    maxWidth: '380px',
-                    background: 'var(--chip-bg)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '4px',
-                  }}
-                >
-                  <div style={{ ...MONO, fontSize: 'var(--text-md)', color: 'var(--text-main)', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={agg.model}>
-                    {agg.model}
-                  </div>
-                  <div
-                    style={{
-                      ...MONO,
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--text-dim)',
-                      maxWidth: '100%',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                    title={agg.keyHashPrefix ? `#${agg.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
-                  >
-                    {credentialCell(agg)}
-                  </div>
-                  <div style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)', color: 'var(--accent-amber)', display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'baseline' }}>
-                    {t('failuresPage.cardTotal', { n: agg.total })}
-                    {Object.entries(agg.classes)
-                      .sort(([, a], [, b]) => (b ?? 0) - (a ?? 0))
-                      .slice(0, 3)
-                      .map(([c, n]) => (
-                        <span key={c} style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-regular)', color: 'var(--text-dim)' }}>
-                          {classLabel(c as FailureErrorClass)} ×{n}
-                        </span>
-                      ))}
-                  </div>
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                    {t('failuresPage.cardLastSeen', { time: fmtTime(agg.lastTs) })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
       </div>
-
-      {/* ── Event ledger ─────────────────────────────────────────────────── */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 60%', minHeight: 0 }}>
-        <div className="card-header">
-          <div className="card-title">
-            <AlertOctagon size={18} color="var(--accent)" />
-            <span>{t('failuresPage.eventsTitle')}</span>
-          </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        <div
+        role="tablist"
+        aria-label={t('nav.failures')}
+        style={{ display: 'inline-flex', gap: 4, padding: 4, borderRadius: 12, background: 'var(--chip-bg)', border: '1px solid var(--card-border)' }}
+        onKeyDown={(e) => {
+          let nextTab: FailureTab;
+          if (e.key === 'Home') nextTab = 'overview';
+          else if (e.key === 'End') nextTab = 'events';
+          else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') nextTab = activeTab === 'overview' ? 'events' : 'overview';
+          else return;
+          e.preventDefault();
+          setActiveTab(nextTab);
+          e.currentTarget.querySelector<HTMLButtonElement>(`#failures-tab-${nextTab}`)?.focus();
+        }}
+      >
+        {FAILURE_TABS.map((tab) => (
+          <button
+            key={tab}
+            id={`failures-tab-${tab}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab}
+            aria-controls={`failures-panel-${tab}`}
+            tabIndex={activeTab === tab ? 0 : -1}
+            className="failure-tab"
+            onClick={() => setActiveTab(tab)}
+          >
+            {tab === 'overview' ? <LayoutGrid size={14} aria-hidden="true" /> : <ListFilter size={14} aria-hidden="true" />}
+            <span>{t(tab === 'overview' ? 'failuresPage.overviewTab' : 'failuresPage.eventsTitle')}</span>
+          </button>
+        ))}
         </div>
-
-        {/* Filter toolbar */}
-        <div style={{ display: 'flex', gap: '8px', padding: '0 14px 12px 14px', flexWrap: 'wrap', alignItems: 'center' }}>
+        <span style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+          {t('failuresPage.shownOf', { shown: (activeTab === 'overview' ? filteredEvents : tableEvents).length, total: events.length })}
+        </span>
+      </div>
+      <div style={{ flexShrink: 0 }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <SegGroup
             value={role}
             onChange={setRole}
@@ -516,7 +489,8 @@ export const FailuresPage: React.FC = () => {
             <Search size={13} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
               className="input"
-              style={{ paddingLeft: '26px', width: '100%', fontSize: 'var(--text-sm)', padding: '5px 10px 5px 26px' }}
+              style={{ width: '100%', fontSize: 'var(--text-sm)', padding: '5px 10px 5px 26px' }}
+              aria-label={t('failuresPage.searchPlaceholder')}
               placeholder={t('failuresPage.searchPlaceholder')}
               value={q}
               onChange={(e) => setQ(e.target.value)}
@@ -536,11 +510,124 @@ export const FailuresPage: React.FC = () => {
             style={{ fontSize: 'var(--text-sm)', padding: '5px 10px', width: '130px', marginLeft: 'auto' }}
           />
         </div>
-
         {error && (
-          <div style={{ padding: '0 14px 10px', color: '#ef4444', fontSize: 'var(--text-sm)' }}>{error}</div>
+          <div role="alert" style={{ marginTop: '8px', color: 'var(--accent-rose)', fontSize: 'var(--text-sm)' }}>{error}</div>
         )}
+      </div>
 
+      <div
+        id="failures-panel-overview"
+        role="tabpanel"
+        aria-labelledby="failures-tab-overview"
+        hidden={activeTab !== 'overview'}
+        tabIndex={0}
+        style={{ flex: '1 1 0', minHeight: 0, overflow: 'auto' }}
+      >
+        {activeTab === 'overview' && <>
+          <div className="card-header"><div className="card-title">{t('failuresPage.byPairTitle')}</div></div>
+          {pairAggs.length === 0 ? (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '18px' }}>
+              <Inbox size={20} />
+              <span>{events.length === 0 ? t('failuresPage.eventsEmpty') : t('failuresPage.filterEmpty')}</span>
+            </div>
+          ) : (
+            <div className="failure-pair-grid">
+              {pairAggs.map((agg) => {
+                const allCauses = (Object.entries(agg.classes) as Array<[FailureErrorClass, number]>)
+                  .sort(([, a], [, b]) => b - a);
+                const causes = allCauses.slice(0, 3);
+                const dominantColor = CLASS_COLORS[causes[0]?.[0] ?? 'UNKNOWN'];
+                return (
+                  <button
+                    key={agg.key}
+                    type="button"
+                    className="failure-pair-card"
+                    style={{ '--pair-color': dominantColor } as React.CSSProperties}
+                    onClick={() => {
+                      setEventPair(agg);
+                      setActiveTab('events');
+                      document.getElementById('failures-tab-events')?.focus();
+                    }}
+                  >
+                    <span className="failure-pair-head">
+                      <span className="failure-pair-model" title={agg.model}>{agg.model}</span>
+                      <ArrowRight size={14} aria-hidden="true" className="failure-pair-arrow" />
+                    </span>
+                    <span className="failure-pair-meta">
+                      <span
+                        className={`failure-pair-cred${agg.keyHashPrefix ? '' : ' is-unattributed'}`}
+                        title={agg.keyHashPrefix ? `#${agg.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
+                      >
+                        <KeyRound size={11} aria-hidden="true" />
+                        <span>{agg.keyHashPrefix ? credentialCell(agg) : t('failuresPage.credentialUnattributed')}</span>
+                      </span>{' '}
+                      <span className="failure-pair-last" title={fmtFullTime(agg.lastTs)}>
+                        <Clock size={11} aria-hidden="true" />
+                        <span>{t('failuresPage.cardLastSeen', { time: fmtTime(agg.lastTs) })}</span>
+                      </span>
+                    </span>
+                    <span className="failure-pair-metric">
+                      <span className="failure-pair-total" title={t('failuresPage.cardTotal', { n: agg.total })}>
+                        <span className="failure-pair-icon">
+                          <AlertCircle size={13} aria-hidden="true" />
+                        </span>
+                        <span className="failure-pair-total-text">{t('failuresPage.cardTotal', { n: agg.total })}</span>
+                      </span>
+                    </span>
+                    <span className="failure-pair-bar" aria-hidden="true">
+                      {allCauses.map(([c, n]) => (
+                        <span key={c} style={{ width: `${(n / agg.total) * 100}%`, background: CLASS_COLORS[c] }} />
+                      ))}
+                    </span>
+                    <span className="failure-pair-causes">
+                      {causes.map(([c, n]) => (
+                        <span
+                          key={c}
+                          className="failure-pair-cause"
+                          style={{ '--cause-color': CLASS_COLORS[c] } as React.CSSProperties}
+                        >
+                          <span>{classLabel(c)}</span>
+                          <span className="failure-pair-cause-n">×{n}</span>
+                        </span>
+                      ))}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>}
+      </div>
+
+      <div
+        id="failures-panel-events"
+        role="tabpanel"
+        aria-labelledby="failures-tab-events"
+        hidden={activeTab !== 'events'}
+        tabIndex={0}
+        style={{ display: activeTab === 'events' ? 'flex' : 'none', flexDirection: 'column', flex: '1 1 0', minHeight: 0 }}
+      >
+        {activeTab === 'events' && <>
+        {eventPair && (
+          <div style={{ marginBottom: '12px' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label={`${t('usage.clearFilter')}: ${eventPair.model} ${eventPair.keyHashPrefix ? credentialCell(eventPair) : t('failuresPage.credentialUnattributed')}`}
+              title={t('usage.clearFilter')}
+              onClick={() => {
+                setEventPair(null);
+                document.getElementById('failures-panel-events')?.focus();
+              }}
+              style={{ ...MONO, maxWidth: '100%' }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {eventPair.model} · {eventPair.keyHashPrefix ? credentialCell(eventPair) : t('failuresPage.credentialUnattributed')}
+              </span>
+              <X size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
+            </button>
+          </div>
+        )}
         <ScrollTable
           fill
           columns={[
@@ -568,7 +655,7 @@ export const FailuresPage: React.FC = () => {
             </div>
           }
         >
-          {filteredEvents.map((e) => (
+          {tableEvents.map((e) => (
             <tr
               key={e.id}
               onClick={() => setDetailId(e.id)}
@@ -659,6 +746,7 @@ export const FailuresPage: React.FC = () => {
             </tr>
           ))}
         </ScrollTable>
+        </>}
       </div>
 
       {/* Detail lens: read-only, rendered from the SAME FailureEvent object the

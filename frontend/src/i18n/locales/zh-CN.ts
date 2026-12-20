@@ -1682,6 +1682,7 @@ export const zhCN: TranslationDict = {
     upstream429Cooldown: '上游 429 —— 整形冷却生效中，剩余 {time}',
   },
   failuresPage: {
+    overviewTab: '失败概览',
     eventsTitle: '失败事件',
     byPairTitle: '按模型 × 凭证聚合',
     shownOf: '{shown}/{total}',

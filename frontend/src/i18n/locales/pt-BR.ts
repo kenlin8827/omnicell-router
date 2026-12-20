@@ -1694,6 +1694,7 @@ export const ptBR: TranslationDict = {
     upstream429Cooldown: '429 upstream — cooldown de modelagem ativo, faltam {time}',
   },
   failuresPage: {
+    overviewTab: 'Visão geral das falhas',
     eventsTitle: 'Eventos de falha',
     byPairTitle: 'Falhas por modelo × credencial',
     shownOf: '{shown}/{total}',

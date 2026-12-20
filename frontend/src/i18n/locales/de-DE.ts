@@ -1694,6 +1694,7 @@ export const deDE: TranslationDict = {
     upstream429Cooldown: 'Upstream 429 — Formungs-Cooldown aktiv, {time} verbleibend',
   },
   failuresPage: {
+    overviewTab: 'Fehlerübersicht',
     eventsTitle: 'Fehlerereignisse',
     byPairTitle: 'Fehler nach Modell × Credential',
     shownOf: '{shown}/{total}',

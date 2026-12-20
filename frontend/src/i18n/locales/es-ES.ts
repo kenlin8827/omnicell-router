@@ -1692,6 +1692,7 @@ export const esES: TranslationDict = {
     upstream429Cooldown: '429 upstream — enfriamiento de modelado activo, quedan {time}',
   },
   failuresPage: {
+    overviewTab: 'Resumen de fallos',
     eventsTitle: 'Eventos de fallo',
     byPairTitle: 'Fallos por modelo × credencial',
     shownOf: '{shown}/{total}',

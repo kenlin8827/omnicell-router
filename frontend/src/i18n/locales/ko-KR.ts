@@ -1694,6 +1694,7 @@ export const koKR: TranslationDict = {
     upstream429Cooldown: '업스트림 429 — 셰이핑 쿨다운 활성, {time} 남음',
   },
   failuresPage: {
+    overviewTab: '실패 개요',
     eventsTitle: '실패 이벤트',
     byPairTitle: '모델 × 자격 증명별 실패',
     shownOf: '{shown}/{total}',
