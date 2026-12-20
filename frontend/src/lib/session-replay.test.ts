@@ -114,8 +114,8 @@ const plan = (prompts: string[]) => ({
 /** Records every hook call; deltas/dones keep their structured payloads. */
 function recorder() {
   const events: string[] = [];
-  const deltas: { turnId: number; content: string; usage?: WireUsage }[] = [];
-  const dones: { turnId: number; answer: WireAnswer }[] = [];
+  const deltas: { rowId: number; content: string; usage?: WireUsage }[] = [];
+  const dones: { rowId: number; answer: WireAnswer }[] = [];
   let nextTurn = 100;
   const hooks: SessionReplayHooks = {
     onUser: (prompt) => events.push(`user:${prompt}`),
@@ -124,15 +124,15 @@ function recorder() {
       events.push(`start:${id}`);
       return id;
     },
-    onAssistantDelta: (turnId, answer) => {
-      deltas.push({ turnId, content: answer.content, usage: answer.usage });
+    onAssistantDelta: (rowId, answer) => {
+      deltas.push({ rowId, content: answer.content, usage: answer.usage });
     },
-    onAssistantDone: (turnId, answer) => {
-      dones.push({ turnId, answer });
-      events.push(`done:${turnId}:${answer.content}`);
+    onAssistantDone: (rowId, answer) => {
+      dones.push({ rowId, answer });
+      events.push(`done:${rowId}:${answer.content}`);
     },
-    onAssistantError: (turnId, error) => events.push(`error:${turnId}:${error}`),
-    onAssistantCancel: (turnId) => events.push(`cancel:${turnId}`),
+    onAssistantError: (rowId, error) => events.push(`error:${rowId}:${error}`),
+    onAssistantCancel: (rowId) => events.push(`cancel:${rowId}`),
     onProgress: (done, total) => events.push(`progress:${done}/${total}`),
   };
   return { events, deltas, dones, hooks };
@@ -177,7 +177,7 @@ describe('runSessionReplay', () => {
 
     // The text frame AND the trailing usage frame each update the live turn;
     // the done hook carries the fully folded answer (usage included).
-    expect(deltas[0]).toEqual({ turnId: 100, content: 'fresh answer 1', usage: undefined });
+    expect(deltas[0]).toEqual({ rowId: 100, content: 'fresh answer 1', usage: undefined });
     expect(deltas[1]!.usage).toMatchObject({ prompt_tokens: 10, cached_tokens: 4 });
     expect(dones[0]!.answer).toEqual({
       content: 'fresh answer 1',

@@ -16,7 +16,7 @@ import { decompressBody, invalidJsonBody, isBodyAdmissionError, logBodyRejection
  * request arrives as node-http `req`/`res`, and turning that pair into a
  * `TransportContext` is where four policies live that a package cannot
  * restate: body reading with the 32 MB cap (413 envelope), the client-exchange
- * capture (`observability/http-exchange.ts` — the console's per-turn view),
+ * capture (`observability/http-exchange.ts` — the console's per-request view),
  * the keyless POLICY EXEMPTION, and the surface-shaped error envelopes. A
  * packaged copy would either duplicate all four (drift) or silently lose
  * capture the moment an operator installed it.

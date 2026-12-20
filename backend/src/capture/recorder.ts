@@ -135,7 +135,7 @@ export interface CaptureEvent {
    * one (`id` / `x-request-id`). Present only on upstream events.
    */
   upstreamRequestId?: string;
-  /** Gateway session id (session-manager entry, or a synthetic turn id). */
+  /** Gateway session id (session-manager entry, or a synthetic session id). */
   sessionId: string;
   /**
    * Deterministic conversation key — `sha256(apiKey identity + FULL first
@@ -210,7 +210,7 @@ export interface CaptureEvent {
    * Completion-token total derived at read time from the response body (last
    * usage occurrence — streaming SSE repeats it, the final chunk is the
    * cumulative total). Lets metadata-only reads (`bodies=none`, bodies
-   * stripped) still render per-turn tok/s chips without shipping the body.
+   * stripped) still render per-request tok/s chips without shipping the body.
    * Absent for hex/binary bodies or bodies without a usage block.
    */
   completionTokens?: number;
@@ -498,7 +498,7 @@ const READ_WINDOW_GROWTH_CEIL_BYTES = 3 * READ_WINDOW_CEIL_BYTES;
  * Last "completion_tokens" / "output_tokens" occurrence in a response body —
  * streaming SSE repeats it and the final chunk carries the cumulative total
  * (Anthropic message_delta / OpenAI final usage chunk). Derived at read time
- * so metadata-only responses (`bodies=none`) still render per-turn tok/s
+ * so metadata-only responses (`bodies=none`) still render per-request tok/s
  * chips without shipping the body. Hex (binary) bodies are skipped. Manual
  * exec loop: no match-all array for chunked SSE bodies with thousands of
  * usage repeats.
@@ -579,7 +579,7 @@ export class CaptureRecorder {
   // root and stays readable.
   private fileBytesCache = new Map<string, number>();
   private sealedFiles = new Set<string>();
-  /** Whole-archive request/round summaries keyed by file stat signature. */
+  /** Whole-archive request/turn summaries keyed by file stat signature. */
   private summaryCache = new Map<string, CaptureArchiveSummary>();
   private rootDir: string;
   private sweepTimer?: ReturnType<typeof setInterval>;

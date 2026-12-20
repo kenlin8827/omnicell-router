@@ -2183,7 +2183,7 @@ hiddenBadge: string;
     protocolResponses: string;
     protocolDecision: string;
     protocolTip: string;
-    gatewayLatency: string;
+    clientLatency: string;
     upstreamLatency: string;
     /** Tooltip for the capture chips' TTFT + tok/s segments (decode-TPS basis). */
     timingTip: string;

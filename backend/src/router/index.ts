@@ -27,7 +27,6 @@ export function routingModeForceTier(
 export interface AutoRouteContext {
   isPrimary: boolean;
   turnIndex: number | null;
-  turnId?: string;
   /** Session ceiling, used by a continuation when it must name a tier. */
   sessionTier?: TierLevel;
   /** Judge adoption floor (`judge.adoptThreshold`). */
@@ -54,13 +53,12 @@ export class RouterEngine {
   ): Promise<RoutingDecision> {
     const needsSchemaValidation = declaresJsonContract(request);
     const isPrimary = context.isPrimary;
-    const turnId = context.turnId;
     if (request.routerOptions?.forceTier) {
       const forced = request.routerOptions.forceTier;
       return {
         targetTier: forced, confidence: 1, reason: `Pinned to ${forced} by request settings`,
         reasonCode: 'forced', reasonParams: { tier: forced }, needsSchemaValidation,
-        isPrimary: isPrimary, turnId, decisionSource: 'forced',
+        isPrimary: isPrimary, decisionSource: 'forced',
       };
     }
     // A continuation keeps the session pin; it never re-classifies, re-rolls
@@ -76,7 +74,6 @@ export class RouterEngine {
         reasonCode: 'session.continuation',
         needsSchemaValidation,
         isPrimary: false,
-        turnId,
         decisionSource: 'session_pinned',
       };
     }
@@ -88,7 +85,7 @@ export class RouterEngine {
         reasonCode: 'mode',
         reasonParams: { mode: modeTier === 'lite' ? 'cost' : 'quality', tier: modeTier },
         needsSchemaValidation,
-        isPrimary: isPrimary, turnId, decisionSource: 'mode',
+        isPrimary: isPrimary, decisionSource: 'mode',
       };
     }
 
@@ -127,7 +124,6 @@ export class RouterEngine {
       reasonCode: decision.reasonCode,
       needsSchemaValidation,
       isPrimary: true,
-      turnId,
       decisionSource: source,
       priorSignal: judge ? { tier: judge.tier, confidence: judge.confidence } : undefined,
       effort,

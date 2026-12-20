@@ -172,7 +172,7 @@ export async function runDecisionSurface(
   // emits its request/response pair too — the full chain is visible
   // on one turn. No `purpose`: within this surface's own turn the upstream
   // events are unambiguous (unlike the judge decision exchange inside a CHAT turn).
-  // The gateway-response event is finalized by the transport's terminal send
+  // The client-response event is finalized by the transport's terminal send
   // once the client ctx is registered — the same lazy-ctx mechanism the chat
   // path uses on both transports.
   const recorder = orchestrator.getCaptureRecorder();
@@ -191,7 +191,7 @@ export async function runDecisionSurface(
     const clientRequestId = traceHeaders
       ? resolveClientRequestId({ headers: traceHeaders }).clientRequestId
       : undefined;
-    // Gateway-owned per-request id (ADR-0021) — the capture turn-join key.
+    // Gateway-owned per-request id (ADR-0021) — the capture request-join key.
     const requestId = mintRequestId();
     // File name only. A header the caller already sent groups the archive
     // with that conversation; otherwise the request id names the file.

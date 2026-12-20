@@ -1247,7 +1247,6 @@ export interface TraceRecord {
     /** Tier provenance (ADR-0001 §1); absent on legacy rows. */
     decisionSource?: 'forced' | 'mode' | 'route_entry' | 'combo' | 'judge_prior' | 'default' | 'session_pinned';
     isPrimary?: boolean;
-    turnId?: string;
     priorSignal?: { tier: 'lite' | 'plus' | 'pro' | 'ultra'; confidence: number };
   };
   execution: {
@@ -1298,8 +1297,9 @@ export interface TraceRecord {
      */
     upstreamStream?: 'sse' | 'buffered';
     /**
-     * OUTBOUND protocol wire the served attempt executed on (`openai` /
-     * `anthropic` / `google` / `responses` / `opencode-proxy`). Distinct from
+     * OUTBOUND protocol wire the served attempt executed on (a canonical
+     * protocol id: `openai-chat` / `openai-responses` / `anthropic-messages` /
+     * `google-gemini` / `systemone`, or a plugin-declared wire). Distinct from
      * `request.inboundWire` unless the turn is a passthrough. Absent on
      * legacy traces.
      */
@@ -1517,7 +1517,7 @@ export interface CaptureEvent {
   /**
    * Completion-token total derived at read time from the response body (last
    * usage occurrence). Present on server responses so metadata-only reads
-   * (bodies=none) still render per-turn tok/s chips without the body.
+   * (bodies=none) still render per-request tok/s chips without the body.
    */
   completionTokens?: number;
   /** Epoch ms of the first streamed body chunk (streamed exchanges only). */
@@ -1632,9 +1632,9 @@ export interface CaptureRequestView extends CaptureRequest {
   upstreamResponse?: CaptureEvent;
   decisionRequest?: CaptureEvent;
   decisionResponse?: CaptureEvent;
-  gatewayLatencyMs?: number;
-  gatewayTtftMs?: number;
-  gatewayGenMs?: number;
+  clientLatencyMs?: number;
+  clientTtftMs?: number;
+  clientGenMs?: number;
   upstreamLatencyMs?: number;
   upstreamTtftMs?: number;
   upstreamGenMs?: number;
@@ -1659,9 +1659,9 @@ export function toCaptureRequestView(raw: CaptureRequest): CaptureRequestView {
   const upstream = primaryExchange(raw, 'upstream');
   const decision = primaryExchange(raw, 'upstream', 'judge');
   if (client) {
-    view.gatewayLatencyMs = client.latencyMs;
-    view.gatewayTtftMs = client.ttftMs;
-    view.gatewayGenMs = client.genMs;
+    view.clientLatencyMs = client.latencyMs;
+    view.clientTtftMs = client.ttftMs;
+    view.clientGenMs = client.genMs;
   }
   if (upstream) {
     view.upstreamLatencyMs = upstream.latencyMs;

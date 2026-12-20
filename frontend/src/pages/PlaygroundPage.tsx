@@ -2150,17 +2150,17 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
             setTurns(prev => [...prev, { id, role: 'assistant', content: '', pending: true, protocol: start.protocol }]);
             return id;
           },
-          onAssistantDelta: (turnId, answer) => {
-            patchTurn(turnId, { content: answer.content, reasoning: answer.reasoning, usage: answer.usage });
+          onAssistantDelta: (rowId, answer) => {
+            patchTurn(rowId, { content: answer.content, reasoning: answer.reasoning, usage: answer.usage });
           },
-          onAssistantDone: (turnId, answer) => {
-            patchTurn(turnId, { content: answer.content, reasoning: answer.reasoning, usage: answer.usage, pending: false });
+          onAssistantDone: (rowId, answer) => {
+            patchTurn(rowId, { content: answer.content, reasoning: answer.reasoning, usage: answer.usage, pending: false });
           },
-          onAssistantError: (turnId, error) => {
-            patchTurn(turnId, { pending: false, error });
+          onAssistantError: (rowId, error) => {
+            patchTurn(rowId, { pending: false, error });
           },
-          onAssistantCancel: (turnId) => {
-            setTurns(prev => prev.filter(turn => turn.id !== turnId));
+          onAssistantCancel: (rowId) => {
+            setTurns(prev => prev.filter(turn => turn.id !== rowId));
           },
           onProgress: (done, total) => setReplayRun({ done, total }),
         },
@@ -3046,7 +3046,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
 
   /** Runs rounds until the model stops asking for tools. `history` grows in
    *  place, so the caller keeps whatever the last round actually sent. */
-  const runTurns = async (
+  const runRounds = async (
     history: WireMessage[],
     controller: AbortController,
     withCompaction = true,
@@ -3114,7 +3114,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const outcome = await runTurns(history, controller);
+      const outcome = await runRounds(history, controller);
       // The exchange is committed: name the conversation once, from what the
       // model actually answered. A failed round returns null and leaves the
       // row to the pre-answer fallback.
@@ -3161,7 +3161,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     abortRef.current = controller;
     const history = buildHistory(undefined, kept, rewindsBeforeCompaction);
     try {
-      const outcome = await runTurns(history, controller, !rewindsBeforeCompaction);
+      const outcome = await runRounds(history, controller, !rewindsBeforeCompaction);
       if (outcome) autoTitle(convId, history, outcome.content, { model, protocol });
     } finally {
       if (abortRef.current === controller) {
@@ -3210,7 +3210,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const outcome = await runTurns(history, controller, !rewindsBeforeCompaction);
+      const outcome = await runRounds(history, controller, !rewindsBeforeCompaction);
       if (outcome) autoTitle(convId, history, outcome.content, { model, protocol });
     } finally {
       if (abortRef.current === controller) {

@@ -162,7 +162,7 @@ describe('capture-keyid (API-key attribution on request logs)', () => {
     assert.equal(r2.statusCode, 200);
 
     await waitUntil(() => eventsFor(m1).length >= 2 && eventsFor(m2).length >= 2);
-    // The source of truth stays per-turn exact — no first-key freezing.
+    // The source of truth stays per-request exact — no first-key freezing.
     for (const ev of eventsFor(m1)) assert.equal(ev.apiKey?.id, CLIENT_KEY_ID, 'turn 1 events -> key 1');
     for (const ev of eventsFor(m2)) assert.equal(ev.apiKey?.id, CLIENT_KEY2_ID, 'turn 2 events -> key 2');
     // Credential hygiene holds for the second key too.

@@ -370,7 +370,7 @@ describe('ingress-proxy: LLM protocol interceptor', () => {
     // Response side: the 'finish' finalization emitted a paired response event.
     assert.ok(finalized.length >= 1);
     const responseEvent = finalized.find((e) => e.phase === 'response');
-    assert.ok(responseEvent, 'gateway-response event emitted');
+    assert.ok(responseEvent, 'client-response event emitted');
     assert.equal(responseEvent.wire.status, 200);
     assert.equal(responseEvent.wire.requestLine, 'POST /v1/chat/completions HTTP/1.1');
     assert.ok(responseEvent.wire.responseBody.includes('ok'));
