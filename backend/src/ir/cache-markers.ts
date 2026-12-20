@@ -12,14 +12,14 @@
  *    separators deterministic, so the boundary a marker would have declared
  *    still exists byte-for-byte; the wire simply discovers it on its own.
  *
- * So a wire declares `cacheAbsorb` for the kinds whose DROP provably costs no
+ * So a wire declares `cacheDroppable` for the kinds whose DROP provably costs no
  * bytes and no position — and only for those. A kind that is neither `cache`
- * (the wire places it natively) nor `cacheAbsorb` (the wire is auto-cached and
+ * (the wire places it natively) nor `cacheDroppable` (the wire is auto-cached and
  * the marker is redundant) is `none`, and the gate still refuses it: a wire that
  * cannot cache at all must not receive a request whose client paid for caching.
  *
  * This module is the ONE place the tier is decided, and it is also the count the
- * trace and the console report, so an absorbed marker is visible to the operator
+ * trace and the console report, so a dropped marker is visible to the operator
  * instead of vanishing inside an adapter.
  */
 
@@ -56,7 +56,7 @@ export function systemCacheMarkers(ir: CanonicalRequest): CacheBreakpoint[] {
 }
 
 /** What a wire can do with one client-declared cache marker (ADR-0053). */
-export type CacheTier = 'native' | 'absorb' | 'none';
+export type CacheTier = 'native' | 'dropped' | 'none';
 
 /** Where in the canonical request the marker sat. */
 export type CacheMarkerSite = 'request' | 'system' | 'item' | 'part' | 'tool';
@@ -72,24 +72,24 @@ export interface CacheMarkerVerdict {
 export interface CachePlan {
   verdicts: CacheMarkerVerdict[];
   /**
-   * Markers the wire cannot place but is allowed to absorb. Rendered as bytes the
+   * Markers the wire cannot place but is allowed to drop. Rendered as bytes the
    * client did not ask for: ZERO. This is the number the trace reports.
    */
-  absorbed: number;
+  dropped: number;
 }
 
 /**
  * Resolve one marker kind against a wire's declared abilities.
  *
- * `cache` wins over `cacheAbsorb`: a wire that CAN place a marker places it, so
- * absorption is never a shortcut that skips real fidelity.
+ * `cache` wins over `cacheDroppable`: a wire that CAN place a marker places it, so
+ * a drop is never a shortcut that skips real fidelity.
  */
 export function cacheTierFor(
   caps: ProtocolCapabilities,
   kind: CacheKind,
 ): CacheTier {
   if (caps.cache[kind] === true) return 'native';
-  if (caps.cacheAbsorb?.[kind] === true) return 'absorb';
+  if (caps.cacheDroppable?.[kind] === true) return 'dropped';
   return 'none';
 }
 
@@ -173,5 +173,5 @@ export function planCacheMarkers(
   }
   toolVerdicts(ir.tools, caps, verdicts);
   itemVerdicts(ir.input, caps, verdicts);
-  return { verdicts, absorbed: verdicts.filter((v) => v.tier === 'absorb').length };
+  return { verdicts, dropped: verdicts.filter((v) => v.tier === 'dropped').length };
 }

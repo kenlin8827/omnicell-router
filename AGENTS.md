@@ -53,12 +53,12 @@ when the request still succeeds.
   (`cache_ttl` / `cache_part_breakpoint`), and the design record is ADR-0052. A
   carrier that cannot express the axis has to REFUSE, not ignore: see
   `capabilities.ts` `cache`. The ONE exception is a carrier that caches the whole
-  stable prefix on its own: there the marker is ABSORBED — dropped, counted on
-  `trace.request.absorbedCacheMarkers`, never refused, byte-identical output —
-  and the wire declares that per kind in `cacheAbsorb`, never by making `cache`
-  non-empty (ADR-0053; `ir/cache-markers.ts` is the only place the tier is
-  resolved). A `key` or a `ttl`/`retention` is never absorbed: an address and a
-  lifetime are not boundary hints, so their drop is not free.
+  stable prefix on its own: there the marker is DROPPED — removed from the wire,
+  counted on `trace.request.droppedCacheMarkers`, never refused, byte-identical
+  output — and the wire declares that per kind in `cacheDroppable`, never by
+  making `cache` non-empty (ADR-0053; `ir/cache-markers.ts` is the only place the
+  tier is resolved). A `key` or a `ttl`/`retention` is never dropped: an address
+  and a lifetime are not boundary hints, so their drop is not free.
 - Carrier-specific cache fields MUST be stripped before reaching a generic
   OpenAI-compatible upstream (`irToChatRequest(..., { carrierExtensions: false })`,
   which sets `stripCarrierExtensions` on `assertCanonicalRequestSupported`) —

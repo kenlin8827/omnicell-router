@@ -370,3 +370,35 @@ is a deliberate, narrow exception to point 4's "never blanked" rule for tool
 definitions on the portable Chat boundary: the upstream cannot represent those
 tool kinds at all, dropping them lets ordinary function tools and the
 conversation continue, and the trace records what was lost.
+
+## Amendment — the Chat surface strips signed items on the output direction (2026-12-20)
+
+A chat-surface client served by a responses-wire model died mid-stream with
+`400 unsupported_parameter: Signed or encrypted reasoning replay` as soon as
+the upstream emitted a reasoning item carrying an opaque `signature` /
+`encrypted` blob (or a signed tool call). The tokens are dead weight on this
+wire BY CONSTRUCTION: the request-direction gate refuses the same fields, so a
+chat client can never replay them — killing an otherwise perfect answer over
+data the client cannot use is the worse failure.
+
+The chat surface boundary (`surfaces/chat.ts`, via
+`stripSignedOutputItemsForChat` / `stripSignedResponseForChat` in
+`ir/portable-chat-compat.ts`) now strips the opaque field on the OUTPUT
+direction only: reasoning text/summary keep flowing as `reasoning_content`, a
+signed tool call keeps its name and arguments, and an opaque-only reasoning
+item with nothing renderable is dropped. The canonical response is copied,
+never mutated — capture, history and same-provider replay keep the signatures
+intact (prompt integrity). The loss is never silent: the count rides
+`ExecutionResult.strippedSignatures`, `trace.execution.strippedSignatures` and
+the `X-OCR-Stripped-Signatures` header (buffered reply and the trailing
+`ocr-summary` frame alike). Session aggregates mirror it as
+`strippedSignatures` / `strippedSignatureTurns`, and the session console
+renders a row when a turn stripped one.
+
+What stays strict, deliberately: the REQUEST direction (a client replaying a
+signature to a chat wire is still refused with `reasoning_signature`), the raw
+`ChatEventEncoder` / `irToChatResponse` gates (the stripping happens before
+them, at the surface), and every other unrepresentable output feature. This
+supersedes the output-direction half of the 2026-12-18 amendment's closing
+sentence — "signed reasoning" remains an explicit refusal on the request
+direction only.

@@ -391,7 +391,7 @@ describe('single-slot wires (documented fold)', () => {
     // capture the marker rides a system item, which Responses folds WITH the text it marks
     // (instructions has no breakpoint slot), so the load-bearing assertion is that the text
     // survives the fold. Gemini has no marker field but caches the stable prefix implicitly,
-    // so ADR-0053 absorbs the marker there: still nothing forwarded to a strict upstream and
+    // so ADR-0053 drops the marker there: still nothing forwarded to a strict upstream and
     // still nothing dropped SILENTLY — the drop is counted on the plan the trace reports. The
     // item/part slot translation itself is pinned in tests/ir/responses-cache.
     const cached = requests.find((item) => {
@@ -416,10 +416,10 @@ describe('single-slot wires (documented fold)', () => {
     for (const text of midTexts) expect(carried).toContain(text);
 
     const plan = planCacheMarkers(ir, 'google-gemini');
-    expect(plan.absorbed).toBeGreaterThan(0);
+    expect(plan.dropped).toBeGreaterThan(0);
     expect(plan.verdicts.some((verdict) => verdict.tier === 'none')).toBe(false);
     const google = canonicalToGooglePayload(ir, productionModel);
-    // Absorbed, not forwarded: the marker has no field on this wire and must not leak into one.
+    // Dropped, not forwarded: the marker has no field on this wire and must not leak into one.
     expect(JSON.stringify(google)).not.toContain('cache_control');
   });
 });

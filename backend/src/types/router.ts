@@ -460,6 +460,13 @@ export interface ExecutionResult {
    */
   variantUsed?: string;
   /**
+   * How many signed/encrypted reasoning items and signed tool calls the chat
+   * surface stripped on the output direction this turn (opaque signature
+   * removed, renderable content kept) — ADR-0033 amendment. Chat inbounds
+   * only; absent when nothing was stripped. Rides `X-OCR-Stripped-Signatures`.
+   */
+  strippedSignatures?: number;
+  /**
    * Reasoning-effort observability. `requestedEffort` is the value the
    * client sent (or undefined if the client omitted the field).
    * `actualEffort` is what the gateway actually served (may be lower

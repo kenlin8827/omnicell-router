@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  stripSignedOutputItemsForChat,
+  stripSignedResponseForChat,
   degradePortableChatTools,
   droppedPortableChatTools,
 } from '../../src/ir/portable-chat-compat.js';
-import type { CanonicalRequest, ToolDef } from '../../src/ir/types.js';
+import type { CanonicalRequest, CanonicalResponse, OutputItem, ToolDef } from '../../src/ir/types.js';
 
 function request(overrides: Partial<CanonicalRequest> = {}): CanonicalRequest {
   return {
@@ -85,5 +87,67 @@ describe('portable Chat tool-definition degradation', () => {
     ]);
     expect(droppedPortableChatTools(ir, 'openai-responses')).toEqual([]);
     expect(droppedPortableChatTools(request({ tools: [fnTool] }), 'openai-chat')).toEqual([]);
+  });
+});
+
+describe('chat output-direction signed-item stripping (ADR-0033 amendment)', () => {
+  const message: OutputItem = { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'hi' }] };
+
+  test('strips opaque fields, keeps every renderable part, counts each item', () => {
+    const items: OutputItem[] = [
+      { type: 'reasoning', text: 'because', signature: 'sig', summary: ['s1'] },
+      { type: 'reasoning', encrypted: 'blob' },
+      { type: 'tool_call', id: 'c1', name: 'exec', arguments: '{}', signature: 'sig' },
+      message,
+    ];
+    const { items: out, stripped } = stripSignedOutputItemsForChat(items);
+
+    expect(stripped).toBe(3);
+    // Text/summary keep flowing; the signed tool call keeps name and arguments
+    // on a COPY (the canonical item is never mutated).
+    expect(out[0]).toEqual({ type: 'reasoning', text: 'because', summary: ['s1'] });
+    expect(out[1]).toEqual({ type: 'tool_call', id: 'c1', name: 'exec', arguments: '{}' });
+    expect((out[1] as { signature?: string }).signature).toBeUndefined();
+    expect(out[2]).toBe(message);
+    // Canonical items are never mutated.
+    expect(items[0]).toMatchObject({ signature: 'sig' });
+    expect(items[1]).toMatchObject({ encrypted: 'blob' });
+    expect(items[2]).toMatchObject({ signature: 'sig' });
+  });
+
+  test('returns the SAME array reference when nothing was stripped', () => {
+    const items: OutputItem[] = [message];
+    const r = stripSignedOutputItemsForChat(items);
+    expect(r.stripped).toBe(0);
+    expect(r.items).toBe(items);
+  });
+
+  test('lifts onto a whole response across primary output AND candidates', () => {
+    const response: CanonicalResponse = {
+      id: 'r1', createdAt: 1, model: 'm', status: 'completed', reason: 'stop',
+      output: [{ type: 'reasoning', text: 't', encrypted: 'blob' }, message],
+      candidates: [
+        { index: 0, status: 'completed', output: [{ type: 'tool_call', id: 'c1', name: 'a', arguments: '', signature: 'sig' }] },
+        { index: 1, status: 'completed', output: [message] },
+      ],
+    };
+    const stripped = stripSignedResponseForChat(response);
+
+    expect(stripped.stripped).toBe(2);
+    expect(stripped.response.output[0]).toEqual({ type: 'reasoning', text: 't' });
+    expect((stripped.response.candidates![0]!.output[0] as { signature?: string }).signature).toBeUndefined();
+    // Untouched candidates keep their object identity (shallow copies only).
+    expect(stripped.response.candidates![1]).toBe(response.candidates![1]);
+    expect(response.output[0]).toMatchObject({ encrypted: 'blob' });
+  });
+
+  test('a clean response is passed through by identity', () => {
+    const response: CanonicalResponse = {
+      id: 'r1', createdAt: 1, model: 'm', status: 'completed', reason: 'stop',
+      output: [message],
+    };
+    const r = stripSignedResponseForChat(response);
+    expect(r.stripped).toBe(0);
+    expect(r.response).toBe(response);
   });
 });

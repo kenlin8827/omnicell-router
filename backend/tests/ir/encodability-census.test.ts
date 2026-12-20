@@ -225,9 +225,9 @@ const CASES: Record<string, () => CanonicalRequest> = {
 
   // ADR-0053: one request carrying a marker at EVERY site — part, item, tool
   // definition, request-level retention. All four core wires must admit it, because an
-  // auto-cached wire absorbs what it cannot place instead of refusing a marker whose
-  // drop costs nothing. Byte-identity of the absorbed drop is pinned in
-  // tests/ir/cache-absorb; this case pins that no wire refuses it.
+  // auto-cached wire drops what it cannot place instead of refusing a marker whose
+  // drop costs nothing. Byte-identity of the dropped marker is pinned in
+  // tests/ir/cache-dropped; this case pins that no wire refuses it.
   'every-cache-marker-at-once': () => request({
     input: [
       { type: 'message', role: 'system', content: [text('sys')], cache: { type: 'ephemeral' } },

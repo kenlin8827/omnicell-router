@@ -1507,13 +1507,13 @@ hiddenBadge: string;
      *  caveat, and the CLIENT-side levers (the gateway forwards the prefix
      *  unchanged). */
     prefixShareTip: string;
-    /** Session row label: how many cache breakpoints the served wire absorbed
-     *  (dropped, never refused) over the traces that absorbed at least one. */
-    cacheAbsorbed: string;
-    /** Tooltip of that row: which traces absorbed, that the wire caches the same
+    /** Session row label: how many cache breakpoints the served wire dropped
+     *  (never refused) over the traces that dropped at least one. */
+    cacheDropped: string;
+    /** Tooltip of that row: which traces dropped, that the wire caches the same
      *  prefix on its own, and that this row is the only place the drop is
      *  visible (ADR-0053). */
-    cacheAbsorbedTip: string;
+    cacheDroppedTip: string;
     /** Session row label: non-text tool-result content parts replaced with
      *  `[<kind> omitted]` placeholders by a text-only served tool slot. */
     toolResultDegraded: string;
@@ -1528,6 +1528,12 @@ hiddenBadge: string;
     droppedToolsTip: string;
     /** Per-request detail tooltip: same fact for one trace; names follow. */
     droppedToolsTraceTip: string;
+    /** Session row/card label: signed reasoning / tool-call metadata the
+     *  chat surface stripped on the output direction (ADR-0033 amendment). */
+    signatureStripped: string;
+    /** Tooltip: affected request count and that the answer survived while
+     *  the unreplayable signature did not. */
+    signatureStrippedTip: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;

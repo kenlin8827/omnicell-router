@@ -51,7 +51,7 @@ Plugins are **optional and never distributed** with the app (ADR-0032): a fresh 
 - **Inbound surfaces** — `POST /v1/chat/completions`, `POST /v1/messages` (Anthropic), `POST /v1/responses`, `POST /v1/responses/compact`, and `POST /v1/systemone` (typed-question "System One" decision wire).
 - **Outbound wires** — the three chat-shaped protocols plus Google Gemini `generateContent`; every hop is `client protocol → canonical IR → provider protocol`, streaming and buffered alike (ADR-0033; see [docs/design/protocol-matrix.md](docs/design/protocol-matrix.md)).
 - **Prompt integrity** — system/developer blocks joined (never overwritten), tool definitions / tool choice / history converted, mid-conversation instructions kept at their original position (ADR-0051), and unrepresentable parameters refused with `400 unsupported_parameter` instead of dropped.
-- **Cache integrity** — cached-token mapping across every carrier, client cache breakpoints translated to a native position, refused, or explicitly absorbed with accounting (ADR-0052 / ADR-0053), and foreign markers stripped for generic OpenAI-compatible upstreams.
+- **Cache integrity** — cached-token mapping across every carrier, client cache breakpoints translated to a native position, refused, or explicitly dropped with accounting (ADR-0052 / ADR-0053), and foreign markers stripped for generic OpenAI-compatible upstreams.
 - **Fidelity & recovery** — streamed/buffered postures per direction, scoped tool-call markup recovery with residual-leak headers (ADR-0034), Responses compaction passthrough and read-back (ADR-0050), and client-abort propagation that cancels the upstream dial without polluting accounting (ADR-0057).
 - **Model catalog surfaces** — `GET /v1/models`, `GET /v1/models/:model`, `GET /v1/catalog.json` (models.dev-shaped, virtual models included).
 
@@ -398,7 +398,7 @@ History is preserved by the **monotonic session ratchet**: an `auto` session nev
 
 Every proxied response carries diagnostic headers, including:
 
-`X-OCR-Request-ID` (gateway-owned id), `X-OCR-Tier`, `X-OCR-Routing-Source`, `X-OCR-Model`, `X-OCR-Protocol`, `X-OCR-Variant`, `X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`, `X-OCR-Failover` / `-Attempts` / `-Path`, `X-OCR-In-Place-Retries`, `X-OCR-Breaker-State`, `X-OCR-Session-ID` / `-Lookup` / `-Ratchet`, `X-OCR-Latency-MS`, `X-OCR-TTFT-MS`, `X-OCR-Gen-MS`, `X-OCR-Upstream-Stream`, `X-OCR-Recovered-Tool-Calls`, `X-OCR-Tool-Markup-Leak`, `X-OCR-Systemone-Upstream`.
+`X-OCR-Request-ID` (gateway-owned id), `X-OCR-Tier`, `X-OCR-Routing-Source`, `X-OCR-Model`, `X-OCR-Protocol`, `X-OCR-Variant`, `X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`, `X-OCR-Failover` / `-Attempts` / `-Path`, `X-OCR-In-Place-Retries`, `X-OCR-Breaker-State`, `X-OCR-Session-ID` / `-Lookup` / `-Ratchet`, `X-OCR-Latency-MS`, `X-OCR-TTFT-MS`, `X-OCR-Gen-MS`, `X-OCR-Upstream-Stream`, `X-OCR-Recovered-Tool-Calls`, `X-OCR-Tool-Markup-Leak`, `X-OCR-Stripped-Signatures`, `X-OCR-Systemone-Upstream`.
 
 The management plane lives under `/api/admin/*` (console-gated by `webAuth` when enabled); the `/v1` namespace stays purely client protocol:
 

@@ -35,7 +35,7 @@ import { withDialContext } from '../ir/validate.js';
 import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
-import { droppedPortableChatTools } from '../ir/portable-chat-compat.js';
+import { stripSignedResponseForChat, droppedPortableChatTools } from '../ir/portable-chat-compat.js';
 
 /**
  * Gate codes a LATER step of the candidate loop can still cure for the same
@@ -2565,6 +2565,17 @@ export class PipelineOrchestrator {
 
     const usage = finalResponse.usage;
     const cachedTokens = PromptOptimizer.extractCachedTokens(usage);
+    // Stripped-signature count (ADR-0033 amendment): the chat surface strips
+    // opaque signed/encrypted fields from reasoning items and signed tool
+    // calls before the strict encoder sees them. Counted HERE with the same
+    // pure rule over the same canonical response so the trace and the X-OCR
+    // header report exactly what the surface strips. Chat inbound only — other
+    // surfaces carry the items unchanged. The response is NOT mutated:
+    // capture/history keep the signatures for same-provider replay.
+    const strippedSignatures =
+      context?.wire === 'openai-chat'
+        ? stripSignedResponseForChat(finalResponse).stripped || undefined
+        : undefined;
     this.tracker.record({
       tier: actualTier,
       fallbackOccurred,
@@ -2721,7 +2732,7 @@ export class PipelineOrchestrator {
         // ADR-0053: counted against the wire that actually served, on the same IR the
         // encoder received, so the reported number describes this response and not a
         // candidate that was planned and skipped.
-        absorbedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).absorbed,
+        droppedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).dropped,
         // ADR-0054 §4: non-text tool_result parts the served wire's text-only tool
         // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
         // encoder received, so a lossy degradation is countable and never silent.
@@ -2892,6 +2903,7 @@ export class PipelineOrchestrator {
       // Variant observability — route handlers read this to set the
       // X-OCR-Variant header (sibling `base-variant` / `base#variant`).
       variantUsed,
+      ...(strippedSignatures ? { strippedSignatures } : {}),
     };
   }
 
