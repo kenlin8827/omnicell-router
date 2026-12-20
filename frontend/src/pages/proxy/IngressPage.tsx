@@ -9,6 +9,8 @@ import { Switch } from '../../components/Switch';
 import { InfoTip } from '../../components/InfoTip';
 import { Combobox, type ComboboxOption } from '../../components/Combobox';
 import { SegGroup } from '../../components/SegGroup';
+import { CodePre } from '../../components/CodePre';
+import { ENV_SHELLS, setSnippet, type EnvShell } from '../../lib/proxy-snippets';
 import { copyToClipboard } from '../../lib/clipboard';
 import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_SOCKS_PORT, DEFAULT_INGRESS_PROXY_HOST, DEFAULT_INGRESS_PROXY_MAX_CONNECTIONS, DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS, PROXY_ACCESS_LOG_PERSIST_DAYS_MIN, PROXY_ACCESS_LOG_PERSIST_DAYS_MAX } from '../../lib/defaults';
 import { formatTimestamp } from '../../lib/format';
@@ -60,108 +62,7 @@ interface IngressProxyShape {
   accessLog?: { enabled?: boolean; bodyBytes?: number; persist?: boolean; persistDays?: number };
 }
 
-const preStyle: React.CSSProperties = {
-  margin: '6px 0 0 0',
-  padding: '10px 12px',
-  borderRadius: '8px',
-  // Terminal well (--term-bg): one step deeper than the card in dark, a
-  // clear paper tint in light — the background is what makes the block read
-  // as a terminal pane instead of floating mono text.
-  background: 'var(--term-bg)',
-  border: '1px solid var(--card-border)',
-  fontFamily: FONT_MONO,
-  fontSize: 'var(--text-xs)',
-  lineHeight: 'var(--leading-normal)',
-  whiteSpace: 'pre-wrap',
-  wordBreak: 'break-all',
-  color: 'var(--text-muted)',
-};
-
-/**
- * Copyable command well shared by EVERY command/snippet in the wizard.
- *
- * The visual baseline is the CA install row's original look: a terminal
- * well with bright (`--text-main`) command text and the copy glyph sitting
- * ON the command line as a flex sibling at the right edge. All other steps
- * — verify, env snippets, client routing — inherit that look, so no step
- * grows a second species of code block.
- *
- * `prompt` is the shell-glyph decoration (`$` / `PS>`): it marks the lines
- * that can be pasted at a terminal AS-IS, and it is DISPLAY-ONLY — the copy
- * payload is always the raw `text`, glyph never included. Comment (`#`) and
- * blank lines carry no glyph; blocks of plain config values (env settings
- * that are written into a profile, not typed) take no `prompt` at all —
- * the glyph means "this line runs". The toast is the feedback: the icon
- * alone cannot confirm a hit while the command is being pasted.
- *
- * `flush` removes the 6px stand-off when a parent row already owns the
- * spacing (TrustCmdRow), keeping the badge and the well on one top edge.
- */
-const CodePre: React.FC<{ text: string; prompt?: string; flush?: boolean }> = ({ text, prompt, flush = false }) => {
-  const { t } = useI18n();
-  const toast = useToast();
-  /** Promptable = a typed command: comments and blank separators are not. */
-  const isCommand = (line: string): boolean => line.trim() !== '' && !line.trimStart().startsWith('#');
-  return (
-    <div
-      style={{
-        ...preStyle,
-        margin: flush ? 0 : '6px 0 0 0',
-        padding: '8px 10px',
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: '6px',
-        whiteSpace: 'normal',
-      }}
-    >
-      <pre
-        style={{
-          flex: 1,
-          minWidth: 0,
-          margin: 0,
-          fontFamily: FONT_MONO,
-          fontSize: 'var(--text-xs)',
-          lineHeight: 'var(--leading-normal)',
-          whiteSpace: 'pre-wrap',
-          wordBreak: 'break-all',
-          color: 'var(--text-main)',
-        }}
-      >
-        {prompt
-          ? text.split('\n').map((line, i) => (
-              <React.Fragment key={i}>
-                {i > 0 && '\n'}
-                {isCommand(line) ? (
-                  <>
-                    <span style={{ color: 'var(--text-dim)' }}>{prompt} </span>
-                    {line}
-                  </>
-                ) : (
-                  line
-                )}
-              </React.Fragment>
-            ))
-          : text}
-      </pre>
-      <button
-        type="button"
-        className="btn btn-sm btn-icon"
-        title={t('common.copy')}
-        style={{ flexShrink: 0 }}
-        onClick={() =>
-          void copyToClipboard(text).then(ok =>
-            ok ? toast.success(t('common.copied')) : toast.error(t('common.copyFailed')),
-          )
-        }
-      >
-        <Copy size={12} />
-      </button>
-    </div>
-  );
-};
-
-
-/**
+/*
  * The rule table (ADR-0018) is ONE grid (`.ingress-rules-grid` in
  * styles/index.css): the head row and every rule row are cells of the same
  * template, so a column label can never drift off the field it names (the
@@ -237,32 +138,6 @@ function insertRule<T extends { match: string }>(rules: T[], make: (catchAll: T 
   return next;
 }
 
-const ENV_SNIPPETS = (server: string, socksServer: string, caPath?: string): Record<string, string> => {
-  const ca = caPath?.trim();
-  return {
-    PowerShell: [
-      `$env:HTTP_PROXY='${server}'`,
-      `$env:HTTPS_PROXY='${server}'`,
-      `$env:ALL_PROXY='${socksServer}'`,
-      `$env:NO_PROXY='localhost,127.0.0.1,::1'`,
-      ...(ca ? [`$env:NODE_EXTRA_CA_CERTS='${ca}'`] : []),
-    ].join('\n'),
-    cmd: [
-      `set HTTP_PROXY=${server}`,
-      `set HTTPS_PROXY=${server}`,
-      `set ALL_PROXY=${socksServer}`,
-      `set NO_PROXY=localhost,127.0.0.1,::1`,
-      ...(ca ? [`set NODE_EXTRA_CA_CERTS=${ca}`] : []),
-    ].join('\r\n'),
-    sh: [
-      `export HTTP_PROXY=${server}`,
-      `export HTTPS_PROXY=${server}`,
-      `export ALL_PROXY=${socksServer}`,
-      `export NO_PROXY=localhost,127.0.0.1,::1`,
-      ...(ca ? [`export NODE_EXTRA_CA_CERTS='${ca}'`] : []),
-    ].join('\n'),
-  };
-};
 
 /** One OS-tagged command row of the CA trust wizard (install AND uninstall).
  *  This component owns only the OS attribution (badge) and the prose around
@@ -500,7 +375,7 @@ const IngressSettingsPage: React.FC = () => {
    *  optional route for clients that ignore env vars). */
   const [clientRoute, setClientRoute] = useState<'env' | 'os'>(deepView === 'sys' ? 'os' : 'env');
   /** Shell variant for the generated env snippet (generator path). */
-  const [envShell, setEnvShell] = useState('PowerShell');
+  const [envShell, setEnvShell] = useState<EnvShell>('PowerShell');
   /** The setup wizard is a DIALOG over the config page, not a peer tab: it is
    *  a one-off walkthrough (trust CA → point clients → verify), and keeping it
    *  out of the page chrome leaves one scroll owner and one always-visible
@@ -1380,8 +1255,8 @@ const IngressSettingsPage: React.FC = () => {
             <>
               <div>{t('ingressProxy.helpStep3')}</div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
-                <Combobox value={envShell} onChange={setEnvShell} options={['PowerShell', 'cmd', 'sh'].map(s => ({ value: s, label: s }))} style={{ width: '160px' }} />
-                <CodePre flush text={ENV_SNIPPETS(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${socksPort}`, caPath)[envShell]} />
+                <Combobox value={envShell} onChange={v => setEnvShell(v as EnvShell)} options={ENV_SHELLS.map(s => ({ value: s, label: s }))} style={{ width: '160px' }} />
+                <CodePre flush text={setSnippet(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${socksPort}`, caPath)[envShell]} />
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('ingressProxy.socksEnvNote')}</div>
               </div>
             </>
