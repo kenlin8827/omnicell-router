@@ -1705,6 +1705,7 @@ export const enUS: TranslationDict = {
     upstream429Cooldown: 'Upstream 429 — shaping cooldown active, {time} remaining',
   },
   failuresPage: {
+    overviewTab: 'Failure Overview',
     eventsTitle: 'Failure Events',
     byPairTitle: 'Failures by Model × Credential',
     shownOf: '{shown}/{total}',

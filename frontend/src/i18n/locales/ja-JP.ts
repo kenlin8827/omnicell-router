@@ -1694,6 +1694,7 @@ export const jaJP: TranslationDict = {
     upstream429Cooldown: '上流 429 — シェーピングクールダウン中、残り {time}',
   },
   failuresPage: {
+    overviewTab: '失敗の概要',
     eventsTitle: '失敗イベント',
     byPairTitle: 'モデル × 認証情報別の失敗',
     shownOf: '{shown}/{total}',

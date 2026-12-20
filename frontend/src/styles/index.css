@@ -4120,3 +4120,240 @@ tbody tr.is-current,
     .ingress-rule-head.is-actions { text-align: right; }
   }
 }
+
+/* ── Failures page — (model × credential) pair cards ───────────────────────
+   One card per failed pair in the overview. A real grid (not a wrapping flex
+   strip with a max-width) keeps every card the same width and closes the
+   ragged trailing gaps; each card is a <button> on the nested-card surface
+   (--bg-elev) instead of .btn's button chrome, because it is a container of
+   facts, not a control. Hierarchy: model → credential + last-seen on one meta
+   row, then the total headline, a proportional cause bar, and the cause chips.
+   The last-seen sits beside the credential (never in the total row) so the
+   metric row cannot wrap per-card and cards stay on a common baseline.
+   Color budget (agreed after the gray→pastel→neutral oscillation): the card
+   surface stays theme neutral (--bg-elev / --divider, hover/focus in --accent),
+   and semantic hue lives ONLY on the data axis — the 22px alert tile, the 4px
+   distribution bar, and the cause tags (12% soft-fill pills: rose / amber /
+   --accent teal for request-side 4xx / --text-dim). The failure total is a
+   large neutral figure: color encodes cause, not rank. */
+.failure-pair-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  grid-auto-rows: 1fr;
+  gap: 10px;
+  align-content: start;
+  padding: 2px;
+}
+.failure-pair-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+  padding: 11px 13px 12px;
+  text-align: start;
+  font: inherit;
+  color: inherit;
+  background: var(--bg-elev);
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+.failure-pair-card:hover {
+  border-color: var(--card-border-hover);
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
+  box-shadow: var(--card-shadow-hover);
+}
+.failure-pair-card:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.failure-pair-card:active {
+  transform: scale(0.995);
+}
+.failure-pair-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.failure-pair-model {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  font-weight: var(--font-semibold);
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.failure-pair-arrow {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+.failure-pair-card:hover .failure-pair-arrow,
+.failure-pair-card:focus-visible .failure-pair-arrow {
+  color: var(--accent);
+  transform: translateX(2px);
+}
+.failure-pair-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.failure-pair-cred {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.failure-pair-cred > svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+.failure-pair-cred > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.failure-pair-cred.is-unattributed {
+  font-family: inherit;
+  opacity: 0.85;
+}
+.failure-pair-metric {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 3px;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.failure-pair-total {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: var(--text-xl);
+  font-weight: var(--font-semibold);
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.failure-pair-total-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.failure-pair-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  color: var(--pair-color, var(--accent));
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--pair-color, var(--accent)) 35%, transparent);
+}
+.failure-pair-last {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.failure-pair-last > svg {
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+.failure-pair-bar {
+  display: flex;
+  gap: 2px;
+  height: 4px;
+  margin-top: 1px;
+}
+.failure-pair-bar > span {
+  min-width: 3px;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+.failure-pair-causes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 2px;
+  min-width: 0;
+}
+.failure-pair-cause {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--cause-color, var(--text-dim)) 28%, transparent);
+  background: color-mix(in srgb, var(--cause-color, var(--text-dim)) 12%, transparent);
+  font-size: var(--text-xs);
+  line-height: var(--leading-14);
+  color: var(--cause-color, var(--text-dim));
+  white-space: nowrap;
+}
+.failure-pair-cause > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.failure-pair-cause-n {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-weight: var(--font-semibold);
+  color: inherit;
+}
+
+/* Failures page view tabs (overview / events): page-level mode switch, so
+   each segment is a real target (min width + larger type) instead of a tight
+   chip. The active state tints from the theme accent (--accent-bg) rather
+   than a second boxed surface. */
+.failure-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 112px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--text-base);
+  font-weight: var(--font-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.failure-tab:hover {
+  color: var(--text-main);
+}
+.failure-tab[aria-selected='true'] {
+  color: var(--accent);
+  font-weight: var(--font-semibold);
+}
+.failure-tab svg {
+  flex-shrink: 0;
+}

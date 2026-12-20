@@ -1877,6 +1877,7 @@ hiddenBadge: string;
   /** Model-call failure observability page: per-(model × credential) pair
    *  aggregation strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
+    overviewTab: string;
     eventsTitle: string;
     byPairTitle: string;
     shownOf: string;

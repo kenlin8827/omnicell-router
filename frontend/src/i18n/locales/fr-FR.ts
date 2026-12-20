@@ -1704,6 +1704,7 @@ export const frFR: TranslationDict = {
     upstream429Cooldown: '429 amont — cooldown de façonnage actif, {time} restant',
   },
   failuresPage: {
+    overviewTab: 'Aperçu des échecs',
     eventsTitle: 'Événements d’échec',
     byPairTitle: 'Échecs par modèle × identifiant',
     shownOf: '{shown}/{total}',

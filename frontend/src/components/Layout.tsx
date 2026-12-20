@@ -133,10 +133,10 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   ] },
   { id: 'grp-observability', headingKey: 'nav.grpObservability', shortKey: 'nav.shortObservability', icon: Waves, items: [
     { to: '/sessions', labelKey: 'nav.sessions', icon: Users },
+    { to: '/failures', labelKey: 'nav.failures', icon: AlertOctagon },
     { to: '/usage', labelKey: 'nav.usage', icon: BarChart3 },
     { to: '/quota', labelKey: 'nav.quota', icon: Wallet },
     { to: '/rate-limit', labelKey: 'nav.rateLimit', icon: Gauge },
-    { to: '/failures', labelKey: 'nav.failures', icon: AlertOctagon },
     { to: '/captures', labelKey: 'nav.captures', icon: Archive },
     { to: '/logs', labelKey: 'nav.logs', icon: ScrollText },
   ] },
