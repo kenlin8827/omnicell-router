@@ -339,7 +339,7 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
   const clearProxy = async () => {
     setBusy(true);
     try {
-      setSt(await api.disableGlobalProxy());
+      setSt(await api.exitGlobalProxy());
     } catch (err: any) {
       toast.error(t('proxyLog.sysClearBtn') + ': ' + (err?.message || err));
     } finally {
@@ -520,7 +520,7 @@ const IngressSettingsPage: React.FC = () => {
   const clearOsProxy = async () => {
     setClearing(true);
     try {
-      setSysStatus(await api.disableGlobalProxy());
+      setSysStatus(await api.exitGlobalProxy());
     } catch (err: any) {
       toast.error(t('proxyLog.sysClearBarBtn') + ': ' + (err?.message || err));
     } finally {

@@ -21,6 +21,7 @@ import { api, type GlobalProxyMode, type GlobalProxyStatus, type InstallTunResul
 import { ingressStartFailureText } from '../../lib/ingress-status';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
+import { useConfirmChoice } from '../../components/ConfirmProvider';
 import { Dialog } from '../../components/Dialog';
 import { InfoTip } from '../../components/InfoTip';
 import {
@@ -116,9 +117,10 @@ const MetaRow: React.FC<{ label: string; children: React.ReactNode }> = ({ label
 export const GlobalProxyPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
+  const confirmChoice = useConfirmChoice();
   const [gp, setGp] = useState<GlobalProxyStatus | null>(null);
   const [selectedMode, setSelectedMode] = useState<GlobalProxyMode | null>(null);
-  const [busy, setBusy] = useState<'apply' | 'clear' | null>(null);
+  const [busy, setBusy] = useState<'apply' | 'exit' | null>(null);
   const [pacOpen, setPacOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const transfers = useSyncExternalStore(subscribeTransfers, getTransferSnapshot);
@@ -203,21 +205,6 @@ export const GlobalProxyPage: React.FC = () => {
     }
   };
 
-  const clearProxy = async () => {
-    setBusy('clear');
-    try {
-      setGp(await api.disableGlobalProxy());
-      setSelectedMode(null);
-    } catch (err: any) {
-      const message = err?.message === 'tun-stop-failed'
-        ? t('proxyLog.gpModeTunErrStop')
-        : err?.message || String(err);
-      toast.error(t('proxyLog.sysClearBtn') + ': ' + message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
   /** Install the missing TUN runtime pieces (core when absent, Wintun on Windows). */
   const installTun = () => {
     void startTransfer<InstallTunResult>(TUN_TRANSFER_ID, {
@@ -281,6 +268,69 @@ export const GlobalProxyPage: React.FC = () => {
         : t('proxyLog.sysStateOff');
   const ownsTun = gp.mode === 'tun' && (tunActive || tunStale);
   const ownsCapture = ownsSystemSnapshot || ownsTun;
+  const canResetProxy = gp.platform === 'win32';
+
+  /** Exit capture (optionally also resetting machine proxy settings on Windows). */
+  const runTeardown = async (deep: boolean, resetOnly: boolean) => {
+    setBusy('exit');
+    try {
+      const next = await api.exitGlobalProxy(deep);
+      setGp(next);
+      setSelectedMode(null);
+      if (next.cleanup) {
+        const { cleared, skipped, failed } = next.cleanup;
+        const rest = skipped.length + failed.length;
+        if (cleared.length === 0 && rest === 0) {
+          toast.info(t('proxyLog.gpCleanupNone'));
+        } else if (rest > 0) {
+          toast.warning(t('proxyLog.gpCleanupPartial', { cleared: cleared.length, rest }));
+        } else {
+          toast.success(t('proxyLog.gpCleanupDone', { n: cleared.length }));
+        }
+      } else {
+        toast.success(t('proxyLog.gpExitDone'));
+      }
+    } catch (err: any) {
+      const code = err?.message;
+      const message = code === 'tun-stop-failed'
+        ? t('proxyLog.gpModeTunErrStop')
+        : code === 'unsupported-platform'
+          ? t('proxyLog.sysUnsupportedNote')
+          : code === 'exit-failed'
+            ? t('proxyLog.gpExitFailed')
+            : code || String(err);
+      const label = resetOnly ? t('proxyLog.gpCleanupBtn') : t('proxyLog.sysClearBtn');
+      toast.error(label + ': ' + message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** ONE header teardown action: active capture exits (with an opt-in deep
+   *  reset on Windows); without capture a Windows host resets proxy settings. */
+  const teardown = async () => {
+    if (ownsCapture) {
+      const { confirmed, checked } = await confirmChoice({
+        title: t('proxyLog.gpExitTitle'),
+        description: t('proxyLog.gpExitDesc'),
+        danger: true,
+        confirmLabel: t('proxyLog.sysClearBtn'),
+        ...(canResetProxy ? { checkbox: { label: t('proxyLog.gpExitDeepOption') } } : {}),
+      });
+      if (!confirmed) return;
+      await runTeardown(canResetProxy && checked, false);
+      return;
+    }
+    if (!canResetProxy) return;
+    const { confirmed } = await confirmChoice({
+      title: t('proxyLog.gpCleanupTitle'),
+      description: t('proxyLog.gpCleanupDesc'),
+      danger: true,
+      confirmLabel: t('proxyLog.gpCleanupBtn'),
+    });
+    if (!confirmed) return;
+    await runTeardown(true, true);
+  };
   const headerStateLabel = gp.mode === 'tun' && gp.state === 'stale'
     ? t('proxyLog.gpModeTunStaleBadge')
     : t(STATE_KEYS[gp.state]);
@@ -364,7 +414,7 @@ export const GlobalProxyPage: React.FC = () => {
               <Link2 size={12} />
               <span>{t('proxy.pacOpen')}</span>
             </button>
-            {ownsCapture && (
+            {ownsCapture ? (
               // The header clear is the ONLY exit action once Global Proxy is
               // active (the mode buttons turn into disabled "Active" badges), so
               // it is never a quiet ghost button. Rose (btn-danger) matches this
@@ -375,12 +425,23 @@ export const GlobalProxyPage: React.FC = () => {
               <button
                 className="btn btn-sm btn-danger"
                 disabled={busy !== null}
-                onClick={() => void clearProxy()}
+                onClick={() => void teardown()}
               >
                 <Eraser size={12} />
                 <span>{t('proxyLog.sysClearBtn')}</span>
               </button>
-            )}
+            ) : canResetProxy ? (
+              // No capture to exit, but Windows hosts may still carry proxy
+              // settings OCR never set (env vars / WinINET / WinHTTP).
+              <button
+                className="btn btn-sm"
+                disabled={busy !== null}
+                onClick={() => void teardown()}
+              >
+                <Eraser size={12} />
+                <span>{t('proxyLog.gpCleanupBtn')}</span>
+              </button>
+            ) : null}
           </div>
         </div>
 

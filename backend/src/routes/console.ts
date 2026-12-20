@@ -61,7 +61,7 @@ import { aggregateProxyHosts, type PluginTrafficExchange, type ProxyHostKind } f
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
-import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy } from '../ingress-proxy/global-proxy.js';
+import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings } from '../ingress-proxy/global-proxy.js';
 import { probeProxyPath } from '../ingress-proxy/path-probe.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
@@ -1920,9 +1920,17 @@ export function registerConsoleRoutes(
     return globalProxyPayload(req);
   });
 
-  app.post('/api/admin/proxy/global/disable', async (req, reply) => {
-    const fp = getRuntimeConfigRef()?.ingressProxy;
-    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
+  // ONE Global Proxy teardown path. Plain exit clears only the OS proxy OCR
+  // owns (snapshot-gated no-op otherwise). `deep: true` (Windows only) is the
+  // explicit operator wipe: it also removes user/machine HTTP_PROXY-style env
+  // vars, WinINET and WinHTTP leftovers — even ones OCR never set.
+  app.post('/api/admin/proxy/global/exit', async (req, reply) => {
+    const body = (req.body ?? {}) as { deep?: unknown };
+    const deep = body.deep === true;
+    if (deep && process.platform !== 'win32') {
+      reply.code(400);
+      return { status: 'error', code: 'unsupported-platform' };
+    }
     try {
       await disableTunCapture();
     } catch (err) {
@@ -1930,8 +1938,18 @@ export function registerConsoleRoutes(
       reply.code(code === 'tun-stop-failed' ? 409 : 500);
       return { status: 'error', code };
     }
-    await disableGlobalProxy(port, osBypassHosts(fp?.rules));
-    return globalProxyPayload(req);
+    const fp = getRuntimeConfigRef()?.ingressProxy;
+    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    try {
+      // Cleanup runs BEFORE the snapshot exit so its WinINET probe still sees
+      // the proxy about to be cleared and reports it in `cleanup`.
+      const cleanup = deep ? await cleanupMachineProxySettings() : undefined;
+      await disableGlobalProxy(port, osBypassHosts(fp?.rules));
+      return { ...(await globalProxyPayload(req)), ...(cleanup ? { cleanup } : {}) };
+    } catch {
+      reply.code(500);
+      return { status: 'error', code: 'exit-failed' };
+    }
   });
 
   // "If this URL went through OCR, which layers would handle it?" — read-only

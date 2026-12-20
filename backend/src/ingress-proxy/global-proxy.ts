@@ -274,6 +274,99 @@ async function winClear(): Promise<void> {
   await exec('reg', ['delete', WIN_KEY, '/v', 'AutoConfigURL', '/f']).catch(() => {});
 }
 
+/** Machine-level proxy leftovers a reset clears (both cases matter: Windows
+ *  env names are case-insensitive, but other tools read either spelling). */
+const WIN_PROXY_ENV_NAMES = [
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'FTP_PROXY', 'NO_PROXY',
+  'http_proxy', 'https_proxy', 'all_proxy', 'ftp_proxy', 'no_proxy',
+];
+
+// Deletes the proxy variables from HKCU\Environment (User) and, when elevated,
+// HKLM (Machine). [Environment]::SetEnvironmentVariable broadcasts
+// WM_SETTINGCHANGE so Explorer and new shells pick up the removal.
+const WIN_ENV_CLEANUP_PS = [
+  '$ErrorActionPreference="SilentlyContinue"',
+  `$names=@(${WIN_PROXY_ENV_NAMES.map(n => `'${n}'`).join(',')})`,
+  '$admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+  '$out=@()',
+  'foreach($s in @("User","Machine")){',
+  '  foreach($n in $names){',
+  '    $v=[Environment]::GetEnvironmentVariable($n,$s)',
+  '    if([string]::IsNullOrEmpty($v)){ continue }',
+  '    if($s -eq "Machine" -and -not $admin){ $out += "skipped|$s|$n"; continue }',
+  '    try {',
+  '      [Environment]::SetEnvironmentVariable($n,$null,$s)',
+  '      $after=[Environment]::GetEnvironmentVariable($n,$s)',
+  '      if([string]::IsNullOrEmpty($after)){ $out += "removed|$s|$n" } else { $out += "failed|$s|$n" }',
+  '    } catch { $out += "failed|$s|$n" }',
+  '  }',
+  '}',
+  '$out -join [char]10',
+].join('\n');
+
+export interface MachineProxyCleanupResult {
+  /** Settings that were present and are now cleared (e.g. `User HTTP_PROXY`, `WinINET`). */
+  cleared: string[];
+  /** Present but left alone (needs elevation, or WinHTTP refused). */
+  skipped: string[];
+  failed: string[];
+}
+
+/** Parse the PowerShell env-cleanup output: one `action|scope|name` per line. */
+export function parseEnvProxyCleanup(stdout: string): { cleared: string[]; skipped: string[]; failed: string[] } {
+  const cleared: string[] = [];
+  const skipped: string[] = [];
+  const failed: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const [action, scope, name] = line.trim().split('|');
+    if (!action || !scope || !name) continue;
+    const label = `${scope} ${name}`;
+    if (action === 'removed') cleared.push(label);
+    else if (action === 'skipped') skipped.push(label);
+    else if (action === 'failed') failed.push(label);
+  }
+  return { cleared, skipped, failed };
+}
+
+/**
+ * Clean up machine-wide proxy leftovers that OCR did not necessarily set: user /
+ * machine `HTTP(S)_PROXY`-style environment variables, the Windows WinINET
+ * proxy and the WinHTTP proxy. Running processes keep their inherited
+ * environment until restarted.
+ */
+export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanupResult> {
+  if (process.platform !== 'win32') throw new Error('unsupported-platform');
+  const result: MachineProxyCleanupResult = { cleared: [], skipped: [], failed: [] };
+  try {
+    const { stdout } = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_ENV_CLEANUP_PS], { windowsHide: true });
+    const env = parseEnvProxyCleanup(String(stdout));
+    result.cleared.push(...env.cleared);
+    result.skipped.push(...env.skipped);
+    result.failed.push(...env.failed);
+  } catch {
+    result.failed.push('Environment');
+  }
+  try {
+    const snap = await winRead();
+    const dirty = snap.ProxyEnable !== 0 || Boolean(snap.ProxyServer.trim()) || Boolean(snap.AutoConfigURL.trim());
+    await winClear();
+    if (dirty) result.cleared.push('WinINET');
+  } catch {
+    result.failed.push('WinINET');
+  }
+  try {
+    // `show proxy` localizes its "direct access" line, but any configured
+    // proxy names a host:port — that ports regex is locale-independent.
+    const shown = await exec('netsh', ['winhttp', 'show', 'proxy'], { windowsHide: true });
+    const configured = /:\d{2,5}\b/.test(String(shown.stdout));
+    await exec('netsh', ['winhttp', 'reset', 'proxy'], { windowsHide: true });
+    if (configured) result.cleared.push('WinHTTP');
+  } catch {
+    result.skipped.push('WinHTTP');
+  }
+  return result;
+}
+
 /* ── darwin ────────────────────────────────────────────────────────────── */
 
 async function macServices(): Promise<string[]> {

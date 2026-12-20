@@ -840,6 +840,16 @@ export interface GlobalProxyStatus {
   pacUrl?: string;
 }
 
+/** Outcome of the machine-wide proxy cleanup (backend global-proxy.ts). */
+export interface MachineProxyCleanupResult {
+  cleared: string[];
+  skipped: string[];
+  failed: string[];
+}
+
+/** Global Proxy exit response: `cleanup` is present only when `deep` was requested. */
+export type GlobalProxyExitResult = GlobalProxyStatus & { cleanup?: MachineProxyCleanupResult };
+
 /** Why a URL would (or would not) be captured by Global Proxy
  *  (backend ingress-proxy/path-probe.ts). */
 export type PathProbeCaptureReason =
@@ -5155,9 +5165,16 @@ export const api = {
     return res.json();
   },
 
-  async disableGlobalProxy(): Promise<GlobalProxyStatus> {
-    const res = await fetch('/api/admin/proxy/global/disable', { method: 'POST' });
+  /** Exit Global Proxy capture; `deep` (Windows only) also cleans machine proxy leftovers. */
+  async exitGlobalProxy(deep = false): Promise<GlobalProxyExitResult> {
+    const res = await fetch('/api/admin/proxy/global/exit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deep }),
+    });
     if (!res.ok) {
+      // The route answers a code body (e.g. `tun-stop-failed`) — surface the
+      // code, not the transport status, so the console can localize it.
       let code = `HTTP ${res.status}`;
       try {
         const body = (await res.json()) as { code?: string };

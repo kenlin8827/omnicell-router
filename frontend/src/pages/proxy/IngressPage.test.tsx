@@ -21,7 +21,7 @@ const getProxyCaInstalled = vi.fn();
 const getProxyCaTrust = vi.fn(async (..._args: unknown[]) => ({}));
 const copyToClipboard = vi.fn();
 const getGlobalProxy = vi.fn();
-const disableGlobalProxy = vi.fn();
+const exitGlobalProxy = vi.fn();
 const getStatus = vi.fn();
 const getPluginConfig = vi.fn();
 const putPluginConfig = vi.fn();
@@ -41,7 +41,7 @@ vi.mock('../../lib/api', () => ({
     tightenIngressProxyRules: vi.fn(async () => ({ status: 'ok', rules: [], intercept: 'claims', warnings: [] })),
     clearLiveTraffic: vi.fn(async () => ({})),
     enableGlobalProxy: vi.fn(async () => ({})),
-    disableGlobalProxy: (...a: unknown[]) => disableGlobalProxy(...a),
+    exitGlobalProxy: (...a: unknown[]) => exitGlobalProxy(...a),
   },
   // The claims dialog renders each package's own mark through the shared
   // `/logo` route (the mock never resolves an image, so ProviderLogo's
@@ -125,7 +125,7 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     // tests need (they exercise the rule table, not the trust steps).
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
-    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    exitGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     getStatus.mockReset().mockResolvedValue({ ingressProxy: { running: true } });
     copyToClipboard.mockReset();
     getPluginConfig.mockReset().mockResolvedValue({
@@ -562,7 +562,7 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
     resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getGlobalProxy.mockReset().mockResolvedValue({ state: 'on', proxyEnabled: false, supported: true, caPath: '' });
-    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false, supported: true, caPath: '' });
+    exitGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false, supported: true, caPath: '' });
     copyToClipboard.mockReset();
   });
 
@@ -571,7 +571,7 @@ describe('IngressPage — OS proxy recovery survives a disabled ingress proxy', 
 
     // Recovery must not depend on finding the wizard's client-routing sub-route.
     fireEvent.click(await screen.findByRole('button', { name: 'Clear now' }));
-    await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
   it('keeps the wizard clear panel read-only when it has no steps', async () => {
@@ -641,7 +641,7 @@ describe('IngressPage — installed CA detection', () => {
     resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
-    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    exitGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     // `copyToClipboard` is a promise of "did it land"; the page distinguishes the
     // two answers, so the mock must answer one.
     copyToClipboard.mockReset().mockResolvedValue(true);
@@ -742,7 +742,7 @@ describe('IngressPage — CA trust card opens the installed-root inventory', () 
     resolveIngressProxyRules.mockReset().mockImplementation(resolveWith([]));
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
-    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    exitGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     copyToClipboard.mockReset().mockResolvedValue(true);
     getProxyCaTrust.mockReset().mockResolvedValue({});
     getProxyCaInstalled.mockReset();
@@ -790,7 +790,7 @@ describe('IngressPage — claim-ingress-blinded renders on the offending row', (
     resolveIngressProxyRules.mockReset();
     getProxyCaMeta.mockReset().mockResolvedValue(undefined);
     getGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: true });
-    disableGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
+    exitGlobalProxy.mockReset().mockResolvedValue({ state: 'off', proxyEnabled: false });
     getStatus.mockReset().mockResolvedValue({ ingressProxy: { running: true } });
     copyToClipboard.mockReset();
   });
