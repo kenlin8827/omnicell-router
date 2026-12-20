@@ -100,6 +100,9 @@ export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: stri
   if (leaked) headers['X-OCR-Tool-Markup-Leak'] = leaked.calls.toString();
   const recovered = result.response?.toolTextRecovery;
   if (recovered) headers['X-OCR-Recovered-Tool-Calls'] = recovered.calls.toString();
+  // Output-direction stripping is a degradation like the siblings: the count
+  // rides the header so a silently-stripped signature never goes unreported.
+  if (result.strippedSignatures) headers['X-OCR-Stripped-Signatures'] = result.strippedSignatures.toString();
   return headers;
 }
 

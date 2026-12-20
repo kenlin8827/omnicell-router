@@ -91,10 +91,10 @@ describe('IR review fixes: confirmed real bugs', () => {
       cache_control: { type: 'ephemeral' },
     });
     // ADR-0053: Gemini has no marker field, but its implicit caching already covers the
-    // stable prefix, so the marker is ABSORBED and counted rather than refused. The load-
+    // stable prefix, so the marker is DROPPED and counted rather than refused. The load-
     // bearing clause is the same one a refusal protected: the TEXT survives intact and the
     // foreign marker never leaks onto the wire.
-    expect(planCacheMarkers(ir, 'google-gemini').absorbed).toBe(1);
+    expect(planCacheMarkers(ir, 'google-gemini').dropped).toBe(1);
     const google = canonicalToGooglePayload(ir, model) as { systemInstruction?: { parts?: Array<{ text?: string }> } };
     expect(google.systemInstruction?.parts?.map((part) => part.text).join('')).toContain('System prompt');
     expect(JSON.stringify(google)).not.toContain('cache');

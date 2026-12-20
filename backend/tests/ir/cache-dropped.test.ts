@@ -1,5 +1,5 @@
 /**
- * ADR-0053 — an ABSORBED cache marker must cost the wire nothing.
+ * ADR-0053 — a dropped cache marker must cost the wire nothing.
  *
  * The ruling in the capability table says Gemini (and a tool breakpoint on
  * Responses) drops a marker it cannot place, because the wire caches the stable
@@ -69,12 +69,12 @@ const marked: CanonicalRequest = {
   ],
 };
 
-describe('ADR-0053 absorbed cache markers', () => {
-  it('absorbs every breakpoint marker on Gemini and refuses the declared lifetime', () => {
+describe('ADR-0053 dropped cache markers', () => {
+  it('drops every breakpoint marker on Gemini and refuses the declared lifetime', () => {
     const plan = planCacheMarkers(marked, 'google-gemini');
-    expect(plan.absorbed).toBeGreaterThan(0);
-    // Breakpoint kinds are absorbed; the request-level `retention` is a LIFETIME, not a
-    // boundary hint, so Gemini refuses it (ADR-0053: absorbing a declared 24h window
+    expect(plan.dropped).toBeGreaterThan(0);
+    // Breakpoint kinds are dropped; the request-level `retention` is a LIFETIME, not a
+    // boundary hint, so Gemini refuses it (ADR-0053: dropping a declared 24h window
     // silently shortens how long the prefix stays cached — a cost in money, not bytes).
     expect(plan.verdicts.find((verdict) => verdict.code === 'cache_retention'))
       .toEqual({ at: 'request', code: 'cache_retention', tier: 'none' });
@@ -85,15 +85,15 @@ describe('ADR-0053 absorbed cache markers', () => {
     const withMarkers = canonicalToGooglePayload({ ...marked, cache: undefined }, MODEL);
     const stripped = canonicalToGooglePayload(withoutMarkers(marked), MODEL);
     expect(JSON.stringify(withMarkers)).toBe(JSON.stringify(stripped));
-    // Absorbed means "not forwarded": the foreign marker never reaches the upstream
+    // Dropped means "not forwarded": the foreign marker never reaches the upstream
     // body (a strict server would 400 on it — the cost a refusal used to prevent).
     expect(JSON.stringify(withMarkers)).not.toContain('cache');
   });
 
-  it('absorbs only the tool breakpoint on Responses and keeps the rest native', () => {
+  it('drops only the tool breakpoint on Responses and keeps the rest native', () => {
     const plan = planCacheMarkers(marked, 'openai-responses');
     expect(plan.verdicts.filter((verdict) => verdict.at === 'tool'))
-      .toEqual([{ at: 'tool', code: 'cache_tool_breakpoint', tier: 'absorb' }]);
+      .toEqual([{ at: 'tool', code: 'cache_tool_breakpoint', tier: 'dropped' }]);
     expect(plan.verdicts.filter((verdict) => verdict.at === 'part').every((v) => v.tier === 'native')).toBe(true);
 
     // Only the TOOL definition may differ: the item and part markers still render, so a
@@ -108,20 +108,20 @@ describe('ADR-0053 absorbed cache markers', () => {
     expect(JSON.stringify(withMarkers.tools)).not.toContain('prompt_cache_breakpoint');
   });
 
-  it('reports nothing absorbed on a wire that places every marker natively', () => {
+  it('reports nothing dropped on a wire that places every marker natively', () => {
     // Anthropic has no request-level retention window, so that ONE field stays a refusal
-    // there (it is a native axis, not an absorbed one) — the fixture without it places
+    // there (it is a native axis, not a dropped one) — the fixture without it places
     // every remaining marker natively.
     const plan = planCacheMarkers({ ...marked, cache: undefined }, 'anthropic-messages');
-    expect(plan.absorbed).toBe(0);
+    expect(plan.dropped).toBe(0);
     expect(plan.verdicts.every((verdict) => verdict.tier === 'native')).toBe(true);
   });
 
   it('still counts a wire with no caching at all as a refusal', () => {
-    // The tier ladder has three rungs, not two: absorbing is a claim ABOUT caching, so a
-    // wire that declares neither `cache` nor `cacheAbsorb` keeps the gate's refusal.
+    // The tier ladder has three rungs, not two: dropping is a claim ABOUT caching, so a
+    // wire that declares neither `cache` nor `cacheDroppable` keeps the gate's refusal.
     const plan = planCacheMarkers({ model: 'm', input: [], cache: { key: 'shared' } }, 'google-gemini');
     expect(plan.verdicts).toEqual([{ at: 'request', code: 'cache_key', tier: 'none' }]);
-    expect(plan.absorbed).toBe(0);
+    expect(plan.dropped).toBe(0);
   });
 });

@@ -5,6 +5,8 @@ import { chatRequestToIR, irToChatResponse } from '../ir/adapters/openai-chat.js
 import { canonicalResponseToEvents } from '../ir/stream.js';
 import { ChatEventEncoder } from '../ir/adapters/openai-chat-stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
+import { stripSignedOutputItemsForChat, stripSignedResponseForChat } from '../ir/portable-chat-compat.js';
+import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfaceParseResult } from './types.js';
 
@@ -37,7 +39,11 @@ export const chatSurface: ChatSurface = {
   },
 
   encodeJson(result: ExecutionResult): unknown {
-    const response = result.response!;
+    // Output-direction chat boundary: opaque signed/encrypted reasoning and
+    // signed tool calls are stripped here (never on the canonical response —
+    // capture/history keep the signatures). The count rides the trace and the
+    // X-OCR-Stripped-Signatures header, stamped by the orchestrator.
+    const response = stripSignedResponseForChat(result.response!).response;
     return irToChatResponse(response, response.id ?? `chatcmpl-${Date.now()}`, result.modelUsed);
   },
 
@@ -60,8 +66,13 @@ export const chatSurface: ChatSurface = {
 
   streamEnd(result: ExecutionResult, state: unknown): string[] {
     const encoder = (state as ChatSurfaceState).encoder;
+    // The terminal frames encode from the STRIPPED copy (see encodeJson): a
+    // signed/encrypted reasoning item or signed tool call must not kill a turn
+    // whose bytes are already committed; the count is visible on the trace and
+    // the summary frame, and the canonical response keeps its signatures.
+    const response = stripSignedResponseForChat(result.response!).response;
     return [
-      ...encoder.finish(result.response!, result.modelUsed).map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`),
+      ...encoder.finish(response, result.modelUsed).map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`),
       buildChatOcrSummaryFrame(result),
       'data: [DONE]\n\n',
     ];
@@ -71,19 +82,23 @@ export const chatSurface: ChatSurface = {
     if (event.type === 'response.usage' && !ctx.includeUsage) return null;
     const state = ctx.state as ChatSurfaceState | undefined;
     const encoder = state?.encoder ?? new ChatEventEncoder();
-    const chunk = encoder.encode(event, ctx.model);
+    const safe = stripSignedEventItem(event);
+    if (safe === null) return null;
+    const chunk = encoder.encode(safe, ctx.model);
     return chunk ? `data: ${JSON.stringify(chunk)}\n\n` : null;
   },
 
   /**
-   * The chat encoder validates every canonical stream event up front
+   * The output-direction signed-item stripping (ADR-0033 amendment) runs in
+   * `encodeChunk`/`streamEnd` BEFORE the encoder, so signed reasoning and
+   * signed tool calls no longer reach this path. The chat encoder still
+   * validates every canonical stream event up front
    * (`assertCanonicalStreamEventSupported`) and throws `IrUnsupportedError`
-   * mid-turn for anything chat cannot represent — signed/encrypted reasoning
-   * (`reasoning_signature`), structured reasoning summaries
-   * (`reasoning_summary`), extra candidates, extension items, signed tool
-   * calls. That is NOT one code: gating on `reasoning_signature` alone leaves
-   * the same silent close (no `[DONE]`, no reason) for its siblings. Answer
-   * in-band for every chat-side rejection; anything else keeps the bare close.
+   * mid-turn for anything chat cannot represent — structured reasoning
+   * summaries (`reasoning_summary`), extra candidates, extension items. That
+   * is NOT one code: gating on a single code leaves the same silent close (no
+   * `[DONE]`, no reason) for its siblings. Answer in-band for every chat-side
+   * rejection; anything else keeps the bare close.
    */
   streamError(err): string | null {
     if (!(err instanceof IrUnsupportedError) || err.protocol !== 'openai-chat') return null;
@@ -105,6 +120,22 @@ export const chatSurface: ChatSurface = {
     return { status, body: chatErrorBody(status, e?.message || 'Internal Router Error', code) };
   },
 };
+
+/**
+ * Event-level half of the output-direction stripping: an
+ * `output_item.added`/`output_item.done` carrying signed/encrypted reasoning
+ * or a signed tool call is re-emitted with the opaque field stripped (nothing
+ * renderable remains → the event is skipped, the encoder answers null for it
+ * anyway). The canonical event objects are never mutated.
+ */
+function stripSignedEventItem(event: StreamEvent): StreamEvent | null {
+  if (event.type !== 'response.output_item.added' && event.type !== 'response.output_item.done') {
+    return event;
+  }
+  const { items, stripped } = stripSignedOutputItemsForChat([event.item]);
+  if (stripped === 0) return event;
+  return items.length === 0 ? null : { ...event, item: items[0]! };
+}
 
 function chatErrorBody(status: number, message: string, code?: string): unknown {
   const error: Record<string, string> = {

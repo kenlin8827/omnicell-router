@@ -93,23 +93,23 @@ export const FixedPrefixRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
 };
 
 /**
- * Absorbed-cache-marker row.
+ * Dropped-cache-marker row.
  *
  * ADR-0053 lets the gate DROP a breakpoint the served wire cannot place, because
  * the wire caches that prefix unprefixed anyway. A drop is the one outcome the
  * client never learns about, so it is counted here — otherwise "my cache markers
  * are being honoured" and "my markers are being silently discarded" read the same
- * on this page. Rendered only when a trace actually absorbed one, so a session
+ * on this page. Rendered only when a trace actually dropped one, so a session
  * that never carried a marker keeps the measured cell height.
  */
-export const AbsorbedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+export const DroppedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
   const { t } = useI18n();
-  if (!s.absorbedCacheTurns) return null;
+  if (!s.droppedCacheTurns) return null;
   return (
     <TokenStatRow
-      label={t('sessions.cacheAbsorbed')}
-      value={String(s.absorbedCacheMarkers)}
-      title={t('sessions.cacheAbsorbedTip', { count: s.absorbedCacheTurns })}
+      label={t('sessions.cacheDropped')}
+      value={String(s.droppedCacheMarkers)}
+      title={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
       color="var(--accent-amber)"
     />
   );
@@ -153,6 +153,28 @@ export const DroppedToolsRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
       label={t('sessions.droppedTools')}
       value={String(s.droppedToolDefs)}
       title={droppedToolsTip(s, t)}
+      color="var(--accent-amber)"
+    />
+  );
+};
+
+/**
+ * Stripped-signature row.
+ *
+ * The chat surface strips signed reasoning / tool-call metadata on the output
+ * direction because a chat client can never replay opaque signatures
+ * (ADR-0033 amendment). The answer and tool arguments survive, which makes
+ * the loss invisible without this row; the tooltip explains the per-request
+ * count and the `X-OCR-Stripped-Signatures` header.
+ */
+export const StrippedSignatureRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  if (!s.strippedSignatureTurns) return null;
+  return (
+    <TokenStatRow
+      label={t('sessions.signatureStripped')}
+      value={String(s.strippedSignatures)}
+      title={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
       color="var(--accent-amber)"
     />
   );

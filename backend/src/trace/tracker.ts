@@ -115,17 +115,17 @@ export interface ExecutionTrace {
     /**
      * Cache markers the served wire ACCEPTED but could not place, so it dropped
      * them (ADR-0053: the wire caches the stable prefix implicitly, so the drop
-     * costs no bytes). Recorded so an absorbed drop is never invisible — this is
+     * costs no bytes). Recorded so a dropped marker is never invisible — this is
      * the number that says "the client asked for a breakpoint and the wire
      * satisfied the same boundary on its own".
      */
-    absorbedCacheMarkers?: number;
+    droppedCacheMarkers?: number;
     /**
      * Non-text tool_result parts the served wire degraded in band to a
      * `[<kind> omitted]` placeholder because its tool-result slot carries text
      * only (ADR-0054 §4 amendment: chat-family wires and Google Gemini).
      * Counted on the normalized IR against the wire that actually served, like
-     * `absorbedCacheMarkers`, so the attachment loss is visible to the operator
+     * `droppedCacheMarkers`, so the attachment loss is visible to the operator
      * instead of vanishing inside an adapter. `0` when the wire carries
      * tool-result parts natively (Anthropic, Responses).
      */
@@ -326,6 +326,13 @@ export interface ExecutionTrace {
      * forward-compat rule as the siblings: absent on pre-field rows.
      */
     effortSource?: EffortSource;
+    /**
+     * Chat-boundary output-direction stripping (ADR-0033 amendment): how many
+     * reasoning signature/encrypted blobs and signed tool calls the chat
+     * surface stripped. Absent when nothing was stripped or the inbound was not
+     * chat. Same forward-compat rule.
+     */
+    strippedSignatures?: number;
   };
   finops: {
     inputTokens: number;
@@ -928,20 +935,20 @@ export class TraceTracker {
     fixedPrefixTurns: number;
     fixedPrefixInputTokens: number;
     /**
-     * Absorbed cache markers: a client sent cache breakpoints the served wire
-     * cannot place, so the gate DROPPED them (ADR-0053 — absorbed, never refused).
+     * Dropped cache markers: a client sent cache breakpoints the served wire
+     * cannot place, so the gate DROPPED them (ADR-0053 — dropped, never refused).
      * Sum + count of the traces that reported one, because the count is what
-     * makes the row honest: `0` / `0` means no absorption happened, and the
+     * makes the row honest: `0` / `0` means no marker was dropped, and the
      * console renders nothing rather than "0 dropped" on a session that never
      * carried a marker.
      */
-    absorbedCacheMarkers: number;
-    absorbedCacheTurns: number;
+    droppedCacheMarkers: number;
+    droppedCacheTurns: number;
     /**
      * Degraded tool-result media: non-text `tool_result` parts the served wire
      * replaced with a `[<kind> omitted]` placeholder (ADR-0054 §4 amendment).
      * Sum + count of the traces that degraded at least one, mirroring the
-     * absorbed-marker pair: `0` / `0` means no degradation happened, and the
+     * dropped-marker pair: `0` / `0` means no degradation happened, and the
      * console renders nothing rather than "0 omitted" on a session whose tool
      * results were plain text.
      */
@@ -956,6 +963,16 @@ export class TraceTracker {
     droppedToolDefs: number;
     droppedToolTurns: number;
     droppedTools: SessionDroppedTool[];
+    /**
+     * Signed reasoning / tool-call items the chat surface stripped on the
+     * OUTPUT direction (ADR-0033 amendment): a chat client cannot replay
+     * opaque signatures, so the surface removes them while keeping the answer
+     * and tool arguments. Sum + count of the traces that stripped at least
+     * one; `0` / `0` means nothing was stripped and the console renders
+     * nothing.
+     */
+    strippedSignatures: number;
+    strippedSignatureTurns: number;
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -972,12 +989,14 @@ export class TraceTracker {
     let fixedPrefixBytes = 0;
     let fixedPrefixTurns = 0;
     let fixedPrefixInputTokens = 0;
-    let absorbedCacheMarkers = 0;
-    let absorbedCacheTurns = 0;
+    let droppedCacheMarkers = 0;
+    let droppedCacheTurns = 0;
     let degradedToolResultParts = 0;
     let degradedToolResultTurns = 0;
     let droppedToolDefs = 0;
     let droppedToolTurns = 0;
+    let strippedSignatures = 0;
+    let strippedSignatureTurns = 0;
     const droppedToolCounts = new Map<string, SessionDroppedTool>();
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
@@ -1024,13 +1043,17 @@ export class TraceTracker {
         fixedPrefixTurns++;
         fixedPrefixInputTokens += t.finops.inputTokens;
       }
-      if (typeof t.request.absorbedCacheMarkers === 'number' && t.request.absorbedCacheMarkers > 0) {
-        absorbedCacheMarkers += t.request.absorbedCacheMarkers;
-        absorbedCacheTurns++;
+      if (typeof t.request.droppedCacheMarkers === 'number' && t.request.droppedCacheMarkers > 0) {
+        droppedCacheMarkers += t.request.droppedCacheMarkers;
+        droppedCacheTurns++;
       }
       if (typeof t.request.degradedToolResultParts === 'number' && t.request.degradedToolResultParts > 0) {
         degradedToolResultParts += t.request.degradedToolResultParts;
         degradedToolResultTurns++;
+      }
+      if (typeof t.execution.strippedSignatures === 'number' && t.execution.strippedSignatures > 0) {
+        strippedSignatures += t.execution.strippedSignatures;
+        strippedSignatureTurns++;
       }
       const droppedList = Array.isArray(t.request.droppedTools) ? t.request.droppedTools : undefined;
       const droppedCount = droppedList
@@ -1082,12 +1105,14 @@ export class TraceTracker {
       fixedPrefixBytes,
       fixedPrefixTurns,
       fixedPrefixInputTokens,
-      absorbedCacheMarkers,
-      absorbedCacheTurns,
+      droppedCacheMarkers,
+      droppedCacheTurns,
       degradedToolResultParts,
       degradedToolResultTurns,
       droppedToolDefs,
       droppedToolTurns,
+      strippedSignatures,
+      strippedSignatureTurns,
       droppedTools: [...droppedToolCounts.values()].sort(
         (a, b) =>
           b.count - a.count ||

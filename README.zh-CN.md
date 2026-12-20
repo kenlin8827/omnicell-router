@@ -51,7 +51,7 @@
 - **入站协议面** —— `POST /v1/chat/completions`、`POST /v1/messages`（Anthropic）、`POST /v1/responses`、`POST /v1/responses/compact` 与 `POST /v1/systemone`（类型化问题的 “System One” 决策线路）。
 - **出站线路** —— 三种聊天形态协议外加 Google Gemini `generateContent`；每一跳都是 `客户端协议 → 规范 IR → 供应商协议`，流式与缓冲一致处理（ADR-0033；见 [docs/design/protocol-matrix.zh-CN.md](docs/design/protocol-matrix.zh-CN.md)）。
 - **提示词完整性** —— system/developer 块合并（永不覆盖）、工具定义 / tool choice / 历史完整转换、对话中段的指令保持原位置（ADR-0051）、无法表达的参数以 `400 unsupported_parameter` 拒绝而非静默丢弃。
-- **缓存完整性** —— 各载体的缓存 token 映射、客户端缓存断点按原位置翻译或拒绝或显式吸收并记账（ADR-0052 / ADR-0053），对通用 OpenAI 兼容上游剥离外来标记。
+- **缓存完整性** —— 各载体的缓存 token 映射、客户端缓存断点按原位置翻译或拒绝或显式丢弃并记账（ADR-0052 / ADR-0053），对通用 OpenAI 兼容上游剥离外来标记。
 - **保真与恢复** —— 按方向的流式/缓冲姿态、带残留泄漏头的作用域化工具调用标记恢复（ADR-0034）、Responses 压缩透传与回读（ADR-0050），以及客户端中断向上游传播并取消拨号且不污染记账（ADR-0057）。
 - **模型目录协议面** —— `GET /v1/models`、`GET /v1/models/:model`、`GET /v1/catalog.json`（models.dev 形状，包含虚拟模型）。
 
@@ -373,7 +373,7 @@ for await (const chunk of stream) {
 
 每个经代理的响应都携带诊断头，包括：
 
-`X-OCR-Request-ID`（网关自有 id）、`X-OCR-Tier`、`X-OCR-Routing-Source`、`X-OCR-Model`、`X-OCR-Protocol`、`X-OCR-Variant`、`X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`、`X-OCR-Failover` / `-Attempts` / `-Path`、`X-OCR-In-Place-Retries`、`X-OCR-Breaker-State`、`X-OCR-Session-ID` / `-Lookup` / `-Ratchet`、`X-OCR-Latency-MS`、`X-OCR-TTFT-MS`、`X-OCR-Gen-MS`、`X-OCR-Upstream-Stream`、`X-OCR-Recovered-Tool-Calls`、`X-OCR-Tool-Markup-Leak`、`X-OCR-Systemone-Upstream`。
+`X-OCR-Request-ID`（网关自有 id）、`X-OCR-Tier`、`X-OCR-Routing-Source`、`X-OCR-Model`、`X-OCR-Protocol`、`X-OCR-Variant`、`X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`、`X-OCR-Failover` / `-Attempts` / `-Path`、`X-OCR-In-Place-Retries`、`X-OCR-Breaker-State`、`X-OCR-Session-ID` / `-Lookup` / `-Ratchet`、`X-OCR-Latency-MS`、`X-OCR-TTFT-MS`、`X-OCR-Gen-MS`、`X-OCR-Upstream-Stream`、`X-OCR-Recovered-Tool-Calls`、`X-OCR-Tool-Markup-Leak`、`X-OCR-Stripped-Signatures`、`X-OCR-Systemone-Upstream`。
 
 管理平面位于 `/api/admin/*`（启用 `webAuth` 时受控制台登录门控）；`/v1` 命名空间保持纯客户端协议：
 

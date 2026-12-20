@@ -255,15 +255,15 @@ export const SessionCard: React.FC<{
                   </span>
                 </>
               )}
-              {/* Absorbed cache markers explain the cache figures above: the
+              {/* Dropped cache markers explain the cache figures above: the
                   gateway dropped breakpoints this line caches anyway. */}
-              {s.absorbedCacheTurns > 0 && (
+              {s.droppedCacheTurns > 0 && (
                 <span
                   style={{ color: 'var(--accent-amber)' }}
-                  title={t('sessions.cacheAbsorbedTip', { count: s.absorbedCacheTurns })}
+                  title={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
                 >
                   {' · '}
-                  {t('sessions.cacheAbsorbed')} {s.absorbedCacheMarkers}
+                  {t('sessions.cacheDropped')} {s.droppedCacheMarkers}
                 </span>
               )}
               {s.degradedToolResultTurns > 0 && (
@@ -282,6 +282,15 @@ export const SessionCard: React.FC<{
                 >
                   {' · '}
                   {t('sessions.droppedTools')} {s.droppedToolDefs}
+                </span>
+              )}
+              {s.strippedSignatureTurns > 0 && (
+                <span
+                  style={{ color: 'var(--accent-amber)' }}
+                  title={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
+                >
+                  {' · '}
+                  {t('sessions.signatureStripped')} {s.strippedSignatures}
                 </span>
               )}
             </>

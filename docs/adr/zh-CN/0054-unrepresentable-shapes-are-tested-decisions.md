@@ -2,14 +2,14 @@
 
 - Status: Accepted (implemented)
 - 日期: 2026-12
-- 相关: ADR-0033（厂商中立的规范 IR）、ADR-0051（中段 system 指令）、ADR-0052（Responses 上声明的缓存断点）、ADR-0053（隐式缓存载体吸收断点）、ADR-0050（Responses 压缩保真）、`docs/design/protocol-matrix.md` §2/§4/§5/§8
+- 相关: ADR-0033（厂商中立的规范 IR）、ADR-0051（中段 system 指令）、ADR-0052（Responses 上声明的缓存断点）、ADR-0053（隐式缓存载体丢弃断点）、ADR-0050（Responses 压缩保真）、`docs/design/protocol-matrix.md` §2/§4/§5/§8
 
 ## §0 范围
 
 规范 IR 能承载的每一种形态、以及能承载它的每一条**核心**线路，结局只有两种：线路接受，
 或闸门带 code 拒绝。本记录决定的是**第二种结局**——它要变成一条已提交、被测试、有主人的
 决定，而不是一句没人回看的散文。本记录**不**决定哪些形态应当变成可移植的（那些各有自己的
-记录：ADR-0051 §7 打开 Responses 的中段槽位，ADR-0053 让隐式缓存载体吸收断点），不改任何
+记录：ADR-0051 §7 打开 Responses 的中段槽位，ADR-0053 让隐式缓存载体丢弃断点），不改任何
 编码器，不新增任何客户端可见字段，也不削弱任何一道闸门。
 
 ## §1 缺陷：一次没有主人的拒绝
@@ -54,7 +54,7 @@
 真正收到的那个 code，不是转述。
 
 **状态词汇：两个值，没有第三个。** `temporary` 是已被某份记录认领、并指定了落地步骤的能力
-缺口（「ADR-0053 决定吸收；实现是 S8」）。`permanent` 是协议本身的事实，不存在忠实的对应表达，
+缺口（「ADR-0053 决定丢弃；实现是 S8」）。`permanent` 是协议本身的事实，不存在忠实的对应表达，
 因此不能作承诺——Responses 的 `generation_stop`、Gemini 的 `tool_strict`、任何外来线路的
 `extension_part`、OpenAI 系之外的 `tool_type`。两者都不属于的行不成立：「我们还没决定」的表现
 是**没有**这条 case，绝不是一条 `misc` 状态。
@@ -114,7 +114,7 @@ tool-RESULT 形状早已给出的同一个 `tool_call_id` 拒绝。之所以不�
 
 ## §6 本记录不决定什么
 
-- 哪些被拒形态应当变成可移植。ADR-0051 §7（Responses 中段 system）与 ADR-0053（被吸收的断点）
+- 哪些被拒形态应当变成可移植。ADR-0051 §7（Responses 中段 system）与 ADR-0053（被丢弃的断点）
   已落地，`tool_result_error` 已由上方 §1 修订案退休。`audio_part` 继续**被拒**（状态 `permanent`、
   范围是模型），而这是**已决定的**答案，不是候诊室：Chat Completions 只在支持音频的端点上承载
   `input_audio`，那是关于**模型**的事实，而可编码性闸门裁决的是**协议**。一个逐模型音频档位会把
@@ -138,7 +138,7 @@ tool-RESULT 形状早已给出的同一个 `tool_call_id` 拒绝。之所以不�
 ## 顺序
 
 台账 + 普查与本记录同批落地。此后在 ADR-0050 工作窗口内，ADR-0051 §7 的 Responses 中段 system
-翻转、Responses 的 `toolResultError: 'inband'`（§1 修订案）与 ADR-0053 的吸收各自落地，并且每次
+翻转、Responses 的 `toolResultError: 'inband'`（§1 修订案）与 ADR-0053 的丢弃各自落地，并且每次
 提交在同一个 diff 里翻自己的台账行。错误分档的最后一条 `'none'` 线路随该翻转消失，也没有救援趟
 需要删除：该分档从来没有过救援趟——声明顺序扫描本来就会跳过拒绝的线路，对这个形态而言它现在
 就是全部规则。`audio_part` 是唯一因**模型域**而非协议域被拒的形态，这也是为什么关掉它需要一条新的

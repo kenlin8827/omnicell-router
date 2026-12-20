@@ -66,9 +66,9 @@ function makeConfig(chatBase: string): RouterConfig {
  * pair separates cleanly and durably.
  *
  * It used to be a cache breakpoint on a tool call. ADR-0053 changed that answer:
- * a wire that caches the stable prefix implicitly ABSORBS a marker it cannot
+ * a wire that caches the stable prefix implicitly DROPS a marker it cannot
  * place, so the marker is no longer a refusal on Gemini — pinning the old shape
- * here would pin the defect. The absorb ruling is asserted separately below.
+ * here would pin the defect. The drop ruling is asserted separately below.
  */
 const strictTool = {
   type: 'function' as const,
@@ -194,7 +194,7 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     expect(upstream.hits()).toBe(0);
   });
 
-  it('serves the FIRST member when its wire only has to ABSORB a cache marker', async () => {
+  it('serves the FIRST member when its wire only has to DROP a cache marker', async () => {
     // ADR-0053, end to end: the same cache-marked request that used to stand Gemini
     // down now reaches it. A stand-down here would cost the operator a chain member to
     // protect a breakpoint the wire satisfies implicitly — and, because the pool picks
@@ -208,7 +208,7 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     expect(result.modelUsed).toBe('gem');
     expect(upstream.hits()).toBe(1);
     const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
-    expect(trace.request.absorbedCacheMarkers).toBe(1);
+    expect(trace.request.droppedCacheMarkers).toBe(1);
   });
 
   it('counts degraded tool-result media on the trace when a text-only tool slot serves the request', async () => {

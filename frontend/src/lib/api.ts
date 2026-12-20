@@ -1211,7 +1211,7 @@ export interface TraceRecord {
     userPromptSummary: string;
     systemPromptBytes?: number;
     toolsSchemaBytes?: number;
-    absorbedCacheMarkers?: number;
+    droppedCacheMarkers?: number;
     degradedToolResultParts?: number;
     /** Portable-Chat tool definitions the served wire dropped (count + names). */
     droppedToolDefs?: number;
@@ -1284,6 +1284,10 @@ export interface TraceRecord {
     requestedEffort?: ReasoningEffort;
     actualEffort?: ReasoningEffort;
     reasoningDegraded?: boolean;
+    /** Signed reasoning / tool-call items the chat surface stripped on the
+     *  output direction (ADR-0033 amendment). Absent when nothing was stripped
+     *  or the inbound was not chat. */
+    strippedSignatures?: number;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
      *  (judge / entry / directive / model default; legacy rows from the
      *  retired retry-escalation ladder may still read 'escalation' — display
@@ -1948,13 +1952,13 @@ export interface SessionRecord {
   fixedPrefixInputTokens: number;
   /**
    * Cache breakpoints the CLIENT sent that the served wire cannot place, summed
-   * over the traces that absorbed at least one, plus how many of them there were.
-   * ADR-0053: an unplaceable marker is ABSORBED (dropped, never a 400) because the
+   * over the traces that dropped at least one, plus how many of them there were.
+   * ADR-0053: an unplaceable marker is DROPPED (never a 400) because the
    * carrier caches that prefix on its own — so this pair is the operator's only
-   * evidence that a marker went nowhere. `0`/`0` means no request absorbed any.
+   * evidence that a marker went nowhere. `0`/`0` means no request dropped any.
    */
-  absorbedCacheMarkers: number;
-  absorbedCacheTurns: number;
+  droppedCacheMarkers: number;
+  droppedCacheTurns: number;
   /**
    * Non-text `tool_result` content parts the served wire's text-only tool slot
    * replaced with a `[<kind> omitted]` placeholder, summed over the traces that
@@ -1971,6 +1975,14 @@ export interface SessionRecord {
   droppedToolDefs: number;
   droppedToolTurns: number;
   droppedTools: SessionDroppedTool[];
+  /**
+   * Signed reasoning / tool-call items the chat surface stripped on the output
+   * direction (ADR-0033 amendment), summed over the traces that stripped at
+   * least one, plus how many requests there were. `0`/`0` means nothing was
+   * stripped.
+   */
+  strippedSignatures: number;
+  strippedSignatureTurns: number;
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
   apiKeys?: CaptureKeyIdentity[];

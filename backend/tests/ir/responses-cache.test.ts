@@ -201,10 +201,10 @@ test('validates TTL on every system block', () => {
   expect(() => canonicalToResponsesPayload(ir, model)).toThrow(/TTL/i);
 });
 
-test('counts each absorbed system marker exactly once', () => {
+test('counts each dropped system marker exactly once', () => {
   const system = ['A', 'B'].map(text => ({ type: 'text', text, cache_control: ephemeral }));
   const ir = anthropicRequestToIR({ model: 'm', system, messages: [{ role: 'user', content: 'hi' }] });
-  expect(planCacheMarkers(ir, 'openai-responses').absorbed).toBe(2);
+  expect(planCacheMarkers(ir, 'openai-responses').dropped).toBe(2);
 });
 
 test('retains a breakpoint inside text-only tool output', () => {

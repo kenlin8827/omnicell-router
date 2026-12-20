@@ -5,7 +5,7 @@ export type SourceKind = 'url' | 'base64' | 'file';
 export type ResponseFormatKind = 'json_object' | 'json_schema';
 // `system_breakpoint` is the client's marker on the system prompt as a whole (Anthropic's
 // `system[].cache_control`). It rides no part and no item: a carrier either has a slot for it
-// or absorbs it, which is why it is its own kind instead of reusing `item_breakpoint`
+// or drops it, which is why it is its own kind instead of reusing `item_breakpoint`
 // (ADR-0052 / ADR-0053).
 export type CacheKind =
   | 'key' | 'retention' | 'options'
@@ -81,10 +81,10 @@ export interface ProtocolCapabilities {
    * no bytes and no position — an auto-cached, prefix-stable wire, never a wire
    * without caching. `cache` still wins where both are declared; a kind in
    * NEITHER stays a gate refusal, because the client paid for caching this wire
-   * cannot provide. The count of absorbed markers rides the trace so a silent drop
+   * cannot provide. The count of dropped markers rides the trace so a silent drop
    * never happens; see ir/cache-markers.ts.
    */
-  cacheAbsorb?: Readonly<Partial<Record<CacheKind, true>>>;
+  cacheDroppable?: Readonly<Partial<Record<CacheKind, true>>>;
   annotations: boolean;
   logprobs: boolean;
   candidates: boolean;
@@ -178,8 +178,8 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
   // precedes the conversation) and a marker ON THE SYSTEM PROMPT (`instructions` is a plain
   // string with no breakpoint slot, and the adapter folds the marked system block into it).
   // Responses caches the stable prefix automatically, so both declared boundaries are
-  // satisfied without a marker — absorbed and COUNTED, never silently dropped.
-  cacheAbsorb: { system_breakpoint: true, tool_breakpoint: true },
+  // satisfied without a marker — dropped and COUNTED, never silently discarded.
+  cacheDroppable: { system_breakpoint: true, tool_breakpoint: true },
   annotations: true,
   logprobs: true,
   candidates: false,
@@ -215,7 +215,7 @@ const ANTHROPIC: ProtocolCapabilities = {
   parallelToolCalls: true,
   allowedToolChoice: false,
   // Anthropic renders the system-prompt marker natively (`system[].cache_control`),
-  // so the breakpoint kind it rides is declared, not absorbed (ADR-0052).
+  // so the breakpoint kind it rides is declared, not dropped (ADR-0052).
   cache: { system_breakpoint: true, part_breakpoint: true, tool_breakpoint: true, item_breakpoint: true },
   annotations: true,
   logprobs: false,
@@ -252,19 +252,19 @@ const GOOGLE: ProtocolCapabilities = {
   // Gemini has no request-level marker field at all; it caches the longest stable
   // prefix implicitly and reports the hits as `cachedContentTokenCount`, which the
   // usage mapping already forwards (AGENTS.md cache-integrity gate). Every marker
-  // kind is therefore absorbed rather than refused — refusing one would cost the
+  // kind is therefore dropped rather than refused — refusing one would cost the
   // client the whole request to protect a hint the wire satisfies anyway.
   //
   // The breakpoint kinds are ONE decision: `system`/`part`/`item`/`tool` breakpoints
-  // are pure boundary hints, so absorbing a subset would make admission depend on
+  // are pure boundary hints, so dropping a subset would make admission depend on
   // WHERE the marker landed — the position-dependent refusal ADR-0051 forbids.
   //
   // A LIFETIME is not in that set. `retention` (and a per-marker `ttl`) states how long
   // the prefix stays cached, and Gemini's implicit cache has its own lifetime measured in
-  // minutes — absorbing a declared 24h window silently shortens it. Absorbing a lifetime
+  // minutes — dropping a declared 24h window silently shortens it. Dropping a lifetime
   // buys a fraction of a cached bill and risks the whole one, so it is refused (ADR-0053).
   cache: {},
-  cacheAbsorb: {
+  cacheDroppable: {
     system_breakpoint: true,
     part_breakpoint: true,
     tool_breakpoint: true,

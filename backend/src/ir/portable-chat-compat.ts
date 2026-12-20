@@ -1,5 +1,5 @@
 import { capabilitiesFor } from './capabilities.js';
-import type { CanonicalRequest, ProtocolId, ToolDef } from './types.js';
+import type { CanonicalCandidate, CanonicalRequest, CanonicalResponse, OutputItem, ProtocolId, ToolDef } from './types.js';
 
 export interface DroppedPortableChatTool {
   type: 'builtin' | 'custom';
@@ -77,4 +77,82 @@ export function droppedPortableChatTools(
     }
   }
   return dropped;
+}
+
+/**
+ * Output-direction Chat boundary (ADR-0033 amendment, northbound): a chat
+ * client can neither render nor ever replay an opaque reasoning/thinking
+ * signature or an `encrypted_content` blob — the request-direction strict gate
+ * refuses them, so the tokens are dead weight BY CONSTRUCTION on this wire.
+ * Refusing the whole turn mid-stream over them breaks an otherwise perfect
+ * answer, so the boundary strips the opaque field (text/summary keep flowing
+ * as `reasoning_content`; a signed tool call keeps its name and arguments) and
+ * the count rides the trace + `X-OCR-Stripped-Signatures` so the loss is
+ * visible, never silent. The canonical response is copied, never mutated:
+ * capture, history and same-provider replay keep the signatures intact.
+ */
+export function stripSignedOutputItemsForChat(
+  items: readonly OutputItem[],
+): { items: OutputItem[]; stripped: number } {
+  let stripped = 0;
+  let out: OutputItem[] | undefined;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    const signed =
+      (item.type === 'reasoning' && (item.signature !== undefined || item.encrypted !== undefined)) ||
+      (item.type === 'tool_call' && item.signature !== undefined);
+    if (!signed) {
+      out?.push(item);
+      continue;
+    }
+    stripped++;
+    out ??= items.slice(0, i);
+    if (item.type === 'tool_call') {
+      const { signature: _sig, ...rest } = item;
+      out.push(rest);
+      continue;
+    }
+    const { signature: _s, encrypted: _e, ...rest } = item;
+    // Nothing renderable remains: chat never emits a reasoning item as its own
+    // output part, so an opaque-only item would only re-trigger the strict gate.
+    if (rest.text !== undefined || rest.summary?.length) out.push(rest);
+  }
+  return out ? { items: out, stripped } : { items: items as OutputItem[], stripped };
+}
+
+export interface SignedResponseStrip {
+  /** Stripped copy of the response — the SAME object when nothing was stripped. */
+  response: CanonicalResponse;
+  stripped: number;
+}
+
+/** {@link stripSignedOutputItemsForChat} lifted onto a whole canonical response
+ *  (primary output AND every candidate). Shallow copies only; untouched
+ *  candidates keep their object identity. */
+export function stripSignedResponseForChat(
+  response: CanonicalResponse,
+): SignedResponseStrip {
+  const primary = stripSignedOutputItemsForChat(response.output);
+  let candidates: CanonicalCandidate[] | undefined;
+  let candidatesStripped = 0;
+  if (response.candidates?.length) {
+    candidatesStripped = response.candidates.reduce(
+      (n, c) => n + stripSignedOutputItemsForChat(c.output).stripped, 0);
+    if (candidatesStripped > 0) {
+      candidates = response.candidates.map((c) => {
+        const a = stripSignedOutputItemsForChat(c.output);
+        return a.stripped > 0 ? { ...c, output: a.items } : c;
+      });
+    }
+  }
+  const stripped = primary.stripped + candidatesStripped;
+  if (stripped === 0) return { response, stripped };
+  return {
+    response: {
+      ...response,
+      output: primary.items,
+      ...(candidates ? { candidates } : {}),
+    },
+    stripped,
+  };
 }
