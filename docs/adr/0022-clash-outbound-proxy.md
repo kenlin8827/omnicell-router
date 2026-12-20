@@ -977,6 +977,28 @@ set — that shape predates `mode` and still asks for the core.
 > clear everywhere (`sysClearBtn` / `sysClearBar*` / `gpModeTunErrClear`), and
 > the TUN precondition error code is `system-proxy-clear-failed`.
 
+> **Amendment (2026-12) — ONE teardown path: `/api/admin/proxy/global/exit`.**
+> The separate `disable` and `reset` endpoints are folded into a single
+> `POST /api/admin/proxy/global/exit` taking `{ deep?: boolean }`. Plain exit
+> keeps the snapshot-gated semantics above (stop TUN capture, clear the OS
+> proxy OCR owns, no-op without a snapshot). `deep: true` is the explicit
+> operator reset for Windows proxy settings: it removes user/machine
+> `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `FTP_PROXY` / `NO_PROXY`
+> environment variables, the WinINET system proxy, and the WinHTTP proxy —
+> including values OCR never wrote — and is refused with
+> `unsupported-platform` on any other platform. Deep cleanup runs BEFORE the
+> snapshot exit so its WinINET probe still observes and reports the proxy it is
+> about to clear; the response carries `cleanup: { cleared, skipped, failed }`
+> only when `deep` was requested. The console exposes ONE header teardown
+> action: while OCR owns capture it is the danger "Clear proxy" button whose
+> confirm dialog offers the deep-cleanup checkbox (Windows only, default off);
+> with no capture on Windows it becomes the standard "Reset proxy settings"
+> action behind a plain confirm; with no capture elsewhere no button is
+> shown. Console vocabulary follows industry convention (`gpExit*` /
+> `gpCleanup*` keys: active exit is "Clear proxy", idle reset is "Reset proxy
+> settings"). "Reset" here means resetting the OS/env proxy configuration to
+> direct — never replaying the pre-OCR snapshot.
+
 > **Amendment — the mixed port is sealed.** The generated mihomo config carries
 > an `authentication` entry derived from the persisted `controllerSecret`
 > (`ocr:` plus a SHA-256 digest of the secret with a fixed domain separator), so

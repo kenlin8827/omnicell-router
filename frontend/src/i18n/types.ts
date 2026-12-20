@@ -4025,6 +4025,19 @@ hiddenBadge: string;
     gpProbeEgressBlockedNoEndpoint: string;
     gpProbeEgressBlockedDirect: string;
     gpProbeEgressBlockedUpstream: string;
+    /** Global Proxy page: unified exit action (optional deep cleanup on Windows). */
+    gpExitTitle: string;
+    gpExitDesc: string;
+    gpExitDeepOption: string;
+    gpExitDone: string;
+    gpExitFailed: string;
+    /** Global Proxy page: Windows-only machine-wide leftover cleanup. */
+    gpCleanupBtn: string;
+    gpCleanupTitle: string;
+    gpCleanupDesc: string;
+    gpCleanupDone: string;
+    gpCleanupNone: string;
+    gpCleanupPartial: string;
     /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
      *  the state vocabulary without its own "system proxy" prefix. */
     autoHint: string;

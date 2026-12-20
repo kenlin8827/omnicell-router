@@ -112,6 +112,34 @@ describe('/api/admin/proxy/global single ingress target', () => {
     await app.close();
   });
 
+  it('exits through the single endpoint without claiming cleanup on a plain exit', async () => {
+    const cfg = loadConfig();
+    cfg.host = '127.0.0.1';
+    cfg.webAuth = { enabled: false };
+    const { app } = createServer(cfg);
+    const res = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/exit', payload: {} });
+    assert.equal(res.statusCode, 200);
+    const body = res.json() as Record<string, any>;
+    assert.equal('cleanup' in body, false);
+    assert.equal(typeof body.state, 'string');
+    const retiredDisable = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/disable', payload: {} });
+    assert.equal(retiredDisable.statusCode, 404);
+    const retiredReset = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/reset', payload: {} });
+    assert.equal(retiredReset.statusCode, 404);
+    await app.close();
+  });
+
+  it('refuses deep cleanup on non-Windows platforms', { skip: process.platform === 'win32' }, async () => {
+    const cfg = loadConfig();
+    cfg.host = '127.0.0.1';
+    cfg.webAuth = { enabled: false };
+    const { app } = createServer(cfg);
+    const res = await app.inject({ method: 'POST', url: '/api/admin/proxy/global/exit', payload: { deep: true } });
+    assert.equal(res.statusCode, 400);
+    assert.equal(res.json().code, 'unsupported-platform');
+    await app.close();
+  });
+
   it('advertises TUN mode from availability and reports its concrete refusal reason', async () => {
     saveConfig({ ingressProxy: { enabled: true } });
     setIngressProxyStatus({ running: true, port: loadConfig().ingressProxy?.port ?? 4555 });

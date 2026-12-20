@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 
 const getGlobalProxy = vi.fn();
 const enableGlobalProxy = vi.fn();
-const disableGlobalProxy = vi.fn();
+const exitGlobalProxy = vi.fn();
 const installTunRuntime = vi.fn();
 const cancelMihomoTransfer = vi.fn();
 const probeProxyPath = vi.fn();
@@ -13,7 +13,7 @@ vi.mock('../../lib/api', () => ({
   api: {
     getGlobalProxy: (...a: unknown[]) => getGlobalProxy(...a),
     enableGlobalProxy: (...a: unknown[]) => enableGlobalProxy(...a),
-    disableGlobalProxy: (...a: unknown[]) => disableGlobalProxy(...a),
+    exitGlobalProxy: (...a: unknown[]) => exitGlobalProxy(...a),
     installTunRuntime: (...a: unknown[]) => installTunRuntime(...a),
     cancelMihomoTransfer: (...a: unknown[]) => cancelMihomoTransfer(...a),
     probeProxyPath: (...a: unknown[]) => probeProxyPath(...a),
@@ -27,6 +27,7 @@ vi.mock('../../lib/clipboard', () => ({
 import { GlobalProxyPage } from './GlobalProxyPage';
 import { I18nProvider } from '../../i18n/I18nContext';
 import { ToastProvider } from '../../components/ToastProvider';
+import { ConfirmProvider } from '../../components/ConfirmProvider';
 
 const INGRESS = { port: 4555, enabled: true, running: true };
 const PAC_URL = 'http://127.0.0.1:3000/proxy.pac';
@@ -43,12 +44,21 @@ const status = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** Confirm the open dialog: its button repeats the object-named action label,
+ *  so pick the last match (the dialog renders after the header). */
+const clickConfirm = (name: RegExp) => {
+  const buttons = screen.getAllByRole('button', { name });
+  fireEvent.click(buttons[buttons.length - 1]);
+};
+
 const renderPage = () =>
   render(
     <MemoryRouter>
       <I18nProvider>
         <ToastProvider>
-          <GlobalProxyPage />
+          <ConfirmProvider>
+            <GlobalProxyPage />
+          </ConfirmProvider>
         </ToastProvider>
       </I18nProvider>
     </MemoryRouter>,
@@ -58,7 +68,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
   beforeEach(() => {
     getGlobalProxy.mockReset();
     enableGlobalProxy.mockReset();
-    disableGlobalProxy.mockReset();
+    exitGlobalProxy.mockReset();
     installTunRuntime.mockReset();
     cancelMihomoTransfer.mockReset();
     probeProxyPath.mockReset();
@@ -190,7 +200,13 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
       availableModes: ['system-proxy', 'tun'],
       tun: { available: true, active: true, configured: true, ingressPort: 4555, directPort: 4666 },
     }));
-    disableGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));
+    exitGlobalProxy.mockResolvedValue(status({
+      mode: 'tun',
+      state: 'off',
+      currentServer: undefined,
+      availableModes: ['system-proxy', 'tun'],
+      tun: { available: true, active: false, configured: false, ingressPort: 4555, directPort: 4666 },
+    }));
     renderPage();
 
     expect(await screen.findByText('127.0.0.1:4666')).toBeTruthy();
@@ -199,7 +215,9 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     // The only exit action while active must never be a quiet ghost button.
     expect(clear.className).toContain('btn-danger');
     fireEvent.click(clear);
-    await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText('Exit Global Proxy?')).toBeTruthy();
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledWith(false));
   });
 
   it('flags a stale TUN marker and offers clear', async () => {
@@ -210,12 +228,15 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
       availableModes: ['system-proxy', 'tun'],
       tun: { available: true, active: false, configured: true, ingressPort: 4555, directPort: 4666 },
     }));
+    exitGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));
     renderPage();
 
     expect(await screen.findByText(/A TUN ownership marker exists, but capture is not active/i)).toBeTruthy();
     expect(screen.getAllByText('TUN not active').length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: /clear proxy/i }));
-    await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
+    await screen.findByText('Exit Global Proxy?');
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
   it('localizes a concrete TUN activation failure code', async () => {
@@ -235,7 +256,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
 
   it('offers clear when the snapshot is stale', async () => {
     getGlobalProxy.mockResolvedValue(status({ state: 'stale', currentServer: '127.0.0.1:7890' }));
-    disableGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));
+    exitGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));
     const { container } = renderPage();
 
     expect(await screen.findByText(/no longer points at OCR/i)).toBeTruthy();
@@ -244,7 +265,9 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     const clear = screen.getByRole('button', { name: /clear proxy/i });
     expect(clear.className).toContain('btn-danger');
     fireEvent.click(clear);
-    await waitFor(() => expect(disableGlobalProxy).toHaveBeenCalledTimes(1));
+    await screen.findByText('Exit Global Proxy?');
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledTimes(1));
   });
 
   it('gates enabling on the ingress proxy being enabled and running', async () => {
@@ -463,6 +486,99 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(screen.queryByText('DNS')).toBeNull();
     expect(screen.queryByText('Ingress rule')).toBeNull();
     expect(screen.queryByText('Egress')).toBeNull();
+  });
+
+  it('shows one teardown button: clear while captured, reset proxy settings only on Windows when idle', async () => {
+    getGlobalProxy.mockResolvedValue(status({ platform: 'linux', state: 'on' }));
+    const linuxActive = renderPage();
+    expect(await screen.findByRole('button', { name: /clear proxy/i })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /reset proxy settings/i })).toBeNull();
+    linuxActive.unmount();
+
+    getGlobalProxy.mockResolvedValue(status({ platform: 'linux', state: 'off', currentServer: null }));
+    const linuxIdle = renderPage();
+    expect(await screen.findByText('Capture mode')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /clear proxy/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /reset proxy settings/i })).toBeNull();
+    linuxIdle.unmount();
+
+    getGlobalProxy.mockResolvedValue(status({ platform: 'win32', state: 'off', currentServer: null }));
+    renderPage();
+    expect(await screen.findByRole('button', { name: /reset proxy settings/i })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /clear proxy/i })).toBeNull();
+  });
+
+  it('confirms a plain Windows exit without resetting machine proxy settings', async () => {
+    getGlobalProxy.mockResolvedValue(status({ platform: 'win32' }));
+    exitGlobalProxy.mockResolvedValue(status({ platform: 'win32', state: 'off', currentServer: null }));
+    renderPage();
+
+    const clear = await screen.findByRole('button', { name: /clear proxy/i });
+    fireEvent.click(clear);
+    expect(await screen.findByText('Exit Global Proxy?')).toBeTruthy();
+    const deep = screen.getByRole('checkbox', { name: /also reset proxy settings/i }) as HTMLInputElement;
+    expect(deep.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('Exit Global Proxy?')).toBeNull());
+    expect(exitGlobalProxy).not.toHaveBeenCalled();
+
+    fireEvent.click(clear);
+    await screen.findByText('Exit Global Proxy?');
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledWith(false));
+    expect(await screen.findByText('Exited Global Proxy')).toBeTruthy();
+  });
+
+  it('lets a Windows exit opt into resetting machine proxy settings from the confirmation dialog', async () => {
+    getGlobalProxy.mockResolvedValue(status({ platform: 'win32' }));
+    exitGlobalProxy.mockResolvedValue({
+      ...status({ platform: 'win32', state: 'off', currentServer: null }),
+      cleanup: { cleared: ['User HTTP_PROXY', 'WinINET'], skipped: [], failed: [] },
+    });
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /clear proxy/i }));
+    await screen.findByText('Exit Global Proxy?');
+    fireEvent.click(screen.getByRole('checkbox', { name: /also reset proxy settings/i }));
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledWith(true));
+    expect(await screen.findByText('Reset 2 proxy setting(s)')).toBeTruthy();
+  });
+
+  it('exits capture without the deep cleanup option outside Windows', async () => {
+    getGlobalProxy.mockResolvedValue(status({ platform: 'linux', state: 'on' }));
+    exitGlobalProxy.mockResolvedValue(status({ platform: 'linux', state: 'off', currentServer: null }));
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /clear proxy/i }));
+    expect(await screen.findByText('Exit Global Proxy?')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledWith(false));
+    expect(await screen.findByText('Exited Global Proxy')).toBeTruthy();
+  });
+
+  it('resets proxy settings on Windows when OCR owns no capture, after confirmation', async () => {
+    getGlobalProxy.mockResolvedValue(status({ platform: 'win32', state: 'external', currentServer: '127.0.0.1:7890' }));
+    exitGlobalProxy.mockResolvedValue({
+      ...status({ platform: 'win32', state: 'off', currentServer: null }),
+      cleanup: { cleared: ['WinINET'], skipped: ['Machine HTTP_PROXY'], failed: [] },
+    });
+    renderPage();
+
+    const cleanup = await screen.findByRole('button', { name: /reset proxy settings/i });
+    fireEvent.click(cleanup);
+    expect(await screen.findByText('Reset proxy settings?')).toBeTruthy();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByText('Reset proxy settings?')).toBeNull());
+    expect(exitGlobalProxy).not.toHaveBeenCalled();
+
+    fireEvent.click(cleanup);
+    await screen.findByText('Reset proxy settings?');
+    clickConfirm(/reset proxy settings/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledWith(true));
+    expect(await screen.findByText('Reset 1; 1 could not be reset (administrator rights may be required)')).toBeTruthy();
   });
 
   it('shows the invalid-URL message when the probe rejects input', async () => {

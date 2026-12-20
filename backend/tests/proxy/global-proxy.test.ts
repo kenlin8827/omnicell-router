@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeProxyServer, planGlobalProxyAction, osProxyBypasses, winProxyServerString } from '../../src/ingress-proxy/global-proxy.js';
+import { normalizeProxyServer, planGlobalProxyAction, osProxyBypasses, winProxyServerString, parseEnvProxyCleanup } from '../../src/ingress-proxy/global-proxy.js';
 import { mihomoDirectSocksEndpoint, mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 
 /**
@@ -113,5 +113,27 @@ describe('global proxy SOCKS5 wiring', () => {
     assert.equal(socks.origin, 'socks5://127.0.0.1:4666');
     // No secret -> bare loopback URL (never a broken credential pair).
     assert.equal(mihomoDirectSocksEndpoint(4666, '').url, 'socks5://127.0.0.1:4666');
+  });
+});
+
+describe('machine-wide proxy reset env cleanup parser', () => {
+  it('groups removed, skipped and failed env names by scope', () => {
+    const out = parseEnvProxyCleanup([
+      'removed|User|HTTP_PROXY',
+      'removed|User|HTTPS_PROXY',
+      'skipped|Machine|ALL_PROXY',
+      'failed|User|NO_PROXY',
+      '',
+      'garbage',
+      'removed|User',
+    ].join('\r\n'));
+    assert.deepEqual(out.cleared, ['User HTTP_PROXY', 'User HTTPS_PROXY']);
+    assert.deepEqual(out.skipped, ['Machine ALL_PROXY']);
+    assert.deepEqual(out.failed, ['User NO_PROXY']);
+  });
+
+  it('returns empty buckets for empty output', () => {
+    const out = parseEnvProxyCleanup('');
+    assert.deepEqual(out, { cleared: [], skipped: [], failed: [] });
   });
 });
