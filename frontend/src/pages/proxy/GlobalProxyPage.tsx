@@ -14,9 +14,9 @@
  * Both modes feed ONE OCR target: the ingress proxy. The outbound core's mixed
  * port is never exposed as a proxy target.
  */
-import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square, Route, Terminal } from 'lucide-react';
+import { MonitorCog, Network, Eraser, ArrowRight, Link2, Copy, AlertTriangle, Download, Loader2, Square, Route, Terminal, ChevronDown, ChevronRight } from 'lucide-react';
 import { Combobox } from '../../components/Combobox';
 import { CodePre } from '../../components/CodePre';
 import { ENV_SHELLS, setSnippet, clearSnippet, type EnvShell } from '../../lib/proxy-snippets';
@@ -117,6 +117,79 @@ const MetaRow: React.FC<{ label: string; children: React.ReactNode }> = ({ label
   </div>
 );
 
+// Color the small subset emitted by the gateway, not arbitrary JavaScript.
+const renderPacScript = (text: string): React.ReactNode => {
+  const parts: React.ReactNode[] = [];
+  let end = 0;
+  for (const match of text.matchAll(/(\/\/[^\r\n]*)|('(?:\\[^\r\n]|[^'\\\r\n])*'|"(?:\\[^\r\n]|[^"\\\r\n])*")|\b(?:function|if|return)\b/g)) {
+    const [token, comment, string] = match;
+    const start = match.index;
+    const kind = comment ? 'comment' : string ? 'value' : 'keyword';
+    parts.push(text.slice(end, start), <span key={start} className={`code-pre-token-${kind}`}>{token}</span>);
+    end = start + token.length;
+  }
+  parts.push(text.slice(end));
+  return parts;
+};
+
+// These are the generated proxy environment commands, not a general shell grammar.
+const renderShellLine = (line: string): React.ReactNode => {
+  const match = /^(?:(export |set |unset |Remove-Item ))?((?:\$env:|Env:)?[A-Z_][A-Z_0-9]*)(?:(=)(.*)|( -ErrorAction )(\S+))?(\r?)$/.exec(line);
+  if (!match) return line;
+  const [, command, variable, equals, value, option, argument, ending] = match;
+  return (
+    <>
+      {command && <span className="code-pre-token-keyword">{command}</span>}
+      <span className="code-pre-token-variable">{variable}</span>
+      {equals}
+      {option && <span className="code-pre-token-keyword">{option}</span>}
+      {(value || argument) && <span className="code-pre-token-value">{value || argument}</span>}
+      {ending}
+    </>
+  );
+};
+
+const PacScriptPreview: React.FC = () => {
+  const { t } = useI18n();
+  const [script, setScript] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    // The console proxies this gateway route in dev, too. The copyable PAC URL
+    // is for external clients and can have a different origin from the console.
+    fetch('/proxy.pac', { signal: controller.signal })
+      .then(response => {
+        if (!response.ok) throw new Error(String(response.status));
+        return response.text();
+      })
+      .then(text => {
+        if (!controller.signal.aborted) setScript(text.trim() ? text : '');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setScript('');
+      });
+    return () => controller.abort();
+  }, []);
+
+  if (!script) {
+    return (
+      <div role="status" style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+        {t(script === null ? 'common.loading' : 'proxy.pacPreviewUnavailable')}
+      </div>
+    );
+  }
+  return (
+    <div
+      role="region"
+      aria-label={t('proxy.pacPreview')}
+      tabIndex={0}
+      style={{ maxHeight: 'min(260px, 40vh)', overflow: 'auto' }}
+    >
+      <CodePre flush text={script} renderText={renderPacScript} />
+    </div>
+  );
+};
+
 export const GlobalProxyPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
@@ -125,6 +198,8 @@ export const GlobalProxyPage: React.FC = () => {
   const [selectedMode, setSelectedMode] = useState<GlobalProxyMode | null>(null);
   const [busy, setBusy] = useState<'apply' | 'exit' | null>(null);
   const [pacOpen, setPacOpen] = useState(false);
+  const [pacPreviewOpen, setPacPreviewOpen] = useState(false);
+  const pacPreviewId = useId();
   const [shellGuideOpen, setShellGuideOpen] = useState(false);
   const [shell, setShell] = useState<EnvShell>('sh');
   const [probeOpen, setProbeOpen] = useState(false);
@@ -143,7 +218,6 @@ export const GlobalProxyPage: React.FC = () => {
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const [pacPreview, setPacPreview] = useState<string | null>(null);
   const pacUrl = gp?.pacUrl ?? '';
   const tunEntry = transfers[TUN_TRANSFER_ID];
   const tunRun = tunEntry && (tunEntry.phase === 'active' || tunEntry.phase === 'paused')
@@ -164,18 +238,9 @@ export const GlobalProxyPage: React.FC = () => {
     if (await copyToClipboard(pacUrl)) toast.success(t('common.copied'));
     else toast.error(t('common.failed'));
   };
-  /** The dialog shows the script the URL serves, so the operator can confirm the
-   * port it points at and the DIRECT rules before pasting it anywhere. Fetched
-   * once per open from the SAME endpoint a client would read (`/proxy.pac`,
-   * generated from the live config), so preview and what a browser gets agree.
-   */
   const openPacDialog = () => {
-    setPacPreview(null);
+    setPacPreviewOpen(false);
     setPacOpen(true);
-    fetch(pacUrl)
-      .then(r => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-      .then(setPacPreview)
-      .catch(() => setPacPreview(''));
   };
 
 
@@ -760,12 +825,25 @@ export const GlobalProxyPage: React.FC = () => {
             footerRight={
               <button className="btn btn-primary" onClick={() => void copyPac()}>
                 <Copy size={13} />
-                <span>{t('common.copy')}</span>
+                <span>{t('proxy.pacCopyUrl')}</span>
               </button>
             }
           >
-            <input className="input" readOnly value={pacUrl} style={{ fontFamily: 'var(--font-mono)' }} onFocus={e => e.currentTarget.select()} />
-            {pacPreview !== null && <CodePre flush text={pacPreview || t('proxy.pacPreviewUnavailable')} />}
+            <input className="input" aria-label={t('proxy.pacLabel')} readOnly value={pacUrl} style={{ fontFamily: 'var(--font-mono)' }} onFocus={e => e.currentTarget.select()} />
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-expanded={pacPreviewOpen}
+              aria-controls={pacPreviewId}
+              onClick={() => setPacPreviewOpen(open => !open)}
+              style={{ alignSelf: 'flex-start' }}
+            >
+              {pacPreviewOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+              <span>{t('proxy.pacPreview')}</span>
+            </button>
+            <div id={pacPreviewId} hidden={!pacPreviewOpen}>
+              {pacPreviewOpen && <PacScriptPreview />}
+            </div>
           </Dialog>
         )}
         {shellGuideOpen && (
@@ -786,14 +864,14 @@ export const GlobalProxyPage: React.FC = () => {
               <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
                 {t('proxyLog.shellGuideSetLabel')}
               </div>
-              <CodePre flush text={setSnippet(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${gp.ingress?.socksPort ?? port}`, gp?.caPath)[shell]} prompt={shell === 'PowerShell' ? 'PS>' : '$'} />
+              <CodePre flush text={setSnippet(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${gp.ingress?.socksPort ?? port}`, gp?.caPath)[shell]} prompt={shell === 'PowerShell' ? 'PS>' : '$'} renderText={renderShellLine} />
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
                 {t('ingressProxy.socksEnvNote')}
               </div>
               <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
                 {t('proxyLog.shellGuideClearLabel')}
               </div>
-              <CodePre flush text={clearSnippet(shell)} prompt={shell === 'PowerShell' ? 'PS>' : '$'} />
+              <CodePre flush text={clearSnippet(shell)} prompt={shell === 'PowerShell' ? 'PS>' : '$'} renderText={renderShellLine} />
             </div>
           </Dialog>
         )}

@@ -93,6 +93,7 @@ const DENSE_PANEL_WIDTH = 340;
 type ComboboxBaseProps = {
   options: ComboboxOption[];
   placeholder?: string;
+  ariaLabel?: string;
   style?: React.CSSProperties;
   /** Show a clear (×) affordance when a non-empty value is selected; clearing calls onChange(''). */
   clearable?: boolean;
@@ -372,7 +373,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
         aria-expanded={open}
         aria-haspopup="listbox"
         aria-invalid={invalid || undefined}
-        aria-label={multiple && values.length > 0 ? t('combobox.selectedCount', { n: values.length }) : undefined}
+        aria-label={props.ariaLabel ?? (multiple && values.length > 0 ? t('combobox.selectedCount', { n: values.length }) : undefined)}
         data-tip={hideTips ? undefined : triggerTip}
         disabled={disabled}
         onClick={() => { if (disabled) return; (open ? close() : openPanel()); }}

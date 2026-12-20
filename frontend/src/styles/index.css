@@ -180,6 +180,13 @@ code, pre, kbd, samp {
   font-family: var(--font-mono);
 }
 
+/* Match the console accent for commands and blend secondary hues toward the
+   terminal foreground so neither scheme needs a separate syntax palette. */
+.code-pre-token-keyword { color: var(--accent); }
+.code-pre-token-variable { color: color-mix(in srgb, var(--accent-blue) 70%, var(--text-main)); }
+.code-pre-token-value { color: color-mix(in srgb, var(--accent-amber) 60%, var(--text-main)); }
+.code-pre-token-comment { color: var(--text-muted); }
+
 body {
   background-color: var(--bg);
   background-image: var(--bg-gradient);
