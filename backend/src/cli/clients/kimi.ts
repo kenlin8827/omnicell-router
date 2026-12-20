@@ -34,9 +34,9 @@ import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
  * safety net.
  */
 export class KimiClientAdapter implements ClientAdapter {
-  name = 'kimi' as const; // wire identity — stable across renames; the PRODUCT is Kimi Code CLI (Moonshot).
+  name = 'kimi' as const; // wire identity — stable across renames; the PRODUCT is Kimi Code (Moonshot).
   hookKind = 'config' as const;
-  displayName = 'Kimi Code CLI';
+  displayName = 'Kimi Code';
 
   /**
    * Compatibility floor = the kimi-code changelog floor (0.2.0, 2026-05-26):
@@ -48,7 +48,7 @@ export class KimiClientAdapter implements ClientAdapter {
    */
   minVersion = '0.2.0';
   versionCmd = ['kimi', '--version'];
-  /** Kimi Code CLI's published releases — NOT the archived `kimi-cli` lineage
+  /** Kimi Code's published releases — NOT the archived `kimi-cli` lineage
    *  (a different product on a different version scheme). */
   updateSource = { kind: 'npm', package: '@moonshot-ai/kimi-code' } as const;
   /** Provider table id this adapter owns inside `[providers]` — the full
