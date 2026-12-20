@@ -1,0 +1,115 @@
+.egress-patterns,
+.egress-patterns__stack,
+.egress-patterns__step,
+.egress-patterns__status,
+.egress-patterns__field {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.egress-patterns {
+  align-content: stretch;
+}
+
+.egress-patterns > .card {
+  min-height: 0;
+}
+
+.egress-patterns__stack {
+  max-width: 720px;
+}
+
+.egress-patterns__row,
+.egress-patterns__heading,
+.egress-patterns__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.egress-patterns__row {
+  justify-content: space-between;
+}
+
+.egress-patterns h2,
+.egress-patterns__heading h3 {
+  margin: 0;
+}
+
+.egress-patterns__heading h3 {
+  font-size: var(--text-sm);
+  font-weight: var(--font-bold);
+}
+
+.egress-patterns__step {
+  min-height: 112px;
+  padding: 14px 0 2px;
+  border-top: 1px solid var(--divider);
+}
+
+.egress-patterns__status {
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+}
+
+.egress-patterns__index {
+  display: inline-grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border-radius: 50%;
+  border: 1px solid var(--divider);
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+}
+
+.egress-patterns__note {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  overflow-wrap: anywhere;
+}
+
+.egress-patterns__warning {
+  color: var(--accent-amber);
+}
+
+.egress-patterns__fallback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+}
+
+.egress-patterns__fallback svg {
+  flex-shrink: 0;
+}
+
+.egress-patterns__status code,
+.egress-patterns__rules code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.egress-patterns__rules {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.egress-patterns__rules li {
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--divider);
+}

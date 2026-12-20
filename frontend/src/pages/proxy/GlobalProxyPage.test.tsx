@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const getGlobalProxy = vi.fn();
@@ -25,9 +25,16 @@ vi.mock('../../lib/clipboard', () => ({
 }));
 
 import { GlobalProxyPage } from './GlobalProxyPage';
+import { copyToClipboard } from '../../lib/clipboard';
+import { clearSnippet, setSnippet } from '../../lib/proxy-snippets';
 import { I18nProvider } from '../../i18n/I18nContext';
 import { ToastProvider } from '../../components/ToastProvider';
 import { ConfirmProvider } from '../../components/ConfirmProvider';
+
+// jsdom does not implement the option scrolling used by Combobox.
+if (typeof Element.prototype.scrollIntoView !== 'function') {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), writable: true, configurable: true });
+}
 
 const INGRESS = { port: 4555, enabled: true, running: true };
 const PAC_URL = 'http://127.0.0.1:3000/proxy.pac';
@@ -72,7 +79,10 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     installTunRuntime.mockReset();
     cancelMihomoTransfer.mockReset();
     probeProxyPath.mockReset();
+    vi.mocked(copyToClipboard).mockClear();
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it('offers both capture modes and serves the PAC URL from the page', async () => {
     getGlobalProxy.mockResolvedValue(status());
@@ -86,6 +96,84 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
 
     const input = await screen.findByDisplayValue(PAC_URL);
     expect(input).toBeTruthy();
+  });
+
+  it('fetches PAC only when expanded and highlights it without changing the text', async () => {
+    const comment = '// return <script>preview</script>';
+    const literal = '"DIRECT // literal"';
+    const script = `${comment}\nfunction FindProxyForURL() { return ${literal}; }\n`;
+    const fetchPac = vi.fn(async () => new Response(script));
+    vi.stubGlobal('fetch', fetchPac);
+    getGlobalProxy.mockResolvedValue(status());
+    renderPage();
+
+    const show = await screen.findByRole('button', { name: /show pac url/i });
+    fireEvent.click(show);
+    const toggle = screen.getByRole('button', { name: /preview pac content/i });
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(fetchPac).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(fetchPac).toHaveBeenCalledExactlyOnceWith('/proxy.pac', { signal: expect.any(AbortSignal) });
+    expect(screen.getByRole('status')).toBeTruthy();
+    const preview = await screen.findByRole('region', { name: /preview pac content/i });
+    expect(preview.querySelector('pre')?.textContent).toBe(script);
+    expect(preview.querySelector('.code-pre-token-comment')?.textContent).toBe(comment);
+    expect(preview.querySelector('.code-pre-token-value')?.textContent).toBe(literal);
+    expect(Array.from(preview.querySelectorAll('.code-pre-token-keyword'), token => token.textContent)).toEqual(['function', 'return']);
+    expect(preview.querySelector('script')).toBeNull();
+    fireEvent.click(within(preview).getByRole('button', { name: 'Copy' }));
+    expect(copyToClipboard).toHaveBeenCalledWith(script);
+
+    fireEvent.click(toggle);
+    expect(screen.queryByRole('region', { name: /preview pac content/i })).toBeNull();
+    fireEvent.click(toggle);
+    await screen.findByRole('region', { name: /preview pac content/i });
+    fireEvent.click(screen.getByRole('button', { name: /^close$/i }));
+    fireEvent.click(show);
+    expect(screen.getByRole('button', { name: /preview pac content/i }).getAttribute('aria-expanded')).toBe('false');
+    expect(fetchPac).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps copying the PAC URL available when the preview fails', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 503 })));
+    getGlobalProxy.mockResolvedValue(status());
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('button', { name: /show pac url/i }));
+    fireEvent.click(screen.getByRole('button', { name: /preview pac content/i }));
+    expect(await screen.findByText(/could not load pac content/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy URL' }));
+    expect(copyToClipboard).toHaveBeenCalledWith(PAC_URL);
+  });
+
+  it.each([
+    { shell: 'sh', setVariable: 'HTTP_PROXY', clearVariable: 'HTTP_PROXY', clearCommand: 'unset' },
+    { shell: 'cmd', setVariable: 'HTTP_PROXY', clearVariable: 'HTTP_PROXY', clearCommand: 'set' },
+    { shell: 'PowerShell', setVariable: '$env:HTTP_PROXY', clearVariable: 'Env:HTTP_PROXY', clearCommand: 'Remove-Item' },
+  ] as const)('highlights $shell snippets and copies them without prompt glyphs', async ({ shell, setVariable, clearVariable, clearCommand }) => {
+    getGlobalProxy.mockResolvedValue(status());
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Shell env guide' }));
+    if (shell !== 'sh') {
+      fireEvent.click(screen.getByRole('combobox'));
+      fireEvent.click(await screen.findByRole('option', { name: shell }));
+    }
+
+    const server = 'http://127.0.0.1:4555';
+    const [setCopy, clearCopy] = screen.getAllByRole('button', { name: /^copy$/i });
+    const setBlock = within(setCopy.parentElement!);
+    const clearBlock = within(clearCopy.parentElement!);
+    expect(setBlock.getByText(setVariable).classList.contains('code-pre-token-variable')).toBe(true);
+    expect(setBlock.getAllByText(shell === 'PowerShell' ? `'${server}'` : server)[0].classList.contains('code-pre-token-value')).toBe(true);
+    expect(clearBlock.getByText(clearVariable).classList.contains('code-pre-token-variable')).toBe(true);
+    expect(clearBlock.getAllByText(clearCommand)[0].classList.contains('code-pre-token-keyword')).toBe(true);
+
+    fireEvent.click(setCopy);
+    fireEvent.click(clearCopy);
+    expect(copyToClipboard).toHaveBeenNthCalledWith(1, setSnippet(server, 'socks5h://127.0.0.1:4555')[shell]);
+    expect(copyToClipboard).toHaveBeenNthCalledWith(2, clearSnippet(shell));
   });
 
   it('shows the concrete TUN unavailable reason instead of the old placeholder', async () => {

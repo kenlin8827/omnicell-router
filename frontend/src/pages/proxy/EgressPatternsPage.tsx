@@ -1,236 +1,296 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Send, Info, ListFilter, Save, ShieldAlert } from 'lucide-react';
-import { api, opencodeApi } from '../../lib/api';
+import { ArrowDown, ArrowUpRight, ListFilter, Pencil, Plus, Save } from 'lucide-react';
+import { api, opencodeApi, type OpenCodeModelView } from '../../lib/api';
+import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_MIXED_PORT } from '../../lib/defaults';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
-import { InfoTip } from '../../components/InfoTip';
+import { Combobox } from '../../components/Combobox';
+import { Dialog } from '../../components/Dialog';
 import { PatternListEditor } from '../../components/PatternListEditor';
+import './egress-patterns.css';
 
-/**
- * The MODEL-side half of the outbound proxy config: `proxy.includes` /
- * `proxy.excludes` — the globs that decide which providers/models route through
- * the outbound proxy. The capability itself (enable switch, manual URL / mihomo
- * endpoint, core management) lives on the Outbound Proxy page under the Proxy
- * Management group; this page is the reference side that sits next to the
- * model vocabulary it matches (ADR-0022 include/exclude semantics).
- */
+// This page owns only the model-side rules. Endpoint controls live on Outbound Proxy.
+const GROUPS = ['excludes', 'includes'] as const;
+type RuleGroup = typeof GROUPS[number];
+type Rules = Record<RuleGroup, string[]>;
 
-type ProxyMode = 'manual' | 'mihomo';
-
-/** Read-only view of the endpoint this page's patterns route through. */
-interface EndpointSnapshot {
-  enabled: boolean;
-  mode: ProxyMode;
+type ProxySection = Partial<Rules> & {
+  enabled?: boolean;
+  mode?: 'manual' | 'mihomo';
   url?: string;
-  mixedPort?: number;
+  mihomo?: { mixedPort?: number; controllerPort?: number };
+};
+
+type SavedPolicy = {
+  enabled: boolean;
+  endpoint?: string;
+  rules: Rules;
+};
+
+type EditorTarget = { group: RuleGroup; intent: 'add' | 'edit' };
+
+const GROUP_TEXT = {
+  excludes: { title: 'proxyPatterns.directTitle', add: 'proxyPatterns.addDirect', empty: 'proxyPatterns.directEmpty' },
+  includes: { title: 'proxyPatterns.proxyTitle', add: 'proxyPatterns.addProxy', empty: 'proxyPatterns.proxyEmpty' },
+} as const;
+const PREVIEW_SIZE = 6;
+
+function endpointLabel(section: ProxySection): string | undefined {
+  if (section.mode === 'mihomo') {
+    const mixed = section.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
+    const controller = section.mihomo?.controllerPort ?? DEFAULT_MIHOMO_CONTROLLER_PORT;
+    return Number.isInteger(mixed) && mixed > 0 && mixed <= 65535 && mixed !== controller
+      ? `http://127.0.0.1:${mixed}` : undefined;
+  }
+  try {
+    const url = new URL(section.url?.trim() ?? '');
+    // Never display userinfo, path, or query. URL.origin is null for SOCKS.
+    if (url.host && ['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol)) return `${url.protocol}//${url.host}`;
+  } catch { /* Missing or invalid endpoint. */ }
+  return undefined;
 }
 
-const fieldLabel: React.CSSProperties = {
-  fontSize: 'var(--text-xs)',
-  color: 'var(--text-dim)',
-  marginBottom: '4px',
-  display: 'block',
-};
+const normalizeRules = ({ excludes, includes }: Rules): Rules => ({
+  excludes: excludes.map(value => value.trim()).filter(Boolean),
+  includes: includes.map(value => value.trim()).filter(Boolean),
+});
+
+async function readPolicy(): Promise<SavedPolicy> {
+  const config = await api.getConfig();
+  const proxy: ProxySection = config.proxy ?? {};
+  return {
+    enabled: proxy.enabled === true,
+    endpoint: endpointLabel(proxy),
+    rules: normalizeRules({ excludes: proxy.excludes ?? [], includes: proxy.includes ?? [] }),
+  };
+}
+
+function RuleOverview({ group, patterns, onOpen }: {
+  group: RuleGroup;
+  patterns: string[];
+  onOpen: (intent: EditorTarget['intent'], trigger: HTMLButtonElement) => void;
+}) {
+  const { t } = useI18n();
+  const headingId = useId();
+  const listId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const text = GROUP_TEXT[group];
+  const more = patterns.length > PREVIEW_SIZE;
+  const shown = expanded ? patterns : patterns.slice(0, PREVIEW_SIZE);
+  return (
+    <section className="egress-patterns__step" aria-labelledby={headingId}>
+      <div className="egress-patterns__row">
+        <div className="egress-patterns__heading">
+          <span className="egress-patterns__index" aria-hidden="true">{group === 'excludes' ? 1 : 2}</span>
+          <h3 id={headingId}>{t(text.title)}</h3>
+          {group === 'excludes' && <span className="badge badge-info">{t('proxyPatterns.priority')}</span>}
+          <span className="badge">{t('proxyPatterns.ruleCount', { n: patterns.length })}</span>
+        </div>
+        <div className="egress-patterns__actions">
+          <button type="button" className={`btn btn-sm${group === 'includes' ? ' btn-primary' : ''}`}
+            onClick={event => onOpen('add', event.currentTarget)}>
+            <Plus size={14} aria-hidden="true" /> {t(text.add)}
+          </button>
+          {patterns.length > 0 && (
+            <button type="button" className="btn btn-sm" aria-label={`${t('common.edit')}: ${t(text.title)}`}
+              onClick={event => onOpen('edit', event.currentTarget)}>
+              <Pencil size={13} aria-hidden="true" /> {t('common.edit')}
+            </button>
+          )}
+        </div>
+      </div>
+      {shown.length ? (
+        <div className="egress-patterns__actions">
+          <ul id={listId} className="egress-patterns__rules">
+            {shown.map((pattern, index) => <li key={`${index}:${pattern}`}><code>{pattern}</code></li>)}
+          </ul>
+          {more && <button type="button" className="btn btn-sm" aria-expanded={expanded} aria-controls={listId}
+            onClick={() => setExpanded(value => !value)}>
+            {t(expanded ? 'proxyPatterns.showLess' : 'proxyPatterns.showAll')}
+          </button>}
+        </div>
+      ) : <p className="egress-patterns__note">{t(text.empty)}</p>}
+    </section>
+  );
+}
+
+function RulesDialog({ target, rules, models, onSave, onClose }: {
+  target: EditorTarget;
+  rules: Rules;
+  models: OpenCodeModelView[];
+  onSave: (rules: Rules) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const [group, setGroup] = useState(target.group);
+  const [draft, setDraft] = useState(rules);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string>();
+  const providerTrigger = useRef<HTMLButtonElement | null>(null);
+  const savingRef = useRef(false);
+  const current = draft[group];
+  const normalized = normalizeRules(draft);
+  const dirty = JSON.stringify(normalized) !== JSON.stringify(rules);
+  // Even an extra empty input is a draft worth protecting from stray clicks.
+  const rawDirty = JSON.stringify(draft) !== JSON.stringify(rules);
+  const text = GROUP_TEXT[group];
+  const providers = new Map<string, string>();
+  for (const model of models) {
+    if (model.providerId) providers.set(model.providerId, model.providerName || model.providerId);
+  }
+  const providerOptions = [...providers].sort(([a], [b]) => a.localeCompare(b)).map(([id, name]) => ({
+    value: `${id}/*`, label: name, sublabel: name === id ? undefined : id,
+    disabled: current.some(value => value.trim().toLowerCase() === `${id.toLowerCase()}/*`),
+  }));
+  const canQuickAdd = providerOptions.some(option => !option.disabled);
+
+  useEffect(() => {
+    if (target.intent === 'add' && !providerTrigger.current?.disabled) providerTrigger.current?.focus();
+  }, [target.intent]);
+
+  const replaceGroup = (patterns: string[]) => setDraft(value => ({ ...value, [group]: patterns }));
+  const submit = async () => {
+    if (!dirty || savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(undefined);
+    try {
+      await onSave(normalized);
+    } catch (error) {
+      savingRef.current = false;
+      setSaving(false);
+      setSaveError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  return (
+    <Dialog title={t('proxyPatterns.editTitle')} subtitle={t('proxyPatterns.saveHint')}
+      onClose={onClose} closeLabel={t('common.close')} closeDisabled={saving} backdropClose={!rawDirty}
+      footerLeft={dirty ? <span className="badge badge-warning">{t('proxy.unsaved')}</span> : undefined}
+      footerRight={<>
+        <button type="button" className="btn btn-sm" disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
+        <button type="button" className="btn btn-primary btn-sm" disabled={saving || !dirty} onClick={() => void submit()}>
+          <Save size={14} aria-hidden="true" /> {t(saving ? 'proxyPatterns.saving' : 'common.save')}
+        </button>
+      </>}>
+      <div className="egress-patterns__actions">
+        {GROUPS.map(key => <button key={key} type="button"
+          className={`btn btn-sm${key === group ? ' btn-primary' : ''}`} aria-pressed={key === group}
+          disabled={saving} onClick={() => setGroup(key)}>
+          {t(GROUP_TEXT[key].title)} · {normalized[key].length}
+        </button>)}
+      </div>
+      {providerOptions.length > 0 && <div className="egress-patterns__field">
+        <Combobox value="" options={providerOptions} placeholder={t('proxyPatterns.chooseProvider')}
+          ariaLabel={t('proxyPatterns.chooseProvider')} triggerRef={element => { providerTrigger.current = element; }} disabled={saving || !canQuickAdd}
+          onChange={value => {
+            if (value) setDraft(latest => latest[group].some(rule => rule.trim().toLowerCase() === value.toLowerCase())
+              ? latest : { ...latest, [group]: [...latest[group], value] });
+          }} />
+        <p className="egress-patterns__note">{t('proxyPatterns.providerHint')}</p>
+      </div>}
+      <div className="egress-patterns__field">
+        <p className="egress-patterns__note">{t('proxyPatterns.patternHint')}</p>
+        <PatternListEditor key={group} label={t(text.title)} patterns={current} onChange={replaceGroup} disabled={saving}
+          initialFocus={group === target.group && (target.intent === 'edit' || !canQuickAdd)} />
+      </div>
+      {saveError !== undefined && <p className="egress-patterns__note egress-patterns__warning" role="alert">
+        {t('common.saveFailed')}{saveError}
+      </p>}
+    </Dialog>
+  );
+}
 
 export const EgressPatternsPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
-
-  const [endpoint, setEndpoint] = useState<EndpointSnapshot | null>(null);
-  const [includes, setIncludes] = useState<string[]>([]);
-  const [excludes, setExcludes] = useState<string[]>([]);
-  const [providerIds, setProviderIds] = useState<string[]>([]);
-  const [savedKey, setSavedKey] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [policy, setPolicy] = useState<SavedPolicy>();
+  const [loadError, setLoadError] = useState(false);
+  const [configAttempt, setConfigAttempt] = useState(0);
+  const [models, setModels] = useState<OpenCodeModelView[]>([]);
+  const [editor, setEditor] = useState<EditorTarget>();
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const overviewHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
-    api.getConfig().then(cfg => {
-      const section = (cfg.proxy || {}) as { enabled?: boolean; mode?: ProxyMode; url?: string; includes?: string[]; excludes?: string[]; mihomo?: { mixedPort?: number } };
-      setEndpoint({
-        enabled: section.enabled === true,
-        mode: section.mode === 'mihomo' ? 'mihomo' : 'manual',
-        url: section.url,
-        mixedPort: section.mihomo?.mixedPort,
-      });
-      setIncludes(section.includes || []);
-      setExcludes(section.excludes || []);
-      setSavedKey(JSON.stringify({ includes: section.includes || [], excludes: section.excludes || [] }));
-      setLoading(false);
-    }).catch(console.error);
-    // Quick-add options come from the providers this machine actually has a key
-    // for — never a hardcoded vendor list. A failed fetch just means no
-    // quick-add; the lists stay fully editable by hand.
-    opencodeApi.listModels({ connected: true }).then(res => {
-      const ids = [...new Set(res.models.map(m => m.providerId).filter(Boolean))].sort();
-      setProviderIds(ids);
-    }).catch(() => {});
+    let active = true;
+    readPolicy().then(value => { if (active) setPolicy(value); })
+      .catch(() => { if (active) setLoadError(true); });
+    return () => { active = false; };
+  }, [configAttempt]);
+
+  useEffect(() => {
+    let active = true;
+    opencodeApi.listModels({ connected: true })
+      .then(result => { if (active) setModels(result.models); })
+      .catch(() => {});
+    return () => { active = false; };
   }, []);
 
-  /** Provider-level patterns for the quick-add dialog, minus whatever the list
-   *  already holds (the dialog never duplicates a row the operator typed). */
-  const suggestionsFor = (picked: string[]) =>
-    providerIds.map(p => `${p}/*`).filter(s => !picked.includes(s));
-
-  const dirty = savedKey !== null && savedKey !== JSON.stringify({ includes, excludes });
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      // Re-read the config right before the write: a save here must never
-      // clobber endpoint edits that landed on the Outbound Proxy page since
-      // this page loaded — only the two pattern fields are ours.
-      const fresh = await api.getConfig();
-      const next = { ...((fresh.proxy || {}) as Record<string, unknown>), includes, excludes };
-      await api.saveConfig({ proxy: next });
-      setSavedKey(JSON.stringify({ includes, excludes }));
-      toast.success(t('proxy.savedNotice'));
-    } catch (err: unknown) {
-      toast.error(`${t('common.failed')}: ${(err as { message?: string })?.message || err}`);
-    } finally {
-      setSaving(false);
-    }
+  const closeEditor = () => {
+    setEditor(undefined);
+    requestAnimationFrame(() => {
+      const target = opener.current?.isConnected ? opener.current : overviewHeading.current;
+      target?.focus({ preventScroll: true });
+    });
   };
 
-  if (loading) {
-    return <div style={{ color: 'var(--text-dim)' }}>{t('common.loading')}</div>;
-  }
+  const save = async (rules: Rules) => {
+    if (!policy) return;
+    // The server merges this patch; no URL, switch, or core settings are replayed.
+    await api.saveConfig({ proxy: rules });
+    const latest = await readPolicy().catch(() => ({ ...policy, rules }));
+    setPolicy(latest);
+    closeEditor();
+    toast.success(t('proxy.savedNotice'));
+  };
 
-  /** The endpoint the patterns route THROUGH, for display only: manual URL, or
-   *  the mihomo mixed port. An empty manual URL means direct. */
-  const endpointUrl = endpoint?.mode === 'mihomo'
-    ? `http://127.0.0.1:${endpoint.mixedPort ?? 7890}`
-    : (endpoint?.url || '');
-
-  /** Nothing is proxied until a model is named: an empty allowlist is direct. */
-  const idle = includes.length === 0;
-
-  /** One status block covers all three states: master switch off > no rule > routing. */
-  const status: 'off' | 'idle' | 'active' = !endpoint?.enabled ? 'off' : idle ? 'idle' : 'active';
-  const statusTone = status === 'active' ? 'var(--accent-emerald)' : status === 'idle' ? 'var(--text-dim)' : 'var(--accent-amber)';
-
+  const status = !policy ? null : !policy.enabled ? 'proxyPatterns.disabled'
+    : !policy.endpoint ? 'proxyPatterns.noEndpoint' : 'proxyPatterns.enabled';
+  const blocked = policy && policy.rules.includes.length > 0 && (!policy.enabled || !policy.endpoint);
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-      <div className="card" style={{ flex: 1, minHeight: 0 }}>
-        <div className="card-header">
-          <div className="card-title">
-            <ListFilter size={18} color="var(--accent)" />
-            <span>{t('proxyPatterns.title')}</span>
-          </div>
+    <div className="egress-patterns">
+      <div className="card">
+        <div className="card-header egress-patterns__row">
+          <h2 className="card-title" ref={overviewHeading} tabIndex={-1}>
+            <ListFilter size={18} color="var(--accent)" aria-hidden="true" /> {t('proxyPatterns.title')}
+          </h2>
+          <Link to="/proxy/egress" className="btn btn-sm">
+            {t('proxyPatterns.endpointManage')} <ArrowUpRight size={14} aria-hidden="true" />
+          </Link>
         </div>
-        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '16px', whiteSpace: 'pre-wrap' }}>
-          {t('proxyPatterns.hint')}
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxWidth: '720px' }}>
-          {/* Effective state, above the fields it describes: a badge squeezed
-              into the endpoint row reads as a property OF the URL, while it is
-              the conclusion of the include list below. Its own quiet line keeps
-              the endpoint row to [endpoint] [manage] and mirrors the
-              ingress-proxy page's banner convention. */}
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '2px',
-              padding: '10px 12px',
-              borderRadius: 'var(--radius-sm, 6px)',
-              border: '1px solid var(--divider)',
-              background: 'var(--bg-inset, transparent)',
-              fontSize: 'var(--text-sm)',
-              lineHeight: 'var(--leading-normal)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
-              <Info size={14} style={{ flexShrink: 0, marginTop: '2px', color: statusTone }} aria-hidden="true" />
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
-                <strong style={{ color: 'var(--text-main)', fontWeight: 'var(--font-semibold)' }}>
-                  {status === 'idle'
-                    ? t('proxyPatterns.noInclude')
-                    : status === 'active'
-                      ? t('proxyPatterns.active', { n: includes.length })
-                      : t('proxyPatterns.disabled')}
-                </strong>
-                <span style={{ color: 'var(--text-dim)' }}>
-                  {status === 'off'
-                    ? t('proxyPatterns.disabledHint')
-                    : status === 'active'
-                      ? t('proxyPatterns.activeHint')
-                      : t('proxyPatterns.idleHint')}
-                </span>
-              </div>
+        {!policy || !status ? (
+          loadError ? <div className="egress-patterns__actions" role="alert">
+            {t('proxyPatterns.loadFailed')}
+            <button type="button" className="btn btn-sm" onClick={() => {
+              setLoadError(false);
+              setConfigAttempt(attempt => attempt + 1);
+            }}>{t('common.refresh')}</button>
+          </div> : <p className="egress-patterns__note" role="status">{t('common.loading')}</p>
+        ) : <div className="egress-patterns__stack">
+          <div className="egress-patterns__status">
+            <div className="egress-patterns__actions">
+              <span className={`badge ${blocked ? 'badge-warning' : policy.enabled && policy.endpoint ? 'badge-info' : ''}`}>
+                {t(status)}
+              </span>
+              {policy.endpoint && <code>{policy.endpoint}</code>}
+              <span className="egress-patterns__note">{t('proxyPatterns.savedRules')}</span>
             </div>
-            {/* Scope boundary, stated where the mistake is made (ADR-0018 vs
-                ADR-0022): operators configure `ingressProxy.rules` expecting it
-                to govern upstream calls, and read an empty Include list as "no
-                exclusions". Both leave every probe and every completion direct,
-                which then looks like the split silently failing. */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', paddingTop: '6px', borderTop: '1px solid var(--divider)' }}>
-              <ShieldAlert size={14} style={{ flexShrink: 0, marginTop: '2px', color: 'var(--text-dim)' }} aria-hidden="true" />
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, color: 'var(--text-dim)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)' }}>
-                <span>{t('proxyPatterns.scopeHint')}</span>
-                <span>{t('proxyPatterns.excludesHint')}</span>
-              </div>
-            </div>
+            {blocked && <p className="egress-patterns__note egress-patterns__warning">{t('proxyPatterns.blockedHint')}</p>}
           </div>
-          {/* Which proxy these patterns route through — read-only on purpose.
-              The endpoint is capability config and is edited on the Outbound
-              Proxy page (Proxy Management group), never here. */}
-          <div>
-            <label style={fieldLabel}>{t('proxyPatterns.endpoint')}</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <code style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 'var(--text-xs)',
-                padding: '3px 8px',
-                borderRadius: '6px',
-                border: '1px solid var(--divider)',
-                background: 'transparent',
-                color: 'var(--text-dim)',
-              }}>
-                {endpointUrl || '—'}
-              </code>
-              <InfoTip text={t('proxyPatterns.endpointHint')} />
-              <Link to="/proxy/egress" className="btn btn-sm">
-                <Send size={13} />
-                <span>{t('proxyPatterns.endpointManage')}</span>
-              </Link>
-            </div>
-          </div>
-          <PatternListEditor
-            label={t('proxy.includes')}
-            placeholder={t('proxy.pattern')}
-            addLabel={t('proxy.addPattern')}
-            patterns={includes}
-            onChange={setIncludes}
-            suggestions={suggestionsFor(includes)}
-          />
-          <PatternListEditor
-            label={t('proxy.excludes')}
-            placeholder={t('proxy.pattern')}
-            addLabel={t('proxy.addPattern')}
-            patterns={excludes}
-            onChange={setExcludes}
-            suggestions={suggestionsFor(excludes)}
-          />
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '12px',
-            flexWrap: 'wrap',
-            marginTop: '4px',
-            paddingTop: '14px',
-            borderTop: '1px solid var(--divider)',
-          }}>
-            <button className="btn btn-primary" onClick={() => void handleSave()} disabled={saving || !dirty}>
-              <Save size={14} />
-              <span>{t('proxy.saveBtn')}</span>
-            </button>
-            {dirty && <span className="badge badge-warning">{t('proxy.unsaved')}</span>}
-            <InfoTip text={t('proxyPatterns.saveHint')} />
-          </div>
-        </div>
+          {GROUPS.map(group => <RuleOverview key={group} group={group} patterns={policy.rules[group]}
+            onOpen={(intent, trigger) => {
+              opener.current = trigger;
+              setEditor({ group, intent });
+            }} />)}
+          <p className="egress-patterns__note egress-patterns__fallback">
+            <ArrowDown size={14} aria-hidden="true" /> {t('proxyPatterns.defaultDirect')}
+          </p>
+        </div>}
       </div>
+      {editor && policy && <RulesDialog target={editor} rules={policy.rules}
+        models={models} onSave={save} onClose={closeEditor} />}
     </div>
   );
 };

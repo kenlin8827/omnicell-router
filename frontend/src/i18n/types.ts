@@ -3163,34 +3163,30 @@ hiddenBadge: string;
   /** The model-scoped proxy pattern page (Upstream group): proxyPatterns.* */
   proxyPatterns: {
     title: string;
-    hint: string;
-    endpoint: string;
-    endpointHint: string;
     endpointManage: string;
+    enabled: string;
     disabled: string;
-    /** Status pill: the include allowlist is empty, so every upstream call is direct. */
-    noInclude: string;
-    /** Status line: at least one include rule is configured — `{n}` = its count. */
-    active: string;
-    /** Status detail: nothing is proxied until a model matches an include rule. */
-    idleHint: string;
-    /** Status detail: only matching models use the endpoint. */
-    activeHint: string;
-    /** Status detail: the master switch is off, so the rules do nothing. */
-    disabledHint: string;
-    /** Scope boundary: these rules are the ONLY thing that proxies an upstream
-     *  call; the inbound ingress-proxy rule table is host-scoped and never
-     *  applies to gateway-originated traffic. */
-    scopeHint: string;
-    /** Allowlist reminder: an exclude-only config proxies nothing. */
-    excludesHint: string;
+    noEndpoint: string;
+    blockedHint: string;
+    savedRules: string;
+    directTitle: string;
+    proxyTitle: string;
+    priority: string;
+    addDirect: string;
+    addProxy: string;
+    directEmpty: string;
+    proxyEmpty: string;
+    defaultDirect: string;
+    ruleCount: string;
+    showAll: string;
+    showLess: string;
+    editTitle: string;
     saveHint: string;
-    /** Button + dialog title: multi-select picker of `<provider>/*` patterns from CONNECTED providers. */
-    quickAdd: string;
-    /** Dialog subtitle: where the patterns come from, and that picking only appends. */
-    quickAddHint: string;
-    /** Apply button, `{n}` = number of ticked patterns (disabled at 0). */
-    quickAddApply: string;
+    saving: string;
+    chooseProvider: string;
+    providerHint: string;
+    patternHint: string;
+    loadFailed: string;
   };
   /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the
    *  setup wizard and the OS-proxy controls. Rule-table keys live under
@@ -3208,8 +3204,6 @@ hiddenBadge: string;
     stateOn: string;
     stateOff: string;
     url: string;
-    includes: string;
-    excludes: string;
     addPattern: string;
     pattern: string;
     /** Core card: run policy, orthogonal to the outbound mode. */
@@ -3321,6 +3315,8 @@ hiddenBadge: string;
     outboundSection: string;
     pacOpen: string;
     pacSummary: string;
+    pacCopyUrl: string;
+    pacPreview: string;
     pacPreviewUnavailable: string;
     nodeAllSources: string;
     nodeAllTypes: string;

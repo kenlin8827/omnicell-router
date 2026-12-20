@@ -42,8 +42,15 @@ const preStyle: React.CSSProperties = {
  *
  * `flush` removes the 6px stand-off when a parent row already owns the
  * spacing (TrustCmdRow), keeping the badge and the well on one top edge.
+ * `renderText` customizes display without changing what is copied. When a
+ * prompt is present it receives each command line without the prompt glyph.
  */
-export const CodePre: React.FC<{ text: string; prompt?: string; flush?: boolean }> = ({ text, prompt, flush = false }) => {
+export const CodePre: React.FC<{
+  text: string;
+  prompt?: string;
+  flush?: boolean;
+  renderText?: (text: string) => React.ReactNode;
+}> = ({ text, prompt, flush = false, renderText }) => {
   const { t } = useI18n();
   const toast = useToast();
   /** Promptable = a typed command: comments and blank separators are not. */
@@ -80,14 +87,14 @@ export const CodePre: React.FC<{ text: string; prompt?: string; flush?: boolean 
                 {isCommand(line) ? (
                   <>
                     <span style={{ color: 'var(--text-dim)' }}>{prompt} </span>
-                    {line}
+                    {renderText ? renderText(line) : line}
                   </>
                 ) : (
                   line
                 )}
               </React.Fragment>
             ))
-          : text}
+          : renderText ? renderText(text) : text}
       </pre>
       <button
         type="button"
