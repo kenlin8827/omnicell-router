@@ -96,7 +96,7 @@ Three independent, fail-open engines applied on the canonical request before for
 
 ### 7. Client Hub & CLI Hooks
 
-- **Core client hooks** — Claude Code, Codex / ChatGPT, OpenCode, Pi, Oh My Pi, DeepSeek Harness, Hermes Agent, Grok Build CLI, Kimi Code CLI, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten.
+- **Core client hooks** — Claude Code, Codex / ChatGPT, OpenCode, Pi, Oh My Pi, DeepSeek Harness, Hermes Agent, Grok Build CLI, Grok Build (desktop BYOK), Kimi Code CLI, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten.
 - **Plugin client hooks** — `cursor-proxy`, `qoder-proxy`, `jetbrains-proxy`, `antigravity-proxy`, and OpenCode proxy mode (`opencode-gateway`) ship inside their gateway packages; install the plugin from the Plugin Market and the row appears.
 - **Client Hub page** (`/clients`) — one-click setup / teardown, per-slot `agentModels` assignment with **Smart Assign**, follow-catalog sync, live hook status, version facts and on-demand update checks (ADR-0047), environment advisories, and manual client configuration snippets.
 - **Launchers** — hook packages publish `ocr <verb>` launch commands (e.g. `ocr cursor`, `ocr cursor-agent`, `ocr qoder`, `ocr qoder-cli`, `ocr antigravity`); the CLI help is generated from installed hooks.
@@ -276,6 +276,7 @@ ocr setup omp             # Oh My Pi
 ocr setup dsh             # DeepSeek Harness
 ocr setup hermes          # Hermes Agent
 ocr setup grok            # Grok Build CLI
+ocr setup grok-build      # Grok Build desktop BYOK
 ocr setup kimi            # Kimi Code CLI
 ocr setup openclaw        # OpenClaw
 ocr setup workbuddy       # WorkBuddy

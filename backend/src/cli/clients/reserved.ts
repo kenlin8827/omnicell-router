@@ -26,6 +26,7 @@ export const CORE_ADAPTER_IDS = {
   hermes: true,
   omp: true,
   grok: true,
+  'grok-build': true,
   kimi: true,
   openclaw: true,
   workbuddy: true,

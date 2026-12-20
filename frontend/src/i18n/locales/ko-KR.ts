@@ -2501,6 +2501,7 @@ export const koKR: TranslationDict = {
     gatewayKeyRequired: '이 클라이언트를 연결하기 전에 사용 가능한 API 키를 바인딩하세요. OCR 라우팅 요청은 모두 이 키로 계산됩니다',
     workbuddyHint: 'OCR 은 자기 행을 사용자 수준 models.json 에 병합하고 기존 항목은 유지하며, 해제 시 OCR 행만 삭제합니다. 설정 후 모델 선택기를 다시 여세요.',
     codexHint: '훅 하나로 Codex CLI 와 ChatGPT Desktop(~/.codex)을 함께 연결합니다. base URL → OCR, 카탈로그 = 선택 모델 + 공식 모델, 키는 auth.json. 설정 후 두 앱을 재시작하세요.',
+    grokBuildHint: 'Grok Build 데스크톱 BYOK를 설정 저장소에 기록합니다. OpenAI Base URL, API 키, 사용자 모델. 먼저 데스크톱 앱을 종료하세요. 데스크톱 채팅은 Grok Build 서버가 보내므로 해당 URL은 인터넷에서 도달 가능해야 합니다. Claude 및 Gemini 모델 id는 해당 공급자에 남습니다. 터미널 앱은 Grok Build CLI 훅을 사용합니다.',
     versionOk: '설치된 CLI 버전이 최소 호환 버전을 충족합니다',
     versionMissing: '설치되지 않음',
     versionMissingTip: '이 컴퓨터에 해당 클라이언트의 버전 명령이 없습니다 — 설치되지 않았거나 PATH에 없습니다',

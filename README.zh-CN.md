@@ -96,7 +96,7 @@
 
 ### 7. 客户端中心与 CLI 挂接
 
-- **核心客户端挂接** —— Claude Code、Codex / ChatGPT、OpenCode、Pi、Oh My Pi、DeepSeek Harness、Hermes Agent、Grok Build CLI、Kimi Code CLI、OpenClaw、WorkBuddy、Cline、Visual Studio Code、BrowserKitten。
+- **核心客户端挂接** —— Claude Code、Codex / ChatGPT、OpenCode、Pi、Oh My Pi、DeepSeek Harness、Hermes Agent、Grok Build CLI、Grok Build（桌面 BYOK）、Kimi Code CLI、OpenClaw、WorkBuddy、Cline、Visual Studio Code、BrowserKitten。
 - **插件客户端挂接** —— `cursor-proxy`、`qoder-proxy`、`jetbrains-proxy`、`antigravity-proxy` 以及 OpenCode 代理模式（`opencode-gateway`）随各自网关插件提供；从插件市场安装后即出现在列表中。
 - **客户端中心页**（`/clients`）—— 一键 setup / teardown、按槽位分配 `agentModels` 与**智能分配（Smart Assign）**、跟随目录同步、实时挂接状态、版本事实与按需更新检查（ADR-0047）、环境提示，以及手动客户端配置片段。
 - **启动器** —— 挂接包可发布 `ocr <verb>` 启动命令（如 `ocr cursor`、`ocr cursor-agent`、`ocr qoder`、`ocr qoder-cli`、`ocr antigravity`）；CLI 帮助由已安装挂接动态生成。
@@ -252,6 +252,7 @@ ocr setup omp             # Oh My Pi
 ocr setup dsh             # DeepSeek Harness
 ocr setup hermes          # Hermes Agent
 ocr setup grok            # Grok Build CLI
+ocr setup grok-build      # Grok Build 桌面 BYOK
 ocr setup kimi            # Kimi Code CLI
 ocr setup openclaw        # OpenClaw
 ocr setup workbuddy       # WorkBuddy

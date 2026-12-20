@@ -2759,6 +2759,8 @@ hiddenBadge: string;
     workbuddyHint: string;
     /** Codex: one hook for CLI + Desktop (openai_base_url + OCR∪stock catalog). */
     codexHint: string;
+    /** Grok Build desktop BYOK: state.vscdb, public URL, provider intercepts. */
+    grokBuildHint: string;
     versionOk: string;
     /** Version probe found no such command on this machine. */
     versionMissing: string;

@@ -7,6 +7,7 @@ import { PiClientAdapter } from './pi.js';
 import { HermesClientAdapter } from './hermes.js';
 import { DshClientAdapter } from './dsh.js';
 import { GrokClientAdapter } from './grok.js';
+import { GrokBuildClientAdapter } from './grok-build.js';
 import { OmpClientAdapter } from './omp.js';
 import { KimiClientAdapter } from './kimi.js';
 import { OpenClawClientAdapter } from './openclaw.js';
@@ -21,10 +22,11 @@ import { BrowserKittenClientAdapter } from './browserkitten.js';
  * The whole ingress-proxy family (Cursor, Qoder, JetBrains) is NOT here: those
  * hooks ship INSIDE their gateway packages (`cursor-gateway`, `qoder-gateway`,
  * `jetbrains-gateway`) as a `client-adapter` part, next to the gateway that
- * answers the hosts they point at. Nothing in this file decides that a client
- * exists — the roster is core hooks plus every installed package
- * (`clients/index.ts`), which is why a new client needs no core release and no
- * edit here.
+ * answers the hosts they point at. The Grok Build desktop BYOK hook IS here:
+ * it rewrites the IDE's own settings store, which is a config-writer, not a
+ * launcher. Nothing in this file decides that a client exists — the roster is
+ * core hooks plus every installed package (`clients/index.ts`), which is why a
+ * new client needs no core release and no edit here.
  *
  * In its own module so the client registry (`index.ts`) can merge it with
  * plugin-contributed adapters without a cycle. The reserved ids live in
@@ -45,6 +47,7 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   hermes: new HermesClientAdapter(),
   omp: new OmpClientAdapter(),
   grok: new GrokClientAdapter(),
+  'grok-build': new GrokBuildClientAdapter(),
   kimi: new KimiClientAdapter(),
   openclaw: new OpenClawClientAdapter(),
   workbuddy: new WorkBuddyClientAdapter(),

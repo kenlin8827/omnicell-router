@@ -2482,6 +2482,7 @@ export const zhCN: TranslationDict = {
     gatewayKeyRequired: '接管前请先绑定可用的 API Key——所有 OCR 路由调用都按它计量',
     workbuddyHint: 'OCR 把自己的行合并进用户级 models.json 并保留你的行；卸装时只删除 OCR 行。接入后重新打开模型选择器。',
     codexHint: '一次接入覆盖 Codex CLI 与 ChatGPT Desktop（共用 ~/.codex）：base URL 指向 OCR，目录 = 你选的模型 + 官方库存，密钥写入 auth.json。接入后重启两个应用。',
+    grokBuildHint: '把 Grok Build 桌面端 BYOK 写入其设置库：OpenAI Base URL、API Key 与自定义模型。请先退出桌面应用。桌面聊天由 Grok Build 服务器发起，该地址需能从公网访问。名称像 Claude / Gemini 的模型仍走对应供应商。终端应用使用 Grok Build CLI 接入。',
     versionOk: '已安装 CLI 版本满足最低兼容版本',
     versionMissing: '未安装',
     versionMissingTip: '本机找不到该客户端的版本命令 —— 它没有安装（或不在 PATH 上）',
