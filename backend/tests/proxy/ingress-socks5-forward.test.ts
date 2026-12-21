@@ -529,6 +529,54 @@ describe('loopback SOCKS5 ingress listener', () => {
     assoc.control.destroy();
   });
 
+  it('UDP ASSOCIATE honours a declared client port and ignores a later socket', async () => {
+    resetPolicy();
+    setBootForward({ tcp: 'direct', udp: 'direct' });
+    const client = dgram.createSocket('udp4');
+    const clientPort = await new Promise<number>((resolve) => {
+      client.bind(0, '127.0.0.1', () => resolve(client.address().port));
+    });
+    const { code, socket, rest } = await rawSocksRequest(handle.port, 0x03, '127.0.0.1', clientPort);
+    assert.equal(code, SOCKS5_REP_SUCCEEDED);
+    let reply = rest;
+    const deadline = Date.now() + 1000;
+    while (reply.length < 7 && Date.now() < deadline) {
+      reply = Buffer.concat([reply, await new Promise<Buffer>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('socks reply timeout')), 1000);
+        socket.once('data', (chunk) => {
+          clearTimeout(timer);
+          resolve(chunk);
+        });
+      })]);
+    }
+    const relay = readSocks5Address(reply, 0);
+    assert.ok(relay);
+    const echoed = await new Promise<Buffer>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('declared-port udp timeout')), 3000);
+      client.on('message', (msg) => {
+        clearTimeout(timer);
+        resolve(msg);
+      });
+      client.send(encodeUdpDatagram('127.0.0.1', udpEcho.port, Buffer.from('declared-udp')), relay.port, relay.host);
+    });
+    const dec = decodeUdpDatagram(echoed);
+    assert.equal(dec?.payload.toString('utf8'), 'declared-udp');
+    const stranger = dgram.createSocket('udp4');
+    await new Promise<void>((resolve) => stranger.bind(0, '127.0.0.1', () => resolve()));
+    const stolen = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 250);
+      stranger.on('message', () => {
+        clearTimeout(timer);
+        resolve(true);
+      });
+      stranger.send(encodeUdpDatagram('127.0.0.1', udpEcho.port, Buffer.from('stolen-udp')), relay.port, relay.host);
+    });
+    assert.equal(stolen, false, 'a datagram from another local socket must not steal the association');
+    stranger.close();
+    client.close();
+    socket.destroy();
+  });
+
   it('UDP ASSOCIATE with forward.udp=proxy relays through a socks5:// outbound proxy', async () => {
     resetPolicy();
     setBootForward({ tcp: 'direct', udp: 'proxy' });

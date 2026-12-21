@@ -62,6 +62,18 @@ function normalizeHost(host: string): string {
   return (host || '').trim().replace(/^\[|\]$/g, '');
 }
 
+function mappedAddress(addr: string | undefined): string {
+  if (!addr) return '';
+  return addr.startsWith('::ffff:') ? addr.slice(7) : addr;
+}
+
+function sameUdpEndpoint(
+  rinfo: { address: string; port: number },
+  client: { address: string; port: number },
+): boolean {
+  return mappedAddress(rinfo.address) === mappedAddress(client.address) && rinfo.port === client.port;
+}
+
 function formatConnectHost(host: string): string {
   return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
@@ -300,7 +312,7 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
     }
   }
 
-  async function handleUdpAssociate(socket: net.Socket, _host: string, _port: number): Promise<void> {
+  async function handleUdpAssociate(socket: net.Socket, _host: string, port: number): Promise<void> {
     const policy: UdpEgress = resolveUdpEgress();
     if (policy.via === 'reject') {
       log('socks5 UDP ASSOCIATE refused (forward.udp = reject)');
@@ -362,7 +374,13 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
     const family = relayHost && net.isIPv6(relayHost) ? 6 : 4;
     const bindAddr = family === 6 ? '::1' : '127.0.0.1';
     const udp = dgram.createSocket(family === 6 ? 'udp6' : 'udp4');
-    let clientAddr: { address: string; port: number } | null = null;
+    const peerAddress = mappedAddress(socket.remoteAddress) || bindAddr;
+    // RFC 1928 §7: DST.ADDR/DST.PORT is the endpoint the client will send from.
+    // Port 0 means "unknown yet" and the first datagram from the TCP peer pins
+    // it. A non-zero declared port is honoured immediately; replies never go to
+    // a later datagram that arrived from a different local socket.
+    let clientAddr: { address: string; port: number } | null =
+      Number.isInteger(port) && port > 0 ? { address: peerAddress, port } : null;
     let closed = false;
 
     const cleanup = (): void => {
@@ -400,8 +418,11 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
         }
         // Pin once. A later datagram from another local socket must not steal
         // the association and receive the upstream replies.
-        if (clientAddr && (rinfo.address !== clientAddr.address || rinfo.port !== clientAddr.port)) return;
-        if (!clientAddr) clientAddr = { address: rinfo.address, port: rinfo.port };
+        if (clientAddr && !sameUdpEndpoint(rinfo, clientAddr)) return;
+        if (!clientAddr) {
+          if (mappedAddress(rinfo.address) !== peerAddress) return;
+          clientAddr = { address: mappedAddress(rinfo.address), port: rinfo.port };
+        }
         const parsed = decodeUdpDatagram(msg);
         if (!parsed) return;
         const host = normalizeHost(parsed.host);
@@ -419,7 +440,7 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
       // any other source is a remote peer's reply and gets re-encapsulated
       // back. This stays correct for a loopback TARGET too (its reply shares
       // 127.0.0.1 but not the client's ephemeral port).
-      if (clientAddr && !(rinfo.address === clientAddr.address && rinfo.port === clientAddr.port)) {
+      if (clientAddr && !sameUdpEndpoint(rinfo, clientAddr)) {
         // A second local client speaks SOCKS5 UDP framing. A remote peer's
         // reply is the raw payload, so only the raw form is relayed back.
         if (decodeUdpDatagram(msg)) return;
@@ -434,7 +455,10 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
       const host = normalizeHost(parsed.host);
       if (!Number.isInteger(parsed.port) || parsed.port < 1 || parsed.port > 65535) return;
       if (isRuleRejected(host)) return;
-      if (!clientAddr) clientAddr = { address: rinfo.address, port: rinfo.port };
+      if (!clientAddr) {
+        if (mappedAddress(rinfo.address) !== peerAddress) return;
+        clientAddr = { address: mappedAddress(rinfo.address), port: rinfo.port };
+      }
       udp.send(parsed.payload, parsed.port, host, (err) => {
         if (err) log(`socks5 udp direct send failed: ${err.message}`);
       });

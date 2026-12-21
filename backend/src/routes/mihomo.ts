@@ -26,6 +26,7 @@ import {
   type InstallMihomoResult,
 } from '../egress-proxy/mihomo-binary.js';
 import { findWintunDll, installWintunDriver, type InstallWintunResult } from '../egress-proxy/wintun-driver.js';
+import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
 import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchFor, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
 import { clearMihomoCoreLogs, mihomoCoreLogsSince, clearMihomoDnsLogs, mihomoDnsLogsSince } from '../egress-proxy/mihomo-logs.js';
@@ -44,7 +45,7 @@ import {
   stopMihomoSidecar,
   type MihomoOpResult,
 } from '../egress-proxy/mihomo-sidecar.js';
-import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
+import { DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
 import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
@@ -209,10 +210,11 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // OS network preferences): one URL, no secrets, so it sits outside /api and
   // is whitelisted in the auth preHandler. It points at the INGRESS proxy — the
   // machine-wide entry — never at the sealed mixed port, so browser traffic
-  // still passes the rule table. Generated from the live config on every fetch,
-  // so a port edit in the console takes effect on the next read.
+  // still passes the rule table. Generated on every fetch from the bound
+  // ingress port while the listener is running, so a save that has not been
+  // applied yet cannot point browsers at a port nothing is listening on.
   app.get(PAC_PATH, async (_req, reply) => {
-    const proxyPort = loadConfig().ingressProxy?.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    const proxyPort = liveIngressListenPorts(loadConfig().ingressProxy).port;
     reply.header('content-type', 'application/x-ns-proxy-autoconfig; charset=utf-8');
     reply.header('cache-control', 'no-store');
     return reply.send(buildPacScript({ proxyPort }));

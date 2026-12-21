@@ -39,7 +39,7 @@ import {
   type TunUnavailableReason,
 } from './global-tun.js';
 import { getIngressProxyStatus } from './status.js';
-import { resolveIngressSocksPort } from './ports.js';
+import { liveIngressListenPorts } from './ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 
 export type TunCaptureErrorCode =
@@ -180,8 +180,9 @@ export function enableTunCapture(opts: EnableTunCaptureOptions): Promise<TunCapt
       const reason = availability.reason ?? 'platform-unsupported';
       throw new TunCaptureError(reason, `TUN capture is not available (${reason})`);
     }
-    const socksPort = resolveIngressSocksPort(fp.socksPort, fp.port);
-    const ingressPort = opts.ingressPort;
+    const livePorts = liveIngressListenPorts(fp);
+    const socksPort = livePorts.socksPort;
+    const ingressPort = livePorts.port;
     const proxy = currentProxy(opts.proxy);
     // TUN hands captured UDP to the SOCKS5 inlet; that inlet can only forward
     // UDP through a UDP-capable outbound endpoint. Saving already rejects this
@@ -339,18 +340,24 @@ export function reconcileGlobalTunAtBoot(): Promise<void> {
  */
 export function resumeTunAfterIngressReady(): Promise<void> {
   return enqueue(async () => {
-    const existing = readTunCaptureState();
+    let existing = readTunCaptureState();
     if (!existing) return;
     const proxy = currentProxy();
     const fp = getRuntimeConfigRef()?.ingressProxy;
-    const configuredPort = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    const livePorts = liveIngressListenPorts(fp);
     if (
       fp?.enabled !== true
       || !getIngressProxyStatus().running
-      || existing.ingressPort !== configuredPort
     ) {
       await disarmAndClear(proxy);
       return;
+    }
+    // Apply now can move the bind after the marker was written. Follow the
+    // live listener instead of treating the previous port as a reason to drop
+    // capture — the sidecar already dials the bound SOCKS port.
+    if (existing.ingressPort !== livePorts.port) {
+      existing = { ...existing, ingressPort: livePorts.port };
+      writeTunCaptureState(existing);
     }
     const availability = await checkTunAvailability();
     if (!availability.available) {
@@ -358,7 +365,7 @@ export function resumeTunAfterIngressReady(): Promise<void> {
       console.warn(`[GlobalTun] TUN capture could not resume (${availability.reason ?? 'unavailable'})`);
       return;
     }
-    const state = await ensureUpstreamPort(existing, proxy, resolveIngressSocksPort(fp?.socksPort, configuredPort));
+    const state = await ensureUpstreamPort(existing, proxy, livePorts.socksPort);
     const sidecarDeps = { tunState: state, ingressRunning: () => true } as const;
     let result: MihomoOpResult;
     if (mihomoCoreIsSpawnedOwned()) {

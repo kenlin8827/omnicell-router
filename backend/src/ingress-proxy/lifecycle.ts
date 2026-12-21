@@ -45,6 +45,7 @@ import {
 } from '../config/defaults.js';
 import type { IngressProxyConfig } from '../config/types.js';
 import {
+  IngressBindSafetyError,
   IngressStartError,
   probeIngressPorts,
   startIngressProxy,
@@ -307,6 +308,16 @@ async function applyIngressProxy(orchestrator: PipelineOrchestrator): Promise<In
     await probe(cfg, { holderLookup: deps.holderLookup }, held);
   } catch (err) {
     if (err instanceof IngressStartError) return refusalOf(err);
+    // A wide bind is a config refusal, not a bind the retry ladder can clear.
+    // Apply now answers 409 ingress-bind-refused and leaves the live listeners
+    // up; boot still records start_failed and does not retry.
+    if (err instanceof IngressBindSafetyError) {
+      return {
+        ok: false,
+        code: 'ingress-bind-refused',
+        message: err.message,
+      };
+    }
     return {
       ok: false,
       code: 'ingress-start-failed',

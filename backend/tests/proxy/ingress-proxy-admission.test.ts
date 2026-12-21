@@ -50,6 +50,7 @@ describe('ingress-proxy: bind safety gate', () => {
     // An unauthenticated MITM proxy must never be reachable off-box.
     assert.throws(() => assertIngressProxyBindSafety('0.0.0.0'), /not loopback/);
     assert.throws(() => assertIngressProxyBindSafety('192.168.1.10'), /not loopback/);
+    assert.throws(() => assertIngressProxyBindSafety('0.0.0.0'), { name: 'IngressBindSafetyError' });
   });
 });
 

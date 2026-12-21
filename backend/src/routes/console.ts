@@ -63,7 +63,7 @@ import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
 import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings } from '../ingress-proxy/global-proxy.js';
 import { probeProxyPath } from '../ingress-proxy/path-probe.js';
-import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
+import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
 import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
@@ -1855,8 +1855,7 @@ export function registerConsoleRoutes(
   const globalProxyPayload = async (req: FastifyRequest): Promise<Record<string, unknown>> => {
     const live = getRuntimeConfigRef();
     const fp = live?.ingressProxy;
-    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    const socksPort = fp?.socksPort ?? resolveIngressSocksPort(undefined, port);
+    const { port, socksPort } = liveIngressListenPorts(fp);
     const gp = await getGlobalProxyStatus(port, osBypassHosts(fp?.rules));
     const ingressStatus = getIngressProxyStatus();
     const running = ingressStatus.running;
@@ -1910,7 +1909,7 @@ export function registerConsoleRoutes(
       reply.code(409);
       return { status: 'error', code: 'ingress-not-running' };
     }
-    const port = fp.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    const { port, socksPort } = liveIngressListenPorts(fp);
     if (mode === 'tun') {
       try {
         await enableTunCapture({ ingressPort: port, bypassList: osBypassHosts(fp.rules) });
@@ -1932,7 +1931,7 @@ export function registerConsoleRoutes(
       reply.code(code === 'tun-stop-failed' ? 409 : 500);
       return { status: 'error', code };
     }
-    await enableGlobalProxy(port, osBypassHosts(fp.rules), fp.socksPort);
+    await enableGlobalProxy(port, osBypassHosts(fp.rules), socksPort);
     return globalProxyPayload(req);
   });
 
