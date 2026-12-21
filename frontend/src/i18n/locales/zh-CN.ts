@@ -2518,7 +2518,7 @@ export const zhCN: TranslationDict = {
     mappingAddRowPlaceholder: '输入或选择以新增…',
     mappingCatalogEmpty: '还没观察到客户端的模型 —— 先启动一次客户端（它读取目录后会填上），或手动输入 id。',
     mappingPresetBadge: '预设',
-    mappingPresetTip: '插件预先备好的模式行，不是客户端上报的 id。你这版客户端若没有落在它下面的 id，该行永不匹配。gemini-*-neon-* 这类模式行还能跨版本生效。',
+    mappingPresetTip: '插件预先备好的模式行，不是客户端上报的 id。你这版客户端若没有落在它下面的 id，该行永不匹配。gemini-*neon* 这类模式行还能跨版本生效。',
     mappingApplyPresets: '添加预设行',
     mappingPresetDialogTitle: '添加预设行',
     mappingPresetDialogDesc: '勾选要加入映射表的预设行（默认全选）；带建议目标的行会一并预填该目标，加入后仍可修改。',

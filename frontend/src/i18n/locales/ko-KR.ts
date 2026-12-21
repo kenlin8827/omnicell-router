@@ -2537,7 +2537,7 @@ export const koKR: TranslationDict = {
     mappingAddRowPlaceholder: '입력하거나 선택하여 추가…',
     mappingCatalogEmpty: '아직 관찰된 클라이언트 모델이 없습니다 — 클라이언트를 한 번 실행하면(카탈로그 조회로 목록이 채워집니다) 표시되며, ID를 직접 입력할 수도 있습니다.',
     mappingPresetBadge: '프리셋',
-    mappingPresetTip: '플러그인이 미리 준비한 패턴 행으로, 클라이언트가 보고한 id가 아닙니다. 이 클라이언트 빌드에 해당하는 id가 없으면 그 행은 일치하지 않습니다. gemini-*-neon-* 같은 패턴 행은 버전이 올라가도 그대로 유효합니다.',
+    mappingPresetTip: '플러그인이 미리 준비한 패턴 행으로, 클라이언트가 보고한 id가 아닙니다. 이 클라이언트 빌드에 해당하는 id가 없으면 그 행은 일치하지 않습니다. gemini-*neon* 같은 패턴 행은 버전이 올라가도 그대로 유효합니다.',
     mappingApplyPresets: '프리셋 행 추가',
     mappingPresetDialogTitle: '프리셋 행 추가',
     mappingPresetDialogDesc: '매핑 표에 추가할 프리셋 행을 선택하세요(기본적으로 모두 선택됨). 추천 대상이 있는 행은 해당 대상이 미리 입력되며 추가 후에도 수정할 수 있습니다.',

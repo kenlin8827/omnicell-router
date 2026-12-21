@@ -2561,7 +2561,7 @@ export const enUS: TranslationDict = {
     mappingAddRowPlaceholder: 'Type or pick to add…',
     mappingCatalogEmpty: 'No client models observed yet — start the client once (its catalog read fills this list), or type an id by hand.',
     mappingPresetBadge: 'preset',
-    mappingPresetTip: 'A ready-made pattern row shipped by the plugin, not an id your client reported. If no id in your client build falls under it, the row never matches. Pattern rows such as gemini-*-neon-* also survive version bumps.',
+    mappingPresetTip: 'A ready-made pattern row shipped by the plugin, not an id your client reported. If no id in your client build falls under it, the row never matches. Pattern rows such as gemini-*neon* also survive version bumps.',
     mappingApplyPresets: 'Add preset rows',
     mappingPresetDialogTitle: 'Add preset rows',
     mappingPresetDialogDesc: 'Pick the preset rows to add to the mapping table (all selected by default); rows with a suggested target come prefilled and stay editable afterward.',

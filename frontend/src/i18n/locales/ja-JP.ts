@@ -2537,7 +2537,7 @@ export const jaJP: TranslationDict = {
     mappingAddRowPlaceholder: '入力または選択して追加…',
     mappingCatalogEmpty: 'クライアントのモデルはまだ観測されていません — 一度クライアントを起動する（カタログ読み込みで一覧が埋まります）か、ID を直接入力してください。',
     mappingPresetBadge: 'プリセット',
-    mappingPresetTip: 'プラグインに用意されたパターン行で、クライアントが報告した id ではありません。このビルドのクライアントに当てはまる id がなければ、その行は一致しません。gemini-*-neon-* のようなパターン行はバージョンアップ後もそのまま使えます。',
+    mappingPresetTip: 'プラグインに用意されたパターン行で、クライアントが報告した id ではありません。このビルドのクライアントに当てはまる id がなければ、その行は一致しません。gemini-*neon* のようなパターン行はバージョンアップ後もそのまま使えます。',
     mappingApplyPresets: 'プリセット行を追加',
     mappingPresetDialogTitle: 'プリセット行を追加',
     mappingPresetDialogDesc: 'マッピング表に追加するプリセット行を選択します（既定ですべて選択済み）。推奨ターゲット付きの行はそのターゲットが入力済みになり、追加後も変更できます。',

@@ -2536,7 +2536,7 @@ export const esES: TranslationDict = {
     mappingAddRowPlaceholder: 'Escribe o elige para añadir…',
     mappingCatalogEmpty: 'Aún no se han observado modelos del cliente; inicia el cliente una vez (su lectura del catálogo llena esta lista) o escribe un id a mano.',
     mappingPresetBadge: 'preset',
-    mappingPresetTip: 'Una fila de patrón ya lista que incluye el plugin, no un id que haya reportado tu cliente. Si ningún id de esta build del cliente cae bajo el patrón, la fila nunca coincide. Las filas de patrón como gemini-*-neon-* también sobreviven a los cambios de versión.',
+    mappingPresetTip: 'Una fila de patrón ya lista que incluye el plugin, no un id que haya reportado tu cliente. Si ningún id de esta build del cliente cae bajo el patrón, la fila nunca coincide. Las filas de patrón como gemini-*neon* también sobreviven a los cambios de versión.',
     mappingApplyPresets: 'Añadir filas predefinidas',
     mappingPresetDialogTitle: 'Añadir filas predefinidas',
     mappingPresetDialogDesc: 'Elige las filas predefinidas que quieres añadir a la tabla de mapeo (todas seleccionadas por defecto); las filas con un destino sugerido se rellenan con él y siguen siendo editables después.',

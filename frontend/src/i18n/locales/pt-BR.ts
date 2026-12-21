@@ -2538,7 +2538,7 @@ export const ptBR: TranslationDict = {
     mappingAddRowPlaceholder: 'Digite ou escolha para adicionar…',
     mappingCatalogEmpty: 'Ainda não há modelos do cliente observados — inicie o cliente uma vez (a leitura do catálogo preenche esta lista) ou digite um id manualmente.',
     mappingPresetBadge: 'preset',
-    mappingPresetTip: 'Uma linha de padrão pronta, incluída pelo plugin — não é um id relatado pelo seu cliente. Se nenhum id desta build do cliente cair sob o padrão, a linha nunca corresponde. Linhas de padrão como gemini-*-neon-* também sobrevivem a mudanças de versão.',
+    mappingPresetTip: 'Uma linha de padrão pronta, incluída pelo plugin — não é um id relatado pelo seu cliente. Se nenhum id desta build do cliente cair sob o padrão, a linha nunca corresponde. Linhas de padrão como gemini-*neon* também sobrevivem a mudanças de versão.',
     mappingApplyPresets: 'Adicionar linhas predefinidas',
     mappingPresetDialogTitle: 'Adicionar linhas predefinidas',
     mappingPresetDialogDesc: 'Escolha as linhas predefinidas para adicionar à tabela de mapeamento (todas marcadas por padrão); linhas com destino sugerido já vêm preenchidas e continuam editáveis depois.',

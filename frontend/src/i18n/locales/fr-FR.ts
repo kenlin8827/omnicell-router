@@ -2556,7 +2556,7 @@ export const frFR: TranslationDict = {
     mappingAddRowPlaceholder: 'Saisissez ou choisissez pour ajouter…',
     mappingCatalogEmpty: 'Aucun modèle client observé pour l’instant — lancez le client une fois (sa lecture du catalogue remplit cette liste), ou saisissez un id à la main.',
     mappingPresetBadge: 'préréglage',
-    mappingPresetTip: 'Une ligne à motif toute prête fournie par le plugin, pas un id signalé par votre client. Si aucun id de cette build du client ne tombe sous le motif, la ligne ne correspond jamais. Les lignes à motif comme gemini-*-neon-* survivent aussi aux changements de version.',
+    mappingPresetTip: 'Une ligne à motif toute prête fournie par le plugin, pas un id signalé par votre client. Si aucun id de cette build du client ne tombe sous le motif, la ligne ne correspond jamais. Les lignes à motif comme gemini-*neon* survivent aussi aux changements de version.',
     mappingApplyPresets: 'Ajouter les lignes préréglées',
     mappingPresetDialogTitle: 'Ajouter les lignes préréglées',
     mappingPresetDialogDesc: 'Choisissez les lignes préréglées à ajouter au tableau de correspondance (toutes sélectionnées par défaut) ; les lignes avec une cible suggérée sont préremplies et restent modifiables ensuite.',

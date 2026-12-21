@@ -2539,7 +2539,7 @@ export const deDE: TranslationDict = {
     mappingAddRowPlaceholder: 'Zum Hinzufügen eingeben oder wählen…',
     mappingCatalogEmpty: 'Noch keine Client-Modelle beobachtet – starten Sie den Client einmal (sein Kataloglauf füllt die Liste), oder geben Sie eine ID von Hand ein.',
     mappingPresetBadge: 'Vorlage',
-    mappingPresetTip: 'Eine vom Plugin mitgelieferte, fertige Musterzeile – keine vom Client gemeldete ID. Fällt keine ID dieses Client-Builds darunter, greift die Zeile nie. Musterzeilen wie gemini-*-neon-* überstehen auch Versionswechsel.',
+    mappingPresetTip: 'Eine vom Plugin mitgelieferte, fertige Musterzeile – keine vom Client gemeldete ID. Fällt keine ID dieses Client-Builds darunter, greift die Zeile nie. Musterzeilen wie gemini-*neon* überstehen auch Versionswechsel.',
     mappingApplyPresets: 'Vorlagenzeilen hinzufügen',
     mappingPresetDialogTitle: 'Vorlagenzeilen hinzufügen',
     mappingPresetDialogDesc: 'Wähle die Vorlagenzeilen für die Zuordnungstabelle aus (standardmäßig alle ausgewählt); Zeilen mit vorgeschlagenem Ziel werden damit vorausgefüllt und bleiben danach bearbeitbar.',
