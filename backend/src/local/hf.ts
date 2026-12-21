@@ -724,6 +724,25 @@ function hfDefaultSearchSnapshotFile(): string {
   return path.join(resolveModelsDir().dir, 'hf-search-default.json');
 }
 
+/** ONE writer for the cache map: every insert re-inserts at the tail and then
+ *  trims the least-recently-used entries past the bound, so the guarantee
+ *  "the map never grows past 200" holds no matter which reader wrote. */
+function hfCacheSet(key: string, entry: { at: number; order: number; data: unknown }): void {
+  hfCache.delete(key);
+  hfCache.set(key, entry);
+  while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
+    const oldest = hfCache.keys().next().value;
+    if (oldest === undefined) break;
+    hfCache.delete(oldest);
+  }
+}
+
+/** Wait signal for one caller: aborting it rejects only this waiter. */
+function hfCallerWaitSignal(signal?: AbortSignal, queueSignal?: AbortSignal): AbortSignal | undefined {
+  if (signal && queueSignal && signal !== queueSignal) return AbortSignal.any([signal, queueSignal]);
+  return queueSignal ?? signal;
+}
+
 /** Drop every cached Hub read (tests). */
 export function resetHfCache(): void {
   cacheGeneration += 1;
@@ -767,16 +786,18 @@ export function resetHfSearchMemoryForTests(): void {
   defaultSearchSnapshotLoadedFor = undefined;
 }
 
+/** Current cache entry count (tests). */
+export function hfCacheSizeForTests(): number {
+  return hfCache.size;
+}
+
 interface HfJsonOptions {
   refresh?: boolean;
   allowStale?: boolean;
 }
 
 function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal, queueSignal?: AbortSignal, opts?: HfJsonOptions): Promise<T> {
-  if (queueSignal?.aborted) return Promise.reject(queueSignal.reason ?? new DOMException('aborted', 'AbortError'));
-  // A caller-supplied abort must not cancel a shareable read, so an aborted
-  // egress stays a direct, uncached fetch.
-  if (signal) return fetchHfJson<T>(url, signal, HF_READ_TIMEOUT_MS, queueSignal);
+  const waitSignal = hfCallerWaitSignal(signal, queueSignal);
   const refresh = opts?.refresh ?? hfReadContext.getStore()?.refresh;
   const key = hfDataKey(url);
   const flightKey = `${hfCooldownScope()}|${key}|${refresh === true}`;
@@ -784,11 +805,13 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal, queueSignal
   const now = Date.now();
   const hit = hfCache.get(key);
   if (!refresh && hit && now - hit.at < ttlMs) {
-    // Re-insert so the LRU bound evicts the least recently READ entry.
-    hfCache.delete(key);
-    hfCache.set(key, hit);
+    // Re-insert so the LRU bound evicts the least recently READ entry. A
+    // fresh cache hit answers even a caller that carries an abort signal:
+    // cancelling a UI request is no reason to re-dial the Hub.
+    hfCacheSet(key, hit);
     return Promise.resolve(hit.data as T);
   }
+  if (waitSignal?.aborted) return Promise.reject(waitSignal.reason ?? new DOMException('aborted', 'AbortError'));
   let flight = hfInFlight.get(flightKey) as SharedFlight<T> | undefined;
   if (!flight) {
     const order = ++readSequence;
@@ -798,13 +821,7 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal, queueSignal
           if (generation !== cacheGeneration) return data;
           const newer = hfCache.get(key);
           if (newer && newer.order > order) return newer.data as T;
-          hfCache.delete(key);
-          hfCache.set(key, { at: Date.now(), order, data });
-          while (hfCache.size > HF_CACHE_MAX_ENTRIES) {
-            const oldest = hfCache.keys().next().value;
-            if (oldest === undefined) break;
-            hfCache.delete(oldest);
-          }
+          hfCacheSet(key, { at: Date.now(), order, data });
           return data;
         }),
       () => {
@@ -814,10 +831,10 @@ function hfJson<T>(url: string, ttlMs: number, signal?: AbortSignal, queueSignal
     flight = created;
     hfInFlight.set(flightKey, created);
   }
-  return flight.attach(queueSignal).catch((err) => {
+  return flight.attach(waitSignal).catch((err) => {
     // Assemblies and explicit refreshes need the upstream result so a
     // failed read cannot extend a payload's lifetime.
-    if (hit && !queueSignal?.aborted && !refresh && opts?.allowStale !== false) return hit.data as T;
+    if (hit && !waitSignal?.aborted && !refresh && opts?.allowStale !== false) return hit.data as T;
     throw err;
   });
 }
@@ -967,9 +984,7 @@ export async function searchHfModelsWithMeta(
   limit = DEFAULT_SEARCH_LIMIT,
   opts?: { signal?: AbortSignal; queueSignal?: AbortSignal; refresh?: boolean; background?: boolean },
 ): Promise<HfSearchAnswer> {
-  if (opts?.queueSignal?.aborted) {
-    return Promise.reject(opts.queueSignal.reason ?? new DOMException('aborted', 'AbortError'));
-  }
+  const waitSignal = hfCallerWaitSignal(opts?.signal, opts?.queueSignal);
   const normalized = normalizeHfSearchQuery(query);
   const clampedLimit = Math.min(Math.max(Number.isFinite(limit) ? Math.floor(limit) : DEFAULT_SEARCH_LIMIT, 1), 50);
   const url = new URL(`${hfEndpoint()}/api/models`);
@@ -981,14 +996,6 @@ export async function searchHfModelsWithMeta(
   url.searchParams.set('filter', 'gguf');
   url.searchParams.set('sort', 'downloads');
   url.searchParams.set('direction', '-1');
-
-  if (opts?.signal) {
-    const raw = await fetchHfJson<Array<Record<string, unknown>>>(url.toString(), opts.signal, HF_READ_TIMEOUT_MS, opts.queueSignal);
-    const models = Array.isArray(raw)
-      ? raw.map(hfSummaryFromRow).filter((model): model is HfModelSummary => model !== null)
-      : [];
-    return { models, stale: false, fetchedAt: Date.now() };
-  }
 
   const cred = hfCredentialKey();
   const key = `${cred}|${clampedLimit}|${normalized.toLowerCase()}`;
@@ -1014,10 +1021,13 @@ export async function searchHfModelsWithMeta(
       };
     }
   }
+  if (waitSignal?.aborted) {
+    return Promise.reject(waitSignal.reason ?? new DOMException('aborted', 'AbortError'));
+  }
 
   const fresh = await runHfSearchFetch(url.toString(), key, cred, isDefault, {
     background: opts?.background,
-    queueSignal: opts?.queueSignal,
+    queueSignal: waitSignal,
     refresh: opts?.refresh,
   });
   return { models: fresh.models, stale: false, fetchedAt: fresh.fetchedAt };

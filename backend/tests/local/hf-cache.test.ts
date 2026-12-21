@@ -21,6 +21,7 @@ import {
   resetHfCache,
   resetHfSearchMemoryForTests,
   searchHfModels,
+  hfCacheSizeForTests,
   searchHfModelsWithMeta,
   warmHfModelPayloads,
   withHfQuantTags,
@@ -615,6 +616,24 @@ describe('the assembled model payload window', () => {
       unregisterEngine(id);
       resetEngineCatalogStore();
     }
+  });
+
+  test('a caller-supplied abort still reads the fresh cache inside the window', async () => {
+    const controller = new AbortController();
+    await searchHfModels('qwen', 24, controller.signal);
+    await searchHfModels('qwen', 24, controller.signal);
+    expect(fetches).toBe(1);
+  });
+
+  test('the cache stays bounded no matter which writer fills it', async () => {
+    resetHfCache();
+    // 210 distinct repo trees fill the tree window; the LRU bound of 200
+    // must hold even though probe headers now live in their own cache.
+    for (let i = 0; i < 210; i += 1) {
+      await fetchHfModelFiles(`acme/repo-${i}`);
+    }
+    expect(fetches).toBe(210);
+    expect(hfCacheSizeForTests()).toBeLessThanOrEqual(200);
   });
 });
 
