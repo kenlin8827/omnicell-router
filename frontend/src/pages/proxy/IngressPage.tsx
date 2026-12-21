@@ -27,7 +27,7 @@ import { IngressHostsPage } from './IngressHostsPage';
 /**
  * Proxy Access — the SETTINGS side of the inbound ingress proxy (HTTP_PROXY /
  * HTTPS_PROXY server): everything here is configuration, and the traffic those
- * rules produce is observed on the sibling Traffic Log page (`/proxy/ingress-log`).
+ * rules produce is observed on the sibling Traffic Log tab (`/proxy/ingress/log`).
  *
  * Layout:
  *  Card 1 — configuration, ALWAYS visible (status chip + enable / port /
@@ -1720,7 +1720,7 @@ const IngressSettingsPage: React.FC = () => {
               />
               <span style={{ ...SEC_TITLE, marginBottom: 0 }}>{t('ingressProxy.secLog')}</span>
               <Link
-                to="/proxy/ingress-log"
+                to="/proxy/ingress/log"
                 className="btn btn-sm"
                 style={{ marginLeft: 'auto', flexShrink: 0 }}
                 onClick={e => e.stopPropagation()}

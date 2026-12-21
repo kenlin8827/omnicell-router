@@ -150,7 +150,7 @@ function redactQueryAuth(u: URL): void {
   }
 }
 
-function pathnameAndQuery(url: string): string {
+export function pathnameAndQuery(url: string): string {
   // req.url is `/path?query`. proxiedFetch sees absolute URLs. Both should
   // produce the path-with-query form for the request line.
   try {

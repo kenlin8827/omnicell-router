@@ -861,7 +861,7 @@ export interface IngressProxyConfig {
   /**
    * Access log for the transparent-forward path: records EVERY non-intercepted
    * HTTP exchange (and CONNECT tunnel decisions) in a memory ring, viewable on
-   * the console /proxy/ingress-log page. Bodies are capped per side (a larger body
+   * the console /proxy/ingress/log tab. Bodies are capped per side (a larger body
    * spills to a raw body file while persisting); headers pass the shared
    * credential deny-list. Hot-applies on save.
    */

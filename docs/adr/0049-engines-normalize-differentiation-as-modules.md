@@ -246,6 +246,7 @@ the `backend/src/local/strata-*.ts` sidecars (the engine's sources live in
 the package); the i18n keys the console dictionaries carried for the
 engine's own profile/setup/assets tables (the package declares its labels
 inline); `scripts/gen-strata-index.ts` (moved into the package as
-`gen-catalog.ts`, wired as `models:index`). The `strata` profile key on
+`gen-catalog.ts`). This tree does not wire `models:index`: the package is
+no longer in-tree, and that script left with it. The `strata` profile key on
 `InstalledModel.profiles` and the `strataFamily` wire fact keep their
 spelling — they are operator data and engine-id-keyed, not engine code.

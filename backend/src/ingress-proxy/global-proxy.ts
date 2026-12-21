@@ -440,6 +440,7 @@ async function macClear(services: string[]): Promise<void> {
   await Promise.all(services.flatMap(svc => [
     exec('networksetup', ['-setwebproxystate', svc, 'off']),
     exec('networksetup', ['-setsecurewebproxystate', svc, 'off']),
+    exec('networksetup', ['-setsocksfirewallproxystate', svc, 'off']),
   ]));
 }
 

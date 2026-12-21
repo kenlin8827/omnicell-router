@@ -101,4 +101,4 @@ ADR-0045 统一了**引擎正面**：六个 seam（catalog、版本 tag、下载
 
 分发完全遵循 ADR-0032,且不带随发布默认:没有发布携带该 zip,也没有为它准备 `OCR_BUNDLED_PLUGIN_SRC` 暂存。这个包是**可选安装**——运营者从插件页安装 `strata-engine`(市场 registry 条目、上传或开发树)。没有它的网关就是没有 Strata 引擎的网关,控制台会说明;llama.cpp 仍可服务模型库里的每个 GGUF。专有放置知识不随默认到达是诚实的取舍:树内引擎在落地的那次发布即到生产,包引擎在运营者安装时才到生产,控制台会说明运营者处在哪个世界。
 
-随提取一并退役:`backend/src/local/strata/` 树模块与 `backend/src/local/strata-*.ts` 侧车(引擎源码移入包内);控制台字典为引擎自己的 profile/setup/assets 表携带的 i18n 键(包内联声明自己的文案);`scripts/gen-strata-index.ts`(移入包内为 `gen-catalog.ts`,以 `models:index` 接线)。`InstalledModel.profiles` 上的 `strata` profile 键与 `strataFamily` wire 事实保持拼写——它们是运营者数据、按引擎 id 键控,不是引擎代码。
+随提取一并退役:`backend/src/local/strata/` 树模块与 `backend/src/local/strata-*.ts` 侧车(引擎源码移入包内);控制台字典为引擎自己的 profile/setup/assets 表携带的 i18n 键(包内联声明自己的文案);`scripts/gen-strata-index.ts`(移入包内为 `gen-catalog.ts`)。本仓库不再接线 `models:index`：该包已不在树内，这条脚本也随它离开。`InstalledModel.profiles` 上的 `strata` profile 键与 `strataFamily` wire 事实保持拼写——它们是运营者数据、按引擎 id 键控,不是引擎代码。

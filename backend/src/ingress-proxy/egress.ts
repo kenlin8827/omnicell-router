@@ -371,7 +371,7 @@ export function parseProxy(proxyUrl: string): ParsedProxyUrl | null {
             ? 'http'
             : undefined;
     if (!scheme) return null;
-    const port = parseInt(u.port || (scheme === 'https' ? '443' : '80'), 10);
+    const port = parseInt(u.port || (scheme === 'https' ? '443' : scheme === 'socks5' ? '1080' : '80'), 10);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
     const username = u.username ? decodeURIComponent(u.username) : undefined;
     const password = u.password ? decodeURIComponent(u.password) : undefined;

@@ -2,7 +2,7 @@ import type http from 'node:http';
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, type WriteStream } from 'node:fs';
 import { join } from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
-import { sanitizePlainHeadersForCapture } from '../observability/http-exchange.js';
+import { pathnameAndQuery, sanitizePlainHeadersForCapture } from '../observability/http-exchange.js';
 import type { TrafficExchange } from '../plugins/types.js';
 
 const CAPTURE_MAX_BYTES = 64 * 1024 * 1024;
@@ -271,7 +271,7 @@ export async function captureGatewayExchange(
       ts: new Date().toISOString(),
       authority,
       method: req.method,
-      path: req.url || '/',
+      path: pathnameAndQuery(req.url || '/'),
       reqContentType: reqCt,
       resContentType: resCt,
       reqHeaders: sanitizeGatewayHeaders(req.headers),
