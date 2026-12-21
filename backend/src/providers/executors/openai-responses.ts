@@ -12,7 +12,7 @@ import {
 import { postProviderJson, setDefaultHeaderCaseInsensitive, setHeaderCaseInsensitive } from './http-json.js';
 import { postProviderStream } from './http-stream.js';
 import { isCompactionTrigger } from '../../session/resp-store.js';
-import { redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
+import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS, redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
 
 function parseCompletion(
   data: { status?: string; error?: { message?: string } },
@@ -21,11 +21,12 @@ function parseCompletion(
   headers: Record<string, string>,
 ): CanonicalResponse {
   if (data.status === 'failed') {
+    const redact = { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS };
     const safeMessage = redactUpstreamBody(
       data.error?.message || 'Upstream Responses turn failed.',
-      headers,
+      redact,
     );
-    const safeBody = redactUpstreamBody(JSON.stringify(data.error ?? {}), headers);
+    const safeBody = redactUpstreamBody(JSON.stringify(data.error ?? {}), redact);
     throw new UpstreamError({
       message: safeMessage,
       status: 502,

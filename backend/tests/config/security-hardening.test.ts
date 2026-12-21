@@ -20,7 +20,8 @@ describe('redactUpstreamBody', () => {
     const out = redactUpstreamBody(body, { Authorization: `Bearer ${key}` });
     expect(out).not.toContain(key);
     expect(out).toContain('[REDACTED]');
-    expect(out.length).toBeLessThanOrEqual(601);
+    expect(out.endsWith('…[TRUNCATED]')).toBe(true);
+    expect(out.length).toBeLessThanOrEqual(600 + '…[TRUNCATED]'.length);
   });
 });
 
@@ -68,6 +69,50 @@ describe('shared HTTP helpers redact upstream error bodies', () => {
       } catch (err: any) {
         expect(String(err.message)).not.toContain(key);
         expect(String(err.errorBody ?? '')).not.toContain(key);
+      }
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+describe('upstream model-error diagnostics keep the complete redacted body', () => {
+  it('an error body past the old 600-char cap is retained whole, minus secrets', async () => {
+    const key = 'sk-echo-me-please-0123456789abcdef';
+    const detail = 'invalid parameter: field "temperature" must be <= 2. ';
+    const server = serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          JSON.stringify({ error: { message: `bad Authorization: Bearer ${key} — ${detail.repeat(25)}END` } }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        ),
+    });
+    try {
+      const config: ProviderConfig = {
+        name: 'p',
+        type: 'openai-chat',
+        baseUrl: `http://127.0.0.1:${server.port}/v1`,
+        apiKey: key,
+      };
+      const provider = new OpenAIChatProvider(config);
+      const model: ModelRegistration = {
+        id: 'p/m1',
+        provider: 'p',
+        upstreamModel: 'm1',
+        tier: 'plus',
+        wire: 'openai-chat',
+        pricing: { input: 1, output: 2, cacheRead: 0.1 },
+      };
+      const request = toIR({ model: 'p/m1', messages: [{ role: 'user', content: 'hi' }] });
+      try {
+        await provider.createCompletion(request, model);
+        throw new Error('expected the upstream 400 to throw');
+      } catch (err: any) {
+        expect(String(err.message)).not.toContain(key);
+        expect(String(err.errorBody)).not.toContain(key);
+        expect(String(err.message).length).toBeGreaterThan(600);
+        expect(String(err.errorBody).endsWith('END"}}')).toBe(true);
       }
     } finally {
       server.stop(true);

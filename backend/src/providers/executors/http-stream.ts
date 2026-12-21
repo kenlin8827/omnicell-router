@@ -3,7 +3,7 @@ import type { CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { canonicalResponseToEvents } from '../../ir/stream.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import { proxiedFetch, resolveProxyUrl } from '../../utils/proxy.js';
-import { redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
+import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS, redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
 import {
   emitUpstreamRequestOnce,
   emitUpstreamResponseOnce,
@@ -292,11 +292,14 @@ export async function postProviderStream(options: {
         });
         throw err;
       }
-      const safe = redactUpstreamBody(errorText, headers);
+      const safe = redactUpstreamBody(errorText, { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS });
       emitUpstreamFailureOnce(upstreamEventContext, {
         model: model.upstreamModel, exchangeId, url, method: 'POST',
         status: res.status, statusText: res.statusText,
-        responseHeaders: res.headers, responseBody: safe,
+        responseHeaders: res.headers,
+        // Capture owns its own body budget (maxBodyBytes): keep the full
+        // redacted error body here instead of the diagnostic message cap.
+        responseBody: redactUpstreamBody(errorText, { headers, maxChars: 0, collapseWhitespace: false }),
         error: `Upstream ${res.status}`,
       });
       throw new UpstreamError({
@@ -360,14 +363,15 @@ export async function postProviderStream(options: {
         else emitUpstreamResponseOnce(upstreamEventContext, event);
       };
       const sanitizeStreamEvent = (ev: StreamEvent): StreamEvent => {
+        const opts = { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS };
         if (ev.type === 'error') {
-          return { ...ev, message: redactUpstreamBody(ev.message, headers) };
+          return { ...ev, message: redactUpstreamBody(ev.message, opts) };
         }
         if (ev.type === 'response.failed') {
           return {
             ...ev,
-            ...(ev.reason ? { reason: redactUpstreamBody(ev.reason, headers) } : {}),
-            ...(ev.error ? { error: { ...ev.error, message: redactUpstreamBody(ev.error.message, headers) } } : {}),
+            ...(ev.reason ? { reason: redactUpstreamBody(ev.reason, opts) } : {}),
+            ...(ev.error ? { error: { ...ev.error, message: redactUpstreamBody(ev.error.message, opts) } } : {}),
           };
         }
         return ev;

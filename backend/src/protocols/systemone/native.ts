@@ -23,6 +23,9 @@ import { ProviderRegistry } from '../../providers/registry.js';
 import type { UpstreamEventContext } from '../../providers/base.js';
 import { ModelRegistration } from '../../config/types.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
+import { redactUpstreamBody, DIAGNOSTIC_ERROR_BODY_MAX_CHARS } from '../../observability/upstream-body-redaction.js';
+import { readBoundedBodyText, STREAM_CAPTURE_CAP } from '../../providers/executors/http-stream.js';
+import { DEFAULT_MAX_BODY_BYTES } from '../../config/defaults.js';
 import { proxiedFetch, resolveProxyUrl } from '../../utils/proxy.js';
 import {
   emitUpstreamRequestOnce,
@@ -97,7 +100,7 @@ export async function nativeSystemoneDecision(
 
     let rawBody: string;
     try {
-      rawBody = await res.text();
+      rawBody = await readBoundedBodyText(res, res.ok ? DEFAULT_MAX_BODY_BYTES : STREAM_CAPTURE_CAP);
     } catch (err: any) {
       emitUpstreamFailureOnce(upstreamEventContext, {
         model: model.upstreamModel,
@@ -112,6 +115,10 @@ export async function nativeSystemoneDecision(
     }
 
     if (!res.ok) {
+      // Same discipline as the provider executors: upstream 4xx/5xx bodies can
+      // echo the Authorization header, and the diagnostic record keeps the
+      // complete redacted body (bounded) rather than a 600-char summary.
+      const safe = redactUpstreamBody(rawBody, { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS });
       emitUpstreamFailureOnce(upstreamEventContext, {
         model: model.upstreamModel,
         exchangeId,
@@ -120,13 +127,13 @@ export async function nativeSystemoneDecision(
         status: res.status,
         statusText: res.statusText,
         responseHeaders: res.headers,
-        responseBody: rawBody,
+        responseBody: redactUpstreamBody(rawBody, { headers, maxChars: 0, collapseWhitespace: false }),
         error: `Upstream ${res.status}`,
       });
       throw new UpstreamError({
-        message: `Upstream ${config.name} returned status ${res.status}: ${rawBody}`,
+        message: `Upstream ${config.name} returned status ${res.status}: ${safe}`,
         status: res.status,
-        errorBody: rawBody,
+        errorBody: safe,
         provider: config.name,
         modelId: model.id,
       });

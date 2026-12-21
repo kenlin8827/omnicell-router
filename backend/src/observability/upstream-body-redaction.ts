@@ -8,6 +8,14 @@
 
 const REDACT_MIN_LEN = 6;
 const BODY_CAP = 600;
+/**
+ * Diagnostic cap for upstream error bodies the gateway records for model-failure
+ * troubleshooting (`UpstreamError` message/errorBody, failure ledger rows).
+ * Large enough to carry a complete upstream JSON/SSE error payload, while
+ * staying bounded so a runaway HTML error page cannot bloat the ring, the
+ * durable mirror, or a client error envelope.
+ */
+export const DIAGNOSTIC_ERROR_BODY_MAX_CHARS = 16 * 1024;
 const BEARER_RE = /Bearer\s+[A-Za-z0-9._\-+/]+=*/gi;
 const BASIC_RE = /Basic\s+[A-Za-z0-9._\-+/]+=*/gi;
 const SECRET_HEADER_RE = /authorization|api[-_]?key|apikey|-key|token|secret|x-goog|cookie|password|credential|x-auth|proxy-auth|signature/i;
@@ -28,7 +36,9 @@ export function secretsFromHeaders(headers?: Record<string, string> | null): str
 export interface RedactUpstreamBodyOptions {
   headers?: Record<string, string> | null;
   extraSecrets?: readonly string[];
-  /** Soft cap after redaction (default 600 for error/ledger paths). Pass 0 to skip. */
+  /** Soft cap after redaction (default 600 for summary paths; use
+   *  `DIAGNOSTIC_ERROR_BODY_MAX_CHARS` for recorded model-failure diagnostics).
+   *  Pass 0 to skip. */
   maxChars?: number;
   /** Collapse whitespace (default true for error paths; false for capture archives). */
   collapseWhitespace?: boolean;
@@ -52,8 +62,10 @@ function isRedactOptions(value: unknown): value is RedactUpstreamBodyOptions {
 
 /**
  * Redact known secrets and generic Bearer/Basic tokens from an upstream body.
- * Error/ledger callers keep the default 600-char cap; capture passes
- * `{ maxChars: 0, collapseWhitespace: false }` so only secrets are touched.
+ * Summary callers keep the default 600-char cap; model-failure diagnostics
+ * pass `{ maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS }` so the recorded error
+ * stays complete; capture passes `{ maxChars: 0, collapseWhitespace: false }`
+ * so only secrets are touched.
  */
 export function redactUpstreamBody(
   body: string,
@@ -79,6 +91,6 @@ export function redactUpstreamBody(
   out = out.replace(BEARER_RE, 'Bearer [REDACTED]');
   out = out.replace(BASIC_RE, 'Basic [REDACTED]');
   if (collapse) out = out.replace(/\s+/g, ' ').trim();
-  if (maxChars > 0 && out.length > maxChars) return `${out.slice(0, maxChars)}…`;
+  if (maxChars > 0 && out.length > maxChars) return `${out.slice(0, maxChars)}…[TRUNCATED]`;
   return out;
 }

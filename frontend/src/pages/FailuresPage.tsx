@@ -830,9 +830,10 @@ export const FailuresPage: React.FC = () => {
               ]}
             />
             <DescRow cells={[[t('failuresPage.colSession'), <span style={MONO}>{detailEvent.sessionId ?? '—'}</span>]]} />
-            {/* The message is the payload the ledger exists to keep (up to 400
-                chars) and the one thing the table must truncate — so it is a
-                full-width row of the SAME table, not a detached box. */}
+            {/* The message is the payload the ledger exists to keep (complete
+                redacted upstream error, up to 16 KiB) and the one thing the
+                table must truncate — so it is a full-width row of the SAME
+                table, not a detached box. */}
             <tr>
               <td className="desc-label" style={DESC_LABEL}>
                 {t('failuresPage.colMessage')}

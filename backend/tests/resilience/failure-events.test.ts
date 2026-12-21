@@ -13,6 +13,7 @@ const makeConfig = (providers: any[], models: any[], systemone?: any): RouterCon
 import { RouterConfig } from '../../src/config/types.js';
 import { RoutingJudge } from '../../src/router/judge.js';
 import {
+  FAILURE_EVENT_MESSAGE_MAX_CHARS,
   FailureEventLog,
   getFailureEventLog,
   openFailureEventStore,
@@ -79,7 +80,7 @@ describe('FailureEventLog — ring, coalescing, filters', () => {
     const log = new FailureEventLog();
     const base = { model: 'm1', provider: 'p', errorClass: 'RATE_LIMITED' as const, status: 429, message: 'rate', role: 'serving' as const };
     log.record({ ...base, sessionId: 's1' }, 1000);
-    log.record({ ...base, sessionId: 's2' }, 2000); // repeat — coalesces
+    log.record({ ...base, sessionId: 's2', message: 'rate latest', status: 429 }, 2000); // repeat — coalesces, refreshes detail
     log.record({ ...base, errorClass: 'QUOTA_EXHAUSTED', status: 402, message: 'quota', sessionId: 's3' }, 3000);
     log.record({ ...base, role: 'judge' }, 3500); // different role — own row
     log.record({ ...base }, 11_500); // outside the 10s window — own row
@@ -93,6 +94,8 @@ describe('FailureEventLog — ring, coalescing, filters', () => {
     expect(coalesced.lastTs).toBe(2000); // repeat moved lastTs
     expect(coalesced.sessionId).toBe('s1'); // first occurrence owns the attribute
     expect(coalesced.count).toBe(2);
+    expect(coalesced.message).toBe('rate latest'); // latest detail, not the first
+    expect(coalesced.status).toBe(429);
   });
 
   test('the credential axis splits rows: two keys of one model never fold together', () => {
@@ -138,11 +141,17 @@ describe('FailureEventLog — ring, coalescing, filters', () => {
     expect(log.list({ model: 'm1', role: 'judge', limit: 1 }).map((r) => r.model)).toEqual(['m1']);
   });
 
-  test('oversized error text is truncated to a bounded observation', () => {
+  test('a complete upstream error survives the ledger bound; only oversize text is cut', () => {
     const log = new FailureEventLog();
-    log.record({ model: 'm', provider: 'p', errorClass: 'UNKNOWN', message: 'x'.repeat(5000), role: 'serving' });
+    // A realistic upstream error payload well past the old 600/400-char caps
+    // must be recorded whole for troubleshooting.
+    const complete = `Upstream p [chat] returned status 400: data: ${'{"error":{"message":"bad param"}}'.repeat(40)}`;
+    log.record({ model: 'm', provider: 'p', errorClass: 'CLIENT_ERROR', message: complete, role: 'serving' }, 1000);
+    expect(log.list()[0].message).toBe(complete);
+
+    log.record({ model: 'm', provider: 'p', errorClass: 'UNKNOWN', message: 'x'.repeat(50_000), role: 'serving' }, 2000);
     const row = log.list()[0];
-    expect(row.message.length).toBe(401); // 400 chars + ellipsis
+    expect(row.message.length).toBe(FAILURE_EVENT_MESSAGE_MAX_CHARS + 1); // cap + ellipsis
     expect(row.message.endsWith('…')).toBe(true);
   });
 
@@ -293,6 +302,49 @@ describe('Serving emitter — a real candidate-pool failure lands in the ledger'
       // Pair attribution: the provider's single key is stamped on the row, so
       // the console can name the credential that actually failed.
       expect(row.keyHashPrefix).toBe(expectedPrefix);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('explicit-model 400 keeps the complete upstream error in the client error and ledger', async () => {
+    // End-to-end reproduction of the truncated-error report: an upstream 400
+    // whose JSON body runs well past the old 600/400-char caps, wrapped in an
+    // SSE `data:` prefix, must arrive whole in BOTH the client-facing error
+    // message and the failure_events row.
+    const tail = 'END_OF_UPSTREAM_ERROR';
+    const body = JSON.stringify({
+      error: { code: 'invalid_parameter_error', param: null, message: `${'x'.repeat(1200)}${tail}` },
+    });
+    const upstream = serve({
+      port: 0,
+      async fetch() {
+        return new Response(`data: ${body}`, { status: 400, headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    try {
+      const config = makeConfig(
+        [{ name: 'rq', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'rq/m1', provider: 'rq', upstreamModel: 'm1', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+      );
+      const { orchestrator } = bootServer(config);
+      const req: ChatCompletionRequest = { model: 'rq/m1', messages: [{ role: 'user', content: 'hello' }] };
+
+      let thrown: Error | undefined;
+      try {
+        await processIR(orchestrator, req);
+      } catch (err) {
+        thrown = err instanceof Error ? err : new Error(String(err));
+      }
+      expect(thrown).toBeDefined();
+      expect(thrown!.message).toContain(`Explicit model 'rq/m1' did not serve`);
+      expect(thrown!.message).toContain(tail);
+      expect(thrown!.message.length).toBeGreaterThan(1200);
+
+      const rows = getFailureEventLog().list().filter((r) => r.model === 'rq/m1');
+      expect(rows.length).toBe(1);
+      expect(rows[0].status).toBe(400);
+      expect(rows[0].message).toContain(tail);
     } finally {
       upstream.stop(true);
     }

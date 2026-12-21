@@ -2,7 +2,7 @@ import type { ModelRegistration } from '../../config/types.js';
 import { DEFAULT_MAX_BODY_BYTES } from '../../config/defaults.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import { proxiedFetch, resolveProxyUrl } from '../../utils/proxy.js';
-import { redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
+import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS, redactUpstreamBody } from '../../observability/upstream-body-redaction.js';
 import { readBoundedBodyText, STREAM_CAPTURE_CAP } from './http-stream.js';
 
 /** Set a header while stripping any case-variant duplicate from custom config headers. */
@@ -117,11 +117,14 @@ export async function postProviderJson(options: {
       const parsedRetryAfter = retryAfterHeader ? Number.parseInt(retryAfterHeader, 10) : Number.NaN;
       // Security: upstreams echo Authorization / api keys in 4xx bodies —
       // never forward the raw body to clients, logs, capture or the ledger.
-      const safe = redactUpstreamBody(rawBody, headers);
+      const safe = redactUpstreamBody(rawBody, { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS });
       emitUpstreamFailureOnce(upstreamEventContext, {
         model: model.upstreamModel, exchangeId, url, method: 'POST',
         status: res.status, statusText: res.statusText,
-        responseHeaders: res.headers, responseBody: safe,
+        responseHeaders: res.headers,
+        // Capture owns its own body budget (maxBodyBytes): keep the full
+        // redacted error body here instead of the diagnostic message cap.
+        responseBody: redactUpstreamBody(rawBody, { headers, maxChars: 0, collapseWhitespace: false }),
         error: `${label} error [${res.status}]`,
       });
       throw new UpstreamError({
@@ -137,15 +140,16 @@ export async function postProviderJson(options: {
     try {
       parsed = JSON.parse(rawBody);
     } catch (err: any) {
-      const safe = redactUpstreamBody(rawBody, headers);
+      const safe = redactUpstreamBody(rawBody, { headers, maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS });
       emitUpstreamFailureOnce(upstreamEventContext, {
         model: model.upstreamModel, exchangeId, url, method: 'POST',
         status: res.status, statusText: res.statusText,
-        responseHeaders: res.headers, responseBody: safe,
+        responseHeaders: res.headers,
+        responseBody: redactUpstreamBody(rawBody, { headers, maxChars: 0, collapseWhitespace: false }),
         error: `${label} returned non-JSON response: ${err?.message ?? err}`,
       });
       throw new UpstreamError({
-        message: `Upstream ${provider} [${label}] returned invalid JSON (status ${res.status}): ${safe.slice(0, 200)}`,
+        message: `Upstream ${provider} [${label}] returned invalid JSON (status ${res.status}): ${safe}`,
         status: 502,
         errorBody: safe,
         provider,

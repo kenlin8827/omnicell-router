@@ -98,7 +98,7 @@ import { emitClientRequest, captureKeyIdentity, setClientExchangeContext, type C
 import { resolveClientRequestId, mintRequestId } from '../observability/request-identity.js';
 import { getWarnThrottle } from '../observability/warn-throttle.js';
 import { recordFailureEvent } from '../observability/failure-events.js';
-import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
+import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS, redactUpstreamBody } from '../observability/upstream-body-redaction.js';
 import { displayPromptText, firstDisplayText } from '../utils/client-envelope.js';
 import { harnessProfileOf, type HarnessProfile } from '../utils/harness-profiles.js';
 import {
@@ -3783,7 +3783,11 @@ export class PipelineOrchestrator {
               status: diagnosis.statusCode,
               // Belt-and-suspenders: UpstreamError paths already redact, but
               // non-Upstream errors can still carry echoed secrets in message.
-              message: redactUpstreamBody(err?.message ?? String(err)),
+              // Use the diagnostic cap (not the 600-char summary cap) so the
+              // ledger keeps the complete upstream error for troubleshooting.
+              message: redactUpstreamBody(err?.message ?? String(err), {
+                maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS,
+              }),
               role: 'serving',
               sessionId: opts.sessionId,
             });

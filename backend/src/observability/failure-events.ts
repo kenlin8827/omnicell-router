@@ -5,10 +5,10 @@ import path from 'node:path';
 import {
   EventRing,
   EVENT_COALESCE_WINDOW_MS,
-  EVENT_MESSAGE_MAX_CHARS,
   nextRingEventId,
   truncateEventMessage,
 } from '../utils/event-ring.js';
+import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS } from './upstream-body-redaction.js';
 import type { ErrorCategory } from '../resilience/types.js';
 
 /**
@@ -65,6 +65,15 @@ export type FailureEventRole = 'serving' | 'judge' | 'probe';
  */
 export type FailureErrorClass = ErrorCategory | 'TIMEOUT';
 
+/**
+ * Bound for a failure row's `message`: the same diagnostic budget the
+ * upstream error body carries, so the ledger keeps the COMPLETE redacted
+ * upstream error (enough to diagnose a 400 without opening capture) while
+ * still bounding a 500-row ring and its durable mirror. Longer text is cut
+ * with an ellipsis by `truncateEventMessage`.
+ */
+export const FAILURE_EVENT_MESSAGE_MAX_CHARS = DIAGNOSTIC_ERROR_BODY_MAX_CHARS;
+
 export interface FailureEvent {
   /** Stable row key — the UPSERT target for coalesced repeats (never a natural key). */
   id: string;
@@ -84,7 +93,7 @@ export interface FailureEvent {
   errorClass: FailureErrorClass;
   /** Upstream HTTP status when the error carried one (absent for timeouts / network tears). */
   status?: number;
-  /** Raw English error text, log-grade, truncated to EVENT_MESSAGE_MAX_CHARS. */
+  /** Raw English error text, log-grade, truncated to FAILURE_EVENT_MESSAGE_MAX_CHARS. */
   message: string;
   role: FailureEventRole;
   /** Conversation session the failure belongs to — the serving pool's owning
@@ -143,6 +152,13 @@ export class FailureEventLog {
     ) {
       last.count++;
       last.lastTs = now;
+      // Keep the LATEST occurrence's detail: repeated failures in the window
+      // often carry a different upstream body (e.g. changing 400 parameter
+      // errors) and troubleshooting wants the most recent one. The row's
+      // identity (`ts`, `id`, `sessionId`) stays anchored to the first hit.
+      last.message = truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS);
+      if (input.status === undefined) delete last.status;
+      else last.status = input.status;
       this.ring.touchCoalesced(last);
       return;
     }
@@ -156,7 +172,7 @@ export class FailureEventLog {
       keyHashPrefix: input.keyHashPrefix,
       errorClass: input.errorClass,
       status: input.status,
-      message: truncateEventMessage(input.message, EVENT_MESSAGE_MAX_CHARS),
+      message: truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS),
       role: input.role,
       sessionId: input.sessionId,
     });
