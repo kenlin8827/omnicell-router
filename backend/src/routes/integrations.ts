@@ -2,7 +2,7 @@
  * Console routes for NEUTRAL integration credentials (ADR-0037 §GitHub token).
  *
  * GitHub is an integration, not a local-model setting: its token is read by
- * the harness, plugin market, engine releases and Clash probe alike. These
+ * the harness, plugin market, engine releases and the proxy core probe alike. These
  * endpoints own that one credential under `/api/admin/*` (webAuth-gated),
  * separate from both the whole-config editor and the local-models settings.
  *

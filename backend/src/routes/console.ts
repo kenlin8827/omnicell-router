@@ -12,9 +12,10 @@ import { refreshDirectPool } from '../providers/boot-direct.js';
 import { TIER_PURPOSE, VIRTUAL_CONTEXT_WINDOWS, findMemberCatalogRecords } from '../providers/virtual-meta.js';
 import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
-import { pluginPackageZip, pluginProviderOrigins } from '../plugins/host.js';
+import { pluginPackageZip, pluginProviderOrigins, getPluginConfig } from '../plugins/host.js';
+import { operatorEgressChoice, PLUGIN_EGRESS_CONFIG_KEY } from '../plugins/manifest.js';
 import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '../plugins/types.js';
-import { listGateways, getGatewayById } from '../plugins/gateways.js';
+import { listGateways, getGatewayById, claimsWildcard } from '../plugins/gateways.js';
 import { globMatchAny } from '../utils/glob.js';
 import { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { getRawConfig, loadConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
@@ -32,12 +33,12 @@ import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
 import { runChatJsonDecision, runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { buildRegroupPrompt, parseRegroupResponse, sanitizeRegroupModels } from '../combos/regroup.js';
-import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, DEFAULT_MIHOMO_MIXED_PORT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
+import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
 import { registerIntegrationRoutes } from './integrations.js';
-import { reconcileMihomoSidecar, getMihomoStatus } from '../egress-proxy/mihomo-sidecar.js';
+import { reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
 import { APP_VERSION } from '../version.js';
@@ -47,18 +48,23 @@ import { caCertPath, describeCa, ensureCa, resolveCaDir } from '../ingress-proxy
 import { probeCaTrustedCached } from '../ingress-proxy/ca-trust.js';
 import { listInstalledOcrCas } from '../ingress-proxy/ca-inventory.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
+import { reconcileIngressProxy, restartIngressProxy } from '../ingress-proxy/lifecycle.js';
 import {
   lintRules,
   normalizeRules,
   osBypassHosts,
   resolveHost,
 } from '../ingress-proxy/rules.js';
-import { listGatewayHosts, listClaimedEgress, claimEgressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
+import { listGatewayHosts, listClaimedEgress, claimEgressFor, claimIngressFor, WILDCARD_HOST_CLAIM } from '../plugins/gateways.js';
 import { listProxyAccessEvents, readProxyAccessHistory, clearProxyAccessLog, forgetProxyAccessRingEvents, flushProxyAccessLogPersistence, proxyAccessLogSettings, proxyAccessBodyPath, proxyAccessLogPersistDir, type ProxyAccessEvent } from '../ingress-proxy/access-log.js';
+import { aggregateProxyHosts, type PluginTrafficExchange, type ProxyHostKind } from '../ingress-proxy/host-stats.js';
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
-import { getSystemProxyStatus, enableSystemProxy, disableSystemProxy, buildOverride, lanBypassHosts } from '../ingress-proxy/system-proxy.js';
+import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings } from '../ingress-proxy/global-proxy.js';
+import { probeProxyPath } from '../ingress-proxy/path-probe.js';
+import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
+import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
 import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
 
@@ -595,8 +601,11 @@ function quotaViewFor(providerId: string, keyHashPrefix?: string): CredentialQuo
   // ttlMs is defined exactly when the LIVE plan covers the provider.
   const ttlMs = prober?.getTtlFor(providerId);
   const store = getQuotaStore();
-  const snap = store.get(providerId, keyHashPrefix);
-  const failure = store.getFailure(providerId, keyHashPrefix);
+  const stored = store.get(providerId, keyHashPrefix);
+  // Retire old Zen percentage snapshots rather than presenting them as balance.
+  const retiredZenProbe = providerId === 'opencode' && stored?.source === 'probed' && stored.entryId === 'opencode';
+  const snap = retiredZenProbe ? undefined : stored;
+  const failure = retiredZenProbe ? undefined : store.getFailure(providerId, keyHashPrefix);
   // Uncovered rows carry no quota key at all. With the prober OFF
   // (quota.enabled:false) nothing can ever become `unverified` — the honest
   // surface is then ONLY what a previous lifetime left on disk (entryId in
@@ -657,6 +666,8 @@ interface QuotaPairRow {
   /** Live-plan coverage (built-in table / adapter / config entry). */
   covered: boolean;
   quota?: CredentialQuotaView;
+  /** OpenCode pay-as-you-go observations, not the current workspace balance. */
+  openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   /** Attributed usage from the trace ring (undefined = nothing attributed
    *  yet — turns recorded before the attribution field, or chain-less). */
   usage?: { requests: number; inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number; unpricedRequests: number };
@@ -685,6 +696,7 @@ async function buildQuotaPairRows(
       ...(machineLogin ? { machineLogin: true } : {}),
       covered: getQuotaProber()?.getPlan().byProvider.has(providerId) ?? false,
       quota: quotaViewFor(providerId, keyHashPrefix),
+      ...(providerId === 'opencode' || providerId === 'opencode-go' ? { openCodeBilling: {} } : {}),
     });
   };
 
@@ -759,6 +771,9 @@ async function buildQuotaPairRows(
   for (const row of usageRows) {
     const p = pairs.get(`${row.provider}#${row.keyHashPrefix}`);
     if (p) {
+      if (p.openCodeBilling && row.openCodeBalanceCostUsd !== undefined) {
+        p.openCodeBilling.observedCostUsd = row.openCodeBalanceCostUsd;
+      }
       p.usage = {
         requests: row.requests,
         inputTokens: row.inputTokens,
@@ -767,6 +782,13 @@ async function buildQuotaPairRows(
         costUsd: row.costUsd,
         unpricedRequests: row.unpricedRequests,
       };
+    }
+  }
+  for (const event of getQuotaEventLog().list()) {
+    if (event.statusCode !== 402 || !event.keyHashPrefix) continue;
+    const billing = pairs.get(`${event.providerId}#${event.keyHashPrefix}`)?.openCodeBilling;
+    if (billing && (billing.lastPaymentFailureAt ?? -Infinity) < event.ts) {
+      billing.lastPaymentFailureAt = event.ts;
     }
   }
   return [...pairs.values()].sort(
@@ -1473,7 +1495,7 @@ export function registerConsoleRoutes(
     }
     for (const { id } of trafficDecoders()) {
       const gw = getGatewayById(id);
-      if (!gw || typeof gw.dissect !== 'function') continue;
+      if (!gw || (claimsWildcard(gw) && typeof gw.dissect !== 'function')) continue;
       const dir = path.join(trafficRoot(), id);
       const events: TrafficExchange[] = [];
       try {
@@ -1508,6 +1530,65 @@ export function registerConsoleRoutes(
       bodyBytes: s.bodyBytes,
       rows: rows.reverse(),
       total: rows.length,
+    };
+  });
+
+  // 3A2b. Host summary — one row per destination hostname observed through
+  // the ingress proxy. Sources are the same two the traffic timeline
+  // federates: the proxy access log (persisted day JSONL merged with the live
+  // ring, deduplicated by event id so a just-persisted row is not counted
+  // twice) and the client-gateway plugin traffic feeds (intercepted model
+  // exchanges). Aggregation is read-time and pure (`host-stats.ts`), scoped by
+  // an optional sliding window (`since` epoch ms) and traffic kind.
+  app.get('/api/admin/proxy/ingress/hosts', async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const sinceRaw = Number(q.since);
+    const since = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
+    const kind: ProxyHostKind | undefined =
+      q.kind === 'http' || q.kind === 'connect' || q.kind === 'plugin' ? q.kind : undefined;
+
+    const merged = new Map<string, ProxyAccessEvent>();
+    for (const ev of await readProxyAccessHistory()) merged.set(ev.id, ev);
+    for (const ev of listProxyAccessEvents()) {
+      if (!merged.has(ev.id)) merged.set(ev.id, ev);
+    }
+
+    const exchanges: PluginTrafficExchange[] = [];
+    for (const { id } of trafficDecoders()) {
+      const dir = path.join(trafficRoot(), id);
+      let files: string[] = [];
+      try {
+        files = fs.readdirSync(dir).filter((f) => PLUGIN_DAY_FILE_RE.test(f)).sort().reverse();
+      } catch {
+        continue; // fresh plugin / no feed yet
+      }
+      for (const f of files) {
+        let lines: string[] = [];
+        try {
+          lines = fs.readFileSync(path.join(dir, f), 'utf8').split('\n');
+        } catch {
+          continue;
+        }
+        for (const line of lines) {
+          if (!line) continue;
+          try {
+            exchanges.push({ source: id, ex: JSON.parse(line) as TrafficExchange });
+          } catch {
+            // Torn final line (crash mid-append) skips one row.
+          }
+        }
+      }
+    }
+
+    const hosts = aggregateProxyHosts([...merged.values()], exchanges, { since, kind });
+    const accessLogSettings = proxyAccessLogSettings();
+    return {
+      status: 'ok',
+      hosts,
+      totalHosts: hosts.length,
+      enabled: accessLogSettings.enabled,
+      persist: accessLogSettings.persist,
+      retentionDays: accessLogSettings.persistDays,
     };
   });
 
@@ -1563,7 +1644,7 @@ export function registerConsoleRoutes(
     clearProxyAccessLog();
     const cleared: string[] = [];
     for (const [id, gw] of listGateways()) {
-      if (typeof gw.dissect !== 'function') continue;
+      if (claimsWildcard(gw) && typeof gw.dissect !== 'function') continue;
       const dir = path.join(trafficRoot(), id);
       try {
         if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
@@ -1646,7 +1727,7 @@ export function registerConsoleRoutes(
   const trafficDecoders = (): { id: string; label: string }[] => {
     const out: { id: string; label: string }[] = [];
     for (const [id, gw] of listGateways()) {
-      if (typeof gw.dissect !== 'function') continue;
+      if (claimsWildcard(gw) && typeof gw.dissect !== 'function') continue;
       out.push({ id, label: gw.hosts.join(', ') });
     }
     return out;
@@ -1714,7 +1795,7 @@ export function registerConsoleRoutes(
   app.get('/api/admin/plugin-traffic/:decoder', async (req, reply) => {
     const decoderId = String((req.params as Record<string, string>).decoder ?? '');
     const gw = getGatewayById(decoderId);
-    if (!gw || typeof gw.dissect !== 'function') {
+    if (!gw || (claimsWildcard(gw) && typeof gw.dissect !== 'function')) {
       reply.code(404);
       return { status: 'error', message: `no traffic decoder registered for '${decoderId}'` };
     }
@@ -1766,60 +1847,137 @@ export function registerConsoleRoutes(
     return reply.send(fs.createReadStream(abs));
   });
 
-  // 3A3. OS system proxy ownership — ONE snapshot, TWO endpoints: the inbound
-  // ingress proxy (default) or the Clash core's mixed port. A target switch
-  // rewrites the OS pointer without re-reading the pre-OCR snapshot; restore
-  // always returns what the OS held before OCR first took ownership.
-  const systemProxyPayload = async (req: FastifyRequest): Promise<Record<string, unknown>> => {
+  // 3A3. Global Proxy ownership — ONE snapshot, ONE OCR target: the inbound
+  // ingress proxy. The outbound core's mixed port is never an OS proxy target
+  // (it is sealed with authentication). Legacy System Proxy snapshots are read
+  // as migration input; one that owned the retired Clash mixed port is
+  // restored by the sidecar at start-up instead of being retargeted.
+  const globalProxyPayload = async (req: FastifyRequest): Promise<Record<string, unknown>> => {
     const live = getRuntimeConfigRef();
     const fp = live?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    const mixedPort = live?.proxy?.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
-    const sys = await getSystemProxyStatus(port, osBypassHosts(fp?.rules));
-    const clashBypass = lanBypassHosts(process.platform);
-    const clashRunning = (await getMihomoStatus()).running;
+    const socksPort = fp?.socksPort ?? resolveIngressSocksPort(undefined, port);
+    const gp = await getGlobalProxyStatus(port, osBypassHosts(fp?.rules));
+    const ingressStatus = getIngressProxyStatus();
+    const running = ingressStatus.running;
     return {
       status: 'ok',
-      ...sys,
+      ...gp,
       proxyEnabled: Boolean(fp?.enabled),
-      forward: { port, enabled: Boolean(fp?.enabled) },
-      // The clash card names the bypass ITS target would write (LAN ranges),
-      // not the inbound one on `override` (loopback + literal direct rows).
-      clash: { mixedPort, running: clashRunning, override: buildOverride(clashBypass, process.platform) },
+      // Raw TCP/UDP forwarding switches (ingressProxy.forward) — the console
+      // renders them on this page so the operator can see what the capture
+      // layer actually does with non-HTTP TCP and UDP.
+      forward: {
+        tcp: fp?.forward?.tcp ?? 'rules',
+        udp: fp?.forward?.udp ?? 'reject',
+      },
+      // `running: false` while `enabled: true` is a PENDING RESTART, not a
+      // missing switch — the console must say so instead of "enable it first".
+      // `error` distinguishes a failed boot start from that pending state;
+      // `errorCode` / `errorDetail` let the console NAME the cause (which
+      // listener, which port, which holder) instead of rendering prose, and
+      // `nextRetryAt` says a bind-class failure is being retried.
+      ingress: {
+        port,
+        socksPort,
+        enabled: Boolean(fp?.enabled),
+        running,
+        ...(ingressStatus.error ? { error: ingressStatus.error } : {}),
+        ...(ingressStatus.errorCode ? { errorCode: ingressStatus.errorCode } : {}),
+        ...(ingressStatus.errorDetail ? { errorDetail: ingressStatus.errorDetail } : {}),
+        ...(ingressStatus.nextRetryAt !== undefined ? { nextRetryAt: ingressStatus.nextRetryAt } : {}),
+      },
       // The PAC URL follows the origin THIS request reached, never the console
       // document's origin (a dev console on Vite would advertise a URL that
-      // dies with its dev server).
+      // dies with its dev server). It points at the ingress proxy.
       pacUrl: pacUrlFor(req.headers.host, req.protocol, live?.port),
     };
   };
 
-  app.get('/api/admin/proxy/system', async (req) => systemProxyPayload(req));
+  app.get('/api/admin/proxy/global', async (req) => globalProxyPayload(req));
 
-  app.post('/api/admin/proxy/system/enable', async (req, reply) => {
-    const body = (req.body ?? {}) as { target?: unknown };
-    const live = getRuntimeConfigRef();
-    if (body.target === 'clash') {
-      // Pointing the OS at a dead port is one click away from a dead network:
-      // the core must answer before it owns the OS proxy.
-      if (!(await getMihomoStatus()).running) {
-        reply.code(409);
-        return { status: 'error', code: 'not-running' };
-      }
-      const mixedPort = live?.proxy?.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
-      await enableSystemProxy(mixedPort, lanBypassHosts(process.platform), 'clash');
-      return systemProxyPayload(req);
+  app.post('/api/admin/proxy/global/enable', async (req, reply) => {
+    const body = (req.body ?? {}) as { mode?: unknown };
+    if (body.mode !== undefined && body.mode !== 'system-proxy' && body.mode !== 'tun') {
+      reply.code(400);
+      return { status: 'error', code: 'invalid-mode' };
     }
-    const fp = live?.ingressProxy;
-    const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    await enableSystemProxy(port, osBypassHosts(fp?.rules), 'forward');
-    return systemProxyPayload(req);
+    const mode = body.mode === 'tun' ? 'tun' : 'system-proxy';
+    const fp = getRuntimeConfigRef()?.ingressProxy;
+    // Both modes target the ingress port: pointing the machine at a dead ingress
+    // is one click away from a dead network, so it must be enabled AND listening.
+    if (fp?.enabled !== true || !getIngressProxyStatus().running) {
+      reply.code(409);
+      return { status: 'error', code: 'ingress-not-running' };
+    }
+    const port = fp.port ?? DEFAULT_INGRESS_PROXY_PORT;
+    if (mode === 'tun') {
+      try {
+        await enableTunCapture({ ingressPort: port, bypassList: osBypassHosts(fp.rules) });
+      } catch (err) {
+        const code = err instanceof TunCaptureError ? err.code : 'tun-start-failed';
+        const preconditionFailure = code !== 'tun-start-failed' && code !== 'core-start-failed';
+        reply.code(preconditionFailure ? 409 : 500);
+        return { status: 'error', code };
+      }
+      return globalProxyPayload(req);
+    }
+    // The capture modes are mutually exclusive; switching back to the system
+    // proxy stops TUN first so the machine is never captured twice. If capture
+    // cannot be confirmed off, keep the marker and do not arm a second mode.
+    try {
+      await disableTunCapture();
+    } catch (err) {
+      const code = err instanceof TunCaptureError ? err.code : 'tun-stop-failed';
+      reply.code(code === 'tun-stop-failed' ? 409 : 500);
+      return { status: 'error', code };
+    }
+    await enableGlobalProxy(port, osBypassHosts(fp.rules), fp.socksPort);
+    return globalProxyPayload(req);
   });
 
-  app.post('/api/admin/proxy/system/disable', async (req) => {
+  // ONE Global Proxy teardown path. Plain exit clears only the OS proxy OCR
+  // owns (snapshot-gated no-op otherwise). `deep: true` (Windows only) is the
+  // explicit operator wipe: it also removes user/machine HTTP_PROXY-style env
+  // vars, WinINET and WinHTTP leftovers — even ones OCR never set.
+  app.post('/api/admin/proxy/global/exit', async (req, reply) => {
+    const body = (req.body ?? {}) as { deep?: unknown };
+    const deep = body.deep === true;
+    if (deep && process.platform !== 'win32') {
+      reply.code(400);
+      return { status: 'error', code: 'unsupported-platform' };
+    }
+    try {
+      await disableTunCapture();
+    } catch (err) {
+      const code = err instanceof TunCaptureError ? err.code : 'tun-stop-failed';
+      reply.code(code === 'tun-stop-failed' ? 409 : 500);
+      return { status: 'error', code };
+    }
     const fp = getRuntimeConfigRef()?.ingressProxy;
     const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-    await disableSystemProxy(port, osBypassHosts(fp?.rules));
-    return systemProxyPayload(req);
+    try {
+      // Cleanup runs BEFORE the snapshot exit so its WinINET probe still sees
+      // the proxy about to be cleared and reports it in `cleanup`.
+      const cleanup = deep ? await cleanupMachineProxySettings() : undefined;
+      await disableGlobalProxy(port, osBypassHosts(fp?.rules));
+      return { ...(await globalProxyPayload(req)), ...(cleanup ? { cleanup } : {}) };
+    } catch {
+      reply.code(500);
+      return { status: 'error', code: 'exit-failed' };
+    }
+  });
+
+  // "If this URL went through OCR, which layers would handle it?" — read-only
+  // explanation built from the same resolvers the transports use.
+  app.post('/api/admin/proxy/path-probe', async (req, reply) => {
+    const body = (req.body ?? {}) as { url?: unknown };
+    const outcome = await probeProxyPath(typeof body.url === 'string' ? body.url : '');
+    if (outcome.status === 'error') {
+      reply.code(400);
+      return { status: 'error', code: outcome.code };
+    }
+    return outcome.result;
   });
 
   // 3A4. Ingress-proxy rule table (ADR-0018): lint + dry-run resolution. The
@@ -1845,7 +2003,7 @@ export function registerConsoleRoutes(
     // in this list would print as a host name. The set is exact claims only;
     // the wildcard's own attribution stays visible through `claimSources`.
     const claimed = [...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM).sort();
-    // Per-plugin attribution for the console's "decrypted without a rule" list:
+    // Per-plugin attribution for the console's claimed-host list:
     // the SAME live registry the proxy transports read, so the two can never disagree —
     // one is the host set, the other says who claimed it and what egress that claim
     // owns (ADR-0018 Revision 5). The preview asks `claimEgressFor` — the very callback
@@ -1853,7 +2011,7 @@ export function registerConsoleRoutes(
     // the plugin's code, and a preview of a snapshot would be a second opinion.
     const claimOutcomes = (hosts: string[]) => hosts.map((host) => {
       const d = resolveHost(host, rules, {
-        claimed: new Set(claimed), claimEgress: claimEgressFor, intercept,
+        claimed: new Set(claimed), claimEgress: claimEgressFor, claimIngress: claimIngressFor, intercept,
       });
       return {
         host,
@@ -1864,6 +2022,23 @@ export function registerConsoleRoutes(
         ruleIndex: d.ruleIndex,
       };
     });
+    // Client-side half of the same claim: WHICH Clients-page rows (/clients/proxy)
+    // belong to a gateway package and whether each is hooked up. A loaded gateway
+    // claims its hosts even when its client has not been hooked up yet, so the
+    // console has to be able to say which side of the claim is missing. The roster
+    // is the same SWR-cached read the Clients page renders, never rebuilt per host.
+    const clientsByPlugin = new Map<string, Array<{ name: string; displayName: string; hooked: boolean }>>();
+    for (const c of await getAllClientStatuses()) {
+      // A plugin-provided hook is stamped with its providing package (`pluginId`);
+      // a hook whose model surface is gateway-owned also names that package
+      // (`catalogPlugin`). Either spelling points at the gateway package id.
+      const owners = new Set([c.pluginId, c.catalogPlugin].filter((id): id is string => Boolean(id)));
+      for (const owner of owners) {
+        const list = clientsByPlugin.get(owner) ?? [];
+        list.push({ name: c.name, displayName: c.displayName, hooked: c.hooked });
+        clientsByPlugin.set(owner, list);
+      }
+    }
     const claimSources = [...listGateways().entries()]
       .map(([pluginId, gw]) => {
         const hosts = [...new Set(gw.hosts.filter((h) => h !== WILDCARD_HOST_CLAIM))].sort();
@@ -1874,7 +2049,16 @@ export function registerConsoleRoutes(
         const egress = [...new Set(hosts.map((h) => claimEgressFor(h)?.action))]
           .filter((e): e is 'proxy' | 'direct' => e !== undefined)
           .sort();
-        return { pluginId, hosts, egress, outcomes: claimOutcomes(hosts) };
+        // The operator's plugin-level override (ADR-0018 Revision 8), read from
+        // the same merged plugin config the drawer edits. A package whose schema
+        // carries no core-injected switch gets no field, which is how the dialog
+        // knows not to draw a control for it.
+        const cfg = getPluginConfig(pluginId);
+        const hasEgressSwitch = cfg?.schema.some((f) => f.key === PLUGIN_EGRESS_CONFIG_KEY) ?? false;
+        return {
+          pluginId, hosts, egress, clients: clientsByPlugin.get(pluginId) ?? [], outcomes: claimOutcomes(hosts),
+          ...(hasEgressSwitch ? { operatorEgress: operatorEgressChoice(cfg!.values) ?? 'inherit' } : {}),
+        };
       })
       .filter((s) => s.hosts.length > 0)
       .sort((a, b) => a.pluginId.localeCompare(b.pluginId));
@@ -1882,7 +2066,7 @@ export function registerConsoleRoutes(
     return {
       status: 'ok',
       rules,
-      warnings: lintRules(rawRules, proxyEnabled, intercept, listClaimedEgress()),
+      warnings: lintRules(rawRules, proxyEnabled, intercept, listClaimedEgress(), new Set(claimed)),
       proxyEnabled,
       intercept,
       claimed,
@@ -1892,7 +2076,9 @@ export function registerConsoleRoutes(
       // ride in here too: omitting them would make an unsaved table preview as
       // `direct` while the relay already goes `proxy`.
       decision: host
-        ? resolveHost(host, rules, { claimed: new Set(claimed), claimEgress: claimEgressFor, intercept })
+        ? resolveHost(host, rules, {
+            claimed: new Set(claimed), claimEgress: claimEgressFor, claimIngress: claimIngressFor, intercept,
+          })
         : null,
     };
   });
@@ -1904,6 +2090,40 @@ export function registerConsoleRoutes(
   // its egress) and pins the posture to `claims` — through the SAME save path
   // the console's Save button uses (config.yaml write + hot-apply), and ONLY
   // when the operator clicked: nothing here runs on boot.
+  // 3A4. Apply the saved ingress config to the LISTENERS without a gateway
+  // restart (ADR-0060 revision 2026-12-19): "Retry" after a failed start and
+  // "apply now" after editing a boot-frozen field both land here. The probe
+  // decides: while the new ports are not bindable the route refuses (409) and
+  // the running listeners stay UP. A disable saves through /api/admin/config
+  // (whose reconcile clears the failure state); this route with the switch off
+  // means stop-and-stay-stopped.
+  app.post('/api/admin/proxy/ingress/restart', async (_req, reply) => {
+    const result = await restartIngressProxy(orchestrator);
+    if (!result.ok) {
+      reply.code(result.code === 'ingress-start-failed' ? 500 : 409);
+      return {
+        status: 'error',
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.message ? { message: result.message } : {}),
+        ...(result.detail ? { detail: result.detail } : {}),
+      };
+    }
+    // TUN dials the bound SOCKS port. After Apply now that port may have moved,
+    // so the sidecar has to re-render against the listener that just started.
+    void reconcileMihomoSidecar(loadConfig().proxy).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[Mihomo] reconcile after ingress apply failed: ${message}`);
+    });
+    const fp = getRuntimeConfigRef()?.ingressProxy;
+    return {
+      status: 'ok',
+      ingressProxy: {
+        enabled: Boolean(fp?.enabled),
+        ...getIngressProxyStatus(),
+      },
+    };
+  });
+
   app.post('/api/admin/proxy/ingress/tighten', async (_req, reply) => {
     const live = getRuntimeConfigRef();
     const current = live?.ingressProxy ?? loadConfig().ingressProxy ?? {};
@@ -1927,7 +2147,13 @@ export function registerConsoleRoutes(
       status: 'ok',
       rules,
       intercept: DEFAULT_INGRESS_PROXY_INTERCEPT,
-      warnings: lintRules(rules, live?.proxy?.enabled === true, DEFAULT_INGRESS_PROXY_INTERCEPT, listClaimedEgress()),
+      warnings: lintRules(
+        rules,
+        live?.proxy?.enabled === true,
+        DEFAULT_INGRESS_PROXY_INTERCEPT,
+        listClaimedEgress(),
+        new Set([...listGatewayHosts()].filter((h) => h !== WILDCARD_HOST_CLAIM)),
+      ),
     };
   });
 
@@ -2654,7 +2880,16 @@ export function registerConsoleRoutes(
     initProxyConfig(loadConfig().proxy);
     void reconcileMihomoSidecar(loadConfig().proxy).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[Clash] reconcile after config save failed: ${message}`);
+      console.warn(`[Mihomo] reconcile after config save failed: ${message}`);
+    });
+    // Ingress listeners follow the saved config (ADR-0060 revision
+    // 2026-12-19): enabled + not running starts NOW (a save after a port-in-use
+    // failure must not wait out the retry ladder); disabled cancels a queued
+    // retry. A running listener is never stopped here — disable stays a
+    // pending stop, so live client tunnels are not cut by a save.
+    void reconcileIngressProxy(orchestrator).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[IngressProxy] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
@@ -2692,7 +2927,11 @@ export function registerConsoleRoutes(
     initProxyConfig(loadConfig().proxy); // hot-apply proxy policy (see handleSaveConfig)
     void reconcileMihomoSidecar(loadConfig().proxy).catch((err: unknown) => {
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[Clash] reconcile after config save failed: ${message}`);
+      console.warn(`[Mihomo] reconcile after config save failed: ${message}`);
+    });
+    void reconcileIngressProxy(orchestrator).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[IngressProxy] reconcile after config save failed: ${message}`);
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
@@ -5546,6 +5785,7 @@ export function registerConsoleRoutes(
       // views only — a read route must not clear+rebuild the live registry
       // (in-flight dispatch/probe would see an empty plugin set mid-rebuild)
       const { listInstalledPluginsWithEnvironment } = await import('../plugins/host.js');
+      const { PLUGIN_AXIS_API } = await import('../plugins/manifest.js');
       const plugins = listInstalledPluginsWithEnvironment();
       // `?type=` narrows to the packages occupying that extension AXIS
       // (ADR-0028): membership in `types`, never equality with the primary
@@ -5553,7 +5793,11 @@ export function registerConsoleRoutes(
       // empty/blank value is no filter, not "match nothing".
       const query = req.query as Record<string, string | undefined>;
       const type = typeof query.type === 'string' ? query.type.trim() : '';
-      return { status: 'ok', plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins };
+      return {
+        status: 'ok',
+        plugins: type ? plugins.filter((plugin) => plugin.types.includes(type)) : plugins,
+        supportedApi: PLUGIN_AXIS_API,
+      };
     });
     /**
      * Environment preflight for the loaded packages (ADR-0042).
@@ -5698,9 +5942,11 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/plugins/:id/config`, async (req, reply) => {
       const { id } = req.params as { id: string };
       const { getPluginConfig } = await import('../plugins/host.js');
+      const { getGatewayClientModels } = await import('../plugins/gateways.js');
       const cfg = getPluginConfig(id);
       if (!cfg) return reply.code(404).send({ status: 'error', error: 'unknown or unloaded plugin' });
-      return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values };
+      const clientModels = await getGatewayClientModels(id);
+      return { status: 'ok', schema: cfg.schema, sections: cfg.sections, values: cfg.values, clientModels };
     });
 
     // Job-level activity (check-in etc.) — day JSONL under plugins/activity/<id>/,
@@ -5767,9 +6013,11 @@ export function registerConsoleRoutes(
       }
       try {
         const { applyPluginConfig } = await import('../plugins/host.js');
+        const { getGatewayClientModels } = await import('../plugins/gateways.js');
         const result = await applyPluginConfig(id, body.values as Record<string, unknown>);
         const surfaces = await refreshOwnedModelSurfaces(id);
-        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces };
+        const clientModels = await getGatewayClientModels(id);
+        return { status: 'ok', values: result.values, warnings: result.warnings, surfaces, clientModels };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         // Unknown/unloaded plugin = 404 (same as GET); schema/value problems = 400.

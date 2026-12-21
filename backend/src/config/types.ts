@@ -548,7 +548,7 @@ export interface MihomoManualNode {
 }
 
 /**
- * Gateway-managed mihomo (Clash Meta) core. The sidecar listens on
+ * Gateway-managed mihomo proxy core. The sidecar listens on
  * `mixedPort` and exposes its external controller on loopback
  * `controllerPort`. The controller secret and subscription URLs are
  * operator secrets: redacted in env archives, never written to logs.
@@ -665,6 +665,30 @@ export interface MihomoConfig {
   rules?: MihomoCustomRule[];
   /** group name → node name. Restored via the controller after start. */
   selectedNodes?: Record<string, string>;
+  /** Upstream DNS + leak policy written into the generated config. */
+  dns?: MihomoDnsConfig;
+}
+
+/**
+ * DNS behavior of the generated proxy core config. The defaults are leak-safe:
+ * encrypted resolvers addressed by IP literal and dialed through the outbound
+ * proxy/group, because under TUN the OS resolver is the plaintext path the
+ * setting exists to close.
+ */
+export interface MihomoDnsConfig {
+  /**
+   * Route upstream DNS queries through the outbound (the generated proxy group,
+   * or the TUN upstream proxy when one is configured). Default `true`; `false`
+   * dials the resolvers directly from this machine.
+   */
+  viaProxy?: boolean;
+  /**
+   * Upstream resolvers: IP-literal endpoints (`https://1.1.1.1/dns-query`,
+   * `tls://8.8.8.8`, `223.5.5.5`, …) or `system` for the OS resolver. Hostname
+   * resolvers and `#proxy` fragments are refused — a hostname would need a
+   * resolver before the resolver exists. Absent = the shipped encrypted set.
+   */
+  nameservers?: string[];
 }
 
 /**
@@ -695,7 +719,7 @@ export interface MihomoConfig {
 export interface ProxyConfig {
   enabled?: boolean; // master switch; default false — activates the allowlist, never routes by itself
   mode?: ProxyMode; // default 'manual' — pre-existing files keep proxy.url
-  url?: string; // manual-mode proxy URL, http(s)://[user:pass@]host:port — embedded credentials are sent as Proxy-Authorization (verified on Bun and Node, incl. CONNECT); empty = direct
+  url?: string; // manual-mode proxy URL: http(s):// or socks5(h)://[user:pass@]host:port — HTTP(S) credentials become Proxy-Authorization; SOCKS5 uses RFC 1929 auth with remote DNS; empty = direct
   includes?: string[]; // allowlist: ONLY matching models/providers go through proxy; empty = all direct
   excludes?: string[]; // matching models/providers force direct (evaluated before includes)
   mihomo?: MihomoConfig;
@@ -732,11 +756,16 @@ export type RuleIngress = 'intercept' | 'passthrough' | 'reject';
  */
 export type InterceptPosture = 'claims' | 'all';
 
-/** Where the bytes EXIT — out of this machine, or through `config.proxy`. */
-export type RuleEgress = 'direct' | 'proxy';
+/**
+ * Where the bytes EXIT — out of this machine (`direct`), through `config.proxy`
+ * (`proxy`), or through it when an endpoint is available and direct otherwise
+ * (`auto`, ADR-0018 Revision 9). `auto` is the catch-all's neutral default;
+ * `proxy` stays a refusal when no outbound proxy is configured.
+ */
+export type RuleEgress = 'direct' | 'proxy' | 'auto';
 
 /** The EXIT half of a decision — where the bytes go (`RuleDecision.action`). */
-export type RuleExit = 'direct' | 'proxy' | 'reject';
+export type RuleExit = 'direct' | 'proxy' | 'auto' | 'reject';
 
 /** One row of the ingress-proxy rule table — ordered, first match wins. */
 export interface IngressProxyRule {
@@ -761,7 +790,7 @@ export interface IngressProxyRule {
  *
  * ONE ordered rule table (ADR-0018): each row names the host's whole outcome
  * with two fields — `ingress` (intercept / passthrough / reject) and `egress`
- * (direct / proxy). First match wins: no specificity ranking, no category
+ * (direct / proxy / auto). First match wins: no specificity ranking, no category
  * precedence. `reject` is deny-first only because it is written first, and it
  * is an ADMISSION gate — 403 before any tunnel is opened or certificate minted.
  *
@@ -782,9 +811,44 @@ export interface IngressProxyRule {
  * nothing to answer — which is why `host` is pinned to loopback and why the
  * retired `ingressProxy.requireCredential` switch no longer exists.
  */
+/**
+ * Raw TCP forwarding policy for traffic entering the ingress proxy:
+ *   `rules`  → the ordered rule table / plugin claims decide (default)
+ *   `proxy`  → force the outbound proxy endpoint (blocked when none configured)
+ *   `direct` → force a direct dial
+ * Loopback stays direct regardless (cycle safety). Intercepted LLM traffic is
+ * unaffected — it is dispatched by the gateway, not tunneled.
+ */
+export type IngressForwardTcpMode = 'rules' | 'proxy' | 'direct';
+
+/**
+ * UDP forwarding policy for captured UDP (TUN helper / SOCKS5 UDP ASSOCIATE):
+ *   `reject` → refuse/drop UDP (default; forces QUIC to fall back to TCP)
+ *   `proxy`  → relay through the outbound proxy; requires a UDP-capable
+ *              endpoint (`socks5://` manual URL or the mihomo mixed port)
+ *   `direct` → dial the destination directly
+ */
+export type IngressForwardUdpMode = 'reject' | 'proxy' | 'direct';
+
+export interface IngressForwardConfig {
+  tcp?: IngressForwardTcpMode;
+  udp?: IngressForwardUdpMode;
+}
+
 export interface IngressProxyConfig {
   enabled?: boolean; // master switch; default false (opt-in — full-capture MITM must be enabled consciously)
   port?: number; // listen port; default 4555
+  /**
+   * Loopback SOCKS5 listener port (CONNECT + UDP ASSOCIATE). Default 4556;
+   * distinct from `port`. It carries no credential either and is loopback-only.
+   */
+  socksPort?: number;
+  /**
+   * Forwarding switches for raw TCP and UDP traffic entering through the HTTP
+   * proxy / SOCKS5 listener / TUN capture (see IngressForwardConfig). Hot-applies
+   * on save; `udp: 'proxy'` needs a UDP-capable outbound proxy.
+   */
+  forward?: IngressForwardConfig;
   /**
    * Listen address; default '127.0.0.1'. MUST be a literal loopback address:
    * the inbound proxy carries NO credential of its own (ADR-0008 §3), so a
@@ -797,7 +861,7 @@ export interface IngressProxyConfig {
   /**
    * Access log for the transparent-forward path: records EVERY non-intercepted
    * HTTP exchange (and CONNECT tunnel decisions) in a memory ring, viewable on
-   * the console /proxy/ingress-log page. Bodies are capped per side (a larger body
+   * the console /proxy/ingress/log tab. Bodies are capped per side (a larger body
    * spills to a raw body file while persisting); headers pass the shared
    * credential deny-list. Hot-applies on save.
    */
@@ -1412,7 +1476,7 @@ export interface RateLimitConfig {
  */
 export interface DefaultModelsConfig {
   /**
-   * ModelRef for the console's internal description/README translations
+   * `modelRef` for the console's internal description/README translations
    * (translation/index.ts). Accepts any gateway-visible modelRef: a tier
    * alias ('lite' | 'plus' | 'pro' | 'ultra') or a registered model id.
    * Unset = the `lite` alias. The chain never escalates to `auto` ON ITS OWN

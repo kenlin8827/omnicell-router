@@ -209,6 +209,13 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
     assert.equal('X-OCR-Recovered-Tool-Calls' in buildChatOcrHeaders(chatResult(), 'auto'), false);
   });
 
+  it('7e. stripped signed items ride X-OCR-Stripped-Signatures (ADR-0033 amendment)', () => {
+    const stripped = buildChatOcrHeaders(chatResult({ strippedSignatures: 2 }), 'auto');
+    assert.equal(stripped['X-OCR-Stripped-Signatures'], '2');
+    assert.equal('X-OCR-Stripped-Signatures' in buildChatOcrHeaders(chatResult(), 'auto'), false);
+    assert.equal('X-OCR-Stripped-Signatures' in buildChatOcrHeaders(chatResult({ strippedSignatures: 0 }), 'auto'), false);
+  });
+
   it('8. thinking + variant combine: 19 keys total', () => {
     const headers = buildChatOcrHeaders(
       chatResult({ requestedEffort: 'low', actualEffort: 'low', variantUsed: 'quick' }),

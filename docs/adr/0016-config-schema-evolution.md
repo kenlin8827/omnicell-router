@@ -80,7 +80,14 @@ row, so `SECTION_MOVES_V16` is the v15 table minus that row), and
 `routing.effortFallback` disk row — another identity step (the layout row is the
 whole change). Schema v18 (ADR-0008 §8) retires `protocol.responses.persist`:
 the step deletes the retired key (`SECTION_MOVES_V18` is the v17 table minus
-that row), so the current layout is `migrations/v17-to-v18.ts`.
+that row). Schema v19 (ADR-0052) adds `upstream.clientIdentity` — the step
+materialises the shipped outbound header defaults into files without the
+section — so the layout gains its row and becomes
+`migrations/v18-to-v19.ts`. Schema v20 (ADR-0022) materialises the leak-safe
+`proxy.mihomo.dns` defaults when the `dns` key is absent (existing or partial
+operator blocks are untouched; nested keys ride the existing `upstream.proxy`
+row, so the layout is unchanged); the current layout is
+`migrations/v19-to-v20.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping

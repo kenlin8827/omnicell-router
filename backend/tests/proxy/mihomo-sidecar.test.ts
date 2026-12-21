@@ -64,6 +64,7 @@ describe('mihomo sidecar', () => {
         spawned.push({ cmd, args });
         return healthyChild();
       },
+      pidByPortImpl: () => 4242,
     });
     expect(result.ok).toBe(true);
     expect(result.action).toBe('start');
@@ -73,6 +74,9 @@ describe('mihomo sidecar', () => {
     expect(spawned[0].args.join(' ')).not.toContain(SECRET);
     const doc = parse(fs.readFileSync(path.join(dir, 'config.yaml'), 'utf8')) as any;
     expect(doc.secret).toBe(SECRET);
+    expect(doc.authentication).toHaveLength(1);
+    expect(doc.authentication[0]).toMatch(/^ocr:[0-9a-f]{32}$/);
+    expect(doc.authentication[0]).not.toContain(SECRET);
     expect(doc['external-controller']).toBe('127.0.0.1:9090');
     expect(doc['proxy-providers'].alpha.url).toContain('token=hide-me');
     expect(JSON.stringify(mihomoLastErrorForTests())).not.toContain(SECRET);
@@ -101,6 +105,7 @@ describe('mihomo sidecar', () => {
       persistSecret: () => {},
       binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
       spawnImpl: () => child,
+      pidByPortImpl: () => 777,
     });
     expect(started.ok).toBe(true);
     stdout.emit('data', 'level=warning msg="provider fetch failed"\npartial');
@@ -284,6 +289,7 @@ describe('mihomo sidecar', () => {
       persistSecret: () => {},
       binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
       spawnImpl: () => healthyChild(),
+      pidByPortImpl: () => 4242,
     });
     expect(healthy.ok).toBe(true);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -372,11 +378,87 @@ describe('mihomo sidecar', () => {
         return true;
       },
       pidByPortImpl: () => null,
+      // The not-ready diagnosis TCP-probes the controller port; pinned so the
+      // verdict never depends on what happens to listen on 9090 this machine.
+      portProbeImpl: () => false,
     });
     expect(result.ok).toBe(false);
     expect(result.code).toBe('not-ready');
     expect(killed).toEqual([6112]);
     expect(fs.existsSync(path.join(dir, 'mihomo.pid'))).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a listening core the probe cannot reach reports probe-blocked, not not-ready', async () => {
+    setMihomoSidecarDepsForTests(null);
+    const dir = tempDir();
+    const killed: number[] = [];
+    const result = await startMihomoSidecar({
+      config: baseProxy(),
+      workDir: dir,
+      // The controller never answers HTTP — the probe stays blind for the
+      // whole window — while the port probe says the listener is THERE.
+      fetchImpl: (() => Promise.reject(new Error('down'))) as typeof fetch,
+      readyTimeoutMs: 80,
+      pollIntervalMs: 10,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(6112),
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      pidByPortImpl: () => null,
+      portProbeImpl: () => true,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('probe-blocked');
+    expect(result.error).toContain('pid 6112');
+    expect(result.error).toContain('127.0.0.1:9090');
+    expect(result.error).toContain('NO_PROXY');
+    expect(killed).toEqual([6112]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a controller port answered by a FOREIGN process reports port-in-use, not started', async () => {
+    setMihomoSidecarDepsForTests(null);
+    const dir = tempDir();
+    const killed: number[] = [];
+    let probes = 0;
+    const result = await startMihomoSidecar({
+      config: baseProxy(),
+      workDir: dir,
+      // The readiness probe is satisfied IMMEDIATELY — by the occupier, not
+      // by the spawned core. Without the identity check this used to report
+      // a successful start while the child was still dying of its bind
+      // refusal (two OCR instances sharing the controller secret are exactly
+      // this shape). The first probe REJECTS so the pre-spawn adopt path
+      // (which would legitimately adopt the occupier) does not pre-empt the
+      // spawn path this test exercises.
+      fetchImpl: (() => {
+        probes += 1;
+        if (probes === 1) return Promise.reject(new Error('down'));
+        return Promise.resolve(new Response(JSON.stringify({ version: 'v1.19.34' }), { status: 200 }));
+      }) as typeof fetch,
+      readyTimeoutMs: 500,
+      pollIntervalMs: 10,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(6114),
+      killTreeImpl: (pid) => {
+        killed.push(pid);
+        return true;
+      },
+      // The listener on the controller port is NOT the child we spawned.
+      pidByPortImpl: () => 9999,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('port-in-use');
+    expect(result.error).toContain('9999');
+    expect(result.error).toContain('6114');
+    expect(killed).toEqual([6114], 'the mis-born child is reaped');
+    expect(fs.existsSync(path.join(dir, 'mihomo.pid'))).toBe(false);
+    expect(fs.existsSync(path.join(dir, 'owner'))).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -526,6 +608,7 @@ describe('mihomo sidecar', () => {
         stdout,
         stderr: new EventEmitter(),
       }),
+      pidByPortImpl: () => 6333,
     });
     expect(started.ok).toBe(true);
     expect(fs.existsSync(path.join(dir, 'mihomo.pid'))).toBe(true);
@@ -550,6 +633,9 @@ describe('mihomo sidecar', () => {
       // Access denied / taskkill refused: the process is still alive.
       killTreeImpl: () => false,
       pidByPortImpl: () => null,
+      // The not-ready diagnosis TCP-probes the controller port; pinned so the
+      // verdict never depends on what happens to listen on 9090 this machine.
+      portProbeImpl: () => false,
     });
     expect(result.ok).toBe(false);
     expect(result.code).toBe('not-ready');
@@ -577,6 +663,7 @@ describe('mihomo sidecar', () => {
       persistSecret: () => {},
       binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
       spawnImpl: () => healthyChild(6444),
+      pidByPortImpl: () => 6444,
     });
     expect(started.ok).toBe(true);
     // The default work dir is what the exit hook reads; a marker there naming a
@@ -665,6 +752,95 @@ describe('mihomo sidecar', () => {
     expect(status.secretConfigured).toBe(true);
     expect(status.running).toBe(false);
     expect(JSON.stringify(status)).not.toContain(SECRET);
+    setMihomoSidecarDepsForTests(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('TUN capture requires the core to report tun.enable true after spawn', async () => {
+    const dir = tempDir();
+    const tunState = {
+      version: 1 as const,
+      platform: process.platform,
+      setAt: new Date().toISOString(),
+      ingressPort: 4555,
+      directPort: 4666,
+      directListenerName: 'ocr-direct',
+    };
+    let probes = 0;
+    const fetchImpl = (async (input: any) => {
+      const url = String(input);
+      if (url.endsWith('/version')) {
+        probes += 1;
+        if (probes === 1) throw new Error('connection refused');
+        return new Response(JSON.stringify({ version: 'v1.19.34' }), { status: 200 });
+      }
+      if (url.endsWith('/configs')) return new Response(JSON.stringify({ tun: { enable: true } }), { status: 200 });
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const started = await startMihomoSidecar({
+      config: baseProxy({ mihomo: { ...baseProxy().mihomo, autoStart: undefined } }),
+      workDir: dir,
+      fetchImpl,
+      tunState,
+      ingressRunning: () => true,
+      readyTimeoutMs: 2000,
+      pollIntervalMs: 10,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(6161),
+      pidByPortImpl: () => 6161,
+    });
+    expect(started.ok).toBe(true);
+    expect(started.action).toBe('start');
+    const doc = parse(fs.readFileSync(path.join(dir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.tun.enable).toBe(true);
+    expect(doc.listeners[0]).toMatchObject({ name: 'ocr-direct', type: 'mixed', port: 4666, udp: true });
+    expect(doc.rules.slice(0, 5)).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),OCR-INGRESS',
+      'AND,((NETWORK,TCP),(IN-TYPE,TUN)),OCR-SOCKS',
+    ]);
+    setMihomoSidecarDepsForTests(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('TUN capture refuses to reload into an operator-owned core', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'mihomo.pid'), String(process.pid));
+    fs.writeFileSync(path.join(dir, 'owner'), 'adopted');
+    let spawned = false;
+    const fetchImpl = (async (input: any) => {
+      const url = String(input);
+      if (url.endsWith('/configs')) return new Response(JSON.stringify({ tun: { enable: true } }), { status: 200 });
+      return new Response(JSON.stringify({ version: 'v1' }), { status: 200 });
+    }) as typeof fetch;
+    const result = await startMihomoSidecar({
+      config: baseProxy(),
+      workDir: dir,
+      fetchImpl,
+      tunState: {
+        version: 1,
+        platform: process.platform,
+        setAt: new Date().toISOString(),
+        ingressPort: 4555,
+        directPort: 4666,
+        directListenerName: 'ocr-direct',
+      },
+      ingressRunning: () => true,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => {
+        spawned = true;
+        return healthyChild();
+      },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('tun-failed');
+    expect(result.error).toContain('OCR-owned');
+    expect(spawned).toBe(false);
     setMihomoSidecarDepsForTests(null);
     fs.rmSync(dir, { recursive: true, force: true });
   });

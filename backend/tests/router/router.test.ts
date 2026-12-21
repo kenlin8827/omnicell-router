@@ -135,7 +135,7 @@ describe('turn-scoped policy', () => {
       undefined,
       undefined,
       undefined,
-      { isPrimary: false, turnIndex: 2, sessionTier: 'pro', turnId: 's:2' },
+      { isPrimary: false, turnIndex: 2, sessionTier: 'pro' },
     );
     assert.equal(decision.targetTier, 'pro');
     assert.equal(decision.reasonCode, 'session.continuation');
@@ -158,7 +158,7 @@ describe('turn-scoped policy', () => {
       undefined,
       undefined,
       undefined,
-      { isPrimary: false, turnIndex: 2, sessionTier: 'pro', turnId: 's:2' },
+      { isPrimary: false, turnIndex: 2, sessionTier: 'pro' },
     );
     assert.equal(decision.targetTier, 'plus');
     assert.equal(decision.reasonCode, 'forced');
@@ -179,7 +179,7 @@ describe('turn-scoped policy', () => {
       undefined,
       'lite',
       undefined,
-      { isPrimary: false, turnIndex: 2, sessionTier: 'pro', turnId: 's:2' },
+      { isPrimary: false, turnIndex: 2, sessionTier: 'pro' },
     );
     assert.equal(decision.targetTier, 'pro');
     assert.equal(decision.reasonCode, 'session.continuation');

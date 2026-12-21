@@ -74,8 +74,7 @@ omnicell-router/
 │       └── zh-CN/                       # 双语中文 ADR 镜像树
 └── scripts/                             # 自动化构建与测试运行脚本
     ├── test-isolated.ts                 # 多进程沙箱环境后端测试运行器
-    ├── check-guardrails-matrix.ts       # CI 架构护栏完整性验证脚本
-    └── full-system-test.ts              # 10 点端到端集成测试脚本
+    └── check-guardrails-matrix.ts       # CI 架构护栏完整性验证脚本
 ```
 
 ---
@@ -314,10 +313,6 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 - **前端生产构建验证**：
   ```bash
   bun run build:frontend
-  ```
-- **完整系统端到端集成测试**：
-  ```bash
-  bun run test:system
   ```
 
 ---

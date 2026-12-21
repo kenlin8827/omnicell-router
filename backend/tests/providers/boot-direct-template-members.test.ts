@@ -88,6 +88,7 @@ mock.module('../../src/opencode/catalog/repository.js', () => ({
 }));
 
 mock.module('../../src/config/index.js', () => ({
+  getRuntimeConfigRef: () => undefined,
   loadConfig: () => ({ tiers: TEMPLATE_TIERS }),
   saveConfig: (patch: unknown) => {
     savedPatches.push(patch);

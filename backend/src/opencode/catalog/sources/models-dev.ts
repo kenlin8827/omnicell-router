@@ -2,6 +2,7 @@ import { writeCacheFile, readCacheFile } from '../cache.js';
 import { CATALOG_USER_AGENT } from '../constants.js';
 import { protocolIdFromNpm } from '../../provider-package.js';
 import type { CatalogModel, CatalogProviderRecord, CatalogSourceState } from '../types.js';
+import { directFetch } from '../../../utils/proxy.js';
 
 /**
  * models.dev source — the same catalog OpenCode uses for `opencode auth login`.
@@ -141,7 +142,7 @@ export async function syncModelsDev(
   }
 
   try {
-    const res = await fetch(url, {
+    const res = await directFetch(url, {
       signal: AbortSignal.timeout(10000),
       headers: { 'User-Agent': CATALOG_USER_AGENT },
     });

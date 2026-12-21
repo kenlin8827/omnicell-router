@@ -103,7 +103,7 @@ function validateCache(
 ): void {
   if (strip) return;
   // A LIFETIME is refused first, at every tier. A ttl is not a boundary hint: it states how
-  // long the prefix stays cached, and no tier makes dropping it free — `absorb` means the wire
+  // long the prefix stays cached, and no tier makes dropping it free — `dropped` means the wire
   // caches the same prefix on its own, not that it keeps it for as long as the client asked
   // (Gemini's implicit cache lives minutes, not the 24h a `retention` window declares). Only a
   // carrier that renders the ttl field keeps it (Anthropic natively, chat as its carrier
@@ -117,9 +117,9 @@ function validateCache(
       'This carrier has no per-breakpoint lifetime; Responses keeps it at request level (prompt_cache_retention)',
     );
   }
-  // `absorb` = the wire caches the same stable prefix on its own, so the marker is a
+  // `dropped` = the wire caches the same stable prefix on its own, so the marker is a
   // hint it satisfies without a field (ADR-0053). Only `none` is a refusal.
-  if (tier === 'absorb') return;
+  if (tier === 'dropped') return;
   if (tier === 'none') fail(protocol, code, feature, hint);
   // Responses breakpoints are opaque objects; Anthropic only accepts its own
   // typed cache_control marker. Replaying a foreign marker is not passthrough.

@@ -1,7 +1,7 @@
 # ADR-0018: The Forward-Proxy Rule Table
 
 Date: 2026-12
-Status: Accepted (revised six times — see the Revision sections)
+Status: Accepted (revised nine times — see the Revision sections)
 Governs: `backend/src/ingress-proxy/rules.ts` (the resolver),
 `backend/src/ingress-proxy/egress.ts` (`ruleDecision` / `isRuleRejected` /
 `ruleTunnels` / `isProxyRouted` / `resolveDialEgress`),
@@ -46,6 +46,180 @@ An intermediate revision split this into two ordered tables (`egressRules` +
 complaint: one host's outcome lived in two lists, and the word "decrypt" became a
 first-class config concept. Interception is the product's default posture, not a
 mode — so it belongs in a DEFAULT, not in a table of its own.
+
+## Revision 9 — `egress: auto`: proxy when available, otherwise direct
+
+The egress axis had two explicit values and one implicit behaviour. `proxy` is a
+hard requirement on a machine with no outbound proxy (the dial is refused, 502 —
+Revision 5's loud failure), and `direct` never uses the proxy. But the common
+operator intent — "route through the outbound proxy when I have one configured,
+otherwise just connect directly" — was spelled by leaving the row on `proxy` and
+receiving refusals the day the proxy is turned off. The fresh-install catch-all
+carried exactly that intent and failed exactly that way.
+
+`egress` gains a third explicit value, **`auto`**:
+
+- `direct` — straight out, never the outbound proxy;
+- `proxy` — through the outbound proxy; **no endpoint is a refusal**, unchanged;
+- `auto` — through the outbound proxy when one is AVAILABLE, directly otherwise.
+  Availability is the same fact `resolveDialEgressFrom` already reads:
+  `ingressProxyEndpoint()` — `proxy.enabled` is on and resolves to a valid
+  endpoint (`manual` URL or the mihomo derived endpoint). There is no separate
+  live reachability probe; a configured endpoint that is later unreachable fails
+  as any proxied dial does.
+
+The split stays where the code already put it: `resolveHost` reports the
+declared intent (`RuleDecision.action: 'auto'`), and `resolveDialEgressFrom` is
+the only place that resolves intent against availability — `auto` branches
+before `isProxyRoutedFrom` (which keeps returning false for `auto`, since it
+names required routing, not conditional intent). Under active TUN the existing
+sealed-listener rules still apply through `proxyEgress` / `directEgress`:
+`auto` is not an escape from a missing TUN upstream/direct listener.
+
+What changed in the contract:
+
+- `RuleEgress = 'direct' | 'proxy' | 'auto'`; `RuleDecision.action` and the
+  console `RuleExit` widen by `'auto'`. The plugin/claim egress vocabulary
+  (`inherit | proxy | direct` and the claim ladder's `proxy | direct`) is
+  **unchanged** — a claim still names a definite side, never a conditional one.
+- `reject` rows must still be `egress: direct`; `reject + auto` is invalid
+  (`invalid-rule`, detail `reject with egress auto`), exactly like `reject +
+  proxy`.
+- `lintRules` never reports `proxy-rule-without-proxy` for an `auto` row: an
+  `auto` row without a proxy is its intended behaviour, not a warning. The
+  `claim-owns-egress` finding is unchanged (a row over a claimed host is inert
+  regardless of value).
+- `osBypassHosts` keeps only literal `direct` rows: `auto` rows may need the
+  ingress, so the OS bypass list still excludes them.
+- The fresh-install seed becomes `{ match: '*', ingress: passthrough, egress: auto }`.
+  Existing saved tables are **not** migrated — an operator's explicit `proxy`
+  row keeps its refusal semantics; only new installs and newly added rows
+  default to `auto`.
+- The console's egress cell is a three-option picker (`direct` / `proxy` /
+  `auto`) instead of a two-state switch, greyed out on `reject` rows; the rule
+  probe dialog and the resolver preview render `auto` as its own exit label.
+
+Pinned by `backend/tests/proxy/ingress-proxy-rules.test.ts` (vocabulary,
+normalize, reject+auto, lint and bypass exclusions),
+`backend/tests/proxy/ingress-proxy-claims.test.ts` (auto dials direct with the
+proxy off or invalid, proxies with a valid endpoint, and never escapes
+loopback), `backend/tests/proxy/ingress-proxy-rule-table-load.test.ts` (seed)
+and `frontend/src/pages/proxy/IngressPage.test.tsx` (picker save).
+
+## Revision 8 — the claims dialog carries the per-plugin egress picker
+
+Revision 5 put the operator's overrule in the plugin's own settings drawer and
+made the claims dialog read-only. The reasoning holds — one switch belongs to
+the plugin, not to a host and never to a rule row — but the entry point did
+not: the dialog is already grouped per plugin, and leaving it to open each
+plugin's drawer just to flip one plugin-level field is the long way around the
+very list the operator is reading.
+
+The band header of each plugin group now carries the same three-state choice
+(`inherit` / `direct` / `proxy`, the drawer's own wording) as a compact
+borderless value picker: the header shows only the current value, and the
+three options open on demand. A standing segmented
+control on every expanded band repeated the same three buttons down the whole
+dialog and painted the default (`inherit`) as the loudest accent on screen;
+the picker keeps the control always visible and keyboard-reachable without
+that wall. It writes the SAME plugin config field through the SAME route
+(`PUT /api/admin/plugins/:id/config`, with a fresh `GET` first because the
+PUT carries the full values object) and therefore keeps the same hot-apply,
+the same `proxy.enabled` refusal on a `proxy` save, and the same operator >
+code > manifest precedence. `inherit` is still "no opinion", never a fourth
+egress.
+
+What changed in the contract:
+
+- the preview's `claimSources[]` entries carry `operatorEgress`
+  (`inherit | direct | proxy`), read from the merged plugin config, only when
+  the package's schema contains the core-injected switch. Absence is the signal
+  that there is nothing to edit, so the dialog draws no control for a package
+  that has none;
+- the control lives only in the band header, never in a host row: the stored
+  field is per plugin and covers every claimed host, so a per-host control
+  would misstate its reach;
+- `inherit` leaves the row's exit source to the plugin's code / manifest (the
+  row cell's tooltip already names the tier); an explicit pick shows up as the
+  `operator` tier on the next resolver call because the save hot-applies before
+  the preview is re-run — no rule-table save is involved;
+- the rule table stays untouched: the dialog still writes no rule rows, so the
+  "no second truth, no residue after uninstall" half of Revision 5 holds.
+
+Pinned by the `claimSources` assertions in
+`backend/tests/proxy/ingress-proxy-resolve-claims-route.test.ts` and the dialog
+tests in `frontend/src/pages/proxy/IngressPage.test.tsx`.
+
+## Revision 7 — a claim answers the INGRESS axis too (permission is not need)
+
+Revision 4 made a claim a decrypt decision: a host a live gateway claims is
+intercepted under the `claims` posture. That reads "MAY read" as "MUST read",
+and it put a cost on the operator that nobody asked for. Several gateways can
+end up with nothing to do on a host they claim — an intercept switch turned
+off, no model mapping, no monitoring target — yet the core still minted a
+certificate, decrypted the stream and called `handle()` for every request only
+to relay it byte-verbatim. The gateway is the only party that knows whether it
+has work for a host; the core must not learn to guess from plugin config keys.
+
+The mirror of `egressFor` on the decrypt axis:
+`ClientGatewayPlugin.ingressFor({ host })` returns `'intercept' |
+'passthrough' | undefined`, read per request through `claimIngressFor(host)`.
+
+1. **A wildcard claim never originates a decision** (`'*'` is a read permission
+   over every host, not a promise about any one of them), exactly as on the
+   egress axis: a host claimed only by `'*'` keeps the table / posture answer.
+   But once a host IS exactly claimed, a wildcard package is a fellow reader of
+   every host and counts: an exact claimant's `passthrough` must not blind it.
+   It is asked per host like any other claimant — only its explicit per-host
+   `passthrough` clears the way; a missing hook, `'intercept'` or a throw is
+   silence, i.e. it needs the bytes.
+2. **Only unanimous explicit `'passthrough'` tunnels.** A claimant that answers
+   `'intercept'`, returns `undefined`, has no hook at all, or throws keeps the
+   host decrypted. Silence is the claim's historical default (decrypt), never a
+   blind tunnel: one package needing the bytes must not be blinded by another
+   package's switch, and a plugin bug is silence, never a transport change.
+3. **The ingress axis only.** `'passthrough'` turns `tunnel` on while the claim
+   keeps owning the egress — the blind tunnel still leaves through the operator
+   / code / manifest tier. `resolveHost` reports the result as
+   `{ tunnel: true, reason: 'claim' }`, which is distinct from a claim blinded
+   by a rule (`tunnel: true, reason: 'rule'`) so the console can say which one
+   happened.
+4. **Precedence does not move.** Loopback and `reject` first; a SPECIFIC row
+   still owns the ingress axis in both directions over the hook; a row-less
+   claimed host decrypts unless `claimIngress` answers `'passthrough'`; the
+   `intercept: 'all'` audit posture does NOT override an explicit
+   `'passthrough'` (an explicit statement about this host beats a blanket
+   default, the same way a `passthrough` row already does).
+
+The console's claimed-host dialog prints the two passthrough cases differently:
+a rule-blinded host in the alert colour ("blinded by a passthrough row"), a
+plugin-declared passthrough in the neutral colour with the plugin's own answer
+on hover. The same fact is surfaced where the operator writes it: a SPECIFIC
+`passthrough` row covering a claimed host raises `claim-ingress-blinded` in
+`lintRules`, naming the host(s), so a broad glob row cannot silently blind an
+installed gateway without a warning beside the rule. No configuration is
+involved: a package written before this revision implements no hook, so it
+keeps decrypting exactly as it did.
+
+Shipped in the dev-tree packages: `opencode-gateway` answers `'passthrough'`
+when `intercept` is off (the claim exists only to relay verbatim, not to
+dispatch), reading its config per request so the console's toggle flips the
+answer on the next connection without a reload; `antigravity-gateway` answers
+`'passthrough'` unless at least one `modelMappings` row exists or a non-empty
+`monitoringModel` is set on its v1internal hosts. Core injects a per-gateway
+`captureTraffic` switch (`default: false`) for concrete-host gateways: when
+enabled, `claimIngressFor` overrides `'passthrough'` to `'intercept'` and the
+proxy interceptor records raw request/response bytes into
+`<ocrHome>/plugins/traffic/<pluginId>/` outside the plugin, keeping every
+gateway's `ingressFor()` purely about business need and `dissect()` a pure
+read-time decoder. The gateways
+whose catalog/stub surface always answers something locally (`qoder-gateway`,
+`cursor-gateway`, `jetbrains-gateway`) keep the default (decrypt).
+
+Pinned by `resolveHost` hook tests and `claimIngressFor` registry tests in
+`backend/tests/proxy/ingress-proxy-claims.test.ts`, the route's per-claim
+`outcomes` in `ingress-proxy-resolve-claims-route.test.ts`, and the gateway's
+own `ingressFor` suite.
 
 ## Revision 6 — the admission cap heals itself
 
@@ -260,11 +434,13 @@ Two consequences are load-bearing for the one-truth property of the resolver:
   preview of the same host reads `proxy`, the same preview/reality split from
   the other side.
 
-The console's claims dialog is therefore READ-ONLY: each claimed host's exit
-comes from the same resolver call (`claimSources[].outcomes`), and the
-operator's overrule lives in the plugin's settings drawer. There is deliberately
-no control that writes rule rows: a row meaning "the claim owns it" would be a
-second truth, and an uninstalled plugin would leave residue behind it.
+The console's claims dialog is therefore READ-ONLY for hosts: each claimed
+host's exit comes from the same resolver call (`claimSources[].outcomes`), and
+the operator's overrule is the plugin-level switch — in the plugin's settings
+drawer, and since Revision 8 also on the dialog's own plugin band header
+(writing the same config field). There is deliberately no control that writes
+rule rows: a row meaning "the claim owns it" would be a second truth, and an
+uninstalled plugin would leave residue behind it.
 
 `docs/adr/0017-client-gateway-plugins.md` §1 owns the claim contract itself; the
 side is the one transport fact that contract now carries. Everything else about
@@ -316,7 +492,7 @@ Consequences of that order, stated plainly because each one is a decision:
   Under `claims`, `{ match: '*', ingress: intercept }` decrypts nothing a plugin
   does not claim — the row reads stronger than it acts, so `lintRules` reports
   `catch-all-intercepts` (only when the posture is `claims`). The fresh-install
-  seed is `{ match: '*', ingress: passthrough, egress: proxy }`.
+  seed is `{ match: '*', ingress: passthrough, egress: auto }` (Revision 9).
 - **`reject` is unchanged.** A catch-all `reject` is still an admission gate for
   every host it covers, and no claim un-blocks it — a claim is permission to
   read, never permission to reach. Write a specific row above it for the
@@ -565,8 +741,9 @@ their evidence live there.)*
 
 The `action` resolves the proxy URL through `egressEndpointUrl()` —
 `proxy.enabled` plus the effective outbound endpoint (ADR-0022): `proxy.url`
-in `manual` mode, `http://127.0.0.1:<mixedPort>` when `proxy.mode` is
-`mihomo`. It deliberately does **not** consult
+in `manual` mode, the credentialed loopback mixed-port URL when
+`proxy.mode` is `mihomo` (ADR-0022 sealing amendment). It deliberately does
+**not** consult
 `proxy.includes` / `proxy.excludes`: those lists answer "which provider/model",
 and letting a provider-scoped list downgrade a host-scoped decision to direct is
 exactly the silent lie this table exists to remove.
@@ -694,7 +871,7 @@ broken" rather than "you put it in the wrong place". Reordering is ↑↓ button
 not drag: the list lives in a scrolling container and must stay
 keyboard-reachable.
 
-The OS proxy integration (`system-proxy.ts`) derives its bypass list from the
+The OS proxy integration (`global-proxy.ts`) derives its bypass list from the
 table: literal (non-glob) `egress: direct` rows are exactly the hosts that
 should not be sent to the proxy at all. `proxy` rows must reach the proxy,
 `reject` rows must reach it to be refused — so `reject` is excluded from the
@@ -702,32 +879,71 @@ bypass list even though its `egress` is `direct`. This also
 fixes an old inconsistency — `bypassHosts` used to be written into the OS
 bypass list even when its egress was "via proxy".
 
-> **Amendment — the OS proxy has TWO OCR targets, one owner.** `system-proxy.ts`
-> can now point the OS at either the inbound ingress proxy (`owner: 'forward'`,
-> the default and the historical behaviour) or the Clash core's mixed port
-> (`owner: 'clash'`). Both targets are assigned from ONE dedicated System Proxy
-> page in the Proxy group: that page is the only surface that enables or
-> switches the OS pointer, because a switch has to answer "which target?", and
-> per-panel switches would each be able to claim the single slot. Every other
-> surface — the inbound card (and its setup wizard), the Clash
-> panel, the outbound page — keeps status, bypass / env copy and the restore
-> action, each linking to the System Proxy page
-> (`/proxy/system?target=forward|clash`).
-> The snapshot slot stays SINGLE and always holds the PRE-OCR state: the
-> first enable records it, re-enabling the same endpoint only refreshes, and
-> switching endpoints rewrites the OS pointer plus the snapshot's `owner`
-> without ever re-reading the OS (whose values at that moment are ours).
-> Restore returns what the OS held before OCR first took ownership, whichever
-> target set it. The bypass list is per target, because the endpoints route
-> differently: the inbound proxy tunnels unmatched traffic, so it bypasses only
-> loopback and the literal `direct` rows; the Clash config ends in
-> `MATCH,<group>`, so private / link-local / CGNAT ranges (the PAC's direct set,
-> expressed as WinINET `x.*` wildcards or CIDR) also stay DIRECT. Two
-> consequences the console must not hide: while Clash owns the OS proxy nothing
-> enters the gateway, so capture is empty (the card says so), and enabling is
-> gated on the core answering — pointing the OS at a dead port is one click from
-> a dead network, and a core stopped later raises the same restore warning the
-> inbound card carries.
+> **Amendment — Global Proxy has ONE OCR target: the inbound ingress proxy.**
+> The earlier System Proxy / two-target model is retired and replaced by a
+> dedicated Global Proxy surface (`global-proxy.ts`, `/proxy/global`, the first
+> item in the Proxy group). It captures the machine-wide OS proxy through the
+> system-proxy mode and points it only at the inbound ingress proxy, the single
+> machine-wide entry: any application on the machine that honours the OS proxy
+> traverses the ingress rule table and follows each row's `egress` decision, so
+> those applications ride the outbound proxy through the same policy instead of
+> reaching the outbound core's mixed port directly. The console, the setup
+> wizard and the PAC document all advertise the ingress proxy; the outbound
+> core's mixed port is never offered as a system-proxy, PAC or OS target, and
+> its generated config carries an authentication credential derived from the
+> controller secret so uncredentialed direct access is refused (ADR-0022). The
+> bypass list is therefore one list: loopback plus the literal `egress: direct`
+> rows.
+> The dedicated Global Proxy page (`/proxy/global`) opens with an explicit
+> capture-mode chooser — System proxy or TUN — and both modes feed the same
+> ingress rule table. TUN capture is implemented as a capture layer owned by
+> the outbound core (ADR-0022): the generated core config enables the TUN
+> device with automatic routing and DNS hijack into fake-ip space, sends
+> captured TCP traffic to the ingress proxy, rejects UDP/443 so QUIC clients
+> fall back to TCP, and sniffs HTTP/TLS for host resolution. The ingress proxy
+> is an HTTP proxy (CONNECT for TLS), so non-HTTP UDP and protocols that
+> require UDP are out of scope. Because TUN captures machine traffic, direct
+> egress from the ingress itself would loop back into TUN: while TUN is active
+> the core exposes a sealed loopback-only HTTP listener with a credential
+> derived from its controller secret, the first generated rule sends that
+> listener straight to DIRECT, and the ingress proxy's `direct` dial path uses
+> that listener as a pass-through instead of dialing the destination bare.
+> TUN activation is a machine-wide ownership: it requires a core spawned by
+> the gateway (an adopted operator core is refused, never reloaded with TUN,
+> so gateway exit cannot leave the machine captured), the mode is mutually
+> exclusive with the OS system-proxy mode (enabling TUN first clears a
+> gateway-owned OS pointer; enabling system proxy or clearing exits TUN),
+> and the marker `<ocrHome>/ingress-proxy/tun.json` (platform, ingress port,
+> direct bypass port and listener name) drives crash/boot/ingress-ready
+> recovery. Activation is confirmed from the core controller reporting TUN
+> enabled, not from health alone; a failed activation rolls the core back to
+> its normal config and clears the marker. Availability is probed from the
+> platform, the core binary, privileges (administrator / root; Linux also
+> needs `/dev/net/tun`): `GET /api/admin/proxy/global` reports
+> `tun: { available, reason?, active, configured, ingressPort?, directPort? }`
+> and includes `'tun'` in `availableModes` only when available. `POST
+> /api/admin/proxy/global/enable` with `{ mode: 'tun' }` answers precondition
+> refusals as 409 (`ingress-not-running`, `platform-unsupported`,
+> `binary-missing`, `privilege-required`, `driver-missing`,
+> `system-proxy-clear-failed`, `port-alloc-failed`) and activation failures
+> as 500 (`tun-start-failed`, `core-start-failed`); an unknown mode is 400
+> `invalid-mode`. The console renders the concrete reason and never implies
+> TUN is active unless the backend reports it active.
+> The dedicated Global Proxy page (`/proxy/global`) is the only surface that
+> enables or clears the OS pointer; every other surface keeps status, copy
+> and clear and links to that page. The snapshot slot stays SINGLE and always
+> holds the PRE-OCR state: the first enable records it and re-enabling only
+> refreshes, without re-reading the OS (whose values at that moment are ours);
+> repointing after an ingress port change rewrites the pointer while keeping
+> the pre-OCR payload. Clearing exits Global Proxy by wiping the OS proxy
+> settings rather than replaying the snapshot (2026-12 amendment, ADR-0022).
+> Snapshots left by the retired System Proxy module
+> (`system-proxy.json`) are read as migration input; one whose OS pointer still
+> targets the retired Clash mixed port is restored at sidecar start-up instead
+> of being retargeted, because that port is now sealed. Enabling is gated on
+> the ingress proxy being enabled and running — pointing the OS at a dead port
+> is one click from a dead network. TUN capture follows the same gate and the
+> ownership, activation-verification and rollback rules above.
 
 ## Consequences
 

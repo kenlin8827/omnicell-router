@@ -34,8 +34,6 @@ export interface TranslationDict {
     showSelectedOnly: string;
     /** Multi-select panel header × button that closes the panel. */
     close: string;
-    /** Editable picker: the row that commits a typed value not in the list. */
-    useCustom: string;
   };
   /** Unit labels for the shared DurationInput (components/DurationInput.tsx). */
   duration: {
@@ -387,6 +385,8 @@ export interface TranslationDict {
     playground: string;
     clients: string;
     proxyAccess: string;
+    /** Tab label: the inbound-proxy family's settings view. */
+    proxySettings: string;
     guardrails: string;
     breakerRules: string;
     sessions: string;
@@ -407,11 +407,10 @@ export interface TranslationDict {
     proxy: string;
     /** Nav label: the Upstream group's model-scoped proxy pattern page. */
     proxyPatterns: string;
-    /** Nav label: the built-in Clash panel under Proxy Management. */
-    proxyMihomo: string;
-    /** Nav label: the machine-wide OS proxy page (one slot; the target is the
-     *  inbound ingress proxy or the Clash egress). */
-    systemProxy: string;
+    /** Nav label: the built-in proxy core panel under Proxy Management. */
+    /** Nav label: the machine-wide Global Proxy page (one slot; the target is
+     *  always the inbound ingress proxy). */
+    globalProxy: string;
     /** Nav label: the local inference engines page. */
     localEngines: string;
     /** Nav label: the local-run launch console. */
@@ -428,6 +427,8 @@ export interface TranslationDict {
      *  of the inbound capability; the settings page owns the rules). Kept to
      *  one short word pair — the card header carries the full name. */
     proxyLog: string;
+    /** Nav label: the ingress proxy's per-host summary page. */
+    proxyHosts: string;
     tokenSaver: string;
     catalogSources: string;
     grpOverview: string;
@@ -559,7 +560,6 @@ export interface TranslationDict {
   };
   tierPolicy: {
     title: string;
-    desc: string;
     saveTierBtn: string;
     savedTier: string;
     /** View-mode → edit-mode entry point (per tier card). */
@@ -631,7 +631,6 @@ export interface TranslationDict {
     selPriority: string;
     selWeighted: string;
     selRoundRobin: string;
-    defaultsHint: string;
     membersTitle: string;
     membersHint: string;
     addMemberPlaceholder: string;
@@ -871,7 +870,6 @@ export interface TranslationDict {
     providerPriorityDialogTitle: string;
     providerPriorityDialogHint: string;
     providerPriorityReset: string;
-    providerPriorityCardRank: string;
     providerPrioritySaved: string;
     /** A NEW credential lifted the provider's takedown (not a deduped reconnect). */
     providerAutoEnabled: string;
@@ -1509,19 +1507,33 @@ hiddenBadge: string;
      *  caveat, and the CLIENT-side levers (the gateway forwards the prefix
      *  unchanged). */
     prefixShareTip: string;
-    /** Session row label: how many cache breakpoints the served wire absorbed
-     *  (dropped, never refused) over the traces that absorbed at least one. */
-    cacheAbsorbed: string;
-    /** Tooltip of that row: which traces absorbed, that the wire caches the same
+    /** Session row label: how many cache breakpoints the served wire dropped
+     *  (never refused) over the traces that dropped at least one. */
+    cacheDropped: string;
+    /** Tooltip of that row: which traces dropped, that the wire caches the same
      *  prefix on its own, and that this row is the only place the drop is
      *  visible (ADR-0053). */
-    cacheAbsorbedTip: string;
+    cacheDroppedTip: string;
     /** Session row label: non-text tool-result content parts replaced with
      *  `[<kind> omitted]` placeholders by a text-only served tool slot. */
     toolResultDegraded: string;
     /** Tooltip of that row: that the call/result pair survived while the
      *  attachment did not reach the model (ADR-0054 §4). */
     toolResultDegradedTip: string;
+    /** Session row/card/summary label: builtin/custom tool definitions the
+     *  served portable Chat wire dropped (ADR-0033 amendment). */
+    droppedTools: string;
+    /** Tooltip: affected request count, dropped definition count, and that
+     *  function tools survived while the response still succeeded. */
+    droppedToolsTip: string;
+    /** Per-request detail tooltip: same fact for one trace; names follow. */
+    droppedToolsTraceTip: string;
+    /** Session row/card label: signed reasoning / tool-call metadata the
+     *  chat surface stripped on the output direction (ADR-0033 amendment). */
+    signatureStripped: string;
+    /** Tooltip: affected request count and that the answer survived while
+     *  the unreplayable signature did not. */
+    signatureStrippedTip: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;
@@ -1865,6 +1877,7 @@ hiddenBadge: string;
   /** Model-call failure observability page: per-(model × credential) pair
    *  aggregation strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
+    overviewTab: string;
     eventsTitle: string;
     byPairTitle: string;
     shownOf: string;
@@ -1928,6 +1941,10 @@ hiddenBadge: string;
     removeFailed: string;
   };
   quotaPage: {
+    openCodeNoDebits: string;
+    openCodeDebits: string;
+    openCodePaymentFailure: string;
+    openCodeBalanceLink: string;
     pageTitle: string;
     pageSubtitle: string;
     disabledBanner: string;
@@ -2177,7 +2194,7 @@ hiddenBadge: string;
     protocolResponses: string;
     protocolDecision: string;
     protocolTip: string;
-    gatewayLatency: string;
+    clientLatency: string;
     upstreamLatency: string;
     /** Tooltip for the capture chips' TTFT + tok/s segments (decode-TPS basis). */
     timingTip: string;
@@ -2693,7 +2710,6 @@ hiddenBadge: string;
 
   clients: {
     title: string;
-    desc: string;
     refresh: string;
     /** Back bar of the drilled-in detail card: returns to the roster. */
     backToList: string;
@@ -2719,11 +2735,8 @@ hiddenBadge: string;
     setupBtn: string;
     /** Launcher hooks (cursor/qoder) only publish a start script — no client
      *  state is taken over until `ocr <client>` actually launches it. Their
-     *  buttons and status badge use these launcher-scoped labels instead of
-     *  the config/service-env takeover vocabulary. */
-    launcherTeardownBtn: string;
-    launcherSetupBtn: string;
-    launcherRehookBtn: string;
+     *  action buttons share the unified takeover vocabulary; only the status
+     *  badge and launcher-path heading stay launcher-scoped. */
     launcherHookedBadge: string;
     launcherNotHookedBadge: string;
     /** Launch-command block shown once a launcher is ready: the primary
@@ -2757,7 +2770,8 @@ hiddenBadge: string;
     /** WorkBuddy's config dir differs between editions; the card names the
      *  resolved file and the merge/reopen semantics. */
     workbuddyHint: string;
-    /** Codex: one hook for CLI + Desktop (openai_base_url + OCR∪stock catalog). */
+    zcodeHint: string;
+    /** Codex: one hook for CLI + Desktop (custom BYOK provider + OCR-only catalog, ChatGPT login untouched). */
     codexHint: string;
     versionOk: string;
     /** Version probe found no such command on this machine. */
@@ -2791,15 +2805,21 @@ hiddenBadge: string;
     mappingRowLevel: string;
     mappingRowLabel: string;
     mappingRowRemove: string;
-    mappingAddByPattern: string;
-    mappingPatternPlaceholder: string;
-    mappingPatternHint: string;
+    mappingRowToggle: string;
+    mappingToggleAll: string;
+    /** Placeholder for the permanent blank add-row at the bottom of the mapping table. */
+    mappingAddRowPlaceholder: string;
     mappingCatalogEmpty: string;
-    mappingPatternNoMatch: string;
-    mappingPatternNeedsTarget: string;
+    /** Chip on a client-model row the plugin shipped ready-made (a preset), not one the client reported. */
+    mappingPresetBadge: string;
+    mappingPresetTip: string;
+    mappingApplyPresets: string;
+    mappingPresetDialogTitle: string;
+    mappingPresetDialogDesc: string;
+    mappingPresetSelectAll: string;
+    mappingPresetDeselectAll: string;
+    mappingPresetConfirm: string;
     gatewaySchemaUnavailable: string;
-    mappingAdd: string;
-    mappingEmpty: string;
     gatewayCatalogPrefix: string;
     gatewaySaveDropped: string;
     gatewayAutoSaveHint: string;
@@ -3144,34 +3164,30 @@ hiddenBadge: string;
   /** The model-scoped proxy pattern page (Upstream group): proxyPatterns.* */
   proxyPatterns: {
     title: string;
-    hint: string;
-    endpoint: string;
-    endpointHint: string;
     endpointManage: string;
+    enabled: string;
     disabled: string;
-    /** Status pill: the include allowlist is empty, so every upstream call is direct. */
-    noInclude: string;
-    /** Status line: at least one include rule is configured — `{n}` = its count. */
-    active: string;
-    /** Status detail: nothing is proxied until a model matches an include rule. */
-    idleHint: string;
-    /** Status detail: only matching models use the endpoint. */
-    activeHint: string;
-    /** Status detail: the master switch is off, so the rules do nothing. */
-    disabledHint: string;
-    /** Scope boundary: these rules are the ONLY thing that proxies an upstream
-     *  call; the inbound ingress-proxy rule table is host-scoped and never
-     *  applies to gateway-originated traffic. */
-    scopeHint: string;
-    /** Allowlist reminder: an exclude-only config proxies nothing. */
-    excludesHint: string;
+    noEndpoint: string;
+    blockedHint: string;
+    savedRules: string;
+    directTitle: string;
+    proxyTitle: string;
+    priority: string;
+    addDirect: string;
+    addProxy: string;
+    directEmpty: string;
+    proxyEmpty: string;
+    defaultDirect: string;
+    ruleCount: string;
+    showAll: string;
+    showLess: string;
+    editTitle: string;
     saveHint: string;
-    /** Button + dialog title: multi-select picker of `<provider>/*` patterns from CONNECTED providers. */
-    quickAdd: string;
-    /** Dialog subtitle: where the patterns come from, and that picking only appends. */
-    quickAddHint: string;
-    /** Apply button, `{n}` = number of ticked patterns (disabled at 0). */
-    quickAddApply: string;
+    saving: string;
+    chooseProvider: string;
+    providerHint: string;
+    patternHint: string;
+    loadFailed: string;
   };
   /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the
    *  setup wizard and the OS-proxy controls. Rule-table keys live under
@@ -3182,36 +3198,85 @@ hiddenBadge: string;
     savedNotice: string;
     unsaved: string;
     saveHintMode: string;
+    saveSettings: string;
     saveHintCore: string;
-    enable: string;
+    saveDnsBtn: string;
+    saveHintDns: string;
     stateOn: string;
     stateOff: string;
-    hint: string;
     url: string;
-    includes: string;
-    excludes: string;
     addPattern: string;
     pattern: string;
-    /** Index line at the foot of the outbound page: the sibling pages that own the
-     *  rest of this capability. Link labels are taken from `nav.*`, never re-worded
-     *  here, so the index cannot drift from the sidebar. */
-    relatedPages: string;
     /** Core card: run policy, orthogonal to the outbound mode. */
     mihomoAutoStart: string;
     mihomoAutoStartHint: string;
     tabGeneral: string;
+    tabDns: string;
+    ipPurityTitle: string;
+    ipPurityBtn: string;
+    ipPurityHint: string;
+    ipPurityRun: string;
+    ipPurityRerun: string;
+    ipPurityRunning: string;
+    ipPurityNeedsCore: string;
+    ipPurityEmpty: string;
+    ipPurityScore: string;
+    ipPurityScoreHint: string;
+    ipPurityLevelVeryClean: string;
+    ipPurityLevelClean: string;
+    ipPurityLevelNeutral: string;
+    ipPurityLevelLightRisk: string;
+    ipPurityLevelMediumRisk: string;
+    ipPurityLevelHighRisk: string;
+    ipPurityIp: string;
+    ipPurityLocation: string;
+    ipPurityNetwork: string;
+    ipPurityBotRatio: string;
+    ipPurityNativeIp: string;
+    ipPurityBroadcastIp: string;
+    ipPurityWarp: string;
+    ipPurityTypeResidential: string;
+    ipPurityTypeHosting: string;
+    ipPurityTypeBusiness: string;
+    ipPurityTypeEducation: string;
+    ipPurityTypeGovernment: string;
+    ipPurityHuman: string;
+    ipPurityBot: string;
+    ipPurityNoBotData: string;
+    ipPuritySourceNote: string;
+    ipPurityFailed: string;
+    ipPurityTimeout: string;
+    ipPurityProxyFailed: string;
+    tabDashboard: string;
+    dashOfflineTitle: string;
+    dashOfflineHint: string;
+    dashOpenCore: string;
+    dashDownloadRate: string;
+    dashUploadRate: string;
+    dashMemory: string;
+    dashActiveConnections: string;
+    dashTotalTraffic: string;
+    dashTrafficTitle: string;
+    dashConnectionsEmpty: string;
+    dashConnFilter: string;
+    dashWaiting: string;
+    dashConnHost: string;
+    dashConnRule: string;
+    dashConnChain: string;
+    dashConnDownload: string;
+    dashConnUpload: string;
     tabMihomo: string;
     reinstall: string;
     alreadyRunning: string;
     stopFirst: string;
-    mihomoModeOff: string;
     tabSubscriptions: string;
     tabNodes: string;
-    tabTest: string;
-    mode: string;
+    /** Title of the endpoint-probe dialog and label of its opener button on the
+     *  nodes header (and the general page's probe-URL link). */
+    endpointTestTitle: string;
+    endpointTestBtn: string;
     modeManual: string;
     modeMihomo: string;
-    modeHint: string;
     statusTitle: string;
     installed: string;
     notInstalled: string;
@@ -3234,6 +3299,7 @@ hiddenBadge: string;
     errStart: string;
     errReload: string;
     errNotReady: string;
+    errProbeBlocked: string;
     errSpawnExited: string;
     errKillFailed: string;
     errPidUnknown: string;
@@ -3248,24 +3314,42 @@ hiddenBadge: string;
     pacLabel: string;
     pacHint: string;
     outboundSection: string;
-    clientAccess: string;
     pacOpen: string;
     pacSummary: string;
-    /** Quiet owner line on the outbound page: the OS proxy currently points at
-     *  the Clash mixed port (`{port}`). */
-    sysProxyOwner: string;
+    pacCopyUrl: string;
+    pacPreview: string;
+    pacPreviewUnavailable: string;
     nodeAllSources: string;
     nodeAllTypes: string;
     tabRules: string;
     tabLogs: string;
     logsHint: string;
     logsEmpty: string;
+    dnsLogsTitle: string;
     logsAdopted: string;
+    dnsLogsHint: string;
+    dnsLogsEmpty: string;
+    /** DNS test dialog: one lookup through the live core's resolver. */
+    dnsTestBtn: string;
+    dnsTestTitle: string;
+    dnsTestHint: string;
+    dnsTestDomain: string;
+    dnsTestRun: string;
+    dnsTestRunning: string;
+    /** Non-zero DNS RCODE; `{code}` is the mnemonic (NXDOMAIN, SERVFAIL, …). */
+    dnsTestFailed: string;
+    dnsTestEmpty: string;
+    dnsTestGeoUnavailable: string;
+    dnsTestTimeout: string;
+    dnsTestDisabled: string;
+    dnsTestTtl: string;
     rulesNoCore: string;
     rulesEmpty: string;
     rulesCustomTitle: string;
     rulesCustomHint: string;
     rulesAdd: string;
+    rulesAddSubtitle: string;
+    rulesAddConfirm: string;
     rulesApply: string;
     rulesCustomEmpty: string;
     rulesMoveUp: string;
@@ -3280,6 +3364,7 @@ hiddenBadge: string;
     rulesImportSourceText: string;
     rulesImportPickSub: string;
     rulesImportText: string;
+    rulesImportBack: string;
     rulesImportMapTarget: string;
     rulesImportRun: string;
     rulesImportResult: string;
@@ -3345,6 +3430,8 @@ hiddenBadge: string;
     rulesFilterEmpty: string;
     rulesCount: string;
     rulesEffective: string;
+    rulesSystemTitle: string;
+    rulesSystemHint: string;
     rulesType: string;
     rulesPayload: string;
     rulesTarget: string;
@@ -3423,6 +3510,13 @@ hiddenBadge: string;
     tcpProbeHint: string;
     nodeTestUrl: string;
     nodeTestUrlHint: string;
+    /** DNS settings card: upstream resolvers and leak policy. */
+    dnsSection: string;
+    dnsViaProxy: string;
+    dnsViaProxyHint: string;
+    dnsNameservers: string;
+    dnsNameserversHint: string;
+    dnsLeakHint: string;
     nodeDelay: string;
     /** Column header: the latency reading, not the action. */
     nodeColDelay: string;
@@ -3499,7 +3593,7 @@ hiddenBadge: string;
     /** Suffix on a machine-route outcome when the request left through the OS
      *  system proxy: which endpoint carried it. `{proxy}`. */
     connMachineViaProxy: string;
-    /** Endpoint-check route: through the Clash node (default). */
+    /** Endpoint-check route: through the proxy core node (default). */
     testRouteTunnel: string;
     /** Endpoint-check route: the machine's own egress — through the OS system
      *  proxy when one is enabled, directly otherwise. Needs no running core. */
@@ -3507,22 +3601,35 @@ hiddenBadge: string;
     /** Shown while the machine route is active: how it leaves this machine and
      *  what its result compared with the tunnel answers. */
     testRouteMachineHint: string;
+    /** Disabled-reason tooltip and inline hint when the tunnel route is
+     *  selected but the proxy core is not running. */
+    testNeedsCore: string;
     /** Shown while the machine route is active AND the OS system proxy is held by
-     *  Clash: the route follows that proxy, so it shares the node path. */
-    testRouteMachineOnClash: string;
+     *  proxy core: the route follows that proxy, so it shares the node path. */
     testCurrentNode: string;
-    testCurrentUrl: string;
-    testChangeUrl: string;
-    testUse: string;
     testInUse: string;
     testCustomLabel: string;
     testCustomHint: string;
+    /** `testUrlBtn` timeout outcome: the short inline verdict. The cause lives
+     *  in `testUrlTimeoutHint` / `testUrlTimeoutMachineHint` (InfoTip). */
     testUrlTimeout: string;
+    /** Tunnel-route timeout cause, shown in an InfoTip beside the verdict. */
+    testUrlTimeoutHint: string;
+    /** Machine-route timeout cause, shown in an InfoTip beside the verdict. */
+    testUrlTimeoutMachineHint: string;
     /** Batch of `testUrlBtn` over every candidate endpoint. Node latency is
      *  AXIS 2 and lives on the nodes tab only. */
     testUrlBatch: string;
     /** {done} of {n} endpoints probed so far. */
     testUrlBatchRunning: string;
+    /** Opens the preset picker as its own dialog layer over the endpoint dialog. */
+    testManagePresets: string;
+    testManageTitle: string;
+    /** Selection persists in this browser only; it never edits config. */
+    testManageHint: string;
+    testManageReset: string;
+    /** Empty grid state when every preset is unticked. */
+    testPresetsEmpty: string;
     coreHint: string;
     notRunning: string;
     direct: string;
@@ -3535,10 +3642,22 @@ hiddenBadge: string;
     savedNotice: string;
     savedHotNotice: string;
     enable: string;
-    stateOn: string;
-    stateOff: string;
     hint: string;
     port: string;
+    portHint: string;
+    socksPort: string;
+    socksPortHint: string;
+    socksPortNote: string;
+    socksEnvNote: string;
+    forwardTcp: string;
+    forwardTcpRules: string;
+    forwardTcpProxy: string;
+    forwardTcpDirect: string;
+    forwardUdp: string;
+    forwardUdpReject: string;
+    forwardUdpProxy: string;
+    forwardUdpDirect: string;
+    forwardHint: string;
     ruleTable: string;
     ruleTableHint: string;
     /** Column labels of the rule table's head row (ADR-0018). */
@@ -3551,8 +3670,11 @@ hiddenBadge: string;
     ingressReject: string;
     exitDirect: string;
     exitProxy: string;
+    exitAuto: string;
     exitReject: string;
+    ruleDescEgressDirect: string;
     ruleDescEgressProxy: string;
+    ruleDescEgressAuto: string;
     ruleDescIngressIntercept: string;
     ruleDescIngressPassthrough: string;
     ruleDescIngressReject: string;
@@ -3575,6 +3697,11 @@ hiddenBadge: string;
     ruleClaimsHint: string;
     ruleClaimsColHost: string;
     ruleClaimsColPlugin: string;
+    ruleClaimsColIngress: string;
+    ruleClaimsGroupHosts: string;
+    ruleClaimsFoldAll: string;
+    ruleClaimsUnfoldAll: string;
+    ruleClaimsClientNotAttachedTip: string;
     ruleClaimsFilterAll: string;
     ruleClaimsEmpty: string;
     ruleClaimsColEgress: string;
@@ -3584,8 +3711,13 @@ hiddenBadge: string;
     ruleClaimsEgressFromRule: string;
     ruleClaimsEgressFromCatchAll: string;
     ruleClaimsEgressBlinded: string;
+    ruleClaimsPluginPassthroughTip: string;
     ruleClaimsEgressDrawerHint: string;
+    ruleClaimsEgressInherit: string;
+    ruleClaimsEgressSaved: string;
+    ruleClaimsEgressControlTip: string;
     ruleClaimOwnsEgress: string;
+    ruleClaimIngressBlinded: string;
     ruleProbe: string;
     ruleProbeRule: string;
     ruleProbeLoopback: string;
@@ -3594,6 +3726,7 @@ hiddenBadge: string;
     ruleInvalid: string;
     ruleUnreachable: string;
     maxConnections: string;
+    maxConnectionsRange: string;
     maxConnectionsHint: string;
     pattern: string;
     caBtn: string;
@@ -3603,6 +3736,9 @@ hiddenBadge: string;
     caCardCopied: string;
     /** Installed-root DETECTION (read-only, on demand — never monitoring). */
     caInvDetect: string;
+    /** Config-card entry into the inventory dialog + its title. */
+    caInvOpen: string;
+    caInvDialogTitle: string;
     caInvHint: string;
     caInvSummary: string;
     caInvError: string;
@@ -3675,7 +3811,6 @@ hiddenBadge: string;
     clientTabEnv: string;
     clientTabOs: string;
     helpStep3: string;
-    helpStep3Code: string;
     helpStep4: string;
     helpStep4Code: string;
     helpNotes: string;
@@ -3684,8 +3819,25 @@ hiddenBadge: string;
     step4Title: string;
     statusRunning: string;
     statusRestartPending: string;
+    statusStopPending: string;
     statusDisabled: string;
     statusError: string;
+    /** The two listeners a start failure can name (ADR-0060 revision 2026-12-19). */
+    listenerHttp: string;
+    listenerSocks5: string;
+    failPortInUse: string;
+    failPortInUseHolder: string;
+    failBindRefused: string;
+    failGeneric: string;
+    failSiblingClosedSuffix: string;
+    failRetryingSuffix: string;
+    failPortInUseHint: string;
+    retryBtn: string;
+    applyBtn: string;
+    restartDone: string;
+    restartStopped: string;
+    restartRefused: string;
+    statusApplyPending: string;
   };
   protoLog: {
     dec: {
@@ -3696,6 +3848,37 @@ hiddenBadge: string;
       pdf: string;
       dissector: string;
     };
+  };
+  proxyHosts: {
+    title: string;
+    hint: string;
+    search: string;
+    kind: string;
+    kindHttp: string;
+    kindConnect: string;
+    kindPlugin: string;
+    range: string;
+    rangeAll: string;
+    range1h: string;
+    range24h: string;
+    range7d: string;
+    auto: string;
+    autoHint: string;
+    refresh: string;
+    colHost: string;
+    colRequests: string;
+    colErrors: string;
+    colReqBytes: string;
+    colResBytes: string;
+    colFirstSeen: string;
+    colLastSeen: string;
+    breakdown: string;
+    empty: string;
+    noMatch: string;
+    sortHint: string;
+    sortBy: string;
+    sortAsc: string;
+    sortDesc: string;
   };
   proxyLog: {
     clearPersistHint: string;
@@ -3742,7 +3925,6 @@ hiddenBadge: string;
     protoWs: string;
     title: string;
     hint: string;
-    tabConfig: string;
     /** Link label in the settings page's log section: opens the log page. */
     openLog: string;
     onChip: string;
@@ -3752,6 +3934,8 @@ hiddenBadge: string;
     auto: string;
     sysTitle: string;
     sysHint: string;
+    gpSocksLabel: string;
+    gpForwardSummary: string;
     sysStateOn: string;
     sysStateOff: string;
     sysStateExternal: string;
@@ -3759,39 +3943,117 @@ hiddenBadge: string;
     sysStateUnsupported: string;
     sysStaleHint: string;
     /** Config-tab warning when the ingress proxy is off but the OS proxy still
-     *  points at OCR (or a snapshot is pending): badge / hint / direct restore. */
-    sysRestoreBarTitle: string;
-    sysRestoreBarHint: string;
-    sysRestoreBarBtn: string;
+     *  points at OCR (or a snapshot is pending): badge / hint / direct clear. */
+    sysClearBarTitle: string;
+    sysClearBarHint: string;
+    sysClearBarBtn: string;
     sysEnableBtn: string;
-    sysDisableBtn: string;
-    sysRestoreBtn: string;
+    sysClearBtn: string;
     sysOverrideLabel: string;
-    sysEnvBtn: string;
     sysUnsupportedNote: string;
-    /** OS proxy owned by the Clash endpoint (ONE snapshot slot, two targets). */
-    sysStateOnClash: string;
-    sysHintClashOwned: string;
-    sysSwitchBtn: string;
-    /** Dedicated system-proxy page: one machine-wide slot, two OCR targets. */
+    /** Dedicated Global Proxy page: one machine-wide slot, ONE OCR target
+     *  (the ingress proxy). */
     sysPageIntro: string;
     sysForwardTitle: string;
     sysForwardOff: string;
+    sysForwardRestartPending: string;
     sysOpenPage: string;
     sysActiveBtn: string;
     sysCurrentLabel: string;
-    sysClashTitle: string;
-    sysClashHint: string;
-    sysClashNeedCore: string;
-    sysClashCoreDown: string;
-    sysStaleHintClash: string;
+    /** Global Proxy page: capture-mode chooser (system proxy / TUN). */
+    gpModeTitle: string;
+    gpModeSystemDesc: string;
+    gpModeTunTitle: string;
+    gpModeTunDesc: string;
+    gpModeTunReq: string;
+    gpModeTunUnavailable: string;
+    gpModeTunReasonPlatform: string;
+    gpModeTunReasonBinary: string;
+    gpModeTunReasonPrivilege: string;
+    gpModeTunReasonDriver: string;
+    gpModeTunGuideTitle: string;
+    gpModeTunGuideWin: string;
+    gpModeTunGuideUnix: string;
+    gpModeTunStaleBadge: string;
+    gpModeTunStaleHint: string;
+    gpModeTunErrClear: string;
+    gpModeTunErrPort: string;
+    gpModeTunErrStart: string;
+    gpModeTunErrStop: string;
+    gpModeTunErrCore: string;
+    gpModeTunErrUdpEgress: string;
+    gpModeTunIngressLabel: string;
+    gpModeTunDirectLabel: string;
+    gpModeTunEnableBtn: string;
+    gpModeTunInstallBtn: string;
+    gpModeTunInstallDone: string;
+    gpModeTunInstallFailed: string;
+    gpModeUnavailableBadge: string;
+    /** Global Proxy page: shell env-variable guide dialog (set + clear). */
+    shellGuideOpen: string;
+    shellGuideTitle: string;
+    shellGuideHint: string;
+    shellGuideSetLabel: string;
+    shellGuideClearLabel: string;
+    /** Global Proxy page: read-only URL path probe dialog. */
+    gpProbeOpen: string;
+    gpProbeTitle: string;
+    gpProbeSubtitle: string;
+    gpProbeInputLabel: string;
+    gpProbePlaceholder: string;
+    gpProbeRun: string;
+    gpProbeRunning: string;
+    gpProbeInvalid: string;
+    gpProbeFailed: string;
+    gpProbeStepCapture: string;
+    gpProbeStepIngress: string;
+    gpProbeStepDns: string;
+    gpProbeStepEgress: string;
+    gpProbeStepTarget: string;
+    gpProbeDnsLocal: string;
+    gpProbeDnsLocalEmpty: string;
+    gpProbeCaptureLoopback: string;
+    gpProbeCaptureTun: string;
+    gpProbeCaptureSystemProxy: string;
+    gpProbeCaptureSystemProxyBypass: string;
+    gpProbeCaptureInactive: string;
+    gpProbeCaptureStale: string;
+    gpProbeCaptureExternal: string;
+    gpProbeCaptureUnsupported: string;
+    gpProbeEntryHttp: string;
+    gpProbeEntrySocks: string;
+    gpProbeEntryLine: string;
+    gpProbeIngressDisabled: string;
+    gpProbeIngressDown: string;
+    gpProbeDnsCore: string;
+    gpProbeDnsCoreEmpty: string;
+    gpProbeDnsNotRunning: string;
+    gpProbeDnsTimeout: string;
+    gpProbeDnsDisabled: string;
+    gpProbeDnsFailed: string;
+    gpProbeEgressProxyMihomo: string;
+    gpProbeEgressProxyManual: string;
+    gpProbeEgressDirect: string;
+    gpProbeEgressDirectTunBypass: string;
+    gpProbeEgressRejected: string;
+    gpProbeEgressBlockedNoEndpoint: string;
+    gpProbeEgressBlockedDirect: string;
+    gpProbeEgressBlockedUpstream: string;
+    /** Global Proxy page: unified exit action (optional deep cleanup on Windows). */
+    gpExitTitle: string;
+    gpExitDesc: string;
+    gpExitDeepOption: string;
+    gpExitDone: string;
+    gpExitFailed: string;
+    /** Global Proxy page: Windows-only machine-wide leftover cleanup. */
+    gpCleanupBtn: string;
+    gpCleanupTitle: string;
+    gpCleanupDesc: string;
+    gpCleanupDone: string;
+    gpCleanupNone: string;
+    gpCleanupPartial: string;
     /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
      *  the state vocabulary without its own "system proxy" prefix. */
-    sysPillClash: string;
-    sysPillOcr: string;
-    sysPillOff: string;
-    sysPillExternal: string;
-    sysPillStale: string;
     autoHint: string;
     refresh: string;
     clear: string;
@@ -3837,7 +4099,6 @@ hiddenBadge: string;
   };
   combos: {
     title: string;
-    hint: string;
     saveBtn: string;
     savedNotice: string;
     addCombo: string;
@@ -4055,6 +4316,8 @@ hiddenBadge: string;
     egressInherit: string;
     egressProxy: string;
     egressDirect: string;
+    captureTitle: string;
+    captureDesc: string;
     configAddModel: string;
     configModeQuick: string;
     configModeAdvanced: string;

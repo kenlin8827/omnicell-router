@@ -87,6 +87,8 @@ describe('resolveHost — first match wins, exit + posture per row', () => {
     expect(resolveHost('a.com', [r('a.com', 'passthrough', 'direct')]).tunnel).toBe(true);
     expect(resolveHost('a.com', [r('a.com', 'intercept', 'proxy')]).tunnel).toBe(false);
     expect(resolveHost('a.com', [r('a.com', 'passthrough', 'proxy')]).tunnel).toBe(true);
+    expect(resolveHost('a.com', [r('a.com', 'intercept', 'auto')]).tunnel).toBe(false);
+    expect(resolveHost('a.com', [r('a.com', 'passthrough', 'auto')]).tunnel).toBe(true);
     expect(resolveHost('a.com', [r('a.com', 'reject', 'direct')]).tunnel).toBe(false);
   });
 
@@ -96,16 +98,18 @@ describe('resolveHost — first match wins, exit + posture per row', () => {
       resolveHost('h', [r('h', 'passthrough', 'direct')]),
       resolveHost('h', [r('h', 'intercept', 'proxy')]),
       resolveHost('h', [r('h', 'passthrough', 'proxy')]),
+      resolveHost('h', [r('h', 'intercept', 'auto')]),
+      resolveHost('h', [r('h', 'passthrough', 'auto')]),
       resolveHost('h', [r('h', 'reject', 'direct')]),
     ].map((d) => `${d.action}/${d.tunnel}`);
-    expect(seen).toEqual(['direct/false', 'direct/true', 'proxy/false', 'proxy/true', 'reject/false']);
+    expect(seen).toEqual(['direct/false', 'direct/true', 'proxy/false', 'proxy/true', 'auto/false', 'auto/true', 'reject/false']);
   });
 });
 
 describe('vocabulary', () => {
   it('RULE_INGRESSES / RULE_EGRESSES are the closed sets; the pair IS the outcome matrix', () => {
     expect([...RULE_INGRESSES]).toEqual(['intercept', 'passthrough', 'reject']);
-    expect([...RULE_EGRESSES]).toEqual(['direct', 'proxy']);
+    expect([...RULE_EGRESSES]).toEqual(['direct', 'proxy', 'auto']);
     expect(isLoopbackHost('localhost')).toBe(true);
   });
 
@@ -134,6 +138,14 @@ describe('normalizeRules — vocabulary translation + structural cleanup', () =>
 
   it('reject + egress proxy is an invalid slot (never sent anywhere)', () => {
     expect(normalizeRules([{ match: 'a.com', ingress: 'reject', egress: 'proxy' }])).toEqual([{ match: '', ingress: 'intercept', egress: 'direct' }]);
+  });
+
+  it('reject + egress auto is an invalid slot too (reject must be direct)', () => {
+    expect(normalizeRules([{ match: 'a.com', ingress: 'reject', egress: 'auto' }])).toEqual([{ match: '', ingress: 'intercept', egress: 'direct' }]);
+  });
+
+  it('keeps `egress: auto` rows verbatim', () => {
+    expect(normalizeRules([r('*', 'passthrough', 'auto')])).toEqual([r('*', 'passthrough', 'auto')]);
   });
 
   it('turns junk rows into never-matching slots, preserving positions', () => {
@@ -189,6 +201,17 @@ describe('lintRules — codes only, indices address the RAW array', () => {
     expect(lintRules([r('*', 'passthrough', 'proxy')], false)[0].detail).toBe('*');
   });
 
+  it('an `egress: auto` row is never a `proxy-rule-without-proxy` warning', () => {
+    expect(codes([r('*', 'passthrough', 'auto')], false)).toEqual([]);
+    expect(codes([r('*', 'passthrough', 'auto')], true)).toEqual([]);
+  });
+
+  it('flags reject + egress auto as invalid-rule', () => {
+    expect(lintRules([{ match: 'a.com', ingress: 'reject', egress: 'auto' }, r('*', 'passthrough', 'direct')], true)).toEqual([
+      { code: 'invalid-rule', ruleIndex: 0, detail: 'reject with egress auto' },
+    ]);
+  });
+
   it('every warning is addressable to a raw index (no table field)', () => {
     const warnings = lintRules([{ match: '', ingress: 'intercept', egress: 'proxy' }, r('*', 'passthrough', 'proxy'), r('x.com', 'intercept', 'direct')], false);
     expect(warnings.map((w) => w.ruleIndex)).toEqual([0, 1, 2]);
@@ -239,7 +262,7 @@ describe('normalizeRuleTable — explicit table wins, empty is authoritative', (
 });
 
 describe('osBypassHosts — only literal direct-egress rows belong in the OS bypass list', () => {
-  it('takes direct-egress literals, skips globs, proxy-egress and reject rows', () => {
+  it('takes direct-egress literals, skips globs, proxy/auto-egress and reject rows', () => {
     expect(
       osBypassHosts([
         r('a.com', 'intercept', 'direct'),
@@ -247,6 +270,7 @@ describe('osBypassHosts — only literal direct-egress rows belong in the OS byp
         r('b.com', 'passthrough', 'direct'),
         r('c.com', 'intercept', 'proxy'),
         r('e.com', 'passthrough', 'proxy'),
+        r('f.com', 'passthrough', 'auto'),
         r('d.com', 'reject', 'direct'),
         r('a.com', 'intercept', 'direct'),
       ])

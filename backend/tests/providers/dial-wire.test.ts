@@ -61,7 +61,7 @@ describe('pickDialWireDecision — inbound match is UNKNOWN, never a skip', () =
 });
 
 describe('pickDialWireDecision — structural refusals', () => {
-  it('absorbs an item-level cache breakpoint on a wire that caches the prefix implicitly', () => {
+  it('drops an item-level cache breakpoint on a wire that caches the prefix implicitly', () => {
     // ADR-0053: Gemini has no marker FIELD (`cache: {}`), but it caches the longest stable
     // prefix implicitly and forwards the hits as `cachedContentTokenCount`. The marker is
     // therefore dropped without changing a byte and COUNTED, not refused — refusing it cost
@@ -70,19 +70,19 @@ describe('pickDialWireDecision — structural refusals', () => {
     expect(decision.admitted).toBe(true);
     expect(decision.wire).toBe('google-gemini');
     expect(decision.refusal).toBeUndefined();
-    expect(decision.absorbedCacheMarkers).toBe(1);
+    expect(decision.droppedCacheMarkers).toBe(1);
   });
 
-  it('reports no absorbed count for a wire that places every marker natively', () => {
+  it('reports no dropped count for a wire that places every marker natively', () => {
     const decision = pickDialWireDecision(['anthropic-messages'], 'anthropic-messages', req([userText, cachedToolCall]));
-    expect(decision.absorbedCacheMarkers).toBeUndefined();
+    expect(decision.droppedCacheMarkers).toBeUndefined();
   });
 
-  it('reports no absorbed count on the inbound-match short circuit', () => {
+  it('reports no dropped count on the inbound-match short circuit', () => {
     // No scan ran, so the pick knows nothing: an absent count must never read as "zero dropped".
     const decision = pickDialWireDecision(['google-gemini'], 'google-gemini', req([userText, cachedToolCall]));
     expect(decision.admitted).toBeUndefined();
-    expect(decision.absorbedCacheMarkers).toBeUndefined();
+    expect(decision.droppedCacheMarkers).toBeUndefined();
   });
 
   it('admits the same marker on a wire that can place it', () => {
@@ -121,8 +121,32 @@ describe('pickDialWireDecision — structural refusals', () => {
     expect(decision.wire).toBe('openai-responses');
   });
 
-  it('keeps declaration order when the first wire absorbs what the later one places', () => {
-    // ADR-0053 conformance with the ADR-0033 rule above it: an ABSORBED marker is an
+  it('admits portable Chat after dropping builtin/custom tool definitions', () => {
+    const builtinTool = { type: 'builtin', kind: 'web_search', config: {} } as const;
+    const decision = pickDialWireDecision(
+      ['openai-chat'],
+      'anthropic-messages',
+      req([userText], { tools: [customTool, builtinTool] }),
+    );
+    expect(decision.wire).toBe('openai-chat');
+    expect(decision.admitted).toBe(true);
+    expect(decision.refusal).toBeUndefined();
+  });
+
+  it('still refuses when degradation cannot cure the request', () => {
+    // Tool-kind degradation removes the tool refusal, not an unrelated one.
+    const decision = pickDialWireDecision(
+      ['openai-chat'],
+      'anthropic-messages',
+      req([userText], { tools: [customTool], reasoning: { summary: 'auto' } }),
+    );
+    expect(decision.wire).toBe('openai-chat');
+    expect(decision.admitted).toBe(false);
+    expect(decision.refusal?.code).toBe('reasoning_summary');
+  });
+
+  it('keeps declaration order when the first wire drops what the later one places', () => {
+    // ADR-0053 conformance with the ADR-0033 rule above it: a DROPPED marker is an
     // ADMISSION, so it must not be traded for a wire that places it natively — swapping
     // carriers re-renders the whole prompt and cold-starts the prefix cache.
     const decision = pickDialWireDecision(
@@ -131,7 +155,7 @@ describe('pickDialWireDecision — structural refusals', () => {
       req([userText, cachedToolCall]),
     );
     expect(decision.wire).toBe('google-gemini');
-    expect(decision.absorbedCacheMarkers).toBe(1);
+    expect(decision.droppedCacheMarkers).toBe(1);
   });
 
   it('scans the Chat wire with its own strip policy, so a strip is not a refusal', () => {

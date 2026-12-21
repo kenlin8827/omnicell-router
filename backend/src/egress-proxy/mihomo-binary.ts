@@ -148,10 +148,22 @@ export interface InstallMihomoResult {
   resumedFrom?: number;
   /** True when the published asset digest was checked over the downloaded file. */
   verified?: boolean;
+  /** Companion files extracted next to the binary (Windows `wintun.dll`). */
+  extras?: string[];
 }
 
-function unpack(buf: Buffer, gzip: boolean): Buffer {
-  if (gzip) return zlib.gunzipSync(buf);
+interface UnpackedArchive {
+  exe: Buffer;
+  extras: Array<{ name: string; data: Buffer }>;
+}
+
+/**
+ * Windows TUN needs `wintun.dll` beside `mihomo.exe`. Official archives that
+ * bundle it carry it as a sibling entry — keep it instead of discarding every
+ * non-executable entry (which left TUN unable to start after an install).
+ */
+function unpack(buf: Buffer, gzip: boolean): UnpackedArchive {
+  if (gzip) return { exe: zlib.gunzipSync(buf), extras: [] };
   const entries = unzipSync(new Uint8Array(buf));
   const names = Object.keys(entries);
   const preferred = names.find((name) => /(^|\/)mihomo\.exe$/i.test(name))
@@ -159,7 +171,19 @@ function unpack(buf: Buffer, gzip: boolean): Buffer {
     ?? names.find((name) => name.toLowerCase().endsWith('.exe'))
     ?? names.find((name) => !name.endsWith('/'));
   if (!preferred) throw new Error('zip contained no executable');
-  return Buffer.from(entries[preferred]);
+  const extrasByName = new Map<string, Buffer>();
+  for (const name of names) {
+    if (name === preferred || name.endsWith('/')) continue;
+    const base = name.split(/[\\/]/).pop() || '';
+    // Only the wintun driver is needed at runtime; ignore docs/readmes.
+    if (/^wintun(?:\.dll|[-._].*\.dll)$/i.test(base)) {
+      extrasByName.set('wintun.dll', Buffer.from(entries[name]));
+    }
+  }
+  return {
+    exe: Buffer.from(entries[preferred]),
+    extras: [...extrasByName].map(([name, data]) => ({ name, data })),
+  };
 }
 
 /**
@@ -195,7 +219,7 @@ async function resolveTagFromReleasePage(fetchImpl: GitHubTransport, signal?: Ab
 }
 
 /**
- * Install the Clash core binary (ADR-0022). Serialised per destination: the
+ * Install the proxy core binary (ADR-0022). Serialised per destination: the
  * release lookup, the download, the unpack and the rename are ONE critical
  * section, so two clicks (or two console tabs) cannot interleave writes into the
  * same staging file and rename a half-written binary into place.
@@ -217,7 +241,7 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   let lookupFailure: InstallMihomoResult = {
     ok: false,
     code: 'release-lookup-failed',
-    error: 'Clash core release lookup failed',
+    error: 'Proxy core release lookup failed',
   };
   let lookupStatus = 0;
   try {
@@ -237,11 +261,11 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
       const hint = lookupStatus === 403 || lookupStatus === 429
         ? ' — GitHub API rate limit; set GITHUB_TOKEN or retry later'
         : '';
-      lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Clash core release lookup failed (${lookupStatus})${hint}` };
+      lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Proxy core release lookup failed (${lookupStatus})${hint}` };
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'network error';
-    lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Clash core release lookup failed (${message})` };
+    lookupFailure = { ok: false, code: 'release-lookup-failed', error: `Proxy core release lookup failed (${message})` };
   }
 
   let version = '';
@@ -250,10 +274,10 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   let assetDigest: string | undefined;
   if (release) {
     version = typeof release.tag_name === 'string' && release.tag_name.trim() ? release.tag_name.trim() : tag;
-    if (!version) return { ok: false, code: 'release-lookup-failed', error: 'Clash core release has no tag' };
+    if (!version) return { ok: false, code: 'release-lookup-failed', error: 'Proxy core release has no tag' };
     wanted = mihomoAssetName(platform, arch, version);
     if (!wanted) {
-      return { ok: false, code: 'unsupported-platform', error: `no Clash core build for ${platform}/${arch}` };
+      return { ok: false, code: 'unsupported-platform', error: `no proxy core build for ${platform}/${arch}` };
     }
     const assets = Array.isArray(release.assets)
       ? release.assets as Array<{ name?: unknown; browser_download_url?: unknown; digest?: unknown }>
@@ -272,7 +296,7 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     if (!version) return lookupFailure;
     wanted = mihomoAssetName(platform, arch, version);
     if (!wanted) {
-      return { ok: false, code: 'unsupported-platform', error: `no Clash core build for ${platform}/${arch}` };
+      return { ok: false, code: 'unsupported-platform', error: `no proxy core build for ${platform}/${arch}` };
     }
     downloadUrl = `${DOWNLOAD_BASE}/${encodeURIComponent(version)}/${encodeURIComponent(wanted.name)}`;
   }
@@ -295,9 +319,9 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
   });
   if (!downloaded.ok) {
     if (downloaded.code === 'download-too-large') {
-      return { ok: false, code: 'download-too-large', error: 'Clash core download exceeded 80MB' };
+      return { ok: false, code: 'download-too-large', error: 'Proxy core download exceeded 80MB' };
     }
-    return { ok: false, code: downloaded.code, error: `Clash core ${downloaded.error}` };
+    return { ok: false, code: downloaded.code, error: `Proxy core ${downloaded.error}` };
   }
 
   let packed: Buffer;
@@ -308,25 +332,36 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     const message = err instanceof Error ? err.message : 'read failed';
     return { ok: false, code: 'download-failed', error: `could not read the downloaded asset (${message})` };
   }
-  let bytes: Buffer;
+  let unpacked: UnpackedArchive;
   try {
-    bytes = unpack(packed, wanted.gzip);
+    unpacked = unpack(packed, wanted.gzip);
   } catch {
     // The asset arrived whole (and digest-verified when the API published one),
     // so a second copy would unpack just as badly — drop the part and let the
     // next attempt refetch rather than replay the same bad bytes.
     cleanupAssetPart(partPath);
-    return { ok: false, code: 'unpack-failed', error: 'Clash core archive could not be unpacked' };
+    return { ok: false, code: 'unpack-failed', error: 'Proxy core archive could not be unpacked' };
   }
   cleanupAssetPart(partPath);
+  const bytes = unpacked.exe;
   if (bytes.length === 0) return { ok: false, code: 'unpack-failed', error: 'mihomo archive was empty' };
+  const destDir = path.dirname(dest);
   try {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.mkdirSync(destDir, { recursive: true });
     const tmp = `${dest}.download`;
     fs.writeFileSync(tmp, bytes);
     if (platform !== 'win32') fs.chmodSync(tmp, 0o755);
     renameWithRetry(tmp, dest);
     if (platform !== 'win32') fs.chmodSync(dest, 0o755);
+    for (const extra of unpacked.extras) {
+      // Extracted basename is fixed by `unpack` (wintun.dll); write atomically
+      // beside the executable so mihomo's LoadLibrary finds it.
+      const target = path.join(destDir, extra.name);
+      const tmpExtra = `${target}.download`;
+      fs.writeFileSync(tmpExtra, extra.data);
+      if (platform !== 'win32') fs.chmodSync(tmpExtra, 0o644);
+      renameWithRetry(tmpExtra, target);
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'write failed';
     return { ok: false, code: 'install-failed', error: `could not install mihomo (${message})` };
@@ -337,5 +372,6 @@ async function installUnlocked(opts: InstallMihomoOptions, dest: string): Promis
     version,
     resumedFrom: downloaded.resumedFrom,
     verified: downloaded.verified,
+    ...(unpacked.extras.length ? { extras: unpacked.extras.map((e) => e.name) } : {}),
   };
 }

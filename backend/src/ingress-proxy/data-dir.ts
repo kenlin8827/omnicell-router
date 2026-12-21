@@ -4,10 +4,10 @@ import { getOcrHomeDir } from '../cli/paths.js';
 
 /**
  * The inbound listener's own state directory under `<ocrHome>`:
- * `access-log/` (the traffic archive) and `system-proxy.json` (the OS-proxy
+ * `access-log/` (the traffic archive) and `global-proxy.json` (the OS-proxy
  * snapshot) live here.
  *
- * A LEAF module on purpose — `index.ts`, `access-log.ts` and `system-proxy.ts`
+ * A LEAF module on purpose — `index.ts`, `access-log.ts` and `global-proxy.ts`
  * all need the name, and routing it through `index.ts` would make two of them
  * import their own parent. One spelling, one file.
  */

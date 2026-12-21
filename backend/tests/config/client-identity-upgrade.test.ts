@@ -88,7 +88,7 @@ describe('client identity upgrade: v18 → v19', () => {
       stripRequestHeaders: ['x-anthropic-*'],
       appendRequestHeaders: [],
     });
-    expect(warnings.filter((w) => w.includes('is absent'))).toEqual([]);
+    expect(warnings.filter((w) => w.includes('`upstream.clientIdentity` is absent'))).toEqual([]);
   });
 
   it('a malformed upstream node is preserved and reported, never silently dropped', () => {

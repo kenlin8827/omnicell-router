@@ -130,3 +130,17 @@ OCR 自有模型携带 `protocols: string[]`（ADR-0010）。北向转入 Canoni
 - 「救援」本来就有归宿：扫描跳过**拒绝**的 wire 并继续往下。所以一条链走到带错误的 wire 上仍会落上去，而首条 wire 准入的链则永不移动。`field` 恰在它是唯一剩下的档次时才被选中——那正是它值钱的时刻。
 
 留下的规则本就是隐含的那条：**wire 由它「做不到什么」决定，而不是由它「做得更好什么」决定。** 声明顺序是路由契约；保真只决定某个成员是否被跳过。待拒绝台账（ADR-0054）把 `openai-responses` 从 `toolResultError: 'none'` 移开之后，核心 wire 里不再有哪条会拒绝带错误标记的工具结果，跳过路径只为真正的结构性缺口而存在。
+
+## 修订案 —— 可移植 Chat 丢弃非 function 工具定义（2026-12-18）
+
+Codex、ChatGPT Desktop 这类 Responses 客户端每轮都会发送宿主内置工具（`web_search`）与自定义自由格式工具（`apply_patch`）。仅声明可移植 `openai-chat` 契约的模型过去会在闸门处以 `400 unsupported_parameter` 让整轮失败。可移植 Chat 边界现在共用一条降级规则（`ir/portable-chat-compat.ts` 的 `degradePortableChatTools`），由 `openai-chat` 执行器、插件 Chat 桥与拨号线扫描共同应用：丢弃 builtin 与 custom 工具定义，保留 function 工具及其 schema，移除指向被丢弃工具的 `tool_choice` 引用（若已无任何工具则整个 choice 丢弃），capture、历史、会话状态所见的 canonical 请求保持不变；丢失数量记录在 `trace.request.droppedToolDefs`，具体名称记录在 `trace.request.droppedTools`（`DroppedToolDef[]`：`{ type: 'builtin' | 'custom', name }`），使成功响应不会掩盖损失。会话汇总携带 `droppedToolDefs`、`droppedToolTurns` 与按工具归组的 `droppedTools` 列表；控制台在会话观测的行、卡片、会话摘要与逐请求行中展示数量与工具名。
+
+严格闸门本身不放宽：`assertCanonicalRequestSupported` 与直接调用 `irToChatRequest` 仍拒绝 `openai-chat` 上的 builtin／custom 工具。降级是边界策略（与插件兼容折叠同类），不是协议矩阵的能力。选线仍先跑严格准入扫描，因此同时声明了可承载该请求的线（`openai-responses`）的模型仍会走那条线；只有在没有任何声明线严格准入时才选降级 chat。异载体 extension 工具定义、签名推理与缓存标记仍是显式拒绝。这是对第 4 条「绝不置空」规则的一个有意、狭窄的例外：上游根本无法表达这些工具种类，丢弃它们能让普通 function 工具与对话继续，且 trace 会记录损失。
+
+## 修订案 —— Chat 表面在输出方向剥离签名条目（2026-12-20）
+
+chat 表面的客户端由 responses 线的模型服务时，只要上游发出携带不透明 `signature`／`encrypted` 的推理条目（或带签名的工具调用），流就会以 `400 unsupported_parameter: Signed or encrypted reasoning replay` 中途死亡。这些字节在该线上**按其构造就是死重**：请求方向的闸门同样拒绝它们，chat 客户端永远无法回放——为一个客户端用不上的数据掐断本已完美的回答，是更糟的失败。
+
+chat 表面边界（`surfaces/chat.ts`，经由 `ir/portable-chat-compat.ts` 的 `stripSignedOutputItemsForChat`／`stripSignedResponseForChat`）现在只在**输出方向**剥离不透明字段：推理文本／摘要继续以 `reasoning_content` 流动，带签名的工具调用保留其名称与参数，毫无可渲染内容的纯不透明推理条目则被丢弃。canonical 响应只做拷贝、绝不原地修改——capture、历史与同载体回放完整保留签名（提示词完整性）。损失绝不沉默：数量记录于 `ExecutionResult.strippedSignatures`、`trace.execution.strippedSignatures` 与 `X-OCR-Stripped-Signatures` 头（缓冲响应与尾部 `ocr-summary` 帧皆然）；会话汇总以 `strippedSignatures`／`strippedSignatureTurns` 镜像它，控制台在有关键剥离的轮次时在会话行与卡片展示。
+
+刻意保持严格的部分：**请求方向**（客户端向 chat 线回放签名仍以 `reasoning_signature` 拒绝）、原始 `ChatEventEncoder`／`irToChatResponse` 闸门（剥离发生在它们之前、仅在表面边界），以及其余一切无法表达的输出特性。这覆盖上一修订案结尾那句的一半适用范围——「签名推理」仅在**请求方向**仍是显式拒绝。

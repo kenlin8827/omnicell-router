@@ -1,7 +1,9 @@
 # ADR-0036 — Plugin Engine Versioning: One Integer, One Refused Package
 
 - Status: Accepted (implemented), Amendment 1 — the engine version is the
-  contract version; Amendment 2 — the engine is 2
+  contract version; Amendment 2 — the engine is 2; Amendment 6 — per-axis
+  contract versions (`PLUGIN_AXIS_API`); Amendment 7 — contract 4 everywhere +
+  the top-level `apiVersion` mirror
 - Date: 2026-11-24
 - Amended: 2026-11-27 — the `engines` semver window is REMOVED; see
   "Amendment 1" below. The Context, the console/install/load consequences and
@@ -396,3 +398,68 @@ refuses to run, not about which packages those are.
 > shape, the disabled-ledger exemption, install-time parking, and the fixture
 > rule (tests use `SUPPORTED_PLUGIN_API`, never a literal) all stay. Retiring
 > contract 2 later is one edit — raise the floor.
+
+## Amendment 6 — per-axis contract versions (`PLUGIN_AXIS_API`, 2026-12-18)
+
+Amendment 5 showed the limit of a single global `[MIN, SUPPORTED]` window: the
+four extension axes (`model-service`, `client-gateway`, `client-adapter`,
+`local-engine`) evolve on independent `Host` interfaces (`ModelServicePluginHost`,
+`ClientGatewayHost`, `ClientAdapterHost`, `EngineHostSdk`). A single global
+window cannot retire an old contract on a fast-moving axis such as
+`local-engine` without either breaking untouched plugins on the other three axes
+or leaving the retired contract inside `[MIN, SUPPORTED]`.
+
+What changed:
+
+- **One window per axis (`PLUGIN_AXIS_API`).** `backend/src/plugins/manifest.ts`
+  replaces the single global window with a table keyed by `PluginType`:
+  - `model-service`: `2–4`
+  - `client-gateway`: `2–4`
+  - `client-adapter`: `2–4`
+  - `local-engine`: `3–4`
+  Numbering continues from historical engine 3 so every already-shipped package
+  keeps loading unchanged. Retiring or bumping one axis touches only that row.
+  (`PLUGIN_ENGINE_VERSION`, `SUPPORTED_PLUGIN_API`, and
+  `MIN_SUPPORTED_PLUGIN_API` remain as `@deprecated` derived compatibility
+  constants.)
+- **Per-part declaration for multi-part manifests (ADR-0028) + top-level mirror.**
+  Each entry in `parts[]` declares its own `apiVersion` (positive integer).
+  Top-level `apiVersion` is optional, or may be declared as a compatibility
+  mirror equal to `max(parts[].apiVersion)` so older gateways (with ceiling 3)
+  parse the manifest and refuse contract `4` cleanly as `contract-too-new`
+  rather than failing manifest validation. Single-part manifests keep top-level
+  `apiVersion` beside `type`.
+- **Full backward compatibility for legacy packages.** Existing single-part
+  packages (e.g. `model-service` with `apiVersion: 2`, `local-engine` with
+  `apiVersion: 3`) and legacy multi-part packages that declared a top-level
+  `apiVersion` (and omitted `parts[].apiVersion`) continue validating and
+  loading via `normalizePluginParts`, which propagates top-level `apiVersion`
+  onto parts that omit one. A top-level `apiVersion` on a multi-part manifest
+  that disagrees with `max(parts[].apiVersion)` is refused as drift.
+- **Axis-aware refusals & contract 4 bump.** `pluginEngineCompatibility()`
+  evaluates every part against `PLUGIN_AXIS_API[part.type]`, and
+  `pluginEngineRefusal()` names the failing plugin type(s) in the refusal
+  sentence. All 13 in-tree plugins are stamped at `apiVersion: 4` (Amendment 7)
+  so pre-per-axis gateways refuse them cleanly instead of loading them.
+
+## Amendment 7 — contract 4 everywhere + the top-level `apiVersion` mirror (2026-12-18)
+
+Two tightenings of Amendment 6, landed in the same release:
+
+- **Every axis's `current` is 4.** The floors are unchanged (`2` for the three
+  client/model axes, `3` for `local-engine`), and contract 4 changes no host
+  method or answer shape — it is a version stamp, not a new surface. The stamp
+  exists for the gateways this amendment is about: one that predates per-axis
+  windows reads only the top-level `apiVersion` against its global ceiling 3,
+  so a per-axis package stamped `3` would sail through as "compatible" and run
+  on a host that cannot judge its per-axis parts. Stamped `4`, such a gateway
+  refuses it `contract-too-new` ("update OmniCellRouter") instead of running it.
+- **The top-level `apiVersion` of a multi-part manifest is a MIRROR, not a
+  second truth.** This SUPERSEDES Amendment 6's refuse-mixing clause. Legacy
+  multi-part packages carry a top-level `apiVersion`, and gateways that predate
+  per-axis windows read ONLY that field — so it must equal the highest
+  `parts[].apiVersion`, otherwise an old gateway would judge the package by a
+  number the new one does not. `validatePluginManifest` enforces the equality;
+  a mirror below the highest part is refused ("must equal the highest
+  `parts[].apiVersion` — it is the compatibility mirror read by older
+  gateways").

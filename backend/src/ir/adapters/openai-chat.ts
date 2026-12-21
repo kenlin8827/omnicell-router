@@ -8,6 +8,7 @@ import type {
 import { TOOL_RESULT_ERROR_MARKER, toolResultOmittedMarker } from './tool-error.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
+import { openCodeBalanceCost } from './opencode-cost.js';
 import { upstreamToolCallId } from '../tool-identity.js';
 import { planSystemPlacement, systemItemCache, systemItemText, systemPlacementFor } from '../system-placement.js';
 import {
@@ -659,6 +660,7 @@ export function usageToIR(usage: ChatCompletionResponse['usage']): Usage | undef
     ...(typeof usage?.cost_usd === 'number' && Number.isFinite(usage.cost_usd)
       ? { vendorCostUsd: usage.cost_usd }
       : {}),
+    ...openCodeBalanceCost(usage),
   };
 }
 

@@ -8,21 +8,33 @@
  */
 import crypto from 'node:crypto';
 import net from 'node:net';
+import path from 'node:path';
 import type { ServerResponse } from 'node:http';
 import tls from 'node:tls';
 import type { FastifyInstance } from 'fastify';
 import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig } from '../config/index.js';
-import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
-import type { OsProxyEndpoint } from '../ingress-proxy/system-proxy.js';
+import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
+import { checkTunAvailability, clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
+import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
-import { installMihomoBinary } from '../egress-proxy/mihomo-binary.js';
+import {
+  defaultMihomoBinaryPath,
+  installMihomoBinary,
+  resolveMihomoBinary,
+  type InstallMihomoResult,
+} from '../egress-proxy/mihomo-binary.js';
+import { findWintunDll, installWintunDriver, type InstallWintunResult } from '../egress-proxy/wintun-driver.js';
 import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
 import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchFor, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
-import { clearMihomoCoreLogs, mihomoCoreLogsSince } from '../egress-proxy/mihomo-logs.js';
-import { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
-import { fetchSubscriptionYaml, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
+import { clearMihomoCoreLogs, mihomoCoreLogsSince, clearMihomoDnsLogs, mihomoDnsLogsSince } from '../egress-proxy/mihomo-logs.js';
+import { renewMihomoDnsCapture, startMihomoDnsCapture, stopMihomoDnsCapture } from '../egress-proxy/mihomo-dns-capture.js';
+import { lookupIpGeo } from '../egress-proxy/ip-geo.js';
+import { IpPurityError, queryIpPurity } from '../egress-proxy/ip-purity.js';
+import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
+import { MANUAL_NODE_FORM_KEYS, isGatewayTunRule, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
+import { fetchSubscriptionYaml, importRulesFromText, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
 import {
   getMihomoStatus,
   mihomoWorkDir,
@@ -32,12 +44,12 @@ import {
   stopMihomoSidecar,
   type MihomoOpResult,
 } from '../egress-proxy/mihomo-sidecar.js';
-import { DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
+import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
 import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
  * Asset transfers the gateway is running right now, keyed by transfer id (`core`,
- * `geo:machine`, `geo:node`). The console needs an explicit stop because a
+ * `tun`, `geo:machine`, `geo:node`). The console needs an explicit stop because a
  * walk-away is INVISIBLE here: measured on Bun 1.3.14, a client that abandons a
  * hijacked NDJSON response fires no `close` on the request, the response or the
  * socket until the response ends, and a queued write callback never runs. So
@@ -46,9 +58,12 @@ import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
  */
 const liveTransfers = new Map<string, AbortController>();
 
-/** NDJSON streams: one core install, one geo sync per egress route. */
+/** NDJSON streams: one core install, one TUN runtime install, one geo sync per egress route. */
 const CORE_TRANSFER = 'core';
+const TUN_TRANSFER = 'tun';
 const geoTransferId = (route: 'machine' | 'node'): string => `geo:${route}`;
+/** One hostname label set — what the DNS test dialog accepts before it reaches the controller. */
+const DNS_QUERY_NAME_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 /**
  * One resumable asset transfer wired to one NDJSON response: the signal the
@@ -192,11 +207,12 @@ function manualNodeFailure() {
 export function registerMihomoRoutes(app: FastifyInstance): void {
   // Proxy auto-config for clients that cannot take a bare host:port (browsers,
   // OS network preferences): one URL, no secrets, so it sits outside /api and
-  // is whitelisted in the auth preHandler. Generated from the live config on
-  // every fetch, so a port edit in the console takes effect on the next read.
+  // is whitelisted in the auth preHandler. It points at the INGRESS proxy — the
+  // machine-wide entry — never at the sealed mixed port, so browser traffic
+  // still passes the rule table. Generated from the live config on every fetch,
+  // so a port edit in the console takes effect on the next read.
   app.get(PAC_PATH, async (_req, reply) => {
-    const proxy = currentProxy();
-    const proxyPort = proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
+    const proxyPort = loadConfig().ingressProxy?.port ?? DEFAULT_INGRESS_PROXY_PORT;
     reply.header('content-type', 'application/x-ns-proxy-autoconfig; charset=utf-8');
     reply.header('cache-control', 'no-store');
     return reply.send(buildPacScript({ proxyPort }));
@@ -244,6 +260,124 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     return { status: 'ok' };
   });
 
+  // DNS lookup lines are extracted from the core's debug output while a
+  // time-bounded capture lease is active. Polling this endpoint renews the
+  // lease; the lease timer restores `log-level: warning` when the console
+  // stops polling. The ring is memory-only, like the core log ring.
+  app.get('/api/admin/proxy/mihomo/dns-logs', async (req) => {
+    const after = (req.query as Record<string, unknown> | undefined)?.after;
+    const slice = mihomoDnsLogsSince(typeof after === 'string' && after ? after : undefined);
+    const capture = renewMihomoDnsCapture();
+    return { status: 'ok', ...slice, ...capture };
+  });
+
+  app.post('/api/admin/proxy/mihomo/dns-logs/capture', async (req, reply) => {
+    const raw = (req.body as { active?: unknown } | null)?.active;
+    if (raw !== undefined && typeof raw !== 'boolean') {
+      return reply.status(400).send({ status: 'error', message: 'active must be a boolean' });
+    }
+    const active = raw !== false;
+    if (!active) {
+      return { status: 'ok', ...(await stopMihomoDnsCapture()) };
+    }
+    const proxy = currentProxy();
+    const client = clientOrNull(proxy);
+    if (!client) {
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+    }
+    const status = await getMihomoStatus();
+    if (!status.running) {
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+    }
+    try {
+      return { status: 'ok', ...(await startMihomoDnsCapture(client)) };
+    } catch (err) {
+      return reply.status(502).send(controllerFailure(err));
+    }
+  });
+
+  app.delete('/api/admin/proxy/mihomo/dns-logs', async () => {
+    clearMihomoDnsLogs();
+    return { status: 'ok' };
+  });
+
+  // One-shot DNS lookup for the console's test dialog. It goes through the
+  // live core's own resolver (`GET /dns/query`), so the configured nameservers
+  // and viaProxy chain are what actually answer. A/AAAA answers get best-effort
+  // geo metadata (ipwho.is via the core's node route); a failed lookup leaves
+  // the address intact with `geo: null`.
+  app.post('/api/admin/proxy/mihomo/dns-query', async (req, reply) => {
+    const body = (req.body ?? {}) as { name?: unknown; type?: unknown; lang?: unknown };
+    const name = typeof body.name === 'string' ? body.name.trim().replace(/\.$/, '').toLowerCase() : '';
+    if (!name || !DNS_QUERY_NAME_RE.test(name)) {
+      return reply.status(400).send({ status: 'error', message: 'invalid domain name' });
+    }
+    const type = body.type === undefined ? 'A' : typeof body.type === 'string' ? body.type.trim().toUpperCase() : '';
+    if (type !== 'A' && type !== 'AAAA') {
+      return reply.status(400).send({ status: 'error', message: 'type must be A or AAAA' });
+    }
+    const lang = typeof body.lang === 'string' ? body.lang.trim() : undefined;
+    const proxy = currentProxy();
+    const client = clientOrNull(proxy);
+    if (!client || !(await getMihomoStatus()).running) {
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+    }
+    let result;
+    try {
+      result = await client.dnsQuery(name, type);
+    } catch (err) {
+      if (err instanceof MihomoControllerError && err.status === 500) {
+        if (/context deadline exceeded|i\/o timeout/i.test(err.message)) {
+          return reply.status(504).send({ status: 'error', code: 'dns-timeout', message: 'DNS query timed out' });
+        }
+        if (/DNS section is disabled/i.test(err.message)) {
+          return reply.status(502).send({ status: 'error', code: 'dns-disabled', message: 'DNS section is disabled' });
+        }
+      }
+      return reply.status(502).send(controllerFailure(err));
+    }
+    let geoFetch: typeof fetch | undefined;
+    try {
+      geoFetch = await geoFetchFor('node', {
+        mixedPort: proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT,
+        secret: proxy.mihomo?.controllerSecret,
+      });
+    } catch {
+      geoFetch = undefined;
+    }
+    const answers = await Promise.all(result.answers.map(async (answer) => {
+      if (answer.type !== 'A' && answer.type !== 'AAAA') return { ...answer, geo: null };
+      const geo = await lookupIpGeo(answer.data, { lang, fetchImpl: geoFetch });
+      return { ...answer, geo };
+    }));
+    return { status: 'ok', name, type, rcode: result.rcode, answers };
+  });
+
+  // IP purity check for the console's proxy core panel. Runs through the
+  // running core's mixed port (the selected node is the egress) and speaks the
+  // site's challenge/signature protocol on one HTTP/2 session (ip-purity.ts).
+  // Read-only: no config is written and no proxy credential appears in errors.
+  app.post('/api/admin/proxy/mihomo/ip-purity', async (_req, reply) => {
+    const proxy = currentProxy();
+    const client = clientOrNull(proxy);
+    if (!client || !(await getMihomoStatus()).running) {
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+    }
+    const mixedPort = proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
+    const proxyUrl = mihomoMixedProxyEndpoint(mixedPort, proxy.mihomo?.controllerSecret).url;
+    try {
+      const result = await queryIpPurity({ proxyUrl });
+      return { status: 'ok', result };
+    } catch (err) {
+      if (err instanceof IpPurityError) {
+        return reply
+          .status(err.code === 'ip-purity-timeout' ? 504 : 502)
+          .send({ status: 'error', code: err.code, message: err.message });
+      }
+      return reply.status(502).send({ status: 'error', code: 'ip-purity-upstream', message: 'IP purity lookup failed' });
+    }
+  });
+
   // Outbound mode (rule / global / direct) — the deliberate kill switch next to
   // "stop the core": direct keeps subscriptions updating and the controller
   // alive while traffic bypasses the tunnel. Persisted for the next start AND
@@ -252,6 +386,11 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const raw = (req.body as { mode?: unknown } | null)?.mode;
     if (raw !== 'rule' && raw !== 'global' && raw !== 'direct') {
       return reply.status(400).send({ status: 'error', message: 'mode must be rule, global or direct' });
+    }
+    if (raw !== 'rule' && readTunCaptureState()) {
+      // TUN capture routes through the rule table; global/direct would bypass
+      // the ingress redirect and the direct-bypass listener.
+      return reply.status(409).send({ status: 'error', message: 'routing mode must stay rule while TUN capture is active' });
     }
     const proxy = currentProxy();
     const merged = mergeProxyConfig(proxy, { mihomo: { routingMode: raw } });
@@ -291,7 +430,12 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const result = await stopMihomoSidecar();
     // Only persist after the process is actually down: a failed stop that
     // marked the core as not-wanted would silently disarm auto-start.
-    if (result.ok) persistProxy({ mihomo: { autoStart: false } });
+    if (result.ok) {
+      // Stopping the core tears down its TUN device; drop the capture marker
+      // with it so the next reconcile does not resurrect the core.
+      if (readTunCaptureState()) clearTunCaptureState();
+      persistProxy({ mihomo: { autoStart: false } });
+    }
     return opBody(result);
   });
   app.post('/api/admin/proxy/mihomo/restart', async () => {
@@ -345,6 +489,90 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     t.finish();
   });
 
+  // Console-side installer for the TUN capture runtime: fills whichever piece
+  // `checkTunAvailability` reports missing so the operator never has to place
+  // files by hand. MetaCubeX release archives carry only mihomo.exe, so the
+  // Windows driver comes from the official Wintun archive (pinned SHA-256) and
+  // lands beside the core executable. Same NDJSON shape and cancel registry as
+  // the core install.
+  app.post('/api/admin/proxy/tun/install', async (req, reply) => {
+    const restart = (req.body as { restart?: unknown } | null)?.restart === true;
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+    const t = startAssetTransfer(raw, TUN_TRANSFER);
+    let lastSent = 0;
+    const progress = (asset: string) => (downloaded: number, total: number) => {
+      const now = Date.now();
+      if (now - lastSent < 100 && downloaded !== total) return;
+      lastSent = now;
+      t.send({ type: 'progress', stage: 'download', asset, downloaded, total });
+    };
+    const fail = (code: string, error: string, extra: Record<string, unknown> = {}) => {
+      t.send({ type: 'result', status: 'error', ok: false, code, error, ...extra });
+      t.finish();
+    };
+    const platform = process.platform;
+    if (platform !== 'win32' && platform !== 'darwin' && platform !== 'linux') {
+      fail('platform-unsupported', `TUN capture is not supported on ${platform}`);
+      return;
+    }
+    try {
+      const proxy = currentProxy();
+      const configured = (proxy.mihomo?.binaryPath || '').trim();
+      let binaryPath = resolveMihomoBinary(configured).path;
+      let core: InstallMihomoResult | undefined;
+      if (!binaryPath) {
+        const destPath = configured ? path.resolve(configured) : defaultMihomoBinaryPath(platform);
+        core = await installMihomoBinary({
+          destPath,
+          ...(restart ? { restart: true } : {}),
+          signal: t.signal,
+          onProgress: progress('mihomo'),
+        });
+        if (!core.ok) {
+          fail(core.code ?? 'install-failed', core.error || 'could not install the proxy core', { core });
+          return;
+        }
+        binaryPath = core.path ?? destPath;
+      }
+      let driver: InstallWintunResult | undefined;
+      if (platform === 'win32' && !findWintunDll(binaryPath)) {
+        driver = await installWintunDriver({
+          binaryPath,
+          ...(restart ? { restart: true } : {}),
+          signal: t.signal,
+          onProgress: progress('wintun.dll'),
+        });
+        if (!driver.ok) {
+          fail(driver.code ?? 'install-failed', driver.error || 'could not install the Wintun driver', { core, driver });
+          return;
+        }
+      }
+      const availability = await checkTunAvailability();
+      t.send({
+        type: 'result',
+        status: 'ok',
+        ok: true,
+        ...(core ? { core } : {}),
+        ...(driver ? { driver } : {}),
+        available: availability.available,
+        ...(availability.reason ? { reason: availability.reason } : {}),
+      });
+    } catch (err) {
+      const aborted = t.signal.aborted;
+      const message = err instanceof Error ? err.message : String(err);
+      t.send({
+        type: 'result',
+        status: 'error',
+        ok: false,
+        code: aborted ? 'download-aborted' : 'install-failed',
+        error: aborted ? 'download cancelled' : message,
+      });
+    }
+    t.finish();
+  });
+
   // Stop a transfer the operator walked away from. The console calls this when
   // it cancels or leaves the page (keepalive fetch) — see `liveTransfers` for
   // why a disconnect cannot be detected from the socket here. The abort carries
@@ -365,11 +593,12 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // controller-backed action answers with.
   app.get('/api/admin/proxy/mihomo/rules', async (_req, reply) => {
     const client = clientOrNull(currentProxy());
-    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     try {
-      return { status: 'ok', rules: await client.rules() };
+      const rules = (await client.rules()).map((row) => ({ ...row, system: isGatewayTunRule(row) }));
+      return { status: 'ok', rules };
     } catch {
-      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     }
   });
 
@@ -425,7 +654,11 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
           t.finish();
           return;
         }
-        fetchImpl = await geoFetchFor('node', { mixedPort: currentProxy().mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT });
+        const proxy = currentProxy();
+        fetchImpl = await geoFetchFor('node', {
+          mixedPort: proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT,
+          secret: proxy.mihomo?.controllerSecret,
+        });
       } else if (route === 'machine') {
         fetchImpl = await geoFetchFor('machine', { osProxyReader });
       }
@@ -472,7 +705,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       return reply.status(400).send({
         status: 'error',
         code: 'geo-missing',
-        message: 'GEOIP/GEOSITE rules need the geo databases — download them in the Clash panel first',
+        message: 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first',
       });
     }
     const result = persistProxy(merged);
@@ -531,10 +764,12 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       source: body.source === 'text' ? 'text' : fromCache ? 'cache' : 'network',
       // Provenance is stamped at import time so a later batch cleanup can name
       // where a rule came from without asking the operator.
-      ...importRulesFromYaml(text, {
-        mapUnknownTarget,
-        sourceLabel: body.source === 'text' ? 'paste' : (subscriptionName || 'subscription'),
-      }),
+      ...(body.source === 'text'
+        ? importRulesFromText(text, { mapUnknownTarget, sourceLabel: 'paste' })
+        : importRulesFromYaml(text, {
+            mapUnknownTarget,
+            sourceLabel: subscriptionName || 'subscription',
+          })),
     };
   });
 
@@ -613,7 +848,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       return reply.status(404).send({ status: 'error', message: 'subscription not found' });
     }
     const client = clientOrNull(proxy);
-    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     try {
       await client.refreshProvider(id);
       return { status: 'ok', refreshed: [id] };
@@ -626,7 +861,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const proxy = currentProxy();
     const ids = (proxy.mihomo?.subscriptions ?? []).filter((item) => item.enabled !== false).map((item) => item.id);
     const client = clientOrNull(proxy);
-    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     const refreshed: string[] = [];
     const failed: string[] = [];
     for (const id of ids) {
@@ -862,6 +1097,23 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   });
 
 
+  app.get('/api/admin/proxy/mihomo/dashboard', async (_req, reply) => {
+    const proxy = currentProxy();
+    const client = clientOrNull(proxy);
+    if (!client) {
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+    }
+    try {
+      const snapshot = await client.connections();
+      return { status: 'ok', ...snapshot, at: Date.now() };
+    } catch (err) {
+      if (err instanceof MihomoControllerError && err.code === 'unreachable') {
+        return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+      }
+      return reply.status(502).send(controllerFailure(err));
+    }
+  });
+
   app.get('/api/admin/proxy/mihomo/proxies', async (req) => {
     const proxy = currentProxy();
     // `?group=` answers for the group the operator just picked. Without it the
@@ -945,7 +1197,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const proxy = currentProxy();
     const group = typeof body.group === 'string' && body.group.trim() ? body.group.trim() : (proxy.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP);
     const client = clientOrNull(proxy);
-    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     try {
       await client.select(group, name);
     } catch (err) {
@@ -964,7 +1216,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     if (!name) return reply.status(400).send({ status: 'error', message: 'name is required' });
     const proxy = currentProxy();
     const client = clientOrNull(proxy);
-    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     const timeoutMs = requestedDelayTimeout(body.timeoutMs);
     // The console may send the URL currently typed in the field, so a changed
     // but unsaved test URL is exercised immediately. Invalid input is a 400 —
@@ -1013,7 +1265,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
         : { ...route, reachable: false, url, error: outcome.error };
     }
     const client = clientOrNull(proxy);
-    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Clash core is not running' });
+    if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     // The console shows the RUNNING core's group; a group edited but not yet
     // applied exists only in config, so the request may name the live one.
     const requestedGroup = typeof body.group === 'string' ? body.group.trim() : '';
@@ -1190,11 +1442,11 @@ function controllerFailure(err: unknown): { status: 'error'; code: string; messa
     // the code the console localizes (and routes to the core card), never with
     // the transport string. A failed delay test keeps its own codes.
     if (err.code === 'unreachable') {
-      return { status: 'error', code: 'not-running', message: 'Clash core is not running' };
+      return { status: 'error', code: 'not-running', message: 'Proxy core is not running' };
     }
     return { status: 'error', code: err.code, message: err.message };
   }
-  return { status: 'error', code: 'controller-error', message: 'Clash controller request failed' };
+  return { status: 'error', code: 'controller-error', message: 'Proxy core controller request failed' };
 }
 
 /** Delay-test budget from the console: absent = the shared default, and the

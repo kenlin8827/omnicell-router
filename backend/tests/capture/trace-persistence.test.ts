@@ -152,6 +152,71 @@ describe('TraceTracker SQLite persistence (write-through + boot replay)', () => 
     }
   });
 
+  it('dropped tool definitions survive a restart and aggregate by tool', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const a = new TraceTracker(100, { ...PERSIST, dir });
+      opened.push(a);
+      await a.whenReady;
+      if (!a.isPersisted()) return;
+
+      const now = Date.now();
+      const baseRequest = {
+        model: 'auto',
+        userPromptSummary: 'hello',
+        messageCount: 1,
+        hasSystemPrompt: false,
+        hasToolsOrSchema: true,
+      };
+      a.record(
+        mkTrace({
+          sessionId: 'dropped-s',
+          timestamp: now - 1000,
+          request: {
+            ...baseRequest,
+            droppedToolDefs: 2,
+            droppedTools: [
+              { type: 'custom', name: 'apply_patch' },
+              { type: 'builtin', name: 'web_search' },
+            ],
+          },
+        })
+      );
+      a.record(
+        mkTrace({
+          sessionId: 'dropped-s',
+          timestamp: now,
+          request: {
+            ...baseRequest,
+            droppedToolDefs: 1,
+            droppedTools: [{ type: 'builtin', name: 'web_search' }],
+          },
+        })
+      );
+
+      const b = new TraceTracker(100, { ...PERSIST, dir });
+      opened.push(b);
+      await b.whenReady;
+      const replayed = b.getTracesBySession('dropped-s');
+      assert.equal(replayed.length, 2);
+      assert.deepEqual(replayed[0]!.request.droppedTools, [
+        { type: 'custom', name: 'apply_patch' },
+        { type: 'builtin', name: 'web_search' },
+      ]);
+
+      const agg = b.getSessionAggregates('dropped-s');
+      assert.equal(agg.droppedToolDefs, 3);
+      assert.equal(agg.droppedToolTurns, 2);
+      assert.deepEqual(agg.droppedTools, [
+        { type: 'builtin', name: 'web_search', count: 2 },
+        { type: 'custom', name: 'apply_patch', count: 1 },
+      ]);
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
+
   it('an unpriced turn stays unpriced across a restart (absent costUsd is not laundered to 0)', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-traces-'));
     const opened: TraceTracker[] = [];

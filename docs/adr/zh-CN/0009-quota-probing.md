@@ -47,8 +47,7 @@ host + auth 披露（此表是可信 release 代码；内置条目允许绝对 U
 | zhipuai | `https://open.bigmodel.cn/api/monitor/usage/quota/limit` | `Bearer`（推理同款） | open.bigmodel.cn ✓（双域服务商；国际镜像 api.z.ai 有意不用——catalog 钉在 open.bigmodel.cn） |
 | zhipuai-coding-plan | 同一 monitor 端点 | `Bearer`（推理同款） | open.bigmodel.cn ✓ |
 | kimi-code-plan-cn | `https://api.kimi.com/coding/v1/usages` | **`x-api-key`**——该端点文档化的 key 头，与推理 `Bearer` 形态不同，按规在此披露 | api.kimi.com ✓ |
-| opencode | `https://opencode.ai/zen/v1/usage`（Zen 面） | `Bearer`（推理同款） | opencode.ai ✓（推理基座 `/inference/v1`；usage 面在同 host 的 `/zen/v1` 下） |
-| opencode-go | `https://opencode.ai/zen/go/v1/usage` | `Bearer`（推理同款） | opencode.ai ✓ |
+| opencode-go | [`https://opencode.ai/inference/go/v1/usage`](https://opencode.ai/docs/console/go/#usage) | `Bearer`（推理同款） | opencode.ai ✓；5 小时、每周、每月额度 |
 | moonshotai | `https://api.moonshot.ai/v1/users/me/balance` | `Bearer`（推理同款） | api.moonshot.ai ✓（积分池余额按 §2 摊平：`used 0 / total = 实时余额`；现金/代金券拆分 v1 不建模；用原始窗口名、无 nameCode——静态形态没有 nameArg 可绑定） |
 | moonshotai-cn | `https://api.moonshot.cn/v1/users/me/balance` | `Bearer`（推理同款） | api.moonshot.cn ✓（摊平与命名说明同 `moonshotai`） |
 
@@ -65,6 +64,8 @@ kimi 条目从同一次响应中读取两个窗口：顶层 `usage` 对象给出
 - **L-a（二期，仅预留数据面）：** 从推理响应 `x-ratelimit-*` 头收割（捕获面对响应头保留 NAMES、仅脱敏凭据形态的 VALUE，故 `x-ratelimit-*` 三件套在捕获中存活——ADR-0008 §5），挂靠在已落地的 `ExecutionTrace.execution.credentialKeyHashPrefix` 逐轮归因上（第 1 步地基：orchestrator 为实际 SERVED 凭据打戳——与限流凭证 subject 同款默认凭证退化；SQLite 无需 DDL，因为 trace 行是 JSON blob，旧行 replay 该字段为 `undefined`，即 `clientHeaders` 前向兼容先例）。目前没有任何写入方产出 `source: measured`。
 - **L-d（config.yaml `quotaProbes:` 节）：** 长尾与自建网关（以及对内置条目的显式 fork）。用户条目受下述铁律约束——它们是铁律**唯一**约束的层（内置代码与 release 表可信，改以 §3/§4 披露代替约束）。
 - **L-e（插件知识层）：** model-service 插件可在 `ModelServicePlugin` 上声明 `quotaCheck` 能力——与代码 adapter 同一契约（入参 `QuotaAdapterContext`、出参 `QuotaProbeOutcome`；原始密钥仅进程内流转）。覆盖解析**按 wire 走**：provider def 的 npm/baseURL 解析出 wire，已加载且声明了 `quotaCheck` 的该 wire 插件覆盖该 wire 上一切持凭证的 provider。优先级是**最低层**——内置表/内置 adapter（L-b/L-c）或用户 `quotaProbes:` 条目（L-d）永远优先；插件只补**更高层未覆盖**的 provider。端点知识归插件（独立仓库、自带协议文档）；调度、429 全局退避、存储与展示词汇归 core。能力缺失或插件未装 = 无覆盖，与未覆盖 provider 不可区分（有意为之——控制台不出行，而非显示 `unverified`）。动因案例是 vendored `qoder` gRPC wire：被 §3 核对规则结构性排除在内置表之外（不在 `catalog/ocr.json`），但插件装上后理应获得额度平权。只声明 `none` 的插件不存放 OCR 密钥：机器上的 CLI 登录就是那个账号。这类 provider 仍然激活，且只有一条配对，前缀是 `cli-login`，原始密钥为空。`quotaCheck` 忽略这把空密钥，改读插件自己持有的登录。该 provider 上残留的 OCR 密钥不另开额度行。
+
+**OpenCode 工作区账务只做观测。** Zen（`opencode`）没有公开的工作区余额探测接口。额度页列出已连接的凭据，但不标记为可探测；显示保留的请求记录中的扣费、事件账本里该凭据最近一次 402 支付失败，以及 Console → Billing 入口。只统计上游 `opencode.billing_source=balance` 对应的 `usage.cost`，不计目录价、估价或 Go 额度消耗。Go 的额度表和扣费分别显示，开启 **Use balance** 后也不会混淆。历史扣费和失败都不代表当前工作区余额。
 
 ### 6. DSL：十二构件、五类禁例
 

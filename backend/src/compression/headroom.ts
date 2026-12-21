@@ -19,6 +19,7 @@
  */
 import { ChatMessage } from '../types/openai.js';
 import { DEFAULT_HEADROOM_TIMEOUT_MS } from '../config/defaults.js';
+import { directFetch } from '../utils/proxy.js';
 
 export interface HeadroomOptions {
   enabled?: boolean;
@@ -85,7 +86,7 @@ export async function compressWithHeadroom(
   if (Object.keys(config).length > 0) payload.config = config;
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await directFetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

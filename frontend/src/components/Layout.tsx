@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, AlertOctagon, Archive, ArrowLeftRight,
+  Activity, AlertOctagon, Archive, Send,
   BarChart3, Boxes, BrainCircuit, Cable, ChevronDown, CloudDownload, Compass, Cpu,
   DoorOpen, FileCode2, FolderCog, FolderOpen, Gauge, Globe, KeyRound, Layers, LayoutGrid, ListFilter, LogOut, Menu,
   MessagesSquare, Monitor, MonitorCog, MonitorSmartphone, Moon, Network, Package, PanelLeftClose, PanelLeftOpen, Play, Plug,
@@ -12,7 +12,7 @@ import { api, opencodeApi, type GatewayStatusResponse, type UpdateCheckResponse 
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { resolveStoredTheme, resolveThemePreference, THEME_STORAGE_KEY, type ThemePreference } from '../lib/theme';
 import { readNavPreference, NAV_STYLE_CHANGED_EVENT, NAV_LOCAL_GROUP_ID, type NavPreference } from '../lib/navStyle';
-import { nextRecentRoutes, readRecentRoutes, writeRecentRoutes } from '../lib/navRecent';
+import { nextRecentRoutes, readRecentRoutes, registryPathFor, writeRecentRoutes } from '../lib/navRecent';
 import { useI18n } from '../i18n/I18nContext';
 import { LANGUAGES } from '../i18n/languages';
 import type { Lang } from '../i18n/types';
@@ -113,21 +113,19 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   /** Proxy capability home (ADR-0018/0022 axis): the inbound ingress-proxy
    *  rule table and the outbound endpoint live together, away from the model
    *  vocabulary — the model-side reference (include/exclude globs) stays in the
-   *  Upstream group on the Proxy Patterns page. Inbound leads: a request enters
-   *  here before any egress decision is made, and its traffic lands on the log
-   *  page right next to the rules that admitted it.
+   *  Upstream group on the Proxy Patterns page. Global Proxy leads the group:
+   *  it is the machine-wide entry that admits other applications, and it
+   *  points at the ingress proxy. Inbound follows: a request enters here
+   *  before any egress decision is made, and its settings, traffic log and
+   *  host summary live together as tabs of the inbound-proxy family.
    *  Placed after BOTH model-side groups on purpose: `ingressProxy.enabled`,
    *  `proxy.enabled` and `proxy.mihomo.enabled` all default to false, so this
    *  group is an opt-in transport domain, not a step between defining a model
    *  and routing a request to it. */
   { id: 'grp-proxy', headingKey: 'nav.grpProxy', shortKey: 'nav.shortProxy', icon: Globe, items: [
+    { to: '/proxy/global', labelKey: 'nav.globalProxy', icon: MonitorCog },
     { to: '/proxy/ingress', labelKey: 'nav.proxyAccess', icon: DoorOpen },
-    { to: '/proxy/ingress-log', labelKey: 'nav.proxyLog', icon: ScrollText },
-    { to: '/proxy/egress', labelKey: 'nav.proxy', icon: ArrowLeftRight },
-    { to: '/proxy/clash', labelKey: 'nav.proxyMihomo', icon: Cpu },
-    /* The machine-wide switch consumes BOTH halves above, so it sits last:
-       one OS slot, pointed at the inbound proxy or the Clash egress. */
-    { to: '/proxy/system', labelKey: 'nav.systemProxy', icon: MonitorCog },
+    { to: '/proxy/egress', labelKey: 'nav.proxy', icon: Send },
   ] },
   { id: 'grp-safety', headingKey: 'nav.grpSafety', shortKey: 'nav.shortSafety', icon: ShieldCheck, items: [
     { to: '/guardrails', labelKey: 'nav.guardrails', icon: ShieldAlert },
@@ -135,10 +133,10 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   ] },
   { id: 'grp-observability', headingKey: 'nav.grpObservability', shortKey: 'nav.shortObservability', icon: Waves, items: [
     { to: '/sessions', labelKey: 'nav.sessions', icon: Users },
+    { to: '/failures', labelKey: 'nav.failures', icon: AlertOctagon },
     { to: '/usage', labelKey: 'nav.usage', icon: BarChart3 },
     { to: '/quota', labelKey: 'nav.quota', icon: Wallet },
     { to: '/rate-limit', labelKey: 'nav.rateLimit', icon: Gauge },
-    { to: '/failures', labelKey: 'nav.failures', icon: AlertOctagon },
     { to: '/captures', labelKey: 'nav.captures', icon: Archive },
     { to: '/logs', labelKey: 'nav.logs', icon: ScrollText },
   ] },
@@ -156,6 +154,12 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   ] },
 ];
 
+/** Palette-recency addresses: nav rows only. `registryPathFor` folds a tab or
+ *  detail URL back to the row it is a VIEW of, because the palette's items are
+ *  nav rows: recording `/clients/proxy` verbatim gets silently discarded and
+ *  the page the operator actually visited never ranks as visited. */
+const NAV_REGISTRY_PATHS = NAV_GROUP_DEFS.flatMap((group) => group.items.map((item) => item.to));
+
 const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = {
   '/': { groupKey: 'nav.grpOverview', titleKey: 'nav.overview' },
   '/tiers': { groupKey: 'nav.grpTraffic', titleKey: 'nav.tiers' },
@@ -171,9 +175,34 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/harness/skills': { groupKey: 'nav.grpHarness', titleKey: 'nav.skills' },
   '/harness/mcp': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcp' },
   '/harness/mcp-debug': { groupKey: 'nav.grpHarness', titleKey: 'nav.mcpBrowser' },
+  '/proxy/global': { groupKey: 'nav.grpProxy', titleKey: 'nav.globalProxy' },
   '/proxy/egress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
-  '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyMihomo' },
-  '/proxy/system': { groupKey: 'nav.grpProxy', titleKey: 'nav.systemProxy' },
+  // The proxy core panel's sections are routed under `/proxy/egress/mihomo/`:
+  // each keeps its own bookmark/Back entry and MRU folds them onto the Outbound
+  // Proxy row. The retired `/proxy/egress/mihomo/test` section (endpoint probe
+  // is now a nodes-page dialog, ADR-0022), `/proxy/egress/clash/*` and
+  // `/proxy/clash` keys stay listed for the transient pre-redirect render.
+  '/proxy/egress/mihomo/dashboard': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/general': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/subscriptions': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/nodes': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/rules': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/logs': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/dns': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/mihomo/test': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/dashboard': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/general': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/subscriptions': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/nodes': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/rules': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/logs': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/dns': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/egress/clash/test': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  // Retired: the proxy core panel folded into `/proxy/egress` below the mode
+  // selector (ADR-0022 amendment); kept so a transient pre-redirect render stays
+  // in group.
+  '/proxy/clash': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
+  '/proxy/mihomo': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxy' },
   '/proxy/egress-patterns': { groupKey: 'nav.grpUpstream', titleKey: 'nav.proxyPatterns' },
   '/local-engines': { groupKey: 'nav.grpLocal', titleKey: 'nav.localEngines' },
   // The market's tabs are routes, not view state; the bare path is the
@@ -189,9 +218,20 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/local-monitor': { groupKey: 'nav.grpLocal', titleKey: 'nav.localMonitor' },
   '/local-settings': { groupKey: 'nav.grpLocal', titleKey: 'nav.localSettings' },
   '/token-saver': { groupKey: 'nav.grpUpstream', titleKey: 'nav.tokenSaver' },
-  '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyLog' },
-  '/clients': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
   '/proxy/ingress': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress/log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress/hosts': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  // Retired flat addresses of the inbound-proxy family's tabs — kept so a
+  // transient pre-redirect render stays in the Proxy group.
+  '/proxy/ingress-log': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  '/proxy/ingress-hosts': { groupKey: 'nav.grpProxy', titleKey: 'nav.proxyAccess' },
+  // The clients page's access-mode tabs are routes too: tab segments are
+  // registered explicitly so breadcrumbs hit them exactly rather than through
+  // the `/clients` prefix fallback, while MRU folds them back to `/clients`.
+  '/clients': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
+  '/clients/config': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
+  '/clients/proxy': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
+  '/clients/manual': { groupKey: 'nav.grpAccess', titleKey: 'nav.clients' },
   '/guardrails': { groupKey: 'nav.grpSafety', titleKey: 'nav.guardrails' },
   '/breaker-rules': { groupKey: 'nav.grpSafety', titleKey: 'nav.breakerRules' },
   '/sessions': { groupKey: 'nav.grpObservability', titleKey: 'nav.sessions' },
@@ -438,10 +478,13 @@ export const Layout: React.FC = () => {
   }, [location.pathname, routeGroupId]);
 
   /** Recency ranking for the palette. Registry paths only: parameterised detail
-   *  routes have no palette entry to rank. */
+   *  routes have no palette entry to rank, and a routed TAB (e.g.
+   *  `/clients/proxy`, `/model-market/catalog`) folds back to its nav row. */
   useEffect(() => {
     if (!ROUTE_META_KEYS[location.pathname]) return;
-    const next = nextRecentRoutes(readRecentRoutes(), location.pathname);
+    const registryPath = registryPathFor(location.pathname, NAV_REGISTRY_PATHS);
+    if (!registryPath) return;
+    const next = nextRecentRoutes(readRecentRoutes(), registryPath);
     writeRecentRoutes(next);
     setRecentRoutes(next);
   }, [location.pathname]);

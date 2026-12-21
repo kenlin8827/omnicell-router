@@ -15,6 +15,7 @@ import type { CanonicalRequest } from '../ir/types.js';
 import type { ProtocolId } from '../ir/types.js';
 import { assertCanonicalRequestSupported } from '../ir/validate.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
+import { degradePortableChatTools } from '../ir/portable-chat-compat.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { WireKind } from './wire.js';
 import { primaryProtocol } from './protocols-field.js';
@@ -44,13 +45,13 @@ export interface DialWirePick {
    * Present only when the scan ran AND admitted — an unknown or refused wire has
    * no plan. Reported so the drop is never silent; it costs no bytes.
    */
-  absorbedCacheMarkers?: number;
+  droppedCacheMarkers?: number;
 }
 
 interface Admission {
   admitted: boolean | undefined;
   refusal?: IrUnsupportedError;
-  absorbedCacheMarkers?: number;
+  droppedCacheMarkers?: number;
 }
 
 function admits(ir: CanonicalRequest, protocol: string): Admission {
@@ -69,11 +70,26 @@ function admits(ir: CanonicalRequest, protocol: string): Admission {
     assertCanonicalRequestSupported(ir, protocol as ProtocolId, {
       stripCarrierExtensions: protocol === 'openai-chat',
     });
-    const { absorbed } = planCacheMarkers(ir, protocol);
-    return absorbed > 0 ? { admitted: true, absorbedCacheMarkers: absorbed } : { admitted: true };
+    const { dropped } = planCacheMarkers(ir, protocol);
+    return dropped > 0 ? { admitted: true, droppedCacheMarkers: dropped } : { admitted: true };
   } catch (err) {
     // Only the gate's own typed refusal describes the wire; anything else is an
     // unexpected throw and stays an unattributed `false` (never a skippable one).
+    return err instanceof IrUnsupportedError ? { admitted: false, refusal: err } : { admitted: false };
+  }
+}
+
+/** Second-chance admission: the portable Chat wire drops hosted/builtin and
+ *  custom tools its contract cannot carry, so only a remaining refusal is real. */
+function admitsAfterChatToolDegradation(ir: CanonicalRequest, protocol: string): Admission | undefined {
+  if (protocol !== 'openai-chat') return undefined;
+  const degraded = degradePortableChatTools(ir);
+  if (degraded.dropped.length === 0) return undefined;
+  try {
+    assertCanonicalRequestSupported(degraded.request, protocol as ProtocolId, { stripCarrierExtensions: true });
+    const { dropped } = planCacheMarkers(degraded.request, protocol);
+    return dropped > 0 ? { admitted: true, droppedCacheMarkers: dropped } : { admitted: true };
+  } catch (err) {
     return err instanceof IrUnsupportedError ? { admitted: false, refusal: err } : { admitted: false };
   }
 }
@@ -102,6 +118,8 @@ export function pickDialWireDecision(
   }
   let refusal: IrUnsupportedError | undefined;
   let unknownWire: WireKind | undefined;
+  let degraded: { wire: WireKind; droppedCacheMarkers?: number } | undefined;
+  let degradedRefusal: { wire: WireKind; refusal: IrUnsupportedError } | undefined;
   // Declaration order decides, full stop. A wire that ADMITS the request is
   // never traded for a nominally more faithful one: swapping carriers changes
   // the rendered prompt, so a mid-session swap (a failed tool result appearing,
@@ -112,21 +130,41 @@ export function pickDialWireDecision(
     if (inbound && id === inbound) continue;
     const admission = admits(request, id);
     if (admission.admitted) {
-      return admission.absorbedCacheMarkers === undefined
+      return admission.droppedCacheMarkers === undefined
         ? { wire: id as WireKind, admitted: true }
-        : { wire: id as WireKind, admitted: true, absorbedCacheMarkers: admission.absorbedCacheMarkers };
+        : { wire: id as WireKind, admitted: true, droppedCacheMarkers: admission.droppedCacheMarkers };
     }
-    if (admission.refusal) refusal ??= admission.refusal;
-    else unknownWire ??= id as WireKind;
+    if (admission.refusal) {
+      refusal ??= admission.refusal;
+      if (degraded === undefined) {
+        const viaDegrade = admitsAfterChatToolDegradation(request, id);
+        if (viaDegrade?.admitted) {
+          degraded = viaDegrade.droppedCacheMarkers === undefined
+            ? { wire: id as WireKind }
+            : { wire: id as WireKind, droppedCacheMarkers: viaDegrade.droppedCacheMarkers };
+        } else if (viaDegrade?.refusal) {
+          degradedRefusal ??= { wire: id as WireKind, refusal: viaDegrade.refusal };
+        }
+      }
+    } else unknownWire ??= id as WireKind;
   }
   // A conclusive refusal requires every wire to have refused. Prefer a
-  // verified admission above, then try the earliest unclassified wire.
+  // verified admission above, then try the earliest unclassified wire, then the
+  // portable Chat wire's tool-kind degradation before reporting a refusal.
   if (unknownWire !== undefined) return { wire: unknownWire, admitted: undefined };
+  if (degraded !== undefined) {
+    return degraded.droppedCacheMarkers === undefined
+      ? { wire: degraded.wire, admitted: true }
+      : { wire: degraded.wire, admitted: true, droppedCacheMarkers: degraded.droppedCacheMarkers };
+  }
   // Declaration fallback: the wire the gate will refuse on at encode time, and
   // the refusal it will be, so a caller can report it without re-deriving it.
-  return refusal
-    ? { wire: list[0] as WireKind, admitted: false, refusal }
-    : { wire: list[0] as WireKind, admitted: undefined };
+  const fallbackWire = list[0] as WireKind;
+  const fallbackRefusal =
+    degradedRefusal?.wire === fallbackWire ? degradedRefusal.refusal : refusal;
+  return fallbackRefusal
+    ? { wire: fallbackWire, admitted: false, refusal: fallbackRefusal }
+    : { wire: fallbackWire, admitted: undefined };
 }
 
 /**

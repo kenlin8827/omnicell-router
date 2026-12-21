@@ -1,11 +1,12 @@
 /**
- * Mihomo external-controller client (Clash API, loopback only).
+ * Mihomo external-controller client (mihomo REST API, loopback only).
  *
  * Every call sends `Authorization: Bearer <secret>`. The secret is never
  * placed in an error message, a URL, or a log line. Paths are encoded so a
  * node name with a slash cannot escape the route.
  */
 import { DEFAULT_MIHOMO_TEST_URL, MIHOMO_DELAY_TIMEOUT_MS } from '../config/defaults.js';
+import { loopbackFetch } from './loopback-http.js';
 
 export class MihomoControllerError extends Error {
   readonly status: number;
@@ -38,6 +39,63 @@ export interface MihomoRuleRow {
   proxy: string;
 }
 
+/** One live connection in the core's `/connections` snapshot. */
+export interface MihomoConnectionInfo {
+  id: string;
+  host: string;
+  network: string;
+  type: string;
+  sourceIP: string;
+  sourcePort: string;
+  destinationIP: string;
+  destinationPort: string;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+  processPath: string;
+}
+
+/** Snapshot of the core's traffic counters and active connections. The totals
+ *  are cumulative since the core started; rates are derived by the caller from
+ *  consecutive snapshots. `memory` is null when the core does not report it. */
+export interface MihomoConnectionsSnapshot {
+  downloadTotal: number;
+  uploadTotal: number;
+  memory: number | null;
+  connections: MihomoConnectionInfo[];
+}
+
+/** One answer row from the core's `/dns/query` response. `type` is the RR type
+ *  name (`A`, `AAAA`, `CNAME`, …); `data` is the record payload without the header. */
+export interface MihomoDnsAnswer {
+  name: string;
+  type: string;
+  ttl: number;
+  data: string;
+}
+
+export interface MihomoDnsQueryResult {
+  /** DNS RCODE: 0 NOERROR, 2 SERVFAIL, 3 NXDOMAIN, … */
+  rcode: number;
+  answers: MihomoDnsAnswer[];
+}
+
+const DNS_RR_TYPE_NAMES: Record<number, string> = {
+  1: 'A',
+  2: 'NS',
+  5: 'CNAME',
+  6: 'SOA',
+  12: 'PTR',
+  15: 'MX',
+  16: 'TXT',
+  28: 'AAAA',
+  64: 'SVCB',
+  65: 'HTTPS',
+};
+
 export interface MihomoProviderInfo {
   name: string;
   vehicleType?: string;
@@ -63,7 +121,7 @@ export class MihomoClient {
   constructor(opts: MihomoClientOptions) {
     this.port = opts.port;
     this.secret = opts.secret;
-    this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.fetchImpl = opts.fetchImpl ?? loopbackFetch;
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
@@ -256,6 +314,52 @@ export class MihomoClient {
    * truth, not what any config file claims. A subscription's own `rules:` are
    * NOT part of it: providers only contribute proxies.
    */
+  /** Live traffic totals and active connections (`GET /connections`). */
+  async connections(): Promise<MihomoConnectionsSnapshot> {
+    const body = await this.request('GET', '/connections');
+    const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    const count = (value: unknown): number =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+    const text = (value: unknown): string =>
+      typeof value === 'string' ? value : typeof value === 'number' ? String(value) : '';
+    const list = Array.isArray(rec.connections) ? rec.connections : [];
+    const connections: MihomoConnectionInfo[] = [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const row = entry as Record<string, unknown>;
+      const meta = row.metadata && typeof row.metadata === 'object'
+        ? (row.metadata as Record<string, unknown>)
+        : {};
+      connections.push({
+        id: text(row.id),
+        host: text(meta.host) || text(meta.sniffHost),
+        network: text(meta.network),
+        type: text(meta.type),
+        sourceIP: text(meta.sourceIP),
+        sourcePort: text(meta.sourcePort),
+        destinationIP: text(meta.destinationIP),
+        destinationPort: text(meta.destinationPort),
+        upload: count(row.upload),
+        download: count(row.download),
+        start: text(row.start),
+        chains: Array.isArray(row.chains)
+          ? row.chains.filter((item): item is string => typeof item === 'string')
+          : [],
+        rule: text(row.rule),
+        rulePayload: text(row.rulePayload),
+        processPath: text(meta.processPath),
+      });
+    }
+    return {
+      downloadTotal: count(rec.downloadTotal),
+      uploadTotal: count(rec.uploadTotal),
+      memory: typeof rec.memory === 'number' && Number.isFinite(rec.memory) && rec.memory > 0
+        ? rec.memory
+        : null,
+      connections,
+    };
+  }
+
   async rules(): Promise<MihomoRuleRow[]> {
     const body = await this.request('GET', '/rules');
     const list = body && typeof body === 'object' ? (body as { rules?: unknown }).rules : undefined;
@@ -288,9 +392,66 @@ export class MihomoClient {
     return null;
   }
 
+  /** One lookup through the core's own DNS resolver (`GET /dns/query`). The
+   *  query traverses the configured nameservers and the `viaProxy` chain, so it
+   *  exercises the live DNS policy rather than the gateway's OS resolver. */
+  async dnsQuery(name: string, type = 'A'): Promise<MihomoDnsQueryResult> {
+    const q = new URLSearchParams({ name, type });
+    const body = await this.request('GET', `/dns/query?${q}`);
+    const rec = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    const rcode = typeof rec.Status === 'number' && Number.isFinite(rec.Status) ? rec.Status : 0;
+    const list = Array.isArray(rec.Answer) ? rec.Answer : [];
+    const answers: MihomoDnsAnswer[] = [];
+    for (const entry of list) {
+      if (!entry || typeof entry !== 'object') continue;
+      const row = entry as Record<string, unknown>;
+      const rawType = row.type;
+      const typeName = typeof rawType === 'string'
+        ? rawType
+        : typeof rawType === 'number' && Number.isFinite(rawType)
+          ? DNS_RR_TYPE_NAMES[rawType] ?? `TYPE${rawType}`
+          : '';
+      // mihomo slices the payload from `rr.String()`; trim the trailing newline
+      // so the console prints the address alone.
+      const data = typeof row.data === 'string' ? row.data.trim() : '';
+      if (!typeName || !data) continue;
+      answers.push({
+        name: typeof row.name === 'string' ? row.name : name,
+        type: typeName,
+        ttl: typeof row.TTL === 'number' && Number.isFinite(row.TTL) ? row.TTL : 0,
+        data,
+      });
+    }
+    return { rcode, answers };
+  }
+
   /** Hot-swap the outbound mode (PATCH /configs) — no restart, no config rewrite. */
   async setRoutingMode(mode: 'rule' | 'global' | 'direct'): Promise<void> {
     await this.request('PATCH', '/configs', { mode });
+  }
+
+  /** Runtime log level (PATCH /configs) — in-memory only, no config rewrite. */
+  async setLogLevel(level: 'debug' | 'info' | 'warning' | 'error'): Promise<void> {
+    await this.request('PATCH', '/configs', { 'log-level': level });
+  }
+
+  /**
+   * Whether the core actually has TUN capture enabled (`GET /configs` → `tun.enable`).
+   * A core started without the privilege to create the TUN device keeps answering
+   * `/version` while reporting `false` here, so activation must be verified, never
+   * assumed from process health. Returns null when the field is absent.
+   */
+  async tunEnabled(): Promise<boolean | null> {
+    const body = await this.request('GET', '/configs');
+    const tun = body && typeof body === 'object' ? (body as { tun?: unknown }).tun : undefined;
+    if (!tun || typeof tun !== 'object') return null;
+    const enable = (tun as { enable?: unknown }).enable;
+    return typeof enable === 'boolean' ? enable : null;
+  }
+
+  /** Hot-swap TUN capture (PATCH /configs). */
+  async setTunEnabled(enable: boolean): Promise<void> {
+    await this.request('PATCH', '/configs', { tun: { enable } });
   }
 
   /** Reload the on-disk config (PUT /configs). */

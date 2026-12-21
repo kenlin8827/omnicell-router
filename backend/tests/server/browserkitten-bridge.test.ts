@@ -8,6 +8,7 @@ import { createServer } from '../../src/server.js';
 import { currentYaml } from '../helpers/current-config.js';
 import {
   browserKittenStatePath,
+  detectBrowserKittenVersion,
   findBrowserKittenInstallations,
   installBrowserKittenBridge,
   isBrowserKittenBridgeInstalled,
@@ -194,12 +195,52 @@ describe('browserkitten adapter discovery', () => {
         profile: 'Default',
         extensionId: EXTENSION_ID,
         extensionPath: 'C:/tools/BrowserKitten',
+        version: '1.2.0',
       });
       expect(found[0].storageDir).toBe(path.join(localProfileDir, 'Local Extension Settings', EXTENSION_ID));
       resetBrowserKittenInstallCache();
     } finally {
       fs.rmSync(userData, { recursive: true, force: true });
     }
+  });
+
+  it('prefers the unpacked folder manifest version and detects the highest across roots', () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-bk-profile-'));
+    const roots: string[] = [];
+    try {
+      const localProfileDir = path.join(userData, 'Default');
+      fs.mkdirSync(localProfileDir, { recursive: true });
+      const firstRoot = path.join(userData, 'ext-a');
+      const secondRoot = path.join(userData, 'ext-b');
+      for (const [root, version] of [[firstRoot, '2.10.0'], [secondRoot, '2.9.3']] as const) {
+        fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'manifest.json'), JSON.stringify({ name: 'Browser Kitten', version }));
+        fs.writeFileSync(path.join(root, 'src', 'background.js'), ORIGINAL_BACKGROUND);
+        roots.push(root);
+      }
+      fs.writeFileSync(
+        path.join(localProfileDir, 'Secure Preferences'),
+        JSON.stringify({
+          extensions: {
+            settings: {
+              [EXTENSION_ID]: { path: firstRoot, manifest: { name: 'Browser Kitten', version: '1.0.0' } },
+            },
+          },
+        })
+      );
+      const found = findBrowserKittenInstallations([userData]);
+      expect(found[0].version).toBe('2.10.0');
+      expect(detectBrowserKittenVersion(roots, found)).toBe('2.10.0');
+    } finally {
+      fs.rmSync(userData, { recursive: true, force: true });
+      resetBrowserKittenInstallCache();
+    }
+  });
+
+  it('reports the unpacked extension manifest version as the adapter version fact', async () => {
+    resetBrowserKittenInstallCache();
+    const status = await getClientAdapter('browserkitten')!.getStatus();
+    expect(status.version).toEqual({ current: '1.2.0', state: 'ok', meetsMin: true });
   });
 
   it('merges Preferences and Secure Preferences instead of stopping at the first non-empty file', () => {

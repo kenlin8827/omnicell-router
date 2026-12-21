@@ -112,6 +112,42 @@ describe('MihomoClient', () => {
           res.end();
           return;
         }
+        if (req.url === '/connections' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            downloadTotal: 2048,
+            uploadTotal: 512,
+            memory: 4096,
+            connections: [
+              {
+                id: 'conn-1',
+                metadata: {
+                  network: 'tcp',
+                  type: 'HTTP',
+                  sourceIP: '127.0.0.1',
+                  sourcePort: 51000,
+                  destinationIP: '203.0.113.7',
+                  destinationPort: '443',
+                  host: 'api.example.com',
+                  processPath: 'C:/Apps/client.exe',
+                },
+                upload: 100,
+                download: 900,
+                start: '2026-01-01T00:00:00Z',
+                chains: ['PROXY', 'node-a'],
+                rule: 'DomainSuffix',
+                rulePayload: 'example.com',
+              },
+              {
+                id: 'conn-2',
+                metadata: { sniffHost: 'sniffed.example.net' },
+                chains: ['DIRECT', 42],
+              },
+              null,
+            ],
+          }));
+          return;
+        }
         res.writeHead(404);
         res.end();
       });
@@ -159,6 +195,41 @@ describe('MihomoClient', () => {
     // as 504, older builds as 408; both normalize to the same code.
     await expect(client.delay('node-timeout')).rejects.toMatchObject({ code: 'timeout', status: 504 });
     await expect(client.delay('node-request-timeout')).rejects.toMatchObject({ code: 'timeout', status: 408 });
+  });
+
+  test('reads the live connections snapshot and drops malformed rows', async () => {
+    const client = new MihomoClient({ port: basePort, secret: SECRET });
+    const snap = await client.connections();
+    expect(snap.downloadTotal).toBe(2048);
+    expect(snap.uploadTotal).toBe(512);
+    expect(snap.memory).toBe(4096);
+    expect(snap.connections).toHaveLength(2);
+    expect(snap.connections[0]).toEqual({
+      id: 'conn-1',
+      host: 'api.example.com',
+      network: 'tcp',
+      type: 'HTTP',
+      sourceIP: '127.0.0.1',
+      sourcePort: '51000',
+      destinationIP: '203.0.113.7',
+      destinationPort: '443',
+      upload: 100,
+      download: 900,
+      start: '2026-01-01T00:00:00Z',
+      chains: ['PROXY', 'node-a'],
+      rule: 'DomainSuffix',
+      rulePayload: 'example.com',
+      processPath: 'C:/Apps/client.exe',
+    });
+    // Missing numbers default to 0 and non-string chain members are dropped.
+    expect(snap.connections[1]).toMatchObject({
+      host: 'sniffed.example.net',
+      upload: 0,
+      download: 0,
+      chains: ['DIRECT'],
+      rule: '',
+      rulePayload: '',
+    });
   });
 
   test('a wrong secret is an unauthorized error and the message does not contain it', async () => {

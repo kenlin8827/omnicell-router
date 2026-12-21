@@ -10,6 +10,15 @@ import { openTraceStore, type TraceStore } from './persist.js';
 import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
 
+export interface DroppedToolDef {
+  type: 'builtin' | 'custom';
+  name: string;
+}
+
+export interface SessionDroppedTool extends DroppedToolDef {
+  count: number;
+}
+
 /**
  * One request's observation record — the console trace plane.
  *
@@ -106,21 +115,34 @@ export interface ExecutionTrace {
     /**
      * Cache markers the served wire ACCEPTED but could not place, so it dropped
      * them (ADR-0053: the wire caches the stable prefix implicitly, so the drop
-     * costs no bytes). Recorded so an absorbed drop is never invisible — this is
+     * costs no bytes). Recorded so a dropped marker is never invisible — this is
      * the number that says "the client asked for a breakpoint and the wire
      * satisfied the same boundary on its own".
      */
-    absorbedCacheMarkers?: number;
+    droppedCacheMarkers?: number;
     /**
      * Non-text tool_result parts the served wire degraded in band to a
      * `[<kind> omitted]` placeholder because its tool-result slot carries text
      * only (ADR-0054 §4 amendment: chat-family wires and Google Gemini).
      * Counted on the normalized IR against the wire that actually served, like
-     * `absorbedCacheMarkers`, so the attachment loss is visible to the operator
+     * `droppedCacheMarkers`, so the attachment loss is visible to the operator
      * instead of vanishing inside an adapter. `0` when the wire carries
      * tool-result parts natively (Anthropic, Responses).
      */
     degradedToolResultParts?: number;
+    /**
+     * Tool definitions the served portable-Chat wire dropped because it cannot
+     * carry their kind (hosted/builtin and custom tools, ADR-0033 amendment).
+     * Function tools always survive; the count keeps the loss visible on the
+     * trace instead of letting a degraded agent request look ordinary.
+     */
+    droppedToolDefs?: number;
+    /**
+     * The dropped definitions themselves, in request order. Absent on traces
+     * that dropped nothing or predate this field; the console lists these
+     * names beside the count so an operator sees WHICH capability was lost.
+     */
+    droppedTools?: DroppedToolDef[];
     /**
      * INBOUND stream tag: the response shape actually written to the client
      * (client `stream === true` after the C-3 normalization, or
@@ -202,7 +224,6 @@ export interface ExecutionTrace {
     sessionLookupType?: string;
     decisionSource?: DecisionSource;
     isPrimary?: boolean;
-    turnId?: string;
     priorSignal?: { tier: TierLevel; confidence: number };
   };
   execution: {
@@ -305,6 +326,13 @@ export interface ExecutionTrace {
      * forward-compat rule as the siblings: absent on pre-field rows.
      */
     effortSource?: EffortSource;
+    /**
+     * Chat-boundary output-direction stripping (ADR-0033 amendment): how many
+     * reasoning signature/encrypted blobs and signed tool calls the chat
+     * surface stripped. Absent when nothing was stripped or the inbound was not
+     * chat. Same forward-compat rule.
+     */
+    strippedSignatures?: number;
   };
   finops: {
     inputTokens: number;
@@ -322,6 +350,7 @@ export interface ExecutionTrace {
      * read as "this request was free" and drag every aggregate toward a lie.
      */
     costUsd?: number;
+    openCodeBalanceCostUsd?: number;
   };
 }
 
@@ -339,6 +368,8 @@ export interface CredentialPairUsageRow {
   outputTokens: number;
   cachedTokens: number;
   costUsd: number;
+  /** Sum of reported OpenCode balance debits in the retained traces. */
+  openCodeBalanceCostUsd?: number;
   /** Turns of this pair whose model carried no price (excluded from `costUsd`). */
   unpricedRequests: number;
 }
@@ -817,6 +848,9 @@ export class TraceTracker {
       // excluded from the sum (a floor, not a confident total) and counted.
       if (t.finops.costUsd !== undefined) row.costUsd = Number((row.costUsd + t.finops.costUsd).toFixed(6));
       else row.unpricedRequests++;
+      if (t.finops.openCodeBalanceCostUsd !== undefined) {
+        row.openCodeBalanceCostUsd = (row.openCodeBalanceCostUsd ?? 0) + t.finops.openCodeBalanceCostUsd;
+      }
     }
     return [...byPair.values()].sort(
       (a, b) => a.provider.localeCompare(b.provider) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
@@ -907,25 +941,44 @@ export class TraceTracker {
     fixedPrefixTurns: number;
     fixedPrefixInputTokens: number;
     /**
-     * Absorbed cache markers: a client sent cache breakpoints the served wire
-     * cannot place, so the gate DROPPED them (ADR-0053 — absorbed, never refused).
+     * Dropped cache markers: a client sent cache breakpoints the served wire
+     * cannot place, so the gate DROPPED them (ADR-0053 — dropped, never refused).
      * Sum + count of the traces that reported one, because the count is what
-     * makes the row honest: `0` / `0` means no absorption happened, and the
+     * makes the row honest: `0` / `0` means no marker was dropped, and the
      * console renders nothing rather than "0 dropped" on a session that never
      * carried a marker.
      */
-    absorbedCacheMarkers: number;
-    absorbedCacheTurns: number;
+    droppedCacheMarkers: number;
+    droppedCacheTurns: number;
     /**
      * Degraded tool-result media: non-text `tool_result` parts the served wire
      * replaced with a `[<kind> omitted]` placeholder (ADR-0054 §4 amendment).
      * Sum + count of the traces that degraded at least one, mirroring the
-     * absorbed-marker pair: `0` / `0` means no degradation happened, and the
+     * dropped-marker pair: `0` / `0` means no degradation happened, and the
      * console renders nothing rather than "0 omitted" on a session whose tool
      * results were plain text.
      */
     degradedToolResultParts: number;
     degradedToolResultTurns: number;
+    /**
+     * Portable-Chat tool definitions the served wire dropped (builtin/custom,
+     * ADR-0033 amendment). Sum/count pair like the degradations above, plus
+     * the unique dropped tools with their occurrence counts so the console can
+     * name what was lost instead of showing a bare number.
+     */
+    droppedToolDefs: number;
+    droppedToolTurns: number;
+    droppedTools: SessionDroppedTool[];
+    /**
+     * Signed reasoning / tool-call items the chat surface stripped on the
+     * OUTPUT direction (ADR-0033 amendment): a chat client cannot replay
+     * opaque signatures, so the surface removes them while keeping the answer
+     * and tool arguments. Sum + count of the traces that stripped at least
+     * one; `0` / `0` means nothing was stripped and the console renders
+     * nothing.
+     */
+    strippedSignatures: number;
+    strippedSignatureTurns: number;
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -942,10 +995,15 @@ export class TraceTracker {
     let fixedPrefixBytes = 0;
     let fixedPrefixTurns = 0;
     let fixedPrefixInputTokens = 0;
-    let absorbedCacheMarkers = 0;
-    let absorbedCacheTurns = 0;
+    let droppedCacheMarkers = 0;
+    let droppedCacheTurns = 0;
     let degradedToolResultParts = 0;
     let degradedToolResultTurns = 0;
+    let droppedToolDefs = 0;
+    let droppedToolTurns = 0;
+    let strippedSignatures = 0;
+    let strippedSignatureTurns = 0;
+    const droppedToolCounts = new Map<string, SessionDroppedTool>();
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
@@ -991,13 +1049,33 @@ export class TraceTracker {
         fixedPrefixTurns++;
         fixedPrefixInputTokens += t.finops.inputTokens;
       }
-      if (typeof t.request.absorbedCacheMarkers === 'number' && t.request.absorbedCacheMarkers > 0) {
-        absorbedCacheMarkers += t.request.absorbedCacheMarkers;
-        absorbedCacheTurns++;
+      if (typeof t.request.droppedCacheMarkers === 'number' && t.request.droppedCacheMarkers > 0) {
+        droppedCacheMarkers += t.request.droppedCacheMarkers;
+        droppedCacheTurns++;
       }
       if (typeof t.request.degradedToolResultParts === 'number' && t.request.degradedToolResultParts > 0) {
         degradedToolResultParts += t.request.degradedToolResultParts;
         degradedToolResultTurns++;
+      }
+      if (typeof t.execution.strippedSignatures === 'number' && t.execution.strippedSignatures > 0) {
+        strippedSignatures += t.execution.strippedSignatures;
+        strippedSignatureTurns++;
+      }
+      const droppedList = Array.isArray(t.request.droppedTools) ? t.request.droppedTools : undefined;
+      const droppedCount = droppedList
+        ? droppedList.length
+        : typeof t.request.droppedToolDefs === 'number'
+          ? t.request.droppedToolDefs
+          : 0;
+      if (droppedCount > 0) {
+        droppedToolDefs += droppedCount;
+        droppedToolTurns++;
+        for (const tool of droppedList ?? []) {
+          const key = `${tool.type}\u0000${tool.name}`;
+          const existing = droppedToolCounts.get(key);
+          if (existing) existing.count++;
+          else droppedToolCounts.set(key, { type: tool.type, name: tool.name, count: 1 });
+        }
       }
     }
     const last = traces[traces.length - 1];
@@ -1033,10 +1111,20 @@ export class TraceTracker {
       fixedPrefixBytes,
       fixedPrefixTurns,
       fixedPrefixInputTokens,
-      absorbedCacheMarkers,
-      absorbedCacheTurns,
+      droppedCacheMarkers,
+      droppedCacheTurns,
       degradedToolResultParts,
       degradedToolResultTurns,
+      droppedToolDefs,
+      droppedToolTurns,
+      strippedSignatures,
+      strippedSignatureTurns,
+      droppedTools: [...droppedToolCounts.values()].sort(
+        (a, b) =>
+          b.count - a.count ||
+          (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) ||
+          (a.type < b.type ? -1 : a.type > b.type ? 1 : 0),
+      ),
     };
   }
 

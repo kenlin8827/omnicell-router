@@ -69,9 +69,9 @@ function viewOf(r: CaptureRequestSummary) {
     upstreamResponse: upstream?.response,
     decisionRequest: decision?.request,
     decisionResponse: decision?.response,
-    gatewayLatencyMs: client?.latencyMs,
-    gatewayTtftMs: client?.ttftMs,
-    gatewayGenMs: client?.genMs,
+    clientLatencyMs: client?.latencyMs,
+    clientTtftMs: client?.ttftMs,
+    clientGenMs: client?.genMs,
     upstreamLatencyMs: upstream?.latencyMs,
     upstreamTtftMs: upstream?.ttftMs,
     upstreamGenMs: upstream?.genMs,
@@ -554,7 +554,7 @@ describe('CaptureRecorder', () => {
         });
       }
       // Turn 2 (failed): upstream response is an error → ONE failed turn,
-      // even though a gateway-response error event also carries the requestId.
+      // even though a client-response error event also carries the requestId.
       for (const [direction, phase, exchangeId, status] of [
         ['client', 'request', 's3', 'ok'], ['upstream', 'request', 's4', 'ok'],
         ['upstream', 'response', 's4', 'error'], ['client', 'response', 's3', 'error'],
@@ -721,7 +721,7 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
       },
       ...(opts.outboundError ? { error: opts.outboundError } : {}),
     });
-    // 4. Gateway response — fires in the Fastify onResponse hook.
+    // 4. Client response — fires in the Fastify onResponse hook.
     await recorder.recordEvent({
       eventType: 'http-exchange',
       direction: 'client',
@@ -779,12 +779,12 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
     assert.equal(viewOf(t).upstreamResponse?.id, 'c');
     assert.equal(viewOf(t).clientResponse?.id, 'd');
     assert.equal(viewOf(t).upstreamLatencyMs, 1500 - 1005);
-    assert.equal(viewOf(t).gatewayLatencyMs, 1520 - 1000);
+    assert.equal(viewOf(t).clientLatencyMs, 1520 - 1000);
     // No firstByteTs on the events → no TTFT/decode split is synthesized.
     assert.equal(viewOf(t).upstreamTtftMs, undefined);
     assert.equal(viewOf(t).upstreamGenMs, undefined);
-    assert.equal(viewOf(t).gatewayTtftMs, undefined);
-    assert.equal(viewOf(t).gatewayGenMs, undefined);
+    assert.equal(viewOf(t).clientTtftMs, undefined);
+    assert.equal(viewOf(t).clientGenMs, undefined);
   });
 
   it('keeps two requests apart when the caller reuses ONE clientRequestId (ADR-0021)', () => {
@@ -859,15 +859,15 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
       // Upstream response: first chunk at 1150, fully received at 1500
       // → upstream TTFT = 145, decode window = 350.
       { eventType: 'http-exchange', direction: 'upstream', phase: 'response', requestId, sessionId: 's', model: 'auto', status: 'ok', exchangeId: 'w2', id: 'c', ts: 1500, firstByteTs: 1150, wire: emptyWire() } as any,
-      // Gateway response: first chunk to the client at 1180, finalized 1520
+      // Client response: first chunk to the client at 1180, finalized 1520
       // → gateway TTFT = 180, decode window = 340.
       { eventType: 'http-exchange', direction: 'client', phase: 'response', requestId, sessionId: 's', model: 'auto', status: 'ok', exchangeId: 'w1', id: 'd', ts: 1520, firstByteTs: 1180, wire: emptyWire() } as any,
     ];
     const t = CaptureRecorder.groupEventsIntoRequests(events)[0];
     assert.equal(viewOf(t).upstreamTtftMs, 1150 - 1005);
     assert.equal(viewOf(t).upstreamGenMs, 1500 - 1150);
-    assert.equal(viewOf(t).gatewayTtftMs, 1180 - 1000);
-    assert.equal(viewOf(t).gatewayGenMs, 1520 - 1180);
+    assert.equal(viewOf(t).clientTtftMs, 1180 - 1000);
+    assert.equal(viewOf(t).clientGenMs, 1520 - 1180);
   });
 
   it('records request event BEFORE response event (request-event independence)', async () => {
@@ -1226,15 +1226,15 @@ describe('CaptureRecorder HTTP exchange event stream', () => {
     const res = await recorder.readRequest(dateDir, file, clientReqId);
     assert.ok(res);
     assert.equal(res!.request.requestId, 'corr_turn_1');
-    // Full bodies restored — this is the per-turn fetch behind the drawer.
+    // Full bodies restored — this is the per-request fetch behind the drawer.
     assert.equal(viewOf(res!.request).clientRequest!.wire.requestBody, promptBody('corr_turn_1'));
     assert.equal(viewOf(res!.request).upstreamResponse!.wire.responseBody, '{"choices":[]}');
-    // The console keys the drawer on the TURN id (what the row carries and
+    // The console keys the drawer on the REQUEST id (what the row carries and
     // every React key uses), not on an internal event id — both must resolve.
-    const byTurnId = await recorder.readRequest(dateDir, file, meta.requests[0].requestId);
-    assert.ok(byTurnId);
-    assert.equal(viewOf(byTurnId!.request).clientRequest!.wire.requestBody, promptBody('corr_turn_1'));
-    assert.equal(viewOf(byTurnId!.request).clientResponse!.id, viewOf(res!.request).clientResponse!.id);
+    const byRequestId = await recorder.readRequest(dateDir, file, meta.requests[0].requestId);
+    assert.ok(byRequestId);
+    assert.equal(viewOf(byRequestId!.request).clientRequest!.wire.requestBody, promptBody('corr_turn_1'));
+    assert.equal(viewOf(byRequestId!.request).clientResponse!.id, viewOf(res!.request).clientResponse!.id);
     assert.equal(await recorder.readRequest(dateDir, file, 'evt_missing'), null);
   });
 

@@ -9,9 +9,11 @@ import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
 import {
-  AbsorbedCacheRow,
+  DroppedCacheRow,
   DegradedToolResultRow,
+  DroppedToolsRow,
   FixedPrefixRow,
+  StrippedSignatureRow,
   IdSourceBadge,
   LastActiveCell,
   ModelRefCell,
@@ -238,10 +240,14 @@ export const SessionRow: React.FC<{
           {/* Repeated fixed prefix (instructions + tool defs), from the
               traces' byte measurement — see fixedPrefixAdvisory. */}
           <FixedPrefixRow s={s} />
-          {/* Cache breakpoints the served wire absorbed (ADR-0053). */}
-          <AbsorbedCacheRow s={s} />
+          {/* Cache breakpoints the served wire dropped (ADR-0053). */}
+          <DroppedCacheRow s={s} />
           {/* Tool-result attachments degraded to an omitted marker (ADR-0054). */}
           <DegradedToolResultRow s={s} />
+          {/* Builtin/custom tool definitions dropped at a portable-Chat boundary. */}
+          <DroppedToolsRow s={s} />
+          {/* Signed reasoning / tool-call metadata stripped for chat clients. */}
+          <StrippedSignatureRow s={s} />
         </div>
       </td>
       <td style={{ padding: '10px 10px', textAlign: 'left' }}>

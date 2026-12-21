@@ -1,7 +1,6 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import TOML from '@iarna/toml';
 import {
   ClientAdapter,
@@ -14,60 +13,22 @@ import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } fro
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
 
-/** One Codex-native catalog row (stock OpenAI entry or synthetic OCR id). */
-export type CodexStockModel = Record<string, unknown> & { slug: string };
-
-/** Injectable stock-catalog loader — CI must not require a live `codex` binary. */
-export type CodexStockCatalogLoader = () => CodexStockModel[];
-
-/**
- * Default loader: `codex debug models` in a throwaway CODEX_HOME with only
- * the built-in openai provider. Failures surface as an empty list so setup
- * still writes the OCR block (stock is best-effort).
- */
-export function loadCodexStockCatalog(): CodexStockModel[] {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-codex-stock-'));
-  try {
-    fs.writeFileSync(
-      path.join(tmp, 'config.toml'),
-      ['model = "gpt-5.4"', 'model_provider = "openai"', ''].join('\n'),
-    );
-    const res = spawnSync('codex', ['debug', 'models'], {
-      encoding: 'utf8',
-      env: { ...process.env, CODEX_HOME: tmp },
-      maxBuffer: 20 * 1024 * 1024,
-      windowsHide: true,
-    });
-    if (res.status !== 0 || !res.stdout) return [];
-    const parsed = JSON.parse(res.stdout) as { models?: CodexStockModel[] };
-    return Array.isArray(parsed.models)
-      ? parsed.models.filter((m) => typeof m?.slug === 'string' && m.slug)
-      : [];
-  } catch {
-    return [];
-  } finally {
-    try {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
 /**
  * Hook target: OpenAI Codex CLI and ChatGPT Desktop — both read
- * `~/.codex/config.toml`. One write shape for both:
+ * `~/.codex/config.toml`. One write shape for both, matching the app's own
+ * "gateway or custom provider" BYOK entry:
  *
- * - keep built-in `model_provider = "openai"`
- * - point `openai_base_url` at the gateway
- * - pin `model_catalog_json` = OCR selection first, then remaining stock
- *   OpenAI entries (Desktop’s allowlist still shows stock slugs; CLI `/model`
- *   shows the full merged list)
- * - gateway key in `auth.json` (`OPENAI_API_KEY`)
+ * - `model_provider = "omnicell-router"`
+ * - `[model_providers.omnicell-router]` with `base_url` at the gateway,
+ *   `wire_api = "responses"`, and the gateway key as `experimental_bearer_token`
+ * - `model_catalog_json` = the OCR picker catalog (selected ids only)
+ * - `auth.json` is never touched: the ChatGPT login survives the hook
  *
- * Legacy `omnicell-router` provider marks are stripped on setup/teardown so a
- * previous CLI-only hook does not linger. TOML has no comment-preserving
- * rewrite; the pre-write backup is the safety net.
+ * Older hooks rewrote the built-in openai provider (`openai_base_url`) and
+ * clobbered `auth.json` (deleting ChatGPT `tokens`). Setup/teardown migrate
+ * those back: the previous openai base URL is restored and the
+ * `auth.json.bak.ocr` snapshot (when present) is put back in place.
+ * TOML has no comment-preserving rewrite; the pre-write backup is the safety net.
  */
 export class CodexClientAdapter implements ClientAdapter {
   name = 'codex' as const;
@@ -81,18 +42,14 @@ export class CodexClientAdapter implements ClientAdapter {
   /** The Codex CLI's published releases. */
   updateSource = { kind: 'npm', package: '@openai/codex' } as const;
 
-  /** Retired custom-provider id — still stripped for upgrade cleanliness. */
-  private static readonly LEGACY_PROVIDER_ID = 'omnicell-router';
+  private static readonly PROVIDER_ID = 'omnicell-router';
+  private static readonly PROVIDER_NAME = 'OmniCellRouter';
   private static readonly PROFILE_PREFIX = 'ocr-';
   private static readonly CATALOG_FILE = 'omnicell-router-models.json';
   /** Previous Desktop-only catalog name — cleared on setup/teardown. */
   private static readonly LEGACY_DESKTOP_CATALOG = 'chatgpt-ocr-models.json';
-  private static readonly AUTH_MODE_API = 'apikey';
   private static readonly CATALOG_INSTRUCTIONS =
     'You are a coding agent running in the Codex CLI, a terminal-based coding assistant. You help the user with software engineering tasks.';
-
-  /** Override in tests to supply a fixture stock catalog. */
-  stockCatalogLoader: CodexStockCatalogLoader = loadCodexStockCatalog;
 
   getConfigPath(): string {
     return path.join(os.homedir(), '.codex', 'config.toml');
@@ -116,14 +73,13 @@ export class CodexClientAdapter implements ClientAdapter {
       const data = this.readToml(configPath);
       if (data) {
         const gwPort = defaultGatewayPort();
-        if (this.detectHook(data, configDir, gwPort)) {
+        const hook = this.detectHook(data, configDir, gwPort);
+        if (hook) {
           hooked = true;
-          details = `Routed to OmniCellRouter gateway (:${gwPort}/v1 via openai_base_url)`;
+          details = hook === 'provider'
+            ? `Routed to OmniCellRouter gateway (:${gwPort}/v1 via model_providers.${CodexClientAdapter.PROVIDER_ID})`
+            : `Routed to OmniCellRouter gateway (:${gwPort}/v1 via legacy openai_base_url — re-apply to move to the BYOK provider)`;
           mainValue = typeof data.model === 'string' ? data.model : undefined;
-          // Extras echo from managed profiles ONLY. The merged catalog also
-          // carries remaining stock OpenAI rows (Desktop allowlist / CLI
-          // `/model`), and reading those as extras made the Clients "自定义"
-          // chip wall claim the operator had selected every gpt-* slug.
           // Profiles are rewritten on setup as [...virtuals, ...extras];
           // virtual ids are stripped below so the console sees the real pick.
           extras = [
@@ -170,7 +126,7 @@ export class CodexClientAdapter implements ClientAdapter {
       return {
         success: false,
         message:
-          'Codex takeover requires a gateway API key (written into auth.json as OPENAI_API_KEY for the OCR hop)',
+          'Codex takeover requires a gateway API key (stored as experimental_bearer_token on the OCR provider entry)',
       };
     }
 
@@ -188,28 +144,40 @@ export class CodexClientAdapter implements ClientAdapter {
     // close the list — tier chips migrate out of the block, never lost.
     const { main, virtuals, extras, ids } = composeHookModelIds(options?.models?.main, options);
 
-    this.clearLegacyProvider(data, configDir);
+    // A previous built-in-provider hook clobbered auth.json (deleted ChatGPT
+    // tokens) — put the pre-hook snapshot back; the BYOK provider leaves
+    // auth.json alone from here on.
+    const authRestored = this.restoreAuthBackup();
+    this.clearLegacyDesktopArtifacts(configDir);
+    this.restoreBuiltinBaseUrl(data);
 
-    if (typeof data.openai_base_url === 'string' && data.openai_base_url && !data._ocr_previous_openai_base_url) {
-      data._ocr_previous_openai_base_url = data.openai_base_url;
-    }
-    data.openai_base_url = targetUrl;
-    data.model_provider = 'openai';
+    data.model_provider = CodexClientAdapter.PROVIDER_ID;
     data.model = main;
 
     delete data.profile;
     if (data.profiles) delete data.profiles;
 
-    const { path: catalogPath, count: catalogCount } = await this.writeMergedCatalog(configDir, ids);
+    const { path: catalogPath, count: catalogCount } = await this.writeCatalog(configDir, ids);
     data.model_catalog_json = catalogPath.replace(/\\/g, '/');
 
-    const authNote = this.writeAuthApiKey(apiKey);
+    const providers =
+      data.model_providers && typeof data.model_providers === 'object'
+        ? (data.model_providers as TOML.JsonMap)
+        : {};
+    providers[CodexClientAdapter.PROVIDER_ID] = {
+      name: CodexClientAdapter.PROVIDER_NAME,
+      base_url: targetUrl,
+      wire_api: 'responses',
+      experimental_bearer_token: apiKey,
+    };
+    data.model_providers = providers;
+
     this.writeToml(configPath, data);
     this.rewriteManagedProfiles(configDir, [...virtuals, ...extras]);
 
     return {
       success: true,
-      message: `Codex configured to route via OCR (${targetUrl}, openai_base_url, ${catalogCount} picker entr${catalogCount === 1 ? 'y' : 'ies'} = OCR + stock OpenAI, model: ${main}). Fully quit and relaunch Codex CLI / ChatGPT Desktop so the picker reloads.${describeBackup(configPath)}${authNote}`,
+      message: `Codex configured to route via OCR (${targetUrl}, model_providers.${CodexClientAdapter.PROVIDER_ID}, wire_api=responses, ${catalogCount} picker entr${catalogCount === 1 ? 'y' : 'ies'}, model: ${main}; ChatGPT login untouched${authRestored ? ', auth.json restored from pre-hook backup' : ''}). Fully quit and relaunch Codex CLI / ChatGPT Desktop so the picker reloads.${describeBackup(configPath)}`,
     };
   }
 
@@ -250,35 +218,41 @@ export class CodexClientAdapter implements ClientAdapter {
     };
   }
 
-  private detectHook(data: TOML.JsonMap, configDir: string, gwPort: number): boolean {
+  private ourProvider(data: TOML.JsonMap): { base_url?: unknown } | undefined {
+    const providers = data.model_providers as TOML.JsonMap | undefined;
+    const entry = providers?.[CodexClientAdapter.PROVIDER_ID];
+    return entry && typeof entry === 'object' ? (entry as { base_url?: unknown }) : undefined;
+  }
+
+  private detectHook(data: TOML.JsonMap, configDir: string, gwPort: number): 'provider' | 'legacy' | null {
+    const provider = this.ourProvider(data);
+    const providerBase = typeof provider?.base_url === 'string' ? provider.base_url : '';
+    if (data.model_provider === CodexClientAdapter.PROVIDER_ID && providerBase.includes(`127.0.0.1:${gwPort}`)) {
+      return 'provider';
+    }
+    // Legacy built-in-openai override from the pre-BYOK hook: still reported as
+    // hooked until the operator re-applies setup.
     const base = typeof data.openai_base_url === 'string' ? data.openai_base_url : '';
-    const viaBase =
+    const viaBuiltinBase =
       base.includes(`127.0.0.1:${gwPort}`) &&
       (data.model_provider === 'openai' || data.model_provider == null);
     const catalogPinned = this.isOurCatalogPath(data.model_catalog_json, configDir);
-    // Legacy CLI hook (pre-unification) still counts as hooked until re-setup.
-    const legacy = this.detectLegacyProvider(data, gwPort);
-    return viaBase || catalogPinned || legacy;
-  }
-
-  private detectLegacyProvider(data: TOML.JsonMap, gwPort: number): boolean {
-    const provider = (data.model_providers as TOML.JsonMap | undefined)?.[
-      CodexClientAdapter.LEGACY_PROVIDER_ID
-    ] as { base_url?: unknown } | undefined;
-    const providerRouted =
-      typeof provider?.base_url === 'string' && provider.base_url.includes(`127.0.0.1:${gwPort}`);
-    return providerRouted || data.model_provider === CodexClientAdapter.LEGACY_PROVIDER_ID;
+    if (data.model_provider === CodexClientAdapter.PROVIDER_ID || providerBase.includes(`127.0.0.1:${gwPort}`) || viaBuiltinBase || catalogPinned) {
+      return 'legacy';
+    }
+    return null;
   }
 
   private strip(data: TOML.JsonMap, configDir: string): void {
-    this.clearLegacyProviderKeys(data);
-    const previous = data._ocr_previous_openai_base_url;
-    if (typeof previous === 'string' && previous) {
-      data.openai_base_url = previous;
-    } else if (typeof data.openai_base_url === 'string' && data.openai_base_url.includes('127.0.0.1:')) {
-      delete data.openai_base_url;
+    const providers = data.model_providers as TOML.JsonMap | undefined;
+    if (providers?.[CodexClientAdapter.PROVIDER_ID]) {
+      delete providers[CodexClientAdapter.PROVIDER_ID];
+      if (Object.keys(providers).length === 0) delete data.model_providers;
     }
-    delete data._ocr_previous_openai_base_url;
+    if (data.model_provider === CodexClientAdapter.PROVIDER_ID) {
+      data.model_provider = 'openai';
+    }
+    this.restoreBuiltinBaseUrl(data);
     if (this.isOurCatalogPath(data.model_catalog_json, configDir)) {
       delete data.model_catalog_json;
     }
@@ -289,8 +263,18 @@ export class CodexClientAdapter implements ClientAdapter {
     }
   }
 
-  private clearLegacyProvider(data: TOML.JsonMap, configDir: string): void {
-    this.clearLegacyProviderKeys(data);
+  /** Undo a legacy hook's `openai_base_url` override (restore the saved pre-hook URL, or drop a loopback one). */
+  private restoreBuiltinBaseUrl(data: TOML.JsonMap): void {
+    const previous = data._ocr_previous_openai_base_url;
+    if (typeof previous === 'string' && previous) {
+      data.openai_base_url = previous;
+    } else if (typeof data.openai_base_url === 'string' && data.openai_base_url.includes('127.0.0.1:')) {
+      delete data.openai_base_url;
+    }
+    delete data._ocr_previous_openai_base_url;
+  }
+
+  private clearLegacyDesktopArtifacts(configDir: string): void {
     this.clearLegacyDesktopCatalog(configDir);
     // Drop leftover helper profiles from the old Desktop-only prefix.
     if (fs.existsSync(configDir)) {
@@ -311,30 +295,15 @@ export class CodexClientAdapter implements ClientAdapter {
     }
   }
 
-  private clearLegacyProviderKeys(data: TOML.JsonMap): void {
-    const providers = data.model_providers as TOML.JsonMap | undefined;
-    if (providers?.[CodexClientAdapter.LEGACY_PROVIDER_ID]) {
-      delete providers[CodexClientAdapter.LEGACY_PROVIDER_ID];
-      if (Object.keys(providers).length === 0) delete data.model_providers;
-    }
-    if (data.model_provider === CodexClientAdapter.LEGACY_PROVIDER_ID) {
-      data.model_provider = 'openai';
-    }
-  }
-
   /**
-   * Picker catalog: OCR-selected ids first (cloned stock template when the id
-   * is official, else a synthetic row), then every remaining stock OpenAI
-   * entry so Desktop’s allowlist and CLI `/model` both stay populated.
+   * Picker catalog for the OCR provider: the selected ids only (main + tier
+   * virtuals + extras). Cloned stock templates and stock OpenAI rows are NOT
+   * mixed in — every row under `model_providers.omnicell-router` is routed to
+   * the gateway, and an unselected stock slug would only 404 there.
    */
-  private async writeMergedCatalog(
-    configDir: string,
-    ocrIds: string[],
-  ): Promise<{ path: string; count: number }> {
+  private async writeCatalog(configDir: string, ocrIds: string[]): Promise<{ path: string; count: number }> {
     fs.mkdirSync(configDir, { recursive: true });
     const filePath = this.catalogPath(configDir);
-    const stock = this.stockCatalogLoader();
-    const stockBySlug = new Map(stock.map((m) => [String(m.slug), m]));
     // Live catalog truth per id (context window, modalities, effort ladder);
     // the operator's contextWindow override is NOT threaded here — per-model
     // facts beat a single dial, and unresolved ids keep the stock 256K shape.
@@ -346,32 +315,7 @@ export class CodexClientAdapter implements ClientAdapter {
     for (const slug of ocrIds) {
       if (!slug || seen.has(slug)) continue;
       seen.add(slug);
-      const template = stockBySlug.get(slug);
-      if (template) {
-        models.push({
-          ...template,
-          priority: priority++,
-          visibility: 'list',
-          hidden: false,
-          supported_in_api: true,
-        });
-      } else {
-        models.push(this.syntheticCatalogEntry(slug, priority++, meta[slug]));
-      }
-    }
-
-    for (const row of stock) {
-      const slug = String(row.slug);
-      if (!slug || seen.has(slug)) continue;
-      if (row.visibility != null && row.visibility !== 'list') continue;
-      seen.add(slug);
-      models.push({
-        ...row,
-        priority: priority++,
-        visibility: 'list',
-        hidden: false,
-        supported_in_api: true,
-      });
+      models.push(this.syntheticCatalogEntry(slug, priority++, meta[slug]));
     }
 
     const tmp = `${filePath}.tmp.ocr`;
@@ -439,38 +383,7 @@ export class CodexClientAdapter implements ClientAdapter {
     };
   }
 
-  private writeAuthApiKey(apiKey: string): string {
-    const authPath = this.authPath();
-    const backupPath = `${authPath}.bak.ocr`;
-    let data: Record<string, unknown> = {};
-    if (fs.existsSync(authPath)) {
-      try {
-        data = JSON.parse(fs.readFileSync(authPath, 'utf8')) as Record<string, unknown>;
-      } catch {
-        return ' (auth.json unreadable — gateway key not written; set OPENAI_API_KEY manually)';
-      }
-      if (!fs.existsSync(backupPath)) {
-        try {
-          fs.copyFileSync(authPath, backupPath);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    data.OPENAI_API_KEY = apiKey;
-    data.auth_mode = CodexClientAdapter.AUTH_MODE_API;
-    delete data.tokens;
-    try {
-      fs.mkdirSync(path.dirname(authPath), { recursive: true });
-      const tmp = `${authPath}.tmp.ocr`;
-      fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-      renameWithRetry(tmp, authPath);
-      return fs.existsSync(backupPath) ? ` auth.json updated (backup ${backupPath}).` : ' auth.json updated.';
-    } catch (err) {
-      return ` (auth.json write failed: ${err instanceof Error ? err.message : String(err)})`;
-    }
-  }
-
+  /** Restore the pre-hook auth.json snapshot left by the legacy built-in-provider hook. */
   private restoreAuthBackup(): boolean {
     const authPath = this.authPath();
     const backupPath = `${authPath}.bak.ocr`;
@@ -495,7 +408,7 @@ export class CodexClientAdapter implements ClientAdapter {
       const filePath = path.join(configDir, `${stem}.config.toml`);
       const body: TOML.JsonMap = {
         model: modelId,
-        model_provider: 'openai',
+        model_provider: CodexClientAdapter.PROVIDER_ID,
       };
       const tmp = `${filePath}.tmp.ocr`;
       fs.writeFileSync(tmp, TOML.stringify(body));
@@ -514,8 +427,8 @@ export class CodexClientAdapter implements ClientAdapter {
   }
 
   /**
-   * Profiles this adapter owns: `ocr-*.config.toml` whose body points at
-   * openai (unified) or the retired omnicell-router provider.
+   * Profiles this adapter owns: `ocr-*.config.toml` whose body points at the
+   * OCR provider (or the legacy built-in `openai` provider).
    */
   private listManagedProfiles(configDir: string): Array<{ filePath: string; model: string }> {
     if (!fs.existsSync(configDir)) return [];
@@ -532,8 +445,8 @@ export class CodexClientAdapter implements ClientAdapter {
       const data = this.readToml(filePath);
       if (!data) continue;
       if (
-        data.model_provider !== 'openai' &&
-        data.model_provider !== CodexClientAdapter.LEGACY_PROVIDER_ID
+        data.model_provider !== CodexClientAdapter.PROVIDER_ID &&
+        data.model_provider !== 'openai'
       ) {
         continue;
       }

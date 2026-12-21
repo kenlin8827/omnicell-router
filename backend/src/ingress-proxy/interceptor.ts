@@ -1,7 +1,8 @@
 import type http from 'node:http';
 import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { createBuiltinModelGateway } from '../plugins/builtin/model-gateway.js';
-import { findGateway } from '../plugins/gateways.js';
+import { findGatewayMatch, isGatewayCaptureEnabled } from '../plugins/gateways.js';
+import { captureGatewayExchange } from './gateway-capture.js';
 
 /**
  * Decrypted-request dispatch for the ingress proxy, in exactly TWO outcomes
@@ -35,11 +36,15 @@ export function createProxyInterceptor(
   const builtin = createBuiltinModelGateway(orchestrator);
 
   return async function intercept(req, res): Promise<boolean> {
-    const gateway = findGateway(req, builtin);
-    if (!gateway) return false;
+    const matched = findGatewayMatch(req, builtin);
+    if (!matched) return false;
 
     try {
-      await gateway.handle(req, res);
+      if (matched.id && isGatewayCaptureEnabled(matched.id)) {
+        await captureGatewayExchange(matched.id, req, res, () => matched.gateway.handle(req, res));
+      } else {
+        await matched.gateway.handle(req, res);
+      }
     } catch {
       // The built-in row answers its own failures in the surface envelope; a
       // plugin that throws past its own error handling gets the proxy's

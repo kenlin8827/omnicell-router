@@ -89,22 +89,36 @@ describe('trace fixed-prefix bytes', () => {
     const aggregate = orchestrator.getTraceTracker().getSessionAggregates('sess_never_existed');
     assert.equal(aggregate.fixedPrefixTurns, 0);
     assert.equal(aggregate.fixedPrefixBytes, 0);
-    assert.equal(aggregate.absorbedCacheTurns, 0);
+    assert.equal(aggregate.droppedCacheTurns, 0);
+    assert.equal(aggregate.strippedSignatureTurns, 0);
   });
 
-  it('sums absorbed cache markers over the traces that absorbed one (ADR-0053)', async () => {
-    await turn([user('absorb one')]);
+  it('sums dropped cache markers over the traces that dropped one (ADR-0053)', async () => {
+    await turn([user('drop one')]);
     const base = lastTrace()!;
     const tracker = orchestrator.getTraceTracker();
-    const sessionId = 'sess_absorb_markers';
-    // Two traces that absorbed markers, and one that carried none: the SUM is 3
+    const sessionId = 'sess_dropped_markers';
+    // Two traces that dropped markers, and one that carried none: the SUM is 3
     // over 2 turns, so a session that never dropped a marker cannot read as
     // "0 dropped" on a row that claims to count drops.
-    tracker.record({ ...base, id: 'trace_absorb_1', sessionId, request: { ...base.request, absorbedCacheMarkers: 2 } } as never);
-    tracker.record({ ...base, id: 'trace_absorb_2', sessionId, request: { ...base.request, absorbedCacheMarkers: 1 } } as never);
-    tracker.record({ ...base, id: 'trace_absorb_3', sessionId, request: { ...base.request } } as never);
+    tracker.record({ ...base, id: 'trace_dropped_1', sessionId, request: { ...base.request, droppedCacheMarkers: 2 } } as never);
+    tracker.record({ ...base, id: 'trace_dropped_2', sessionId, request: { ...base.request, droppedCacheMarkers: 1 } } as never);
+    tracker.record({ ...base, id: 'trace_dropped_3', sessionId, request: { ...base.request } } as never);
     const aggregate = tracker.getSessionAggregates(sessionId);
-    assert.equal(aggregate.absorbedCacheMarkers, 3);
-    assert.equal(aggregate.absorbedCacheTurns, 2);
+    assert.equal(aggregate.droppedCacheMarkers, 3);
+    assert.equal(aggregate.droppedCacheTurns, 2);
+  });
+
+  it('sums stripped signatures over the traces that stripped one (ADR-0033 amendment)', async () => {
+    await turn([user('strip one')]);
+    const base = lastTrace()!;
+    const tracker = orchestrator.getTraceTracker();
+    const sessionId = 'sess_stripped_signatures';
+    tracker.record({ ...base, id: 'trace_stripped_1', sessionId, execution: { ...base.execution, strippedSignatures: 2 } } as never);
+    tracker.record({ ...base, id: 'trace_stripped_2', sessionId, execution: { ...base.execution, strippedSignatures: 1 } } as never);
+    tracker.record({ ...base, id: 'trace_stripped_3', sessionId, execution: { ...base.execution } } as never);
+    const aggregate = tracker.getSessionAggregates(sessionId);
+    assert.equal(aggregate.strippedSignatures, 3);
+    assert.equal(aggregate.strippedSignatureTurns, 2);
   });
 });

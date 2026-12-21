@@ -1,5 +1,6 @@
 import { describe, expect, test, beforeEach, beforeAll, afterAll } from 'bun:test';
-import { initProxyConfig, isLoopbackUrl, resolveEgress, resolveProxyUrl, proxiedFetch } from '../../src/utils/proxy.js';
+import { initProxyConfig, isLoopbackUrl, redactProxyUrl, resolveEgress, resolveProxyUrl, proxiedFetch, directFetch, fetchViaProxy } from '../../src/utils/proxy.js';
+import { setTunDirectProxyUrlForTests, setTunUpstreamProxyUrlForTests } from '../../src/ingress-proxy/global-tun.js';
 import { ProxyConfig } from '../../src/config/types.js';
 
 describe('isLoopbackUrl', () => {
@@ -68,6 +69,18 @@ describe('resolveEgress verdict', () => {
     if (verdict.mode !== 'proxy') throw new Error('unreachable');
     expect(verdict.url).toContain('pw');
     expect(verdict.origin).toBe('http://proxy:8080');
+  });
+
+  test('a SOCKS5 manual endpoint is accepted and its origin never leaks credentials', () => {
+    initProxyConfig({ enabled: true, url: 'socks5://alice:secret@127.0.0.1:1080', includes: ['anthropic/*'] } as ProxyConfig);
+    expect(resolveEgress('https://api.anthropic.com/v1/messages', anthropicCall)).toEqual({
+      mode: 'proxy',
+      url: 'socks5://alice:secret@127.0.0.1:1080',
+      origin: 'socks5://127.0.0.1:1080',
+      reason: 'include',
+    });
+    expect(redactProxyUrl('socks5://alice:secret@127.0.0.1:1080')).toBe('socks5://127.0.0.1:1080');
+    expect(redactProxyUrl('socks5h://[::1]:1080')).toBe('socks5h://[::1]:1080');
   });
 
   test('an unset endpoint is a misconfiguration, not an include verdict', () => {
@@ -329,6 +342,48 @@ describe('resolveProxyUrl', () => {
       } as ProxyConfig);
       expect(resolveProxyUrl('https://openapi.qoder.sh/api/v2/quota/usage', { provider: 'qoder-work' })).toBeUndefined();
     });
+  });
+});
+
+describe('TUN-safe gateway fetch', () => {
+  const originalFetch = globalThis.fetch;
+  let seenProxy: string | undefined;
+
+  beforeEach(() => {
+    seenProxy = undefined;
+    globalThis.fetch = (async (_input: any, init?: any) => {
+      seenProxy = init?.proxy;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    setTunDirectProxyUrlForTests('http://ocr:pw@127.0.0.1:4666');
+    setTunUpstreamProxyUrlForTests('http://ocr:pw@127.0.0.1:4667');
+  });
+
+  afterAll(() => {
+    globalThis.fetch = originalFetch;
+    setTunDirectProxyUrlForTests(undefined);
+    setTunUpstreamProxyUrlForTests(undefined);
+  });
+
+  test('a direct gateway call uses the sealed DIRECT listener', async () => {
+    await directFetch('http://example.test/resource');
+    expect(seenProxy).toBe('http://ocr:pw@127.0.0.1:4666');
+  });
+
+  test('a remote manual proxy first hop is rewritten to the sealed upstream listener', async () => {
+    await fetchViaProxy('http://example.test/resource', {}, 'http://user:pw@remote-proxy.test:8080');
+    expect(seenProxy).toBe('http://ocr:pw@127.0.0.1:4667');
+  });
+
+  test('loopback stays on a literal local dial', async () => {
+    await directFetch('http://127.0.0.1:4555/health');
+    expect(seenProxy).toBeUndefined();
+  });
+
+  test('a missing upstream listener refuses instead of dialing the remote proxy', async () => {
+    setTunUpstreamProxyUrlForTests(null);
+    await expect(fetchViaProxy('http://example.test', {}, 'http://remote-proxy.test:8080')).rejects.toThrow(/sealed upstream/);
+    expect(seenProxy).toBeUndefined();
   });
 });
 

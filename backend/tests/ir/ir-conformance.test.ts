@@ -756,11 +756,11 @@ describe('canonical IR conformance', () => {
     const anthropic = canonicalToAnthropicPayload({ model: 'auto', stream: false, input: cachedInput }, model);
     assert.deepEqual(anthropic.messages[0].content[0].cache_control, { type: 'ephemeral' });
     // ADR-0053: Gemini has no marker field but caches the stable prefix implicitly, so the
-    // marker is ABSORBED (dropped without changing a byte) and counted, never refused — a
+    // marker is DROPPED (dropped without changing a byte) and counted, never refused — a
     // refusal here would cost the client the whole request to protect a hint the wire
-    // satisfies anyway. Byte-identity is pinned in tests/ir/cache-absorb.
+    // satisfies anyway. Byte-identity is pinned in tests/ir/cache-dropped.
     const plannerRequest: CanonicalRequest = { model: 'auto', stream: false, input: cachedInput };
-    assert.equal(planCacheMarkers(plannerRequest, 'google-gemini').absorbed, 1);
+    assert.equal(planCacheMarkers(plannerRequest, 'google-gemini').dropped, 1);
     const google = canonicalToGooglePayload(plannerRequest, model);
     assert.equal(JSON.stringify(google).includes('cache'), false);
     // ADR-0052: an item-level marker is expressible on Responses (the item slot), so it maps
@@ -771,13 +771,13 @@ describe('canonical IR conformance', () => {
       model: 'auto', stream: false, input: [userText('x')], cache: { key: 'shared' },
     }, model), /cache\.key/);
     // ADR-0053: a breakpoint ON A TOOL DEFINITION has no carrier item to ride on Responses and
-    // Responses caches the stable prefix automatically, so the marker is absorbed there.
+    // Responses caches the stable prefix automatically, so the marker is dropped there.
     const cachedTool: CanonicalRequest = {
       model: 'auto', stream: false, input: [userText('x')],
       tools: [{ type: 'function', function: { name: 'f', parameters: {}, cache: { type: 'ephemeral' } } }],
     };
-    assert.equal(planCacheMarkers(cachedTool, 'openai-responses').absorbed, 1);
-    assert.equal(planCacheMarkers(cachedTool, 'anthropic-messages').absorbed, 0);
+    assert.equal(planCacheMarkers(cachedTool, 'openai-responses').dropped, 1);
+    assert.equal(planCacheMarkers(cachedTool, 'anthropic-messages').dropped, 0);
   });
 
   it('keeps Chat stream_options at the northbound boundary on a Responses upstream', () => {

@@ -51,7 +51,7 @@ const CHECKS: FrozenLiteral[] = [
   {
     file: 'backend/src/routes/mihomo.ts',
     needle: "CORE_TRANSFER = 'core'",
-    breaks: 'clash core install progress key',
+    breaks: 'proxy core install progress key',
   },
   {
     file: 'backend/src/routes/mihomo.ts',
@@ -59,12 +59,12 @@ const CHECKS: FrozenLiteral[] = [
     breaks: 'geo sync progress key',
   },
   {
-    file: 'frontend/src/pages/proxy/ClashPage.tsx',
+    file: 'frontend/src/pages/proxy/mihomo/useMihomoPanelController.tsx',
     needle: "'geo:machine'",
     breaks: 'console cancel of a started geo sync',
   },
   {
-    file: 'frontend/src/pages/proxy/ClashPage.tsx',
+    file: 'frontend/src/pages/proxy/mihomo/useMihomoPanelController.tsx',
     needle: '`mihomo:geo:${',
     breaks: 'console progress strip key for geo sync',
   },

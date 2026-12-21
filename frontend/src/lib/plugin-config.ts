@@ -1,6 +1,6 @@
 import type { PluginConfigFieldInfo, PluginConfigSectionInfo } from './api';
 import { EFFORT_LADDER } from './effort';
-import { PLUGIN_EGRESS_CONFIG_KEY, PLUGIN_EGRESS_VALUES } from './defaults';
+import { PLUGIN_CAPTURE_CONFIG_KEY, PLUGIN_EGRESS_CONFIG_KEY, PLUGIN_EGRESS_VALUES } from './defaults';
 import { LANG_TO_BCP47 } from '../i18n/languages';
 
 /**
@@ -51,6 +51,11 @@ export function isCoreEgressField(field: Pick<PluginConfigFieldInfo, 'key' | 'co
     field.values?.length === PLUGIN_EGRESS_VALUES.length &&
     PLUGIN_EGRESS_VALUES.every((v) => field.values?.includes(v))
   );
+}
+
+/** True for the per-gateway traffic-capture switch CORE injects into concrete-host gateway schemas. */
+export function isCoreCaptureField(field: Pick<PluginConfigFieldInfo, 'key' | 'type'>): boolean {
+  return field.key === PLUGIN_CAPTURE_CONFIG_KEY && field.type === 'boolean';
 }
 
 /**
@@ -234,22 +239,29 @@ export function gatewayCardShape(schema: PluginConfigFieldInfo[]): { modelList: 
 }
 
 /** One row of a `mappings` field: a client model id mapped onto the model the
- *  gateway actually serves, optionally at a pinned thinking level. The stored
- *  spelling is `clientId=target[@effort][#label]` (the same string a
- *  hand-written config carries). */
+ *  gateway actually serves, optionally disabled (`!` prefix) and optionally at
+ *  a pinned thinking level. The stored spelling is
+ *  `[!]clientId=target[@effort][#label]` (the same string a hand-written config
+ *  carries). */
 export interface MappingRow {
   clientId: string;
   target: string;
   /** Pinned thinking level ('' = the client's own value passes through). */
   effort: string;
   label: string;
+  /** False when stored with a leading `!`; skipped by gateways without deleting the row. */
+  enabled: boolean;
 }
 
 export function parseMappingSpec(spec: string): MappingRow | undefined {
-  const eq = spec.indexOf('=');
+  const trimmed = spec.trim();
+  if (!trimmed) return undefined;
+  const disabled = trimmed.startsWith('!');
+  const body = disabled ? trimmed.replace(/^!+/, '').trim() : trimmed;
+  const eq = body.indexOf('=');
   if (eq <= 0) return undefined;
-  const clientId = spec.slice(0, eq).trim();
-  const rest = spec.slice(eq + 1);
+  const clientId = body.slice(0, eq).trim();
+  const rest = body.slice(eq + 1);
   const hash = rest.indexOf('#');
   const served = (hash === -1 ? rest : rest.slice(0, hash)).trim();
   const label = hash === -1 ? '' : rest.slice(hash + 1).trim();
@@ -267,7 +279,7 @@ export function parseMappingSpec(spec: string): MappingRow | undefined {
     }
   }
   if (!target) return undefined;
-  return { clientId, target, effort, label };
+  return { clientId, target, effort, label, enabled: !disabled };
 }
 
 /** Rows from stored specs, dropping entries that could never match. */
@@ -275,29 +287,16 @@ export function parseMappingRows(specs: readonly string[]): MappingRow[] {
   return specs.map(parseMappingSpec).filter((row): row is MappingRow => row !== undefined);
 }
 
-/** Client model ids a wildcard pattern selects (`*` = any run of characters,
- *  everything else literal, case-insensitive). Used by the mapping table's
- *  batch add: `gemini-4*` fills one row per matching id the client reported. */
-export function matchMappingPattern(pattern: string, ids: readonly string[]): string[] {
-  const text = pattern.trim();
-  if (!text) return [];
-  const source = text
-    .split('*')
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .join('.*');
-  const re = new RegExp(`^${source}$`, 'i');
-  return ids.filter((id) => re.test(id));
-}
-
 /** Stored spec for one edited row; '' for a row that is not yet complete. */
 export function formatMappingSpec(row: MappingRow): string {
-  const clientId = row.clientId.trim();
+  const clientId = row.clientId.trim().replace(/^!+/, '').trim();
   const target = row.target.trim();
   if (!clientId || !target) return '';
   const label = row.label.trim();
   const effort = row.effort.trim();
   const level = effort ? `@${effort}` : '';
-  return label ? `${clientId}=${target}${level}#${label}` : `${clientId}=${target}${level}`;
+  const prefix = row.enabled === false ? '!' : '';
+  return label ? `${prefix}${clientId}=${target}${level}#${label}` : `${prefix}${clientId}=${target}${level}`;
 }
 
 export function parseGatewayCfg(

@@ -14,10 +14,15 @@ export const EVENT_RING_CAPACITY = 500;
  * EventRing constructor; never re-declare per module).
  */
 export const PROXY_ACCESS_RING_CAPACITY = 300;
-/** Clash-core output ring capacity — memory-only, but a captured line is wide,
+/** Proxy-core output ring capacity — memory-only, but a captured line is wide,
  * so it carries its own budget (pass to the EventRing constructor; never
  * re-declare per module). */
 export const MIHOMO_LOG_RING_CAPACITY = 500;
+/** Mirrors the proxy core DNS lookup ring in `mihomo-logs.ts`; separate from the
+ *  core ring so debug DNS traffic never evicts a process's last words. DNS
+ *  debug is far chattier than the warning-only core stream, hence the larger
+ *  line budget (still only a few hundred KB in practice). */
+export const MIHOMO_DNS_LOG_RING_CAPACITY = 1000;
 /** Repeats of the same coalescing key inside this window fold into one row. */
 export const EVENT_COALESCE_WINDOW_MS = 10_000;
 /** Error/note text bound — a row is an observation, not an archive of the wire body. */

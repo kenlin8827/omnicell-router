@@ -35,6 +35,7 @@ import { withDialContext } from '../ir/validate.js';
 import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
+import { stripSignedResponseForChat, droppedPortableChatTools } from '../ir/portable-chat-compat.js';
 
 /**
  * Gate codes a LATER step of the candidate loop can still cure for the same
@@ -151,7 +152,7 @@ export interface ProcessContext {
   /**
    * Hands the client-exchange context to entry points with no Fastify
    * response lifecycle (the MITM interceptor), so THEY can finalize the
-   * capture's gateway-response event when the raw response finishes.
+   * capture's client-response event when the raw response finishes.
    * Fastify paths finalize inside the Fastify transport adapter's terminal
    * sends instead and never provide this callback.
    */
@@ -593,7 +594,6 @@ export class PipelineOrchestrator {
     context: {
       isPrimary: boolean;
       turnIndex: number | null;
-      turnId?: string;
       sessionTier?: TierLevel;
     },
   ): Promise<RoutingDecision> {
@@ -626,7 +626,6 @@ export class PipelineOrchestrator {
           reasonParams: { tier: entry.tier, source: entry.source, hits: entry.hitCount },
           needsSchemaValidation: declaresJsonContract(request),
           isPrimary: true,
-          turnId: context.turnId,
           decisionSource: 'route_entry',
         };
       }
@@ -648,7 +647,6 @@ export class PipelineOrchestrator {
       {
         isPrimary: context.isPrimary,
         turnIndex: context.turnIndex,
-        turnId: context.turnId,
         sessionTier: context.sessionTier,
         judgeAdoptThreshold: this.config.judge?.adoptThreshold,
       },
@@ -713,7 +711,7 @@ export class PipelineOrchestrator {
   ): Promise<ExecutionResult> {
     const captureEnabled = this.captureRecorder.isEnabled();
 
-    // Turn identity (ADR-0021), minted ONCE per request:
+    // Request identity (ADR-0021), minted ONCE per request:
     //   - `requestId` — the record key / console row id (ours);
     //   - `clientRequestId` — the caller's correlation value (optional, may
     //     repeat across requests; correlation only, never a key).
@@ -800,7 +798,7 @@ export class PipelineOrchestrator {
       // CLIENT REQUEST event fires synchronously here — independent of any
       // response. Even if the upstream call hangs / times out / the handler
       // throws, the client request event is already on disk.
-      // (GATEWAY RESPONSE event is emitted by the transport adapter that
+      // (CLIENT RESPONSE event is emitted by the transport adapter that
       // owns this exchange: the Fastify transport finalizes at its terminal send
       // using the ctx attached back onto req; the MITM interceptor uses the
       // ctx handed to it via onClientExchange.)
@@ -1177,7 +1175,6 @@ export class PipelineOrchestrator {
     const clientEffort = effortOf(normalizedRequest);
     const turnIndex = requestTurn.turnIndex;
     const isPrimaryTurn = (requestTurn.isPromptStart || shouldResetRatchet) && turnIndex !== null;
-    const turnId = turnIndex !== null ? `${sessionId}:${turnIndex}` : undefined;
     const sessionTier = shouldResetRatchet
       ? undefined
       : this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
@@ -1190,13 +1187,11 @@ export class PipelineOrchestrator {
         reasonParams: { combo: comboId },
         needsSchemaValidation: false,
         isPrimary: isPrimaryTurn,
-        turnId,
         decisionSource: 'combo',
       }
       : await this.routeAutoDecision(normalizedRequest, upstreamEventContext, sessionId, promptHash, modeTier, {
         isPrimary: isPrimaryTurn,
         turnIndex,
-        turnId,
         sessionTier,
       });
 
@@ -2570,6 +2565,17 @@ export class PipelineOrchestrator {
 
     const usage = finalResponse.usage;
     const cachedTokens = PromptOptimizer.extractCachedTokens(usage);
+    // Stripped-signature count (ADR-0033 amendment): the chat surface strips
+    // opaque signed/encrypted fields from reasoning items and signed tool
+    // calls before the strict encoder sees them. Counted HERE with the same
+    // pure rule over the same canonical response so the trace and the X-OCR
+    // header report exactly what the surface strips. Chat inbound only — other
+    // surfaces carry the items unchanged. The response is NOT mutated:
+    // capture/history keep the signatures for same-provider replay.
+    const strippedSignatures =
+      context?.wire === 'openai-chat'
+        ? stripSignedResponseForChat(finalResponse).stripped || undefined
+        : undefined;
     this.tracker.record({
       tier: actualTier,
       fallbackOccurred,
@@ -2681,6 +2687,7 @@ export class PipelineOrchestrator {
     // overhead advisory. Reported, never acted on: `prefixBytesOf` explains why
     // the gateway hands these bytes to every model unchanged.
     const prefixBytes = prefixBytesOf(normalizedRequest);
+    const droppedToolDefs = droppedPortableChatTools(normalizedRequest, servedWire);
     const userPromptSummary = requestTurn.isPromptStart
       ? (envelopeHints.declaredPrompt ??
         clipDisplayText(displayPromptText(lastUserTextForSummary, { profile: envelopeHints.profile })))
@@ -2725,11 +2732,16 @@ export class PipelineOrchestrator {
         // ADR-0053: counted against the wire that actually served, on the same IR the
         // encoder received, so the reported number describes this response and not a
         // candidate that was planned and skipped.
-        absorbedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).absorbed,
+        droppedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).dropped,
         // ADR-0054 §4: non-text tool_result parts the served wire's text-only tool
         // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
         // encoder received, so a lossy degradation is countable and never silent.
         degradedToolResultParts: degradedToolResultParts(normalizedRequest, servedWire),
+        // Portable Chat wires drop hosted/builtin and custom tool definitions they
+        // cannot carry; count and names are stamped on the served wire so the loss
+        // is visible on the trace and the session console.
+        droppedToolDefs: droppedToolDefs.length,
+        ...(droppedToolDefs.length > 0 ? { droppedTools: droppedToolDefs } : {}),
         // Response shape actually written to the client (surface-owned: the
         // C-3-normalized ask, or `client.mode: always` forcing SSE).
         clientStream: context?.clientStream === true,
@@ -2757,7 +2769,6 @@ export class PipelineOrchestrator {
         sessionLookupType: preResolvedSession.lookupType,
         decisionSource: decision.decisionSource,
         isPrimary: decision.isPrimary,
-        turnId: decision.turnId ?? turnId,
         priorSignal: decision.priorSignal,
       },
       execution: {
@@ -2802,12 +2813,17 @@ export class PipelineOrchestrator {
         actualEffort,
         reasoningDegraded,
         effortSource,
+        ...(strippedSignatures ? { strippedSignatures } : {}),
       },
       finops: {
         inputTokens: usage?.inputTokens ?? 0,
         outputTokens: usage?.outputTokens ?? 0,
         cachedTokens,
         costUsd: rlUsage.costUsd,
+        ...((actualModel.provider === 'opencode' || actualModel.provider === 'opencode-go') &&
+          usage?.openCodeBalanceCostUsd !== undefined
+          ? { openCodeBalanceCostUsd: usage.openCodeBalanceCostUsd }
+          : {}),
       },
     });
 
@@ -2858,7 +2874,6 @@ export class PipelineOrchestrator {
       modelUsed: actualModel.id,
       decisionSource: decision.decisionSource,
       isPrimary: decision.isPrimary ?? isPrimaryTurn,
-      turnId: decision.turnId ?? turnId,
       priorSignal: decision.priorSignal,
       protocolUsed: protocolForWire(actualModel.wire ?? 'openai-chat'),
       responsesCompactionOrigin: finalResponse!.responsesCompactionOrigin,
@@ -2893,6 +2908,7 @@ export class PipelineOrchestrator {
       // Variant observability — route handlers read this to set the
       // X-OCR-Variant header (sibling `base-variant` / `base#variant`).
       variantUsed,
+      ...(strippedSignatures ? { strippedSignatures } : {}),
     };
   }
 

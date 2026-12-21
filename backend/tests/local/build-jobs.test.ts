@@ -11,7 +11,7 @@
  * family pins is refused before any plan exists).
  */
 import '../helpers/sandbox-home.js';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
@@ -31,8 +31,10 @@ import type { EngineCatalog, LocalRunChildLike } from '../../src/local/engine-ru
 import { writeLocalModelSettings } from '../../src/local/settings.js';
 import { initProxyConfig } from '../../src/utils/proxy.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
-import { setStrataCatalogForTests } from '../../../plugins/strata-engine/src/helpers.js';
-import { makeStrataWorkspace, type StrataFixture } from '../../../plugins/strata-engine/tests/strata-fixture.js';
+
+type StrataFixture = import('../../../plugins/strata-engine/tests/strata-fixture.js').StrataFixture;
+let setStrataCatalogForTests: typeof import('../../../plugins/strata-engine/src/helpers.js').setStrataCatalogForTests = () => {};
+let makeStrataWorkspace: typeof import('../../../plugins/strata-engine/tests/strata-fixture.js').makeStrataWorkspace;
 
 const fixtures: StrataFixture[] = [];
 let spawnCalls: { cmd: string; args: string[] }[] = [];
@@ -192,10 +194,19 @@ afterEach(() => {
   setStrataCatalogForTests(undefined);
 });
 
-beforeAll(() => installStrataForTests());
-afterAll(() => uninstallStrataForTests());
+beforeAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
+  if (!strataPluginAvailable()) return;
+  ({ setStrataCatalogForTests } = await import('../../../plugins/strata-engine/src/helpers.js'));
+  ({ makeStrataWorkspace } = await import('../../../plugins/strata-engine/tests/strata-fixture.js'));
+});
+afterAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.uninstallStrataForTests();
+});
 
-describe('build jobs', () => {
+describe.skipIf(!strataPluginAvailable())('build jobs', () => {
   test('a build runs the workspace tooling in order and the finish clears `preparable`', async () => {
     const ws = workspace('abl-IQ2_XS');
     const modelId = seedModel(ws);
@@ -408,7 +419,7 @@ describe('build jobs', () => {
  * can actually reach, and the property that matters is that a FAILED start
  * leaves the model exactly where the manual build action can pick it up.
  */
-describe('prepare after download', () => {
+describe.skipIf(!strataPluginAvailable())('prepare after download', () => {
   test('a model that only lacks its draft layer starts the build itself', async () => {
     const ws = workspace('auto-IQ2_XS');
     const modelId = seedModel(ws);

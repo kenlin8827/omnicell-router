@@ -338,3 +338,67 @@ contract; fidelity decides only whether a member is skipped. Once the refusal
 ledger (ADR-0054) moves `openai-responses` off `toolResultError: 'none'`, no core
 wire refuses an error-marked tool result at all, and the skip path exists purely
 for genuine structural gaps.
+
+## Amendment — portable Chat drops non-function tool definitions (2026-12-18)
+
+Responses clients such as Codex and ChatGPT Desktop send hosted/builtin tools
+(`web_search`) and custom freeform tools (`apply_patch`) on every turn. A
+model whose only wire is the portable `openai-chat` contract used to fail the
+whole turn at the gate with `400 unsupported_parameter`. The portable Chat
+boundary now has ONE shared degradation rule (`ir/portable-chat-compat.ts`,
+`degradePortableChatTools`), applied by the `openai-chat` executor, the plugin
+Chat bridge and the dial-wire scan: builtin and custom tool DEFINITIONS are
+dropped, function tools and their schemas survive, `tool_choice` references to
+a dropped tool are removed (and a choice left with no tools is dropped), and
+the canonical request — capture, history, session state — is untouched. The
+loss is counted on `trace.request.droppedToolDefs` and named on
+`trace.request.droppedTools` (`DroppedToolDef[]`: `{ type: 'builtin' | 'custom',
+name }`), so a successful response never hides the loss. Session aggregates
+carry `droppedToolDefs`, `droppedToolTurns` and a per-tool grouped
+`droppedTools` list; the console surfaces the count and tool names on session
+rows, cards, the session summary and each request row in session observation.
+
+The strict gate itself is not widened: `assertCanonicalRequestSupported` and
+the direct `irToChatRequest` adapter still refuse builtin/custom tools on
+`openai-chat`. Degradation is a boundary policy, like the plugin compat fold,
+not a capability of the protocol matrix. Dial selection still runs its strict
+admission pass first, so a model that also declares a wire which can carry the
+request (`openai-responses`) keeps serving it; degraded chat is chosen only
+when no declared wire strictly admits the request. Foreign extension tool
+definitions, signed reasoning and cache markers remain explicit refusals. This
+is a deliberate, narrow exception to point 4's "never blanked" rule for tool
+definitions on the portable Chat boundary: the upstream cannot represent those
+tool kinds at all, dropping them lets ordinary function tools and the
+conversation continue, and the trace records what was lost.
+
+## Amendment — the Chat surface strips signed items on the output direction (2026-12-20)
+
+A chat-surface client served by a responses-wire model died mid-stream with
+`400 unsupported_parameter: Signed or encrypted reasoning replay` as soon as
+the upstream emitted a reasoning item carrying an opaque `signature` /
+`encrypted` blob (or a signed tool call). The tokens are dead weight on this
+wire BY CONSTRUCTION: the request-direction gate refuses the same fields, so a
+chat client can never replay them — killing an otherwise perfect answer over
+data the client cannot use is the worse failure.
+
+The chat surface boundary (`surfaces/chat.ts`, via
+`stripSignedOutputItemsForChat` / `stripSignedResponseForChat` in
+`ir/portable-chat-compat.ts`) now strips the opaque field on the OUTPUT
+direction only: reasoning text/summary keep flowing as `reasoning_content`, a
+signed tool call keeps its name and arguments, and an opaque-only reasoning
+item with nothing renderable is dropped. The canonical response is copied,
+never mutated — capture, history and same-provider replay keep the signatures
+intact (prompt integrity). The loss is never silent: the count rides
+`ExecutionResult.strippedSignatures`, `trace.execution.strippedSignatures` and
+the `X-OCR-Stripped-Signatures` header (buffered reply and the trailing
+`ocr-summary` frame alike). Session aggregates mirror it as
+`strippedSignatures` / `strippedSignatureTurns`, and the session console
+renders a row when a turn stripped one.
+
+What stays strict, deliberately: the REQUEST direction (a client replaying a
+signature to a chat wire is still refused with `reasoning_signature`), the raw
+`ChatEventEncoder` / `irToChatResponse` gates (the stripping happens before
+them, at the surface), and every other unrepresentable output feature. This
+supersedes the output-direction half of the 2026-12-18 amendment's closing
+sentence — "signed reasoning" remains an explicit refusal on the request
+direction only.

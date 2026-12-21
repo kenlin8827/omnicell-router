@@ -113,8 +113,10 @@ describe('quota DSL constructs', () => {
     assert.equal(r.windows[0].unlimited, false);
   });
 
-  it('eachObject form: keys enumerated, window name from @key enumMap', () => {
-    const r = run('opencode', {
+  it('OpenCode Go reads the three documented allowance windows', () => {
+    assert.equal(entryById('opencode-go').url, 'https://opencode.ai/inference/go/v1/usage');
+    assert.ok(!BUILTIN_QUOTA_DECLARATIONS.some((entry) => entry.providerId === 'opencode'));
+    const r = run('opencode-go', {
       usage: {
         rolling: { percent: 30, resetsAt: 1700000000000 },
         weekly: { percent: 75, resetsAt: 1700000900000 },
@@ -266,17 +268,26 @@ describe('quota DSL constructs', () => {
   });
 
   it('nameCode: eachObject @key enumCode maps object keys to codes; unmapped keys carry no code', () => {
-    const r = run('opencode', {
-      usage: {
-        rolling: { percent: 10 },
-        weekly: { percent: 20 },
-        quarterly: { percent: 30 },
+    const r = resolveWindows(mkEntry({
+      windows: {
+        form: 'eachObject', path: 'usage', window: {
+          nameSpec: { from: '@key', enumMap: { rolling: 'Rolling', weekly: 'Weekly' }, enumCode: { rolling: 'rolling', weekly: 'weekly' } },
+          used: { path: 'percent' }, total: { literal: 100 },
+        },
       },
-    });
+    }), { usage: { rolling: { percent: 10 }, weekly: { percent: 20 }, quarterly: { percent: 30 } } }, () => null);
     const byName = Object.fromEntries(r.windows.map((w) => [w.name, w]));
     assert.equal(byName['Rolling'].nameCode, 'rolling');
     assert.equal(byName['Weekly'].nameCode, 'weekly');
     assert.equal(byName['quarterly'].nameCode, undefined, 'unmapped key shows verbatim, codeless');
+  });
+
+  it('OpenCode Go keeps zero remaining distinct from a missing window', () => {
+    const r = run('opencode-go', { usage: {
+      rolling: { percent: 0 }, weekly: { percent: 100, status: 'rate-limited' },
+      monthly: { percent: null }, unknown: { percent: 42 },
+    } });
+    assert.deepEqual(r.windows.map((w) => [w.nameCode, w.remainingPct]), [['session5h', 100], ['weekly', 0]]);
   });
 
   it('nameCode: template code + argPath (deepseek currency) and static passthrough (openrouter)', () => {

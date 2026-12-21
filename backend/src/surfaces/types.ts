@@ -50,7 +50,7 @@ export type ModelAccessGate =
  * TERMINAL-SEND DISCIPLINE: exactly one sendJson OR one
  * beginSse → writeSseChunk* → endSse per request. Inside both terminal
  * points the adapter: (1) stashes the body into the capture exchange (when
- * one exists), (2) synchronously finalizes the gateway-response event —
+ * one exists), (2) synchronously finalizes the client-response event —
  * live socket = real status code, isClientGone() = synthetic 499 (nginx
  * convention), behind the isEnabled gate + `responded` dedup. BOTH adapters
  * use the explicit finalize-inside-the-terminal form — the early Fastify
@@ -73,7 +73,7 @@ export interface TransportContext {
    * origin response to the client verbatim — status line, headers and body
    * bytes (JSON or SSE alike).
    * Callers pass hop-by-hop-stripped headers; the implementation owns the
-   * capture side (per-chunk gateway-response stash + finalize), matching
+   * capture side (per-chunk client-response stash + finalize), matching
    * sendJson/beginSse discipline.
    */
   relayUpstream(up: {
@@ -158,7 +158,7 @@ export interface ChatChunkContext {
   /** Client asked for the terminal usage frame (`stream_options.include_usage`). */
   includeUsage: boolean;
   /**
-   * Opaque per-turn surface state from `parse`. Wires that pre-mint ids for
+   * Opaque per-request surface state from `parse`. Wires that pre-mint ids for
    * their streamed lifecycle (responses: response_id / message item id) need
    * them at the FIRST upstream chunk, long before `afterResult` can run.
    * Chat wire ignores this.

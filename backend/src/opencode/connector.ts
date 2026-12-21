@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { directFetch } from '../utils/proxy.js';
 
 export interface OpenCodeServiceConfig {
   baseUrl: string;
@@ -68,7 +69,7 @@ export class OpenCodeConnector {
    */
   public async getProviders(): Promise<any[]> {
     if (!this.serviceConfig) throw new Error('OpenCode v2 service credentials not found');
-    const res = await fetch(`${this.serviceConfig.baseUrl}/api/provider`, {
+    const res = await directFetch(`${this.serviceConfig.baseUrl}/api/provider`, {
       headers: { Authorization: this.serviceConfig.authHeader },
       // Parity with getAgents(): a hung local daemon must not stall the caller.
       signal: AbortSignal.timeout(5000),
@@ -87,7 +88,7 @@ export class OpenCodeConnector {
    */
   public async getAgents(): Promise<any[]> {
     if (!this.serviceConfig) throw new Error('OpenCode v2 service credentials not found');
-    const res = await fetch(`${this.serviceConfig.baseUrl}/api/agent`, {
+    const res = await directFetch(`${this.serviceConfig.baseUrl}/api/agent`, {
       headers: { Authorization: this.serviceConfig.authHeader },
       signal: AbortSignal.timeout(5000),
     });

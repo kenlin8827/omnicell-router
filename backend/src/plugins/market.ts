@@ -17,12 +17,19 @@ import {
   type SourceScanOutcome,
 } from './source-index.js';
 import { githubFetch, type GitHubTransport } from '../utils/github.js';
-import { egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
+import { directFetch, egressEndpointUrl, fetchViaProxy } from '../utils/proxy.js';
 import { compareVersions } from '../utils/semver.js';
 import { PLUGIN_PACKAGE_MAX_BYTES } from '../config/defaults.js';
 import { listInstalledPlugins, pluginsRoot } from './host.js';
-import { pluginEngineCompatibility, validatePluginManifest } from './manifest.js';
-import type { PluginManifest, PluginView } from './types.js';
+import {
+  normalizePluginParts,
+  pluginApiVersions,
+  pluginEngineCompatibility,
+  pluginEngineRefusal,
+  primaryPluginApiVersion,
+  validatePluginManifest,
+} from './manifest.js';
+import type { PluginManifest, PluginType, PluginView } from './types.js';
 
 /**
  * The plugin MARKETPLACE (ADR-0037).
@@ -1260,7 +1267,7 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  *
  * `direct` dials the runtime's own fetch. `proxy` dials the operator's effective
  * outbound endpoint, resolved by the ONE resolver every other proxied call uses
- * (`utils/proxy.ts` — `proxy.url` in manual mode, the Clash mixed port in mihomo
+ * (`utils/proxy.ts` — `proxy.url` in manual mode, the proxy core mixed port in mihomo
  * mode) and dialed through `fetchViaProxy`. There is no third "guess" egress: the
  * model-scoped provider/model split is never consulted, because a market read is
  * console traffic, not a provider call.
@@ -1271,7 +1278,7 @@ export function describeMarketSources(sources: MarketSource[]): MarketSourceView
  * choice was meant to prevent.
  */
 function marketTransport(settings: MarketSettings, fetchImpl?: typeof fetch): GitHubTransport {
-  if (settings.egress !== 'proxy') return githubFetch(fetchImpl ?? fetch, 'direct');
+  if (settings.egress !== 'proxy') return githubFetch(fetchImpl ?? directFetch, 'direct');
   const endpoint = marketEgressProxy(settings);
   const transport = ((input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1601,6 +1608,8 @@ export interface PluginMarketRow {
   name?: string;
   version?: string;
   apiVersion?: number;
+  /** Per-axis contract versions declared by this package (ADR-0036 Amendment 6). */
+  apiVersions?: Partial<Record<PluginType, number>>;
   description?: string | Record<string, string>;
   types?: string[];
   wires?: string[];
@@ -1616,6 +1625,8 @@ export interface PluginMarketRow {
   updatedAt?: string;
   /** False when this host could not run the package even if it were installed. */
   compatible?: boolean;
+  /** Core refusal sentence when `compatible === false` (names the failing axis). */
+  incompatibleReason?: string;
   /** How this card installs.
    *
    *  `release` = the packaged zip the repository publishes; `code` = a build from
@@ -2139,22 +2150,24 @@ async function fetchRow(
     id: manifest.id,
     name: manifest.name,
     version: manifest.version,
-    apiVersion: manifest.apiVersion,
+    apiVersion: primaryPluginApiVersion(manifest),
+    apiVersions: pluginApiVersions(manifest),
     ...(manifest.description ? { description: manifest.description } : {}),
     ...(manifest.changelog?.length ? { changelog: manifest.changelog } : {}),
     ...(manifest.presets?.length ? { presets: manifest.presets } : {}),
   };
-  const parts = manifest.parts?.length
-    ? manifest.parts
-    : manifest.type
-      ? [{ type: manifest.type, wires: manifest.wires, hosts: manifest.hosts }]
-      : [];
+  const parts = normalizePluginParts(manifest);
   if (parts.length > 0) row.types = parts.map((p) => p.type);
   const wires = parts.flatMap((p) => p.wires ?? []);
   if (wires.length > 0) row.wires = [...new Set(wires)];
   const hosts = parts.flatMap((p) => p.hosts ?? []);
   if (hosts.length > 0) row.hosts = [...new Set(hosts)];
-  row.compatible = pluginEngineCompatibility(manifest).compatible;
+  const compat = pluginEngineCompatibility(manifest);
+  row.compatible = compat.compatible;
+  if (!compat.compatible) {
+    const reason = pluginEngineRefusal(manifest);
+    if (reason) row.incompatibleReason = reason;
+  }
 
   // Logo: cached beside the row and served by the market's own route, so a card
   // grid never re-fetches a brand mark from GitHub.

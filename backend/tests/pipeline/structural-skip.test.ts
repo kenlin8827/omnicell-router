@@ -66,9 +66,9 @@ function makeConfig(chatBase: string): RouterConfig {
  * pair separates cleanly and durably.
  *
  * It used to be a cache breakpoint on a tool call. ADR-0053 changed that answer:
- * a wire that caches the stable prefix implicitly ABSORBS a marker it cannot
+ * a wire that caches the stable prefix implicitly DROPS a marker it cannot
  * place, so the marker is no longer a refusal on Gemini — pinning the old shape
- * here would pin the defect. The absorb ruling is asserted separately below.
+ * here would pin the defect. The drop ruling is asserted separately below.
  */
 const strictTool = {
   type: 'function' as const,
@@ -194,7 +194,7 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     expect(upstream.hits()).toBe(0);
   });
 
-  it('serves the FIRST member when its wire only has to ABSORB a cache marker', async () => {
+  it('serves the FIRST member when its wire only has to DROP a cache marker', async () => {
     // ADR-0053, end to end: the same cache-marked request that used to stand Gemini
     // down now reaches it. A stand-down here would cost the operator a chain member to
     // protect a breakpoint the wire satisfies implicitly — and, because the pool picks
@@ -208,7 +208,7 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     expect(result.modelUsed).toBe('gem');
     expect(upstream.hits()).toBe(1);
     const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
-    expect(trace.request.absorbedCacheMarkers).toBe(1);
+    expect(trace.request.droppedCacheMarkers).toBe(1);
   });
 
   it('counts degraded tool-result media on the trace when a text-only tool slot serves the request', async () => {
@@ -279,6 +279,41 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     });
     const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
     expect(trace.request.degradedToolResultParts).toBe(2);
+  });
+
+  it('serves a portable-Chat model after dropping builtin/custom tool definitions and records them', async () => {
+    const upstream = await startChatUpstream();
+    const orchestrator = boot(upstream.base);
+    const requestBody = request('chat', [plainUser], {
+      tools: [
+        { type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } },
+        { type: 'custom', name: 'apply_patch', format: { type: 'text' } },
+        { type: 'builtin', kind: 'web_search' },
+      ],
+      toolChoice: { type: 'required' },
+    });
+
+    const result = await orchestrator.process(requestBody);
+
+    expect(result.structuralSkips).toBeUndefined();
+    expect(result.modelUsed).toBe('chat');
+    expect(upstream.hits()).toBe(1);
+    expect(upstream.bodies()[0]!.tools).toEqual([
+      { type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } },
+    ]);
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace.request.droppedToolDefs).toBe(2);
+    expect(trace.request.droppedTools).toEqual([
+      { type: 'custom', name: 'apply_patch' },
+      { type: 'builtin', name: 'web_search' },
+    ]);
+    const aggregate = orchestrator.getTraceTracker().getSessionAggregates(trace.sessionId);
+    expect(aggregate.droppedToolDefs).toBe(2);
+    expect(aggregate.droppedToolTurns).toBe(1);
+    expect(aggregate.droppedTools).toEqual([
+      { type: 'custom', name: 'apply_patch', count: 1 },
+      { type: 'builtin', name: 'web_search', count: 1 },
+    ]);
   });
 
   it('reports NO structural skip when the request is encodable on the dialed wire', async () => {

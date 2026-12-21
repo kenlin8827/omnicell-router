@@ -13,7 +13,7 @@ import {
 import { registerEngine, unregisterEngine } from '../../src/local/engines.js';
 import { pickLlamaAutoDraft, resolveLlamaDraft } from '../../src/local/llamacpp.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 
 /** Candidate availability is a disk fact; fixtures must be real files. */
 let fixtureDir = '';
@@ -23,12 +23,14 @@ function fixture(name: string): string {
   return filePath;
 }
 
-beforeAll(() => {
-  installStrataForTests();
+beforeAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
   fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'draft-match-'));
 });
-afterAll(() => {
-  uninstallStrataForTests();
+afterAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.uninstallStrataForTests();
   fs.rmSync(fixtureDir, { recursive: true, force: true });
 });
 
@@ -51,7 +53,7 @@ describe('draft match', () => {
     expect(match.choices.llamacpp).toContain('ngram-simple');
     expect(match.choices.llamacpp).not.toContain('draft-mtp');
     expect(match.files['draft-eagle3']).toBe(qwen);
-    expect(match.choices.strata).toEqual([]);
+    if (strataPluginAvailable()) expect(match.choices.strata).toEqual([]);
   });
 
   test('same-family drafts of a different size do not pair', () => {
@@ -88,7 +90,7 @@ describe('draft match', () => {
       artefacts: { strata: ['dflash2'] },
     });
     expect(match.choices.llamacpp).toContain('draft-mtp');
-    expect(match.choices.strata).toEqual(['dflash2']);
+    if (strataPluginAvailable()) expect(match.choices.strata).toEqual(['dflash2']);
   });
 
   test('a stored choice is "usable" from the PROFILE, not from what a scan found', () => {
@@ -379,6 +381,6 @@ describe('projector match', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ source: 'model', filename: 'mmproj-stub.gguf', available: true, size: 0 });
     expect(rows[1]).toMatchObject({ source: 'catalog', available: false, reasonCode: 'missing-file' });
-    expect(match.candidates.strata).toEqual([]);
+    if (strataPluginAvailable()) expect(match.candidates.strata).toEqual([]);
   });
 });

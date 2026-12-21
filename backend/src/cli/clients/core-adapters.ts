@@ -9,6 +9,7 @@ import { DshClientAdapter } from './dsh.js';
 import { GrokClientAdapter } from './grok.js';
 import { OmpClientAdapter } from './omp.js';
 import { KimiClientAdapter } from './kimi.js';
+import { ZCodeClientAdapter } from './zcode.js';
 import { OpenClawClientAdapter } from './openclaw.js';
 import { WorkBuddyClientAdapter } from './workbuddy.js';
 import { ClineClientAdapter } from './cline.js';
@@ -46,6 +47,7 @@ export const CORE_ADAPTERS: Record<CoreClientId, ClientAdapter> = {
   omp: new OmpClientAdapter(),
   grok: new GrokClientAdapter(),
   kimi: new KimiClientAdapter(),
+  zcode: new ZCodeClientAdapter(),
   openclaw: new OpenClawClientAdapter(),
   workbuddy: new WorkBuddyClientAdapter(),
   cline: new ClineClientAdapter(),

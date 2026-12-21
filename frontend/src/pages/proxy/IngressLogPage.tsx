@@ -1047,7 +1047,13 @@ const TrafficLogCard: React.FC = () => {
             {enabled ? t('proxyLog.onChip') : t('proxyLog.offChip')}
           </span>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        {/* `stretch`, not `center`: the live/history switch is a SegGroup and
+            the sibling actions are `.btn-sm` (min-height 30px). Centering let
+            the switch sit at its own intrinsic ~22px height — a squat pill
+            floating between full-height buttons. Stretching lets the tallest
+            control set the band and the switch match it edge to edge (same
+            pattern as PluginsMarketPage's header actions). */}
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>
           <SegGroup
             value={mode}
             onChange={(v) => switchMode(v as 'live' | 'history')}
@@ -1357,7 +1363,7 @@ const TrafficLogCard: React.FC = () => {
   );
 };
 
-/** The page IS the card: the log is the whole surface, no tab bar above it. */
+/** Tab body of the inbound-proxy family: the log fills the family strip's content zone. */
 export const IngressLogPage: React.FC = () => (
   <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
     <TrafficLogCard />

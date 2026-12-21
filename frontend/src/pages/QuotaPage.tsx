@@ -198,7 +198,8 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
 };
 
 export const QuotaPage: React.FC = () => {
-  const { t } = useI18n();
+  const { lang, t } = useI18n();
+  const usd = new Intl.NumberFormat(lang, { style: 'currency', currency: 'USD', maximumFractionDigits: 8 });
   // Shared snapshot source (also feeds the sidebar peek): stale data paints
   // immediately and the one 60 s poller revalidates it, so a number that moved
   // while the page was open lands here without any action.
@@ -256,9 +257,7 @@ export const QuotaPage: React.FC = () => {
   );
 
   const filteredPairs = useMemo(() => {
-    // Covered pairs only — an uncovered (provider × credential) row carries no
-    // probeable quota, so rendering it is noise; no view filter is offered.
-    let rows = (data?.pairs ?? []).filter((r) => r.covered);
+    let rows = (data?.pairs ?? []).filter((r) => r.covered || r.openCodeBilling);
     if (statusFilter !== 'all') {
       rows = rows.filter((r) => (statusFilter === 'failed') === quotaSyncFailed(r.quota));
     }
@@ -277,10 +276,10 @@ export const QuotaPage: React.FC = () => {
     // pairs sink to the bottom. See lib/quotaRank.ts.
     rows = [...rows].sort(byQuotaUrgency);
     return rows;
-  }, [data, q, statusFilter]);
+  }, [data, q, statusFilter, pairName]);
 
-  // Compact summary strip — aggregate signals derived from the same covered
-  // pairs the grid renders (the search box does not affect it): how many
+  // Compact summary strip — aggregate signals over probe-covered pairs only,
+  // not billing-only rows (the search box does not affect it): how many
   // windows are nearly drained, and when the earliest live window resets.
   // Display-only, like everything on this page.
   const summary = useMemo(() => {
@@ -300,11 +299,11 @@ export const QuotaPage: React.FC = () => {
     return { pairs: rows.length, lowWindows, nextReset };
   }, [data]);
 
-  // Per-segment counts over ALL covered pairs (search-independent): the bare
+  // Per-segment counts over all visible pairs (search-independent): the bare
   // state words are short (2 CJK chars), so each segment carries its count —
   // that is also what makes the healthy tab's hidden rows discoverable.
   const statusCounts = useMemo(() => {
-    const rows = (data?.pairs ?? []).filter((r) => r.covered);
+    const rows = (data?.pairs ?? []).filter((r) => r.covered || r.openCodeBilling);
     const failed = rows.filter((r) => quotaSyncFailed(r.quota)).length;
     return { ok: rows.length - failed, failed, all: rows.length };
   }, [data]);
@@ -435,7 +434,7 @@ export const QuotaPage: React.FC = () => {
                       instead of a mute dash. A pair that HAS numbers but is
                       stale shows the verdict UNDER them: the meters are the
                       last good read, the line is why they stopped moving. */}
-                  {row.quota && row.quota.windows.length > 0 ? (
+                  {(row.covered || row.quota) && (row.quota && row.quota.windows.length > 0 ? (
                     <>
                       {[...row.quota.windows].sort(byWindowClass).map((w) => <WindowMeter key={w.name} w={w} t={t} />)}
                       {(() => {
@@ -475,9 +474,26 @@ export const QuotaPage: React.FC = () => {
                         {failed ?? t('quotaPage.neverProbed')}
                       </div>
                     );
-                  })()}
+                  })())}
+                  {row.openCodeBilling && (
+                    <div style={{ marginTop: '10px', fontSize: 'var(--text-sm)' }}>
+                      <div>{row.openCodeBilling.observedCostUsd === undefined
+                        ? t('quotaPage.openCodeNoDebits')
+                        : t('quotaPage.openCodeDebits', { cost: usd.format(row.openCodeBilling.observedCostUsd) })}</div>
+                      {row.openCodeBilling.lastPaymentFailureAt !== undefined && (
+                        <div style={{ color: 'var(--accent-rose)' }}>
+                          {t('quotaPage.openCodePaymentFailure', {
+                            when: new Date(row.openCodeBilling.lastPaymentFailureAt).toLocaleString(lang),
+                          })}
+                        </div>
+                      )}
+                      <a href="https://opencode.ai/console" target="_blank" rel="noreferrer">
+                        {t('quotaPage.openCodeBalanceLink')}
+                      </a>
+                    </div>
+                  )}
                   {/* Footer: plan/entry provenance + raw last-probe body */}
-                  <div
+                  {row.covered && <div
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
@@ -529,7 +545,7 @@ export const QuotaPage: React.FC = () => {
                         <FileJson size={13} />
                       </button>
                     </div>
-                  </div>
+                  </div>}
                 </div>
               );
             })}

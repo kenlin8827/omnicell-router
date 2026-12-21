@@ -1,11 +1,12 @@
 import React from 'react';
+import { Wrench } from 'lucide-react';
 import type { TraceRecord } from '../../../../lib/api';
 import { decodeRate, fmtLatency, formatCost, formatCostCompact, formatSpeed } from '../../../../lib/format';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { EgressIcon } from '../../../../components/EgressIcon';
 import { NO_VALUE, STALL_RATIO_WARN } from '../../constants';
-import { fmtStallRatio } from '../../domain';
+import { droppedToolsTraceTip, fmtStallRatio } from '../../domain';
 import { EffortCell, MODEL_LINE_STYLE, PromptCell, ProtocolMap, StreamMap } from '../../components/cells';
 
 /** Shared compact style for centered cells in the request-detail table. */
@@ -27,6 +28,8 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
     tr.execution.stalledMs != null && tr.execution.genMs != null && tr.execution.genMs > 0
       ? tr.execution.stalledMs / tr.execution.genMs
       : undefined;
+  const droppedTools = tr.request?.droppedTools;
+  const droppedCount = droppedTools?.length ?? tr.request?.droppedToolDefs ?? 0;
   return (
     <tr key={tr.requestId} style={{ borderBottom: '1px solid var(--divider)' }}>
       <td style={{ ...DETAIL_TD_CENTER, boxShadow: 'inset 2px 0 0 var(--divider)' }}>#{tr.requestNumber}</td>
@@ -66,6 +69,15 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
             style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
           >
             ⊘{tr.execution.structuralSkips?.length}
+          </span>
+        )}
+        {droppedCount > 0 && (
+          <span
+            title={droppedToolsTraceTip(droppedCount, droppedTools, t)}
+            aria-label={t('sessions.droppedTools')}
+            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
+          >
+            <Wrench size={10} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />−{droppedCount}
           </span>
         )}
       </td>

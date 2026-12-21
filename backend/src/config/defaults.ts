@@ -1,5 +1,11 @@
 import type { EffortFallback, ReasoningEffort } from '../types/router.js';
-import type { IngressProxyRule, InterceptPosture, MihomoCustomRule } from './types.js';
+import type {
+  IngressForwardTcpMode,
+  IngressForwardUdpMode,
+  IngressProxyRule,
+  InterceptPosture,
+  MihomoCustomRule,
+} from './types.js';
 
 /**
  * Single source of truth for magic defaults that previously lived as
@@ -132,6 +138,19 @@ export const DEFAULT_QUOTA_PROBE_INTERVAL_MS = 30_000;
 export const DEFAULT_INGRESS_PROXY_PORT = 4555;
 
 /**
+ * Loopback SOCKS5 listener port when `ingressProxy.socksPort` is unset. The
+ * SOCKS5 inlet carries raw TCP CONNECT and SOCKS5 UDP ASSOCIATE into the same
+ * rule table / egress policy as the HTTP ingress: system-proxy mode points the
+ * OS SOCKS proxy at it and TUN capture hands UDP datagrams to it.
+ */
+export const DEFAULT_INGRESS_PROXY_SOCKS_PORT = 4556;
+
+/** Raw TCP forwarding policy default: follow the ordered ingress rule table. */
+export const DEFAULT_INGRESS_FORWARD_TCP: IngressForwardTcpMode = 'rules';
+/** UDP forwarding policy default: refuse UDP (QUIC falls back to TCP). */
+export const DEFAULT_INGRESS_FORWARD_UDP: IngressForwardUdpMode = 'reject';
+
+/**
  * Ingress-proxy listen host when `ingressProxy.host` is unset. The inbound
  * proxy has NO credential (ADR-0008 §3), so loopback is not merely the default
  * — it is the ONLY admissible bind (see `assertIngressProxyBindSafety`).
@@ -139,10 +158,13 @@ export const DEFAULT_INGRESS_PROXY_PORT = 4555;
 export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';
 
 /**
- * Fresh-install rule table (ADR-0018, Revision 4): one catch-all — blind-tunnel
- * every host and send it through the outbound proxy policy. Inert until BOTH
- * `ingressProxy.enabled` and `proxy.enabled` are on (the listener ships
- * disabled, so this seed routes nothing by itself).
+ * Fresh-install rule table (ADR-0018, Revision 4; catch-all egress `auto`,
+ * Revision 9): one catch-all — blind-tunnel every host and send it through the
+ * outbound proxy when one is configured, otherwise direct. Inert until
+ * `ingressProxy.enabled` is on (the listener ships disabled, so this seed routes
+ * nothing by itself). `auto` (not `proxy`) because the catch-all is a blanket
+ * default: a missing outbound endpoint must not refuse every unclaimed host with
+ * a 502, while a specific `proxy` row still does exactly that.
  *
  * The seed is PASSTHROUGH, not intercept: interception is decided by the
  * capability set (the hosts a live client-gateway plugin claims, plus rows an
@@ -154,7 +176,7 @@ export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';
  * block.
  */
 export const DEFAULT_INGRESS_PROXY_RULES: IngressProxyRule[] = [
-  { match: '*', ingress: 'passthrough', egress: 'proxy' },
+  { match: '*', ingress: 'passthrough', egress: 'auto' },
 ];
 
 /**
@@ -232,9 +254,10 @@ export const INGRESS_PROXY_MAX_CONNECTIONS_MAX = 8192;
 
 
 /**
- * Mihomo (Clash Meta) mixed-port when `proxy.mihomo.mixedPort` is unset.
- * The gateway's outbound calls use `http://127.0.0.1:<mixedPort>` while
- * `proxy.mode` is `mihomo` (ADR-0022). 7890 is mihomo's own default.
+ * Mihomo (formerly Clash Meta) mixed-port when `proxy.mihomo.mixedPort` is unset.
+ * The gateway's outbound calls dial the loopback mixed-port with the derived
+ * authentication credential while `proxy.mode` is `mihomo` (ADR-0022). 7890 is
+ * mihomo's own default.
  */
 export const DEFAULT_MIHOMO_MIXED_PORT = 7890;
 
@@ -284,7 +307,21 @@ export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
 export const DEFAULT_MIHOMO_TEST_URL = 'https://www.gstatic.com/generate_204';
 
 /**
- * Baseline direct rules shipped with the generated Clash config (ADR-0022):
+ * Leak-safe DNS defaults for the generated proxy core config: encrypted DoH
+ * endpoints addressed by IP literal (no bootstrap hostname lookup), dialed
+ * through the outbound group / TUN upstream proxy. `system` is accepted in an
+ * explicit operator list but is never the default — under TUN the OS resolver
+ * is the plaintext path that leaks.
+ */
+export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
+  'https://1.1.1.1/dns-query',
+  'https://8.8.8.8/dns-query',
+];
+/** Cap on operator-configured upstream resolvers per config. */
+export const MIHOMO_DNS_NAMESERVERS_MAX = 8;
+
+/**
+ * Baseline direct rules shipped with the generated proxy core config (ADR-0022):
  * loopback, RFC1918, CGNAT, link-local and the IPv6 ULA / link-local ranges
  * must never enter the tunnel. They are the only direct defaults the gateway
  * can guarantee without a geo database — `GEOIP`/`GEOSITE` rows need downloaded
@@ -580,6 +617,30 @@ export const INGRESS_PROXY_ABANDONED_TUNNEL_MS = 30_000;
  * is set far above any legitimate exchange (a long LLM stream is minutes) and
  * only ever closes a connection that has already outlived it. */
 export const INGRESS_PROXY_MAX_EXCHANGE_MS = 3_600_000;
+
+/**
+ * Backoff for a FAILED inbound-proxy start whose cause is a busy or refused
+ * bind (ADR-0060 revision 2026-12-19). The early steps cover a port that is
+ * still draining — a watcher restart, a previous gateway releasing its
+ * listeners — and the steady beat then watches for as long as the config says
+ * the proxy should run: the holder may exit at any time (a second OCR
+ * instance, another program), and a bounded budget would give up before it
+ * does. Every beat probes the two ports first and creates nothing while one is
+ * still taken, so an unbounded watch costs two refused binds a minute. A
+ * config-class failure is never retried on a timer: nothing but a save changes
+ * its cause, and the save reconciles.
+ */
+export const INGRESS_PROXY_START_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 30_000];
+export const INGRESS_PROXY_START_RETRY_STEADY_MS = 60_000;
+
+/**
+ * Ceiling on ONE "who is listening on this local port" lookup
+ * (`utils/port-holder.ts`). It spawns PowerShell on Windows and `lsof`
+ * elsewhere, and both are process creations that routinely take seconds on a
+ * cold start — the callers run on boot, stop and start-failure paths, so a
+ * hung tool must never stall them.
+ */
+export const PORT_HOLDER_LOOKUP_TIMEOUT_MS = 10_000;
 
 /** Routing judge timeout when `judge.timeoutMs` is unset. */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;

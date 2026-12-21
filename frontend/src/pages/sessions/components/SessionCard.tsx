@@ -4,7 +4,7 @@ import { decodeRate, formatCost, formatCostCompact, formatSpeed } from '../../..
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { NO_VALUE } from '../constants';
-import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
+import { droppedToolsTip, fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
 import { IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine } from './cells';
@@ -255,15 +255,15 @@ export const SessionCard: React.FC<{
                   </span>
                 </>
               )}
-              {/* Absorbed cache markers explain the cache figures above: the
+              {/* Dropped cache markers explain the cache figures above: the
                   gateway dropped breakpoints this line caches anyway. */}
-              {s.absorbedCacheTurns > 0 && (
+              {s.droppedCacheTurns > 0 && (
                 <span
                   style={{ color: 'var(--accent-amber)' }}
-                  title={t('sessions.cacheAbsorbedTip', { count: s.absorbedCacheTurns })}
+                  title={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
                 >
                   {' · '}
-                  {t('sessions.cacheAbsorbed')} {s.absorbedCacheMarkers}
+                  {t('sessions.cacheDropped')} {s.droppedCacheMarkers}
                 </span>
               )}
               {s.degradedToolResultTurns > 0 && (
@@ -273,6 +273,24 @@ export const SessionCard: React.FC<{
                 >
                   {' · '}
                   {t('sessions.toolResultDegraded')} {s.degradedToolResultParts}
+                </span>
+              )}
+              {s.droppedToolTurns > 0 && (
+                <span
+                  style={{ color: 'var(--accent-amber)' }}
+                  title={droppedToolsTip(s, t)}
+                >
+                  {' · '}
+                  {t('sessions.droppedTools')} {s.droppedToolDefs}
+                </span>
+              )}
+              {s.strippedSignatureTurns > 0 && (
+                <span
+                  style={{ color: 'var(--accent-amber)' }}
+                  title={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
+                >
+                  {' · '}
+                  {t('sessions.signatureStripped')} {s.strippedSignatures}
                 </span>
               )}
             </>

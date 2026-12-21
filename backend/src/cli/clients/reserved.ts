@@ -27,6 +27,7 @@ export const CORE_ADAPTER_IDS = {
   omp: true,
   grok: true,
   kimi: true,
+  zcode: true,
   openclaw: true,
   workbuddy: true,
   cline: true,

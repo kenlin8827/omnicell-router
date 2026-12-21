@@ -58,9 +58,32 @@ describe('plugin Chat boundary degradation', () => {
 
   test('a prompt-bearing feature the Chat contract cannot carry still fails visibly', () => {
     const ir = request({
-      tools: [{ type: 'custom', name: 'apply_patch', description: 'patch', format: { type: 'text' } }],
+      input: [
+        { type: 'reasoning', id: 'rs_1', text: 'think', signature: 'sig' },
+        { type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      ],
     });
-    expect(() => irToChatRequest(toPluginChatRequest(ir), 'upstream')).toThrow(/custom tools/);
+    expect(() => irToChatRequest(toPluginChatRequest(ir), 'upstream')).toThrow(/signed or encrypted reasoning/i);
+  });
+
+  test('drops builtin and custom tool definitions the Chat contract cannot carry while keeping function tools', () => {
+    const fnTool = {
+      type: 'function' as const,
+      function: { name: 'exec_command', parameters: { type: 'object', properties: {} } },
+    };
+    const customTool = { type: 'custom' as const, name: 'apply_patch', format: { type: 'text' as const } };
+    const builtinTool = { type: 'builtin' as const, kind: 'web_search' };
+    const ir = request({
+      tools: [fnTool, customTool, builtinTool],
+      toolChoice: { type: 'required' },
+    });
+
+    const normalized = toPluginChatRequest(ir);
+    expect(normalized.tools).toEqual([fnTool]);
+    expect(normalized.toolChoice).toEqual({ type: 'required' });
+    expect(() => irToChatRequest(normalized, 'upstream', { carrierExtensions: false })).not.toThrow();
+    // Canonical capture/history keeps every definition.
+    expect(ir.tools).toEqual([fnTool, customTool, builtinTool]);
   });
 
   test('the reported qoder reasoning-summary request no longer fails', () => {
@@ -146,6 +169,49 @@ describe('plugin Chat boundary degradation', () => {
     // skip lands on the chat wire. Note the failed tool result is NOT what moves
     // it: Responses and Chat both re-encode it in band (ADR-0054 §1).
     expect(pickDialWire(['anthropic-messages', 'openai-chat'], undefined, ir)).toBe('openai-chat');
+  });
+
+  test('createPluginProvider drops builtin/custom tool definitions before calling the plugin', async () => {
+    const sent: { tools?: unknown; tool_choice?: unknown }[] = [];
+    const plugin = {
+      createProvider: () => ({
+        name: 'probe',
+        async createCompletion(payload: { tools?: unknown; tool_choice?: unknown }) {
+          sent.push(payload);
+          return {
+            id: 'chatcmpl-1', object: 'chat.completion', created: 0, model: 'upstream',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          };
+        },
+      }),
+    } as unknown as ModelServicePlugin;
+    const fnTool = {
+      type: 'function' as const,
+      function: { name: 'exec_command', parameters: { type: 'object', properties: {} } },
+    };
+    const ir = request({
+      tools: [
+        fnTool,
+        { type: 'custom', name: 'apply_patch', format: { type: 'text' } },
+        { type: 'builtin', kind: 'web_search' },
+      ],
+      toolChoice: { type: 'required' },
+    });
+    const provider = createPluginProvider(plugin, { name: 'workbuddy' } as never);
+    const model = { upstreamModel: 'upstream', wire: 'workbuddy', protocol: 'workbuddy' } as unknown as ModelRegistration;
+
+    await provider.createCompletion(ir, model, undefined, undefined, undefined);
+
+    expect(sent).toHaveLength(1);
+    expect(sent[0].tools).toEqual([
+      {
+        type: 'function',
+        function: { name: 'exec_command', parameters: { type: 'object', properties: {} } },
+      },
+    ]);
+    expect(sent[0].tool_choice).toBe('required');
+    expect(ir.tools).toHaveLength(3);
   });
 
   test('a plugin wire honours the operator fold knob, because it can be the only wire with one', async () => {

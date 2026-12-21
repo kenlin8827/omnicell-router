@@ -44,7 +44,7 @@ omnicell-router/
 │   │   ├── cli/                         # CLI entry points, subcommands, client synchronizers
 │   │   ├── compression/                 # Token Saver (rtk, headroom sidecar, caveman prompts)
 │   │   ├── config/                      # YAML config schema, env loader, hot-reloading
-│   │   ├── egress-proxy/                # Outbound Clash core (binary, subscriptions, nodes, PAC)
+│   │   ├── egress-proxy/                # Outbound proxy core (mihomo; binary, subscriptions, nodes, PAC)
 │   │   ├── ingress-proxy/               # Inbound MITM proxy engine & dynamic CA certificate
 │   │   ├── metrics/                     # FinOps cost calculations, token accounting
 │   │   ├── observability/               # Failure events ring buffer & SQLite ledger (ADR-0013)
@@ -75,8 +75,7 @@ omnicell-router/
 │       └── zh-CN/                       # Bilingual Chinese ADR mirrors
 └── scripts/                             # Utility & test automation runners
     ├── test-isolated.ts                 # Multi-process sandbox test runner
-    ├── check-guardrails-matrix.ts       # CI guardrails validation script
-    └── full-system-test.ts              # End-to-end integration test runner
+    └── check-guardrails-matrix.ts       # CI guardrails validation script
 ```
 
 ---
@@ -317,10 +316,6 @@ All architectural decisions are codified under `docs/adr/`:
 - **Frontend Build Validation**:
   ```bash
   bun run build:frontend
-  ```
-- **Full System Integration Test**:
-  ```bash
-  bun run test:system
   ```
 
 ---

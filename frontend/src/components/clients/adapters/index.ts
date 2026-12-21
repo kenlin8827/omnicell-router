@@ -8,6 +8,7 @@ import './omp';
 import './workbuddy';
 import './codex';
 import './grok';
+import './zcode';
 import './modelList';
 
 export {

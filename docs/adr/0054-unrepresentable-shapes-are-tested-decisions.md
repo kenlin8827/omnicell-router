@@ -2,7 +2,7 @@
 
 - Status: Accepted (implemented)
 - Date: 2026-12
-- Related: ADR-0033 (vendor-neutral canonical IR), ADR-0051 (mid-conversation system instructions), ADR-0052 (declared cache breakpoints on Responses), ADR-0053 (breakpoints absorbed by an implicitly-caching carrier), ADR-0050 (Responses compaction fidelity), `docs/design/protocol-matrix.md` §2/§4/§5/§8
+- Related: ADR-0033 (vendor-neutral canonical IR), ADR-0051 (mid-conversation system instructions), ADR-0052 (declared cache breakpoints on Responses), ADR-0053 (breakpoints dropped by an implicitly-caching carrier), ADR-0050 (Responses compaction fidelity), `docs/design/protocol-matrix.md` §2/§4/§5/§8
 
 ## §0 Scope
 
@@ -12,7 +12,7 @@ This record decides what happens to the SECOND outcome — it becomes a committe
 tested, owned decision instead of a sentence in prose that nobody re-reads. The
 record does not decide which shapes should become portable: each of those is its
 own decision (ADR-0051 §7 turns the Responses mid-conversation slot on; ADR-0053
-absorbs breakpoints on an implicitly-caching carrier). It changes no encoder, adds
+drops breakpoints on an implicitly-caching carrier). It changes no encoder, adds
 no client-visible field, and does not weaken a single gate.
 
 ## §1 The defect: a refusal with no owner
@@ -196,7 +196,7 @@ promises, and it must be argued in a record rather than noticed in a diff.
 ## §6 What this does NOT decide
 
 - Which refused shapes become portable. ADR-0051 §7 (Responses mid system) and
-  ADR-0053 (absorbed breakpoints) have landed, `tool_result_error` was retired by
+  ADR-0053 (dropped breakpoints) have landed, `tool_result_error` was retired by
   the §1 amendment above, and non-text `tool_result` parts degrade in band for
   every ingress protocol by the §4 amendment. `audio_part` stays REFUSED (status `permanent`, model scope), and
   that is the decided answer rather than a waiting room: Chat Completions carries

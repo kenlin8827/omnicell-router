@@ -5,7 +5,10 @@ import {
   buildSessionForest,
   buildSwitchTimeline,
   commonProviderOf,
+  droppedToolsTip,
+  droppedToolsTraceTip,
   fixedPrefixAdvisory,
+  formatDroppedTools,
   fmtStallRatio,
   groupByTurn,
   modelFullRef,
@@ -216,5 +219,47 @@ describe('session metrics', () => {
     expect(commonProviderOf(['p/a', 'p/b', null])).toBe('p');
     expect(commonProviderOf(['p/a', 'q/b'])).toBeNull();
     expect(commonProviderOf([])).toBeNull();
+  });
+
+  it('formats dropped tools and builds session and per-request tooltips', () => {
+    expect(formatDroppedTools(undefined)).toBe('');
+    expect(
+      formatDroppedTools([
+        { type: 'custom', name: 'apply_patch' },
+        { type: 'builtin', name: 'web_search', count: 2 },
+        { type: 'builtin', name: 'web_search', count: 1 },
+      ]),
+    ).toBe('apply_patch (custom) · web_search (builtin) ×2 · web_search (builtin)');
+
+    const tooltip = droppedToolsTip(
+      {
+        droppedToolTurns: 2,
+        droppedToolDefs: 3,
+        droppedTools: [
+          { type: 'builtin', name: 'web_search', count: 2 },
+          { type: 'custom', name: 'apply_patch', count: 1 },
+        ],
+      } as SessionRecord,
+      (key, params) => `${key}:${params?.count ?? ''}:${params?.defs ?? ''}`,
+    );
+    expect(tooltip.split('\n')).toEqual([
+      'sessions.droppedToolsTip:2:3',
+      'web_search (builtin) ×2 · apply_patch (custom)',
+    ]);
+
+    const legacyTip = droppedToolsTip(
+      { droppedToolTurns: 1, droppedToolDefs: 1, droppedTools: [] } as unknown as SessionRecord,
+      (key, params) => `${key}:${params?.count ?? ''}:${params?.defs ?? ''}`,
+    );
+    expect(legacyTip).toBe('sessions.droppedToolsTip:1:1');
+
+    const traceTip = droppedToolsTraceTip(2, [
+      { type: 'custom', name: 'apply_patch' },
+      { type: 'builtin', name: 'web_search' },
+    ], (key, params) => `${key}:${params?.defs ?? ''}`);
+    expect(traceTip.split('\n')).toEqual([
+      'sessions.droppedToolsTraceTip:2',
+      'apply_patch (custom) · web_search (builtin)',
+    ]);
   });
 });

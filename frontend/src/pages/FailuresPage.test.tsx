@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 /**
  * The Failures page has two behaviours the ledger alone cannot express, and
@@ -60,13 +60,12 @@ const EVENT = {
   sessionId: 'sess-abc',
 };
 
-/** The model id appears twice (aggregation card + table row) — the row cell is
- *  the one that lives inside a <td>. */
+function openEvents() {
+  fireEvent.click(screen.getByRole('tab', { name: 'Failure Events' }));
+}
+
 async function modelCell(): Promise<HTMLElement> {
-  const hits = await screen.findAllByText('openai/gpt-5');
-  const cell = hits.find((el) => el.closest('td'));
-  if (!cell) throw new Error('model cell not found');
-  return cell;
+  return within(screen.getByRole('tabpanel', { name: 'Failure Events' })).findByText(EVENT.model);
 }
 
 function renderPage() {
@@ -90,8 +89,55 @@ describe('Failures page — row reading', () => {
     deleteFailureEvent.mockResolvedValue({ removed: 1 });
   });
 
+  it('opens the overview by default and drills into an exact pair without resetting shared filters', async () => {
+    getFailureEvents.mockResolvedValue({ events: [
+      EVENT,
+      { ...EVENT, id: 'ev-2', sessionId: 'sess-other', message: 'second message' },
+      { ...EVENT, id: 'ev-3', keyHashPrefix: 'abc123def4567', message: 'different credential' },
+      { ...EVENT, id: 'ev-4', provider: 'other-provider', message: 'different provider' },
+    ] });
+    renderPage();
+    const overviewTab = screen.getByRole('tab', { name: 'Failure Overview', selected: true });
+    const overview = screen.getByRole('tabpanel', { name: 'Failure Overview' });
+    expect(screen.queryByRole('table')).toBeNull();
+    await within(overview).findByText('16 failed calls');
+
+    const search = screen.getByRole<HTMLInputElement>('textbox');
+    fireEvent.change(search, { target: { value: 'sess-abc' } });
+    const exactPair = within(overview).getAllByRole('button', { name: /#abc123def456 / })[0]!;
+    fireEvent.click(exactPair);
+    expect(screen.getByRole('tab', { name: 'Failure Events', selected: true })).toBe(document.activeElement);
+    const ledger = screen.getByRole('tabpanel', { name: 'Failure Events' });
+    expect(search.value).toBe('sess-abc');
+    expect(within(ledger).getByText(LONG_MESSAGE)).toBeTruthy();
+    expect(within(ledger).queryByText('second message')).toBeNull();
+    expect(within(ledger).queryByText('different credential')).toBeNull();
+    expect(within(ledger).queryByText('different provider')).toBeNull();
+
+    fireEvent.click(overviewTab);
+    expect(within(overview).getAllByRole('button', { name: /failed calls/ })).toHaveLength(3);
+    openEvents();
+    const reopenedLedger = screen.getByRole('tabpanel', { name: 'Failure Events' });
+    fireEvent.click(within(reopenedLedger).getByRole('button', { name: /Clear filter/ }));
+    expect(within(reopenedLedger).getByText('different credential')).toBeTruthy();
+    expect(within(reopenedLedger).getByText('different provider')).toBeTruthy();
+    expect(within(reopenedLedger).queryByText('second message')).toBeNull();
+    expect(search.value).toBe('sess-abc');
+  });
+
+  it('switches tabs with the keyboard', () => {
+    renderPage();
+    const overview = screen.getByRole('tab', { name: 'Failure Overview', selected: true });
+    fireEvent.keyDown(overview, { key: 'ArrowRight' });
+    const events = screen.getByRole('tab', { name: 'Failure Events', selected: true });
+    expect(document.activeElement).toBe(events);
+    fireEvent.keyDown(events, { key: 'Home' });
+    expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Failure Overview', selected: true }));
+  });
+
   it('renders the coalesced ×N inside the time column, next to the stamp', async () => {
     renderPage();
+    openEvents();
     const count = await screen.findByText('×8');
     // Same cell as the time stamp, and both inside one flex line: the count is
     // a sibling of the stamp, never painted over the neighbouring badge.
@@ -106,6 +152,7 @@ describe('Failures page — row reading', () => {
 
   it('opens the detail drawer with the full message and every ledger field', async () => {
     renderPage();
+    openEvents();
     fireEvent.click(await modelCell());
 
     const drawer = await waitFor(() => {
@@ -136,6 +183,7 @@ describe('Failures page — row reading', () => {
 
   it('the pinned action cell opens the drawer without firing delete', async () => {
     renderPage();
+    openEvents();
     const row = (await modelCell()).closest('tr') as HTMLElement;
     const buttons = row.querySelectorAll('button');
     // view / copy / delete, in that order, inside the one pinned cell.

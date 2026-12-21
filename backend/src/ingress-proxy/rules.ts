@@ -1,6 +1,7 @@
 import { globMatch } from '../utils/glob.js';
 import { DEFAULT_INGRESS_PROXY_INTERCEPT } from '../config/defaults.js';
 import type { ClaimEgressSource } from '../plugins/gateways.js';
+import type { PluginDeclaredIngress } from '../plugins/types.js';
 import type { IngressProxyRule, InterceptPosture, RuleEgress, RuleExit, RuleIngress } from '../config/types.js';
 
 /**
@@ -13,10 +14,11 @@ import type { IngressProxyRule, InterceptPosture, RuleEgress, RuleExit, RuleIngr
  *               the default posture for hosts nothing claims) / `passthrough`
  *               (blind tunnel) / `reject` (403 on admission);
  *   `egress`  — `direct` (straight out of the machine) / `proxy` (through the
- *               outbound proxy, `config.proxy`).
+ *               outbound proxy, `config.proxy`) / `auto` (through the outbound
+ *               proxy when one is available, otherwise direct — Revision 9).
  *
  * A `reject` row never sends bytes anywhere, so its `egress` MUST be `direct`
- * (reject + egress proxy is invalid; `lintRules` flags it).
+ * (reject + any other egress is invalid; `lintRules` flags it).
  *
  * Invariants no rule can override:
  *   - loopback targets are passthrough + direct (cycle safety + local dev);
@@ -24,7 +26,11 @@ import type { IngressProxyRule, InterceptPosture, RuleEgress, RuleExit, RuleIngr
  *     only when a SPECIFIC row says so, when a live client-gateway plugin
  *     CLAIMS it, or when the operator opts into the audit posture
  *     (`intercept: 'all'`). Everything else is a blind tunnel carrying the
- *     catch-all row's `egress` — so an EMPTY table decrypts nothing.
+ *     catch-all row's `egress` — so an EMPTY table decrypts nothing. A claim
+ *     is a permission to read, not a requirement (Revision 7): the claiming
+ *     package itself may answer `passthrough` for a host it claims (nothing to
+ *     read under its live config), and then the host is blind-tunneled like
+ *     any other unclaimed host.
  *
  * SCOPE: traffic this gateway proxies or relays for a client. The gateway's own
  * upstream calls keep their provider/model-scoped `proxy:` policy
@@ -39,7 +45,7 @@ import type { IngressProxyRule, InterceptPosture, RuleEgress, RuleExit, RuleIngr
 
 export const RULE_INGRESSES: readonly RuleIngress[] = ['intercept', 'passthrough', 'reject'];
 
-export const RULE_EGRESSES: readonly RuleEgress[] = ['direct', 'proxy'];
+export const RULE_EGRESSES: readonly RuleEgress[] = ['direct', 'proxy', 'auto'];
 
 /** The interception-posture vocabulary (ADR-0018 Revision 4), as RUNTIME data
  *  so the console's mirror is parity-checked instead of drifting silently. */
@@ -50,7 +56,7 @@ export const INTERCEPT_POSTURES: readonly InterceptPosture[] = ['claims', 'all']
  *
  * A row is valid iff it carries a non-empty `match`, an `ingress` in
  * `RULE_INGRESSES` and an `egress` in `RULE_EGRESSES`, and is not the one
- * invalid combination (`reject` + `egress: 'proxy'`). Anything else is invalid —
+ * invalid combination (`reject` + any egress other than `direct`). Anything else is invalid —
  * including a row written in a spelling this vocabulary does not have: there is
  * ONE spelling, and a row that does not parse is reported (position-preserving,
  * `lintRules` `invalid-rule`) rather than quietly reinterpreted, because
@@ -98,7 +104,9 @@ const INVALID_RULE: IngressProxyRule = { match: '', ingress: 'intercept', egress
 
 /** The full decision for one host — the ledger note and the console preview read this. */
 export interface RuleDecision {
-  /** The EXIT: `direct` / `proxy` / `reject` — where the bytes go. */
+  /** The EXIT: `direct` / `proxy` / `auto` / `reject` — where the bytes go.
+   *  `auto` is the declared intent; the dial resolves it against the live
+   *  outbound endpoint (`resolveDialEgressFrom`). */
   action: RuleExit;
   /** Intercept (false) or blind tunnel (true). */
   tunnel: boolean;
@@ -109,7 +117,11 @@ export interface RuleDecision {
    * - `rule`     → a row decided the ingress axis (a SPECIFIC row always does;
    *                the catch-all row does when it is `reject`);
    * - `claim`    → no specific row, but a live client-gateway plugin claims the
-   *                host, so it is decrypted (ADR-0018 Revision 4);
+   *                host (ADR-0018 Revision 4). Decrypted unless the claiming
+   *                package itself answered `passthrough` for this host
+   *                (Revision 7: `tunnel: true` + `reason: 'claim'` then means
+   *                "claimed, but the plugin declared it needs no decryption" —
+   *                e.g. no model mapping / its intercept switch is off);
    * - `fallback` → nothing decided the decrypt axis: the connection is tunneled
    *                unless the audit posture (`intercept: 'all'`) is on.
    */
@@ -156,6 +168,22 @@ export interface ResolveOptions {
    * not permission to reach it) and loopback (cycle safety).
    */
   claimEgress?: (host: string) => { action: RuleEgress; source: ClaimEgressSource } | undefined;
+  /**
+   * Ask the claim of a host whether it NEEDS the decrypted traffic
+   * (`claimIngressFor()` — ADR-0018 Revision 7). The mirror of `claimEgress`:
+   * a claim says a package MAY read the host; this says whether, under its live
+   * config, it actually does.
+   *
+   * `'passthrough'` blind-tunnels a CLAIMED host instead of decrypting it; the
+   * egress half is untouched (the claim still owns where the bytes exit).
+   * Absent callback, `undefined`, `'intercept'`, or a host nobody claims keeps
+   * the historical default (a claim decrypts). Consulted ONLY on the claim path
+   * — a specific row still owns the ingress axis in both directions, and the
+   * `intercept: 'all'` audit posture does not override an explicit
+   * `'passthrough'` (an explicit statement about this host beats a blanket
+   * default).
+   */
+  claimIngress?: (host: string) => PluginDeclaredIngress | undefined;
 }
 
 /** Case-insensitive membership: plugin manifests are hand-written. */
@@ -176,6 +204,7 @@ export const RULE_WARNING_CODES = [
   'catch-all-intercepts',
   'proxy-rule-without-proxy',
   'claim-owns-egress',
+  'claim-ingress-blinded',
   'claim-proxy-without-proxy',
 ] as const;
 
@@ -212,8 +241,11 @@ export function normalizeRules(raw: unknown): IngressProxyRule[] {
  *   3. a SPECIFIC matching row → that row's `ingress` verbatim; the `egress` is
  *                               the claim's when a gateway spoke for this host
  *                               and the table's otherwise
- *   4. the host is CLAIMED    → decrypted, on the claim's egress when it made
- *                               one, otherwise the catch-all's
+ *   4. the host is CLAIMED    → decrypted (ADR-0018 Revision 4) UNLESS the
+ *                               claim answers `'passthrough'` for this host
+ *                               (Revision 7), in which case it is blind-tunneled
+ *                               like any other host; on the claim's egress when
+ *                               it made one, otherwise the catch-all's
  *   5. `intercept: 'all'`     → the catch-all's `egress`, decrypted (audit)
  *   6. otherwise              → the catch-all's `egress`, blind tunnel
  *
@@ -267,9 +299,17 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
   // bytes go (an absent catch-all means the historical `direct`).
   const egress = catchAll?.rule.egress ?? 'direct';
   if (isClaimedHost(options?.claimed, h)) {
+    // Revision 7: the claim answers the INGRESS axis too. A package whose live
+    // config leaves nothing to read on this host (its intercept switch off, no
+    // model mapping, no monitoring target) answers `'passthrough'`, so the
+    // connection is blind-tunneled instead of minting a certificate and
+    // decrypting bytes nobody consumes. The EGRESS half is unaffected — the
+    // claim still routes the tunnel where it declared. Any other answer
+    // (absent hook, `undefined`, `'intercept'`) keeps the historical decrypt.
+    const tunnel = options?.claimIngress?.(h.toLowerCase()) === 'passthrough';
     return claim
-      ? { action: claim.action, tunnel: false, reason: 'claim', egressClaim: claim.source }
-      : { action: egress, tunnel: false, reason: 'claim' };
+      ? { action: claim.action, tunnel, reason: 'claim', egressClaim: claim.source }
+      : { action: egress, tunnel, reason: 'claim' };
   }
   if ((options?.intercept ?? DEFAULT_INGRESS_PROXY_INTERCEPT) === 'all') {
     return { action: egress, tunnel: false, reason: 'fallback' };
@@ -283,7 +323,8 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
  *
  * `proxyEnabled` is `config.proxy.enabled`: an `egress: 'proxy'` row on a
  * disabled outbound proxy is REFUSED at dial time (502, `resolveDialEgress`), so
- * the table would otherwise display a lie.
+ * the table would otherwise display a lie. An `egress: 'auto'` row never warns
+ * here: no outbound proxy is a valid state for it (it dials direct).
  *
  * `intercept` is the live posture (ADR-0018 Revision 4): a catch-all
  * `ingress: intercept` only DOES something when the posture is `'all'`. Under
@@ -298,16 +339,27 @@ export function resolveHost(host: string, rules?: IngressProxyRule[], options?: 
  * be told. Absent (boot, before any plugin loads) simply means no opinion is
  * knowable yet, which is why it is a parameter and not something the
  * function reads.
+ *
+ * `claimedHosts` is the exact claim set. On the ingress axis a SPECIFIC row
+ * still owns the decision over a claim (Revision 4); when that row is
+ * `passthrough` it blinds the claiming gateway, so `claim-ingress-blinded`
+ * names the host(s) instead of leaving the operator to discover a red cell in
+ * the claims dialog. A claim that only declares itself (no egress opinion) is
+ * still in this set — the two axes are independent. Absent (boot) is silence,
+ * same as `claimedEgress`.
  */
 export function lintRules(
   raw: unknown,
   proxyEnabled: boolean,
   intercept: InterceptPosture = DEFAULT_INGRESS_PROXY_INTERCEPT,
   claimedEgress?: ReadonlyMap<string, RuleEgress>,
+  claimedHosts?: ReadonlySet<string>,
 ): RuleWarning[] {
   const entries = Array.isArray(raw) ? raw : [];
   const warnings: RuleWarning[] = [];
   const seen = new Set<string>();
+  const priorSpecificMatches: string[] = [];
+  const matchedEarlier = (host: string): boolean => priorSpecificMatches.some((p) => globMatch(p, host));
   let catchAllAt = -1;
   let catchAllIngress: RuleIngress | undefined;
   entries.forEach((entry, ruleIndex) => {
@@ -318,8 +370,8 @@ export function lintRules(
     const rule = parseRule(raw as never);
     if (!rule) {
       const e = (entry ?? {}) as Record<string, unknown>;
-      if (e.ingress === 'reject' && e.egress === 'proxy') {
-        warnings.push({ code: 'invalid-rule', ruleIndex, detail: 'reject with egress proxy' });
+      if (e.ingress === 'reject' && e.egress !== 'direct') {
+        warnings.push({ code: 'invalid-rule', ruleIndex, detail: `reject with egress ${String(e.egress)}` });
       } else {
         const ingressBad = e.ingress !== undefined && !RULE_INGRESSES.includes(e.ingress as RuleIngress);
         const egressBad = e.egress !== undefined && !RULE_EGRESSES.includes(e.egress as RuleEgress);
@@ -336,6 +388,12 @@ export function lintRules(
     }
     const { match, egress } = rule;
     const key = match.toLowerCase();
+    // A row after the catch-all or a duplicate of an earlier match never
+    // decides anything (`resolveHost` stops at the first match), so it cannot
+    // blind a claim or shadow an egress either — only `unreachable-rule` is
+    // true about it. And for a reachable row, any host already matched by an
+    // earlier specific rule never reaches this row (`matchedEarlier`).
+    const reachable = catchAllAt < 0 && !seen.has(key);
     if (catchAllAt >= 0) {
       warnings.push({ code: 'unreachable-rule', ruleIndex, detail: 'after the catch-all rule' });
     } else if (seen.has(key)) {
@@ -349,14 +407,30 @@ export function lintRules(
     if (egress === 'proxy' && !proxyEnabled) {
       warnings.push({ code: 'proxy-rule-without-proxy', ruleIndex, detail: match });
     }
+    // Revision 7 follow-up: a specific `passthrough` row owns the ingress over
+    // a claim (Revision 4), which BLINDS the claiming gateway. The claims
+    // dialog already shows the cell in alert colour; the rule table itself must
+    // say so too, or a broad glob row can silently turn off an installed
+    // gateway. `intercept` rows are not reported: forcing decryption over a
+    // plugin's "nothing to read" answer is an explicit audit pin, not a blind.
+    if (reachable && match !== '*' && rule.ingress === 'passthrough' && claimedHosts?.size) {
+      const blinded = [...claimedHosts].filter((host) => host !== '*' && globMatch(match, host) && !matchedEarlier(host));
+      if (blinded.length > 0) {
+        warnings.push({
+          code: 'claim-ingress-blinded',
+          ruleIndex,
+          detail: `passthrough blinds ${blinded[0]}${blinded.length > 1 ? `, +${blinded.length - 1} more` : ''}`,
+        });
+      }
+    }
     // Revision 5 — over a host whose claim speaks about the egress, the ROW's `egress` is
     // never consulted. Only an explicitly typed one is worth reporting (an
     // inherited default claims the operator never made), and never the catch-all:
     // `*` still routes every host nothing claims, so flagging it would bury the
     // rows that are genuinely inert in `detail`. A `reject` row is exempt too:
     // there is no egress to route, so its `egress` is not being shadowed.
-    if (claimedEgress?.size && match !== '*' && rule.ingress !== 'reject' && raw.egress !== undefined) {
-      const shadowed = [...claimedEgress].filter(([host, action]) => action !== egress && globMatch(match, host));
+    if (reachable && claimedEgress?.size && match !== '*' && rule.ingress !== 'reject' && raw.egress !== undefined) {
+      const shadowed = [...claimedEgress].filter(([host, action]) => action !== egress && globMatch(match, host) && !matchedEarlier(host));
       if (shadowed.length > 0) {
         const [host, action] = shadowed[0];
         warnings.push({
@@ -368,6 +442,7 @@ export function lintRules(
         });
       }
     }
+    if (reachable && match !== '*') priorSpecificMatches.push(match);
   });
   if (catchAllAt < 0) warnings.push({ code: 'no-catch-all' });
   else if (catchAllIngress === 'intercept' && intercept === 'claims') {
@@ -408,14 +483,15 @@ export function normalizeRuleTable(raw: unknown): IngressProxyRule[] {
 }
 
 /**
- * The host list handed to the OPERATING SYSTEM proxy settings (`system-proxy.ts`).
+ * The host list handed to the OPERATING SYSTEM proxy settings (`global-proxy.ts`).
  *
  * Only LITERAL direct-egress INTERCEPT rows belong there: the OS bypass list
  * means "do not send this host to the proxy at all", which is exactly an
- * `egress: 'direct'` decision. `proxy` rows must reach the proxy; `reject` rows
- * must reach it too — that is where they are refused — so a rejected host in the
- * bypass list would silently un-block itself. A glob cannot be expressed in
- * either platform's bypass syntax.
+ * `egress: 'direct'` decision. `proxy` rows must reach the proxy; `auto` rows
+ * must reach the ingress so it can resolve against the live endpoint; `reject`
+ * rows must reach it too — that is where they are refused — so a rejected host
+ * in the bypass list would silently un-block itself. A glob cannot be expressed
+ * in either platform's bypass syntax.
  */
 export function osBypassHosts(rules?: IngressProxyRule[]): string[] {
   const out: string[] = [];

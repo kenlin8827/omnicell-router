@@ -355,8 +355,6 @@ export interface RoutingDecision {
   decisionSource?: DecisionSource;
   /** `false` on every request of a turn after its first prompt-start HTTP call. */
   isPrimary?: boolean;
-  /** One id per user prompt turn (`sessionId:turnIndex`). */
-  turnId?: string;
   /** Judge answer when it was present, whether or not it was adopted. */
   priorSignal?: { tier: TierLevel; confidence: number };
   /**
@@ -378,7 +376,6 @@ export interface ExecutionResult {
   modelUsed: string;
   decisionSource?: DecisionSource;
   isPrimary?: boolean;
-  turnId?: string;
   priorSignal?: { tier: TierLevel; confidence: number };
   /**
    * OUTBOUND protocol id of the SERVED attempt (the provider protocol id the
@@ -462,6 +459,13 @@ export interface ExecutionResult {
    * request (undefined when the client named a plain model).
    */
   variantUsed?: string;
+  /**
+   * How many signed/encrypted reasoning items and signed tool calls the chat
+   * surface stripped on the output direction this turn (opaque signature
+   * removed, renderable content kept) — ADR-0033 amendment. Chat inbounds
+   * only; absent when nothing was stripped. Rides `X-OCR-Stripped-Signatures`.
+   */
+  strippedSignatures?: number;
   /**
    * Reasoning-effort observability. `requestedEffort` is the value the
    * client sent (or undefined if the client omitted the field).

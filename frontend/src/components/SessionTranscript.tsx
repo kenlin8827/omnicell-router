@@ -524,8 +524,8 @@ const TranscriptBlock: React.FC<{
             <span style={{ fontWeight: 'var(--font-regular)', color: 'var(--text-dim)' }}> → {upstreamModel}</span>
           )}
         </span>
-        {request.gatewayLatencyMs !== undefined && (
-          <span title={`${request.gatewayLatencyMs} ms`} style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: MONO }}>↳ {fmtLatency(request.gatewayLatencyMs)}</span>
+        {request.clientLatencyMs !== undefined && (
+          <span title={`${request.clientLatencyMs} ms`} style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: MONO }}>↳ {fmtLatency(request.clientLatencyMs)}</span>
         )}
         {request.decisionRequest && (
           <span

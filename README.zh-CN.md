@@ -28,7 +28,7 @@
 2. **忠实协议翻译** —— OpenAI Chat Completions、Anthropic Messages、OpenAI Responses（含 `/compact`）与出站 Google Gemini，全部经由一个厂商无关的规范 IR，并带严格的提示词与缓存完整性闸门。
 3. **故障韧性** —— 七类错误分类、作用域化的熔断器与可编辑规则、保护 KV 缓存的原地重试、同层故障转移、失败台账、入站/出站限流，以及声明式配额探测。
 4. **本地模型运行** —— 以控制台管理为核心的本地运行时：模型市场（Hugging Face + 各引擎官方目录）、校验完整性的下载、GGUF 元数据检查、放置规划、受监管的启动与实时运行监视器；引擎以插件方式注册。
-5. **代理与客户端管理** —— 带单一有序规则表的入站转发/MITM 代理、出站代理（手动 URL 或托管的 Clash/Mihomo 核心），以及 14+ 编程客户端的一键挂接，外加由插件提供的 Cursor、Qoder、JetBrains、Antigravity 与 OpenCode 代理模式挂接。
+5. **代理与客户端管理** —— 带单一有序规则表的入站转发/MITM 代理、出站代理（手动 URL 或托管的代理内核），以及 14+ 编程客户端的一键挂接，外加由插件提供的 Cursor、Qoder、JetBrains、Antigravity 与 OpenCode 代理模式挂接。
 6. **全链路观测与运维** —— 链路追踪、会话、对话快照、带重放能力的请求抓取、聊天 Playground、Harness 制品管理（跨 18 个运行时的技能 / MCP 服务器 / 插件）、环境、插件与版本化 YAML 配置。
 
 插件是**可选的，且从不随应用分发**（ADR-0032）：全新安装没有任何集成，直到你从控制台的**插件市场**按需安装。
@@ -51,7 +51,7 @@
 - **入站协议面** —— `POST /v1/chat/completions`、`POST /v1/messages`（Anthropic）、`POST /v1/responses`、`POST /v1/responses/compact` 与 `POST /v1/systemone`（类型化问题的 “System One” 决策线路）。
 - **出站线路** —— 三种聊天形态协议外加 Google Gemini `generateContent`；每一跳都是 `客户端协议 → 规范 IR → 供应商协议`，流式与缓冲一致处理（ADR-0033；见 [docs/design/protocol-matrix.zh-CN.md](docs/design/protocol-matrix.zh-CN.md)）。
 - **提示词完整性** —— system/developer 块合并（永不覆盖）、工具定义 / tool choice / 历史完整转换、对话中段的指令保持原位置（ADR-0051）、无法表达的参数以 `400 unsupported_parameter` 拒绝而非静默丢弃。
-- **缓存完整性** —— 各载体的缓存 token 映射、客户端缓存断点按原位置翻译或拒绝或显式吸收并记账（ADR-0052 / ADR-0053），对通用 OpenAI 兼容上游剥离外来标记。
+- **缓存完整性** —— 各载体的缓存 token 映射、客户端缓存断点按原位置翻译或拒绝或显式丢弃并记账（ADR-0052 / ADR-0053），对通用 OpenAI 兼容上游剥离外来标记。
 - **保真与恢复** —— 按方向的流式/缓冲姿态、带残留泄漏头的作用域化工具调用标记恢复（ADR-0034）、Responses 压缩透传与回读（ADR-0050），以及客户端中断向上游传播并取消拨号且不污染记账（ADR-0057）。
 - **模型目录协议面** —— `GET /v1/models`、`GET /v1/models/:model`、`GET /v1/catalog.json`（models.dev 形状，包含虚拟模型）。
 
@@ -88,15 +88,17 @@
 - **入站代理**（`/proxy/ingress`）—— 可对选定主机进行 MITM 的 HTTP/HTTPS 转发代理。单一有序首匹配规则表，每行皆为 `{ match, ingress, egress }`：`ingress` 为 `intercept`（解密）、`passthrough`（盲隧道）或 `reject`（403）；`egress` 为 `direct` 或 `proxy`（ADR-0018）。拦截按主机决定：显式 `intercept` 行、活跃 `client-gateway` 插件声明，或审计姿态 `intercept: all`。
   - CA 生命周期：生成/导出 MITM CA、检查并安装信任到操作系统/浏览器/IDE 信任库，附配置向导。
   - 传输保真：h1/h2 再发起、升级/WebSocket 帧计数、不解密观察隧道（SNI/ALPN、字节总量）、TLS 信任可观测性（ADR-0019 / ADR-0020）。
-  - **入站日志**（`/proxy/ingress-log`）—— 带可选正文抓取的逐连接访问日志，可搜索的流量检视、插件流量解码视图、有界内存环与持久化分段。
-  - **系统代理**（`/proxy/system`）—— 操作系统代理指针管理（设置/恢复）与 PAC 端点。
-- **出站代理**（`/proxy/egress`）—— 总开关加 `manual` URL 或 `mihomo` 模式；在 mihomo 模式下网关托管内置 **Clash/Mihomo** 核心 sidecar（`/proxy/clash`）：订阅、手动节点（SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5）、策略组、规则模式、自定义规则、延迟测试、实时日志与连通性诊断。
+  - **入站代理**下的标签页族：**代理设置**（`/proxy/ingress`，默认标签页——规则表、CA 生命周期、传输保真、向导）、**入站日志**（`/proxy/ingress/log`）与**入站主机**（`/proxy/ingress/hosts`）。旧的扁平地址 `/proxy/ingress-log` 与 `/proxy/ingress-hosts` 会重定向到对应标签页。
+  - **入站日志**标签页 —— 带可选正文抓取的逐连接访问日志，可搜索的流量检视、插件流量解码视图、有界内存环与持久化分段。
+  - **入站主机**标签页 —— 按目标主机汇总经过入站代理的全部流量（访问日志 + 被拦截的插件流量）：分类型请求数、错误数、字节量、首次/最后活跃时间，支持主机名搜索（子串/glob）、范围/类型过滤与可排序列。
+  - **全局代理**（`/proxy/global`）——「代理」分组第一项：以「系统代理 / TUN 模式」选择开场。两种模式都进入入站代理规则表；系统代理接管遵循 OS 代理的应用，TUN 经出站核心捕获整机 TCP 流量（带封口回环直连旁路，需管理员 / root 权限），机器无法运行时会给出具体原因，同时提供 PAC 端点。
+- **出站代理**（`/proxy/egress`）—— 总开关加 `manual` URL 或 `mihomo` 模式；在 mihomo 模式下网关托管内置 **代理内核**（mihomo）sidecar：订阅、手动节点（SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5）、策略组、规则模式、自定义规则、延迟测试、实时日志与连通性诊断。选择 `mihomo` 后下方即显示「代理内核面板」（章节地址为 `/proxy/egress/mihomo/<section>`；旧地址 `/proxy/egress/clash/*` 与 `/proxy/clash` 重定向至此）。
 - **代理模式（Proxy Patterns）**（`/proxy/egress-patterns`）—— 按供应商/模型作用域的包含/排除 glob，决定哪些上游调用走网络出站代理。
 - **GitHub 镜像**（ADR-0048）—— 有序 `github.mirrors` 列表，用于匿名 GitHub 读取/克隆，在设置页配置并带探测操作。
 
 ### 7. 客户端中心与 CLI 挂接
 
-- **核心客户端挂接** —— Claude Code、Codex / ChatGPT、OpenCode、Pi、Oh My Pi、DeepSeek Harness、Hermes Agent、Grok Build CLI、Kimi Code CLI、OpenClaw、WorkBuddy、Cline、Visual Studio Code、BrowserKitten。
+- **核心客户端挂接** —— Claude Code、Codex / ChatGPT、OpenCode、Pi、Oh My Pi、DeepSeek Harness、Hermes Agent、Grok Build CLI、Kimi Code、OpenClaw、WorkBuddy、Cline、Visual Studio Code、BrowserKitten。
 - **插件客户端挂接** —— `cursor-proxy`、`qoder-proxy`、`jetbrains-proxy`、`antigravity-proxy` 以及 OpenCode 代理模式（`opencode-gateway`）随各自网关插件提供；从插件市场安装后即出现在列表中。
 - **客户端中心页**（`/clients`）—— 一键 setup / teardown、按槽位分配 `agentModels` 与**智能分配（Smart Assign）**、跟随目录同步、实时挂接状态、版本事实与按需更新检查（ADR-0047）、环境提示，以及手动客户端配置片段。
 - **启动器** —— 挂接包可发布 `ocr <verb>` 启动命令（如 `ocr cursor`、`ocr cursor-agent`、`ocr qoder`、`ocr qoder-cli`、`ocr antigravity`）；CLI 帮助由已安装挂接动态生成。
@@ -131,7 +133,7 @@
 
 ### 11. 控制台、环境与运维
 
-- **Web 控制台**（`/admin/`）—— 分组导航：概览、路由（分层策略、路由经验、自动路由、模型组合）、接入（API Key、Playground、客户端中心）、上游（模型供应商、模型、目录来源、代理模式、Token Saver）、本地模型（运行模型、本地模型、模型市场、推理引擎、本地设置、运行监视器）、代理（入站代理、入站日志、出站代理、Clash 面板、系统代理）、安全（熔断器、熔断规则）、观测（会话、用量、配额、限流、失败、请求抓取、网关日志）、Harness（插件、技能、MCP、MCP Debug）、系统（环境、配置、插件、原始 YAML）。可选控制台登录（`webAuth`，非回环绑定强制）与多语言界面。
+- **Web 控制台**（`/admin/`）—— 分组导航：概览、路由（分层策略、路由经验、自动路由、模型组合）、接入（API Key、Playground、客户端中心）、上游（模型供应商、模型、目录来源、代理模式、Token Saver）、本地模型（运行模型、本地模型、模型市场、推理引擎、本地设置、运行监视器）、代理（全局代理、入站代理、出站代理、代理内核面板）、安全（熔断器、熔断规则）、观测（会话、用量、配额、限流、失败、请求抓取、网关日志）、Harness（插件、技能、MCP、MCP Debug）、系统（环境、配置、插件、原始 YAML）。可选控制台登录（`webAuth`，非回环绑定强制）与多语言界面。
 - **API Key** —— 面向客户端的密钥，含启用/过期、模型访问策略、按密钥限流，以及查看/复制管理。
 - **供应商与模型** —— `<ocrHome>/providers.json` 是唯一的供应商定义真相（ADR-0010），含多凭据管理（轮转顺序、权重、禁用、限额）、OpenCode 凭据/目录同步、`.jsonc` 导入、实时供应商测试、模型注册/变体/组合，以及**目录来源**（内置 OpenCode models.dev 形状目录、OpenRouter、models.dev、自定义源、锁定模型与覆盖项）。
 - **环境**（ADR-0007）—— `~/.omnicell-router/envs/` 下的书集（默认环境与沙箱测试环境）、指针式选择、受控重启切换、带守卫的导出/导入归档（`.orc_env.zip`，默认脱敏）、基于回收站的删除。
@@ -165,7 +167,7 @@
         └────────────────────────────────────┬─────────────────────────────────────┘
                                              ▼
    供应商：Chat / Anthropic / Responses / Gemini · 插件 model-service ·
-          本地引擎运行 (`local/<name>`) —— 经直连或出站代理（URL / Clash）
+          本地引擎运行 (`local/<name>`) —— 经直连或出站代理（URL / 代理内核）
 ```
 
 决策记录位于 [docs/adr/README.md](docs/adr/README.md)；开发者内部细节见 [DEVELOPMENT.zh-CN.md](DEVELOPMENT.zh-CN.md)。
@@ -252,7 +254,7 @@ ocr setup omp             # Oh My Pi
 ocr setup dsh             # DeepSeek Harness
 ocr setup hermes          # Hermes Agent
 ocr setup grok            # Grok Build CLI
-ocr setup kimi            # Kimi Code CLI
+ocr setup kimi            # Kimi Code
 ocr setup openclaw        # OpenClaw
 ocr setup workbuddy       # WorkBuddy
 ocr setup cline           # Cline
@@ -371,7 +373,7 @@ for await (const chunk of stream) {
 
 每个经代理的响应都携带诊断头，包括：
 
-`X-OCR-Request-ID`（网关自有 id）、`X-OCR-Tier`、`X-OCR-Routing-Source`、`X-OCR-Model`、`X-OCR-Protocol`、`X-OCR-Variant`、`X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`、`X-OCR-Failover` / `-Attempts` / `-Path`、`X-OCR-In-Place-Retries`、`X-OCR-Breaker-State`、`X-OCR-Session-ID` / `-Lookup` / `-Ratchet`、`X-OCR-Latency-MS`、`X-OCR-TTFT-MS`、`X-OCR-Gen-MS`、`X-OCR-Upstream-Stream`、`X-OCR-Recovered-Tool-Calls`、`X-OCR-Tool-Markup-Leak`、`X-OCR-Systemone-Upstream`。
+`X-OCR-Request-ID`（网关自有 id）、`X-OCR-Tier`、`X-OCR-Routing-Source`、`X-OCR-Model`、`X-OCR-Protocol`、`X-OCR-Variant`、`X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`、`X-OCR-Failover` / `-Attempts` / `-Path`、`X-OCR-In-Place-Retries`、`X-OCR-Breaker-State`、`X-OCR-Session-ID` / `-Lookup` / `-Ratchet`、`X-OCR-Latency-MS`、`X-OCR-TTFT-MS`、`X-OCR-Gen-MS`、`X-OCR-Upstream-Stream`、`X-OCR-Recovered-Tool-Calls`、`X-OCR-Tool-Markup-Leak`、`X-OCR-Stripped-Signatures`、`X-OCR-Systemone-Upstream`。
 
 管理平面位于 `/api/admin/*`（启用 `webAuth` 时受控制台登录门控）；`/v1` 命名空间保持纯客户端协议：
 
@@ -398,7 +400,7 @@ for await (const chunk of stream) {
 | `/api/admin/local-models/*` | GET/POST | 本地引擎、模型、下载、规划、运行、监视、设置、构建与调优。 |
 | `/api/admin/plugins/*` | GET/POST | 已安装插件、市场、更新、活动与环境预检。 |
 | `/api/admin/harness/*` | GET/POST | 技能 / MCP / 运行时插件清单、市场、plan/apply 与 MCP 检视器。 |
-| `/api/admin/proxy/*` | GET/POST | 入站/出站代理规则、CA 信任、访问日志、Clash 核心与系统代理。 |
+| `/api/admin/proxy/*` | GET/POST | 入站/出站代理规则、CA 信任、访问日志、代理内核与全局代理。 |
 | `/api/admin/capture/*` | GET/POST/DELETE | 抓取归档浏览、请求详情、媒体与重放。 |
 
 ---

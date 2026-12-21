@@ -86,6 +86,16 @@ export interface ClientUpdateInfo {
   error?: string;
 }
 
+/** One client-owned model entry returned by a gateway plugin for mapping/picker UIs. */
+export interface ClientModelOption {
+  id: string;
+  label?: string;
+  /** A row the plugin ships ready-made (a preset), not an id reported by the client. */
+  preset?: boolean;
+  /** Suggested mapping target (an OCR ref) shipped with a preset row; prefilled when the row is added. */
+  target?: string;
+}
+
 export interface ClientStatus {
   name: string;
   displayName: string;
@@ -120,10 +130,6 @@ export interface ClientStatus {
   backupExists: boolean;
   /** Extra concrete models exposed in the client's model switcher (opencode) */
   extraModels?: string[];
-  /** Client-owned model ids the hook observed at runtime (a client whose model
-   *  table is compiled publishes it only in its own catalog read). The console
-   *  offers these ids when a mapping row names one; absent = none observed. */
-  catalogIds?: string[];
   /** Installed CLI version vs the adapter's minimum-compatible floor (absent =
    *  the adapter declares no probe). `state` says what the probe learned:
    *  `missing` is the ONLY one a console may render as "not installed". */
@@ -524,6 +530,58 @@ export interface BreakerScopeResponse {
   message?: string;
 }
 
+/** Which of the two loopback listeners a start failure is about (backend ingress-proxy/status.ts). */
+export type IngressListenerId = 'http' | 'socks5';
+
+/** The facts behind a classified start failure — enough for the console to name the fix. */
+export interface IngressStartErrorDetail {
+  listener: IngressListenerId;
+  host: string;
+  port: number;
+  holderPid?: number;
+  holderName?: string;
+  /** The runtime's errno code of a refused bind (`bind_refused`). */
+  cause?: string;
+  /** The sibling that DID bind in the same start and was closed with the failure. */
+  closedListener?: IngressListenerId;
+  closedPort?: number;
+}
+
+/** Inbound ingress-proxy runtime status — mirrors backend `IngressProxyRuntimeStatus` (ingress-proxy/status.ts). */
+export interface IngressProxyRuntimeStatus {
+  /** The saved switch (both admin payloads always set it). */
+  enabled: boolean;
+  /** ADR-0019: upstream certificate verification is OFF — a standing risk. */
+  upstreamInsecure?: boolean;
+  running: boolean;
+  port?: number;
+  /** Loopback SOCKS5 inlet port. */
+  socksPort?: number;
+  host?: string;
+  startedAt?: number;
+  /** Human-readable failure line (English); the localized fallback. */
+  error?: string;
+  /** Machine class of `error`; known classes render localized. */
+  errorCode?: 'port_in_use' | 'bind_refused' | 'start_failed';
+  errorDetail?: IngressStartErrorDetail;
+  /** Start attempts since the listener was last running in this process. */
+  attempts?: number;
+  /** Epoch ms of the next scheduled retry; absent when nothing is scheduled. */
+  nextRetryAt?: number;
+}
+
+/** POST /api/admin/proxy/ingress/restart — result-object answer; a refusal (ports taken) is a normal answer, not an HTTP error. */
+export interface IngressRestartResult {
+  ok: boolean;
+  status: 'ok' | 'error';
+  /** Live status after a successful apply. */
+  ingressProxy?: IngressProxyRuntimeStatus;
+  /** Machine reason for a refusal (`ingress-port-in-use` | `ingress-bind-refused` | `ingress-start-failed`). */
+  code?: string;
+  message?: string;
+  detail?: IngressStartErrorDetail;
+}
+
 // Masked provider entry from /api/admin/status (ProviderConfig with apiKey masked)
 // Mirrors backend /api/admin/status payload exactly (backend/src/routes/console.ts handleStatus)
 export interface GatewayStatusResponse {
@@ -577,16 +635,7 @@ export interface GatewayStatusResponse {
    */
   credentialHashes?: { provider: string; keyHashPrefix: string }[];
   /** Inbound ingress-proxy runtime status (backend ingress-proxy/status.ts). */
-  ingressProxy?: {
-    enabled: boolean;
-    /** ADR-0019: upstream certificate verification is OFF — a standing risk. */
-    upstreamInsecure?: boolean;
-    running: boolean;
-    port?: number;
-    host?: string;
-    startedAt?: number;
-    error?: string;
-  };
+  ingressProxy?: IngressProxyRuntimeStatus;
 }
 
 /** GET /api/admin/clients — roster only (backend console.ts §3'). */
@@ -655,6 +704,30 @@ export interface ProxyTimelineResponse {
   pages?: number;
 }
 
+/** One host row of the ingress-proxy host summary (backend
+ *  ingress-proxy/host-stats.ts). */
+export interface ProxyHostStat {
+  host: string;
+  requests: number;
+  httpRequests: number;
+  connectRequests: number;
+  pluginRequests: number;
+  errors: number;
+  reqBytes: number;
+  respBytes: number;
+  firstSeen: number;
+  lastSeen: number;
+}
+
+export interface ProxyHostsResponse {
+  status: string;
+  hosts: ProxyHostStat[];
+  totalHosts: number;
+  enabled?: boolean;
+  persist?: boolean;
+  retentionDays?: number;
+}
+
 /** The ONE history-delete task (single-flight, no job id): the gateway runs
  *  at most one persisted rewrite at a time in a worker thread and reports it
  *  through this record. `filesDone/filesTotal` drive the progress label;
@@ -717,24 +790,122 @@ export interface PluginTrafficResponse {
   events: PluginTrafficEvent[];
 }
 
-/** OS system-proxy ownership state (backend ingress-proxy/system-proxy.ts). */
-export interface SystemProxyStatus {
+/** Capture mechanisms Global Proxy can offer (backend ingress-proxy/global-proxy.ts). */
+export type GlobalProxyMode = 'system-proxy' | 'tun';
+
+/** Why TUN capture cannot run on this machine (backend ingress-proxy/global-tun.ts). */
+export type GlobalProxyTunUnavailableReason =
+  | 'platform-unsupported'
+  | 'binary-missing'
+  | 'privilege-required'
+  | 'driver-missing';
+
+export interface GlobalProxyTunInfo {
+  /** True when this machine can activate TUN capture now. */
+  available: boolean;
+  reason?: GlobalProxyTunUnavailableReason;
+  /** True when the core is reachable and reports `tun.enable: true`. */
+  active: boolean;
+  /** True when a persisted ownership marker exists (active or stale). */
+  configured: boolean;
+  ingressPort?: number;
+  directPort?: number;
+}
+
+/** Machine-wide Global Proxy state (backend ingress-proxy/global-proxy.ts). */
+export interface GlobalProxyStatus {
   platform: string;
   supported: boolean;
+  /** Mode currently owning the machine-wide capture, if any. */
+  mode: GlobalProxyMode;
+  /** Modes this machine can activate (`tun` when TUN capture is available). */
+  availableModes?: GlobalProxyMode[];
   state: 'off' | 'on' | 'external' | 'stale' | 'unsupported';
-  /** Which OCR endpoint owns (or owned) the OS proxy; absent while OCR owns
-   *  nothing. ONE snapshot slot, two targets. */
-  owner?: 'forward' | 'clash';
   currentServer?: string;
   targetServer?: string;
+  /** Loopback SOCKS5 listener written into the OS settings alongside HTTP(S). */
+  socksServer?: string;
   override?: string;
   caPath: string;
   proxyEnabled?: boolean;
-  forward?: { port: number; enabled: boolean };
-  clash?: { mixedPort: number; running: boolean; override?: string };
+  /** Raw TCP/UDP forwarding switches (ingressProxy.forward). */
+  forward?: { tcp: 'rules' | 'proxy' | 'direct'; udp: 'reject' | 'proxy' | 'direct' };
+  /** Ingress listeners live status (backend console.ts globalProxyPayload). */
+  ingress?: IngressProxyRuntimeStatus;
+  /** TUN capture layer status; older gateways omit the field. */
+  tun?: GlobalProxyTunInfo;
   /** PAC URL on the gateway's own origin (request Host + gateway port), never
-   *  the console document's origin. Optional: older gateways omit it. */
+   *  the console document's origin. Optional: older gateways omit it. The
+   *  script points at the ingress proxy port, never at the sealed mixed port. */
   pacUrl?: string;
+}
+
+/** Outcome of the machine-wide proxy cleanup (backend global-proxy.ts). */
+export interface MachineProxyCleanupResult {
+  cleared: string[];
+  skipped: string[];
+  failed: string[];
+}
+
+/** Global Proxy exit response: `cleanup` is present only when `deep` was requested. */
+export type GlobalProxyExitResult = GlobalProxyStatus & { cleanup?: MachineProxyCleanupResult };
+
+/** Why a URL would (or would not) be captured by Global Proxy
+ *  (backend ingress-proxy/path-probe.ts). */
+export type PathProbeCaptureReason =
+  | 'loopback'
+  | 'tun'
+  | 'system-proxy'
+  | 'system-proxy-bypass'
+  | 'inactive'
+  | 'stale'
+  | 'external'
+  | 'unsupported';
+
+/** Which ingress listener receives the connection under active capture. */
+export type PathProbeEntry = 'http-ingress' | 'socks-inlet';
+
+export interface PathProbeCapture {
+  mode: GlobalProxyMode;
+  state: GlobalProxyStatus['state'];
+  applies: boolean;
+  reason: PathProbeCaptureReason;
+  entry: PathProbeEntry;
+  ingress: { port: number; socksPort: number; enabled: boolean; running: boolean };
+  forward: { tcp: 'rules' | 'proxy' | 'direct'; udp: 'reject' | 'proxy' | 'direct' };
+}
+
+/** DNS step: honest about who resolves the hostname under the active mode. */
+export type PathProbeDns =
+  | {
+      state: 'core';
+      rcode: number;
+      answers: Array<{ name: string; type: string; ttl: number; data: string }>;
+    }
+  | { state: 'local'; addresses: string[] }
+  | { state: 'core-error'; code: 'not-running' | 'dns-timeout' | 'dns-disabled' | 'dns-failed' };
+
+/** Egress step: the same decision a live dial makes for this host. */
+export type PathProbeEgress =
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'manual' }
+  | { via: 'direct'; tunBypass: boolean }
+  | {
+      via: 'blocked';
+      reason: 'rejected' | 'no-endpoint' | 'tun-direct-unavailable' | 'tun-upstream-unavailable';
+    };
+
+/** POST /api/admin/proxy/path-probe response. */
+export interface ProxyPathProbeResult {
+  status: 'ok';
+  url: string;
+  scheme: 'http' | 'https';
+  host: string;
+  port: number;
+  targetIps: string[];
+  capture: PathProbeCapture;
+  dns: PathProbeDns | null;
+  ingress: HostDecision | null;
+  egress: PathProbeEgress | null;
 }
 
 /**
@@ -843,7 +1014,7 @@ export interface CaInventoryResponse {
  * = MITM (a specific row means it; on the catch-all row it is only the default
  * posture for hosts nothing claims); `passthrough` = blind tunnel; `reject` =
  * 403 on admission) — and `egress` — where the bytes exit (`direct` /
- * `proxy`). A `reject` row uses `egress: 'direct'`. Loopback is always
+ * `proxy` / `auto`). A `reject` row uses `egress: 'direct'`. Loopback is always
  * passthrough + direct; an unmatched host takes the catch-all's `egress` and is
  * blind-tunneled unless a live client-gateway plugin CLAIMS it or the audit
  * posture (`intercept: 'all'`) is on (ADR-0018 Revision 4).
@@ -858,11 +1029,13 @@ export type RuleIngress = 'intercept' | 'passthrough' | 'reject';
  */
 export type InterceptPosture = 'claims' | 'all';
 
-/** Where the bytes exit. */
-export type RuleEgress = 'direct' | 'proxy';
+/** Where the bytes exit. `auto`: through the outbound proxy when it is enabled
+ *  with a valid endpoint, direct otherwise (ADR-0018 Revision 9). */
+export type RuleEgress = 'direct' | 'proxy' | 'auto';
 
-/** The exit half of a decision — where the bytes go. */
-export type RuleExit = 'direct' | 'proxy' | 'reject';
+/** The exit half of a decision — where the bytes go. `auto` is the declared
+ *  intent; a probe's resolved `egress` states what it currently dials. */
+export type RuleExit = 'direct' | 'proxy' | 'auto' | 'reject';
 
 /** One row of the rule table. `match` is a glob over the bare hostname. */
 export interface IngressProxyRule {
@@ -879,6 +1052,7 @@ export type RuleWarningCode =
   | 'catch-all-intercepts'
   | 'proxy-rule-without-proxy'
   | 'claim-owns-egress'
+  | 'claim-ingress-blinded'
   | 'claim-proxy-without-proxy';
 
 export interface RuleWarning {
@@ -938,6 +1112,21 @@ export interface ClaimSource {
    */
   egress: Array<'proxy' | 'direct'>;
   /**
+   * The operator's plugin-level egress override (ADR-0018 Revision 8):
+   * `inherit` lets the plugin's own code / manifest answer, `direct` / `proxy`
+   * override every host this plugin claims. Absent when the package has no
+   * core-injected egress switch, so the dialog draws no control for it.
+   */
+  operatorEgress?: 'inherit' | 'direct' | 'proxy';
+  /**
+   * The Clients-page rows (/clients/proxy) whose hook belongs to this gateway
+   * package, with each one's live `hooked` state. A loaded gateway claims its
+   * hosts whether or not its client is hooked up; the dialog uses this only to
+   * mark the rows whose client is not attached yet. Empty when the package
+   * ships no client adapter.
+   */
+  clients: ClaimSourceClient[];
+  /**
    * Each claimed host resolved through the SAME backend resolver the proxy routes
    * call, so the dialog shows what the table plus the claim actually decide
    * today — not just what the manifest intends. `tunnel` is the field that
@@ -946,6 +1135,14 @@ export interface ClaimSource {
    * to decrypt).
    */
   outcomes: ClaimHostOutcome[];
+}
+
+/** One client row on the Clients page whose hook belongs to a gateway package. */
+export interface ClaimSourceClient {
+  name: string;
+  displayName: string;
+  /** The /clients/proxy `hooked` flag — is this client actually routed through the gateway? */
+  hooked: boolean;
 }
 
 /** One claimed host as the resolver sees it, right now, with the unsaved table. */
@@ -976,6 +1173,17 @@ export interface TightenRulesResponse {
  */
 export type ReasonParams = Record<string, string | number | boolean>;
 
+/** One tool definition dropped at a portable-Chat boundary (ADR-0033 amendment). */
+export interface DroppedToolDef {
+  type: 'builtin' | 'custom';
+  name: string;
+}
+
+/** Session-level occurrence count for one dropped tool definition. */
+export interface SessionDroppedTool extends DroppedToolDef {
+  count: number;
+}
+
 // Mirrors backend ExecutionTrace (backend/src/trace/tracker.ts) returned by /api/admin/traces
 export interface TraceRecord {
   /**
@@ -1003,8 +1211,11 @@ export interface TraceRecord {
     userPromptSummary: string;
     systemPromptBytes?: number;
     toolsSchemaBytes?: number;
-    absorbedCacheMarkers?: number;
+    droppedCacheMarkers?: number;
     degradedToolResultParts?: number;
+    /** Portable-Chat tool definitions the served wire dropped (count + names). */
+    droppedToolDefs?: number;
+    droppedTools?: DroppedToolDef[];
     midConversationSystemCount?: number;
     midConversationSystemPlacement?: 'mid-conversation' | 'fold' | 'clear-at-expired';
     messageCount: number;
@@ -1036,7 +1247,6 @@ export interface TraceRecord {
     /** Tier provenance (ADR-0001 §1); absent on legacy rows. */
     decisionSource?: 'forced' | 'mode' | 'route_entry' | 'combo' | 'judge_prior' | 'default' | 'session_pinned';
     isPrimary?: boolean;
-    turnId?: string;
     priorSignal?: { tier: 'lite' | 'plus' | 'pro' | 'ultra'; confidence: number };
   };
   execution: {
@@ -1074,6 +1284,10 @@ export interface TraceRecord {
     requestedEffort?: ReasoningEffort;
     actualEffort?: ReasoningEffort;
     reasoningDegraded?: boolean;
+    /** Signed reasoning / tool-call items the chat surface stripped on the
+     *  output direction (ADR-0033 amendment). Absent when nothing was stripped
+     *  or the inbound was not chat. */
+    strippedSignatures?: number;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
      *  (judge / entry / directive / model default; legacy rows from the
      *  retired retry-escalation ladder may still read 'escalation' — display
@@ -1087,8 +1301,9 @@ export interface TraceRecord {
      */
     upstreamStream?: 'sse' | 'buffered';
     /**
-     * OUTBOUND protocol wire the served attempt executed on (`openai` /
-     * `anthropic` / `google` / `responses` / `opencode-proxy`). Distinct from
+     * OUTBOUND protocol wire the served attempt executed on (a canonical
+     * protocol id: `openai-chat` / `openai-responses` / `anthropic-messages` /
+     * `google-gemini` / `systemone`, or a plugin-declared wire). Distinct from
      * `request.inboundWire` unless the turn is a passthrough. Absent on
      * legacy traces.
      */
@@ -1306,7 +1521,7 @@ export interface CaptureEvent {
   /**
    * Completion-token total derived at read time from the response body (last
    * usage occurrence). Present on server responses so metadata-only reads
-   * (bodies=none) still render per-turn tok/s chips without the body.
+   * (bodies=none) still render per-request tok/s chips without the body.
    */
   completionTokens?: number;
   /** Epoch ms of the first streamed body chunk (streamed exchanges only). */
@@ -1421,9 +1636,9 @@ export interface CaptureRequestView extends CaptureRequest {
   upstreamResponse?: CaptureEvent;
   decisionRequest?: CaptureEvent;
   decisionResponse?: CaptureEvent;
-  gatewayLatencyMs?: number;
-  gatewayTtftMs?: number;
-  gatewayGenMs?: number;
+  clientLatencyMs?: number;
+  clientTtftMs?: number;
+  clientGenMs?: number;
   upstreamLatencyMs?: number;
   upstreamTtftMs?: number;
   upstreamGenMs?: number;
@@ -1448,9 +1663,9 @@ export function toCaptureRequestView(raw: CaptureRequest): CaptureRequestView {
   const upstream = primaryExchange(raw, 'upstream');
   const decision = primaryExchange(raw, 'upstream', 'judge');
   if (client) {
-    view.gatewayLatencyMs = client.latencyMs;
-    view.gatewayTtftMs = client.ttftMs;
-    view.gatewayGenMs = client.genMs;
+    view.clientLatencyMs = client.latencyMs;
+    view.clientTtftMs = client.ttftMs;
+    view.clientGenMs = client.genMs;
   }
   if (upstream) {
     view.upstreamLatencyMs = upstream.latencyMs;
@@ -1737,13 +1952,13 @@ export interface SessionRecord {
   fixedPrefixInputTokens: number;
   /**
    * Cache breakpoints the CLIENT sent that the served wire cannot place, summed
-   * over the traces that absorbed at least one, plus how many of them there were.
-   * ADR-0053: an unplaceable marker is ABSORBED (dropped, never a 400) because the
+   * over the traces that dropped at least one, plus how many of them there were.
+   * ADR-0053: an unplaceable marker is DROPPED (never a 400) because the
    * carrier caches that prefix on its own — so this pair is the operator's only
-   * evidence that a marker went nowhere. `0`/`0` means no request absorbed any.
+   * evidence that a marker went nowhere. `0`/`0` means no request dropped any.
    */
-  absorbedCacheMarkers: number;
-  absorbedCacheTurns: number;
+  droppedCacheMarkers: number;
+  droppedCacheTurns: number;
   /**
    * Non-text `tool_result` content parts the served wire's text-only tool slot
    * replaced with a `[<kind> omitted]` placeholder, summed over the traces that
@@ -1752,6 +1967,22 @@ export interface SessionRecord {
    */
   degradedToolResultParts: number;
   degradedToolResultTurns: number;
+  /**
+   * Portable-Chat tool definitions the served wire dropped (builtin/custom,
+   * ADR-0033 amendment): total count, affected request count, and the unique
+   * tools with occurrence counts. `0`/`0` means no request dropped any.
+   */
+  droppedToolDefs: number;
+  droppedToolTurns: number;
+  droppedTools: SessionDroppedTool[];
+  /**
+   * Signed reasoning / tool-call items the chat surface stripped on the output
+   * direction (ADR-0033 amendment), summed over the traces that stripped at
+   * least one, plus how many requests there were. `0`/`0` means nothing was
+   * stripped.
+   */
+  strippedSignatures: number;
+  strippedSignatureTurns: number;
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
   apiKeys?: CaptureKeyIdentity[];
@@ -2248,8 +2479,8 @@ export interface MihomoStatus {
 }
 
 /** Rule types the backend whitelist accepts, mirrored here so the editor can
- *  only offer what renders. GEOIP / GEOSITE need the geo databases the Clash
- *  panel downloads; the backend refuses to save or start without them. */
+ *  only offer what renders. GEOIP / GEOSITE need the geo databases the proxy
+ *  core panel downloads; the backend refuses to save or start without them. */
 export type MihomoRuleType =
   | 'DOMAIN' | 'DOMAIN-SUFFIX' | 'DOMAIN-KEYWORD'
   | 'IP-CIDR' | 'IP-CIDR6'
@@ -2314,7 +2545,7 @@ export interface MihomoGeoFileInfo {
 }
 
 /** Which egress the geo download takes: the machine's own network (OS system
- *  proxy when one is enabled, bypass list honoured) or the Clash node. */
+ *  proxy when one is enabled, bypass list honoured) or the proxy core node. */
 export type MihomoGeoRoute = 'machine' | 'node';
 
 /** State of the geo databases GEOIP/GEOSITE rules are evaluated against. */
@@ -2363,7 +2594,7 @@ export interface MihomoProviderInfo {
   nodeCount?: number;
 }
 
-/** One captured line of the Clash core's own output. `gateway` marks a
+/** One captured line of the proxy core's own output. `gateway` marks a
  *  lifecycle marker written by the gateway (spawn/exit), not core output. */
 export interface MihomoCoreLogLine {
   id: string;
@@ -2379,6 +2610,89 @@ export interface MihomoLogSlice {
   reset: boolean;
 }
 
+export type MihomoDnsLogLevel = 'debug' | 'info' | 'warning' | 'error';
+
+/** One DNS resolver/server line parsed from the core's debug output. */
+export interface MihomoDnsLogLine {
+  id: string;
+  ts: number;
+  level: MihomoDnsLogLevel;
+  text: string;
+}
+
+export interface MihomoDnsLogSlice {
+  lines: MihomoDnsLogLine[];
+  reset: boolean;
+  /** Whether the debug-level capture lease is active on the gateway. */
+  active: boolean;
+  expiresAt: number | null;
+}
+
+/** Best-effort geolocation for one resolved address (ipwho.is via the core). */
+export interface MihomoDnsAnswerGeo {
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  isp?: string;
+  org?: string;
+  asn?: number;
+}
+
+export interface MihomoDnsAnswer {
+  name: string;
+  type: string;
+  ttl: number;
+  data: string;
+  geo: MihomoDnsAnswerGeo | null;
+}
+
+export interface MihomoDnsQueryResult {
+  name: string;
+  type: string;
+  rcode: number;
+  answers: MihomoDnsAnswer[];
+}
+
+export type MihomoIpPurityRiskLevel = 'very-clean' | 'clean' | 'neutral' | 'light-risk' | 'medium-risk' | 'high-risk';
+
+export interface MihomoIpPurityAsn {
+  number?: number;
+  organization?: string;
+  isResidential?: boolean;
+  type?: string;
+  domain?: string;
+  cidr?: string;
+  prefix?: number;
+  range?: string;
+}
+
+export interface MihomoIpPurityGeo {
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  regionCode?: string;
+  city?: string;
+  postalCode?: string;
+  timeZone?: string;
+}
+
+export interface MihomoIpPurityBotRatio {
+  bot?: number;
+  human?: number;
+}
+
+export interface MihomoIpPurityResult {
+  ip: string;
+  riskScore: number;
+  riskLevel: MihomoIpPurityRiskLevel;
+  asn?: MihomoIpPurityAsn;
+  geo?: MihomoIpPurityGeo;
+  traits: { isBroadcast: boolean; isWarp: boolean };
+  botRatio?: MihomoIpPurityBotRatio;
+  checkedAt: number;
+}
+
 export interface InstallMihomoResult {
   status: string;
   ok: boolean;
@@ -2390,6 +2704,29 @@ export interface InstallMihomoResult {
   resumedFrom?: number;
   /** True when the downloaded asset matched the publisher's checksum. */
   verified?: boolean;
+  /** Companion files extracted beside the binary (Windows `wintun.dll`). */
+  extras?: string[];
+}
+
+/** One piece installed by the TUN runtime route (core binary or Wintun DLL). */
+export interface TunInstallStepResult {
+  ok: boolean;
+  path?: string;
+  version?: string;
+  error?: string;
+  code?: string;
+  resumedFrom?: number;
+  verified?: boolean;
+  extras?: string[];
+  alreadyInstalled?: boolean;
+}
+
+export interface InstallTunResult extends LocalInstallResult {
+  core?: TunInstallStepResult;
+  driver?: TunInstallStepResult;
+  /** Availability after the install; elevation can still be required. */
+  available?: boolean;
+  reason?: string;
 }
 
 export interface MihomoProxyGroup {
@@ -2404,6 +2741,38 @@ export interface MihomoRuleRow {
   type: string;
   payload: string;
   proxy: string;
+  /** Injected by the gateway's TUN capture layer, not operator-authored. */
+  system?: boolean;
+}
+
+/** One live connection in the core's `/connections` snapshot. */
+export interface MihomoConnectionInfo {
+  id: string;
+  host: string;
+  network: string;
+  type: string;
+  sourceIP: string;
+  sourcePort: string;
+  destinationIP: string;
+  destinationPort: string;
+  upload: number;
+  download: number;
+  start: string;
+  chains: string[];
+  rule: string;
+  rulePayload: string;
+  processPath: string;
+}
+
+/** Polled dashboard snapshot: cumulative counters since the core started plus
+ *  the active connections. Rates are derived from consecutive snapshots. */
+export interface MihomoDashboardSnapshot {
+  status?: string;
+  downloadTotal: number;
+  uploadTotal: number;
+  memory: number | null;
+  connections: MihomoConnectionInfo[];
+  at?: number;
 }
 
 /** How the running group picks a node: only `select` lets the console choose. */
@@ -3156,16 +3525,16 @@ async function readModelDownloadStream(
 }
 
 /** Shared result-draining for the engine/asset install NDJSON streams. */
-async function readInstallStream(
+async function readInstallStream<T extends LocalInstallResult = LocalInstallResult>(
   res: Response,
   onEvent?: (event: LocalInstallProgress) => void,
-): Promise<LocalInstallResult> {
+): Promise<T> {
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('ndjson')) {
     const body = await res.json().catch(() => null);
-    return (body ?? { status: 'error', ok: false, error: `HTTP ${res.status}` }) as LocalInstallResult;
+    return (body ?? { status: 'error', ok: false, error: `HTTP ${res.status}` }) as T;
   }
-  let out: LocalInstallResult | null = null;
+  let out: T | null = null;
   await readNdjsonLines(res, (line) => {
     let evt: Record<string, unknown>;
     try {
@@ -3174,12 +3543,12 @@ async function readInstallStream(
       return;
     }
     if (evt.type === 'result') {
-      out = evt as unknown as LocalInstallResult;
+      out = evt as unknown as T;
     } else {
       onEvent?.(evt as unknown as LocalInstallProgress);
     }
   });
-  if (!out) return { status: 'error', ok: false, error: `install stream ended without a result (HTTP ${res.status})` };
+  if (!out) return { status: 'error', ok: false, error: `install stream ended without a result (HTTP ${res.status})` } as T;
   return out;
 }
 
@@ -4579,6 +4948,20 @@ export const api = {
     return res.json();
   },
 
+  /** Host summary of traffic observed through the ingress proxy: one row per
+   *  destination hostname aggregated from the proxy access log and the plugin
+   *  traffic feeds. `since` (epoch ms) narrows to a sliding window; `kind`
+   *  narrows to plain HTTP / CONNECT tunnels / intercepted model exchanges. */
+  async getProxyHosts(params: { since?: number; kind?: 'http' | 'connect' | 'plugin' } = {}): Promise<ProxyHostsResponse> {
+    const q = new URLSearchParams();
+    if (params.since) q.set('since', String(params.since));
+    if (params.kind) q.set('kind', params.kind);
+    const qs = q.toString();
+    const res = await fetch(`/api/admin/proxy/ingress/hosts${qs ? `?${qs}` : ''}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
   /** HISTORY delete by FILTER — deletes every persisted row matching the
    *  same filter vocabulary the history query uses, across ALL sources
    *  (proxy day JSONL + plugin feeds). The rewrite runs as ONE background
@@ -4647,9 +5030,29 @@ export const api = {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
-  async getSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/proxy/system');
+  async getGlobalProxy(): Promise<GlobalProxyStatus> {
+    const res = await fetch('/api/admin/proxy/global');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+  /** Explain which layers would handle a URL: capture, ingress rule, DNS, egress. */
+  async probeProxyPath(url: string): Promise<ProxyPathProbeResult> {
+    const res = await fetch('/api/admin/proxy/path-probe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    });
+    if (!res.ok) {
+      let code = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { code?: string; message?: string };
+        if (body?.code) code = body.code;
+        else if (body?.message) code = body.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(code);
+    }
     return res.json();
   },
   async getProxyCaMeta(): Promise<CaMeta> {
@@ -4726,20 +5129,44 @@ export const api = {
   },
 
   /**
-   * Point the OS proxy at one of OCR's local endpoints. `forward` (default) is
-   * the inbound ingress proxy on the Proxy access page; `clash` is the Clash
-   * core's mixed port. ONE snapshot slot: switching endpoints rewrites the OS
-   * pointer and keeps the pre-OCR snapshot for restore.
+   * Apply the saved ingress config to the listeners without a gateway restart.
+   * Result-object style (like `MihomoOpResult`): a refusal is a NORMAL answer
+   * (ports taken → 409), not an exception, so the caller renders it instead of
+   * a generic HTTP error.
    */
-  async enableSystemProxy(target: 'forward' | 'clash' = 'forward'): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/proxy/system/enable', {
+  async restartIngressProxy(): Promise<IngressRestartResult> {
+    const res = await fetch('/api/admin/proxy/ingress/restart', { method: 'POST' });
+    const body = (await res.json().catch(() => null)) as
+      | ({ status: 'ok'; ingressProxy?: IngressProxyRuntimeStatus })
+      | ({ status: 'error'; code?: string; message?: string; detail?: IngressStartErrorDetail })
+      | null;
+    if (!res.ok || !body || body.status !== 'ok') {
+      const err = (body ?? {}) as { code?: string; message?: string; detail?: IngressStartErrorDetail };
+      return {
+        ok: false,
+        status: 'error',
+        code: err.code ?? `HTTP ${res.status}`,
+        ...(err.message ? { message: err.message } : {}),
+        ...(err.detail ? { detail: err.detail } : {}),
+      };
+    }
+    return { ok: true, status: 'ok', ingressProxy: body.ingressProxy };
+  },
+
+  /**
+   * Activate a Global Proxy capture mode. System proxy snapshots the pre-OCR
+   * OS settings once and keeps them for restore; TUN starts the proxy core
+   * with the capture layer and its sealed direct bypass listener.
+   */
+  async enableGlobalProxy(mode: GlobalProxyMode = 'system-proxy'): Promise<GlobalProxyStatus> {
+    const res = await fetch('/api/admin/proxy/global/enable', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ target }),
+      body: JSON.stringify({ mode }),
     });
     if (!res.ok) {
-      // The route answers a code body (e.g. `not-running`) — surface the code,
-      // not the transport status, so the console can localize it.
+      // The route answers a code body (e.g. `ingress-not-running`) — surface
+      // the code, not the transport status, so the console can localize it.
       let code = `HTTP ${res.status}`;
       try {
         const body = (await res.json()) as { code?: string };
@@ -4750,9 +5177,23 @@ export const api = {
     return res.json();
   },
 
-  async disableSystemProxy(): Promise<SystemProxyStatus> {
-    const res = await fetch('/api/admin/proxy/system/disable', { method: 'POST' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  /** Exit Global Proxy capture; `deep` (Windows only) also cleans machine proxy leftovers. */
+  async exitGlobalProxy(deep = false): Promise<GlobalProxyExitResult> {
+    const res = await fetch('/api/admin/proxy/global/exit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deep }),
+    });
+    if (!res.ok) {
+      // The route answers a code body (e.g. `tun-stop-failed`) — surface the
+      // code, not the transport status, so the console can localize it.
+      let code = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { code?: string };
+        if (body?.code) code = body.code;
+      } catch {}
+      throw new Error(code);
+    }
     return res.json();
   },
 
@@ -4950,7 +5391,7 @@ export const api = {
    * Download the geo databases GEOIP/GEOSITE rules need. NDJSON: `progress`
    * events carry the asset key and byte counts, then exactly one `result`
    * (total 0 = unknown size). `route` picks the egress: `machine` (default) is
-   * the machine's own network, `node` goes through the Clash core. `refresh`
+   * the machine's own network, `node` goes through the proxy core. `refresh`
    * replaces files that already exist; without it only missing files are
    * fetched.
    */
@@ -5055,6 +5496,25 @@ export const api = {
     });
     if (!out) throw new Error(`install stream ended without a result (HTTP ${res.status})`);
     return out;
+  },
+
+  /**
+   * Install the TUN capture runtime: the proxy core when missing, and on
+   * Windows the Wintun driver (official wintun.net archive, SHA-256 verified)
+   * beside it. Same NDJSON progress/result shape as `installMihomo`; progress
+   * events name the asset being fetched (`mihomo` or `wintun.dll`).
+   */
+  async installTunRuntime(
+    onEvent?: (event: LocalInstallProgress) => void,
+    opts: { signal?: AbortSignal; restart?: boolean } = {},
+  ): Promise<InstallTunResult> {
+    const res = await fetch('/api/admin/proxy/tun/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts.restart ? { restart: true } : {}),
+      signal: opts.signal,
+    });
+    return readInstallStream<InstallTunResult>(res, onEvent);
   },
 
   async getMihomoSubscriptions(): Promise<{ status: string; subscriptions: MihomoSubscription[]; providers: MihomoProviderInfo[] }> {
@@ -5194,6 +5654,20 @@ export const api = {
     return res.json();
   },
 
+  async getMihomoDashboard(): Promise<MihomoDashboardSnapshot> {
+    const res = await fetch('/api/admin/proxy/mihomo/dashboard');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      status: typeof json.status === 'string' ? json.status : undefined,
+      downloadTotal: typeof json.downloadTotal === 'number' ? json.downloadTotal : 0,
+      uploadTotal: typeof json.uploadTotal === 'number' ? json.uploadTotal : 0,
+      memory: typeof json.memory === 'number' ? json.memory : null,
+      connections: Array.isArray(json.connections) ? (json.connections as MihomoConnectionInfo[]) : [],
+      at: typeof json.at === 'number' ? json.at : undefined,
+    };
+  },
+
   async selectMihomoProxy(group: string, name: string): Promise<{ status: string; group: string; name: string }> {
     const res = await fetch('/api/admin/proxy/mihomo/proxies/select', {
       method: 'POST',
@@ -5235,6 +5709,75 @@ export const api = {
       const json = await res.json().catch(() => ({}));
       throw mihomoError(json, res.status);
     }
+  },
+
+  /** DNS lookup lines captured while the time-bounded debug lease is active.
+   *  Polling renews the lease, so the gateway restores `warning` when the
+   *  console stops asking. */
+  async getMihomoDnsLogs(after?: string): Promise<MihomoDnsLogSlice> {
+    const q = after ? `?after=${encodeURIComponent(after)}` : '';
+    const res = await fetch(`/api/admin/proxy/mihomo/dns-logs${q}`);
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      lines: Array.isArray(json.lines) ? (json.lines as MihomoDnsLogLine[]) : [],
+      reset: json.reset === true,
+      active: json.active === true,
+      expiresAt: typeof json.expiresAt === 'number' ? json.expiresAt : null,
+    };
+  },
+
+  async setMihomoDnsCapture(active: boolean): Promise<{ active: boolean; expiresAt: number | null }> {
+    const res = await fetch('/api/admin/proxy/mihomo/dns-logs/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      active: json.active === true,
+      expiresAt: typeof json.expiresAt === 'number' ? json.expiresAt : null,
+    };
+  },
+
+  async clearMihomoDnsLogs(): Promise<void> {
+    const res = await fetch('/api/admin/proxy/mihomo/dns-logs', { method: 'DELETE' });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw mihomoError(json, res.status);
+    }
+  },
+
+  /** One-shot resolution through the running core's DNS resolver; A/AAAA
+   *  answers carry best-effort geo metadata. `lang` localizes the geo names. */
+  async queryMihomoDns(name: string, opts?: { type?: string; lang?: string }): Promise<MihomoDnsQueryResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/dns-query', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, type: opts?.type ?? 'A', lang: opts?.lang }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return {
+      name: typeof json.name === 'string' ? json.name : name,
+      type: typeof json.type === 'string' ? json.type : 'A',
+      rcode: typeof json.rcode === 'number' ? json.rcode : 0,
+      answers: Array.isArray(json.answers) ? (json.answers as MihomoDnsAnswer[]) : [],
+    };
+  },
+
+  /** One-shot IP purity check through the running core's selected node
+   *  (ippure.com). Read-only: no gateway config is changed. */
+  async queryMihomoIpPurity(): Promise<MihomoIpPurityResult> {
+    const res = await fetch('/api/admin/proxy/mihomo/ip-purity', { method: 'POST' });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    const result = (json as { result?: unknown }).result;
+    if (!result || typeof result !== 'object') {
+      throw mihomoError({ message: 'invalid IP purity response' }, 502);
+    }
+    return result as MihomoIpPurityResult;
   },
 
   async getTierPools(): Promise<TierPoolsResponse> {
@@ -7588,7 +8131,7 @@ export const api = {
   },
 
   /** GitHub integration token — a NEUTRAL credential shared by the harness,
-   *  plugin market, engine releases and Clash probe (not a local-model field).
+   *  plugin market, engine releases and proxy core probe (not a local-model field).
    *  GET/PUT are display-safe: presence + source + masked hint only. */
   async getGithubToken(): Promise<GithubTokenView> {
     const res = await fetch('/api/admin/integrations/github-token');
@@ -8517,13 +9060,19 @@ export interface PluginChangelogEntry {
   notes: string | Record<string, string>;
 }
 
+export interface PluginAxisApiWindow {
+  min: number;
+  current: number;
+}
+
 export interface PluginViewInfo {
   id: string;
   name: string;
   version: string;
-  /** The plugin contract version the package declares (backend `PluginView.apiVersion`,
-   *  manifest `apiVersion` / ADR-0036). The gateway implements contract 3 with a floor of 2. */
+  /** Summary plugin contract version (backend `PluginView.apiVersion`, ADR-0036). */
   apiVersion?: number;
+  /** Per-axis contract versions declared by this package (ADR-0036 Amendment 6). */
+  apiVersions?: Record<string, number>;
   /** Primary part type (`types[0]`) — keep reading this for a single label. */
   type: string;
   /** Every extension axis this package occupies, manifest order (ADR-0028).
@@ -8633,6 +9182,7 @@ export interface PluginMarketRow {
   name?: string;
   version?: string;
   apiVersion?: number;
+  apiVersions?: Record<string, number>;
   description?: string | Record<string, string>;
   types?: string[];
   wires?: string[];
@@ -8645,6 +9195,7 @@ export interface PluginMarketRow {
   updatedAt?: string;
   /** False when this gateway's engine could not run the package. */
   compatible?: boolean;
+  incompatibleReason?: string;
   /** `release` = download the published zip; `code` = build from repository source. */
   method: PluginMarketMethod;
   /** Which registry this card came from — `official` (the committed list) or
@@ -9374,6 +9925,7 @@ export interface QuotaPairUsage {
  *  lifetime); `usage` present only once turns have been attributed. */
 export interface QuotaPairRow {
   providerId: string;
+  openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   keyHashPrefix: string;
   /** Operator-set credential name; absent = unnamed (render the masked key —
    *  the store id is never a display name). */
@@ -9973,7 +10525,11 @@ export const opencodeApi = {
     );
   },
 
-  async listPlugins(): Promise<{ status: string; plugins: PluginViewInfo[] }> {
+  async listPlugins(): Promise<{
+    status: string;
+    plugins: PluginViewInfo[];
+    supportedApi?: Record<string, PluginAxisApiWindow>;
+  }> {
     return ocJson(await fetch('/api/admin/plugins'));
   },
 
@@ -10280,7 +10836,13 @@ export const opencodeApi = {
   },
 
   /** Schema + current values (defaults already merged) for a plugin's settings drawer. */
-  async getPluginConfig(id: string): Promise<{ status: string; schema: PluginConfigFieldInfo[]; sections?: PluginConfigSectionInfo[]; values: Record<string, unknown> }> {
+  async getPluginConfig(id: string): Promise<{
+    status: string;
+    schema: PluginConfigFieldInfo[];
+    sections?: PluginConfigSectionInfo[];
+    values: Record<string, unknown>;
+    clientModels?: ClientModelOption[];
+  }> {
     const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/config`);
     const parsed = (await res.json()) as {
       status: string;
@@ -10288,6 +10850,7 @@ export const opencodeApi = {
       schema: PluginConfigFieldInfo[];
       sections?: PluginConfigSectionInfo[];
       values: Record<string, unknown>;
+      clientModels?: ClientModelOption[];
     };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
     return parsed;
@@ -10366,6 +10929,7 @@ export const opencodeApi = {
     /** Client model surfaces re-materialized from this save (gateway plugins own
      *  one; e.g. Junie's profile files). Empty when the plugin owns none. */
     surfaces?: Array<{ client: string; ok: boolean; message: string }>;
+    clientModels?: ClientModelOption[];
   }> {
     const res = await fetch(`/api/admin/plugins/${encodeURIComponent(id)}/config`, {
       method: 'PUT',
@@ -10378,9 +10942,16 @@ export const opencodeApi = {
       values?: Record<string, unknown>;
       warnings?: string[];
       surfaces?: Array<{ client: string; ok: boolean; message: string }>;
+      clientModels?: ClientModelOption[];
     };
     if (!res.ok) throw new Error(parsed.error ?? `HTTP ${res.status}`);
-    return { status: parsed.status, values: parsed.values ?? values, warnings: parsed.warnings ?? [], surfaces: parsed.surfaces };
+    return {
+      status: parsed.status,
+      values: parsed.values ?? values,
+      warnings: parsed.warnings ?? [],
+      surfaces: parsed.surfaces,
+      clientModels: parsed.clientModels,
+    };
   },
 
   async catalog(refresh = false): Promise<{ status: string; source: string; providers: OpenCodeCatalogProvider[] }> {

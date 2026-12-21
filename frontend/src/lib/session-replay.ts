@@ -88,18 +88,18 @@ export interface SessionReplayPlan {
 export interface SessionReplayHooks {
   /** About to send this prompt (the user turn lands here). */
   onUser(prompt: string): void;
-  /** The answer is being awaited; returns the assistant turn id the follow-up
+  /** The answer is being awaited; returns the assistant row id the follow-up
    *  hooks address. */
   onAssistantStart(): number;
   /** A streamed frame arrived; `answer` holds the values so far (never a
    *  delta), so the caller patches the turn instead of merging fragments. */
-  onAssistantDelta(turnId: number, answer: WireAnswer): void;
-  onAssistantDone(turnId: number, answer: WireAnswer): void;
+  onAssistantDelta(rowId: number, answer: WireAnswer): void;
+  onAssistantDone(rowId: number, answer: WireAnswer): void;
   /** The request failed — the turn carries the reason. */
-  onAssistantError(turnId: number, error: string): void;
+  onAssistantError(rowId: number, error: string): void;
   /** Aborted while waiting: drop the placeholder turn (the conversation ends
    *  on the user turn, which is a valid history on every wire). */
-  onAssistantCancel(turnId: number): void;
+  onAssistantCancel(rowId: number): void;
   onProgress(done: number, total: number): void;
 }
 
@@ -147,7 +147,7 @@ export async function runSessionReplay(
     );
     history.push({ role: 'user', content: prompt });
     hooks.onUser(prompt);
-    const turnId = hooks.onAssistantStart();
+    const rowId = hooks.onAssistantStart();
 
     // One controller per request: the caller's Stop aborts the run's signal,
     // and the idle watchdog aborts THIS dial without claiming the user stopped.
@@ -186,7 +186,7 @@ export async function runSessionReplay(
       if (!res.ok) {
         const text = await res.text().catch(() => '');
         const error = `HTTP ${res.status}${text ? `\n${text.slice(0, 2000)}` : ''}`;
-        hooks.onAssistantError(turnId, error);
+        hooks.onAssistantError(rowId, error);
         return { outcome: 'failed', done, total, error };
       }
 
@@ -218,7 +218,7 @@ export async function runSessionReplay(
             if (frame_.reasoning) reasoning += frame_.reasoning;
             if (frame_.usage) usage = mergeUsage(usage, frame_.usage);
             if (frame_.error) failure = frame_.error;
-            hooks.onAssistantDelta(turnId, { content, reasoning: reasoning || undefined, usage });
+            hooks.onAssistantDelta(rowId, { content, reasoning: reasoning || undefined, usage });
           }
         };
         for (;;) {
@@ -240,7 +240,7 @@ export async function runSessionReplay(
       }
     } catch (err) {
       if (signal.aborted) {
-        hooks.onAssistantCancel(turnId);
+        hooks.onAssistantCancel(rowId);
         return { outcome: 'stopped', done, total };
       }
       const error = timedOut
@@ -248,7 +248,7 @@ export async function runSessionReplay(
         : err instanceof Error
           ? err.message
           : String(err);
-      hooks.onAssistantError(turnId, error);
+      hooks.onAssistantError(rowId, error);
       return { outcome: 'failed', done, total, error };
     } finally {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
@@ -256,12 +256,12 @@ export async function runSessionReplay(
     }
 
     if (failure) {
-      hooks.onAssistantError(turnId, failure);
+      hooks.onAssistantError(rowId, failure);
       return { outcome: 'failed', done, total, error: failure };
     }
     const answer: WireAnswer = { content, reasoning: reasoning || undefined, usage };
     history.push({ role: 'assistant', content });
-    hooks.onAssistantDone(turnId, answer);
+    hooks.onAssistantDone(rowId, answer);
     done += 1;
     hooks.onProgress(done, total);
   }

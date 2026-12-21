@@ -185,7 +185,7 @@
     },
     {
       "id": "every-cache-marker-at-once",
-      "why": "All four marker sites in one request: a part, an item, a tool definition and the request-level retention window. ADR-0053 says a marker an auto-cached wire cannot place is ABSORBED, not refused, so the wires that cache implicitly admit it — the position-dependent refusal that used to answer here is gone, and byte-identity of the drop is pinned in tests/ir/cache-absorb. Anthropic keeps ONE honest refusal: it has no request-level retention field, and a LIFETIME is not a boundary hint an absorbing wire can satisfy.",
+      "why": "All four marker sites in one request: a part, an item, a tool definition and the request-level retention window. ADR-0053 says a marker an auto-cached wire cannot place is DROPPED, not refused, so the wires that cache implicitly admit it — the position-dependent refusal that used to answer here is gone, and byte-identity of the drop is pinned in tests/ir/cache-dropped. Anthropic keeps ONE honest refusal: it has no request-level retention field, and a LIFETIME is not a boundary hint a wire that drops it can satisfy.",
       "expected": {
         "openai-chat": null,
         "openai-responses": null,
@@ -213,7 +213,7 @@
         "google-gemini"
       ],
       "status": "permanent",
-      "reason": "A client-supplied cache KEY changes WHERE the prefix is stored, not merely whether it is hinted, so no wire can absorb it: Anthropic honours cache_control but has no key field, and Gemini caches implicitly with no key at all. ADR-0053 keeps `key` off the absorb ladder for exactly that reason (`absorb` claims the drop costs nothing).",
+      "reason": "A client-supplied cache KEY changes WHERE the prefix is stored, not merely whether it is hinted, so no wire can drop it: Anthropic honours cache_control but has no key field, and Gemini caches implicitly with no key at all. ADR-0053 keeps `key` off the drop ladder for exactly that reason (`dropped` claims the drop costs nothing).",
       "adr": "ADR-0053"
     },
     {
@@ -223,7 +223,7 @@
         "google-gemini"
       ],
       "status": "permanent",
-      "reason": "Anthropic keeps cache lifetime PER MARKER (`cache_control.ttl`) and has no request-level retention field, so a request-wide window has nowhere to go. Gemini caches implicitly with no lifetime control at all: the request-level window has nowhere to land, and it is not absorbable either — `absorb` claims the drop costs nothing, and dropping a lifetime silently shortens how long the client's prefix stays cached — a cost in money, not bytes (ADR-0053).",
+      "reason": "Anthropic keeps cache lifetime PER MARKER (`cache_control.ttl`) and has no request-level retention field, so a request-wide window has nowhere to go. Gemini caches implicitly with no lifetime control at all: the request-level window has nowhere to land, and it is not droppable either — `dropped` claims the drop costs nothing, and dropping a lifetime silently shortens how long the client's prefix stays cached — a cost in money, not bytes (ADR-0053).",
       "adr": "ADR-0053"
     },
     {

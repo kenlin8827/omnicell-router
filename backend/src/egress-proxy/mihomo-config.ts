@@ -1,5 +1,5 @@
 /**
- * Generated mihomo (Clash Meta) config (ADR-0022).
+ * Generated mihomo proxy core config (ADR-0022).
  *
  * The file is the sidecar's runtime config, not the gateway's config.yaml.
  * Subscription URLs and the controller secret belong in that file — mihomo
@@ -8,6 +8,7 @@
  * that is safe to log.
  */
 import { parse, stringify } from 'yaml';
+import net from 'node:net';
 import {
   DEFAULT_MIHOMO_GROUP,
   DEFAULT_MIHOMO_GROUP_INTERVAL_SEC,
@@ -17,12 +18,38 @@ import {
   MIHOMO_GROUP_INTERVAL_MAX_SEC,
   MIHOMO_GROUP_INTERVAL_MIN_SEC,
 } from '../config/defaults.js';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
+import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
+import { sanitizeMihomoDnsNameservers } from './mihomo-dns.js';
 import { manualNodeMapping } from './manual-node-spec.js';
+import { mihomoAuthParts, mihomoMixedAuthEntry } from './mihomo-auth.js';
 
 // The field table in `manual-node-spec` owns both directions; these names stay
 // re-exported here because the generated-config module is where callers look.
 export { MANUAL_NODE_FORM_KEYS, manualNodeFields, manualNodeMapping } from './manual-node-spec.js';
+
+export interface MihomoTunInput {
+  /** Ingress proxy port the TUN traffic is handed to (HTTP outbound). */
+  ingressPort: number;
+  /** Sealed loopback HTTP listener used by the ingress proxy's direct egress
+   *  to bypass TUN (no routing loop). */
+  directPort: number;
+  /** Sealed loopback mixed listener for the configured manual outbound proxy.
+   *  `upstreamUrl` is never logged; mihomo owns the remote endpoint dial. */
+  upstreamPort?: number;
+  upstreamUrl?: string;
+  /** Loopback SOCKS5 inlet (CONNECT + UDP ASSOCIATE) owned by the ingress proxy. */
+  socksPort?: number;
+  /**
+   * UDP forwarding switch (same meaning as `ingressProxy.forward.udp`):
+   *   `reject` (default) → drop captured UDP so QUIC falls back to TCP
+   *   `proxy` / `direct`  → hand captured UDP to the ingress SOCKS5 inlet,
+   *                         which applies the configured UDP egress
+   */
+  udpForward?: 'reject' | 'proxy' | 'direct';
+  ingressProxyName?: string;
+  directListenerName?: string;
+  socksProxyName?: string;
+}
 
 export interface RenderMihomoInput {
   mixedPort: number;
@@ -45,12 +72,87 @@ export interface RenderMihomoInput {
   manualNodes?: MihomoManualNode[];
   /** Operator-authored rules, rendered before the final MATCH. */
   rules?: MihomoCustomRule[];
+  /** DNS upstream + leak policy; omitted = the shipped encrypted defaults. */
+  dns?: MihomoDnsConfig;
+  /** Global Proxy TUN capture layer (built-in, gateway-owned). */
+  tun?: MihomoTunInput;
 }
 
 export interface RenderedMihomoConfig {
   yaml: string;
   group: string;
   providerNames: string[];
+  /** Present when the TUN capture layer was rendered. */
+  tun?: {
+    ingressProxyName: string;
+    directListenerName: string;
+    socksProxyName?: string;
+    upstreamProxyName?: string;
+    upstreamListenerName?: string;
+  };
+}
+
+const TUN_INGRESS_BASE_NAME = 'OCR-INGRESS';
+const TUN_DIRECT_BASE_NAME = 'ocr-direct';
+const TUN_SOCKS_BASE_NAME = 'OCR-SOCKS';
+const TUN_UPSTREAM_BASE_NAME = 'OCR-UPSTREAM';
+const TUN_UPSTREAM_LISTENER_NAME = 'ocr-upstream';
+
+/**
+ * Whether a row from the core's live rule table (`GET /rules`) is one of the
+ * rules the gateway injects for TUN capture — the sealed-listener bypass
+ * (`InName` / `InType`) and the compound TUN routing rules (`AND`). Operator
+ * rule types (MIHOMO_CUSTOM_RULE_TYPES) can never produce these, so the console
+ * can group them apart without guessing from proxy names; the payload check
+ * keeps the match even if a future core renames the rule type.
+ */
+export function isGatewayTunRule(rule: { type: string; payload: string }): boolean {
+  const type = rule.type.trim().toLowerCase();
+  if (type === 'inname' || type === 'intype' || type === 'and') return true;
+  return /\(\s*in-?type\s*,\s*tun\s*\)/i.test(rule.payload);
+}
+
+/**
+ * LAN-only names are the fake-ip exemptions and have no public answer to
+ * encrypt; they stay on the OS resolver. Every public name follows
+ * `nameserver`, which by default is dialed through the outbound proxy.
+ */
+const LOCAL_DNS_POLICY: Record<string, string> = {
+  '+.lan': 'system',
+  '+.local': 'system',
+  localhost: 'system',
+  '+.localhost': 'system',
+};
+
+/** Append the outbound proxy/group fragment (`#name`) to each encrypted
+ *  resolver so a DNS query rides the tunnel instead of the local network. */
+function resolveDnsNameservers(dns: MihomoDnsConfig | undefined, outbound: string): string[] {
+  const viaProxy = dns?.viaProxy !== false;
+  return sanitizeMihomoDnsNameservers(dns?.nameservers).map((server) => (
+    viaProxy && server !== 'system' ? `${server}#${outbound}` : server
+  ));
+}
+
+function assertPort(label: string, value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new Error(`${label} must be an integer between 1 and 65535`);
+  }
+  return value;
+}
+
+function assertRuleSafeName(label: string, value: string): string {
+  const name = value.trim();
+  if (!name || /[,\r\n]/.test(name)) throw new Error(`${label} is invalid`);
+  return name;
+}
+
+function uniqueProxyName(base: string, reserved: Set<string>): string {
+  if (!reserved.has(base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const candidate = `${base}-${i}`;
+    if (!reserved.has(candidate)) return candidate;
+  }
+  throw new Error('no free tun ingress proxy name');
 }
 
 /** Origin + path only. Query tokens and userinfo are dropped. */
@@ -68,7 +170,7 @@ export function redactSubscriptionUrl(url: string): string {
  * the group name and the provider count — never the secret or a subscription URL.
  */
 export function mihomoConfigSummary(rendered: RenderedMihomoConfig, ports: { mixedPort: number; controllerPort: number }): string {
-  return `mixed=${ports.mixedPort} controller=${ports.controllerPort} group=${rendered.group} providers=${rendered.providerNames.length} secret=set`;
+  return `mixed=${ports.mixedPort} controller=${ports.controllerPort} group=${rendered.group} providers=${rendered.providerNames.length} secret=set${rendered.tun ? ' tun=on' : ''}`;
 }
 
 /** A raw pasted mapping is the operator's whole proxy definition: emit it
@@ -160,6 +262,69 @@ function renderCustomRules(input: RenderMihomoInput): string[] {
   return out;
 }
 
+interface TunUpstreamEndpoint {
+  mapping: Record<string, unknown>;
+  host: string;
+  port: number;
+  loopback: boolean;
+}
+
+/** A manual proxy becomes a real mihomo outbound. The gateway only ever dials
+ *  the sealed loopback listener, so the core's interface binding protects the
+ *  remote proxy connection as well as its eventual origin connection. */
+function tunUpstreamEndpoint(raw: string): TunUpstreamEndpoint {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error('tun upstreamUrl is invalid');
+  }
+  const scheme = url.protocol === 'https:' ? 'https'
+    : url.protocol === 'http:' ? 'http'
+      : url.protocol === 'socks5:' || url.protocol === 'socks5h:' ? 'socks5'
+        : null;
+  if (!scheme) throw new Error('tun upstreamUrl must use http(s):// or socks5(h)://');
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(url.port || (scheme === 'https' ? 443 : 80));
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('tun upstreamUrl has an invalid endpoint');
+  }
+  let username: string | undefined;
+  let password: string | undefined;
+  try {
+    username = url.username ? decodeURIComponent(url.username) : undefined;
+    password = url.password ? decodeURIComponent(url.password) : undefined;
+  } catch {
+    throw new Error('tun upstreamUrl has invalid credentials');
+  }
+  const mapping: Record<string, unknown> = {
+    type: scheme === 'socks5' ? 'socks5' : 'http',
+    server: host,
+    port,
+    ...(username ? { username } : {}),
+    ...(password ? { password } : {}),
+    ...(scheme === 'socks5' ? { udp: true } : {}),
+    ...(scheme === 'https' ? { tls: true, ...(net.isIP(host) ? {} : { sni: host }) } : {}),
+  };
+  const loopback = host === 'localhost' || host.endsWith('.localhost') || host === '::1'
+    || /^127\.\d+\.\d+\.\d+$/.test(host) || host === '0.0.0.0';
+  return { mapping, host, port, loopback };
+}
+
+/** Last-resort DIRECT exemption for a stray raw dial to the proxy endpoint.
+ *  It is host+port scoped (never a global port exemption) and follows the
+ *  sealed listener rules, so normal gateway traffic still uses ocr-upstream. */
+function tunEndpointDirectRule(endpoint: TunUpstreamEndpoint): string | null {
+  if (endpoint.loopback) return null;
+  const family = net.isIP(endpoint.host);
+  const match = family === 4
+    ? `IP-CIDR,${endpoint.host}/32`
+    : family === 6
+      ? `IP-CIDR6,${endpoint.host}/128`
+      : `DOMAIN,${endpoint.host}`;
+  return `AND,((IN-TYPE,TUN),(${match}),(DST-PORT,${endpoint.port})),DIRECT`;
+}
+
 export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConfig {
   if (!input.secret) throw new Error('mihomo controller secret is required');
   if (input.mixedPort === input.controllerPort) {
@@ -187,21 +352,226 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
   }
   const manual = input.manualNodes ?? [];
   const proxies = manual.map(renderManualProxy);
+  const manualNames = manual.map((node) => node.name);
+  let tun: RenderedMihomoConfig['tun'];
+  let tunFields: Record<string, unknown> = {};
+  let tunRules: string[] = [];
+  if (input.tun) {
+    const ingressPort = assertPort('tun ingressPort', input.tun.ingressPort);
+    const directPort = assertPort('tun directPort', input.tun.directPort);
+    const upstreamPort = input.tun.upstreamPort !== undefined
+      ? assertPort('tun upstreamPort', input.tun.upstreamPort)
+      : undefined;
+    if (input.tun.upstreamUrl && upstreamPort === undefined) {
+      throw new Error('tun upstreamUrl requires upstreamPort');
+    }
+    const upstream = input.tun.upstreamUrl ? tunUpstreamEndpoint(input.tun.upstreamUrl) : undefined;
+    const udpForward = input.tun.udpForward ?? 'reject';
+    // The SOCKS5 outlet is needed whenever TUN has any non-HTTP TCP or UDP to
+    // hand over: `socksPort` is supplied by the sidecar for every TUN config,
+    // while direct renderMihomoConfig callers that omit it keep the old shape
+    // (HTTP ingress only, UDP rejected).
+    const needsSocks = udpForward !== 'reject' || input.tun.socksPort != null;
+    const socksPort = needsSocks ? assertPort('tun socksPort', input.tun.socksPort ?? NaN) : undefined;
+    const allPorts = [
+      input.mixedPort,
+      input.controllerPort,
+      ingressPort,
+      directPort,
+      ...(upstreamPort !== undefined ? [upstreamPort] : []),
+      ...(socksPort ? [socksPort] : []),
+    ];
+    if (new Set(allPorts).size !== allPorts.length) {
+      throw new Error('mihomo mixedPort, controllerPort, tun ingressPort, tun directPort, tun upstreamPort and tun socksPort must all differ');
+    }
+    const directListenerName = assertRuleSafeName('tun directListenerName', input.tun.directListenerName ?? TUN_DIRECT_BASE_NAME);
+    if (directListenerName === TUN_UPSTREAM_LISTENER_NAME) {
+      throw new Error('tun directListenerName collides with the upstream listener');
+    }
+    const ingressBase = assertRuleSafeName('tun ingressProxyName', input.tun.ingressProxyName ?? TUN_INGRESS_BASE_NAME);
+    const reserved = new Set([
+      'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL',
+      group,
+      ...manualNames,
+      ...use,
+    ]);
+    const ingressProxyName = uniqueProxyName(ingressBase, reserved);
+    reserved.add(ingressProxyName);
+    let socksProxyName: string | undefined;
+    if (socksPort) {
+      const socksBase = assertRuleSafeName('tun socksProxyName', input.tun.socksProxyName ?? TUN_SOCKS_BASE_NAME);
+      socksProxyName = uniqueProxyName(socksBase, reserved);
+      proxies.push({
+        name: socksProxyName,
+        type: 'socks5',
+        server: '127.0.0.1',
+        port: socksPort,
+        udp: true,
+      });
+    }
+    let upstreamProxyName: string | undefined;
+    if (upstream && upstreamPort !== undefined) {
+      upstreamProxyName = uniqueProxyName(TUN_UPSTREAM_BASE_NAME, reserved);
+      reserved.add(upstreamProxyName);
+      proxies.push({ name: upstreamProxyName, ...upstream.mapping });
+    }
+    tun = {
+      ingressProxyName,
+      directListenerName,
+      ...(socksProxyName ? { socksProxyName } : {}),
+      ...(upstreamProxyName ? { upstreamProxyName, upstreamListenerName: TUN_UPSTREAM_LISTENER_NAME } : {}),
+    };
+    proxies.push({
+      name: ingressProxyName,
+      type: 'http',
+      server: '127.0.0.1',
+      port: ingressPort,
+    });
+    const auth = mihomoAuthParts(input.secret);
+    tunFields = {
+      listeners: [
+        {
+          name: directListenerName,
+          type: 'mixed',
+          port: directPort,
+          listen: '127.0.0.1',
+          udp: true,
+          users: [{ username: auth.username, password: auth.password }],
+        },
+        ...(upstreamProxyName && upstreamPort !== undefined ? [{
+          name: TUN_UPSTREAM_LISTENER_NAME,
+          type: 'mixed',
+          port: upstreamPort,
+          listen: '127.0.0.1',
+          udp: true,
+          users: [{ username: auth.username, password: auth.password }],
+        }] : []),
+      ],
+      tun: {
+        enable: true,
+        stack: 'gvisor',
+        'auto-route': true,
+        'auto-detect-interface': true,
+        // Loopback is already locally routed by every supported OS. Keep an
+        // explicit exclusion as defence in depth; never exclude fake-ip space.
+        'route-exclude-address': ['127.0.0.0/8', '::1/128'],
+        // Hijack DNS on both transports: `any:53` covers UDP, the TCP spelling
+        // is a separate entry (otherwise DNS-over-TCP leaks past the resolver).
+        'dns-hijack': ['any:53', 'tcp://any:53'],
+      },
+      dns: {
+        enable: true,
+        // Capture IPv6 too: with top-level ipv6=false the TUN device carries no
+        // IPv6 address/route and AAAA/IPv6 sockets bypass capture entirely.
+        ipv6: true,
+        'enhanced-mode': 'fake-ip',
+        'fake-ip-range': '198.18.0.1/16',
+        'fake-ip-range6': 'fc00::/18',
+        'fake-ip-filter': [
+          '*.lan',
+          '*.local',
+          'localhost',
+          '*.localhost',
+          // A manual proxy must resolve to its real endpoint. Handing a fake
+          // address to DIRECT would blackhole the last-resort exemption.
+          ...(upstream && !upstream.loopback && net.isIP(upstream.host) === 0 ? [upstream.host] : []),
+        ],
+        // Upstream DNS rides the outbound (the TUN upstream proxy when one is
+        // configured, otherwise the selected group) so real resolutions do not
+        // leave through the local resolver in plaintext.
+        nameserver: resolveDnsNameservers(input.dns, upstreamProxyName ?? group),
+        // Bootstrap only: proxy server hostnames must resolve before any tunnel
+        // exists; this resolves node/upstream hostnames, not request domains.
+        'proxy-server-nameserver': ['system'],
+        'nameserver-policy': {
+          ...LOCAL_DNS_POLICY,
+          ...(upstream && !upstream.loopback && net.isIP(upstream.host) === 0 ? { [upstream.host]: 'system' } : {}),
+        },
+      },
+      sniffer: {
+        enable: true,
+        sniff: {
+          HTTP: {
+            ports: [80, '8080-8880'],
+            'override-destination': true,
+          },
+          TLS: {
+            ports: [443, 8443],
+          },
+        },
+      },
+    };
+    // TUN UDP: either dropped (QUIC falls back to TCP) or handed to the OCR
+    // SOCKS5 inlet so it follows the same `forward.udp` policy as system-proxy
+    // SOCKS traffic. IN-TYPE limits the rule to the TUN inbound, so the OCR
+    // proxy's own datagrams through the mixed port are never routed back.
+    const udpToSocks = socksProxyName !== undefined && udpForward !== 'reject';
+    const tunUdpRule = udpToSocks
+      ? `AND,((NETWORK,UDP),(IN-TYPE,TUN)),${socksProxyName}`
+      : 'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT';
+    const endpointDirectRule = upstream ? tunEndpointDirectRule(upstream) : null;
+    const protectedIngressRules = [
+      `IN-NAME,${tun.directListenerName},DIRECT`,
+      ...(upstreamProxyName ? [`IN-NAME,${TUN_UPSTREAM_LISTENER_NAME},${upstreamProxyName}`] : []),
+      ...(endpointDirectRule ? [endpointDirectRule] : []),
+    ];
+    if (socksProxyName) {
+      // TUN TCP: HTTP/HTTPS ports still enter the decrypting HTTP ingress (the
+      // rules table decides MITM vs blind tunnel); every other TCP port is
+      // raw TCP and would be unparseable there, so it goes to the SOCKS5 inlet
+      // under `forward.tcp`. The direct listener bypasses TUN in both cases.
+      tunRules = [
+        ...protectedIngressRules,
+        tunUdpRule,
+        `AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),${tun.ingressProxyName}`,
+        `AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,443)),${tun.ingressProxyName}`,
+        `AND,((NETWORK,TCP),(IN-TYPE,TUN)),${socksProxyName}`,
+      ];
+    } else {
+      tunRules = [
+        ...protectedIngressRules,
+        tunUdpRule,
+        `IN-TYPE,TUN,${tun.ingressProxyName}`,
+      ];
+    }
+  }
   const doc: Record<string, unknown> = {
     'mixed-port': input.mixedPort,
     'allow-lan': false,
     'bind-address': '127.0.0.1',
-    mode: input.routingMode ?? 'rule',
+    // TUN capture relies on the rule table (direct bypass + ingress routing);
+    // global/direct would bypass it and cut the loop-avoidance listener off.
+    mode: tun ? 'rule' : (input.routingMode ?? 'rule'),
     'log-level': 'warning',
-    ipv6: false,
+    // TUN capture must include IPv6 traffic or dual-stack hosts leak AAAA
+    // connections straight out of the physical interface. Non-TUN configs keep
+    // the historical IPv4-only shape.
+    ipv6: tun !== undefined,
     'external-controller': `127.0.0.1:${input.controllerPort}`,
     secret: input.secret,
+    // The mixed port is an internal hop: seal it so only the gateway (which
+    // derives the credential from the controller secret) and clients explicitly
+    // pointed at the ingress proxy can use it.
+    authentication: [mihomoMixedAuthEntry(input.secret)],
     'unified-delay': true,
     profile: { 'store-selected': true },
+    ...tunFields,
+    ...(tun ? {} : {
+      // Even without TUN the core resolves names for rules, provider refreshes
+      // and health checks; pin those to the encrypted upstream through the
+      // group instead of the core's built-in defaults.
+      dns: {
+        enable: true,
+        ipv6: false,
+        nameserver: resolveDnsNameservers(input.dns, group),
+        'proxy-server-nameserver': ['system'],
+        'nameserver-policy': { ...LOCAL_DNS_POLICY },
+      },
+    }),
     ...(proxies.length ? { proxies } : {}),
-    'proxy-groups': [renderGroup(input, group, use, manual.map(node => node.name))],
-    rules: [...renderCustomRules(input), `MATCH,${group}`],
+    'proxy-groups': [renderGroup(input, group, use, manualNames)],
+    rules: [...tunRules, ...renderCustomRules(input), `MATCH,${group}`],
   };
   if (use.length) doc['proxy-providers'] = providers;
-  return { yaml: stringify(doc), group, providerNames: use };
+  return { yaml: stringify(doc), group, providerNames: use, ...(tun ? { tun } : {}) };
 }

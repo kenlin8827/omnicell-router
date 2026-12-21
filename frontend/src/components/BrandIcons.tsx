@@ -43,14 +43,21 @@ import React from 'react';
  * androidstudio.color.svg is Google's distribution, so JetBrains hosts no mark:
  *   the simple-icons Android Studio path (CC0) with an explicit Android brand
  *   green fill, because a color asset renders black without one.
- * jetbrains.svg is JetBrains' own family mark (24x24, single path, no fill) from
+ * jetbrains.color.svg is JetBrains' own family mark in its official colourway
+ *   (gradient #FF9419 → #FF021D → #E600FF, black square, white bar) from
  *   resources.jetbrains.com/storage/products/company/brand/logos/jetbrains.svg —
- *   the family card uses it, its product rows use the product icons above.
+ *   the family card uses it, its product rows use the product icons above. The
+ *   earlier monochrome 24x24 `jetbrains.svg` was a simple-icons outline, not the
+ *   vendor artwork, so it is gone.
  * google.color.svg is Google's official multicolor "G" mark (Wikimedia Commons,
  *   file `Google_"G"_logo.svg`), vendored because the provider glyph for Google
  *   AI is the Gemini sparkle, not the Google brand mark.
  * vscode.color.svg is the unmodified Visual Studio Code stable SVG from
  * code.visualstudio.com/assets/branding/visual-studio-code-icons.zip.
+ * github / youtube / x / telegram / discord / wikipedia / steam `.color.svg`
+ *   are simple-icons paths (CC0) filled with their brand hex — used by the
+ *   endpoint-test preset cards, where a currentColor monochrome mark would
+ *   paint white-on-white inside the light logo plate in dark themes.
  *
  * Client marks with official COLOR are `.color.svg`, so the roster draws the
  * vendor's own artwork instead of a theme-tinted silhouette:
@@ -63,14 +70,16 @@ import React from 'react';
  *   circle — a different product — and is replaced, not kept as a fallback.
  *   kimi.color.svg — Kimi's own favicon: black tile, white K, brand-blue
  *   (#1783FF) dot; the earlier generic crescent moon was not the vendor mark.
+ *   zcode.color.svg — ZCode's favicon (zcode.z.ai/favicon-192x192.png,
+ *   transparent build): dark rounded tile with the white Z mark.
  *   browserkitten.color.svg — BrowserKitten's official app icon (`icons/icon.svg`,
  *   the vector source of icon-128.png): dark rounded tile, cream mark, orange ear.
  *     The earlier monochrome cat-ear mark was only the in-app brand glyph, not
  *     the extension's app icon.
  * The remaining client marks ARE monochrome in the vendor's own identity
  * (ChatGPT/Codex, Cursor, Grok/xAI, OpenCode, Pi, Cline, Windsurf, Factory,
- * Zed, the JetBrains family), so they stay `<name>.svg` and follow
- * currentColor — inventing a color would stop matching the official mark.
+ * Zed), so they stay `<name>.svg` and follow currentColor — inventing a color
+ * would stop matching the official mark.
  */
 const BRAND_SVGS: Record<string, string> = {};
 for (const [file, raw] of Object.entries(

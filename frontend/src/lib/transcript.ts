@@ -932,7 +932,7 @@ export function groupIntoTurns(items: TranscriptStep[]): TranscriptTurn[] {
       if (turn.startTs === undefined) turn.startTs = st.ts;
       turn.endTs = st.ts;
     }
-    turn.totalLatencyMs += st.request.gatewayLatencyMs ?? st.request.upstreamLatencyMs ?? 0;
+    turn.totalLatencyMs += st.request.clientLatencyMs ?? st.request.upstreamLatencyMs ?? 0;
     if (
       st.request.error ||
       st.request.clientResponse?.status === 'error' ||

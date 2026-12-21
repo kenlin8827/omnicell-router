@@ -150,7 +150,7 @@ function redactQueryAuth(u: URL): void {
   }
 }
 
-function pathnameAndQuery(url: string): string {
+export function pathnameAndQuery(url: string): string {
   // req.url is `/path?query`. proxiedFetch sees absolute URLs. Both should
   // produce the path-with-query form for the request line.
   try {
@@ -240,7 +240,7 @@ export function setClientExchangeContext(req: FastifyRequest, ctx: ClientExchang
 }
 
 /** Opaque context carried from the handler to the transport adapter's
- *  gateway-response finalization (Fastify: terminal sends; MITM: the
+ *  client-response finalization (Fastify: terminal sends; MITM: the
  *  onClientExchange callback). */
 export interface ClientExchangeContext {
   recorder: CaptureRecorder;
@@ -248,7 +248,7 @@ export interface ClientExchangeContext {
   exchangeId: string;
   /** Caller's correlation value, when it sent one (correlation only). */
   clientRequestId?: string;
-  /** Gateway-owned turn id shared by all four events of one request. */
+  /** Gateway-owned request id shared by all four events of one request. */
   requestId: string;
   /** Filled by `emitClientRequest` and finalized by `emitClientResponse`. */
   pending: {
@@ -257,7 +257,7 @@ export interface ClientExchangeContext {
     /** Deterministic conversation key (content-addressed, see CaptureEvent.conversationKey). */
     conversationKey?: string;
     /** Client API-key identity resolved at request-emit time (undefined for
-     *  master-key / MITM transports) — reused by the gateway-response event so both
+     *  master-key / MITM transports) — reused by the client-response event so both
      *  client-side events carry the same attribution. */
     apiKey?: CaptureKeyIdentity;
     /** Request-side wire (lines + headers + body) — fully known at handler entry. */
@@ -282,7 +282,7 @@ export interface ClientExchangeContext {
      * Epoch ms of the FIRST streamed response chunk — stamped by the SSE
      * transport on its first `writeSseChunk` (never by `sendJson`: a buffered
      * single-shot response has no separate first-token phase). Travels onto
-     * the gateway-response event so the turn derives the client-side TTFT /
+     * the client-response event so the turn derives the client-side TTFT /
      * decode window. Undefined for buffered replies.
      */
     firstByteTs?: number;
@@ -301,7 +301,7 @@ export interface ClientExchangeContext {
   };
 }
 
-/** Cap for the accumulated gateway response body (chars). */
+/** Cap for the accumulated client response body (chars). */
 const CLIENT_RESPONSE_BODY_CAP = 1024 * 1024;
 
 /**
@@ -336,7 +336,7 @@ function upstreamStreamOf(requestBody: string, url: string): boolean | undefined
 }
 
 /**
- * Append a response-body chunk to the pending gateway response. Used by the
+ * Append a response-body chunk to the pending client response. Used by the
  * transport adapters (whole-JSON payload in `sendJson`, per-chunk in the SSE
  * branches). No-op once the cap is reached.
  */
@@ -361,7 +361,7 @@ function materializePendingResponseBody(ctx: ClientExchangeContext): string {
 }
 
 /**
- * Stamp the pending gateway response with the stream's first-byte moment.
+ * Stamp the pending client response with the stream's first-byte moment.
  * Called by the SSE transports on their first chunk write (per-chunk after
  * that, no-op). `sendJson` never calls this — a buffered reply has no
  * separate first-token phase and stays stamp-less.
@@ -428,7 +428,7 @@ export function emitClientRequest(args: {
   sessionId: string;
   /** Caller correlation value (see CaptureEvent.clientRequestId). */
   clientRequestId?: string;
-  /** Gateway turn id (see CaptureEvent.requestId). */
+  /** Gateway request id (see CaptureEvent.requestId). */
   requestId: string;
   model: string;
   conversationKey?: string;
@@ -501,7 +501,7 @@ export function emitClientRequest(args: {
 }
 
 /**
- * Finalize the client exchange when the gateway response is sent. Called
+ * Finalize the client exchange when the client response is sent. Called
  * by the transport adapters (Fastify: at its terminal send; MITM: from the
  * interceptor's finalize callback) — at this point the response side is
  * fully known and emitted as an independent event. The request event was
@@ -586,7 +586,7 @@ export function emitUpstreamRequest(args: {
   sessionId: string;
   /** Caller correlation value (see CaptureEvent.clientRequestId). */
   clientRequestId?: string;
-  /** Gateway turn id (see CaptureEvent.requestId). */
+  /** Gateway request id (see CaptureEvent.requestId). */
   requestId: string;
   model: string;
   /** Optional pre-minted exchangeId to share with the response event. */
@@ -658,7 +658,7 @@ export function emitUpstreamResponse(args: {
   sessionId: string;
   /** Caller correlation value (see CaptureEvent.clientRequestId). */
   clientRequestId?: string;
-  /** Gateway turn id (see CaptureEvent.requestId). */
+  /** Gateway request id (see CaptureEvent.requestId). */
   requestId: string;
   model: string;
   exchangeId: string;

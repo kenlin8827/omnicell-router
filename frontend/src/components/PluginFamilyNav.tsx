@@ -58,14 +58,14 @@ export const PluginFamilyNav: React.FC<{ pendingUpdates: number }> = ({ pendingU
       style={{
         display: 'flex',
         alignItems: 'stretch',
-        gap: 2,
+        gap: 4,
         margin: '0 0 14px',
         borderBottom: '1px solid var(--divider)',
         // A tab strip must never be compressed or clipped by a flex parent: it is
         // the family's only navigation, and `overflowX: auto` alone let a scroll
         // container shrink it to zero height when the parent laid out in column.
         flexShrink: 0,
-        minHeight: 38,
+        minHeight: 44,
         overflowX: 'auto',
         overflowY: 'hidden',
       }}
@@ -83,7 +83,7 @@ export const PluginFamilyNav: React.FC<{ pendingUpdates: number }> = ({ pendingU
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              padding: '8px 12px',
+              padding: '11px 18px',
               // The active tab is marked by the underline sitting ON the strip's
               // own border — one seam, not a boxed pill that would read as a
               // button beside two plain labels.
@@ -91,12 +91,12 @@ export const PluginFamilyNav: React.FC<{ pendingUpdates: number }> = ({ pendingU
               marginBottom: -1,
               color: active ? 'var(--text-main)' : 'var(--text-dim)',
               fontWeight: active ? 'var(--font-semibold)' : 'var(--font-regular)',
-              fontSize: 'var(--text-sm)',
+              fontSize: 'var(--text-md)',
               textDecoration: 'none',
               whiteSpace: 'nowrap',
             }}
           >
-            <Icon size={14} aria-hidden />
+            <Icon size={15} aria-hidden />
             {t(tab.labelKey)}
             {count > 0 ? <span className="badge badge-info">{count}</span> : null}
           </Link>

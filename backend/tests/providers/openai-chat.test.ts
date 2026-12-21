@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { serve } from 'bun';
 import { OpenAIChatProvider } from '../../src/providers/executors/openai-chat.js';
 import { ModelRegistration, ProviderConfig } from '../../src/config/types.js';
+import type { CanonicalRequest } from '../../src/ir/types.js';
 import { ChatCompletionRequest } from '../../src/types/openai.js';
 import { toIR } from '../helpers/ir.js';
 
@@ -400,6 +401,59 @@ describe('OpenAIChatProvider payload shaping', () => {
       const stream = await provider.createStream(toIR(request), makeModel());
       for await (const _ of stream) { /* drain */ }
       expect(received.messages).toEqual([{ role: 'system', content: 'instructions' }]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test('drops builtin/custom tool definitions the portable Chat wire cannot carry', async () => {
+    let received: any = null;
+    const server = serve({
+      port: 0,
+      async fetch(req) {
+        received = await req.json();
+        return Response.json({
+          id: 'chatcmpl-test',
+          object: 'chat.completion',
+          created: 1700000000,
+          model: 'upstream-model-id',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    });
+
+    try {
+      const config: ProviderConfig = {
+        name: 'test-provider',
+        type: 'openai-chat',
+        baseUrl: `http://localhost:${server.port}`,
+        apiKey: 'sk-test',
+      };
+      const provider = new OpenAIChatProvider(config);
+      const ir: CanonicalRequest = {
+        model: 'test-provider/test-model',
+        stream: false,
+        input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        tools: [
+          { type: 'function', function: { name: 'exec_command', parameters: { type: 'object', properties: {} } } },
+          { type: 'custom', name: 'apply_patch', format: { type: 'text' } },
+          { type: 'builtin', kind: 'web_search', config: {} },
+        ],
+        toolChoice: { type: 'required' },
+      };
+
+      const res = await provider.createCompletion(ir, makeModel());
+      expect(res.status).toBe('completed');
+      expect(received.tools).toEqual([
+        {
+          type: 'function',
+          function: { name: 'exec_command', parameters: { type: 'object', properties: {} } },
+        },
+      ]);
+      expect(received.tool_choice).toBe('required');
     } finally {
       server.stop(true);
     }

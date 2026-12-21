@@ -1,6 +1,6 @@
 {
   "name": "omnicell-router",
-  "version": "0.11.3",
+  "version": "0.12.0",
   "description": "High-performance OmniCellRouter (OCR) & Cascading Gateway",
   "publishConfig": {
     "access": "public"
@@ -34,7 +34,6 @@
     "plugins:build": "bun --no-env-file scripts/build-plugins.ts",
     "plugins:check": "bun --no-env-file scripts/build-plugins.ts --check && bun --no-env-file scripts/typecheck-plugins.ts",
     "plugins:typecheck": "bun --no-env-file scripts/typecheck-plugins.ts",
-    "models:index": "bun --no-env-file plugins/strata-engine/gen-catalog.ts",
     "build:backend": "bun --no-env-file scripts/clean-backend-dist.ts && tsc -p backend",
     "build:frontend": "vite build frontend",
     "build:sidecar": "cd desktop && bun run sidecar",
@@ -44,7 +43,6 @@
     "test": "bun --no-env-file scripts/test-isolated.ts",
     "check:matrix": "bun --no-env-file scripts/check-guardrails-matrix.ts",
     "test:node": "tsx --test backend/tests/**/*.test.ts",
-    "test:system": "bun --no-env-file scripts/full-system-test.ts",
     "test:live": "bun --no-env-file scripts/test-live-providers.ts",
     "bench:ir": "bun --no-env-file scripts/benchmark-ir.ts",
     "bench:trace": "bun --no-env-file scripts/bench-trace-persist.ts",

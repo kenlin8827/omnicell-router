@@ -3,6 +3,7 @@ import { RESPONSES_CALL_ID_MAX_LEN, RESPONSES_TOOL_ITEM_ID_MAX_LEN } from '../..
 import type { ModelRegistration } from '../../config/types.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
+import { openCodeBalanceCost } from './opencode-cost.js';
 import { planSystemPlacement, systemPlacementFor } from '../system-placement.js';
 import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
 import type {
@@ -962,6 +963,7 @@ function usageFromWire(raw: unknown): Usage | undefined {
   return {
     inputTokens: u.input_tokens ?? 0,
     outputTokens: u.output_tokens ?? 0,
+    ...openCodeBalanceCost(u),
     ...(u.total_tokens !== undefined ? { totalTokens: u.total_tokens } : {}),
     ...(u.input_tokens_details?.cached_tokens !== undefined
       ? { cachedInputTokens: u.input_tokens_details.cached_tokens }

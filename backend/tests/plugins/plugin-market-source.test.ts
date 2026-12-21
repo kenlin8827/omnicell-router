@@ -529,7 +529,7 @@ describe('desktop installer kit', () => {
           .readFileSync(full, 'utf8')
           .replace(/import\s+type\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"]\s*;?/g, '')
           .replace(/import\s+type\s+[^;]*?from\s*['"][^'"]+['"]\s*;?/g, '');
-        for (const match of text.matchAll(/from\s*['"]([^'"]+)['"]/g)) {
+        for (const match of text.matchAll(/(?:^|\n)[ \t]*(?:import|export)\b[^;]*?\bfrom\s*['"]([^'"]+)['"]/g)) {
           const spec = match[1]!;
           // A prose comment can read `from "all set"`; no package id has a space.
           if (/\s/.test(spec)) continue;

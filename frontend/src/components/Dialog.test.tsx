@@ -56,4 +56,28 @@ describe('Dialog dismissal paths', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('closes only the topmost of stacked dialogs on Escape', () => {
+    const onOuterClose = vi.fn();
+    const onInnerClose = vi.fn();
+    const { rerender } = render(
+      <Dialog title="Outer" closeLabel="Close outer" onClose={onOuterClose}>
+        <p>outer body</p>
+      </Dialog>
+    );
+    rerender(
+      <>
+        <Dialog title="Outer" closeLabel="Close outer" onClose={onOuterClose}>
+          <p>outer body</p>
+        </Dialog>
+        <Dialog title="Inner" closeLabel="Close inner" onClose={onInnerClose}>
+          <p>inner body</p>
+        </Dialog>
+      </>
+    );
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onInnerClose).toHaveBeenCalledTimes(1);
+    expect(onOuterClose).not.toHaveBeenCalled();
+  });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { INTERCEPT_POSTURES, RULE_EGRESSES, RULE_INGRESSES, RULE_WARNING_CODES } from '../../src/ingress-proxy/rules';
-import { PLUGIN_EGRESS_CONFIG_KEY, PLUGIN_EGRESS_VALUES } from '../../src/plugins/manifest';
+import { PLUGIN_CAPTURE_CONFIG_KEY, PLUGIN_EGRESS_CONFIG_KEY, PLUGIN_EGRESS_VALUES } from '../../src/plugins/manifest';
 
 /**
  * The console mirror (`frontend/src/lib/api.ts`) re-declares the rule vocabulary
@@ -41,7 +41,7 @@ describe('console vocabulary parity (backend ⇄ frontend/src/lib/api.ts)', () =
     expect(union('RuleIngress')).toEqual(backend(RULE_INGRESSES));
   });
 
-  it('the egress axis names the same two values', () => {
+  it('the egress axis names the same three values', () => {
     expect(union('RuleEgress')).toEqual(backend(RULE_EGRESSES));
   });
 
@@ -60,5 +60,9 @@ describe('console vocabulary parity (backend ⇄ frontend/src/lib/api.ts)', () =
     // operator's switch with its own words.
     expect(constString('PLUGIN_EGRESS_CONFIG_KEY')).toBe(PLUGIN_EGRESS_CONFIG_KEY);
     expect(constStringArray('PLUGIN_EGRESS_VALUES')).toEqual(backend(PLUGIN_EGRESS_VALUES));
+  });
+
+  it('the core-injected capture switch names the same key', () => {
+    expect(constString('PLUGIN_CAPTURE_CONFIG_KEY')).toBe(PLUGIN_CAPTURE_CONFIG_KEY);
   });
 });

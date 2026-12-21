@@ -97,7 +97,7 @@ const chatBody = (extra: Partial<ChatCompletionRequest> = {}): ChatCompletionReq
   ...extra,
 });
 
-describe('chat surface — committed SSE failures', () => {  for (const failure of ['reasoning signature', 'unrelated error', 'disconnected client', 'error frame write failure'] as const) {
+describe('chat surface — committed SSE failures', () => {  for (const failure of ['reasoning summary', 'unrelated error', 'disconnected client', 'error frame write failure'] as const) {
     it(`closes once without a success terminal: ${failure}`, async () => {
       const { t, calls, ops } = makeFakeTransport();
       const attemptedErrors: string[] = [];
@@ -118,8 +118,8 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
           await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'message', role: 'assistant', content: [] } });
           assert.equal(relay.committed, true);
           if (failure === 'unrelated error') throw new Error('upstream socket closed');
-          await relay.onChunk({ type: 'response.output_item.done', index: 1, item: { type: 'reasoning', signature: 'opaque' } });
-          throw new Error('expected stream encoder to reject the signed item');
+          await relay.onChunk({ type: 'response.reasoning_summary.delta', index: 1, summaryIndex: 0, text: 's' });
+          throw new Error('expected stream encoder to reject the summary delta');
         },
       };
       await runChatSurface(t, chatSurface, orchestrator, chatBody({ stream: true }));
@@ -131,13 +131,13 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
       assert.ok(!ops().includes('sendJson'));
       const frames = calls.filter(({ op }) => op === 'writeSseChunk').map(({ args }) => args[0] as string);
       assert.match(frames[0]!, /"finish_reason":null/);
-      assert.equal(frames.length, failure === 'reasoning signature' ? 2 : 1);
-      assert.equal(attemptedErrors.length, failure === 'reasoning signature' || failure === 'error frame write failure' ? 1 : 0);
+      assert.equal(frames.length, failure === 'reasoning summary' ? 2 : 1);
+      assert.equal(attemptedErrors.length, failure === 'reasoning summary' || failure === 'error frame write failure' ? 1 : 0);
       if (attemptedErrors.length) {
         assert.deepEqual(JSON.parse(attemptedErrors[0]!.slice('data: '.length)), {
           error: {
             message:
-              "Unsupported on outbound protocol 'openai-chat': Signed or encrypted reasoning replay. Omit this field or use a protocol that supports it.",
+              "Unsupported on outbound protocol 'openai-chat': Streaming structured reasoning summaries. Omit this field or use a protocol that supports it.",
             type: 'invalid_request_error',
             code: 'unsupported_parameter',
           },
@@ -158,12 +158,6 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
    * (`reasoning_summary` was the same silent close before it).
    */
   const encoderRejections = [
-    {
-      name: 'signed reasoning item (reasoning_signature)',
-      event: { type: 'response.output_item.done', index: 1, item: { type: 'reasoning', text: '', signature: 'opaque' } } as const,
-      message:
-        "Unsupported on outbound protocol 'openai-chat': Signed or encrypted reasoning replay. Omit this field or use a protocol that supports it.",
-    },
     {
       name: 'reasoning summary on a wire that has none (reasoning_summary)',
       event: { type: 'response.reasoning_summary.delta', index: 1, summaryIndex: 0, text: 's' } as const,
@@ -215,6 +209,82 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
       chatSurface.streamError!(new IrUnsupportedError('reasoning_signature', 'm', 'openai-chat')),
       'data: {"error":{"message":"m","type":"invalid_request_error","code":"unsupported_parameter"}}\n\n'
     );
+  });
+});
+
+/**
+ * Output-direction signed-item stripping (ADR-0033 amendment): a chat client
+ * can never replay a signature, so the boundary strips it and the turn keeps
+ * flowing. The canonical response stays intact for capture/history and the
+ * count rides X-OCR-Stripped-Signatures — never a silent loss.
+ */
+describe('chat surface — signed-item stripping on the output direction', () => {
+  const signedResponse = () => responseIR(undefined, {
+    output: [
+      { type: 'reasoning', text: 'because', encrypted: 'blob' },
+      { type: 'tool_call', id: 'c1', callId: 'call-1', name: 'exec', arguments: '{}', signature: 'opaque' },
+      { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ],
+  });
+
+  it('buffered encodeJson keeps the answer, renders reasoning text, strips opaque fields', () => {
+    const response = signedResponse();
+    const json = chatSurface.encodeJson!(stubResult('mock-1', response)) as Record<string, unknown>;
+    const choice = (json.choices as Array<Record<string, unknown>>)[0]!;
+    const raw = JSON.stringify(json);
+    assert.ok(!raw.includes('blob') && !raw.includes('opaque'), 'opaque payloads never reach the chat wire');
+    assert.equal((choice.message as Record<string, unknown>).content, 'done');
+    assert.equal((choice.message as Record<string, unknown>).reasoning_content, 'because');
+    assert.deepEqual((choice.message as Record<string, unknown>).tool_calls, [
+      { id: 'call-1', type: 'function', function: { name: 'exec', arguments: '{}' } },
+    ]);
+    // Canonical plane untouched: capture/history/same-provider replay keep the signatures.
+    assert.deepEqual(response.output[0], { type: 'reasoning', text: 'because', encrypted: 'blob' });
+    assert.equal((response.output[1] as { signature?: string }).signature, 'opaque');
+  });
+
+  it('streamed signed items are stripped: no in-band error, the turn reaches [DONE]', async () => {
+    const { t, calls, ops } = makeFakeTransport();
+    const orchestrator: Parameters<typeof runChatSurface>[2] = {
+      async process(_request, _ctx, relay) {
+        assert.ok(relay);
+        await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', text: '', signature: 'opaque' } });
+        assert.equal(relay.committed, true);
+        await relay.onChunk({ type: 'response.reasoning.delta', index: 0, text: 'deep' });
+        await relay.onChunk({ type: 'response.output_item.done', index: 0, item: { type: 'reasoning', text: 'deep', signature: 'opaque' } });
+        return stubResult('mock-1', signedResponse());
+      },
+    };
+    const result = await runChatSurface(t, chatSurface, orchestrator, chatBody({ stream: true }));
+    assert.equal(result, undefined);
+    assert.equal(ops().at(-1), 'endSse');
+    const frames = calls.filter(({ op }) => op === 'writeSseChunk').map(({ args }) => args[0] as string);
+    assert.ok(frames.some((f) => f.includes('[DONE]')));
+    assert.ok(!frames.some((f) => f.includes('"error"')), 'stripping never becomes an in-band error');
+    assert.ok(!calls.some(({ op }) => op === 'logError'));
+    assert.ok(frames.some((f) => f.includes('deep')));
+  });
+
+  it('the stripped count rides X-OCR-Stripped-Signatures on the buffered reply', async () => {
+    const { t, calls } = makeFakeTransport();
+    const { orchestrator } = makeStubOrchestrator({
+      result: { ...stubResult('mock-1', signedResponse()), strippedSignatures: 2 },
+    });
+    await runChatSurface(t, chatSurface, orchestrator, chatBody());
+    const [, , headers] = calls.find(({ op }) => op === 'sendJson')!.args as [number, unknown, Record<string, string>];
+    assert.equal(headers['X-OCR-Stripped-Signatures'], '2');
+  });
+
+  it('an opaque-only reasoning item drops cleanly (nothing renderable remains)', () => {
+    const response = responseIR(undefined, {
+      output: [
+        { type: 'reasoning', encrypted: 'blob' },
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'hi' }] },
+      ],
+    });
+    const json = chatSurface.encodeJson!(stubResult('mock-1', response)) as Record<string, unknown>;
+    assert.ok(!JSON.stringify(json).includes('blob'));
+    assert.equal((json.choices as Array<Record<string, unknown>>)[0]!.message.content, 'hi');
   });
 });
 

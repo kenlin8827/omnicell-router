@@ -1,4 +1,4 @@
-# ADR-0022: Outbound Proxy — Manual URL or a Managed Clash Core
+# ADR-0022: Outbound Proxy — Manual URL or a Managed Proxy Core
 
 Date: 2026-11-13
 Status: Accepted
@@ -32,8 +32,11 @@ record only changes which endpoint "the outbound proxy" is.
 
 - `manual` (default, and the value used when `mode` is absent or unknown) —
   the endpoint is `proxy.url`, exactly as before.
-- `mihomo` — the endpoint is `http://127.0.0.1:<proxy.mihomo.mixedPort>`
-  (default mixed port 7890). `proxy.url` is ignored.
+- `mihomo` — the endpoint is a credentialed loopback URL on
+  `proxy.mihomo.mixedPort` (default mixed port 7890); `proxy.url` is
+  ignored. The mixed port is sealed with an `authentication` credential derived
+  from `controllerSecret`, so only gateway dials and clients holding that
+  credential can use it (see the sealing amendment below).
 
 `includes`, `excludes`, and the loopback bypass apply in both modes, in the
 same order. Loopback includes the external controller, so controller calls
@@ -44,8 +47,9 @@ consult the include/exclude lists.
 `proxy.enabled` remains the master switch — for OUTBOUND traffic. Whether the
 sidecar runs is a separate axis: `proxy.mihomo.autoStart` decides whether the
 process should exist. The core can therefore keep running while outbound goes
-direct (subscriptions refresh, nodes stay probed, its mixed port stays usable by
-other clients), and it can be stopped while `mode: mihomo` stays configured.
+direct (subscriptions refresh, nodes stay probed, its mixed port stays sealed
+behind the derived credential and is never a client-facing proxy entry), and it
+can be stopped while `mode: mihomo` stays configured.
 
 > **Amendment — run policy split.** Earlier revisions ran the sidecar only when
 > `enabled` was true and `mode` was `mihomo`. That conflated two questions —
@@ -218,7 +222,7 @@ set — that shape predates `mode` and still asks for the core.
 - Ingress-proxy rows with `egress: proxy` follow the same endpoint, so a
   mihomo mode also covers transit traffic without a second URL.
 - The page lands on the scope that matches the configured `proxy.mode`:
-  `Proxy settings` for `manual`, `Clash core` for `mihomo`. A manual
+  `Proxy settings` for `manual`, `Proxy core` for `mihomo`. A manual
   install therefore never opens on the core tab reporting a core it was never
   asked to run.
 - **A probe reports the egress it took.** `ProbeResult.egress`
@@ -513,7 +517,7 @@ set — that shape predates `mode` and still asks for the core.
   process); the card says so and the operator stops the core to change them.
   The proxy page has TWO nav levels, never two tab strips in a row: the page's
   own tabs are `Proxy settings` (enable switch, manual URL, allowlist + exclude lists)
-  and `Clash core`, and the six Clash sections (general, subscriptions,
+  and `Proxy core`, and the six proxy core sections (general, subscriptions,
   nodes, rules, connectivity, logs) are a vertical menu on the left of that second
   scope — a section switch is navigation, so it reads as a menu, not as a
   second tab row stacked under the first. The rail hugs its six rows (it
@@ -529,13 +533,14 @@ set — that shape predates `mode` and still asks for the core.
   reason as a tooltip), and the binary download is disabled while the core runs —
   a live process must not have its binary replaced — and relabels to
   "Re-download" once the binary already exists.
-  Every label the operator can read says **Clash**, never "Mihomo": users know
-  the product by the name Clash, while "mihomo" is only the kernel's release
-  name. The kernel name survives in exactly three places — the config key
-  `proxy.mihomo`, the `mode: mihomo` literal, and the binary / cache paths
-  (`<ocrHome>/bin/mihomo`, `<env>/mihomo/`) — because those are facts an
-  operator has to type or find on disk, not product copy. ADR prose keeps the
-  architectural noun "mihomo core" wherever it means the kernel process itself.
+  Every label the operator can read says **Proxy core** (zh-CN 「代理内核」),
+  never "Clash" (a third-party product name) and never the bare kernel release
+  name "mihomo": see the 2026-12-19 rename amendment. The kernel name survives
+  in the config key `proxy.mihomo`, the `mode: mihomo` literal, the admin routes
+  `/api/admin/proxy/mihomo/*`, and the binary / cache paths
+  (`<ocrHome>/bin/mihomo`, `<env>/mihomo/`) — facts an operator has to type or
+  find on disk, not product copy. ADR prose keeps the architectural noun
+  "mihomo core" wherever it means the kernel process itself.
   The nodes listing answers per group (`GET .../proxies?group=<name>`): every
   row's type and delay is resolved from the live controller snapshot, and the
   console re-fetches when the operator switches groups instead of remapping a
@@ -659,7 +664,8 @@ set — that shape predates `mode` and still asks for the core.
   embedded credentials, default the gstatic 204 endpoint mihomo itself uses),
   not a list: the generated group has exactly one `url`, so "which endpoint is
   this delay measured against" must stay unambiguous. The console offers
-  Google/Cloudflare/OpenAI/Anthropic presets as shortcuts but the field is free
+  Google/YouTube/Cloudflare/GitHub/X/Telegram/Discord/Wikipedia/Steam/OpenAI/
+  Anthropic/Gemini presets as shortcuts but the field is free
   text, and a test request may carry the field's current value so an unsaved
   edit is exercised immediately (mihomo's delay test accepts any HTTP status,
   so an auth-protected endpoint still proves connectivity).
@@ -675,20 +681,21 @@ set — that shape predates `mode` and still asks for the core.
   an ancient date, so it must never reach a rendered label.
   The gateway serves a PAC document itself (`GET /proxy.pac`, outside `/api`,
   whitelisted in the auth preHandler — it is one generated script with no
-  secret in it). It is built from the LIVE config on every fetch, so the mixed
-  port in the console is the single source of truth, and it carries the
-  direct-bypass list a bare host:port cannot: loopback, link-local, private
-  (RFC1918, CGNAT 100.64/10) and mDNS names answer `DIRECT`, everything else
-  answers `PROXY 127.0.0.1:<mixedPort>` — with no `DIRECT` fallback for proxied
-  hosts, because a dead core must fail loudly instead of silently leaking
-  traffic around the tunnel. `proxy.includes` / `proxy.excludes` are NOT
-  mirrored into it: they match provider/model names, not hosts. The console's
-  proxy-patterns page offers a multi-select quick-add dialog of provider-level
-  patterns derived from the LIVE connected provider ids (`<provider>/*`). The
-  dialog only APPENDS the ticked rows — it never rewrites rules the operator
-  typed. Nothing is seeded: an empty includes list proxies nothing (see the
-  allowlist amendment below), and the console never invents vendor names no
-  configured provider carries. The console
+  secret in it). It is built from the LIVE config on every fetch and points
+  clients at the inbound ingress proxy port, the single machine-wide entry,
+  so the direct-bypass list it carries is the ingress one: loopback and the
+  literal `egress: direct` rows answer `DIRECT`, everything else answers
+  `PROXY 127.0.0.1:<ingressPort>`, which then follows the ingress rule table
+  and its egress decision. It never advertises the outbound core's mixed port,
+  and serving it does not require the core to be running. `proxy.includes` /
+  `proxy.excludes` are NOT mirrored into it: they match provider/model names,
+  not hosts. The console's proxy-patterns page shows the saved direct exceptions
+  before the proxy rules. In the shared editor, selecting a connected provider
+  appends `<provider>/*` to the chosen draft group without rewriting existing
+  rules. Both groups are saved together without changing the proxy endpoint or
+  mode. Nothing is seeded: an empty includes list proxies nothing under these
+  rules. The optional model test sends a real request using the saved rules
+  and reports the egress returned by the probe. The console
   (Mihomo → basic settings) puts the URL behind a button that opens a dialog
   with the address and a copy action. The address is composed by the gateway
   from the request's own Host header plus the gateway port (`pacUrlFor`), never
@@ -897,12 +904,12 @@ set — that shape predates `mode` and still asks for the core.
 > Env proxies are deliberately ignored — they are a launch artefact. A PAC
 > (`AutoConfigURL`) is not followable from here and falls back to direct. The
 > response carries `via: 'direct' | 'system-proxy'` and, when proxied, the
-> `host:port` used. The console puts a two-state switch (via Clash node /
+> `host:port` used. The console puts a two-state switch (via Proxy core node /
 > machine network) at the top of the connectivity tab, keys answers by (URL,
 > route), and so switching never erases the other route's result. There is
-> deliberately no third "through Clash's DIRECT" mode, and no operator gate:
+> deliberately no third "through the proxy core's DIRECT" mode, and no operator gate:
 > the machine route answers a question that is meaningful in every state. When
-> Clash itself holds the OS system proxy, the machine route necessarily shares
+> Global Proxy holds the OS system proxy, the machine route necessarily shares
 > the node path — the tab says so in an amber note, so the pair reads as a
 > full-machine-path cross-check rather than a node-independent baseline.
 
@@ -930,20 +937,82 @@ set — that shape predates `mode` and still asks for the core.
 > i18n keys, the `/proxy/clash` route, the `proxy.mihomo` config key and the
 > binary name did not move.
 
-> **Amendment — the OS proxy target lives on ONE System Proxy page.** The Clash
-> panel no longer hosts "Use as the system proxy": assigning the OS pointer
-> (enabling or switching between the inbound ingress proxy and the mixed port)
-> belongs to a dedicated System Proxy page in the Proxy group, which renders
-> both targets side by side through the SAME ownership module the inbound card
-> uses (ADR-0018 amendment — one snapshot slot, target switch that keeps the
-> pre-OCR payload, restore returns the pre-OCR settings). The action is
-> immediate and deliberately outside any tab's config save; enabling the Clash
-> target is gated on a running core, and the page warns when the core is
-> stopped while it owns the OS proxy. Every other surface keeps only status:
-> the inbound card (and its setup wizard), the Clash panel and
-> the outbound page show the owner, the bypass / env copy and a restore action,
-> each linking to the System Proxy page
-> (`/proxy/system?target=forward|clash`) for enable and switch.
+> **Amendment — Global Proxy lives on ONE page and has ONE OCR target.** The
+> proxy core panel no longer hosts "Use as the system proxy": assigning the OS
+> pointer belongs to the dedicated Global Proxy page (`/proxy/global`, first in
+> the Proxy group), and that pointer always targets the inbound ingress proxy
+> (ADR-0018 amendment — one snapshot slot, retired snapshot cleanup; the exit
+> action is governed by the 2026-12 clear amendment below). Global Proxy uses
+> the OS system proxy as its capture mode. The outbound core's mixed port is
+> never offered as a system-proxy or PAC target, so other machine applications
+> that honour the OS proxy still enter through the ingress rule table and ride
+> the outbound egress per its rules. The action is immediate and deliberately
+> outside any tab's config save, and enabling is gated on the ingress proxy
+> being enabled and running. Every other surface keeps only status: the
+> inbound card (and its setup wizard), the proxy core panel and the outbound page
+> show state, the bypass / env copy and a clear action, each linking to the
+> Global Proxy page (`/proxy/global`).
+
+> **Amendment (2026-12) — Global Proxy's exit CLEARS the OS proxy; it never
+> replays the snapshot.** The restore action wrote the pre-OCR snapshot back
+> verbatim, and that replay had two failure modes the snapshot cannot see: the
+> restored proxy may no longer be running (the OS keeps pointing at a dead
+> port after the operator asked OCR to let go), and in the `stale` state it
+> overwrites whatever the OS currently holds — including a proxy another
+> application re-asserted after OCR's ownership lapsed. The exit action
+> (`disable`, the console's clear button, and the TUN pre-enable hand-off)
+> therefore clears the OS proxy outright — proxy off, fields wiped, a PAC
+> picked up during ownership removed with them — and deletes the snapshot only
+> after the clear succeeded, so a failed attempt stays retryable. The machine
+> always leaves Global Proxy direct. The snapshot keeps its other roles
+> unchanged: the single PRE-OCR record (never re-read while we own the
+> pointer, informational in the status payload), the crash-detection `stale`
+> marker, and the retired-Clash boot restore, which still RESTORES because a
+> machine stranded on the sealed mixed port returns to its actual pre-Clash
+> state. The no-snapshot no-op stands: without a snapshot Global Proxy owns
+> nothing and never blind-offs a proxy it did not set. The practical loss is
+> small by construction — proxy applications in this ecosystem re-assert their
+> own system proxy on launch — and the pre-OCR record stays on disk for manual
+> recovery. Console vocabulary follows the behavior: the action is named
+> clear everywhere (`sysClearBtn` / `sysClearBar*` / `gpModeTunErrClear`), and
+> the TUN precondition error code is `system-proxy-clear-failed`.
+
+> **Amendment (2026-12) — ONE teardown path: `/api/admin/proxy/global/exit`.**
+> The separate `disable` and `reset` endpoints are folded into a single
+> `POST /api/admin/proxy/global/exit` taking `{ deep?: boolean }`. Plain exit
+> keeps the snapshot-gated semantics above (stop TUN capture, clear the OS
+> proxy OCR owns, no-op without a snapshot). `deep: true` is the explicit
+> operator reset for Windows proxy settings: it removes user/machine
+> `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `FTP_PROXY` / `NO_PROXY`
+> environment variables, the WinINET system proxy, and the WinHTTP proxy —
+> including values OCR never wrote — and is refused with
+> `unsupported-platform` on any other platform. Deep cleanup runs BEFORE the
+> snapshot exit so its WinINET probe still observes and reports the proxy it is
+> about to clear; the response carries `cleanup: { cleared, skipped, failed }`
+> only when `deep` was requested. The console exposes ONE header teardown
+> action: while OCR owns capture it is the danger "Clear proxy" button whose
+> confirm dialog offers the deep-cleanup checkbox (Windows only, default off);
+> with no capture on Windows it becomes the standard "Reset proxy settings"
+> action behind a plain confirm; with no capture elsewhere no button is
+> shown. Console vocabulary follows industry convention (`gpExit*` /
+> `gpCleanup*` keys: active exit is "Clear proxy", idle reset is "Reset proxy
+> settings"). "Reset" here means resetting the OS/env proxy configuration to
+> direct — never replaying the pre-OCR snapshot.
+
+> **Amendment — the mixed port is sealed.** The generated mihomo config carries
+> an `authentication` entry derived from the persisted `controllerSecret`
+> (`ocr:` plus a SHA-256 digest of the secret with a fixed domain separator), so
+> the loopback mixed port refuses uncredentialed HTTP and CONNECT clients.
+> Gateway dials compose the credentialed URL from the same helper — outbound
+> egress, controller-independent node probes, and geo sync over the node route —
+> while the redacted origin shown to the operator stays userinfo-free. The
+> secret is still generated once and persisted in `proxy.mihomo.controllerSecret`;
+> no new stored credential is introduced. After lazy secret creation the
+> sidecar refreshes the runtime config snapshot so dials carry the credential
+> before any request is routed. This closes the direct mixed-port entry the
+> retired system-proxy target and PAC used to advertise: every external client
+> enters through the ingress proxy, where the rule table decides interception
+> and egress.
 
 > **Amendment — geo data syncs on the operator's word, over an egress the operator
 > chooses.** The install is explicit, so updates are too: nothing refetches the
@@ -1149,3 +1218,234 @@ set — that shape predates `mode` and still asks for the core.
 > every catalog engine's table (bounded cache, short failure backoff) to adopt
 > the model's recipe, so Pause/Resume appears regardless of which tab or engine
 > is open.
+
+> **Amendment — the proxy core panel folds into the Outbound Proxy page, below the mode selector.**
+> `/proxy/clash` is retired as a standalone page: the former panel is now
+> `frontend/src/pages/proxy/MihomoPanel.tsx` (`MihomoPanel`), an independent
+> component with its own `proxy.mihomo` draft, dirty key and merge-on-write save
+> (it still owns only the `mihomo` slice of the shared `proxy:` section, so it
+> remains maintainable and testable on its own). `EgressPage` is ONE page-level
+> card filling the page: a single toolbar line holds the master enable switch
+> and the separate mode selector (`Manual proxy URL` / `Built-in Proxy Core`); both
+> commit immediately via merge-on-write (the manual mode's Save button sits
+> inside the URL form below, since only the typed URL is a draft); the mode
+> picks the panel below — the URL form for
+> `manual`, or `MihomoPanel` for `mihomo` embedded inside the same card and
+> stretched to fill the remaining height, keeping its own internal layout.
+> Visibility follows the selected mode, and the core lifecycle stays
+> independent of the outbound mode, as above. The effective mode is passed
+> down as a `mode` prop so status
+> polling and the auto-start default follow the selector on screen rather than
+> a stale config snapshot. There is no second tab level: one mode selector at
+> the top, one panel below. `/proxy/clash`, `/proxy-clash`, `/proxy-mihomo`
+> and `/proxy/mihomo` now redirect to `/proxy/egress/mihomo/dashboard`, and the
+> retired `/proxy/egress/clash/<section>` spelling is canonicalised to
+> `/proxy/egress/mihomo/<section>`; the Proxy nav group lists a single Outbound
+> Proxy entry. This supersedes the earlier wording that placed the panel on its
+> own page or a second tab.
+
+
+> **Amendment — the controller dials loopback DIRECT; the not-ready verdict names a blocked probe (2026-12-18).**
+> A production start loop made the blind spot in §2 explicit: with the machine
+> env carrying `HTTP_PROXY=http://127.0.0.1:4555` — this gateway's own ingress
+> port — every runtime `fetch` to the controller rode that ingress (Bun
+> honours the env for loopback targets and does NOT exempt them; verified on
+> Bun 1.3.14, where a dead machine proxy fails a fetch to `127.0.0.1` too).
+> While the core was down, a TUN-captured machine flooded the ingress with
+> doomed tunnels; the readiness probe then queued behind client CONNECTs and
+> starved past its 1.5 s timeout for the full 15 s readiness window, the
+> sidecar declared `not-ready`, and killed a perfectly healthy core — a
+> self-starvation deadlock that only a gateway restart broke. The rule is now
+> stated in code: **the gateway's own loopback management dials never ride a
+> proxy.** `egress-proxy/loopback-http.ts` provides `loopbackFetch` — a
+> minimal HTTP/1.0 client over a raw `node:net` socket, wrapped in a
+> `Response` (same discovery as the machine-route transport above: BOTH
+> high-level transports consult the env, the raw socket consults nothing;
+> HTTP/1.0 forbids chunked framing, so the reader counts Content-Length bytes
+> or reads to EOF) — and `loopbackPortListening` (a raw TCP connect). Both
+> the sidecar readiness probe and the `MihomoClient` default transport use
+> it; an injected `fetchImpl` still wins, so tests keep their fakes. The
+> failure verdict gained a distinct case: `probe-blocked` — the spawned child
+> never exited and still ACCEPTS TCP on its controller port while the HTTP
+> probe never saw it, so the fault is the gateway's dial path, not the core;
+> the error names the usual interceptors (machine `HTTP_PROXY`/`HTTPS_PROXY`
+> without a `NO_PROXY` loopback exemption, or a saturated ingress proxy) and
+> the console renders it translated (`proxy.errProbeBlocked`). Boot gains one
+> advisory warn (`loopbackProxyEnvAdvisory` in `utils/proxy.ts`): a machine
+> `HTTP(S)_PROXY` set without a `NO_PROXY` loopback exemption is named out
+> loud, because every OTHER loopback fetch in the process still honours the
+> env and the machine proxy pointing at this gateway's own ingress is a
+> self-route worth seeing before it eats a health check. The env itself is
+> still not scrubbed (an operator's launch environment is not ours to
+> rewrite), consistent with the direct-verdict stance above.
+
+> **Amendment — leak-safe DNS is the generated-config default (2026-12-19).**
+> Both TUN and non-TUN configs now render a DNS block driven by
+> `proxy.mihomo.dns` (`{ viaProxy, nameservers }`, sanitized to
+> `viaProxy: true` plus the encrypted default resolvers
+> `https://1.1.1.1/dns-query` and `https://8.8.8.8/dns-query`). Resolver
+> entries must be IP literals (bare IP or udp/tcp/tls/https/quic URL with an
+> IP host) or `system`; hostname resolvers and `#proxy` fragments are refused,
+> because resolving a hostname resolver would need a plaintext lookup first.
+> Entries are deduped and capped; an empty or all-invalid list restores the
+> defaults, so a save can never remove leak protection. With `viaProxy` on the
+> renderer appends the outbound fragment to every encrypted entry — the TUN
+> upstream proxy when one exists, otherwise the generated group — replacing the
+> old hardcoded `nameserver: ['system']`; with it off the resolvers are dialed
+> directly (the operator's explicit choice). `proxy-server-nameserver` stays
+> `system` for bootstrapping proxy-node hostnames only; the TUN manual-proxy
+> hostname is also `nameserver-policy`-mapped to `system`, and LAN/localhost
+> names (`+.lan`, `+.local`, `localhost`, `+.localhost`) remain on `system` as
+> the fake-ip exemptions. TUN keeps fake-ip plus DNS hijack; non-TUN renders the
+> same upstream/policy set without fake-ip and keeps `ipv6: false`. The proxy core
+> General tab exposes a DNS card for both fields. Fresh-install templates ship
+> this block, and schema v20 materialises it on upgrade when the `dns` key is
+> absent (an existing or partial operator block is never overwritten); the
+> runtime sanitizer remains the fallback for hand-edited files. Stated
+> limitation: in Global
+> Proxy system-proxy mode the OS resolves DNS before traffic reaches the core —
+> only TUN capture can intercept those queries.
+
+> **Amendment — DNS lookup log source with a bounded debug lease (2026-12-19).**
+> The proxy core panel gains a dedicated DNS section (`/proxy/egress/mihomo/dns`, nav
+> `DNS Lookup`) that combines the DNS leak-protection settings card (moved out of
+> General) with a lookup log card below it; the Logs section stays core-only.
+> DNS lines only exist at debug level, so opening the DNS section raises the LIVE core
+> through `PATCH /configs { "log-level": "debug" }` — runtime-only, never
+> written into the generated config — and `POST
+> /api/admin/proxy/mihomo/dns-logs/capture { active: true|false }` owns a
+> 10-second lease (`mihomo-dns-capture.ts`). Each `GET
+> /api/admin/proxy/mihomo/dns-logs?after=` poll renews the lease; leaving the
+> DNS section, the console's cleanup `active: false`, lease expiry, or any sidecar
+> start/stop/restart/exit resets the lease and restores `log-level: warning`
+> (sidecar lifecycle resets locally without a controller call; a restarted core
+> boots at the configured `warning`). Capture is only meaningful for a core this
+> gateway spawned and pipes; an adopted core is shown the adopted-empty hint and
+> is not activated.
+>
+> DNS lines are parsed from the piped logrus text (`time=... level=... msg=...`)
+> into a dedicated 1000-line memory-only ring (`MIHOMO_DNS_LOG_RING_CAPACITY`,
+> `{ id, ts, level, text }`) matching mihomo's `[DNS]`, `[DNS Server]` and
+> `DNS [` messages. Debug lines that are not DNS are dropped entirely and DNS
+> debug lines never enter the core ring, so raising debug cannot evict a
+> process's last words; non-debug DNS lines land in both rings. `GET` answers
+> `{ lines, reset, active, expiresAt }` with the same `after` cursor contract
+> as the core ring, and `DELETE /api/admin/proxy/mihomo/dns-logs` clears only the
+> DNS ring. Starting a capture session clears the ring, and ending the lease
+> (explicit stop or expiry) or any sidecar lifecycle reset clears it again: the
+> DNS log is bounded to the active capture session rather than kept as a
+> persistent archive. `POST .../capture` answers 409 `not-running` without a live core and
+> 502 through `controllerFailure` when the controller PATCH fails. The console
+> caps its merged DNS copy at the mirrored capacity and follows the tail like
+> the core log pane.
+
+> **Revision — the spawn path verifies controller identity (2026-12-19).** The readiness probe dials a loopback port, so ANY listener answering `/version` with the controller secret satisfies it — a second OCR instance sharing the secret (copied configs between book-sets) or any core already on the port answered while OUR spawned child was still dying of its bind refusal, and the start reported success for a core that never bound. The ready branch now applies the same identity rule the boot path already had (`recorded pid must hold the port`): the listener pid on the controller port must be the child just spawned (`pidByPort` seam, best-effort — a null lookup is tolerated, a resolvable FOREIGN holder fails the start as `port-in-use`, names both pids, and reaps the mis-born child with its markers). The pre-spawn adopt path is unchanged: adopting whatever healthy core already answers is deliberate ADR-0022 semantics.
+
+> **Amendment — DNS lookup test dialog and IP geolocation (2026-12-19).**
+> The DNS section's lookup log card gains a Test lookup action on the right of
+> its header row (disabled while the core is down, titled with the
+> not-running hint). It opens a dialog whose domain field defaults to
+> `www.google.com` (`DEFAULT_DNS_TEST_DOMAIN`); Resolve (or Enter) posts
+> `POST /api/admin/proxy/mihomo/dns-query { name, type, lang }`. The route
+> validates the domain (`DNS_QUERY_NAME_RE`, trailing dot stripped,
+> lowercased) and accepts only `A` / `AAAA` (default `A`), 400 otherwise.
+> Without a running core or controller client it answers 409 `not-running`
+> before touching the controller; a controller failure maps through
+> `controllerFailure` (502). The query calls the live core's
+> `GET /dns/query?name=&type=` — the same resolver path and proxy routing the
+> generated config uses — and returns `{ status: 'ok', name, type, rcode,
+> answers[] }`, where each answer is `{ name, type, ttl, data, geo }` and
+> `type` maps numeric RR types to A / AAAA / CNAME / … names.
+> `rcode !== 0` (e.g. NXDOMAIN) is a successful answer carrying the DNS
+> status, not an HTTP error, so the console can name the failure. A
+> controller 500 reporting a resolver timeout (`context deadline exceeded` /
+> `i/o timeout`) maps to 504 `dns-timeout`, and `DNS section is disabled`
+> maps to 502 `dns-disabled`, both localized by the console; other controller
+> failures keep `controllerFailure`.
+>
+> For every `A` / `AAAA` answer the route enriches it with best-effort
+> geolocation via `egress-proxy/ip-geo.ts` (`lookupIpGeo`, keyless
+> `https://ipwho.is/<ip>?lang=<lang>`; the console language maps to the
+> endpoint's supported set with English fallback, and `lang` is forwarded in
+> the request body). The lookup is bound to the core's node route
+> (`geoFetchFor('node', …)`), so it works where the public endpoint is
+> reachable only through the outbound proxy, has a 5 s timeout, and any
+> failure returns `geo: null` — a location lookup problem never hides the
+> resolved address. Non-IP answers carry `geo: null` and trigger no request.
+> The dialog renders each record's type badge, value and TTL, plus country /
+> region / city and org/ISP + ASN for IP records, or the localized
+> "Location info unavailable" hint when `geo` is null. After the query
+> settles the console refreshes the lookup log so the same lookup appears in
+> the log card (when capture is active), and leaving the DNS section closes
+> the dialog (the controller outlives tabs).
+
+> **Amendment — the UI calls it the Proxy Core and the routes use `mihomo`
+> (2026-12-19).** The operator-facing product name moves from "Clash" to
+> **Proxy Core** (zh-CN 「代理内核」): nav item, page heading, mode option
+> (`Built-in Proxy Core`), status card, error toasts, backend diagnostics, the
+> generated `config.json` comments, the console routes and the component files.
+> The reason is compliance: "Clash" is a third-party product name the gateway
+> does not distribute; the bundled kernel is mihomo (formerly Clash.Meta), and
+> `mihomo` is the internal vocabulary of the code, config key and binary.
+> "Clash" survives only where it names a FILE FORMAT or a durable legacy
+> identifier: Clash rules, Clash proxy mapping / YAML, `proxy.mihomo`,
+> `mode: mihomo`, `/api/admin/proxy/mihomo/*`, the binary name, the retired
+> system-proxy `owner: 'clash'` marker and its start-up restore. This supersedes
+> the two amendments that said "the UI calls it Clash, everywhere" and "the page
+> is the Clash Panel, the core is still Clash Core"; the three-level vocabulary
+> stays, with **Proxy Core** (「代理内核」) as the whole managed surface and
+> **Proxy Core Panel** (「代理内核面板」) as the page below the outbound mode
+> selector. The canonical console address is `/proxy/egress/mihomo/<section>`
+> (`frontend/src/pages/proxy/MihomoPanel.tsx`, sections under
+> `frontend/src/pages/proxy/mihomo/`, controller `useMihomoPanelController`); the
+> retired `/proxy/egress/clash/<section>` is parsed and redirected to the
+> `mihomo` spelling, and `/proxy/clash`, `/proxy-clash`, `/proxy-mihomo`,
+> `/proxy/mihomo` redirect to `/proxy/egress/mihomo/dashboard`. The i18n keys,
+> the config keys and the admin routes did not move; sidecar log lines are now
+> tagged `[Mihomo]` and error messages name the "proxy core".
+
+> **Amendment — IP purity check through the selected node (2026-12-19).** The
+> Proxy Core Panel's Nodes page (`/proxy/egress/mihomo/nodes`) carries an
+> **IP Purity** button beside the batch-test button in the card header; it opens
+> a dialog (component `IpPurityDialog`) testing the currently selected node,
+> keeping it out of the rail as a separate tab and out of the Connectivity page.
+> Its Run button posts `POST /api/admin/proxy/mihomo/ip-purity`, which requires the
+> running core (409 `not-running` otherwise) and dials ippure.com's internal API
+> through the core's mixed port (`mihomoMixedProxyEndpoint`, derived
+> credential), so the answer describes the node actually selected — never the
+> machine's egress. `egress-proxy/ip-purity.ts` opens one CONNECT tunnel → TLS
+> (ALPN h2) → single HTTP/2 session: the API answers an unsigned request with
+> `{"ok":false}` plus `x-k`/`x-t` challenge headers, and only accepts the
+> HMAC-SHA256 signed retry (`GET-<fullUrl>--<timestamp>`, `x-t: <ts>-<sig>`)
+> on the SAME h2 session. It probes `/api/info/ip-risk/8.8.8.8` for the egress
+> `my_ip`, then reads risk score, basic ASN/geo/traits and best-effort ASN
+> bot/human ratio for that IP. The route returns `{ status: "ok", result }`
+> normalized to `{ ip, riskScore, riskLevel, asn, geo, traits, botRatio,
+> checkedAt }`; timeout (504 `ip-purity-timeout`), proxy tunnel failure (502
+> `ip-purity-proxy`) and upstream failure (502 `ip-purity-upstream`) get stable
+> codes localized by the console, and no proxy credential or URL appears in
+> errors. The dialog maps the score through the site's segments (0–15 very clean …
+> 71–100 high risk), labels ASN type (`isp` residential / `hosting`+`business`
+> datacenter / `enterprise` business broadband / education / government), IP
+> source (`is_broadcast` → broadcast vs native) and the WARP tag, shows the
+> preferred MaxMind geo (falling back to DB-IP then IP2Location), and renders
+> human/bot traffic bars; it is read-only and writes no config. The Nodes-page
+> button is disabled with the offline hint as its title while the core is down;
+> the previous result is kept until a new run starts or the selected node
+> changes (a result describes the node it was taken on), leaving the Nodes
+> section closes the dialog, and the dialog links to ippure.com as the data
+> source.
+
+> **Amendment — endpoint probe moves into a nodes-page dialog (2026-12-19).**
+> Connectivity is no longer a section of the proxy core panel's rail: the
+> endpoint probe (component `EndpointTestDialog`) opens from a Connectivity
+> button in the Nodes page header beside IP Purity, and from the general page's
+> probe-URL row. It is a diagnostic about the current node / this machine, the
+> same family as the node latency test and IP Purity, so it no longer consumes
+> a rail entry. Probe behaviour and routes are unchanged: the two routes keep
+> their own answers per endpoint, presets persist in this browser only, and a
+> probe never writes config. Preset management opens as its own dialog layered
+> over the endpoint dialog (the shared `Dialog` keeps a stack so Escape closes
+> only the topmost layer, leaving the endpoint dialog beneath). Leaving the Nodes section closes the
+> dialog. The retired `/proxy/egress/mihomo/test` (and `/clash/test`) address
+> redirects to `/proxy/egress/mihomo/nodes` and opens the dialog.

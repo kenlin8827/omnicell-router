@@ -75,4 +75,41 @@ describe('SuggestInput', () => {
     expect(input.value).toBe('anything');
     expect(screen.queryByRole('option')).toBeNull();
   });
+
+  it('renders a labelled suggestion as label over value, with its status chip', async () => {
+    const user = userEvent.setup();
+    const Harness = () => {
+      const [value, setValue] = useState('');
+      return (
+        <SuggestInput
+          value={value}
+          onChange={setValue}
+          suggestions={[
+            { value: 'gemini-4-neon-medium', label: 'Gemini 4 Neon', badge: 'preset', badgeTip: 'shipped by the plugin' },
+            // No label: a one-line row, exactly like a bare string.
+            { value: 'plain' },
+            'bare-string',
+          ]}
+        />
+      );
+    };
+    render(<Harness />);
+    const input = screen.getByRole('combobox') as HTMLInputElement;
+
+    await user.click(input);
+    const rows = screen.getAllByRole('option');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.textContent).toContain('Gemini 4 Neon');
+    expect(rows[0]!.textContent).toContain('gemini-4-neon-medium');
+    expect(rows[0]!.textContent).toContain('preset');
+    expect(rows[0]!.querySelector('[data-tip="shipped by the plugin"]')).toBeTruthy();
+    // String suggestions keep their one-line row.
+    expect(rows[1]!.textContent).toBe('plain');
+    expect(rows[2]!.textContent).toBe('bare-string');
+
+    // The typed query filters on the label as well as the value.
+    await user.type(input, 'Neon');
+    expect(screen.getAllByRole('option')).toHaveLength(1);
+    expect(input.value).toBe('Neon');
+  });
 });

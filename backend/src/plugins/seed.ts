@@ -24,7 +24,7 @@ import type { PluginManifest } from './types.js';
  *
  * Rules this module holds to:
  *  - BYTES are the version: an identical file is left untouched, so the
- *    package mtime (and therefore `ensureUnpacked`'s stamp) does not change on
+ *    package content hash (and therefore `ensureUnpacked`'s stamp) does not change on
  *    every boot and plugins are not re-extracted for nothing.
  *  - ONE copy per id inside `bundled/`: a renamed artifact must not leave the
  *    previous file claiming the same id — file names sort, so the loser would

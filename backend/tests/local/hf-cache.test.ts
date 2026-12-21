@@ -14,7 +14,10 @@ import {
   HF_TREE_TTL_MS,
   resetHfCache,
   searchHfModels,
+  hfCacheSizeForTests,
+  withHfQuantTags,
 } from '../../src/local/hf.js';
+import { buildGguf } from '../helpers/gguf-builder.js';
 
 const realFetch = globalThis.fetch;
 const realNow = Date.now;
@@ -145,6 +148,34 @@ describe('the HuggingFace read-through window', () => {
     globalThis.fetch = (async () => new Response('unavailable', { status: 503 })) as typeof fetch;
     const stale = await searchHfModels('');
     expect(stale.map((model) => model.id)).toEqual(['acme/Model-GGUF']);
+  });
+
+  test('a caller-supplied abort still reads the fresh cache inside the window', async () => {
+    const controller = new AbortController();
+    await searchHfModels('qwen', 24, controller.signal);
+    await searchHfModels('qwen', 24, controller.signal);
+    expect(fetches).toBe(1);
+  });
+
+  test('the cache stays bounded no matter which writer fills it', async () => {
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      return new Response(new Uint8Array(buildGguf([
+        { key: 'general.file_type', type: 'uint32', value: 15 },
+      ])), { status: 206 });
+    }) as typeof fetch;
+    resetHfCache();
+    // 210 quant-unlabeled groups drive 210 header probes; the LRU bound of
+    // 200 must hold even though the probe writer never rides `hfJson`.
+    const groups = Array.from({ length: 210 }, (_, i) => ({
+      primary: { path: `quant-${i}/Model-Q4_K_M.gguf`, size: 1 },
+      parts: [{ path: `quant-${i}/Model-Q4_K_M.gguf`, size: 1 }],
+      totalSize: 1,
+    }));
+    await withHfQuantTags('acme/many-quant', groups);
+    expect(calls).toBe(210);
+    expect(hfCacheSizeForTests()).toBeLessThanOrEqual(200);
   });
 });
 

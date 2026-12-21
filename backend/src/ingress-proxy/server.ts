@@ -19,12 +19,14 @@ import {
   describeUpstreamFailure,
   resolveDialEgress,
   EGRESS_UNAVAILABLE_MESSAGE,
+  egressBlockedMessage,
   failureLabel,
   filterHeaders,
   isRuleRejected,
   openViaProxy,
   parseProxy,
   ruleTunnels,
+  setBootForward,
   setBootRules,
   setLiveIngressProxy,
   shouldRetryOriginAttempt,
@@ -32,7 +34,7 @@ import {
   upstreamServernameOption,
 } from './egress.js';
 import { resolveUpstreamTls, type UpstreamTlsOptions } from './upstream-tls.js';
-import type { IngressProxyRule, InterceptPosture } from '../config/types.js';
+import type { IngressForwardConfig, IngressProxyRule, InterceptPosture } from '../config/types.js';
 import { createAccessTap, recordProxyConnect, recordProxyTunnel, type AccessTap } from './access-log.js';
 import { applyInboundLiveness } from '../utils/server-liveness.js';
 import {
@@ -58,7 +60,7 @@ import http2 from 'node:http2';
  *    everything else is forwarded transparently.
  *  - ONE ordered rule table decides both halves per host (ADR-0018,
  *    `ingressProxy.rules`): two fields per row — `ingress` = intercept (MITM) /
- *    passthrough (blind tunnel) / reject, `egress` = direct / proxy. First match
+ *    passthrough (blind tunnel) / reject, `egress` = direct / proxy / auto. First match
  *    wins; loopback is always passthrough (cycle safety + local dev); an
  *    unmatched host takes the catch-all's `egress` and is blind-tunneled unless
  *    claimed or the audit posture is on. `reject` is answered 403 on admission —
@@ -228,9 +230,8 @@ const RULE_REJECT_RESPONSE =
  * 403 above, and answered BEFORE the 200 for the same reason: no tunnel is
  * opened, and the body names the fix.
  */
-const EGRESS_UNAVAILABLE_RESPONSE =
-  'HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n' +
-  EGRESS_UNAVAILABLE_MESSAGE;
+const egressUnavailableResponse = (message: string): string =>
+  'HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n' + message;
 /**
  * Dedupe window for pre-admission ledger rows (cap / bad request line).
  * A client hammering the cap reconnects in a tight loop; the
@@ -263,7 +264,7 @@ export interface IngressProxyDeps {
   /**
    * Rule table (ADR-0018): ordered, first match wins — two fields per row:
    * `ingress` = intercept (MITM) / passthrough (blind tunnel) / reject,
-   * `egress` = direct / proxy. Loopback is always passthrough. Boot snapshot —
+   * `egress` = direct / proxy / auto. Loopback is always passthrough. Boot snapshot —
    * `liveIngressProxy` (when provided) wins per request, so a console save
    * hot-applies.
    */
@@ -286,6 +287,8 @@ export interface IngressProxyDeps {
    * socket and cert material).
    */
   liveIngressProxy?: () => IngressProxyConfig | undefined;
+  /** Boot snapshot of raw TCP/UDP forwarding switches (`liveIngressProxy` wins per request). */
+  forward?: IngressForwardConfig;
   /** Returns true when the request was fully handled (intercepted). */
   intercept: (req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>;
   log?: (msg: string) => void;
@@ -344,6 +347,8 @@ export interface IngressProxyDeps {
 
 export interface IngressProxyHandle {
   port: number;
+  /** Loopback SOCKS5 listener port (CONNECT + UDP ASSOCIATE). */
+  socksPort?: number;
   caCertPem: string;
   /** Live inbound-socket count (the `maxConnections` accounting; tests use it). */
   activeConnections(): number;
@@ -638,14 +643,17 @@ export function forwardTo(
 ): Promise<void> {
   const egress = resolveDialEgress(t.host);
   if (egress.via === 'blocked') {
-    t.tap?.finish(502, undefined, 'egress unavailable');
-    proxyFail(res, 502, EGRESS_UNAVAILABLE_MESSAGE);
+    t.tap?.finish(502, undefined, `egress unavailable (${egress.reason})`);
+    proxyFail(res, 502, egressBlockedMessage(egress.reason));
     return Promise.resolve();
   }
-  if (egress.via === 'proxy') {
+  const proxyUrl = egress.via === 'proxy'
+    ? egress.url
+    : egress.via === 'direct' ? egress.bypassUrl : undefined;
+  if (proxyUrl) {
     return t.secure
-      ? forwardSecureViaProxy(req, res, t, egress.url, upstreamTls)
-      : forwardPlainViaProxy(req, res, t, egress.url);
+      ? forwardSecureViaProxy(req, res, t, proxyUrl, upstreamTls)
+      : forwardPlainViaProxy(req, res, t, proxyUrl);
   }
   return forwardDirect(req, res, t, upstreamTls);
 }
@@ -856,8 +864,16 @@ function forwardSecureViaProxy(
             pipeSock.destroy();
           } catch {}
         };
-        relay.on('error', cleanup);
-        relay.listen(0, '127.0.0.1', () => {
+        // While listen() is retrying an ephemeral-port collision the tunnel is
+        // still healthy and must stay open. Only runtime errors after a
+        // successful bind tear down the relay; bind exhaustion is handled once,
+        // below, with an honest LOCAL error rather than blaming the proxy.
+        let relayReady = false;
+        relay.on('error', () => {
+          if (relayReady) cleanup();
+        });
+        void listen(relay).then(() => {
+          relayReady = true;
           const relayPort = (relay.address() as net.AddressInfo).port;
           const upstream = https.request(
             {
@@ -951,6 +967,12 @@ function forwardSecureViaProxy(
             cleanup();
             resolve();
           });
+        }).catch((err: unknown) => {
+          cleanup();
+          const label = failureLabel(err);
+          t.tap?.finish(undefined, undefined, `local relay listen failed: ${label}`);
+          proxyFail(res, 502, `Ingress proxy: local relay listen failed (${label})`);
+          resolve();
         });
       })
       .catch((err: unknown) => {
@@ -967,9 +989,11 @@ function forwardSecureViaProxy(
 }
 
 /**
- * Plain-HTTP target via an outbound HTTP proxy (absolute-URI request form).
- * No TLS options: an absolute-URI hop is already plaintext from this proxy to
- * the next one.
+ * Plain-HTTP target via an outbound proxy.
+ *   - `http` / `https` proxy: absolute-URI request form (TLS to the proxy for
+ *     `https://`, so the proxy hop itself is encrypted and validated)
+ *   - `socks5` proxy: SOCKS5 CONNECT then HTTP/1.1 over the tunnel (no
+ *     absolute-URI form is defined for a SOCKS proxy)
  */
 function forwardPlainViaProxy(
   req: http.IncomingMessage,
@@ -989,16 +1013,69 @@ function forwardPlainViaProxy(
       resolve();
       return;
     }
+    if (p.scheme === 'socks5') {
+      openViaProxy(proxyUrl, t.host, t.port)
+        .then((tunnelSock) => {
+          const headers = filterHeaders(req.headers);
+          const upstream = http.request(
+            {
+              host: t.host,
+              port: t.port,
+              method: req.method,
+              path: t.path,
+              headers,
+              agent: false,
+              createConnection: () => tunnelSock,
+            } as http.RequestOptions,
+            (up) => {
+              upstream.setTimeout(0);
+              res.writeHead(up.statusCode || 502, filterHeaders(up.headers as http.IncomingHttpHeaders));
+              pipeUpResponse(up, res, req, t.tap, t.maxExchangeMs);
+              up.on('end', () => {
+                t.tap?.finish(up.statusCode, up.headers);
+                resolve();
+              });
+              up.on('error', () => {
+                try {
+                  res.destroy();
+                } catch {}
+                t.tap?.finish(up.statusCode, up.headers, 'upstream error mid-response');
+                resolve();
+              });
+            }
+          );
+          enableUpstreamKeepalive(upstream);
+          upstream.setTimeout(INGRESS_PROXY_HANG_TIMEOUT_MS, () => {
+            upstream.destroy(hangGuardError());
+          });
+          upstream.on('error', (err: any) => {
+            const failure = describeUpstreamFailure(err, { proxied: true });
+            t.tap?.finish(undefined, undefined, failure.note);
+            proxyFail(res, failure.status, failure.message);
+            resolve();
+          });
+          pumpRequestBody(req, upstream, t.tap, t.preface);
+        })
+        .catch((err: unknown) => {
+          const failure = describeUpstreamFailure(err, { proxied: true });
+          t.tap?.finish(undefined, undefined, `outbound proxy connect failed: ${failureLabel(err)}`);
+          proxyFail(res, failure.status, failure.message);
+          resolve();
+        });
+      return;
+    }
     const headers = filterHeaders(req.headers);
     if (p.auth) headers['proxy-authorization'] = p.auth;
-    const upstream = http.request(
+    const transport = p.scheme === 'https' ? https : http;
+    const upstream = transport.request(
       {
         host: p.host,
         port: p.port,
         method: req.method,
         path: `http://${t.host}:${t.port}${t.path}`,
         headers,
-      },
+        ...(p.scheme === 'https' ? upstreamServernameOption(p.host) : {}),
+      } as https.RequestOptions,
       (up) => {
         upstream.setTimeout(0);
         res.writeHead(up.statusCode || 502, filterHeaders(up.headers as http.IncomingHttpHeaders));
@@ -1038,6 +1115,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   if (!deps.detectSurface) log('inner 100-continue guard: no surface registry injected — header-decidable refusals fall through to the body gate');
   setLiveIngressProxy(deps.liveIngressProxy);
   setBootRules(deps.rules, deps.interceptPosture);
+  setBootForward(deps.forward);
   const ca = ensureCa(deps.caDir);
   const minter = new CertMinter(ca);
 
@@ -1300,8 +1378,13 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
         log(`tlsClientError ${host}:${targetPort}: ${message}`);
         reportClientFailure(`client TLS handshake failed: ${message}`);
       });
-      srv.on('error', reject);
-      srv.listen(0, '127.0.0.1', () => {
+      // Do not reject on the FIRST transient EADDRINUSE: listen() owns bind
+      // errors until the port is live, then this listener keeps later runtime
+      // errors observable without turning them into unhandled events.
+      void listen(srv).then(() => {
+        srv.on('error', (err: unknown) => {
+          log(`terminator runtime error ${host}:${targetPort}: ${failureLabel(err)}`);
+        });
         const terminator: HostTerminator = {
           srv,
           port: (srv.address() as net.AddressInfo).port,
@@ -1310,7 +1393,7 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
         terminators.set(cacheKey, terminator);
         evictTerminators();
         resolve(terminator);
-      });
+      }, reject);
     });
   }
 
@@ -1536,6 +1619,8 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     // CONNECT admission gate already refused a blocked host before its 200, so
     // this is the backstop for the paths that run AFTER it (an MITM setup
     // failure falling back to a tunnel, and a hot config flip in between).
+    // This is HTTP/HTTPS traffic: `ingressProxy.forward.tcp` governs raw TCP
+    // through the SOCKS5 inlet only, never the HTTP rule table's egress column.
     const egress = resolveDialEgress(host);
     if (egress.via === 'blocked') {
       // Every caller of `tunnel()` runs AFTER the CONNECT's `200 Connection
@@ -1550,7 +1635,9 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
       } catch {}
       return;
     }
-    const proxyUrl = egress.via === 'proxy' ? egress.url : undefined;
+    const proxyUrl = egress.via === 'proxy'
+      ? egress.url
+      : egress.via === 'direct' ? egress.bypassUrl : undefined;
     // Tunnel observation (ADR-0020): a blind tunnel is opaque BY DESIGN, so the
     // identity we can see without decrypting (SNI, offered ALPN), the byte
     // totals and the lifetime are the whole story. The peek rides the relay's
@@ -1798,17 +1885,16 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     if (egress.via === 'blocked') {
       // The same sentence every other transport answers: the body names the fix, the
       // ledger note names the cause.
-      finish('egress unavailable, no outbound proxy');
+      finish(`egress unavailable (${egress.reason})`);
       try {
-        tlsSock.write(
-          'HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n' +
-            EGRESS_UNAVAILABLE_MESSAGE
-        );
+        tlsSock.write(egressUnavailableResponse(egressBlockedMessage(egress.reason)));
         tlsSock.end();
       } catch {}
       return;
     }
-    const proxyUrl = egress.via === 'proxy' ? egress.url : undefined;
+    const proxyUrl = egress.via === 'proxy'
+      ? egress.url
+      : egress.via === 'direct' ? egress.bypassUrl : undefined;
     const upstreamTls = resolveUpstreamTls(deps.upstreamTls).opts;
     if (proxyUrl) {
       openViaProxy(proxyUrl, host, port)
@@ -1883,11 +1969,12 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
     // its request may never dial at all (a gateway interceptor answers it), so
     // the same refusal lives in the terminator's own forward transports.
     const tunnels = ruleTunnels(rawHost);
-    if (tunnels && resolveDialEgress(rawHost).via === 'blocked') {
-      log(`refuse CONNECT ${rawHost}:${port} (egress unavailable, no outbound proxy)`);
-      recordProxyConnect({ host: rawHost, port, note: 'connect (egress unavailable, no outbound proxy)' });
+    const connectEgress = tunnels ? resolveDialEgress(rawHost) : null;
+    if (connectEgress?.via === 'blocked') {
+      log(`refuse CONNECT ${rawHost}:${port} (egress unavailable: ${connectEgress.reason})`);
+      recordProxyConnect({ host: rawHost, port, note: `connect (egress unavailable: ${connectEgress.reason})` });
       try {
-        socket.end(EGRESS_UNAVAILABLE_RESPONSE);
+        socket.end(egressUnavailableResponse(egressBlockedMessage(connectEgress.reason)));
       } catch {}
       return;
     }
@@ -2262,7 +2349,10 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
   } catch (err) {
     // Fault-tolerance: never leak the inner listeners when our public listen
     // fails (port busy etc.) — the caller logs the error and the gateway
-    // keeps running without the proxy.
+    // keeps running without the proxy. The admission sweep belongs to the
+    // same lifetime: a failed start that a retry supervisor repeats would
+    // otherwise stack one dead interval per attempt.
+    clearInterval(admissionSweep);
     try {
       inner.close();
     } catch {}
@@ -2309,24 +2399,43 @@ export async function createIngressProxyServer(deps: IngressProxyDeps): Promise<
 }
 
 /**
- * Listen with one EADDRINUSE retry. Port 0 means the OS picks a free port, so
- * a collision should be impossible — but under concurrent test workers Bun has
- * been observed racing the ephemeral allocation (EADDRINUSE on port 0). The
- * retry keeps that infrastructure flake from masking real regressions.
+ * Listen with BOUNDED EADDRINUSE retries. Port 0 means the OS picks a free
+ * port, so a collision should be impossible — but Bun has been observed racing
+ * ephemeral allocation under concurrent workers and one-shot relays. Four
+ * attempts cover that transient without turning a persistent failure into a
+ * loop. A configured fixed port keeps the historical single retry.
+ *
+ * Both synchronous throws and asynchronous `error` events are accepted: Bun
+ * has used both forms across releases. The temporary listener is removed on
+ * EVERY path, including a synchronous throw, so retries cannot accumulate
+ * stale reject handlers.
  */
 async function listen(server: net.Server, port = 0, host = '127.0.0.1'): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
+  const maxAttempts = port === 0 ? 4 : 2;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     try {
       await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(port, host, () => {
-          server.removeListener('error', reject);
-          resolve();
-        });
+        const onError = (err: unknown): void => {
+          cleanup();
+          reject(err);
+        };
+        const cleanup = (): void => {
+          server.removeListener('error', onError);
+        };
+        server.once('error', onError);
+        try {
+          server.listen(port, host, () => {
+            cleanup();
+            resolve();
+          });
+        } catch (err) {
+          cleanup();
+          reject(err);
+        }
       });
       return;
     } catch (err: any) {
-      if (attempt > 0 || err?.code !== 'EADDRINUSE') throw err;
+      if (attempt + 1 >= maxAttempts || err?.code !== 'EADDRINUSE') throw err;
       // Detach the dead listener state before retrying the same server.
       try {
         server.close();

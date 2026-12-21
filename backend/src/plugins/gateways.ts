@@ -1,5 +1,10 @@
 import type http from 'node:http';
-import type { ClientGatewayPlugin, PluginDeclaredEgress } from './types.js';
+import type {
+  ClientGatewayPlugin,
+  ClientModelOption,
+  PluginDeclaredEgress,
+  PluginDeclaredIngress,
+} from './types.js';
 
 /**
  * Registry of client-gateway plugins (the second plugin type, ADR-0017).
@@ -56,6 +61,7 @@ const gateways = new Map<string, ClientGatewayPlugin>();
  * the OPERATOR said, and a gateway's own code must not be able to rewrite them.
  */
 const claimEgress = new Map<string, ClaimEgressSources>();
+const claimCapture = new Map<string, boolean>();
 
 /** What the non-code tiers said about this gateway's hosts. `operator` is the
  *  value stored in `plugins/config/<id>.json`; it outranks the code. */
@@ -84,6 +90,7 @@ export interface GatewayRequestInfo {
 /** Atomic-rebuild staging map (plugins/host.ts owns the rebuild cycle). */
 const nextGateways = new Map<string, ClientGatewayPlugin>();
 const nextClaimEgress = new Map<string, ClaimEgressSources>();
+const nextClaimCapture = new Map<string, boolean>();
 
 /** Register one gateway under its plugin id (staging side of the swap).
  *  `egress` holds what the two NON-CODE tiers said about this gateway's hosts:
@@ -93,13 +100,16 @@ const nextClaimEgress = new Map<string, ClaimEgressSources>();
 export function stageGateway(
   id: string,
   gateway: ClientGatewayPlugin,
-  egress?: ClaimEgressSources
+  egress?: ClaimEgressSources,
+  capture?: boolean
 ): void {
   nextGateways.set(id, gateway);
   const manifest = egress?.manifest && egress.manifest !== 'inherit' ? egress.manifest : undefined;
   const operator = egress?.operator && egress.operator !== 'inherit' ? egress.operator : undefined;
   if (manifest || operator) nextClaimEgress.set(id, { manifest, operator });
   else nextClaimEgress.delete(id);
+  if (capture === true) nextClaimCapture.set(id, true);
+  else nextClaimCapture.delete(id);
 }
 
 /** Replace only the OPERATOR tier for a live gateway (config hot-apply).
@@ -118,6 +128,17 @@ export function setGatewayOperatorEgress(id: string, egress?: PluginDeclaredEgre
   else claimEgress.set(id, { manifest, operator: value });
 }
 
+/** Replace only the operator's traffic-capture flag for a live gateway (hot-apply). */
+export function setGatewayOperatorCapture(id: string, enabled: boolean): void {
+  if (enabled) claimCapture.set(id, true);
+  else claimCapture.delete(id);
+}
+
+/** True when core traffic capture is currently enabled for this gateway plugin id. */
+export function isGatewayCaptureEnabled(id: string): boolean {
+  return claimCapture.get(id) === true;
+}
+
 /** Drop staged gateways for ids that did NOT load (fail-closed at the commit
  *  point). The loader stages a gateway as part of loading a package; if the
  *  load then throws, the staging entry must not survive into the live map —
@@ -130,24 +151,32 @@ export function retainStagedGateways(loadedIds: ReadonlySet<string>): void {
   for (const id of [...nextClaimEgress.keys()]) {
     if (!loadedIds.has(id)) nextClaimEgress.delete(id);
   }
+  for (const id of [...nextClaimCapture.keys()]) {
+    if (!loadedIds.has(id)) nextClaimCapture.delete(id);
+  }
 }
 
 /** Swap the staged set into the live registry (end of a host rebuild). */
 export function commitGateways(): void {
   gateways.clear();
   claimEgress.clear();
+  claimCapture.clear();
   for (const [k, v] of nextGateways) gateways.set(k, v);
   for (const [k, v] of nextClaimEgress) claimEgress.set(k, v);
+  for (const [k, v] of nextClaimCapture) claimCapture.set(k, v);
   nextGateways.clear();
   nextClaimEgress.clear();
+  nextClaimCapture.clear();
 }
 
 /** Drop one gateway immediately (disable/uninstall hot-unplug half). */
 export function removeGateway(id: string): void {
   gateways.delete(id);
   claimEgress.delete(id);
+  claimCapture.delete(id);
   nextGateways.delete(id);
   nextClaimEgress.delete(id);
+  nextClaimCapture.delete(id);
 }
 
 /** A plugin claims the wildcard — it answers where no exact claim did. */
@@ -226,6 +255,68 @@ function codeEgress(gw: ClientGatewayPlugin, host: string): PluginDeclaredEgress
 }
 
 /**
+ * The ingress answer of a claimed host (ADR-0018 Revision 7), the mirror of
+ * {@link claimEgressFor} on the decrypt axis: a claim says a package MAY read
+ * a host; this says whether it actually NEEDS to.
+ *
+ *   1. a WILDCARD claim never ORIGINATES a decision (`'*'` is a read
+ *      permission over every host, not a promise about any one of them), and
+ *      neither does a wildcard host name — a host claimed only by `'*'` keeps
+ *      the caller's table / posture. But once a host IS exactly claimed, a
+ *      wildcard package is a fellow reader of every host and counts: an exact
+ *      claimant's `passthrough` must not blind it. It is asked per host like
+ *      any other claimant; only its explicit per-host `passthrough` clears it,
+ *      while a missing hook / `intercept` / throw is silence (= needs bytes);
+ *   2. ONLY unanimous explicit `'passthrough'` from every exact claimant and
+ *      any wildcard gateway tunnels the host. A claimant that answers
+ *      `'intercept'`, returns `undefined` or has no `ingressFor` hook at all
+ *      keeps it decrypted — silence is the claim's historical default (decrypt),
+ *      never a blind tunnel, and one package needing the bytes must not be
+ *      blinded by another package's switch;
+ *   3. `undefined` means nobody claims the host (or only a wildcard does), so
+ *      the caller's table / posture decides as before.
+ *
+ * Per request, because the answer is the plugin's CODE reading its live
+ * config: flipping the plugin's own intercept switch must take effect on the
+ * next connection without rebuilding any table.
+ */
+export function claimIngressFor(host: string): PluginDeclaredIngress | undefined {
+  const h = String(host || '').toLowerCase();
+  if (!h || h === WILDCARD_HOST_CLAIM) return undefined;
+  const exact: Array<{ id: string; gw: ClientGatewayPlugin }> = [];
+  const wildcards: Array<{ id: string; gw: ClientGatewayPlugin }> = [];
+  for (const [id, gw] of gateways.entries()) {
+    if (claimsWildcard(gw)) wildcards.push({ id, gw });
+    else if (gw.hosts.some((x) => String(x).toLowerCase() === h)) exact.push({ id, gw });
+  }
+  // A wildcard claim never originates a decision: with no exact claimant the
+  // caller's table / posture decides, exactly as on the egress axis.
+  if (exact.length === 0) return undefined;
+  // The host IS claimed. Core capture on any matching claimant (or any wildcard
+  // fellow reader) requires decryption even when the plugin's own business
+  // hook answered `passthrough`.
+  for (const { id, gw } of [...exact, ...wildcards]) {
+    if (claimCapture.get(id) === true) return 'intercept';
+    if (codeIngress(gw, h) !== 'passthrough') return 'intercept';
+  }
+  return 'passthrough';
+}
+
+/** The gateway's own per-host ingress answer. A throwing hook or an unknown
+ *  value is silence (no opinion = the claim's default, decrypt) — a plugin bug
+ *  must not strand or blindly tunnel the transport of the host it claims
+ *  (same contract as `match()` declining and `codeEgress`). */
+function codeIngress(gw: ClientGatewayPlugin, host: string): PluginDeclaredIngress | undefined {
+  if (!gw.ingressFor) return undefined;
+  try {
+    const v = gw.ingressFor({ host });
+    return v === 'intercept' || v === 'passthrough' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Every concretely claimed host whose claim currently speaks about the egress.
  * A snapshot, so the table LINT can ask "is this row's `egress` reachable?"
  * without treating plugin code as a lint input; routing itself asks
@@ -289,24 +380,105 @@ function accepts(gw: ClientGatewayPlugin, info: GatewayRequestInfo): boolean {
  * consulted LAST: an operator who installs a wildcard package means to replace
  * it.
  */
-export function findGateway(
+/**
+ * First gateway (plus its plugin id when registered) that takes this request:
+ * exact host claims win, wildcard claims answer last, and `fallback` (the
+ * built-in universal gateway) is consulted after every installed one.
+ */
+export function findGatewayMatch(
   info: GatewayRequestInfo,
   fallback?: ClientGatewayPlugin
-): ClientGatewayPlugin | undefined {
+): { id?: string; gateway: ClientGatewayPlugin } | undefined {
   const raw = String(info.headers[':authority'] || info.headers.host || '');
   const host = raw.split(':')[0].toLowerCase();
 
   if (host) {
-    for (const gw of gateways.values()) {
+    for (const [id, gw] of gateways.entries()) {
       if (claimsWildcard(gw)) continue;
       if (!gw.hosts.some((h) => h.toLowerCase() === host)) continue;
-      if (accepts(gw, info)) return gw;
+      if (accepts(gw, info)) return { id, gateway: gw };
     }
   }
-  for (const gw of gateways.values()) {
+  for (const [id, gw] of gateways.entries()) {
     if (!claimsWildcard(gw)) continue;
-    if (accepts(gw, info)) return gw;
+    if (accepts(gw, info)) return { id, gateway: gw };
   }
-  if (fallback && accepts(fallback, info)) return fallback;
+  if (fallback && accepts(fallback, info)) return { gateway: fallback };
   return undefined;
+}
+
+export function findGateway(
+  info: GatewayRequestInfo,
+  fallback?: ClientGatewayPlugin
+): ClientGatewayPlugin | undefined {
+  return findGatewayMatch(info, fallback)?.gateway;
+}
+
+/** Look up one live gateway by plugin id. */
+export function getGateway(id: string): ClientGatewayPlugin | undefined {
+  return gateways.get(id);
+}
+
+/**
+ * Query a live gateway's locally known client models for mapping/picker UIs.
+ * Normalizes strings and `{ id, label, preset? }` objects and deduplicates by
+ * `id`: the first entry wins (a missing `label` is filled from a later
+ * duplicate of the same kind), while an observed twin replaces a preset one in
+ * full — the client's own entry outranks a shipped row whichever order they
+ * arrive in. Returns `[]` when the plugin is absent, omits `clientModels()`, or
+ * throws.
+ */
+export async function getGatewayClientModels(id: string): Promise<ClientModelOption[]> {
+  const gw = gateways.get(id);
+  if (!gw?.clientModels) return [];
+  let raw: unknown;
+  try {
+    raw = await gw.clientModels();
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, ClientModelOption>();
+  for (const item of raw) {
+    let modelId = '';
+    let label: string | undefined;
+    let target: string | undefined;
+    let preset = false;
+    if (typeof item === 'string') {
+      modelId = item.trim();
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const record = item as { id?: unknown; label?: unknown; preset?: unknown; target?: unknown };
+      if (typeof record.id === 'string') modelId = record.id.trim();
+      if (typeof record.label === 'string') {
+        const trimmed = record.label.trim();
+        if (trimmed && trimmed !== modelId) label = trimmed;
+      }
+      if (typeof record.target === 'string') {
+        const trimmed = record.target.trim();
+        if (trimmed) target = trimmed;
+      }
+      preset = record.preset === true;
+    }
+    if (!modelId) continue;
+    const entry: ClientModelOption = { id: modelId };
+    if (label) entry.label = label;
+    if (preset) entry.preset = true;
+    if (target && preset) entry.target = target;
+    const existing = byId.get(modelId);
+    if (!existing || (existing.preset && !preset)) {
+      // First entry wins per id — except that what the client reported outranks
+      // what the plugin shipped, in FULL, whichever order they arrive in: an
+      // observed twin replaces the preset one (the client's own label).
+      byId.set(modelId, entry);
+    } else if (!existing.label && label && !preset) {
+      // Fill a missing label from a duplicate of the SAME kind only: a shipped
+      // row must not name an entry the client reported without one.
+      existing.label = label;
+    } else if (!existing.target && target && preset) {
+      // Same-kind preset duplicates may fill a missing target; observed twins
+      // never gain a shipped suggestion.
+      existing.target = target;
+    }
+  }
+  return [...byId.values()];
 }

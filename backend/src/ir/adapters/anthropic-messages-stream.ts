@@ -260,6 +260,7 @@ export class AnthropicMessagesStreamDecoder {
       ...(next.cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens: next.cacheWrite1hTokens } : {}),
       ...(raw.output_tokens !== undefined ? { outputTokens: next.outputTokens } : {}),
       ...(next.reasoningTokens !== undefined ? { reasoningTokens: next.reasoningTokens } : {}),
+      ...(next.openCodeBalanceCostUsd !== undefined ? { openCodeBalanceCostUsd: next.openCodeBalanceCostUsd } : {}),
     };
     merged.totalTokens = merged.inputTokens + merged.outputTokens;
     this.usage = merged;

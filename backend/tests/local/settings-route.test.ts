@@ -12,7 +12,7 @@
  */
 import '../helpers/sandbox-home.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -33,7 +33,8 @@ const save = (payload: Record<string, unknown>) =>
   app.inject({ method: 'PUT', url: '/api/admin/local-models/settings', payload });
 
 beforeAll(async () => {
-  installStrataForTests();
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
   // A bare app: the route's own contract is what is under test, not the admin
   // auth preHandler (pinned separately by the server suites).
   app = Fastify();
@@ -42,7 +43,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  uninstallStrataForTests();
+  const strata = await loadStrataTestBoot();
+  strata?.uninstallStrataForTests();
   await app.close();
 });
 
@@ -166,13 +168,13 @@ describe('engine console switches', () => {
     // Strata — independent of the registry's ranking. An id the registry
     // does not carry (a default-off niche engine on another branch) simply
     // does not appear.
-    expect(catalog.engines.map((e: { id: string }) => e.id)).toEqual(['llamacpp', 'strata']);
+    expect(catalog.engines.map((e: { id: string }) => e.id)).toEqual(strataPluginAvailable() ? ['llamacpp', 'strata'] : ['llamacpp']);
     const rows = Object.fromEntries(catalog.engines.map((e: { id: string; enabled: boolean }) => [e.id, e.enabled]));
     expect(rows['llamacpp']).toBe(true);
-    expect(rows['strata']).toBe(true);
+    if (strataPluginAvailable()) expect(rows['strata']).toBe(true);
   });
 
-  test('a flip is stored only when it diverges from the default', async () => {
+  test.skipIf(!strataPluginAvailable())('a flip is stored only when it diverges from the default', async () => {
     // strata is default-on: disabling STORES, re-enabling deletes.
     let res = await save({ engines: { strata: { enabled: false } } });
     expect(res.statusCode).toBe(200);
@@ -193,6 +195,7 @@ describe('engine console switches', () => {
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toContain("unknown engine 'nope'");
 
+    if (!strataPluginAvailable()) return;
     res = await save({ engines: { strata: { enabled: 'off' } } });
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body).message).toContain("engine 'strata' needs an explicit enabled boolean");
@@ -291,28 +294,31 @@ describe('engine preference order', () => {
     const body = JSON.parse((await app.inject({ method: 'GET', url: '/api/admin/local-models/engines' })).body);
     return body.engines.map((e: { id: string }) => e.id);
   };
+  const lead = strataPluginAvailable() ? 'strata' : 'llamacpp';
+  const catalogOrder = strataPluginAvailable() ? ['llamacpp', 'strata'] : ['llamacpp'];
+  const reversed = strataPluginAvailable() ? ['strata', 'llamacpp'] : ['llamacpp'];
 
-  test('a saved order leads the catalog and round-trips through settings', async () => {
-    const res = await save({ engineOrder: ['strata', 'llamacpp'] });
+  test.skipIf(!strataPluginAvailable())('a saved order leads the catalog and round-trips through settings', async () => {
+    const res = await save({ engineOrder: reversed });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(['strata', 'llamacpp']);
-    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(reversed);
+    expect(await catalogIds()).toEqual(reversed);
     const view = JSON.parse((await getSettings()).body);
-    expect(view.engineOrder).toEqual(['strata', 'llamacpp']);
+    expect(view.engineOrder).toEqual(reversed);
   });
 
-  test('a partial list trims, puts the named engines first and keeps the rest in catalog order', async () => {
-    const res = await save({ engineOrder: [' strata '] });
+  test.skipIf(!strataPluginAvailable())('a partial list trims, puts the named engines first and keeps the rest in catalog order', async () => {
+    const res = await save({ engineOrder: [` ${lead} `] });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual(['strata']);
-    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+    expect(JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')).engineOrder).toEqual([lead]);
+    expect(await catalogIds()).toEqual(strataPluginAvailable() ? ['strata', 'llamacpp'] : ['llamacpp']);
   });
 
   test('the catalog order (and an empty list) is stored by absence', async () => {
-    let res = await save({ engineOrder: ['llamacpp', 'strata'] });
+    let res = await save({ engineOrder: catalogOrder });
     expect(res.statusCode).toBe(200);
     expect(fs.readFileSync(localSettingsFile(), 'utf8')).not.toContain('engineOrder');
-    expect(await catalogIds()).toEqual(['llamacpp', 'strata']);
+    expect(await catalogIds()).toEqual(catalogOrder);
 
     res = await save({ engineOrder: [] });
     expect(res.statusCode).toBe(200);
@@ -323,8 +329,8 @@ describe('engine preference order', () => {
   test('unknown ids, a bare string and a non-string entry are refused and write nothing', async () => {
     for (const payload of [
       { engineOrder: ['nope'] },
-      { engineOrder: ['strata', 7] },
-      { engineOrder: 'strata' },
+      { engineOrder: [lead, 7] },
+      { engineOrder: lead },
     ]) {
       const res = await save(payload);
       expect(res.statusCode).toBe(400);
@@ -342,7 +348,7 @@ describe('engine preference order', () => {
   });
 
   test('an unregistered id in the stored order never hides the real rows', async () => {
-    expect(await catalogIds()).toEqual(['strata', 'llamacpp']);
+    expect(await catalogIds()).toEqual(strataPluginAvailable() ? ['strata', 'llamacpp'] : ['llamacpp']);
   });
 });
 

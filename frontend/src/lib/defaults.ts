@@ -17,6 +17,8 @@ export const DEFAULT_MAX_BODY_BYTES = 16_777_216;
 
 /** `ingressProxy.port` backend default. */
 export const DEFAULT_INGRESS_PROXY_PORT = 4555;
+/** Mirrors backend `DEFAULT_INGRESS_PROXY_SOCKS_PORT` (backend/src/config/defaults.ts). */
+export const DEFAULT_INGRESS_PROXY_SOCKS_PORT = 4556;
 
 /** `ingressProxy.host` backend default (loopback only). */
 export const DEFAULT_INGRESS_PROXY_HOST = '127.0.0.1';
@@ -32,10 +34,17 @@ export const DEFAULT_PROXY_ACCESS_LOG_PERSIST_DAYS = 7;
  *  `DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS`. */
 export const DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS = 14;
 
-/** Clash core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
+/** Proxy core log ring capacity — mirrors backend `MIHOMO_LOG_RING_CAPACITY`
  *  (backend/src/utils/event-ring.ts). The console caps its merged incremental
  *  tail at the same number so it never renders more than the ring holds. */
 export const MIHOMO_LOG_RING_CAPACITY = 500;
+
+/** Proxy core DNS lookup ring capacity — mirrors backend `MIHOMO_DNS_LOG_RING_CAPACITY`. */
+export const MIHOMO_DNS_LOG_RING_CAPACITY = 1000;
+
+/** Prefilled domain in the DNS test dialog: a reachable name whose answer reveals
+ *  whether resolution really went through the outbound instead of a leaky local path. */
+export const DEFAULT_DNS_TEST_DOMAIN = 'www.google.com';
 
 /** `ingressProxy.accessLog.bodyBytes` backend default (per-side inline cap, 1 MiB). */
 export const DEFAULT_PROXY_ACCESS_LOG_BODY_BYTES = 1_048_576;
@@ -102,6 +111,13 @@ export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
 
 /** `proxy.mihomo.testUrl` backend default (mihomo's 204 health-check URL). */
 export const DEFAULT_MIHOMO_TEST_URL = 'https://www.gstatic.com/generate_204';
+
+/** `proxy.mihomo.dns.nameservers` backend default — encrypted DoH endpoints
+ *  addressed by IP literal and dialed through the outbound group. */
+export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
+  'https://1.1.1.1/dns-query',
+  'https://8.8.8.8/dns-query',
+];
 
 /** `directives.prefix` backend default (`@ocr-*` reserved namespace). */
 export const DEFAULT_DIRECTIVE_PREFIX = '@ocr-';
@@ -175,6 +191,14 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
  *  `ingress-proxy-console-vocabulary-parity.test.ts` pins the two lists. */
 export const PLUGIN_EGRESS_CONFIG_KEY = 'egress';
 export const PLUGIN_EGRESS_VALUES = ['inherit', 'proxy', 'direct'] as const;
+
+/** The core-injected per-gateway traffic-capture switch — mirrors backend
+ *  `PLUGIN_CAPTURE_CONFIG_KEY` (`backend/src/plugins/manifest.ts`). */
+export const PLUGIN_CAPTURE_CONFIG_KEY = 'captureTraffic';
+
+/** Global contract key for every plugin config field using `control: 'mappings'`.
+ *  Mirrors backend `PLUGIN_MODEL_MAPPINGS_KEY` (`backend/src/plugins/manifest.ts`). */
+export const PLUGIN_MODEL_MAPPINGS_KEY = 'modelMappings';
 
 /** `client.bodyLimits.maxBytes` backend default (32 MiB) — mirrors
  *  `GATEWAY_MAX_BODY_BYTES` (backend/src/config/defaults.ts), the inference-plane

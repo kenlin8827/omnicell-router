@@ -9,9 +9,12 @@ import { FinOpsTracker } from './metrics/finops-tracker.js';
 import { PipelineOrchestrator } from './pipeline/orchestrator.js';
 
 import { catalogRepository } from './opencode/catalog/repository.js';
-import { initProxyConfig } from './utils/proxy.js';
+import { initProxyConfig, loopbackProxyEnvAdvisory } from './utils/proxy.js';
 import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
+import {
+  reconcileGlobalTunAtBoot,
+} from './ingress-proxy/global-tun-controller.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
 import { backfillModelSources, migrateLegacyModelFields, migrateModelNames, rescanInstalledModels } from './local/model-store.js';
 import { importSourceForPath } from './local/library-import.js';
@@ -34,9 +37,8 @@ import { getEnvPaths, resolveEnvName } from './config/env.js';
 import { getWarnThrottle } from './observability/warn-throttle.js';
 import { closeAllMcpInspectSessions } from './harness/host/mcp-inspector.js';
 import { validateWebAuthStartup } from './auth/web-auth.js';
-import { startIngressProxy } from './ingress-proxy/index.js';
+import { bootIngressProxy } from './ingress-proxy/lifecycle.js';
 import { flushProxyAccessLogPersistenceSync } from './ingress-proxy/access-log.js';
-import { setIngressProxyStatus } from './ingress-proxy/status.js';
 import { defaultBreakerStateStore } from './resilience/breaker-state.js';
 import { startHeadroomSidecar } from './compression/headroom-sidecar.js';
 import { wireFor } from './providers/wire.js';
@@ -147,20 +149,23 @@ async function main() {
 
   // Mihomo sidecar (ADR-0022): reconcile by `autoStart` — NOT by the outbound
   // mode — so "core runs while outbound is direct" (and "stopped stays
-  // stopped") survive a gateway restart. The reconcile adopts a healthy local
-  // controller, spawns when the run policy says it should exist, and stops
-  // only a core this gateway shape spawned. Fire-and-forget — a missing binary
-  // is logged, never a boot failure, and the download helper stays opt-in
-  // (POST /api/admin/proxy/mihomo/install).
-  void reconcileMihomoSidecar(config.proxy)
-    .then((r) => {
-      if (r.ok) console.log(`[OCR] clash sidecar ${r.action}${r.pid ? ` (pid ${r.pid})` : ''}`);
-      else console.warn(`[OCR] clash sidecar ${r.action} failed: ${r.error}`);
-    })
-    .catch((err: unknown) => {
+  // stopped") survive a gateway restart. A persisted Global Proxy TUN marker is
+  // validated first; TUN itself is only restored once the ingress proxy is
+  // listening, so early boot runs the core without capturing the machine.
+  void (async () => {
+    try {
+      await reconcileGlobalTunAtBoot();
+    } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[OCR] mihomo sidecar auto-start threw: ${message}`);
-    });
+      console.warn(`[OCR] TUN capture boot check threw: ${message}`);
+    }
+    const r = await reconcileMihomoSidecar(config.proxy);
+    if (r.ok) console.log(`[OCR] mihomo sidecar ${r.action}${r.pid ? ` (pid ${r.pid})` : ''}`);
+    else console.warn(`[OCR] mihomo sidecar ${r.action} failed: ${r.error}`);
+  })().catch((err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[OCR] mihomo sidecar auto-start threw: ${message}`);
+  });
 
   // Headroom sidecar association (opt-in compression.headroom.autoStart):
   // probe <url>/health → adopt a running instance, else detached-spawn one.
@@ -512,25 +517,29 @@ async function main() {
     // even before its first refresh. Failures cache like successes.
     void import('./cli/clients/index.js').then(m => m.getAllClientStatuses()).catch(() => {});
 
+    // The ingress page's own advice is "set HTTP_PROXY / HTTPS_PROXY on
+    // clients" — and a machine-wide env points THIS process's runtime fetches
+    // at that proxy too (Bun honours the env for loopback targets; verified on
+    // 1.3.14). The mihomo sidecar dials its controller directly (ADR-0022), but
+    // any other loopback fetch in the process still queues behind client
+    // tunnels, and a saturated ingress starves them into timeouts. Name the
+    // situation once, loudly, with the one-line fix.
+    const proxyEnv = loopbackProxyEnvAdvisory();
+    if (proxyEnv) {
+      console.warn(
+        `[OCR] ${proxyEnv.variable}=${proxyEnv.value} is set without a NO_PROXY loopback exemption — this process's own loopback fetches (health checks, adapters dialing local services) ride the machine proxy; add 127.0.0.1,localhost to NO_PROXY to keep them direct`,
+      );
+    }
+
     // Inbound ingress proxy (HTTP_PROXY / HTTPS_PROXY server) — opt-in.
-    // Fault-tolerance contract: started WITHOUT awaiting the boot path — a
-    // failing / slow proxy must never block or crash the gateway. Failures are
-    // logged here and surfaced on the Proxy Access page via /api/admin/status.
+    // Fault-tolerance contract (ADR-0060 revision 2026-12-19): started WITHOUT
+    // awaiting the boot path — a failing / slow proxy must never block or crash
+    // the gateway. `bootIngressProxy` owns the listener lifetime from here on:
+    // failures land in the runtime status the Proxy pages render, bind-class
+    // failures retry on a backoff ladder, and a post-save reconcile applies
+    // config without a gateway restart.
     if (config.ingressProxy?.enabled) {
-      const fpCfg = config.ingressProxy;
-      const fpHost = fpCfg.host || '127.0.0.1';
-      void startIngressProxy(fpCfg, orchestrator)
-        .then((fp) => {
-          setIngressProxyStatus({ running: true, port: fp.port, host: fpHost, startedAt: Date.now() });
-          console.log(
-            `👉 Ingress Proxy     : http://${fpHost}:${fp.port} (set HTTP_PROXY / HTTPS_PROXY on clients)`
-          );
-        })
-        .catch((fpErr: any) => {
-          const message = fpErr?.message || String(fpErr);
-          setIngressProxyStatus({ running: false, error: message });
-          console.warn(`[OCR] Ingress proxy failed to start (gateway continues without it): ${message}`);
-        });
+      bootIngressProxy(orchestrator);
     }
   } catch (err) {
     app.log.error(err);
@@ -602,9 +611,11 @@ async function main() {
     // Access-log rows are batched off the request path; the exit handler is
     // the last synchronous chance to land the tail of the queue.
     flushProxyAccessLogPersistenceSync();
-    // The Clash core is OUR child (ADR-0022): a cooperative exit takes it with
+    // The proxy core is OUR child (ADR-0022): a cooperative exit takes it with
     // us, exactly like the console's Stop. Synchronous by necessity; an
     // adopted (operator-owned) core has no in-memory pid and is left running.
+    // A Global Proxy TUN marker (`tun.json`) is intentionally kept so the next
+    // boot can restore TUN once the ingress proxy is listening again.
     stopSpawnedMihomoSync();
     // Same ownership rule for local inference engines this gateway launched
     // (ADR-0043): spawned llama-server processes leave with the gateway;

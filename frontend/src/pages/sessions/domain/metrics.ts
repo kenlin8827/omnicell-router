@@ -1,4 +1,4 @@
-import type { SessionRecord } from '../../../lib/api';
+import type { DroppedToolDef, SessionRecord } from '../../../lib/api';
 import type { Translate } from '../../../lib/reason';
 import { NO_VALUE } from '../constants';
 
@@ -51,6 +51,34 @@ export function fixedPrefixAdvisory(s: SessionRecord): FixedPrefixAdvisory | nul
  */
 const COMPACT_FMT = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 export const tokenDisplay = (v: number): string => (v >= 100_000 ? COMPACT_FMT.format(v) : v.toLocaleString());
+
+/** Human-readable list of dropped tool definitions, e.g. `apply_patch (custom) · web_search (builtin) ×2`. */
+export const formatDroppedTools = (
+  tools: ReadonlyArray<DroppedToolDef & { count?: number }> | undefined,
+): string =>
+  (tools ?? [])
+    .map((tool) => `${tool.name} (${tool.type})${tool.count && tool.count > 1 ? ` ×${tool.count}` : ''}`)
+    .join(' · ');
+
+/** Session-level tooltip: count + the exact tools that were dropped. */
+export const droppedToolsTip = (s: SessionRecord, t: Translate): string => {
+  const lines = [t('sessions.droppedToolsTip', { count: s.droppedToolTurns, defs: s.droppedToolDefs })];
+  const names = formatDroppedTools(s.droppedTools);
+  if (names) lines.push(names);
+  return lines.join('\n');
+};
+
+/** Per-request tooltip: count + the exact tools this request lost. */
+export const droppedToolsTraceTip = (
+  count: number,
+  tools: DroppedToolDef[] | undefined,
+  t: Translate,
+): string => {
+  const lines = [t('sessions.droppedToolsTraceTip', { defs: count })];
+  const names = formatDroppedTools(tools);
+  if (names) lines.push(names);
+  return lines.join('\n');
+};
 
 /**
  * Compact percent for the stall-ratio cell: a BLANK line when no gap was

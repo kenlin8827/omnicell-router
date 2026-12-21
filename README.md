@@ -28,7 +28,7 @@ It does six jobs in one process, exposed through one web console and a desktop a
 2. **Translates protocols faithfully** — OpenAI Chat Completions, Anthropic Messages, OpenAI Responses (including `/compact`), and Google Gemini outbound, all through one vendor-neutral canonical IR with strict prompt- and cache-integrity gates.
 3. **Survives failures** — a seven-class error taxonomy, scoped circuit breakers with editable rules, in-place KV-cache-preserving retries, tier failover, a failure ledger, inbound/outbound rate limits, and declarative quota probing.
 4. **Runs local models** — a manage-by-console local runtime: model marketplace (Hugging Face + pinned engine catalogs), integrity-verified downloads, GGUF inspection, placement planning, supervised launches, and a live Run Monitor; engines register as plugins.
-5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed Clash/Mihomo core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, Antigravity, and OpenCode proxy mode.
+5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed proxy core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, Antigravity, and OpenCode proxy mode.
 6. **Observes and operates everything** — traces, sessions, conversation snapshots, request capture with replay, a chat playground, Harness artifact management (skills / MCP servers / plugins across 18 runtimes), environments, plugins, and a versioned YAML configuration.
 
 Plugins are **optional and never distributed** with the app (ADR-0032): a fresh install has zero integrations until you install the packages you want from the console's **Plugin Market**.
@@ -51,7 +51,7 @@ Plugins are **optional and never distributed** with the app (ADR-0032): a fresh 
 - **Inbound surfaces** — `POST /v1/chat/completions`, `POST /v1/messages` (Anthropic), `POST /v1/responses`, `POST /v1/responses/compact`, and `POST /v1/systemone` (typed-question "System One" decision wire).
 - **Outbound wires** — the three chat-shaped protocols plus Google Gemini `generateContent`; every hop is `client protocol → canonical IR → provider protocol`, streaming and buffered alike (ADR-0033; see [docs/design/protocol-matrix.md](docs/design/protocol-matrix.md)).
 - **Prompt integrity** — system/developer blocks joined (never overwritten), tool definitions / tool choice / history converted, mid-conversation instructions kept at their original position (ADR-0051), and unrepresentable parameters refused with `400 unsupported_parameter` instead of dropped.
-- **Cache integrity** — cached-token mapping across every carrier, client cache breakpoints translated to a native position, refused, or explicitly absorbed with accounting (ADR-0052 / ADR-0053), and foreign markers stripped for generic OpenAI-compatible upstreams.
+- **Cache integrity** — cached-token mapping across every carrier, client cache breakpoints translated to a native position, refused, or explicitly dropped with accounting (ADR-0052 / ADR-0053), and foreign markers stripped for generic OpenAI-compatible upstreams.
 - **Fidelity & recovery** — streamed/buffered postures per direction, scoped tool-call markup recovery with residual-leak headers (ADR-0034), Responses compaction passthrough and read-back (ADR-0050), and client-abort propagation that cancels the upstream dial without polluting accounting (ADR-0057).
 - **Model catalog surfaces** — `GET /v1/models`, `GET /v1/models/:model`, `GET /v1/catalog.json` (models.dev-shaped, virtual models included).
 
@@ -88,15 +88,17 @@ Three independent, fail-open engines applied on the canonical request before for
 - **Inbound Proxy** (`/proxy/ingress`) — an HTTP/HTTPS forward proxy that can MITM selected hosts. One ordered first-match rule table where every row is `{ match, ingress, egress }`: `ingress` is `intercept` (decrypt), `passthrough` (blind tunnel), or `reject` (403); `egress` is `direct` or `proxy` (ADR-0018). Interception is decided per host: explicit `intercept` rows, live `client-gateway` plugin claims, or the audit posture `intercept: all`.
   - CA lifecycle: generate/export the MITM CA, inspect and install trust into OS/browser/IDE stores, plus a setup wizard.
   - Transport fidelity: h1/h2 re-origination, upgrade/WebSocket frame counting, tunnel observation without decryption (SNI/ALPN, byte totals), TLS trust observability (ADR-0019 / ADR-0020).
-  - **Inbound Log** (`/proxy/ingress-log`) — per-connection access log with optional body capture, searchable traffic inspection, plugin-traffic decoded views, bounded memory ring + persisted segments.
-  - **System Proxy** (`/proxy/system`) — OS proxy pointer management (set/restore) and PAC endpoint.
-- **Outbound Proxy** (`/proxy/egress`) — master switch plus `manual` URL or `mihomo` mode, where the gateway manages a bundled **Clash/Mihomo** core sidecar (`/proxy/clash`): subscriptions, manual nodes (SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5), proxy groups, rule mode, custom rules, latency tests, live logs, and connectivity diagnostics.
+  - Tabbed family under **Inbound Proxy**: **Proxy Settings** (`/proxy/ingress`, the default tab — rules, CA lifecycle, transport fidelity, wizard), **Inbound Log** (`/proxy/ingress/log`) and **Inbound Hosts** (`/proxy/ingress/hosts`). The old flat addresses `/proxy/ingress-log` and `/proxy/ingress-hosts` redirect to their tabs.
+  - **Inbound Log** tab — per-connection access log with optional body capture, searchable traffic inspection, plugin-traffic decoded views, bounded memory ring + persisted segments.
+  - **Inbound Hosts** tab — per-destination-host summary of everything passing through the inbound proxy (access log + intercepted plugin traffic): request counts by kind, errors, bytes, first/last active time, with hostname search (substring/glob), range/kind filters and sortable columns.
+  - **Global Proxy** (`/proxy/global`) — first entry in the Proxy group: an explicit System proxy / TUN mode chooser. Both modes feed the inbound proxy rule table; system proxy captures apps that honour the OS proxy, while TUN captures machine-wide TCP traffic (via the outbound core, with a sealed loopback direct bypass and admin/root privileges), reporting the concrete reason when the machine cannot run it, plus the PAC endpoint.
+- **Outbound Proxy** (`/proxy/egress`) — master switch plus `manual` URL or `mihomo` mode, where the gateway manages a built-in **proxy core** (mihomo) sidecar: subscriptions, manual nodes (SS/VMess/VLESS/Trojan/Hysteria2/HTTP/SOCKS5), proxy groups, rule mode, custom rules, latency tests, live logs, and connectivity diagnostics. When `mihomo` is selected the **Proxy Core Panel** renders below the outbound settings on the same page (sections at `/proxy/egress/mihomo/<section>`; the retired `/proxy/egress/clash/*` and `/proxy/clash` addresses redirect there).
 - **Proxy Patterns** (`/proxy/egress-patterns`) — provider/model-scoped include/exclude globs deciding which upstream calls use the outbound proxy.
 - **GitHub mirrors** (ADR-0048) — an ordered `github.mirrors` list for anonymous GitHub reads/clones, configured on the Settings page with a probe action.
 
 ### 7. Client Hub & CLI Hooks
 
-- **Core client hooks** — Claude Code, Codex / ChatGPT, OpenCode, Pi, Oh My Pi, DeepSeek Harness, Hermes Agent, Grok Build CLI, Kimi Code CLI, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten.
+- **Core client hooks** — Claude Code, Codex / ChatGPT, OpenCode, Pi, Oh My Pi, DeepSeek Harness, Hermes Agent, Grok Build CLI, Kimi Code, ZCode, OpenClaw, WorkBuddy, Cline, Visual Studio Code, BrowserKitten.
 - **Plugin client hooks** — `cursor-proxy`, `qoder-proxy`, `jetbrains-proxy`, `antigravity-proxy`, and OpenCode proxy mode (`opencode-gateway`) ship inside their gateway packages; install the plugin from the Plugin Market and the row appears.
 - **Client Hub page** (`/clients`) — one-click setup / teardown, per-slot `agentModels` assignment with **Smart Assign**, follow-catalog sync, live hook status, version facts and on-demand update checks (ADR-0047), environment advisories, and manual client configuration snippets.
 - **Launchers** — hook packages publish `ocr <verb>` launch commands (e.g. `ocr cursor`, `ocr cursor-agent`, `ocr qoder`, `ocr qoder-cli`, `ocr antigravity`); the CLI help is generated from installed hooks.
@@ -131,7 +133,7 @@ Manage the capability artifacts your AI runtimes actually load (`/harness/*`), a
 
 ### 11. Console, Environments & Operations
 
-- **Web Console** (`/admin/`) — grouped navigation: Overview, Routing (Tiers, Route Experience, Auto Routing, Combos), Access (API Keys, Playground, Client Hub), Upstream (Providers, Models, Catalog Sources, Proxy Patterns, Token Saver), Local Models (Run Models, Local Models, Model Marketplace, Inference Engines, Local Settings, Run Monitor), Proxy (Inbound Proxy, Inbound Log, Outbound Proxy, Clash Panel, System Proxy), Safety (Circuit Breakers, Breaker Rules), Observability (Sessions, Usage, Quota, Rate Limits, Failures, Request Capture, Logs), Harness (Plugins, Skills, MCP, MCP Debug), System (Environments, Configuration, Plugins, Raw YAML). Optional console login (`webAuth`, mandatory for non-loopback binds) and multi-language UI.
+- **Web Console** (`/admin/`) — grouped navigation: Overview, Routing (Tiers, Route Experience, Auto Routing, Combos), Access (API Keys, Playground, Client Hub), Upstream (Providers, Models, Catalog Sources, Proxy Patterns, Token Saver), Local Models (Run Models, Local Models, Model Marketplace, Inference Engines, Local Settings, Run Monitor), Proxy (Global Proxy, Inbound Proxy, Outbound Proxy, Proxy Core Panel), Safety (Circuit Breakers, Breaker Rules), Observability (Sessions, Usage, Quota, Rate Limits, Failures, Request Capture, Logs), Harness (Plugins, Skills, MCP, MCP Debug), System (Environments, Configuration, Plugins, Raw YAML). Optional console login (`webAuth`, mandatory for non-loopback binds) and multi-language UI.
 - **API Keys** — per-client keys with enable/expiry, model-access policy, per-key rate limits, and reveal/copy management.
 - **Providers & Models** — `<ocrHome>/providers.json` is the single provider-definition truth (ADR-0010), with multi-credential management (rotation order, weights, disable, limits), OpenCode credential/catalog sync, `.jsonc` import, live provider tests, model registration/variants/combos, and **Catalog Sources** (built-in OpenCode models.dev-shaped catalog, OpenRouter, models.dev, custom sources, locked models and overrides).
 - **Environments** (ADR-0007) — book-sets under `~/.omnicell-router/envs/` (default, sandboxed test envs), pointer-based selection, controlled-restart switching, guarded export/import archives (`.orc_env.zip`, redacted by default), trash-based delete.
@@ -165,7 +167,7 @@ Manage the capability artifacts your AI runtimes actually load (`/harness/*`), a
         └────────────────────────────────────┬─────────────────────────────────────┘
                                              ▼
    Providers: Chat / Anthropic / Responses / Gemini · plugin model-services ·
-               local engine runs (`local/<name>`) — via direct or outbound proxy (URL / Clash)
+               local engine runs (`local/<name>`) — via direct or outbound proxy (URL / proxy core)
 ```
 
 Decision records live under [docs/adr/](docs/adr/README.md); developer internals live in [DEVELOPMENT.md](DEVELOPMENT.md).
@@ -276,7 +278,8 @@ ocr setup omp             # Oh My Pi
 ocr setup dsh             # DeepSeek Harness
 ocr setup hermes          # Hermes Agent
 ocr setup grok            # Grok Build CLI
-ocr setup kimi            # Kimi Code CLI
+ocr setup kimi            # Kimi Code
+ocr setup zcode           # ZCode (Z.ai, ByOK provider)
 ocr setup openclaw        # OpenClaw
 ocr setup workbuddy       # WorkBuddy
 ocr setup cline           # Cline
@@ -395,7 +398,7 @@ History is preserved by the **monotonic session ratchet**: an `auto` session nev
 
 Every proxied response carries diagnostic headers, including:
 
-`X-OCR-Request-ID` (gateway-owned id), `X-OCR-Tier`, `X-OCR-Routing-Source`, `X-OCR-Model`, `X-OCR-Protocol`, `X-OCR-Variant`, `X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`, `X-OCR-Failover` / `-Attempts` / `-Path`, `X-OCR-In-Place-Retries`, `X-OCR-Breaker-State`, `X-OCR-Session-ID` / `-Lookup` / `-Ratchet`, `X-OCR-Latency-MS`, `X-OCR-TTFT-MS`, `X-OCR-Gen-MS`, `X-OCR-Upstream-Stream`, `X-OCR-Recovered-Tool-Calls`, `X-OCR-Tool-Markup-Leak`, `X-OCR-Systemone-Upstream`.
+`X-OCR-Request-ID` (gateway-owned id), `X-OCR-Tier`, `X-OCR-Routing-Source`, `X-OCR-Model`, `X-OCR-Protocol`, `X-OCR-Variant`, `X-OCR-Thinking-Requested` / `-Actual` / `-Effort` / `-Source` / `-Degraded`, `X-OCR-Failover` / `-Attempts` / `-Path`, `X-OCR-In-Place-Retries`, `X-OCR-Breaker-State`, `X-OCR-Session-ID` / `-Lookup` / `-Ratchet`, `X-OCR-Latency-MS`, `X-OCR-TTFT-MS`, `X-OCR-Gen-MS`, `X-OCR-Upstream-Stream`, `X-OCR-Recovered-Tool-Calls`, `X-OCR-Tool-Markup-Leak`, `X-OCR-Stripped-Signatures`, `X-OCR-Systemone-Upstream`.
 
 The management plane lives under `/api/admin/*` (console-gated by `webAuth` when enabled); the `/v1` namespace stays purely client protocol:
 
@@ -422,7 +425,7 @@ The management plane lives under `/api/admin/*` (console-gated by `webAuth` when
 | `/api/admin/local-models/*` | GET/POST | Local engines, models, downloads, plans, runs, monitor, settings, builds, tunes. |
 | `/api/admin/plugins/*` | GET/POST | Installed plugins, market, updates, activity, environment probes. |
 | `/api/admin/harness/*` | GET/POST | Skills / MCP / runtime plugins inventory, marketplaces, plan/apply, MCP inspector. |
-| `/api/admin/proxy/*` | GET/POST | Inbound/outbound proxy rules, CA trust, access log, Clash core, system proxy. |
+| `/api/admin/proxy/*` | GET/POST | Inbound/outbound proxy rules, CA trust, access log, proxy core, system proxy. |
 | `/api/admin/capture/*` | GET/POST/DELETE | Capture archive browsing, request details, media, replay. |
 
 ---
