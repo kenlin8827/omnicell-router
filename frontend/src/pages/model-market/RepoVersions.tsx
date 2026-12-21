@@ -10,12 +10,12 @@
  * the ticked extras THEMSELVES — no weights, no registry row — and remembers
  * the selection so the next size's download carries it.
  */
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Paperclip, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { Dialog } from '../../components/Dialog';
 import { InfoTip } from '../../components/InfoTip';
-import { SPIN, fmtSize, pickDefaultFile, quantBits } from './shared';
+import { SPIN, fmtSize, pickDefaultFile, quantBits, useCooldownSeconds } from './shared';
 import { QuantRow } from './QuantRow';
 import type { LocalHfCompanionEntry, LocalHfFileEntry } from '../../lib/api';
 import type { MarketCore } from './useMarketCore';
@@ -144,6 +144,24 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
   const state = repoFiles[repo];
   const files = state?.files;
   const shown = files ? visibleFiles(files) : undefined;
+  const rateLimitSeconds = useCooldownSeconds(state?.rateLimitedUntil);
+  const cooling = state?.rateLimitedUntil != null && rateLimitSeconds > 0;
+  const autoRetriedRef = useRef(false);
+  useEffect(() => {
+    autoRetriedRef.current = false;
+  }, [repo]);
+  useEffect(() => {
+    const until = state?.rateLimitedUntil;
+    if (!state?.error || until == null || autoRetriedRef.current) return;
+    const delay = until - Date.now();
+    if (delay <= 0) return;
+    const timer = setTimeout(() => {
+      if (autoRetriedRef.current) return;
+      autoRetriedRef.current = true;
+      void loadRepoFiles(repo, { keepStale: true });
+    }, delay + 100);
+    return () => clearTimeout(timer);
+  }, [state?.error, state?.rateLimitedUntil, repo, loadRepoFiles]);
   // The Hub ladder's speed is a generic GGUF estimate, not any one engine's
   // plan. Once the operator narrows the list to a specific engine, that
   // estimate no longer answers the question: show "—" instead of a number
@@ -318,13 +336,16 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
     <div style={{ display: 'flex', flexDirection: 'column' }}>
       {state?.error && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-          <span>{t('localModels.loadFailed')}</span>
+          <span>{cooling ? t('localModels.rateLimited', { seconds: rateLimitSeconds }) : t('localModels.loadFailed')}</span>
           <InfoTip text={state.error} variant="warning" />
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => { void loadRepoFiles(repo, { keepStale: true }); }}
-            disabled={state.loading}
+            onClick={() => {
+              autoRetriedRef.current = false;
+              void loadRepoFiles(repo, { keepStale: true });
+            }}
+            disabled={state.loading || cooling}
           >
             <RefreshCw size={12} />
             <span>{t('localModels.retry')}</span>

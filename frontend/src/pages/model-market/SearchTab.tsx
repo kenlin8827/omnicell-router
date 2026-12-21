@@ -30,6 +30,7 @@ import {
   SpeedRangeLabel,
   TAB_COLUMN,
   CatTag,
+  useCooldownSeconds,
 } from './shared';
 import { RepoVersions } from './RepoVersions';
 import { ModelCard } from './ModelCard';
@@ -74,6 +75,8 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     marketQuery,
     setMarketQuery,
     marketLoading,
+    marketError,
+    marketRateLimitedUntil,
     runSearch,
     loadRepoFiles,
     ensureRepoFiles,
@@ -81,6 +84,9 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
   } = core;
   const [keywordsOpen, setKeywordsOpen] = useState(false);
   const [history, setHistory] = useState<string[]>(readSearchHistory);
+  const rateLimitSeconds = useCooldownSeconds(marketRateLimitedUntil);
+  const cooling = marketRateLimitedUntil != null && rateLimitSeconds > 0;
+  const errorText = marketError ?? market?.message ?? null;
   /** Single-open accordion over the current answer. */
   const [openModel, setOpenModel] = useState<string | null>(null);
   /** Family axis over the CURRENT answer: options are derived from results. */
@@ -297,14 +303,30 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             <span>{t('localModels.searching')}</span>
           </div>
         )}
-        {market?.message && (
+        {errorText && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-            <span>{market.message}</span>
+            <span title={errorText}>
+              {cooling ? t('localModels.rateLimited', { seconds: rateLimitSeconds }) : errorText}
+            </span>
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => { void runSearch(marketQuery, { keepStale: true }); }}
-              disabled={marketLoading}
+              onClick={() => { void runSearch(marketQuery, { keepStale: true, refresh: true }); }}
+              disabled={marketLoading || cooling}
+            >
+              {marketLoading ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
+              <span>{t('localModels.retry')}</span>
+            </button>
+          </div>
+        )}
+        {!errorText && market?.stale && market.lastError && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
+            <span title={market.lastError}>{t('localModels.marketSearchStale')}</span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => { void runSearch(marketQuery, { keepStale: true, refresh: true }); }}
+              disabled={marketLoading || cooling}
             >
               {marketLoading ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
               <span>{t('localModels.retry')}</span>
@@ -318,7 +340,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               {!marketLoading && visible.map((model) => renderModelCard(model.id, model))}
             </div>
           )}
-          {market && visible.length === 0 && !pinnedRepo && !market.message && !marketLoading && (
+          {market && visible.length === 0 && !pinnedRepo && !errorText && !marketLoading && (
             // A pill filtered everything out of a NON-empty answer: the query
             // matched, so pointing at the keyword would send the operator in
             // circles. Only a genuinely empty answer blames the search term.

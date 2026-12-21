@@ -5051,6 +5051,7 @@ hiddenBadge: string;
     marketTrendingUpdated: string;
     /** Recommended tab: the refresh failed and the cache is still shown. */
     marketTrendingStale: string;
+    marketSearchStale: string;
     /** Recommended tab: the Hub is unreachable, so the built-in picks show. */
     marketOfflineSeed: string;
     /** Badge on a gated repo that needs an HF token. */
@@ -5338,6 +5339,8 @@ hiddenBadge: string;
     mirrorStaleList: string;
     /** Short row label for a failed repo tree load (full error rides an InfoTip). */
     loadFailed: string;
+    /** HuggingFace rate limit notice with a live countdown until retry is allowed. */
+    rateLimited: string;
     /** Retry action beside a load-failure message. */
     retry: string;
     /** Folder picker (server-side browse). */
