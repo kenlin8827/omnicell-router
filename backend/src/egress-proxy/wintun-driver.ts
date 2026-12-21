@@ -28,16 +28,25 @@ export const WINTUN_VERSION = '0.14.1';
 export const WINTUN_URL = `https://www.wintun.net/builds/wintun-${WINTUN_VERSION}.zip`;
 /** SHA-256 of the official `wintun-0.14.1.zip` from wintun.net. */
 export const WINTUN_SHA256 = '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51';
+/** SHA-256 of each official Wintun 0.14.1 `wintun.dll`, keyed by archive folder. */
+export const WINTUN_DLL_SHA256: Record<'amd64' | 'arm' | 'arm64' | 'x86', string> = {
+  amd64: 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce',
+  arm: 'daad267411ecdc70a0535e274d2c3e9da3d0084bdac7662cb8424dd4a031b4d9',
+  arm64: 'f7ba89005544be9d85231a9e0d5f23b2d15b3311667e2dad0debd344918a3f80',
+  x86: 'd694fa46ab4cfebcb2632d094c7aa97278eef2f8052438621766d863ae98a931',
+};
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
 const USER_AGENT = 'omnicell-router';
 
 let fetchOverride: typeof fetch | undefined;
 let sha256Override: string | undefined;
+let dllSha256Override: string | undefined;
 
 /** Test seam: suites must not reach wintun.net (mirrors the core installer seam). */
-export function setWintunDownloadForTests(opts?: { fetchImpl?: typeof fetch; sha256?: string }): void {
+export function setWintunDownloadForTests(opts?: { fetchImpl?: typeof fetch; sha256?: string; dllSha256?: string }): void {
   fetchOverride = opts?.fetchImpl;
   sha256Override = opts?.sha256;
+  dllSha256Override = opts?.dllSha256;
 }
 
 export interface InstallWintunOptions {
@@ -86,25 +95,26 @@ export function wintunDllPath(binaryPath: string): string {
 
 /**
  * Locate a loadable `wintun.dll` the same way the TUN capability probe does:
- * beside the core executable first, then System32, then PATH. A copy beside
- * the core counts only when `wintun.dll.sha256` matches that file. System32
- * and PATH copies remain accepted for mihomo's LoadLibrary lookup.
+ * beside the core executable first, then System32, then PATH. Every candidate
+ * must match the pinned official digest for this architecture. A self-written
+ * `.sha256` sidecar is not a trust root.
  */
 export function findWintunDll(
   binaryPath: string,
   env: { SystemRoot?: string; windir?: string; PATH?: string; Path?: string } = process.env,
+  arch: string = process.arch,
 ): string | null {
   const beside = wintunDllPath(binaryPath);
-  if (verifiedWintunDll(beside)) return beside;
+  if (verifiedWintunDll(beside, arch)) return beside;
   const root = env.SystemRoot || env.windir || 'C:\\Windows';
   const system = path.join(root, 'System32', 'wintun.dll');
-  if (isFile(system)) return system;
+  if (verifiedWintunDll(system, arch)) return system;
   const pathValue = env.PATH || env.Path || '';
   for (const entry of pathValue.split(path.delimiter)) {
     const dir = entry.trim().replace(/^"|"$/g, '');
     if (!dir) continue;
     const candidate = path.join(dir, 'wintun.dll');
-    if (isFile(candidate)) return candidate;
+    if (verifiedWintunDll(candidate, arch)) return candidate;
   }
   return null;
 }
@@ -113,11 +123,24 @@ function dllDigest(file: string): string {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-/** A beside-the-core copy counts only when this installer recorded its digest. */
-function verifiedWintunDll(file: string): boolean {
+function bufferDigest(buf: Buffer): string {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function expectedDllSha256(arch: string): string | undefined {
+  if (dllSha256Override) return dllSha256Override;
+  const dir = wintunArchDir(arch);
+  if (dir === 'amd64' || dir === 'arm' || dir === 'arm64' || dir === 'x86') return WINTUN_DLL_SHA256[dir];
+  return undefined;
+}
+
+/** A candidate counts only when its bytes match the pinned official DLL. */
+function verifiedWintunDll(file: string, arch: string): boolean {
   if (!isFile(file)) return false;
+  const expected = expectedDllSha256(arch);
+  if (!expected) return false;
   try {
-    return fs.readFileSync(`${file}.sha256`, 'utf8').trim() === dllDigest(file);
+    return dllDigest(file) === expected;
   } catch {
     return false;
   }
@@ -143,7 +166,7 @@ export async function installWintunDriver(opts: InstallWintunOptions): Promise<I
   }
   const dest = wintunDllPath(opts.binaryPath);
   return withAssetLock(dest, async () => {
-    if (verifiedWintunDll(dest)) {
+    if (verifiedWintunDll(dest, arch)) {
       return { ok: true, path: dest, version: WINTUN_VERSION, verified: true, alreadyInstalled: true };
     }
     const transport = opts.fetchImpl ?? fetchOverride ?? fetch;
@@ -183,6 +206,10 @@ export async function installWintunDriver(opts: InstallWintunOptions): Promise<I
     cleanupAssetPart(partPath);
     if (!dll) {
       return { ok: false, code: 'asset-missing', error: `Wintun archive has no ${wintunArchDir(arch)} wintun.dll` };
+    }
+    const expectedDll = expectedDllSha256(arch);
+    if (!expectedDll || bufferDigest(dll) !== expectedDll) {
+      return { ok: false, code: 'checksum-failed', error: 'Wintun DLL digest does not match the pinned official build' };
     }
     try {
       fs.mkdirSync(path.dirname(dest), { recursive: true });

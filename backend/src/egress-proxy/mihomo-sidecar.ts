@@ -39,7 +39,7 @@ import {
 import type { ProxyConfig } from '../config/types.js';
 import { restoreRetiredClashProxy } from '../ingress-proxy/global-proxy.js';
 import { markTunCaptureActive, readTunCaptureState, tunRenderInputFor, type TunCaptureState } from '../ingress-proxy/global-tun.js';
-import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
+import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
 import { initProxyConfig } from '../utils/proxy.js';
 import { resolveMihomoBinary } from './mihomo-binary.js';
@@ -180,14 +180,6 @@ function proxyOf(deps: MihomoSidecarDeps): ProxyConfig {
  * An absent `autoStart` falls back to the historical rule, which keeps every
  * existing config byte-identical in behaviour.
  */
-/** TUN must dial the SOCKS port the listener is actually bound to. A save can
- *  change `ingressProxy.socksPort` while the running listener stays put until
- *  Apply now, and rendering the saved port would black-hole captured traffic. */
-function boundIngressSocksPort(fp: { socksPort?: number; port?: number } | undefined): number {
-  const status = getIngressProxyStatus();
-  if (status.running && typeof status.socksPort === 'number') return status.socksPort;
-  return fp?.socksPort ?? resolveIngressSocksPort(undefined, fp?.port);
-}
 
 function tunStateOf(deps: MihomoSidecarDeps): TunCaptureState | null {
   if (deps.tunState !== undefined) return deps.tunState;
@@ -311,15 +303,18 @@ function writeGeneratedConfig(
 ): { yamlPath: string; summary: string; changed: boolean } {
   const { mixed, controller, group } = portsOf(proxy);
   let tunExtra: {
+    ingressPort: number;
     socksPort: number;
     udpForward: 'reject' | 'proxy' | 'direct';
     upstreamUrl?: string;
   } | undefined;
   if (tun) {
     const fp = getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy;
+    const livePorts = liveIngressListenPorts(fp);
     const manualUrl = proxy.enabled === true && proxy.mode !== 'mihomo' ? (proxy.url || '').trim() : '';
     tunExtra = {
-      socksPort: boundIngressSocksPort(fp),
+      ingressPort: livePorts.port,
+      socksPort: livePorts.socksPort,
       udpForward: fp?.forward?.udp ?? 'reject',
       ...(manualUrl ? { upstreamUrl: manualUrl } : {}),
     };
@@ -510,17 +505,17 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     // this listener exists to prevent. The marker keeps dials on the sealed
     // listener until the core is confirmed stopped / TUN is confirmed off.
     const fp = getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy;
+    const livePorts = liveIngressListenPorts(fp);
     // The SOCKS5 outlet is always rendered for TUN (raw non-80/443 TCP needs it
     // even when UDP is rejected), so its port always participates in the
     // collision check — not only when UDP forwarding is on.
-    const tunSocksPort = boundIngressSocksPort(fp);
     const ports = [
       mixed,
       controller,
-      tunState.ingressPort,
+      livePorts.port,
       tunState.directPort,
       ...(tunState.upstreamPort !== undefined ? [tunState.upstreamPort] : []),
-      tunSocksPort,
+      livePorts.socksPort,
     ];
     if (new Set(ports).size !== ports.length) {
       return fail('tun-failed', 'proxy core TUN capture ports must differ from the mixed and controller ports');

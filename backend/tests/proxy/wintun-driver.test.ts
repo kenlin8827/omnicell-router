@@ -32,7 +32,11 @@ describe('wintun driver installer', () => {
         requested = String(url);
         return new Response(archive, { status: 200 });
       }) as typeof fetch;
-      setWintunDownloadForTests({ fetchImpl, sha256: digest });
+      setWintunDownloadForTests({
+        fetchImpl,
+        sha256: digest,
+        dllSha256: crypto.createHash('sha256').update('DLL-AMD64').digest('hex'),
+      });
       const result = await installWintunDriver({
         binaryPath: binary,
         platform: 'win32',
@@ -96,7 +100,27 @@ describe('wintun driver installer', () => {
       expect(findWintunDll(binary, env)).toBeNull();
       const digest = crypto.createHash('sha256').update('DLL').digest('hex');
       fs.writeFileSync(path.join(dir, 'wintun.dll.sha256'), `${digest}\n`);
+      expect(findWintunDll(binary, env)).toBeNull();
+      setWintunDownloadForTests({ dllSha256: digest });
       expect(findWintunDll(binary, env)).toBe(path.join(dir, 'wintun.dll'));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('findWintunDll rejects a System32 copy that does not match the pinned digest', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-wintun-sys-'));
+    try {
+      const binary = path.join(dir, 'mihomo.exe');
+      const systemDir = path.join(dir, 'Windows', 'System32');
+      fs.mkdirSync(systemDir, { recursive: true });
+      fs.writeFileSync(path.join(systemDir, 'wintun.dll'), 'FORGED');
+      const env = { PATH: '', SystemRoot: path.join(dir, 'Windows') };
+      expect(findWintunDll(binary, env)).toBeNull();
+      setWintunDownloadForTests({
+        dllSha256: crypto.createHash('sha256').update('FORGED').digest('hex'),
+      });
+      expect(findWintunDll(binary, env)).toBe(path.join(systemDir, 'wintun.dll'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

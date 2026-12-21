@@ -6,7 +6,6 @@ import {
   DEFAULT_INGRESS_FORWARD_TCP,
   DEFAULT_INGRESS_FORWARD_UDP,
   DEFAULT_INGRESS_PROXY_INTERCEPT,
-  DEFAULT_INGRESS_PROXY_PORT,
   DEFAULT_MIHOMO_MIXED_PORT,
 } from '../config/defaults.js';
 import type {
@@ -34,7 +33,7 @@ import {
   resolveDialEgressFrom,
   type DialEgress,
 } from './egress.js';
-import { resolveIngressSocksPort } from './ports.js';
+import { liveIngressListenPorts } from './ports.js';
 import {
   claimEgressFor,
   claimIngressFor,
@@ -381,8 +380,7 @@ export async function probeProxyPath(rawUrl: string, overrides: PathProbeOverrid
   if (!parsed) return { status: 'error', code: 'invalid-url' };
   const live = getRuntimeConfigRef();
   const fp = live?.ingressProxy;
-  const port = fp?.port ?? DEFAULT_INGRESS_PROXY_PORT;
-  const socksPort = fp?.socksPort ?? resolveIngressSocksPort(undefined, port);
+  const { port, socksPort } = liveIngressListenPorts(fp);
   const bypassList = osBypassHosts(fp?.rules);
   const gp = overrides.gp ?? (await getGlobalProxyStatus(port, bypassList));
   const ingressStatus = getIngressProxyStatus();

@@ -16,7 +16,7 @@
 
 `ingressProxy.socksPort`（默认 **4556**）在 HTTP 入站同一进程内启动一个仅回环、免认证的 SOCKS5 监听器（`ingress-proxy/socks.ts`）（端口变更经监听器生命周期生效，见下方 2026-12-19 修订）：
 
-- 支持 **CONNECT**（RFC 1928）与 **UDP ASSOCIATE**。BIND 被拒（`0x07`），不支持的地址类型被拒（`0x08`），UDP FRAG 分片直接拒绝而不重组。
+- 支持 **CONNECT**（RFC 1928）与 **UDP ASSOCIATE**。BIND 被拒（`0x07`），不支持的地址类型被拒（`0x08`），UDP FRAG 分片直接拒绝而不重组。非零 ASSOCIATE DST.PORT 把回包钉在 TCP 对端与该端口上；端口 0 则由 TCP 对端的首个数据报钉住。
 - 它调用与 HTTP 入站**相同**的准入闸门（`isRuleRejected`）和出口解析器（`resolveConnectEgress` / `resolveUdpEgress`）——只有一个策略点。
 - 仅回环绑定沿用现有免认证入站契约：`host` 必须是字面回环地址，非回环绑定启动时拒绝。
 
@@ -105,14 +105,16 @@ HTTP/HTTPS TCP 仍进入解密的 HTTP 入站（由规则表决定解密或盲�
 - **网关自身的出站请求也支持 SOCKS5。** `globalProxyEndpoint` 在 `http(s)://` 之外接受 `socks5://` / `socks5h://`，因此 `proxy.mode=manual` 的 SOCKS5 URL 同样作用于 `proxiedFetch` / `fetchViaProxy`，不再只限于入站拨号。Bun 原生 fetch 的 `proxy` 选项在这里只支持 HTTP 代理，所以 SOCKS5 端点无论 Node 还是 Bun 都走 `nodeProxiedFetch`：HTTP 目标先 SOCKS5 CONNECT 再发 origin-form HTTP/1.1（仅 HTTP 代理用 absolute-form），HTTPS 目标复用 `openViaProxy` + TLS。展示用 origin 用 `scheme://host[:port]` 推导（WHATWG `URL.origin` 对 SOCKS 方案返回 `"null"`）；凭据只留在可拨号的 `url` 中。
 - **TUN 补齐 IPv6 捕获。** 生成配置在 TUN 时设置顶层 `ipv6: true`、DNS `ipv6: true` 与 `fake-ip-range6: fc00::/18`；现有 `IN-TYPE,TUN` 规则与地址族无关，IPv6 TCP/UDP 因此进入同一入站/SOCKS 路由，不再从隧道外泄。非 TUN 配置保持历史的 `ipv6: false`。
 - **TUN DNS 劫持覆盖 TCP DNS。** `dns-hijack` 为 `['any:53', 'tcp://any:53']`。
-- **Windows `wintun.dll`。** 二进制安装器把 release zip 中的 `wintun.dll` 与 `mihomo.exe` 同目录落盘（其余条目仍忽略；`InstallMihomoResult.extras` 报告落盘的伴侣文件）。`checkTunAvailability` 在权限通过后若找不到可接受的 `wintun.dll`，返回 `driver-missing`。核心旁的副本只有在 `wintun.dll.sha256` 与该文件匹配时才计入；System32 与 PATH 上的副本仍被接受。
+- **Windows `wintun.dll`。** 二进制安装器把 release zip 中的 `wintun.dll` 与 `mihomo.exe` 同目录落盘（其余条目仍忽略；`InstallMihomoResult.extras` 报告落盘的伴侣文件）。`checkTunAvailability` 在权限通过后若找不到可接受的 `wintun.dll`，返回 `driver-missing`。副本只有在字节匹配该架构固定的官方 DLL 摘要时才计入，System32 与 PATH 上的副本同样如此。
 - **控制台 TUN 运行环境安装器。** `POST /api/admin/proxy/tun/install`（NDJSON，传输 ID `tun`）补齐 `checkTunAvailability` 报告的缺失项，用户无需手工放文件：`binary-missing` 时安装 Clash 核心（尊重配置的 `proxy.mihomo.binaryPath`），Windows `driver-missing` 时安装驱动（MetaCubeX 归档只含 `mihomo.exe`）。Wintun 0.14.1 归档从 wintun.net 下载并校验固定 SHA-256，按宿主架构解压后原子写入核心同目录。Linux 的 `/dev/net/tun` 与提权仍需手工处理；控制台只会在下载能解决该拒绝原因时显示安装按钮。
 - **TUN 下始终校验 SOCKS 出口端口。** sidecar 渲染始终传入 `socksPort`，mihomo 始终生成 `OCR-SOCKS`（`forward.udp=reject` 时其余原始 TCP 仍需要它），因此 `socksPort` 现在始终参与 TUN 端口冲突检查，而不是仅在开启 UDP 转发时。
 - **TUN 启用时复查 UDP 出站能力。** `enableTunCapture` 在 `forward.udp=proxy` 但无 mihomo 混合端口 / `socks5://` 手动端点时抛出 `udp-egress-missing`（HTTP 409，控制台有独立本地化报错），覆盖绕过保存校验的手改配置。
 
 ## 修订（2026-12-21）— TUN 使用已绑定 SOCKS 端口、回环探测、校验后的 Wintun
 
-- **TUN 拨号已绑定的 SOCKS 端口。** 入站监听器运行期间，`OCR-SOCKS` 与 TUN 端口冲突检查使用 `getIngressProxyStatus().socksPort`。保存并改动 `ingressProxy.socksPort` 不会挪动该绑定，直到「立即应用」。成功的 `POST /api/admin/proxy/ingress/restart` 随后把 sidecar reconcile 到新绑定。
-- **「立即应用」在关闭监听器之前拒绝非回环主机。** `probeIngressPorts` 在任何临时绑定之前执行 `assertIngressProxyBindSafety`，因此保存成 `0.0.0.0` 这类主机会被拒绝，正在工作的监听器保持运行。
+- **捕获模式指向已绑定端口。** 入站监听器运行期间，全局代理状态/启用、TUN 启用/恢复/渲染、PAC 脚本与客户端入站端点都使用 `liveIngressListenPorts`（`getIngressProxyStatus().port` / `.socksPort`）。保存并改动 `port` / `socksPort` 不会挪动该绑定，直到「立即应用」。成功的 `POST /api/admin/proxy/ingress/restart` 随后把 sidecar reconcile 到新绑定，并把仍在运行的 TUN 标记改到新的 HTTP 端口。
+- **「立即应用」在关闭监听器之前拒绝非回环主机。** `probeIngressPorts` 在任何临时绑定之前执行 `assertIngressProxyBindSafety`，因此保存成 `0.0.0.0` 这类主机会被拒绝，正在工作的监听器保持运行。应用接口回答 `409 ingress-bind-refused`。启动仍记为 `start_failed` 且不重试宽绑定，因为 `bind_refused` 只留给重试阶梯能够自行恢复的操作系统拒绝绑定。
 - **重叠的「立即应用」会排队执行。** `restartIngressProxy` 把并发的控制台应用排成一队，每一次探测、关闭和启动都等上一次结束。两次重叠探测若都把当前端口当成自己已持有，会关掉第一次启动刚绑上的监听器，HTTP 与 SOCKS 随后一直下线，直到重试阶梯把它拉回。
-- **核心旁的 `wintun.dll` 只有带匹配摘要旁路文件时才被接受。** 未校验的核心旁文件会从经过 SHA-256 校验的下载替换。System32 与 PATH 上的副本仍被接受。
+- **`wintun.dll` 只有匹配固定的官方摘要才会被接受。** zip 的 SHA-256 校验下载；各架构 DLL 的 SHA-256 校验 TUN 将加载的文件，无论它位于核心旁、System32 还是 PATH。自行写入的 `.sha256` 旁路文件不是信任根。未通过校验的核心旁文件会从经过校验的下载替换。
+- **网关捕获会脱敏 UTF-8 正文。** 请求与响应旁路文件在写入 `.bin` 之前，用请求头调用 `redactUpstreamBody`（`maxChars: 0`，`collapseWhitespace: false`）。二进制正文保持字节不变。
+- **SOCKS5 UDP ASSOCIATE 在客户端声明了端口时遵守该端口。** 非零 DST.PORT 把关联钉在 TCP 对端地址与该端口上。端口 0 仍由 TCP 对端的首个数据报钉住。之后来自另一个本地套接字的数据报不能抢走该关联。

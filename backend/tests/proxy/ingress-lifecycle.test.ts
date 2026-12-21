@@ -365,6 +365,32 @@ describe('ingress lifecycle: restart (apply now)', () => {
       await restartIngressProxy(liveOrchestrator);
     }
   });
+
+  it('refuses a saved wide bind as ingress-bind-refused and keeps the live listeners', async () => {
+    const httpPort = await freePort();
+    const socksPort = await freePort();
+    registerRuntimeConfigRef({
+      ingressProxy: { enabled: true, host: '127.0.0.1', port: httpPort, socksPort },
+    } as never);
+    bootIngressProxy(liveOrchestrator);
+    try {
+      assert.equal(await waitRunning(), true, 'the boot listener came up');
+      registerRuntimeConfigRef({
+        ingressProxy: { enabled: true, host: '0.0.0.0', port: httpPort, socksPort },
+      } as never);
+      const result = await restartIngressProxy(liveOrchestrator);
+      assert.equal(result.ok, false);
+      assert.equal(result.code, 'ingress-bind-refused');
+      assert.match(result.message ?? '', /not loopback/);
+      assert.equal(await tcpOpen(httpPort), true, 'HTTP stayed reachable after the refused Apply');
+      assert.equal(await tcpOpen(socksPort), true, 'SOCKS stayed reachable after the refused Apply');
+      assert.equal(getIngressProxyStatus().running, true);
+      assert.equal(getIngressProxyStatus().port, httpPort);
+    } finally {
+      registerRuntimeConfigRef({ ingressProxy: { enabled: false } } as never);
+      await restartIngressProxy(liveOrchestrator);
+    }
+  });
 });
 
 describe('access-log persistence init is idempotent across listener restarts', () => {

@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ClientHookKind, ClientHookStatus, ClientUpdateSource, ClientVersionState } from '../types.js';
 import { loadConfig, getRuntimeConfigRef } from '../../config/index.js';
-import { DEFAULT_INGRESS_PROXY_PORT, DEFAULT_GATEWAY_PORT } from '../../config/defaults.js';
+import { DEFAULT_GATEWAY_PORT } from '../../config/defaults.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { caCertPath } from '../../ingress-proxy/ca.js';
+import { liveIngressListenPorts } from '../../ingress-proxy/ports.js';
 import type { RouterConfig } from '../../config/types.js';
 import { probePathDirs, runCommand } from '../../utils/run-command.js';
 import { getOcrHomeDir } from '../paths.js';
@@ -428,7 +429,7 @@ export function resolveIngressProxyEndpoint(): IngressProxyEndpoint | null {
   }
   const fp = cfg?.ingressProxy;
   if (!fp || fp.enabled !== true) return null;
-  const port = Number.isFinite(fp.port) && (fp.port as number) > 0 ? (fp.port as number) : DEFAULT_INGRESS_PROXY_PORT;
+  const port = liveIngressListenPorts(fp).port;
   // `host` is a LISTEN address — the client-facing URL must stay reachable
   // from the client on the same machine, so wildcard binds normalize to loopback.
   const host = !fp.host || fp.host === '0.0.0.0' || fp.host === '::' ? '127.0.0.1' : fp.host;

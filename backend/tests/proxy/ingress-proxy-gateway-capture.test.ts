@@ -141,6 +141,40 @@ describe('captureGatewayExchange', () => {
     expect(Buffer.concat(res.chunks).toString('utf8')).toBe('{"part":1,"done":true}');
   });
 
+  it('redacts request-header secrets that appear in captured UTF-8 bodies', async () => {
+    const secret = 'secret-token-value';
+    const reqPayload = Buffer.from(`{"authorization":"Bearer ${secret}"}`, 'utf8');
+    const stream = Readable.from([reqPayload]);
+    const req = Object.assign(stream, {
+      method: 'POST',
+      url: '/v1/generate',
+      httpVersionMajor: 1,
+      headers: {
+        host: 'api.capture.test',
+        'content-type': 'application/json',
+        authorization: `Bearer ${secret}`,
+      },
+    }) as unknown as http.IncomingMessage;
+    const res = new FakeCaptureRes();
+
+    await captureGatewayExchange('gw-redact', req, res as unknown as http.ServerResponse, async () => {
+      await new Promise<void>((resolve, reject) => {
+        req.on('data', () => {});
+        req.on('end', () => resolve());
+        req.on('error', reject);
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(`{"echo":"Bearer ${secret}"}`);
+    });
+
+    const rows = readDayRows('gw-redact');
+    expect(rows.length).toBe(1);
+    const row = rows[0]!;
+    expect(readSidecar('gw-redact', row.reqBodyFile)?.toString('utf8')).toBe('{"authorization":"[REDACTED]"}');
+    expect(readSidecar('gw-redact', row.resBodyFile)?.toString('utf8')).toBe('{"echo":"[REDACTED]"}');
+    expect(readSidecar('gw-redact', row.reqBodyFile)?.includes(secret)).toBe(false);
+  });
+
   it('skips creating sidecar .bin files for bodyless GET requests', async () => {
     const req = Object.assign(Readable.from([]), {
       method: 'GET',

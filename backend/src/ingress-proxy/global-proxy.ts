@@ -2,10 +2,9 @@ import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { getRuntimeConfigRef } from '../config/runtime.js';
-import { DEFAULT_INGRESS_PROXY_PORT } from '../config/defaults.js';
 import { caCertPath } from './ca.js';
 import { ingressProxyDataPath } from './data-dir.js';
-import { resolveIngressSocksPort } from './ports.js';
+import { liveIngressListenPorts } from './ports.js';
 import {
   checkTunAvailability,
   probeTunRuntime,
@@ -662,8 +661,12 @@ export function osProxyBypasses(host: string, bypass: string[]): boolean {
 export async function getGlobalProxyStatus(targetPort: number, bypassList: string[]): Promise<GlobalProxyStatus> {
   const platform = process.platform;
   const supported = platformSupported(platform);
-  const targetServer = `127.0.0.1:${targetPort}`;
-  const socksPort = getRuntimeConfigRef()?.ingressProxy?.socksPort ?? resolveIngressSocksPort(undefined, targetPort);
+  const livePorts = liveIngressListenPorts({
+    ...(getRuntimeConfigRef()?.ingressProxy ?? {}),
+    port: targetPort,
+  });
+  const targetServer = `127.0.0.1:${livePorts.port}`;
+  const socksPort = livePorts.socksPort;
   const socksServer = `127.0.0.1:${socksPort}`;
   const tunState = readTunCaptureState();
   const tunAvailability = await checkTunAvailability();
@@ -718,8 +721,13 @@ export async function enableGlobalProxy(
 ): Promise<GlobalProxyStatus> {
   const platform = process.platform;
   if (!platformSupported(platform)) throw new Error(`global proxy not supported on ${platform}`);
-  const targetServer = `127.0.0.1:${targetPort}`;
-  const effectiveSocksPort = socksPort ?? getRuntimeConfigRef()?.ingressProxy?.socksPort ?? resolveIngressSocksPort(undefined, targetPort);
+  const livePorts = liveIngressListenPorts({
+    ...(getRuntimeConfigRef()?.ingressProxy ?? {}),
+    port: targetPort,
+    ...(socksPort !== undefined ? { socksPort } : {}),
+  });
+  const targetServer = `127.0.0.1:${livePorts.port}`;
+  const effectiveSocksPort = livePorts.socksPort;
   const socksServer = `127.0.0.1:${effectiveSocksPort}`;
   const snapshot = readSnapshot();
   const plan = planGlobalProxyAction(snapshot, targetServer);
@@ -773,7 +781,7 @@ export async function restoreRetiredClashProxy(): Promise<boolean> {
   // If the ingress port happens to equal the retired mixed port, the OS pointer
   // may already be OUR live ingress target — never restore over it.
   const fp = getRuntimeConfigRef()?.ingressProxy;
-  if (fp?.enabled === true && legacy.targetServer === `127.0.0.1:${fp.port ?? DEFAULT_INGRESS_PROXY_PORT}`) return false;
+  if (fp?.enabled === true && legacy.targetServer === `127.0.0.1:${liveIngressListenPorts(fp).port}`) return false;
   if ((await readCurrentServer(platform)) !== legacy.targetServer) return false;
   const { owner: _owner, ...snapshot } = legacy;
   await restoreSnapshotPayload(snapshot);

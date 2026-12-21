@@ -46,6 +46,17 @@ function isLiteralLoopbackHost(host: string): boolean {
  * A remote client is served with a tunnel (SSH port-forward / socat), never a
  * wide bind.
  */
+/** A saved host the unauthenticated ingress listeners refuse to bind. */
+export class IngressBindSafetyError extends Error {
+  constructor(host: string) {
+    super(
+      `ingressProxy.host is "${host}" (not loopback). The inbound proxy carries no credential, so it may only listen on ` +
+        '127.0.0.1 / ::1 / localhost. Reach a remote client through a tunnel (SSH port-forward or socat) instead of a wide bind.',
+    );
+    this.name = 'IngressBindSafetyError';
+  }
+}
+
 export function assertIngressProxyBindSafety(host: string): void {
   // Deliberately NOT `isLoopbackHost`: that helper counts 0.0.0.0 as "loopback"
   // for MITM cycle-safety (an unspecified target is never decrypted), which is
@@ -53,10 +64,7 @@ export function assertIngressProxyBindSafety(host: string): void {
   // interface.
   const loopback = isLiteralLoopbackHost(host);
   if (loopback) return;
-  throw new Error(
-    `ingressProxy.host is "${host}" (not loopback). The inbound proxy carries no credential, so it may only listen on ` +
-      '127.0.0.1 / ::1 / localhost. Reach a remote client through a tunnel (SSH port-forward or socat) instead of a wide bind.'
-  );
+  throw new IngressBindSafetyError(host);
 }
 
 /**

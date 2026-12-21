@@ -1,8 +1,9 @@
 import type http from 'node:http';
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, type WriteStream } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { pathnameAndQuery, sanitizePlainHeadersForCapture } from '../observability/http-exchange.js';
+import { redactUpstreamBody } from '../observability/upstream-body-redaction.js';
 import type { TrafficExchange } from '../plugins/types.js';
 
 const CAPTURE_MAX_BYTES = 64 * 1024 * 1024;
@@ -72,18 +73,37 @@ function toBuffer(chunk: unknown, encoding?: BufferEncoding): Buffer | null {
   return null;
 }
 
+function headerRecord(raw: http.IncomingHttpHeaders): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined || k.startsWith(':')) continue;
+    out[k] = Array.isArray(v) ? v.join(', ') : String(v);
+  }
+  return out;
+}
+
+/** UTF-8 text only: a binary body must stay byte-identical, never rewritten as U+FFFD. */
+function redactCapturedBody(buf: Buffer, headers: Record<string, string>): Buffer {
+  if (buf.length === 0 || buf.includes(0)) return buf;
+  const text = buf.toString('utf8');
+  if (!Buffer.from(text, 'utf8').equals(buf)) return buf;
+  return Buffer.from(
+    redactUpstreamBody(text, { headers, maxChars: 0, collapseWhitespace: false }),
+    'utf8',
+  );
+}
+
 /**
- * Lazy sidecar file capture: waits for the first non-empty chunk before creating
- * directories or opening a WriteStream so bodyless requests produce zero `.bin`
- * files. Caps at 64 MiB and marks `truncated = true`.
+ * Lazy sidecar file capture: buffers until close so UTF-8 bodies can be
+ * redacted with the request headers, then writes one `.bin`. Bodyless requests
+ * produce zero files. Caps at 64 MiB and marks `truncated = true`.
  */
 class SidecarCapture {
   readonly ref: string;
   private readonly dir: string;
   private readonly dayTag: string;
   private readonly fileName: string;
-  private stream: WriteStream | null = null;
-  private opened = false;
+  private readonly chunks: Buffer[] = [];
   private closed = false;
   bytes = 0;
   truncated = false;
@@ -97,46 +117,34 @@ class SidecarCapture {
 
   push(chunk: Buffer): void {
     if (this.closed || this.truncated || chunk.length === 0) return;
-    if (!this.opened) {
-      this.opened = true;
-      try {
-        const dayDir = join(this.dir, 'bodies', this.dayTag);
-        if (!existsSync(dayDir)) mkdirSync(dayDir, { recursive: true });
-        this.stream = createWriteStream(join(dayDir, this.fileName));
-        this.stream.on('error', () => {
-          this.truncated = true;
-        });
-      } catch {
-        this.stream = null;
-        this.truncated = true;
-        return;
-      }
-    }
-    if (!this.stream) return;
     if (this.bytes + chunk.length > CAPTURE_MAX_BYTES) {
       const room = CAPTURE_MAX_BYTES - this.bytes;
-      if (room > 0) this.write(chunk.subarray(0, room));
+      if (room > 0) {
+        this.chunks.push(chunk.subarray(0, room));
+        this.bytes += room;
+      }
       this.truncated = true;
       return;
     }
-    this.write(chunk);
+    this.chunks.push(chunk);
+    this.bytes += chunk.length;
   }
 
-  private write(buf: Buffer): void {
-    this.bytes += buf.length;
-    this.stream!.write(buf);
-  }
-
-  close(): Promise<string | undefined> {
+  close(headers: Record<string, string>): Promise<string | undefined> {
     if (this.closed) return Promise.resolve(this.bytes > 0 ? this.ref : undefined);
     this.closed = true;
-    if (!this.stream) return Promise.resolve(undefined);
-    const stream = this.stream;
-    return new Promise((resolve) => {
-      const done = (): void => resolve(this.bytes > 0 ? this.ref : undefined);
-      stream.end(done);
-      stream.once('error', done);
-    });
+    if (this.bytes === 0) return Promise.resolve(undefined);
+    try {
+      const dayDir = join(this.dir, 'bodies', this.dayTag);
+      if (!existsSync(dayDir)) mkdirSync(dayDir, { recursive: true });
+      const redacted = redactCapturedBody(Buffer.concat(this.chunks), headers);
+      this.bytes = redacted.length;
+      writeFileSync(join(dayDir, this.fileName), redacted);
+      return Promise.resolve(this.ref);
+    } catch {
+      this.truncated = true;
+      return Promise.resolve(undefined);
+    }
   }
 }
 
@@ -255,7 +263,8 @@ export async function captureGatewayExchange(
     res.write = origWrite;
     res.end = origEnd;
 
-    const [reqFile, resFile] = await Promise.all([reqCap.close(), resCap.close()]);
+    const captureHeaders = headerRecord(req.headers);
+    const [reqFile, resFile] = await Promise.all([reqCap.close(captureHeaders), resCap.close(captureHeaders)]);
     const rawAuthority = String(req.headers[':authority'] ?? req.headers.host ?? '');
     const authority = rawAuthority.split(':')[0].toLowerCase() || undefined;
     const wire: 'h1' | 'h2' = req.httpVersionMajor === 2 || req.headers[':authority'] !== undefined ? 'h2' : 'h1';

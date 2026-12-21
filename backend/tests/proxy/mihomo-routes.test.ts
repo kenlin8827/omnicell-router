@@ -935,6 +935,7 @@ describe('mihomo admin routes', () => {
       setWintunDownloadForTests({
         fetchImpl: (async () => new Response(archive, { status: 200 })) as typeof fetch,
         sha256: digest,
+        dllSha256: crypto.createHash('sha256').update('DLL-ROUTE').digest('hex'),
       });
       const saved = saveConfig({ proxy: { mihomo: { binaryPath: binary } } });
       expect(saved.success).toBe(true);
