@@ -347,6 +347,7 @@ describe('outbound SOCKS5 transport', () => {
     assert.equal(s?.password, 'p@ss');
     assert.equal(parseProxy('socks5h://[::1]:1080')?.host, '::1');
     assert.equal(parseProxy('https://proxy.example')?.port, 443);
+    assert.equal(parseProxy('socks5://proxy.example')?.port, 1080);
     assert.equal(parseProxy('ftp://proxy.example') , null);
     assert.equal(parseProxy('not a url'), null);
   });

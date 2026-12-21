@@ -11,7 +11,7 @@
  *    129 GB transfer wastes the operator's evening and fills the disk.
  */
 import '../helpers/sandbox-home.js';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -23,15 +23,26 @@ import { zipSync } from 'fflate';
 import { hoistSingleRoot, installEngine } from '../../src/local/install.js';
 import { downloadCatalogModel, downloadHfModel, downloadHfModelGroup, freeDiskBytes, INSTALL_DISK_MARGIN_BYTES, modelsRoot } from '../../src/local/model-store.js';
 import { installedEnginesFor } from '../../src/local/engines.js';
-import { resolveStrataLayout, strataRuntimeDir } from '../../../plugins/strata-engine/src/index.js';
-import { setStrataPackagesForTests } from '../../../plugins/strata-engine/src/strata-assets.js';
+
+let resolveStrataLayout: typeof import('../../../plugins/strata-engine/src/index.js').resolveStrataLayout;
+let strataRuntimeDir: typeof import('../../../plugins/strata-engine/src/index.js').strataRuntimeDir;
+let setStrataPackagesForTests: typeof import('../../../plugins/strata-engine/src/strata-assets.js').setStrataPackagesForTests = () => {};
 
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-fresh-'));
 }
 
-beforeAll(() => installStrataForTests());
-afterAll(() => uninstallStrataForTests());
+beforeAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
+  if (!strataPluginAvailable()) return;
+  ({ resolveStrataLayout, strataRuntimeDir } = await import('../../../plugins/strata-engine/src/index.js'));
+  ({ setStrataPackagesForTests } = await import('../../../plugins/strata-engine/src/strata-assets.js'));
+});
+afterAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.uninstallStrataForTests();
+});
 
 describe('hoistSingleRoot', () => {
   test('unwraps a bundle stored under one top-level folder', () => {
@@ -183,7 +194,7 @@ afterAll(() => {
   setStrataPackagesForTests(null);
 });
 
-describe('a fresh machine installs an engine and its front-end from one release', () => {
+describe.skipIf(!strataPluginAvailable())('a fresh machine installs an engine and its front-end from one release', () => {
   test('the control bundle lands rooted at serve/server.py even when wrapped', async () => {
     const isWin = process.platform === 'win32';
     const osTag = isWin ? 'windows-x86_64' : process.arch === 'arm64' ? 'linux-aarch64' : 'linux-x86_64';

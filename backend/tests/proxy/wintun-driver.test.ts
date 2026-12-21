@@ -44,6 +44,7 @@ describe('wintun driver installer', () => {
       expect(result.verified).toBe(true);
       expect(requested).toBe(WINTUN_URL);
       expect(fs.readFileSync(path.join(dir, 'wintun.dll'), 'utf8')).toBe('DLL-AMD64');
+      expect(fs.existsSync(path.join(dir, 'wintun.dll.sha256'))).toBe(true);
       expect(fs.existsSync(`${path.join(dir, 'wintun.dll')}.part`)).toBe(false);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -92,6 +93,9 @@ describe('wintun driver installer', () => {
       const env = { PATH: '', SystemRoot: path.join(dir, 'no-such-root') };
       expect(findWintunDll(binary, env)).toBeNull();
       fs.writeFileSync(path.join(dir, 'wintun.dll'), 'DLL');
+      expect(findWintunDll(binary, env)).toBeNull();
+      const digest = crypto.createHash('sha256').update('DLL').digest('hex');
+      fs.writeFileSync(path.join(dir, 'wintun.dll.sha256'), `${digest}\n`);
       expect(findWintunDll(binary, env)).toBe(path.join(dir, 'wintun.dll'));
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

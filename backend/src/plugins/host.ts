@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { unzipSync } from 'fflate';
 import JSON5 from 'json5';
 import { bundlePluginDir } from './pack.js';
@@ -583,13 +584,20 @@ function readManifestOrUndefined(dir: string): PluginManifest | undefined {
 }
 
 /** Extract one packaged zip when the unpacked copy is missing or stale. */
+function packageStamp(packagedPath: string): string {
+  return createHash('sha256').update(readFileSync(packagedPath)).digest('hex');
+}
+
 function ensureUnpacked(packagedPath: string, id: string): string {
   const dest = join(pluginsRoot(), 'unpacked', id);
-  const packMtime = statSync(packagedPath).mtimeMs;
+  // Content hash, not mtime: two writes of the same path can share a
+  // millisecond timestamp, and a stale unpack would keep serving the previous
+  // manifest after the zip on disk has already changed.
+  const packStamp = packageStamp(packagedPath);
   const stampPath = join(dest, '.stamp');
   if (existsSync(stampPath)) {
     try {
-      if (Number(readFileSync(stampPath, 'utf8')) === packMtime) return dest;
+      if (readFileSync(stampPath, 'utf8') === packStamp) return dest;
     } catch {
       // fall through to re-extract
     }
@@ -606,7 +614,7 @@ function ensureUnpacked(packagedPath: string, id: string): string {
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, data);
   }
-  writeFileSync(stampPath, String(packMtime));
+  writeFileSync(stampPath, packStamp);
   return dest;
 }
 
@@ -629,8 +637,8 @@ function isBunRuntime(): boolean {
  *     the ESM cache on the full URL (query included), so it gets a `file://`
  *     URL carrying the same query.
  *  `bun` is a parameter so both branches are unit-testable in one process. */
-export function pluginEntrySpecifier(entry: string, mtimeMs: number, bun: boolean): string {
-  return bun ? `${entry.replaceAll('\\', '/')}?v=${mtimeMs}` : `${pathToFileURL(entry).href}?v=${mtimeMs}`;
+export function pluginEntrySpecifier(entry: string, bust: string | number, bun: boolean): string {
+  return bun ? `${entry.replaceAll('\\', '/')}?v=${bust}` : `${pathToFileURL(entry).href}?v=${bust}`;
 }
 
 /** Import result: one field per axis the manifest declares (each present only
@@ -667,12 +675,19 @@ async function importPlugin(
   // is runtime-dependent (`pluginEntrySpecifier`): Bun needs a path because it
   // ignores the query on `file://` URLs, Node needs a `file://` URL because it
   // rejects a bare Windows path.
-  // The bust is the ENTRY's mtime: Bun keys static imports per resolved URL and
-  // they carry no query, so an edit to an imported SUBMODULE stays cached until
-  // the process restarts. A dev tree reloads on entry edits here, and on ANY
-  // edit through the watcher (`bun run dev` runs the backend under `bun --watch`,
-  // which restarts the process and rebuilds the module graph) — ADR-0017 §6.
-  const mod = (await import(pluginEntrySpecifier(entry, statSync(entry).mtimeMs, isBunRuntime()))) as {
+  // The bust is the unpacked package stamp for a packaged plugin: two rewrites
+  // of the zip can land in the same millisecond, and an entry mtime would then
+  // serve the PREVIOUS module from the ESM cache. A dev tree still busts on the
+  // entry mtime; Bun keys static imports per resolved URL and they carry no
+  // query, so an edit to an imported SUBMODULE stays cached until the process
+  // restarts. A dev tree reloads on entry edits here, and on ANY edit through
+  // the watcher (`bun run dev` runs the backend under `bun --watch`, which
+  // restarts the process and rebuilds the module graph) — ADR-0017 §6.
+  const stampPath = join(dir, '.stamp');
+  const bust = source === 'packaged' && existsSync(stampPath)
+    ? readFileSync(stampPath, 'utf8').trim()
+    : statSync(entry).mtimeMs;
+  const mod = (await import(pluginEntrySpecifier(entry, bust, isBunRuntime()))) as {
     createPlugin?: (
       host: ModelServicePluginHost | ClientGatewayHost | ClientAdapterHost | EngineHostSdk | Record<string, never>
     ) =>
@@ -1625,7 +1640,7 @@ export function packageIdOf(bytes: Uint8Array): string {
  * UPGRADE is the same call with a higher `version`: the package is replaced,
  * the operator's settings artifact (`plugins/config/<id>.json`) is left alone,
  * and the unpacked tree is re-extracted because `ensureUnpacked` keys on the
- * package mtime. DOWNGRADE is refused unless the caller says it is a rollback
+ * package content hash. DOWNGRADE is refused unless the caller says it is a rollback
  * (`allowDowngrade`) — replacing a newer install with an older one is either a
  * mistake or a deliberate rollback, and the console's upload button cannot tell
  * the two apart. "Uninstall first" is the explicit path.

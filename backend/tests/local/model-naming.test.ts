@@ -9,7 +9,7 @@
  */
 import '../helpers/sandbox-home.js';
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -68,13 +68,14 @@ describe('deriveModelName', () => {
     expect(split.name).toBe('Llama-3-8B-Q4_K_M');
   });
 
-  test('a shape-pack anchor drops the extension too', () => {
-    installStrataForTests();
+  test.skipIf(!strataPluginAvailable())('a shape-pack anchor drops the extension too', async () => {
+    const strata = await loadStrataTestBoot();
+    strata?.installStrataForTests();
     const state: Record<string, InstalledModel> = {};
     const pack = recordOf({ id: 'repo/Qwen4-35B-A3B-Compact.strata', filename: 'Qwen4-35B-A3B-Compact.strata' });
     state[pack.id] = pack;
     expect(deriveModelName(state, pack)).toBe('Qwen4-35B-A3B-Compact');
-    uninstallStrataForTests();
+    strata?.uninstallStrataForTests();
   });
 
   test('a clash appends -2 and the result stays unique case-insensitively', () => {
