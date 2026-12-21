@@ -20,7 +20,11 @@
  *                          a refused bind must not cost the working listener —
  *                          then close-old → await → start-new. The h2 pool is
  *                          process-global, so the old handle MUST be fully
- *                          closed before the new start binds.
+ *                          closed before the new start binds. Overlapping
+ *                          Apply calls are serialized: two probes that both
+ *                          see the live ports as held would otherwise close
+ *                          the listener the first start just bound and leave
+ *                          HTTP and SOCKS down until the retry ladder.
  *
  * Start failures classified `port_in_use` / `bind_refused` retry on a backoff
  * ladder (1s/2s/5s/10s/30s, then steady every 60s) for as long as the config
@@ -82,6 +86,20 @@ let retryTimer: NodeJS.Timeout | null = null;
 let retryStep = 0;
 /** Start attempts since the listener was last running in this process. */
 let attempts = 0;
+/**
+ * Tail of the Apply-now queue. Overlapping `restartIngressProxy` calls run
+ * one after another; a rejected apply must not stall the next one.
+ */
+let applyTail: Promise<void> = Promise.resolve();
+
+function enqueueApply<T>(fn: () => Promise<T>): Promise<T> {
+  const run = applyTail.then(fn, fn);
+  applyTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 function currentIngressConfig(): IngressProxyConfig {
   return getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy ?? {};
@@ -252,7 +270,11 @@ function refusalOf(err: IngressStartError): IngressRestartResult {
  * listeners stay UP — a refused apply must never cost the operator the
  * working ingress it still has.
  */
-export async function restartIngressProxy(orchestrator: PipelineOrchestrator): Promise<IngressRestartResult> {
+export function restartIngressProxy(orchestrator: PipelineOrchestrator): Promise<IngressRestartResult> {
+  return enqueueApply(() => applyIngressProxy(orchestrator));
+}
+
+async function applyIngressProxy(orchestrator: PipelineOrchestrator): Promise<IngressRestartResult> {
   const cfg = currentIngressConfig();
   if (cfg?.enabled !== true) {
     // The switch is off: "apply" means stop-and-stay-stopped. The listener a

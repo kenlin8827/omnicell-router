@@ -114,4 +114,5 @@ HTTP/HTTPS TCP 仍进入解密的 HTTP 入站（由规则表决定解密或盲�
 
 - **TUN 拨号已绑定的 SOCKS 端口。** 入站监听器运行期间，`OCR-SOCKS` 与 TUN 端口冲突检查使用 `getIngressProxyStatus().socksPort`。保存并改动 `ingressProxy.socksPort` 不会挪动该绑定，直到「立即应用」。成功的 `POST /api/admin/proxy/ingress/restart` 随后把 sidecar reconcile 到新绑定。
 - **「立即应用」在关闭监听器之前拒绝非回环主机。** `probeIngressPorts` 在任何临时绑定之前执行 `assertIngressProxyBindSafety`，因此保存成 `0.0.0.0` 这类主机会被拒绝，正在工作的监听器保持运行。
+- **重叠的「立即应用」会排队执行。** `restartIngressProxy` 把并发的控制台应用排成一队，每一次探测、关闭和启动都等上一次结束。两次重叠探测若都把当前端口当成自己已持有，会关掉第一次启动刚绑上的监听器，HTTP 与 SOCKS 随后一直下线，直到重试阶梯把它拉回。
 - **核心旁的 `wintun.dll` 只有带匹配摘要旁路文件时才被接受。** 未校验的核心旁文件会从经过 SHA-256 校验的下载替换。System32 与 PATH 上的副本仍被接受。
