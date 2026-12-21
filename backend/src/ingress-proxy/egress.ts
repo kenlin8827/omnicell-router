@@ -1,12 +1,28 @@
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
-import type { InterceptPosture, IngressProxyConfig, IngressProxyRule } from '../config/types.js';
-import { DEFAULT_INGRESS_PROXY_INTERCEPT } from '../config/defaults.js';
+import tls from 'node:tls';
+import type { IngressForwardConfig, IngressProxyConfig, IngressProxyRule, InterceptPosture } from '../config/types.js';
+import {
+  DEFAULT_INGRESS_PROXY_INTERCEPT,
+  DEFAULT_INGRESS_FORWARD_TCP,
+  DEFAULT_INGRESS_FORWARD_UDP,
+} from '../config/defaults.js';
 import { listGatewayHosts, claimEgressFor, claimIngressFor } from '../plugins/gateways.js';
 import { resolveHost, type RuleDecision } from './rules.js';
-import { activeTunDirectProxyUrl } from './global-tun.js';
-import { egressEndpointUrl } from '../utils/proxy.js';
+import {
+  activeTunDirectProxyUrl,
+  activeTunDirectUdpProxyUrl,
+  resolveTunProxyEndpoint,
+  resolveTunUdpProxyEndpoint,
+  tunCaptureRequiresDirectBypass,
+} from './global-tun.js';
+import {
+  TUN_DIRECT_UNAVAILABLE_MESSAGE as TUN_DIRECT_UNAVAILABLE_BASE,
+  TUN_UPSTREAM_UNAVAILABLE_MESSAGE as TUN_UPSTREAM_UNAVAILABLE_BASE,
+} from './tun-messages.js';
+import { ingressProxyEndpoint, ingressUdpProxyEndpoint } from '../utils/proxy.js';
+import { socks5Connect } from './socks5-wire.js';
 
 /**
  * Shared egress plumbing for everything that forwards bytes to an ORIGINAL
@@ -26,6 +42,11 @@ let liveIngressProxy: (() => IngressProxyConfig | undefined) | undefined;
 let bootRules: IngressProxyRule[] | undefined;
 /** Boot snapshot of the interception posture (same fallback order). */
 let bootIntercept: InterceptPosture = DEFAULT_INGRESS_PROXY_INTERCEPT;
+/** Boot snapshot of the raw-forwarding switches (live reader wins per request). */
+let bootForward: Required<IngressForwardConfig> = {
+  tcp: DEFAULT_INGRESS_FORWARD_TCP,
+  udp: DEFAULT_INGRESS_FORWARD_UDP,
+};
 
 export function setLiveIngressProxy(reader: (() => IngressProxyConfig | undefined) | undefined): void {
   liveIngressProxy = reader;
@@ -35,6 +56,23 @@ export function setLiveIngressProxy(reader: (() => IngressProxyConfig | undefine
 export function setBootRules(rules: IngressProxyRule[] | undefined, intercept?: InterceptPosture): void {
   bootRules = rules;
   bootIntercept = intercept ?? DEFAULT_INGRESS_PROXY_INTERCEPT;
+}
+
+export function setBootForward(forward: IngressForwardConfig | undefined): void {
+  bootForward = {
+    tcp: forward?.tcp ?? DEFAULT_INGRESS_FORWARD_TCP,
+    udp: forward?.udp ?? DEFAULT_INGRESS_FORWARD_UDP,
+  };
+}
+
+/** Raw TCP/UDP forwarding switches in force (live config first, boot snapshot second). */
+export function currentForwardConfig(): Required<IngressForwardConfig> {
+  const live = liveIngressProxy?.()?.forward;
+  if (!live) return bootForward;
+  return {
+    tcp: live.tcp ?? bootForward.tcp,
+    udp: live.udp ?? bootForward.udp,
+  };
 }
 
 /** The rule table in force for this request (live config first, boot snapshot second). */
@@ -120,27 +158,101 @@ export function isProxyRouted(host: string): boolean {
  * configuration disagree, so the egress is answered with
  * {@link EGRESS_UNAVAILABLE_MESSAGE} instead of a silent direct dial.
  */
+export type EgressBlockedReason = 'no-endpoint' | 'tun-direct-unavailable' | 'tun-upstream-unavailable';
+
 export type DialEgress =
   | { via: 'proxy'; url: string }
   | { via: 'direct'; bypassUrl?: string }
-  | { via: 'blocked'; reason: 'no-endpoint' };
+  | { via: 'blocked'; reason: EgressBlockedReason };
+
+function proxyEgress(url: string): DialEgress {
+  const endpoint = resolveTunProxyEndpoint(url);
+  return endpoint.mode === 'endpoint'
+    ? { via: 'proxy', url: endpoint.url }
+    : { via: 'blocked', reason: endpoint.reason };
+}
+
+function directEgress(): DialEgress {
+  const bypassUrl = activeTunDirectProxyUrl();
+  if (bypassUrl) return { via: 'direct', bypassUrl };
+  return tunCaptureRequiresDirectBypass()
+    ? { via: 'blocked', reason: 'tun-direct-unavailable' }
+    : { via: 'direct' };
+}
 
 export function resolveDialEgress(host: string): DialEgress {
-  if (!isProxyRouted(host)) {
-    // With TUN capture active, a raw direct dial would be captured by TUN and
-    // routed straight back into the ingress proxy. The core's sealed loopback
-    // listener forwards to DIRECT without re-entering TUN; without TUN the
-    // shape stays exactly `{ via: 'direct' }`.
-    const bypassUrl = activeTunDirectProxyUrl();
-    return bypassUrl ? { via: 'direct', bypassUrl } : { via: 'direct' };
-  }
-  const url = egressEndpointUrl();
-  return url ? { via: 'proxy', url } : { via: 'blocked', reason: 'no-endpoint' };
+  // OS loopback never traverses TUN. Do not make local service access depend
+  // on the sealed bypass being alive, and never send it through another proxy.
+  if (isLoopbackAddress(host)) return { via: 'direct' };
+  if (!isProxyRouted(host)) return directEgress();
+  const url = ingressProxyEndpoint()?.url;
+  return url ? proxyEgress(url) : { via: 'blocked', reason: 'no-endpoint' };
 }
 
 /** True when the operator's egress proxy is switched on at all. */
 export function isEgressProxyEnabled(): boolean {
-  return egressEndpointUrl() !== undefined;
+  return ingressProxyEndpoint()?.url !== undefined;
+}
+
+function isLoopbackAddress(host: string): boolean {
+  const h = (host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return !h || h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127\.\d+\.\d+\.\d+$/.test(h) || h === '0.0.0.0';
+}
+
+/**
+ * Egress for a RAW TCP connection arriving through the SOCKS5 inlet (or TUN
+ * capture relayed to it) under the `ingressProxy.forward.tcp` switch:
+ *   - `rules`  → the ordered rule table (`resolveDialEgress`)
+ *   - `proxy`  → force the outbound proxy, refuse when none is configured
+ *   - `direct` → force a direct dial (loopback is always direct)
+ * Reject rules stay admission and win over every switch. HTTP/HTTPS traffic
+ * through the HTTP ingress (CONNECT tunnels, decrypted requests, upgrades)
+ * keeps following the rule table via `resolveDialEgress`.
+ */
+export function resolveConnectEgress(host: string): DialEgress {
+  if (isRuleRejected(host)) return { via: 'blocked', reason: 'no-endpoint' };
+  if (isLoopbackAddress(host)) return { via: 'direct' };
+  const mode = currentForwardConfig().tcp;
+  if (mode === 'direct') return directEgress();
+  if (mode === 'proxy') {
+    const url = ingressProxyEndpoint()?.url;
+    return url ? proxyEgress(url) : { via: 'blocked', reason: 'no-endpoint' };
+  }
+  return resolveDialEgress(host);
+}
+
+export type UdpEgress =
+  | { via: 'reject' }
+  | { via: 'direct'; bypassUrl?: string }
+  | { via: 'proxy'; url: string }
+  | { via: 'blocked'; reason: EgressBlockedReason };
+
+/**
+ * UDP egress policy under `ingressProxy.forward.udp`:
+ *   - `reject` → refuse UDP ASSOCIATE (QUIC falls back to TCP)
+ *   - `direct` → relay datagrams straight out (under active TUN through the
+ *                sealed direct listener's SOCKS5 UDP ASSOCIATE, because a raw
+ *                send would be captured by TUN and looped back into OCR)
+ *   - `proxy`  → relay through the UDP-capable outbound proxy; HTTP/HTTPS
+ *                proxies cannot carry datagrams, so a missing socks5 endpoint
+ *                is a hard refusal instead of a silent drop/direct leak.
+ */
+export function resolveUdpEgress(): UdpEgress {
+  const mode = currentForwardConfig().udp;
+  if (mode === 'reject') return { via: 'reject' };
+  if (mode === 'direct') {
+    const bypassUrl = activeTunDirectUdpProxyUrl();
+    if (bypassUrl) return { via: 'direct', bypassUrl };
+    return tunCaptureRequiresDirectBypass()
+      ? { via: 'blocked', reason: 'tun-direct-unavailable' }
+      : { via: 'direct' };
+  }
+  const endpoint = ingressUdpProxyEndpoint();
+  if (!endpoint) return { via: 'blocked', reason: 'no-endpoint' };
+  const protectedEndpoint = resolveTunUdpProxyEndpoint(endpoint.url);
+  return protectedEndpoint.mode === 'endpoint'
+    ? { via: 'proxy', url: protectedEndpoint.url }
+    : { via: 'blocked', reason: protectedEndpoint.reason };
 }
 
 /**
@@ -151,6 +263,18 @@ export function isEgressProxyEnabled(): boolean {
 export const EGRESS_UNAVAILABLE_MESSAGE =
   'Ingress proxy: this host is routed through the outbound proxy, but no outbound proxy is configured — ' +
   'enable `proxy.enabled` with a URL (or a mihomo core), or switch the plugin\'s egress to direct.';
+
+export const TUN_DIRECT_UNAVAILABLE_MESSAGE =
+  'Ingress proxy: ' + TUN_DIRECT_UNAVAILABLE_BASE;
+
+export const TUN_UPSTREAM_UNAVAILABLE_MESSAGE =
+  'Ingress proxy: ' + TUN_UPSTREAM_UNAVAILABLE_BASE;
+
+export function egressBlockedMessage(reason: EgressBlockedReason): string {
+  if (reason === 'tun-direct-unavailable') return TUN_DIRECT_UNAVAILABLE_MESSAGE;
+  if (reason === 'tun-upstream-unavailable') return TUN_UPSTREAM_UNAVAILABLE_MESSAGE;
+  return EGRESS_UNAVAILABLE_MESSAGE;
+}
 
 const HOP_BY_HOP: Record<string, true> = {
   connection: true,
@@ -190,29 +314,84 @@ export function filterHeaders(headers: http.IncomingHttpHeaders): Record<string,
   return out;
 }
 
-export function parseProxy(proxyUrl: string): { host: string; port: number; auth?: string } | null {
+export interface ParsedProxyUrl {
+  scheme: 'http' | 'https' | 'socks5';
+  host: string;
+  port: number;
+  /** `Basic ...` header value for HTTP(S) proxies. */
+  auth?: string;
+  /** Raw decoded credentials for SOCKS5 auth. */
+  username?: string;
+  password?: string;
+}
+
+export function parseProxy(proxyUrl: string): ParsedProxyUrl | null {
   try {
     const u = new URL(proxyUrl);
-    const port = parseInt(u.port || (u.protocol === 'https:' ? '443' : '80'), 10);
-    const auth = u.username
-      ? 'Basic ' + Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString('base64')
+    const scheme: ParsedProxyUrl['scheme'] | undefined =
+      u.protocol === 'socks5:' || u.protocol === 'socks5h:'
+        ? 'socks5'
+        : u.protocol === 'https:'
+          ? 'https'
+          : u.protocol === 'http:'
+            ? 'http'
+            : undefined;
+    if (!scheme) return null;
+    const port = parseInt(u.port || (scheme === 'https' ? '443' : '80'), 10);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    const username = u.username ? decodeURIComponent(u.username) : undefined;
+    const password = u.password ? decodeURIComponent(u.password) : undefined;
+    if (scheme === 'socks5') {
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      if (!host) return null;
+      return { scheme, host, port, ...(username ? { username } : {}), ...(password ? { password } : {}) };
+    }
+    const auth = username
+      ? 'Basic ' + Buffer.from(`${username}:${password ?? ''}`).toString('base64')
       : undefined;
-    return { host: u.hostname, port, auth };
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    if (!host) return null;
+    return { scheme, host, port, ...(auth ? { auth } : {}) };
   } catch {
     return null;
   }
 }
 
+/** Open one TCP connection to the proxy itself (TLS for `https://` proxies). */
+function proxyTransport(p: ParsedProxyUrl): net.Socket {
+  if (p.scheme === 'https') {
+    // SNI forbids an IP literal; `upstreamServernameOption` omits it there.
+    return tls.connect({ host: p.host, port: p.port, ...upstreamServernameOption(p.host) });
+  }
+  return net.connect(p.port, p.host);
+}
+
 /**
- * Open a raw byte pipe to `host:port` through an HTTP CONNECT proxy.
+ * Open a raw byte pipe to `host:port` through an outbound proxy:
+ *   - `http` / `https`: HTTP CONNECT (TLS to the proxy itself for https)
+ *   - `socks5` / `socks5h`: SOCKS5 CONNECT (RFC 1928/1929)
  * Resolves with the tunneled socket (paused — consumers must splice/pipe,
  * which resumes it; Bun drops listener-less early data, hence the pause).
  */
 export function openViaProxy(proxyUrl: string, host: string, port: number): Promise<net.Socket> {
+  const protectedEndpoint = resolveTunProxyEndpoint(proxyUrl);
+  if (protectedEndpoint.mode === 'blocked') {
+    return Promise.reject(new Error(egressBlockedMessage(protectedEndpoint.reason)));
+  }
+  const p = parseProxy(protectedEndpoint.url);
+  if (!p) return Promise.reject(new Error('invalid outbound proxy url'));
+  if (p.scheme === 'socks5') {
+    return socks5Connect(
+      { host: p.host, port: p.port, ...(p.username ? { username: p.username } : {}), ...(p.password ? { password: p.password } : {}) },
+      host,
+      port,
+    ).then((sock) => {
+      sock.pause();
+      return sock;
+    });
+  }
   return new Promise((resolve, reject) => {
-    const p = parseProxy(proxyUrl);
-    if (!p) return reject(new Error('invalid outbound proxy url'));
-    const sock = net.connect(p.port, p.host);
+    const sock = proxyTransport(p);
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
@@ -248,7 +427,7 @@ export function openViaProxy(proxyUrl: string, host: string, port: number): Prom
         reject(err);
       }
     });
-    sock.on('connect', () => {
+    const sendConnect = (): void => {
       const lines = [
         `CONNECT ${host}:${port} HTTP/1.1`,
         `Host: ${host}:${port}`,
@@ -257,7 +436,9 @@ export function openViaProxy(proxyUrl: string, host: string, port: number): Prom
         '',
       ];
       sock.write(lines.join('\r\n'));
-    });
+    };
+    if (p.scheme === 'https') sock.once('secureConnect', sendConnect);
+    else sock.once('connect', sendConnect);
   });
 }
 
