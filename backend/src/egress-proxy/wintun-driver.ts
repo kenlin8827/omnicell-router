@@ -86,8 +86,9 @@ export function wintunDllPath(binaryPath: string): string {
 
 /**
  * Locate a loadable `wintun.dll` the same way the TUN capability probe does:
- * beside the core executable first, then System32, then PATH. A copy found in
- * any of those places already satisfies mihomo's LoadLibrary lookup.
+ * beside the core executable first, then System32, then PATH. A copy beside
+ * the core counts only when `wintun.dll.sha256` matches that file. System32
+ * and PATH copies remain accepted for mihomo's LoadLibrary lookup.
  */
 export function findWintunDll(
   binaryPath: string,

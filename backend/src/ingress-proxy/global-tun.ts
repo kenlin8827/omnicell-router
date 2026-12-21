@@ -181,7 +181,7 @@ export interface TunAvailabilityOptions {
   pathEnv?: string;
   privilegeCheck?: (platform: NodeJS.Platform) => boolean | Promise<boolean>;
   hasTunDevice?: () => boolean;
-  /** Windows only: whether `wintun.dll` is loadable (beside the binary/System32/PATH). */
+  /** Windows only: whether an acceptable `wintun.dll` is loadable (a digest-checked copy beside the binary, or a copy in System32/PATH). */
   hasWintun?: (binaryPath: string) => boolean;
   resolveBinary?: (binaryPath?: string, pathEnv?: string) => { path: string | null };
 }
@@ -245,9 +245,11 @@ function probePrivilege(platform: NodeJS.Platform): boolean | Promise<boolean> {
 
 /**
  * Windows TUN needs wintun.dll loadable by mihomo. The console installer
- * downloads it beside mihomo.exe from the official Wintun archive; Windows
- * also honors a copy in System32 or anywhere on PATH. Missing it is a driver
- * problem, not a privilege one, and deserves its own refusal reason.
+ * downloads it beside mihomo.exe from the official Wintun archive and records
+ * its digest beside that copy; an unverified beside-core file does not count.
+ * Windows also honors a copy in System32 or anywhere on PATH. Missing an
+ * acceptable copy is a driver problem, not a privilege one, and deserves its
+ * own refusal reason.
  */
 function windowsWintunPresent(binaryPath: string): boolean {
   return findWintunDll(binaryPath) !== null;

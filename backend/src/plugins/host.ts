@@ -626,7 +626,7 @@ function isBunRuntime(): boolean {
   return (globalThis as { Bun?: unknown }).Bun !== undefined;
 }
 
-/** Import specifier for a plugin ENTRY, with an mtime cache-bust. The two
+/** Import specifier for a plugin ENTRY, with a cache-bust. The two
  *  runtimes need different spellings of the same specifier:
  *   - BUN keys a `file://` module on the URL ALONE and ignores the query, so
  *     `file:///…/index.js?v=2` served the already-cached v1 (observed on
