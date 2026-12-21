@@ -61,6 +61,44 @@ function bindable(port: number): Promise<boolean> {
   });
 }
 
+/** Whether a loopback TCP connect to `port` succeeds right now. */
+function tcpOpen(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host: '127.0.0.1', port });
+    const done = (ok: boolean) => {
+      sock.removeAllListeners();
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(800, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+async function waitRunning(timeoutMs = 4000): Promise<boolean> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (getIngressProxyStatus().running) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return getIngressProxyStatus().running;
+}
+
+/** Minimal orchestrator: the real start path builds the interceptor from it. */
+const liveOrchestrator = {
+  getRegistry: () => ({
+    getAllModels: () => [],
+    getModel: () => undefined,
+    resolveCombo: () => [],
+    resolveVariantRef: () => null,
+    getCredentialChain: () => [],
+  }),
+  process: async () => {
+    throw new Error('unused');
+  },
+} as unknown as PipelineOrchestrator;
+
 interface CapturedTimer {
   fn: () => void;
   ms: number;
@@ -289,6 +327,43 @@ describe('ingress lifecycle: restart (apply now)', () => {
     assert.equal(result.ok, true);
     assert.equal(getIngressProxyStatus().running, false);
     assert.equal(getIngressProxyStatus().error, undefined);
+  });
+
+  it('keeps HTTP and SOCKS up when Apply now overlaps, after a sequential Apply still succeeds', async () => {
+    const httpPort = await freePort();
+    const socksPort = await freePort();
+    registerRuntimeConfigRef({
+      ingressProxy: { enabled: true, host: '127.0.0.1', port: httpPort, socksPort },
+    } as never);
+    bootIngressProxy(liveOrchestrator);
+    try {
+      assert.equal(await waitRunning(), true, 'the boot listener came up');
+      assert.equal(await tcpOpen(httpPort), true);
+      assert.equal(await tcpOpen(socksPort), true);
+
+      const sequential = await restartIngressProxy(liveOrchestrator);
+      assert.equal(sequential.ok, true, 'a sequential Apply still succeeds');
+      assert.equal(await tcpOpen(httpPort), true);
+      assert.equal(await tcpOpen(socksPort), true);
+      assert.equal(getIngressProxyStatus().running, true);
+
+      const overlapping = await Promise.all(
+        Array.from({ length: 9 }, () => restartIngressProxy(liveOrchestrator)),
+      );
+      assert.equal(
+        overlapping.every((result) => result.ok),
+        true,
+        'every overlapping Apply completes instead of racing the bind',
+      );
+      assert.equal(await tcpOpen(httpPort), true, 'HTTP stayed reachable after overlapping Apply');
+      assert.equal(await tcpOpen(socksPort), true, 'SOCKS stayed reachable after overlapping Apply');
+      assert.equal(getIngressProxyStatus().running, true);
+      assert.equal(getIngressProxyStatus().port, httpPort);
+      assert.equal(getIngressProxyStatus().socksPort, socksPort);
+    } finally {
+      registerRuntimeConfigRef({ ingressProxy: { enabled: false } } as never);
+      await restartIngressProxy(liveOrchestrator);
+    }
   });
 });
 
