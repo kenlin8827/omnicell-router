@@ -2108,6 +2108,12 @@ export function registerConsoleRoutes(
         ...(result.detail ? { detail: result.detail } : {}),
       };
     }
+    // TUN dials the bound SOCKS port. After Apply now that port may have moved,
+    // so the sidecar has to re-render against the listener that just started.
+    void reconcileMihomoSidecar(loadConfig().proxy).catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[Mihomo] reconcile after ingress apply failed: ${message}`);
+    });
     const fp = getRuntimeConfigRef()?.ingressProxy;
     return {
       status: 'ok',

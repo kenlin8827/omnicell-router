@@ -5,7 +5,7 @@
  * adopts pid-alive survivors while closing the dead.
  */
 import '../helpers/sandbox-home.js';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 
 import { describe, expect, test, beforeAll, afterAll } from 'bun:test';
 import fs from 'node:fs';
@@ -34,8 +34,10 @@ import type { EngineCatalog, LocalRunChildLike } from '../../src/local/engine-ru
 import { rescanModelMeta } from '../../src/local/model-store.js';
 import { llamaDraftArgs, normalizeLlamaProfile } from '../../src/local/llamacpp.js';
 import { buildGguf } from '../helpers/gguf-builder.js';
-import { makeStrataWorkspace, type StrataFixture } from '../../../plugins/strata-engine/tests/strata-fixture.js';
-import { setStrataCatalogForTests } from '../../../plugins/strata-engine/src/index.js';
+
+type StrataFixture = import('../../../plugins/strata-engine/tests/strata-fixture.js').StrataFixture;
+let makeStrataWorkspace: typeof import('../../../plugins/strata-engine/tests/strata-fixture.js').makeStrataWorkspace;
+let setStrataCatalogForTests: typeof import('../../../plugins/strata-engine/src/index.js').setStrataCatalogForTests = () => {};
 
 const FAKE_PID = 43210;
 const alivePids = new Set<number>();
@@ -262,8 +264,13 @@ function resetDeps(): void {
   applyRunnerDeps();
 }
 
-beforeAll(() => {
-  installStrataForTests();
+beforeAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
+  if (strataPluginAvailable()) {
+    ({ makeStrataWorkspace } = await import('../../../plugins/strata-engine/tests/strata-fixture.js'));
+    ({ setStrataCatalogForTests } = await import('../../../plugins/strata-engine/src/index.js'));
+  }
   const seeded = seedModel();
   modelId = seeded.id;
   seedEngines();
@@ -271,10 +278,11 @@ beforeAll(() => {
   applyRunnerDeps();
 });
 
-afterAll(() => {
+afterAll(async () => {
   setLocalRunnerDepsForTests(null);
   setStrataCatalogForTests(undefined);
-  uninstallStrataForTests();
+  const strata = await loadStrataTestBoot();
+  strata?.uninstallStrataForTests();
 });
 
 describe('llamaServerArgs', () => {
@@ -499,7 +507,7 @@ describe('startLocalRun', () => {
     }
   });
 
-  test('strata refuses a file that is not one of its packs, naming the engines that run it', async () => {
+  test.skipIf(!strataPluginAvailable())('strata refuses a file that is not one of its packs, naming the engines that run it', async () => {
     // A dedicated-pack engine launches nothing else: the refusal states the
     // policy and points at the two engines that DO run a generic checkpoint
     // (ADR-0045, 2026-12 amendment — the generic GGUF routes are retired).
@@ -513,7 +521,7 @@ describe('startLocalRun', () => {
     }
   });
 
-  test('strata refuses a file no pack family pins, before the workspace is consulted', async () => {
+  test.skipIf(!strataPluginAvailable())('strata refuses a file no pack family pins, before the workspace is consulted', async () => {
     // The policy gate answers first: a machine missing the front-end must not
     // be blamed for a file this engine never runs.
     const loose = path.join(modelsRoot(), 'loose-moe.gguf');
@@ -537,7 +545,7 @@ describe('startLocalRun', () => {
     }
   });
 
-  test('strata launches with NO operator profile: workspace resolved, config generated', async () => {
+  test.skipIf(!strataPluginAvailable())('strata launches with NO operator profile: workspace resolved, config generated', async () => {
     // `strata.exe` is a stdin worker that exits 2 on any unknown flag (`--port`
     // included), so the spawn plan is `serve/server.py`, and the run config it reads —
     // pack, shard, PLE, expert profile, draft, ctx, kv — is written here from
@@ -663,7 +671,7 @@ describe('startLocalRun', () => {
     }
   });
 
-  test('the host-RAM gate refuses a plan that cannot fit; the override starts anyway', async () => {
+  test.skipIf(!strataPluginAvailable())('the host-RAM gate refuses a plan that cannot fit; the override starts anyway', async () => {
     // ADR-0055: a hybrid engine declares its resident plan, and a machine whose
     // TOTAL RAM cannot hold it is refused BEFORE a multi-GB arena is allocated.
     // The deps inject a tiny machine so the (tiny) fixture file's MoE plan
@@ -761,7 +769,7 @@ describe('previewLocalLaunch', () => {
     expect(spawnCalls.length).toBe(before);
   });
 
-  test('strata: names the generated config without writing it', async () => {
+  test.skipIf(!strataPluginAvailable())('strata: names the generated config without writing it', async () => {
     const moe = seedStrataModel();
     const before = spawnCalls.length;
     const res = await previewLocalLaunch({ modelId: moe.id, engine: 'strata', options: { ctx: 4096 } });
@@ -788,7 +796,7 @@ describe('previewLocalLaunch', () => {
     expect(spawnCalls.length).toBe(before);
   });
 
-  test('a model the engine cannot serve returns the launch refusal', async () => {
+  test.skipIf(!strataPluginAvailable())('a model the engine cannot serve returns the launch refusal', async () => {
     const res = await previewLocalLaunch({ modelId, engine: 'strata' });
     expect(res.ok).toBe(false);
     if (!res.ok) {

@@ -181,6 +181,9 @@ export async function probeIngressPorts(
   held: readonly { host: string; port: number }[] = []
 ): Promise<ProbedIngressEndpoints> {
   const host = cfg.host?.trim() || DEFAULT_INGRESS_PROXY_HOST;
+  // Same bind gate as start: a probe must not listen on a non-loopback host,
+  // and Apply now must refuse that host before it closes a working listener.
+  assertIngressProxyBindSafety(host);
   const port = validPort(cfg.port) ? cfg.port : DEFAULT_INGRESS_PROXY_PORT;
   const socksPort = resolveIngressSocksPort(cfg.socksPort, port);
   const isHeld = (p: number) => held.some((h) => h.host === host && h.port === p);

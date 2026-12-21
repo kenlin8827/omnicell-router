@@ -28,7 +28,7 @@ import {
 import { modelsRoot } from '../../src/local/model-store.js';
 // The strata engine is a PACKAGE now (ADR-0049 §2): its registry row exists
 // only after the plugin boot installs it — the same seam a load performs.
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 import type { EngineLaunchTarget } from '../../src/local/engine-runtime.js';
 import {
   DEFAULT_RUN_OPTIONS,
@@ -164,8 +164,9 @@ function writeStubInstall(): void {
   });
 }
 
-beforeAll(() => {
-  installStrataForTests();
+beforeAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
   const dir = modelsRoot();
   fs.mkdirSync(dir, { recursive: true });
   const filePath = path.join(dir, 'stub-weights.stub');
@@ -209,7 +210,7 @@ beforeAll(() => {
 afterAll(() => {
   setLocalRunnerDepsForTests(null);
   unregisterEngine(STUB_ID);
-  uninstallStrataForTests();
+  void loadStrataTestBoot().then((strata) => strata?.uninstallStrataForTests());
 });
 
 describe('a runtime-registered engine', () => {
@@ -251,7 +252,7 @@ describe('a runtime-registered engine', () => {
   test('an optional drafter is declared, never matched by engine id', () => {
     // Strata's DFlash2 row is rendered from this flag; the console must not
     // contain `engine.id === 'strata'` (ADR-0045 §5, registerEngine()).
-    expect(engineRuntimeInfo(engineById('strata')!)?.drafter).toBe(true);
+    if (strataPluginAvailable()) expect(engineRuntimeInfo(engineById('strata')!)?.drafter).toBe(true);
     // An engine without one shows no row — llama.cpp drafts from `--spec-type`
     // and its own -md file, fetched by nobody.
     expect(engineRuntimeInfo(engineById('llamacpp')!)?.drafter).toBeUndefined();
@@ -263,7 +264,7 @@ describe('a runtime-registered engine', () => {
     // The profile drawer hides every field the engine marks `runPageOwned`, and
     // the run page's draft picker finds its select the same way. Matching a
     // label/key string instead would break the day an engine renames its field.
-    for (const id of ['llamacpp', 'strata']) {
+    for (const id of strataPluginAvailable() ? ['llamacpp', 'strata'] : ['llamacpp']) {
       const info = engineRuntimeInfo(engineById(id)!);
       const fields = (info?.profile?.groups ?? []).flatMap((group) => group.fields);
       const owned = fields.filter((field) => field.runPageOwned === true);
@@ -299,7 +300,7 @@ describe('a runtime-registered engine', () => {
     // Strata has one stable channel (the picker shows that tag). Both are the
     // engine's own answer, so the route branches on the capability, not the id.
     expect(typeof engineById('llamacpp')?.listTags).toBe('function');
-    expect(engineById('strata')?.listTags).toBeUndefined();
+    if (strataPluginAvailable()) expect(engineById('strata')?.listTags).toBeUndefined();
   });
 
   test('launches through the runner with its own argv and declared ctx', async () => {

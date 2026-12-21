@@ -4,7 +4,7 @@
  * the engine badges derive from the arch (ADR-0043 §3).
  */
 import '../helpers/sandbox-home.js';
-import { installStrataForTests, uninstallStrataForTests } from '../../../plugins/strata-engine/test-boot.js';
+import { loadStrataTestBoot, strataPluginAvailable } from '../helpers/strata-plugin.js';
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
@@ -14,9 +14,12 @@ import { engineSupportFor } from '../../src/local/engines.js';
 import type { EngineCatalog } from '../../src/local/engine-runtime.js';
 import { readGgufMeta, readGgufMetaCached, type GgufMeta } from '../../src/local/gguf.js';
 import { listInstalledModels, META_SCAN_VERSION, modelsRoot } from '../../src/local/model-store.js';
-import { setStrataCatalogForTests } from '../../../plugins/strata-engine/src/index.js';
 import { buildGguf, type GgufKv } from '../helpers/gguf-builder.js';
-import { makeStrataWorkspace } from '../../../plugins/strata-engine/tests/strata-fixture.js';
+
+type StrataIndex = typeof import('../../../plugins/strata-engine/src/index.js');
+type StrataFixtureMod = typeof import('../../../plugins/strata-engine/tests/strata-fixture.js');
+let setStrataCatalogForTests: StrataIndex['setStrataCatalogForTests'] = () => {};
+let makeStrataWorkspace: StrataFixtureMod['makeStrataWorkspace'];
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-gguf-test-'));
 const strataRoots: string[] = [];
@@ -80,8 +83,17 @@ const QWEN3MOE_KVS: GgufKv[] = [
   { key: 'qwen3moe.expert_used_count', type: 'uint32', value: 8 },
 ];
 
-beforeAll(() => installStrataForTests());
-afterAll(() => uninstallStrataForTests());
+beforeAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.installStrataForTests();
+  if (!strataPluginAvailable()) return;
+  ({ setStrataCatalogForTests } = await import('../../../plugins/strata-engine/src/index.js'));
+  ({ makeStrataWorkspace } = await import('../../../plugins/strata-engine/tests/strata-fixture.js'));
+});
+afterAll(async () => {
+  const strata = await loadStrataTestBoot();
+  strata?.uninstallStrataForTests();
+});
 
 describe('readGgufMeta', () => {
   test('parses a full MoE header incl. derived headDim', () => {
@@ -246,10 +258,10 @@ describe('engineSupportFor', () => {
     const support = engineSupportFor('model.gguf', denseMeta);
     expect(support.runnable).toEqual(['llamacpp']);
     expect(support.moe).toBe(false);
-    expect(support.engines.strata?.family).toBe(false);
+    if (strataPluginAvailable()) expect(support.engines.strata?.family).toBe(false);
   });
 
-  test('a generic MoE GGUF is refused by name toward the two engines that run it', () => {
+  test.skipIf(!strataPluginAvailable())('a generic MoE GGUF is refused by name toward the two engines that run it', () => {
     const support = engineSupportFor('moe.gguf', moeMeta);
     expect(support.runnable).toEqual(['llamacpp']);
     expect(support.moe).toBe(true);
@@ -309,7 +321,7 @@ describe('engineSupportFor', () => {
     expect(support.engines.llamacpp?.code).toBe('adapter-file');
   });
 
-  test('a Qwen3.8-Flash-Next MoE (arch qwen4exp) stays offered, and a pinned pack is runnable', () => {
+  test.skipIf(!strataPluginAvailable())('a Qwen3.8-Flash-Next MoE (arch qwen4exp) stays offered, and a pinned pack is runnable', () => {
     // The field case: `Swift-Qwen3.8-Flash-Next-...-00001-of-00002.gguf`
     // reports arch `qwen4exp`. A generic copy is refused by the policy, never
     // hidden — the engine still answers for the file.
@@ -329,7 +341,7 @@ describe('engineSupportFor', () => {
     expect(ready.runnable).toContain('strata');
   });
 
-  test('an undocumented MoE stays OFFERED (never vanishes) and says why it cannot launch', () => {
+  test.skipIf(!strataPluginAvailable())('an undocumented MoE stays OFFERED (never vanishes) and says why it cannot launch', () => {
     const exotic: GgufMeta = { ok: true, arch: 'some-new-moe', layers: 40, experts: 64 };
     const support = engineSupportFor('exotic.gguf', exotic);
     // The engine answers for every GGUF — the refusal is the pack policy, not
@@ -340,7 +352,7 @@ describe('engineSupportFor', () => {
     expect(support.engines.strata?.reason).not.toContain('some-new-moe');
   });
 
-  test('a dense checkpoint is refused by the same policy, not left unexplained', () => {
+  test.skipIf(!strataPluginAvailable())('a dense checkpoint is refused by the same policy, not left unexplained', () => {
     const support = engineSupportFor('dense.gguf', denseMeta);
     expect(support.engines.strata?.family).toBe(false);
     expect(support.engines.strata?.needsSetup).toBeUndefined();
@@ -348,7 +360,7 @@ describe('engineSupportFor', () => {
     expect(support.engines.strata?.reason).toContain('dedicated packs');
   });
 
-  test('a catalog pin makes the ready-pack anchor runnable; without one nothing claims it', () => {
+  test.skipIf(!strataPluginAvailable())('a catalog pin makes the ready-pack anchor runnable; without one nothing claims it', () => {
     const ws = makeStrataWorkspace({ modelDir: 'abl-IQ2_XS' });
     strataRoots.push(ws.root);
     // Unpinned: a plain GGUF to llama.cpp, refused by Strata.
@@ -370,7 +382,7 @@ describe('engineSupportFor', () => {
     expect(support.moe).toBe(false);
   });
 
-  test('a pack\'s dense half is not a model: only the declaring engine may launch it', () => {
+  test.skipIf(!strataPluginAvailable())('a pack\'s dense half is not a model: only the declaring engine may launch it', () => {
     // A ready-made pack anchors on its DENSE GGUF, so llama.cpp's extension
     // check used to claim it — and the console offered a launch that loads half
     // a model (the experts live in `pack/experts.bin`) with no error at all.
@@ -386,7 +398,7 @@ describe('engineSupportFor', () => {
     expect(ple.runnable).not.toContain('llamacpp');
   });
 
-  test('a layout component is refused for a NEW engine too, without naming it anywhere', () => {
+  test.skipIf(!strataPluginAvailable())('a layout component is refused for a NEW engine too, without naming it anywhere', () => {
     const support = engineSupportFor('ple-fp8.gguf', null);
     for (const [engineId, verdict] of Object.entries(support.engines)) {
       // Strata declares the file, so it answers for itself; every other engine
@@ -408,7 +420,7 @@ describe('engineSupportFor', () => {
     expect(packed.runnable).toContain('llamacpp');
   });
 
-  test('the component rule follows the catalog in force, not a baked-in table', () => {
+  test.skipIf(!strataPluginAvailable())('the component rule follows the catalog in force, not a baked-in table', () => {
     setStrataCatalogForTests({
       families: [
         {
@@ -437,7 +449,7 @@ describe('engineSupportFor', () => {
     expect(engineSupportFor('other.gguf', moeMeta).runnable).toContain('llamacpp');
   });
 
-  test('a role file landing behind the gateway\'s back re-derives a refusing row', () => {
+  test.skipIf(!strataPluginAvailable())('a role file landing behind the gateway\'s back re-derives a refusing row', () => {
     // A ready pack's roles can arrive WITHOUT the gateway finishing (an
     // interrupted download resumed, a copied folder). The refusal is not an
     // installation fact, so the list must re-resolve the layout — otherwise
@@ -527,10 +539,10 @@ describe('engineSupportFor', () => {
     };
     fs.writeFileSync(path.join(dir, 'installed.json'), `${JSON.stringify(state, null, 2)}\n`);
     const row = listInstalledModels().find((item) => item.id === id);
-    expect(Object.keys(row?.meta?.engines ?? {}).sort()).toEqual(['llamacpp', 'strata']);
+    expect(Object.keys(row?.meta?.engines ?? {}).sort()).toEqual(strataPluginAvailable() ? ['llamacpp', 'strata'] : ['llamacpp']);
   });
 
-  test('a shape-pack anchor that is not a GGUF still gets a verdict from the registry scan', () => {
+  test.skipIf(!strataPluginAvailable())('a shape-pack anchor that is not a GGUF still gets a verdict from the registry scan', () => {
     // A `.strata` pack is the shape engine's OWN format: the file is not a
     // GGUF, so a header scan cannot describe it — but the engine resolves the
     // family from the pinned catalog name and serves the layout. Gating the

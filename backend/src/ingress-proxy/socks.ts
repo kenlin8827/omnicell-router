@@ -398,7 +398,10 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
           }
           return;
         }
-        clientAddr = { address: rinfo.address, port: rinfo.port };
+        // Pin once. A later datagram from another local socket must not steal
+        // the association and receive the upstream replies.
+        if (clientAddr && (rinfo.address !== clientAddr.address || rinfo.port !== clientAddr.port)) return;
+        if (!clientAddr) clientAddr = { address: rinfo.address, port: rinfo.port };
         const parsed = decodeUdpDatagram(msg);
         if (!parsed) return;
         const host = normalizeHost(parsed.host);
@@ -417,6 +420,9 @@ export async function createSocks5Server(deps: Socks5ServerDeps): Promise<Socks5
       // back. This stays correct for a loopback TARGET too (its reply shares
       // 127.0.0.1 but not the client's ephemeral port).
       if (clientAddr && !(rinfo.address === clientAddr.address && rinfo.port === clientAddr.port)) {
+        // A second local client speaks SOCKS5 UDP framing. A remote peer's
+        // reply is the raw payload, so only the raw form is relayed back.
+        if (decodeUdpDatagram(msg)) return;
         const reply = encodeUdpDatagram(rinfo.address, rinfo.port, msg);
         udp.send(reply, clientAddr.port, clientAddr.address, (err) => {
           if (err) log(`socks5 udp direct reply failed: ${err.message}`);

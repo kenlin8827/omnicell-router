@@ -1,9 +1,23 @@
-import { describe, expect, test } from 'bun:test';
-import { ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } from '../../../plugins/strata-engine/src/resources.js';
+import { beforeAll, describe, expect, test } from 'bun:test';
+import { strataPluginAvailable } from '../helpers/strata-plugin.js';
 
 const GiB = 1_073_741_824;
 
-describe('the resource switch', () => {
+type Resources = typeof import('../../../plugins/strata-engine/src/resources.js');
+let ramBudgetBytes: Resources['ramBudgetBytes'];
+let ramKeepGib: Resources['ramKeepGib'];
+let ramNeedFits: Resources['ramNeedFits'];
+let resourceEnv: Resources['resourceEnv'];
+let resourcePlan: Resources['resourcePlan'];
+let resourceReserves: Resources['resourceReserves'];
+
+beforeAll(async () => {
+  if (!strataPluginAvailable()) return;
+  const mod = await import('../../../plugins/strata-engine/src/resources.js');
+  ({ ramBudgetBytes, ramKeepGib, ramNeedFits, resourceEnv, resourcePlan, resourceReserves } = mod);
+});
+
+describe.skipIf(!strataPluginAvailable())('the resource switch', () => {
   test('a 12 GB display card keeps the 1536 MiB floor in both modes', () => {
     const reserves = resourceReserves({ vramMb: 12_288 });
     expect(reserves).toEqual({ work: 1536, performance: 1536 });

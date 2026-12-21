@@ -12,6 +12,7 @@
  * retry continues from the recorded bytes. The installer writes the DLL
  * atomically and serialises per destination.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { unzipSync } from 'fflate';
@@ -93,7 +94,7 @@ export function findWintunDll(
   env: { SystemRoot?: string; windir?: string; PATH?: string; Path?: string } = process.env,
 ): string | null {
   const beside = wintunDllPath(binaryPath);
-  if (isFile(beside)) return beside;
+  if (verifiedWintunDll(beside)) return beside;
   const root = env.SystemRoot || env.windir || 'C:\\Windows';
   const system = path.join(root, 'System32', 'wintun.dll');
   if (isFile(system)) return system;
@@ -105,6 +106,20 @@ export function findWintunDll(
     if (isFile(candidate)) return candidate;
   }
   return null;
+}
+
+function dllDigest(file: string): string {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/** A beside-the-core copy counts only when this installer recorded its digest. */
+function verifiedWintunDll(file: string): boolean {
+  if (!isFile(file)) return false;
+  try {
+    return fs.readFileSync(`${file}.sha256`, 'utf8').trim() === dllDigest(file);
+  } catch {
+    return false;
+  }
 }
 
 function unpackWintun(archive: Buffer, arch: string): Buffer | null {
@@ -127,8 +142,8 @@ export async function installWintunDriver(opts: InstallWintunOptions): Promise<I
   }
   const dest = wintunDllPath(opts.binaryPath);
   return withAssetLock(dest, async () => {
-    if (isFile(dest)) {
-      return { ok: true, path: dest, version: WINTUN_VERSION, verified: false, alreadyInstalled: true };
+    if (verifiedWintunDll(dest)) {
+      return { ok: true, path: dest, version: WINTUN_VERSION, verified: true, alreadyInstalled: true };
     }
     const transport = opts.fetchImpl ?? fetchOverride ?? fetch;
     const { partPath } = assetPartPaths(dest);
@@ -173,6 +188,7 @@ export async function installWintunDriver(opts: InstallWintunOptions): Promise<I
       const tmp = `${dest}.download`;
       fs.writeFileSync(tmp, dll);
       renameWithRetry(tmp, dest);
+      fs.writeFileSync(`${dest}.sha256`, `${dllDigest(dest)}\n`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'write failed';
       return { ok: false, code: 'install-failed', error: `could not install wintun.dll (${message})` };
