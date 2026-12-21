@@ -181,7 +181,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   ingressProxy: '入站前向代理（HTTP_PROXY/HTTPS_PROXY 服务端）：rules 规则表逐主机决定这条连接要不要解密、字节从哪里出去（loopback 永远直连 + 透传）。解密跟随能力声明而非一刀切的默认：网关插件声明的主机与显式写了 `ingress: intercept` 的行才解密，其余一律盲隧道——除非用 `intercept: all` 打开审计姿态（见 `ingressProxy.intercept`）。被解密的 LLM 协议流量（chat/messages/responses）走路由管线，其余透明转发；流量被解密的客户端需信任导出的 CA（重启网关生效）',
   'ingressProxy.enabled': '入站代理总开关（默认 false）',
   'ingressProxy.port': 'HTTP 代理监听端口（默认 4555；客户端 HTTP_PROXY/HTTPS_PROXY 指向 http://127.0.0.1:4555；SOCKS5 客户端用 `socksPort`，即 ALL_PROXY=socks5h://127.0.0.1:<socksPort>）',
-  'ingressProxy.socksPort': 'SOCKS5 入站监听端口（默认 4556；仅回环地址、免认证）。与 HTTP 入站共用同一张规则表与出站策略，承载非 HTTP 的 TCP（CONNECT）与 UDP ASSOCIATE——TUN 捕获的 UDP 会中转到此监听器。修改需重启网关',
+  'ingressProxy.socksPort': 'SOCKS5 入站监听端口（默认 4556；仅回环地址、免认证）。与 HTTP 入站共用同一张规则表与出站策略，承载非 HTTP 的 TCP（CONNECT）与 UDP ASSOCIATE——TUN 捕获的 UDP 会中转到此监听器当前已绑定的端口。保存后的修改经入站代理页的「立即应用」生效；在此之前，运行中的监听器仍停在已绑定的端口上',
   'ingressProxy.forward.tcp': '经 SOCKS5 入站（含 TUN 捕获）进入的非 HTTP TCP 策略：rules（默认，逐行按规则表决定）、proxy（始终走出站代理）、direct（始终直连）。保存即生效',
   'ingressProxy.forward.udp': '经 SOCKS5 入站转发的 UDP 策略：reject（默认，拒绝 UDP ASSOCIATE 与 TUN UDP 捕获）、proxy（经出站代理转发；要求 mihomo 混合端口或 socks5:// 代理 URL——HTTP/HTTPS 代理无法承载 UDP）、direct（直接外发）。保存即生效',
   'ingressProxy.host': '代理监听地址（默认 127.0.0.1，仅本机）。入站代理不鉴权任何连接，非回环地址会被拒绝启动——给远端客户端请用隧道（SSH 端口转发 / socat），不要放宽绑定',

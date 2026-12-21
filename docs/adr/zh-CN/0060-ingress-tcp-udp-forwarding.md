@@ -35,7 +35,7 @@ ingressProxy:
 - `forward.tcp = rules` 逐主机按有序规则表决定（未命中主机保持直连）。`proxy` 强制走出站代理，未配置出站端点时**拒绝**（`blocked`，SOCKS5 `0x03`）。`direct` 强制直连。回环目标永远直连，`reject` 规则永远优先于开关。
 - `forward.udp = reject` 拒绝 UDP ASSOCIATE（`0x07`），QUIC 回退到 TCP。`direct` 直接转发数据报。`proxy` 经支持 UDP 的出站端点转发；没有时直接拒绝，绝不静默丢弃或泄露为直连。
 - **UDP 需要支持 UDP 的出站代理**：仅 `proxy.mode=mihomo`（混合端口，凭据由控制器密钥派生）或 `proxy.mode=manual` 且 `proxy.enabled=true` + `socks5://` URL。HTTP/HTTPS 代理无法承载数据报。`saveConfig` / `saveRawConfig` 在缺少此类端点时以明确错误拒绝 `forward.udp=proxy`；未知开关值回落默认值（`rules` / `reject`）。
-- `forward` 与 `socksPort` 逐请求读取实时运行时配置，保存即热生效；端口绑定本身经监听器生命周期（2026-12-19 修订）跟随已保存配置，不再等待网关重启。
+- `forward` 逐请求读取实时运行时配置，保存即热生效。保存后的 `socksPort` 变更经监听器生命周期（2026-12-19 修订）重新绑定，不再等待网关重启；在「立即应用」之前，运行中的监听器仍停在已经绑定的端口上。
 
 ### 3. 出站拨号支持 SOCKS5 与 HTTPS 代理
 
@@ -59,7 +59,7 @@ ingressProxy:
 TUN 捕获生成的 mihomo 配置新增：
 
 - 一个**密封的回环 `mixed` 监听器**（`ocr-direct`，`udp: true`，凭据由控制器密钥经 `mihomoAuthParts` 派生），第一条规则 `IN-NAME,ocr-direct,DIRECT`。它是网关自身直连出口在两种传输上的绕行通道：TCP 用 HTTP CONNECT，UDP 用 SOCKS5 UDP ASSOCIATE。否则本进程的直连 TCP 或原始 `udp.send` 在 TUN 激活时会被再次捕获并送回入站代理（成环）；mixed 监听器在 TUN 之外直接 DIRECT 出网。
-- 一个指向 `127.0.0.1:<ingressProxy.socksPort>` 的 **SOCKS5 出站** `OCR-SOCKS`（`udp: true`），并与 `mixedPort`、`controllerPort`、`ingressPort`、`directPort` 一起参与端口冲突检查。
+- 一个指向入站监听器**当前已绑定** SOCKS 端口的 **SOCKS5 出站** `OCR-SOCKS`（`udp: true`），并与 `mixedPort`、`controllerPort`、`ingressPort`、`directPort` 一起参与端口冲突检查。监听器运行期间，保存 `ingressProxy.socksPort` 不会移动 `OCR-SOCKS`；「立即应用」重新绑定监听器，并把 sidecar 重渲染到新端口。
 - 规则顺序（存在 SOCKS5 出站时）：
   1. `IN-NAME,ocr-direct,DIRECT`
   2. `AND,((NETWORK,UDP),(IN-TYPE,TUN)),OCR-SOCKS`（`forward.udp !== reject` 时），否则 `...,REJECT`
@@ -99,3 +99,19 @@ HTTP/HTTPS TCP 仍进入解密的 HTTP 入站（由规则表决定解密或盲�
 - **持久标记而非易失运行时布尔值才是安全边界。** 只要 `tun.json` 存在，孤儿核心或重载中的核心就可能仍持有 OS 路由。监听器、控制器密钥或端点缺失时返回 `tun-direct-unavailable` / `tun-upstream-unavailable`，绝不回退原始直连。reconcile 不再于重载前提前清除 runtime-active 标志。
 - **只有确认解除捕获才能清除所有权标记。** 停用、启用/恢复失败、启动 reconcile 和入站启动失败，只有在控制器接受 `tun.enable=false`，或明确确认此前由 OCR 启动的核心已停止（拥有者 PID 已失效且控制器不再存活）后才清除标记。单纯健康探测失败不是进程退出证据。否则保留标记并 fail-closed；显式停用失败报告 `tun-stop-failed`，外部核心无法解除捕获时同样遵守。
 - **旧标记显式升级。** `upstreamPort` 仅在读取旧状态时可选。enable/resume 会补充分配，并强制现有核心 reload/restart，不能把刚补写的标记误认为运行时已经监听。
+
+### 修订（2026-12-17）— 网关自身出站 SOCKS5 + TUN 完整性
+
+- **网关自身的出站请求也支持 SOCKS5。** `globalProxyEndpoint` 在 `http(s)://` 之外接受 `socks5://` / `socks5h://`，因此 `proxy.mode=manual` 的 SOCKS5 URL 同样作用于 `proxiedFetch` / `fetchViaProxy`，不再只限于入站拨号。Bun 原生 fetch 的 `proxy` 选项在这里只支持 HTTP 代理，所以 SOCKS5 端点无论 Node 还是 Bun 都走 `nodeProxiedFetch`：HTTP 目标先 SOCKS5 CONNECT 再发 origin-form HTTP/1.1（仅 HTTP 代理用 absolute-form），HTTPS 目标复用 `openViaProxy` + TLS。展示用 origin 用 `scheme://host[:port]` 推导（WHATWG `URL.origin` 对 SOCKS 方案返回 `"null"`）；凭据只留在可拨号的 `url` 中。
+- **TUN 补齐 IPv6 捕获。** 生成配置在 TUN 时设置顶层 `ipv6: true`、DNS `ipv6: true` 与 `fake-ip-range6: fc00::/18`；现有 `IN-TYPE,TUN` 规则与地址族无关，IPv6 TCP/UDP 因此进入同一入站/SOCKS 路由，不再从隧道外泄。非 TUN 配置保持历史的 `ipv6: false`。
+- **TUN DNS 劫持覆盖 TCP DNS。** `dns-hijack` 为 `['any:53', 'tcp://any:53']`。
+- **Windows `wintun.dll`。** 二进制安装器把 release zip 中的 `wintun.dll` 与 `mihomo.exe` 同目录落盘（其余条目仍忽略；`InstallMihomoResult.extras` 报告落盘的伴侣文件）。`checkTunAvailability` 在权限通过后若找不到可接受的 `wintun.dll`，返回 `driver-missing`。核心旁的副本只有在 `wintun.dll.sha256` 与该文件匹配时才计入；System32 与 PATH 上的副本仍被接受。
+- **控制台 TUN 运行环境安装器。** `POST /api/admin/proxy/tun/install`（NDJSON，传输 ID `tun`）补齐 `checkTunAvailability` 报告的缺失项，用户无需手工放文件：`binary-missing` 时安装 Clash 核心（尊重配置的 `proxy.mihomo.binaryPath`），Windows `driver-missing` 时安装驱动（MetaCubeX 归档只含 `mihomo.exe`）。Wintun 0.14.1 归档从 wintun.net 下载并校验固定 SHA-256，按宿主架构解压后原子写入核心同目录。Linux 的 `/dev/net/tun` 与提权仍需手工处理；控制台只会在下载能解决该拒绝原因时显示安装按钮。
+- **TUN 下始终校验 SOCKS 出口端口。** sidecar 渲染始终传入 `socksPort`，mihomo 始终生成 `OCR-SOCKS`（`forward.udp=reject` 时其余原始 TCP 仍需要它），因此 `socksPort` 现在始终参与 TUN 端口冲突检查，而不是仅在开启 UDP 转发时。
+- **TUN 启用时复查 UDP 出站能力。** `enableTunCapture` 在 `forward.udp=proxy` 但无 mihomo 混合端口 / `socks5://` 手动端点时抛出 `udp-egress-missing`（HTTP 409，控制台有独立本地化报错），覆盖绕过保存校验的手改配置。
+
+## 修订（2026-12-21）— TUN 使用已绑定 SOCKS 端口、回环探测、校验后的 Wintun
+
+- **TUN 拨号已绑定的 SOCKS 端口。** 入站监听器运行期间，`OCR-SOCKS` 与 TUN 端口冲突检查使用 `getIngressProxyStatus().socksPort`。保存并改动 `ingressProxy.socksPort` 不会挪动该绑定，直到「立即应用」。成功的 `POST /api/admin/proxy/ingress/restart` 随后把 sidecar reconcile 到新绑定。
+- **「立即应用」在关闭监听器之前拒绝非回环主机。** `probeIngressPorts` 在任何临时绑定之前执行 `assertIngressProxyBindSafety`，因此保存成 `0.0.0.0` 这类主机会被拒绝，正在工作的监听器保持运行。
+- **核心旁的 `wintun.dll` 只有带匹配摘要旁路文件时才被接受。** 未校验的核心旁文件会从经过 SHA-256 校验的下载替换。System32 与 PATH 上的副本仍被接受。
