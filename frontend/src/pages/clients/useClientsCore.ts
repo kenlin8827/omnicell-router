@@ -520,30 +520,39 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
   // ONE place owns the "client no longer exists" answer.
 
   // A gateway client's model surface is plugin config, not the launcher
-  // adapter. Load it only when the card is opened AND the plugin is loaded; a
-  // missing/disabled plugin has no config endpoint and must not look like an
-  // empty catalog.
+  // adapter. Load it when the card is opened (or the plugin's build changes)
+  // AND the plugin is loaded; a missing/disabled plugin has no config endpoint
+  // and must not look like an empty catalog.
+  //
+  // The plugin-shipped suggestion list (presets) is refreshed on EVERY open:
+  // a hot-reloaded plugin can add presets while the card's draft stays cached,
+  // and a stale list left "Add preset rows" disabled with nothing missing.
+  const focusedPluginLoaded = !!gatewayPlugins[focusedPluginId ?? '']?.loaded;
+  const focusedPluginVersion = gatewayPlugins[focusedPluginId ?? '']?.view?.version ?? '';
   useEffect(() => {
-    if (!focusedPluginId) return;
-    if (gatewayCfg[focusedPluginId] || !gatewayPlugins[focusedPluginId]?.loaded) return;
+    if (!focusedPluginId || !focusedPluginLoaded) return;
+    const hadConfig = !!gatewayCfg[focusedPluginId];
     let alive = true;
-    setGatewayCfgBusy((prev) => ({ ...prev, [focusedPluginId]: true }));
+    if (!hadConfig) setGatewayCfgBusy((prev) => ({ ...prev, [focusedPluginId]: true }));
     opencodeApi.getPluginConfig(focusedPluginId)
       .then((cfg) => {
         if (!alive) return;
-        const parsed = parseGatewayCfg(cfg.values ?? {}, gatewayVocabulary(cfg.schema ?? []));
-        setGatewayCfg((prev) => ({ ...prev, [focusedPluginId]: parsed }));
         setGatewaySchema((prev) => ({ ...prev, [focusedPluginId]: cfg.schema ?? [] }));
         setGatewaySections((prev) => ({ ...prev, [focusedPluginId]: cfg.sections ?? [] }));
         setGatewayClientModels((prev) => ({ ...prev, [focusedPluginId]: cfg.clientModels ?? [] }));
-
+        if (hadConfig) return;
+        const parsed = parseGatewayCfg(cfg.values ?? {}, gatewayVocabulary(cfg.schema ?? []));
+        setGatewayCfg((prev) => ({ ...prev, [focusedPluginId]: parsed }));
       })
-      .catch((err) => { if (alive) console.error(`${focusedPluginId} plugin config:`, err); })
+      .catch((err) => { if (alive && !hadConfig) console.error(`${focusedPluginId} plugin config:`, err); })
       .finally(() => {
-        if (alive) setGatewayCfgBusy((prev) => ({ ...prev, [focusedPluginId]: false }));
+        if (alive && !hadConfig) setGatewayCfgBusy((prev) => ({ ...prev, [focusedPluginId]: false }));
       });
     return () => { alive = false; };
-  }, [focusedPluginId, gatewayCfg, gatewayPlugins, apiKeys]);
+    // `gatewayCfg` is intentionally excluded: the draft is only hydrated once
+    // per open, and re-running on draft changes would clobber in-progress edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusedPluginId, focusedPluginLoaded, focusedPluginVersion]);
 
   // Follow mode on a gateway card is the same snapshot idea as the clients
   // above: the card's picked key is the single source, so its effective view
