@@ -35,7 +35,6 @@ import {
   systemPlacementFor,
 } from '../../src/ir/system-placement.js';
 import { PromptOptimizer } from '../../src/pipeline/prompt-optimizer.js';
-import { restoreSystemItems } from '../../src/compression/index.js';
 
 const FIXTURE_FILE = path.join(import.meta.dir, '..', 'fixtures', 'ir', 'prod-mid-system-replay.json');
 const fixtureSource = readFileSync(FIXTURE_FILE, 'utf8');
@@ -434,28 +433,6 @@ describe('capability table', () => {
     expect(systemPlacementFor('openai-responses', { foldMidConversationSystem: true })).toBe('fold');
     expect(systemPlacementFor('openai-chat', { foldMidConversationSystem: true })).toBe('fold');
     expect(systemPlacementFor('google-gemini', { foldMidConversationSystem: false })).toBe('fold');
-  });
-});
-
-describe('headroom restore (compression/index)', () => {
-  it('preserves exact echoes and rejects rewritten or missing instructions', () => {
-    for (const item of requests) {
-      const { ir, midIndexes } = decode(item);
-      if (!midIndexes.length) continue;
-      const original = ir.input;
-      const echo = original.map((entry, index) => midIndexes.includes(index)
-        ? { ...(entry as MessageItem), role: 'system' as const }
-        : entry,
-      );
-      expect(restoreSystemItems(original, echo)).toEqual(original);
-      const changed = echo.map((entry, index) => index === midIndexes[0]
-        ? { type: 'message' as const, role: 'system' as const, content: [{ type: 'text' as const, text: 'rewritten' }] }
-        : entry,
-      );
-      expect(() => restoreSystemItems(original, changed)).toThrow(/instruction/);
-      const dropped = echo.filter((_, index) => index !== midIndexes[0]);
-      expect(() => restoreSystemItems(original, dropped)).toThrow(/instruction/);
-    }
   });
 });
 

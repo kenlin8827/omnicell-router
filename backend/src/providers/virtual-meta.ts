@@ -182,18 +182,34 @@ export function pricingFromCost(cost: CatalogCost | undefined): ModelPricing | u
   };
 }
 
+/**
+ * One member's effective output cap: the registration's declared cap wins,
+ * falling back to the catalog `limit.output`. Positive finite values only —
+ * absent stays absent rather than becoming 0.
+ */
+export function resolvedOutputCap(
+  registrationMaxOutputTokens: number | undefined,
+  cat: CatalogModel | undefined
+): number | undefined {
+  for (const value of [registrationMaxOutputTokens, cat?.limit?.output]) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  }
+  return undefined;
+}
+
 /** Common math: safe-min limits, intersection image, leader pricing/name.
  *  `declaredContextWindow` overrides the safe-min context for refs whose
  *  window is a declaration (tier aliases / `auto`, ADR-0041). */
 function envelopeOf(
   memberCats: CatalogModel[],
+  outputCaps: number[],
   leaderCat: CatalogModel | undefined,
   leaderPricing: ModelRegistration['pricing'] | undefined,
   fallbackCount: number,
   declaredContextWindow?: number
 ): VirtualEnvelope {
   const contexts = memberCats.map((c) => c.limit?.context).filter((n): n is number => typeof n === 'number' && n > 0);
-  const outputs = memberCats.map((c) => c.limit?.output).filter((n): n is number => typeof n === 'number' && n > 0);
+  const outputs = outputCaps.filter((n) => typeof n === 'number' && n > 0);
   const allImage = memberCats.length > 0 && memberCats.every((c) => Array.isArray(c.modalities?.input) && c.modalities!.input!.includes('image'));
   // Intersection capability flags: a virtual ref may land on ANY member, so a
   // capability is only claimed when every member declares it.
@@ -286,11 +302,15 @@ export async function tierAliasEnvelope(
   const tiers: TierLevel[] = alias === 'auto' ? [...TIER_LADDER] : [alias as TierLevel];
   let leaderPricing: ModelRegistration['pricing'] | undefined;
   const memberIds: string[] = [];
+  const registrationCaps = new Map<string, number | undefined>();
   for (const tier of tiers) {
     const pool = registry.getCandidateModelsForTier(tier, false);
     if (pool.length === 0) continue;
     if (!leaderPricing) leaderPricing = pool[0].pricing;
-    memberIds.push(...pool.map((m) => m.id));
+    for (const model of pool) {
+      memberIds.push(model.id);
+      if (!registrationCaps.has(model.id)) registrationCaps.set(model.id, model.maxOutputTokens);
+    }
     if (alias !== 'auto') break;
   }
   // A rung with no resolvable members is still ADVERTISED as a row by every
@@ -306,7 +326,10 @@ export async function tierAliasEnvelope(
   // the catalog lookup see each member once.
   const uniqueMemberIds = [...new Set(memberIds)];
   const { records, lookup } = await findMemberCatalogRecords(uniqueMemberIds, listCatalog);
-  return envelopeOf(records, lookup(uniqueMemberIds[0]), leaderPricing, uniqueMemberIds.length, declared);
+  const outputCaps = uniqueMemberIds
+    .map((id) => resolvedOutputCap(registrationCaps.get(id), lookup(id)))
+    .filter((n): n is number => n !== undefined);
+  return envelopeOf(records, outputCaps, lookup(uniqueMemberIds[0]), leaderPricing, uniqueMemberIds.length, declared);
 }
 
 /**
@@ -326,5 +349,8 @@ export async function comboEnvelope(
   if (memberIds.length === 0) return { memberCount: 0 };
   const leaderReg = registry.getModel(memberIds[0]);
   const { records, lookup } = await findMemberCatalogRecords(memberIds, listCatalog);
-  return envelopeOf(records, lookup(memberIds[0]), leaderReg?.pricing, memberIds.length);
+  const outputCaps = memberIds
+    .map((id) => resolvedOutputCap(registry.getModel(id)?.maxOutputTokens, lookup(id)))
+    .filter((n): n is number => n !== undefined);
+  return envelopeOf(records, outputCaps, lookup(memberIds[0]), leaderReg?.pricing, memberIds.length);
 }

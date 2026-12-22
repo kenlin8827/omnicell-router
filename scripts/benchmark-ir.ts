@@ -24,10 +24,11 @@ import { ChatStreamDecoder } from '../backend/src/ir/adapters/openai-chat-stream
 import { chatSurface } from '../backend/src/surfaces/chat.js';
 import { responsesSurface } from '../backend/src/surfaces/responses.js';
 import { anthropicSurface } from '../backend/src/surfaces/anthropic.js';
+import { geminiSurface } from '../backend/src/surfaces/gemini.js';
 import { writeWithBackpressure } from '../backend/src/surfaces/transport-backpressure.js';
 
 type Protocol = 'chat' | 'responses' | 'anthropic' | 'google';
-type Northbound = 'chat' | 'responses' | 'anthropic';
+type Northbound = 'chat' | 'responses' | 'anthropic' | 'gemini';
 type Decoder = { push(frame: any): StreamEvent[]; finish(): StreamEvent[] };
 
 const messages = positiveInt('OCR_BENCH_MESSAGES', 4_000);
@@ -39,7 +40,7 @@ const model: ModelRegistration = {
 };
 const protocols: Protocol[] = ['chat', 'responses', 'anthropic', 'google'];
 const surfaces: Record<Northbound, ChatSurface> = {
-  chat: chatSurface, responses: responsesSurface, anthropic: anthropicSurface,
+  chat: chatSurface, responses: responsesSurface, anthropic: anthropicSurface, gemini: geminiSurface,
 };
 
 function positiveInt(name: string, fallback: number): number {
@@ -180,7 +181,8 @@ function baseResponse(): CanonicalResponse {
 function clientBody(protocol: Northbound, stream: boolean): unknown {
   if (protocol === 'chat') return { model: 'bench/model', stream, messages: [{ role: 'user', content: 'hello' }] };
   if (protocol === 'responses') return { model: 'bench/model', stream, input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }] };
-  return { model: 'bench/model', stream, max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] };
+  if (protocol === 'anthropic') return { model: 'bench/model', stream, max_tokens: 32, messages: [{ role: 'user', content: 'hello' }] };
+  return { model: 'bench/model', stream, contents: [{ role: 'user', parts: [{ text: 'hello' }] }] };
 }
 
 function benchmarkMatrix(): { combinations: number; encodedBytes: number; nativeEvents: number } {
@@ -213,6 +215,8 @@ function benchmarkMatrix(): { combinations: number; encodedBytes: number; native
           } else {
             const frames = [...(surface.streamStart?.(parsed.state, { model: result.modelUsed, includeUsage: true, state: parsed.state }) ?? [])];
             for (const event of events) {
+              if (client === 'gemini' && (event.type === 'response.completed'
+                || event.type === 'response.incomplete' || event.type === 'response.failed')) continue;
               const frame = surface.encodeChunk?.(event, { model: result.modelUsed, includeUsage: true, state: parsed.state });
               if (frame) frames.push(frame);
             }
@@ -226,7 +230,7 @@ function benchmarkMatrix(): { combinations: number; encodedBytes: number; native
       }
     }
   }
-  assert(combinations === 48, 'The complete 48-case streaming matrix ran.');
+  assert(combinations === 64, 'The complete 64-case streaming matrix ran.');
   return { combinations, encodedBytes, nativeEvents };
 }
 

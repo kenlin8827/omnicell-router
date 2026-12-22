@@ -3,6 +3,7 @@ import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { anthropicResponseToIR, canonicalToAnthropicPayload, requiredBetaTokens } from '../../ir/adapters/anthropic-messages.js';
 import { AnthropicMessagesStreamDecoder } from '../../ir/adapters/anthropic-messages-stream.js';
+import { degradePortableChatRequest } from '../../ir/portable-chat-compat.js';
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
@@ -52,7 +53,11 @@ export class AnthropicMessagesProvider implements LLMProvider {
     sessionId?: string,
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
-    const payload = canonicalToAnthropicPayload(request, model, model.compatibility ?? this.config.compatibility);
+    const payload = canonicalToAnthropicPayload(
+      degradePortableChatRequest(request).request,
+      model,
+      model.compatibility ?? this.config.compatibility,
+    );
     const data = await postProviderJson({
       url: anthropicMessagesUrl(this.config.baseUrl),
       headers: this.headers(credential, requiredBetaTokens(payload)),
@@ -75,7 +80,11 @@ export class AnthropicMessagesProvider implements LLMProvider {
     sessionId?: string,
     signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
-    const payload = canonicalToAnthropicPayload(request, model, model.compatibility ?? this.config.compatibility);
+    const payload = canonicalToAnthropicPayload(
+      degradePortableChatRequest(request).request,
+      model,
+      model.compatibility ?? this.config.compatibility,
+    );
     return postProviderStream({
       url: anthropicMessagesUrl(this.config.baseUrl),
       headers: this.headers(credential, requiredBetaTokens(payload)),

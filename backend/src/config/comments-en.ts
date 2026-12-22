@@ -209,7 +209,6 @@ export const YAML_FIELD_COMMENTS_EN: Record<string, string> = {
   'compression.headroom.enabled': 'headroom context compression: calls the headroom sidecar\'s /v1/compress before forwarding (failure/timeout passes the original; session mode preserves the upstream prefix cache)',
   'compression.headroom.url': 'headroom sidecar address (run headroom proxy yourself; default 127.0.0.1:8787, loopback only)',
   'compression.headroom.timeoutMs': 'headroom call timeout (ms; on timeout the original flows upstream)',
-  'compression.headroom.compressUserMessages': 'Also compress user-role text (ignored in session mode)',
   'compression.headroom.autoStart': 'Auto-start the headroom sidecar at boot (probe /health to adopt a running instance, else detached-spawn headroom proxy --mode cache; loopback URLs only; the sidecar outlives the gateway and keeps replay state across gateway restarts)',
   'compression.caveman.enabled': 'caveman output compression: idempotently injects a terse-style system prompt, significantly cutting output tokens (code/paths/commands preserved verbatim)',
   'compression.caveman.level': 'caveman strength: lite / full / ultra / wenyan-lite / wenyan / wenyan-ultra (classical Chinese)',

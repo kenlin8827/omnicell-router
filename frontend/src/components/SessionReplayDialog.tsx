@@ -9,7 +9,7 @@ import { FONT_MONO } from '../lib/fonts';
 import { modelOption, sortModelOptions } from '../lib/model-options';
 import { formatSessionId, shortId } from '../lib/format';
 import { userPromptsFromTree } from '../lib/session-replay';
-import { CHAT_PROTOCOL_BY_ID, type ChatProtocolId } from '../lib/playground-protocols';
+import { CHAT_PROTOCOLS, CHAT_PROTOCOL_BY_ID, type ChatProtocolId } from '../lib/playground-protocols';
 
 /**
  * Everything the playground page needs to open a NEW conversation and replay
@@ -220,9 +220,9 @@ export const SessionReplayDialog: React.FC<{
               setProtocol(v as ChatProtocolId);
             }}
             size="sm"
-            options={(['openai-chat', 'openai-responses', 'anthropic-messages'] as ChatProtocolId[]).map((id) => ({
-              value: id,
-              label: id,
+            options={CHAT_PROTOCOLS.map((p) => ({
+              value: p.id,
+              label: p.id,
               disabled: runActive,
             }))}
           />

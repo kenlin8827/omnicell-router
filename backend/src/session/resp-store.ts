@@ -116,16 +116,22 @@ export function isCompactionTrigger(item: InputItem | OutputItem): boolean {
   return item.type !== 'compaction' && extensionPayloadType(item) === 'compaction_trigger';
 }
 
+/** Index of the most recent compaction barrier, or -1 when none is present. */
+export function mostRecentBarrierIndex<T extends InputItem | OutputItem>(input: readonly T[]): number {
+  let last = -1;
+  for (let i = 0; i < input.length; i += 1) {
+    if (isCompactionBarrier(input[i]!)) last = i;
+  }
+  return last;
+}
+
 /**
  * ADR-0050 §3: keep everything from the most recent barrier ONWARDS — a reader
  * truncates AT a compaction item (the barrier itself stays, it carries the
  * summary) and never crosses back before it.
  */
 export function truncateAtMostRecentBarrier<T extends InputItem>(input: T[]): T[] {
-  let last = -1;
-  for (let i = 0; i < input.length; i += 1) {
-    if (isCompactionBarrier(input[i]!)) last = i;
-  }
+  const last = mostRecentBarrierIndex(input);
   return last >= 0 ? input.slice(last) : input;
 }
 

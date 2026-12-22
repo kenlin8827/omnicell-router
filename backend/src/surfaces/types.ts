@@ -167,17 +167,19 @@ export interface ChatChunkContext {
 }
 
 /**
- * Inference-protocol surface (chat / anthropic / responses wires). `capture`
+ * Inference-protocol surface (chat / anthropic / responses / gemini wires). `capture`
  * is a PROTOCOL-LEVEL POLICY encoded as a literal type, not a runtime flag:
  * surfaces that carry no client-request capture path make it structurally
  * impossible to hand the orchestrator a FastifyRequest-shaped context.
  */
 export interface ChatSurface {
-  readonly wire: 'openai-chat' | 'anthropic-messages' | 'openai-responses';
+  readonly wire: 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'google-gemini';
   readonly exec: 'chat-pipeline';
   readonly capture: true;
   readonly routePath: string;
   readonly detectSuffix: string;
+  /** URL-addressed wires (Gemini `/v1beta/models/<model>:action`) match concrete paths here; otherwise detectSuffix applies. */
+  matchesPath?(path: string): boolean;
   readonly bufferedOnly?: true;
   /** The `model` field stays client-sent verbatim — resolution authority is the orchestrator's fork. */
   parse(body: unknown, pathCtx?: SurfacePathContext): SurfaceParseResult;
@@ -194,6 +196,12 @@ export interface ChatSurface {
   encodeChunk?(event: StreamEvent, ctx: ChatChunkContext): string | null;
   /** Runs BEFORE the first response byte on the buffered transport (responses: RespStore.append). */
   afterResult?(result: ExecutionResult, state: unknown): void;
+  /**
+   * Inbound contract for the protocol-native chain snapshot: whether this
+   * request's response is retained and whether it continues a Responses
+   * `previous_response_id` chain (owned by resp-store, not native-chain).
+   */
+  nativeChainPolicy?(state: unknown): { retention?: boolean; previousResponseId?: boolean };
   /**
    * Relay lifecycle for a wire that is NOT chat-chunk shaped but can still
    * forward upstream chunks. `streamStart` frames flush with the first byte;

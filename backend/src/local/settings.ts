@@ -26,9 +26,9 @@
  * The file is read on every use (a few hundred bytes): console edits apply
  * to the next request without a gateway restart.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../cli/paths.js';
+import { openJsonStore } from '../kv/json-store.js';
 /**
  * Known on-disk model libraries the background sync can watch. The ids match
  * the import source switch (`path` is never a sync source: an operator path is
@@ -160,10 +160,30 @@ export function defaultModelsDir(): string {
   return path.join(getOcrHomeDir(), 'models');
 }
 
+/**
+ * A handle per operation: the path follows `OCR_HOME`, which tests and the
+ * portable layout move under a live process, so it must not be memoized.
+ */
+function settingsStore() {
+  return openJsonStore({
+    filePath: localSettingsFile,
+    logTag: '[local-settings]',
+    throwOnPersistError: true,
+  });
+}
+
+/** Anything that is not a JSON object (an array included) is not a settings document. */
+function settingsRecord(parsed: unknown): Record<string, unknown> | null {
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
 export function readLocalModelSettings(): LocalModelSettings {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(localSettingsFile(), 'utf8')) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object') return {};
+  const outcome = settingsStore().load(settingsRecord);
+  if (outcome.status !== 'ok') return {};
+  {
+    const parsed = outcome.value;
     const out: LocalModelSettings = {};
     for (const key of ['hfEndpoint', 'hfToken', 'modelsDir', 'pipIndex'] as const) {
       const value = parsed[key];
@@ -256,14 +276,14 @@ export function readLocalModelSettings(): LocalModelSettings {
       out.downloadConnections = parsed.downloadConnections;
     }
     return out;
-  } catch {
-    return {};
   }
 }
 
 export function writeLocalModelSettings(next: LocalModelSettings): void {
-  fs.mkdirSync(path.dirname(localSettingsFile()), { recursive: true });
-  fs.writeFileSync(localSettingsFile(), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  const store = settingsStore();
+  // Load first so a malformed document is moved aside instead of overwritten.
+  store.load(settingsRecord);
+  store.write(next);
 }
 
 export type SettingsSource = 'setting' | 'env' | 'default';

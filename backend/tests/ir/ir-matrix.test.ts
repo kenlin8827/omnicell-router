@@ -22,6 +22,7 @@ import {
   canonicalToAnthropicResponse,
 } from '../../src/ir/adapters/anthropic-messages.js';
 import { canonicalToGooglePayload, googleResponseToIR } from '../../src/ir/adapters/google-gemini.js';
+import { googleRequestToIR } from '../../src/ir/adapters/google-gemini-compat.js';
 import { OpenAIResponsesStreamDecoder } from '../../src/ir/adapters/openai-responses-stream.js';
 import { AnthropicMessagesStreamDecoder } from '../../src/ir/adapters/anthropic-messages-stream.js';
 import { GoogleGeminiStreamDecoder } from '../../src/ir/adapters/google-gemini-stream.js';
@@ -33,6 +34,7 @@ import { ChatStreamDecoder } from '../../src/ir/adapters/openai-chat-stream.js';
 import { chatSurface } from '../../src/surfaces/chat.js';
 import { responsesSurface } from '../../src/surfaces/responses.js';
 import { anthropicSurface } from '../../src/surfaces/anthropic.js';
+import { geminiSurface } from '../../src/surfaces/gemini.js';
 import {
   applyStreamingPosture,
   resetStreamingPostureForTests,
@@ -88,6 +90,21 @@ const requestBodies = {
       input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] }
     }],
   }),
+  gemini: (stream: boolean) => ({
+    model: 'auto', stream,
+    systemInstruction: { parts: [{ text: 'be precise' }] },
+    contents: [
+      { role: 'user', parts: [{ text: 'inspect the file' }] },
+      { role: 'model', parts: [{ functionCall: { name: 'read', args: { path: 'a.ts' } } }] },
+      { role: 'user', parts: [{ functionResponse: { name: 'read', response: { result: 'file contents' } } }] },
+    ],
+    tools: [{
+      functionDeclarations: [{
+        name: 'read', description: 'Read a file',
+        parameters: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      }],
+    }],
+  }),
 } as const;
 
 type Northbound = keyof typeof requestBodies;
@@ -97,6 +114,7 @@ const requestParsers: Record<Northbound, (body: unknown) => CanonicalRequest> = 
   chat: (body) => chatRequestToIR(body as any),
   responses: (body) => responsesRequestToIR(body),
   anthropic: (body) => anthropicRequestToIR(body),
+  gemini: (body) => googleRequestToIR(body, { model: 'auto', stream: Boolean((body as any)?.stream) }),
 };
 
 const requestRenderers: Record<Southbound, (request: CanonicalRequest) => Record<string, any>> = {
@@ -249,6 +267,16 @@ function semanticJson(wire: Northbound, raw: any): SemanticResponse {
       cached: raw.usage?.input_tokens_details?.cached_tokens ?? 0, terminal: raw.status,
     };
   }
+  if (wire === 'gemini') {
+    const candidate = raw.candidates?.[0];
+    const parts = candidate?.content?.parts ?? [];
+    const call = parts.find((part: any) => part.functionCall)?.functionCall;
+    return {
+      text: parts.filter((part: any) => !part.thought && typeof part.text === 'string').map((part: any) => part.text).join(''),
+      toolName: call?.name ?? '', arguments: call ? JSON.stringify(call.args ?? {}) : '',
+      cached: raw.usageMetadata?.cachedContentTokenCount ?? 0, terminal: candidate?.finishReason,
+    };
+  }
   const call = raw.content.find((item: any) => item.type === 'tool_use');
   return {
     text: raw.content.flatMap((item: any) => item.type === 'text' ? [item.text] : []).join(''),
@@ -290,6 +318,20 @@ function semanticSse(wire: Northbound, frames: string[]): SemanticResponse {
       terminal: completed.response.status,
     };
   }
+  if (wire === 'gemini') {
+    const candidates = payloads.flatMap((payload) => payload.candidates ?? []);
+    const parts = candidates.flatMap((candidate: any) => candidate.content?.parts ?? []);
+    const call = parts.find((part: any) => part.functionCall)?.functionCall;
+    const usage = [...payloads].reverse().find((payload) => payload.usageMetadata)?.usageMetadata;
+    assert.equal(frames.join('').includes('data: [DONE]'), false);
+    assert.equal(candidates.filter((candidate: any) => candidate.finishReason).length, 1);
+    return {
+      text: parts.filter((part: any) => !part.thought && typeof part.text === 'string').map((part: any) => part.text).join(''),
+      toolName: call?.name ?? '', arguments: call ? JSON.stringify(call.args ?? {}) : '',
+      cached: usage?.cachedContentTokenCount ?? 0,
+      terminal: candidates.find((candidate: any) => candidate.finishReason)?.finishReason,
+    };
+  }
   assert.equal(payloads.filter((payload) => payload.type === 'message_stop').length, 1);
   const start = payloads.find((payload) => payload.type === 'message_start');
   const delta = [...payloads].reverse().find((payload) => payload.type === 'message_delta');
@@ -308,7 +350,7 @@ function execution(response: CanonicalResponse): ExecutionResult {
 }
 
 const surfaces: Record<Northbound, ChatSurface> = {
-  chat: chatSurface, responses: responsesSurface, anthropic: anthropicSurface,
+  chat: chatSurface, responses: responsesSurface, anthropic: anthropicSurface, gemini: geminiSurface,
 };
 
 function assertCommonSemantic(actual: SemanticResponse, terminal: string): void {
@@ -319,7 +361,7 @@ function assertCommonSemantic(actual: SemanticResponse, terminal: string): void 
   assert.equal(actual.terminal, terminal);
 }
 
-describe('IR request conversion matrix (3 northbound x 4 southbound)', () => {
+describe('IR request conversion matrix (4 northbound x 4 southbound)', () => {
   for (const north of Object.keys(requestParsers) as Northbound[]) {
     for (const south of Object.keys(requestRenderers) as Southbound[]) {
       it(`${north} -> IR -> ${south}`, () => {
@@ -332,7 +374,10 @@ describe('IR request conversion matrix (3 northbound x 4 southbound)', () => {
         assert.ok(json.includes('file contents'));
         assert.ok(json.includes('"read"'));
         assert.ok(json.includes('a.ts'));
-        if (south !== 'google') assert.ok(json.includes('call_1'));
+        if (south !== 'google') {
+          if (north === 'gemini') assert.match(json, /call_[0-9a-f]{24}/);
+          else assert.ok(json.includes('call_1'));
+        }
         assert.equal('router_options' in wire, false);
         assert.equal('routerOptions' in wire, false);
         assert.equal(JSON.stringify(requestRenderers[south](ir)), json, 'rendering must be deterministic for cache prefixes');
@@ -341,8 +386,10 @@ describe('IR request conversion matrix (3 northbound x 4 southbound)', () => {
   }
 });
 
-describe('IR buffered response matrix (4 southbound x 3 northbound)', () => {
-  const expectedTerminal: Record<Northbound, string> = { chat: 'tool_calls', responses: 'completed', anthropic: 'tool_use' };
+describe('IR buffered response matrix (4 southbound x 4 northbound)', () => {
+  const expectedTerminal: Record<Northbound, string> = {
+    chat: 'tool_calls', responses: 'completed', anthropic: 'tool_use', gemini: 'STOP',
+  };
   for (const south of Object.keys(responseParsers) as Southbound[]) {
     const ir = responseParsers[south](responseBodies[south]());
     assertCommonSemantic(semanticIR(ir), 'completed');
@@ -350,15 +397,18 @@ describe('IR buffered response matrix (4 southbound x 3 northbound)', () => {
       it(`${south} -> IR -> ${north}`, () => {
         const encoded = north === 'chat' ? irToChatResponse(ir, 'client_1', 'served-model')
           : north === 'responses' ? surfaces.responses.encodeJson(execution(ir), surfaces.responses.parse(requestBodies.responses(false)).state)
-            : canonicalToAnthropicResponse(ir, 'served-model');
+            : north === 'anthropic' ? canonicalToAnthropicResponse(ir, 'served-model')
+              : surfaces.gemini.encodeJson(execution(ir), surfaces.gemini.parse(requestBodies.gemini(false)).state);
         assertCommonSemantic(semanticJson(north, encoded), expectedTerminal[north]);
       });
     }
   }
 });
 
-describe('IR streaming matrix (3 clients x 4 upstreams x 2 client shapes x 2 upstream shapes)', () => {
-  const expectedTerminal: Record<Northbound, string> = { chat: 'tool_calls', responses: 'completed', anthropic: 'tool_use' };
+describe('IR streaming matrix (4 clients x 4 upstreams x 2 client shapes x 2 upstream shapes)', () => {
+  const expectedTerminal: Record<Northbound, string> = {
+    chat: 'tool_calls', responses: 'completed', anthropic: 'tool_use', gemini: 'STOP',
+  };
   for (const north of Object.keys(surfaces) as Northbound[]) {
     for (const south of Object.keys(responseParsers) as Southbound[]) {
       for (const upstreamShape of ['native', 'buffered'] as const) {
@@ -379,6 +429,8 @@ describe('IR streaming matrix (3 clients x 4 upstreams x 2 client shapes x 2 ups
             }
             const frames = [...(surface.streamStart?.(parsed.state, { model: result.modelUsed, includeUsage: true, state: parsed.state }) ?? [])];
             for (const event of events) {
+              if (north === 'gemini' && (event.type === 'response.completed'
+                || event.type === 'response.incomplete' || event.type === 'response.failed')) continue;
               const frame = surface.encodeChunk?.(event, { model: result.modelUsed, includeUsage: true, state: parsed.state });
               if (frame) frames.push(frame);
             }

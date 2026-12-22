@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 
 /**
  * `renameSync` with the house retry policy — the ONLY way a tmp→final atomic persist lands.
@@ -26,6 +27,30 @@ export function renameWithRetry(src: string, dest: string): void {
     }
   }
   throw lastError;
+}
+
+/**
+ * Write a whole file through the house recipe: tmp in the same directory →
+ * `renameWithRetry`. Creates the directory and removes the tmp when the rename
+ * fails, so a failed persist leaves neither a stray tmp nor a truncated file.
+ *
+ * `mode` is best-effort (Windows maps it to read-only); the tmp name carries
+ * pid and time so two processes cannot collide on it.
+ */
+export function writeFileAtomic(file: string, text: string, opts?: { mode?: number }): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
+  try {
+    fs.writeFileSync(tmp, text, { encoding: 'utf8', ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) });
+    renameWithRetry(tmp, file);
+  } catch (error) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // the tmp may never have landed, or the rename may have taken it
+    }
+    throw error;
+  }
 }
 
 /**

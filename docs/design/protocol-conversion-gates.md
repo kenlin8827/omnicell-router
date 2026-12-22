@@ -1,0 +1,181 @@
+# Protocol-conversion hard acceptance gates
+
+Five measurable criteria. A conversion that regresses any of them is a bug even
+when the request still succeeds — the breach is silent (no client error, no test
+failure) and expensive. Prompt integrity and cache integrity in
+[`AGENTS.md`](../../AGENTS.md) are the two invariants these gates measure.
+
+## 1. Cache is not lost and the cache-hit rate does not drop
+
+Every cache carrier, control and usage field survives the canonical hop (see
+Cache integrity in [`AGENTS.md`](../../AGENTS.md)), and the prefix stays
+byte-identical and position-stable, so the upstream's cache-hit rate never falls
+because of the conversion.
+
+## 2. Compression stays effective
+
+Any compression the gateway applies still reduces the payload while preserving
+semantics — never trading compression for a prompt-integrity, tool-definition or
+cache-prefix loss.
+
+- Compressible text excludes `cache` / `signature` / annotated / logprobs parts
+  (`isCompressibleText` in
+  [`compression/compressible.ts`](../../backend/src/compression/compressible.ts));
+  rtk, headroom and the context-budget pass share this guard, and an item-level
+  cache breakpoint skips the whole item.
+  The protected recent tail treats tool results as user-side turns and keeps
+  tool-call/result groups on the same side of the boundary.
+- Caveman appends and never reorders the existing prefix.
+- Headroom projects only the compressible head into a read-only Chat view
+  (`buildHeadroomProjection` in
+  [`compression/index.ts`](../../backend/src/compression/index.ts)). Only plain
+  user/assistant/tool-result text without cache, signature, annotations,
+  logprobs, error status or non-text parts is writable; instructions and
+  system/developer items are projected for context but never rewritten, and
+  opaque state, cache markers, tool metadata and multimodal parts stay
+  byte-identical on the canonical candidate. Non-Chat items (`item_reference`,
+  extension, compaction) are never sent to the sidecar, and opaque context
+  disables the headroom pass.
+- Headroom forwards `sessionId` in session mode so older turns replay
+  byte-identically; the key uses a stable conversation-root epoch (not the
+  per-turn request digest) and is hashed from tenant/session/scope/config
+  inputs. Any sidecar error/timeout/malformed reply fails open leaving request
+  bytes unchanged.
+- Lossy tool summaries are explicitly marked.
+- Compression outcomes are observable: `trace.request.compression` records RTK
+  bytes/rewrite kinds, headroom token reduction and session-prefix replay,
+  caveman level, and `headroomSkippedReason` on fail-open; session aggregation
+  sums stage runs, savings and skip reasons so a degraded pass is never hidden
+  behind a successful response
+  (`backend/tests/pipeline/compression-observability.test.ts`).
+
+## 3. Reasoning / thinking chain is not lost and converts
+
+Every reasoning carrier (`thinking` blocks, reasoning items, reasoning summaries,
+`reasoning_content`, signatures / encrypted content) maps across surfaces and
+round-trips. An item with no faithful target is refused, never silently dropped,
+and signed reasoning replay keeps its refusal rule on the request direction.
+
+## 4. Tool chain is not lost and converts
+
+Tool definitions (`name`, `description`, `parameters`, `strict`), `tool_choice`,
+`parallel_tool_calls`, assistant `tool_calls`, tool results, and streamed
+tool-call deltas (including markup recovery) survive in both directions. Call and
+result ids stay paired end to end; an id or schema the target cannot express is
+refused or explicitly mapped, never silently dropped.
+
+## 5. Streaming lifecycle matches the buffered path
+
+A streamed request stays streamed (never buffered then replayed) and emits the
+same content, reasoning and tool-call deltas, usage and terminal event
+(`finish_reason` / `stop_reason`, error) as the buffered path; stop reasons map
+faithfully, and mid-stream upstream failure is surfaced, never turned into a
+truncated success.
+
+Every error or refusal reaches the client in the CALL surface's own envelope
+(`executionError`) — an upstream status is honored only when it is an integer in
+400–599 (otherwise the surface's server-error status: 500, or 502
+`upstream_error` on Responses), and `IrUnsupportedError` maps to
+`unsupported_parameter`. Once a stream has committed bytes, a failure is delivered
+in-stream — never as a JSON error body and never followed by `[DONE]`.
+
+## Prompt-integrity details
+
+Two request-shape clauses refine the prompt-integrity bullets in
+[`AGENTS.md`](../../AGENTS.md):
+
+- Generation controls (`max_tokens` / `max_completion_tokens`, `stop`,
+  `temperature`, `top_p`, effort / thinking budget per
+  [`ir/generation-limit.ts`](../../backend/src/ir/generation-limit.ts)) map
+  faithfully or are refused.
+- Multimodal content parts (text, image, audio, document, inline data URLs,
+  citations) survive in order with their types; a part the target cannot carry is
+  refused, never dropped, and base64/media offload uses the ONE table in
+  [`ir/media.ts`](../../backend/src/ir/media.ts).
+
+## Server-side state mapping
+
+When a protocol pair cannot preserve one of the gates statically, server-side
+state mapping (in-memory cache backed by disk persistence, surviving restart) may
+carry facts that have no wire slot — tool-definition identity, tool-call / result
+id pairings, reasoning signatures / ids (issuer-tagged, see
+[`ir/signature-issuer.ts`](../../backend/src/ir/signature-issuer.ts)),
+cache-breakpoint positions, compression metadata.
+
+Current homes are:
+
+- the Responses conversation tree
+  ([`session/resp-store.ts`](../../backend/src/session/resp-store.ts) — canonical
+  input/output nodes, versioned `v` field, bounded node count / age / bytes,
+  pinned live chains, fail-open recovery log);
+- the session snapshot store
+  ([`snapshot/store.ts`](../../backend/src/snapshot/store.ts) — append-only JSONL
+  per session under `<env>/snapshots/`, content-addressed media via
+  [`ir/media.ts`](../../backend/src/ir/media.ts), retention + total-byte caps,
+  fail-open writes);
+- the native-chain snapshot store
+  ([`native-chain/store.ts`](../../backend/src/native-chain/store.ts) — bounded
+  per-principal/session/scope protocol-native upstream chain snapshots under
+  `<env>/data/native-chain/`, restoring opaque reasoning, encrypted content and
+  tool-call signatures at lossy cross-protocol boundaries through deterministic
+  visible-chain alignment; fail-closed alignment, fail-open storage, LRU + TTL +
+  byte caps, cascade-deleted with the session; ADR-0062).
+
+Small durable ledgers follow the KV layers of
+[ADR-0061](../adr/0061-kv-state-store-layers.md) (`utils/atomic-write.ts`
+`renameWithRetry` / `writeFileAtomic`, `kv/json-store.ts`).
+
+It is a bridge, never a substitute for the wire contract:
+
+- a per-session store keys by the gateway session id through the ONE sanitizer
+  (`sessionFileName` in
+  [`utils/session-file.ts`](../../backend/src/utils/session-file.ts)); never a
+  second naming scheme. The Responses chain log is one shared append log
+  (`<env>/data/responses-chain.jsonl`) keyed by response node id, with
+  `sessionId` carried on each node;
+- versioned schema stamped on the data (never a root rename), append-only or
+  tmp+rename so a crash cannot corrupt committed records, and a missing/corrupt
+  record loads as a miss — never a crash on the hot path;
+- bounded (TTL / age + node / byte caps or FIFO caps), and never stores
+  credential material;
+- deterministic: the same inputs derive the same mapping, so a replay after
+  restart produces the same prompt bytes — it never rewrites the prefix it exists
+  to preserve.
+
+## Observability
+
+Every fold, refusal and drop a gate allows is recorded on the trace with its code
+(e.g. `droppedCacheMarkers`, `foldMidConversationSystem`, the
+`ThinkingBudgetAdjustment` report) so a breach is measurable, never invisible.
+
+## Regression surface per gate
+
+- **Cache**:
+  [`cache-integrity.test.ts`](../../backend/tests/ir/cache-integrity.test.ts),
+  [`cache-dropped.test.ts`](../../backend/tests/ir/cache-dropped.test.ts),
+  [`responses-cache.test.ts`](../../backend/tests/ir/responses-cache.test.ts)
+- **Compression**:
+  [`compression-integrity.test.ts`](../../backend/tests/ir/compression-integrity.test.ts)
+ - **Reasoning**:
+  [`signature-issuer.test.ts`](../../backend/tests/ir/signature-issuer.test.ts),
+  [`native-chain.test.ts`](../../backend/tests/native-chain/native-chain.test.ts),
+  [`native-chain-store.test.ts`](../../backend/tests/native-chain/native-chain-store.test.ts),
+  [`native-chain-e2e.test.ts`](../../backend/tests/pipeline/native-chain-e2e.test.ts),
+  [`ir-gates.test.ts`](../../backend/tests/ir/ir-gates.test.ts)
+- **Tool chain**:
+  [`provider-tools.test.ts`](../../backend/tests/providers/provider-tools.test.ts),
+  [`tool-identity.test.ts`](../../backend/tests/ir/tool-identity.test.ts),
+  [`ir-conformance.test.ts`](../../backend/tests/ir/ir-conformance.test.ts)
+- **Streaming**:
+  [`streaming-end-to-end.test.ts`](../../backend/tests/surfaces/streaming-end-to-end.test.ts),
+  [`streaming-relay.test.ts`](../../backend/tests/surfaces/streaming-relay.test.ts)
+- **Envelopes and placement**:
+  [`surface-contract.test.ts`](../../backend/tests/surfaces/surface-contract.test.ts),
+  [`system-placement.test.ts`](../../backend/tests/ir/system-placement.test.ts),
+  [`generation-limit.test.ts`](../../backend/tests/ir/generation-limit.test.ts),
+  [`portable-chat-compat.test.ts`](../../backend/tests/ir/portable-chat-compat.test.ts),
+  [`chat-compat.test.ts`](../../backend/tests/ir/chat-compat.test.ts)
+
+## Before touching protocol conversion
+
+Before touching protocol conversion, the canonical IR (`backend/src/ir/`), surface↔wire adapters, streaming event lifecycle, or tool-call markup recovery — query ADR-0033 (vendor-neutral canonical IR), ADR-0034 (scoped DeepSeek-v4 / opencode zen markup recovery), `docs/design/protocol-matrix.md`, and this document's acceptance gates. Portable Chat projection is owned by `ir/portable-chat-compat.ts` (`degradePortableChatRequest` — folds a reasoning item's `summary[]` into `text`, drops Responses-only output-shaping controls, degrades non-function tools — applied by the executors, the compressor, the plugin Chat bridge and the dial-wire second chance `admitsAfterPortableProjection`), and the output-direction fold `foldReasoningSummaryResponse` / `foldReasoningSummaryEvent` runs at the chat and Anthropic surfaces before signed-item stripping (ADR-0033 amendment). The strict gate (`capabilities.ts` / `validate.ts`) is never widened, and signed reasoning replay stays a refusal on the request direction. 

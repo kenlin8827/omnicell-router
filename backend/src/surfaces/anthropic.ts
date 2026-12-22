@@ -5,6 +5,8 @@ import {
   canonicalToAnthropicResponse,
 } from '../ir/adapters/anthropic-messages.js';
 import { canonicalResponseToEvents } from '../ir/stream.js';
+import { foldReasoningSummaryEvent, foldReasoningSummaryResponse } from '../ir/portable-chat-compat.js';
+import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
@@ -38,14 +40,29 @@ export const anthropicSurface: ChatSurface = {
   },
 
   encodeJson(result: ExecutionResult): unknown {
-    return canonicalToAnthropicResponse(result.response!, result.modelUsed);
+    // Output-direction portable projection (ADR-0033 amendment): a reasoning
+    // summary is folded into the reasoning text (the only slot anthropic
+    // renders as `thinking`), never dropped and never a 500.
+    const folded = foldReasoningSummaryResponse(result.response!).response;
+    const response = stripForeignSignatureResponse(
+      folded, 'anthropic-messages', { dropOpaqueReasoning: true },
+    ).response;
+    return canonicalToAnthropicResponse(response, result.modelUsed);
   },
 
   encodeStream(result: ExecutionResult): string[] {
     const encoder = new AnthropicMessagesEventEncoder();
     const frames: string[] = [];
-    for (const event of canonicalResponseToEvents(result.response!)) {
-      for (const payload of encoder.encode(event, result.modelUsed, result.response)) frames.push(sse(payload));
+    const folded = foldReasoningSummaryResponse(result.response!).response;
+    const response = stripForeignSignatureResponse(
+      folded, 'anthropic-messages', { dropOpaqueReasoning: true },
+    ).response;
+    for (const raw of canonicalResponseToEvents(response)) {
+      const event = foldReasoningSummaryEvent(raw);
+      if (event === null) continue;
+      const safe = stripForeignSignatureEvent(event, 'anthropic-messages', { dropOpaqueReasoning: true });
+      if (safe === null) continue;
+      for (const payload of encoder.encode(safe, result.modelUsed, response)) frames.push(sse(payload));
     }
     // Mirror chat: buffered SSE (no relay) never calls streamEnd, so the
     // trailing observation comment has to ride encodeStream itself.
@@ -56,7 +73,11 @@ export const anthropicSurface: ChatSurface = {
   encodeChunk(event: StreamEvent, ctx: ChatChunkContext): string | null {
     const state = ctx.state as AnthropicSurfaceState | undefined;
     if (!state) return null;
-    const payloads = state.encoder.encode(event, ctx.model);
+    const folded = foldReasoningSummaryEvent(event);
+    if (folded === null) return null;
+    const safe = stripForeignSignatureEvent(folded, 'anthropic-messages', { dropOpaqueReasoning: true });
+    if (safe === null) return null;
+    const payloads = state.encoder.encode(safe, ctx.model);
     return payloads.length ? payloads.map(sse).join('') : null;
   },
 
@@ -73,7 +94,16 @@ export const anthropicSurface: ChatSurface = {
         : response.status === 'incomplete'
           ? { type: 'response.incomplete', reason: response.reason }
           : { type: 'response.completed' };
-      for (const payload of encoder.encode(event, result.modelUsed, response)) frames.push(sse(payload));
+      const folded = stripForeignSignatureResponse(
+        foldReasoningSummaryResponse(response).response,
+        'anthropic-messages',
+        { dropOpaqueReasoning: true },
+      ).response;
+      for (const payload of encoder.encode(
+        event,
+        result.modelUsed,
+        folded,
+      )) frames.push(sse(payload));
     }
     // The comment follows the protocol terminator (message_stop or error).
     frames.push(buildChatOcrSummaryFrame(result));

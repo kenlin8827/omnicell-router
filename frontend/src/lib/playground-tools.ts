@@ -23,7 +23,7 @@
  * of the paths worth testing.
  */
 
-/** JSON Schema subset the three wires all accept for `parameters`. Kept loose
+/** JSON Schema subset the four wires all accept for `parameters`. Kept loose
  *  on purpose — this is a description of an object schema, not a validator. */
 export interface ToolParameters {
   type: 'object';

@@ -42,6 +42,7 @@ function registry(models: ModelRegistration[], combos: unknown[] = []) {
     getAllModels: () => models,
     getVariantExposures: () => [],
     getCombos: () => combos,
+    getModel: (id: string) => models.find((m) => m.id === id),
     getCandidateModelsForTier: (tier: string) =>
       tier === 'pro' ? models.filter((m) => m.tier === 'pro') : [],
   } as unknown as ProviderRegistry;
@@ -76,6 +77,19 @@ describe('gateway catalog capabilities', () => {
     // No declared ladder and no modalities: no vision, no effort control —
     // and the context limit still comes from the catalog.
     expect(caps?.['p/text-only']).toEqual({ contextWindow: 200_000 });
+  });
+
+  it('publishes the registration output cap ahead of the catalog limit and rebuilds when it changes', async () => {
+    const m = model({ id: 'p/m', tier: 'pro', maxOutputTokens: 65_536 });
+    const reg = registry([m]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.maxOutputTokens).toBe(65_536);
+    expect(proj.get().capabilities?.pro?.maxOutputTokens).toBe(65_536);
+    m.maxOutputTokens = 32_768;
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.maxOutputTokens).toBe(32_768);
+    expect(proj.get().capabilities?.pro?.maxOutputTokens).toBe(32_768);
   });
 
   it('never offers `none` for an always-think model (ADR-0035)', async () => {

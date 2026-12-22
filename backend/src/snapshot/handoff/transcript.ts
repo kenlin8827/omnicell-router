@@ -120,9 +120,13 @@ function messageFromItem(item: InputItem | OutputItem, resolve: MediaResolver, m
     case 'reasoning': {
       const text = item.text ?? (item.summary ?? []).join('\n');
       if (!text) return null;
+      // The handoff transcript is Anthropic-shaped (`thinking`), so only an
+      // Anthropic-minted signature is legal in `thinkingSignature`; another
+      // vendor's bytes would be refused by the client that reads this back.
+      const signature = item.issuer === undefined || item.issuer === 'anthropic' ? item.signature : undefined;
       return {
         role: 'assistant',
-        content: [{ type: 'thinking', thinking: text, ...(item.signature ? { thinkingSignature: item.signature } : {}) }],
+        content: [{ type: 'thinking', thinking: text, ...(signature ? { thinkingSignature: signature } : {}) }],
         ts: 0,
       };
     }

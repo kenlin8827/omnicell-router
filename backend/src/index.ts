@@ -570,6 +570,9 @@ async function main() {
     // flush the last window so a controlled restart doesn't strand an in-flight
     // tool loop one boundary short of re-anchoring. Synchronous, self-contained.
     orchestrator.getSessionManager().flushPersist();
+    // Native-chain snapshots are persisted off the hot path; drain queued
+    // writes before exit so a graceful restart does not lose the last turn.
+    await orchestrator.getNativeChainStore().close();
     // Quota: stop the scheduler, then flush pending snapshot writes
     // (the store debounces; a graceful exit should not lose the last cycles).
     getQuotaProber()?.stop();
@@ -618,6 +621,7 @@ async function main() {
   process.on('exit', () => {
     breakerStore.flush();
     orchestrator.getSessionManager().flushPersist();
+    orchestrator.getNativeChainStore().flushSync();
     // Access-log rows are batched off the request path; the exit handler is
     // the last synchronous chance to land the tail of the queue.
     flushProxyAccessLogPersistenceSync();

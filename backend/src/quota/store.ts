@@ -1,12 +1,10 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   CredentialPaths,
   resolveDefaultPaths,
   quotaSnapshotsFile,
 } from '../opencode/credentials/paths.js';
 import type { QuotaBadgeState, QuotaSnapshot, QuotaProbeFailure, LastProbeCapture } from './types.js';
-import { renameWithRetry } from '../utils/atomic-write.js';
+import { JsonStore } from '../kv/json-store.js';
 
 /**
  * The (provider × keyHashPrefix) quota snapshot store.
@@ -16,11 +14,13 @@ import { renameWithRetry } from '../utils/atomic-write.js';
  * state root like the SUSPECT/DISABLED flags: an
  * credential's quota history belongs to the credential, not to a book-set.
  *
- * Persistence: atomic temp+rename 0600 with a debounce (the prober writes in
- * bursts; the file is a cold-boot badge seed, not a hot ledger). Load-once:
- * a missing or malformed file starts empty and the first write preserves an
- * unparseable original aside (`.corrupt.<ts>`), same discipline as every
- * other durable state in this repo.
+ * Persistence goes through the shared L1 document store (ADR-0061): atomic
+ * temp+rename 0600 with a 300 ms debounce (the prober writes in bursts; the
+ * file is a cold-boot badge seed, not a hot ledger). Load-once: a missing or
+ * malformed file starts empty and the first write preserves an unparseable
+ * original aside (`.corrupt.<ts>`), same discipline as every other durable
+ * state in this repo. No TTL here — staleness is read from the payload off
+ * `verifiedAt`, never by the store expiring a key.
  */
 
 export function quotaPairId(providerId: string, keyHashPrefix: string): string {
@@ -42,27 +42,29 @@ export interface QuotaStoreDeps {
 }
 
 export class QuotaSnapshotStore {
-  private readonly paths: CredentialPaths | undefined;
   private readonly nowFn: () => number;
+  private readonly doc: JsonStore;
   private loaded = false;
-  private resolvedFile: string | undefined;
   private snapshots = new Map<string, QuotaSnapshot>();
   /** Why the last attempt produced nothing — kept OUTSIDE the snapshot so a
    *  pair that never succeeded still carries its verdict (a snapshot is a
    *  value; a failure is not a value with windows). */
   private failures = new Map<string, QuotaProbeFailure>();
-  private preserveCorrupt = false;
-  private saveTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(deps: QuotaStoreDeps = {}) {
-    this.paths = deps.paths;
     this.nowFn = deps.now ?? Date.now;
+    this.doc = new JsonStore({
+      // Lazy: the OCR_HOME root is resolved at first touch, not at import.
+      filePath: () => quotaSnapshotsFile(deps.paths ?? resolveDefaultPaths()),
+      now: this.nowFn,
+      debounceMs: 300,
+      logTag: '[quota]',
+    });
   }
 
   /** Where snapshots live — log/diagnostic surface, never a secret. */
   public get filePath(): string {
-    if (!this.resolvedFile) this.resolvedFile = quotaSnapshotsFile(this.paths ?? resolveDefaultPaths());
-    return this.resolvedFile;
+    return this.doc.filePath;
   }
 
   // ─── Last-probe raw capture (memory-only side table) ──────────────────────
@@ -85,28 +87,14 @@ export class QuotaSnapshotStore {
   private ensureLoaded(): void {
     if (this.loaded) return;
     this.loaded = true;
-    let raw: string;
-    try {
-      raw = fs.readFileSync(this.filePath, 'utf8');
-    } catch {
-      return; // absent/unreadable -> no snapshots
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (e) {
-      this.preserveCorrupt = true;
-      console.warn(
-        `[quota] ${this.filePath} is unparseable, starting empty: ${e instanceof Error ? e.message : String(e)}`
-      );
-      return;
-    }
-    const file = parsed as Partial<QuotaFile>;
-    if (file.version !== 1 || !file.snapshots || typeof file.snapshots !== 'object') {
-      this.preserveCorrupt = true;
-      console.warn(`[quota] ${this.filePath} has an unexpected shape, starting empty`);
-      return;
-    }
+    const outcome = this.doc.load((parsed) => {
+      const file = parsed as Partial<QuotaFile> | null | undefined;
+      if (typeof file !== 'object' || file === null) return null;
+      if (file.version !== 1 || !file.snapshots || typeof file.snapshots !== 'object') return null;
+      return file as QuotaFile;
+    });
+    if (outcome.status !== 'ok') return;
+    const file = outcome.value;
     for (const [id, snap] of Object.entries(file.snapshots)) {
       if (
         snap &&
@@ -228,46 +216,16 @@ export class QuotaSnapshotStore {
   // ─── Persistence ──────────────────────────────────────────────────────────
 
   private scheduleSave(): void {
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = undefined;
-      this.saveNow();
-    }, 300);
-    this.saveTimer.unref?.();
+    this.doc.requestSave(() => ({
+      version: 1,
+      snapshots: Object.fromEntries(this.snapshots),
+      ...(this.failures.size > 0 ? { failures: Object.fromEntries(this.failures) } : {}),
+    } satisfies QuotaFile));
   }
 
   /** Force the pending write (boot shutdown + tests). */
   public flush(): void {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = undefined;
-    }
-    this.saveNow();
-  }
-
-  private saveNow(): void {
-    const file = this.filePath;
-    try {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      if (this.preserveCorrupt) {
-        this.preserveCorrupt = false;
-        try {
-          fs.copyFileSync(file, `${file}.corrupt.${Date.now()}`);
-        } catch {
-          // best effort
-        }
-      }
-      const payload: QuotaFile = {
-        version: 1,
-        snapshots: Object.fromEntries(this.snapshots),
-        ...(this.failures.size > 0 ? { failures: Object.fromEntries(this.failures) } : {}),
-      };
-      const tmp = `${file}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { mode: 0o600 });
-      renameWithRetry(tmp, file);
-    } catch (err: any) {
-      console.warn(`[quota] snapshot save failed: ${err?.message ?? err}`);
-    }
+    this.doc.flush();
   }
 }
 

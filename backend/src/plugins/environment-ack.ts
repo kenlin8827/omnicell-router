@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
+import { openJsonStore, type JsonStore } from '../kv/json-store.js';
 
 /**
  * The environment-advisory acknowledgement LEDGER (ADR-0042) — the escape hatch
@@ -53,21 +54,35 @@ function sanitize(raw: unknown): EnvironmentAckBook {
 }
 
 export function readEnvironmentAcks(file: string): EnvironmentAckBook {
-  try {
-    return sanitize(JSON.parse(readFileSync(file, 'utf8')) as unknown);
-  } catch {
-    return {};
-  }
+  return readFrom(ackStore(file));
 }
 
-function writeEnvironmentAcks(file: string, book: EnvironmentAckBook): void {
+/**
+ * One handle per turn: the aside armed by a read belongs to the write that
+ * follows it, so a caller that reads then writes must use the same handle.
+ */
+function ackStore(file: string): JsonStore {
+  return openJsonStore({ filePath: file, logTag: '[environment-ack]' });
+}
+
+/** Anything but a JSON object (an array included) is not an ack book. */
+function storedBook(parsed: unknown): EnvironmentAckBook | null {
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as EnvironmentAckBook) : null;
+}
+
+function readFrom(store: JsonStore): EnvironmentAckBook {
+  const outcome = store.load(storedBook);
+  return outcome.status === 'ok' ? sanitize(outcome.value) : {};
+}
+
+function writeEnvironmentAcks(store: JsonStore, file: string, book: EnvironmentAckBook): void {
   // Empty bookkeeping is NO bookkeeping — the same rule `writeDisabled` and
   // `writeRegistrations` follow.
   if (Object.keys(book).length === 0) {
     rmSync(file, { force: true });
     return;
   }
-  writeFileSync(file, JSON.stringify(book, null, 2));
+  store.write(book);
 }
 
 /**
@@ -95,23 +110,25 @@ export function acknowledgeEnvironment(
   version: string,
   codes: readonly string[]
 ): EnvironmentAckBook {
-  const book = readEnvironmentAcks(file);
+  const store = ackStore(file);
+  const book = readFrom(store);
   const previous = book[id];
   const merged = new Set<string>(previous?.version === version ? previous.codes : []);
   for (const code of codes) if (typeof code === 'string' && code !== '') merged.add(code);
   if (merged.size === 0) delete book[id];
   else book[id] = { version, codes: [...merged] };
-  writeEnvironmentAcks(file, book);
+  writeEnvironmentAcks(store, file, book);
   return book;
 }
 
 /** Drop every acknowledgement for one package — the console's "show these
  *  again", and what uninstall does so a reinstall starts clean. */
 export function clearEnvironmentAcks(file: string, id: string): EnvironmentAckBook {
-  const book = readEnvironmentAcks(file);
+  const store = ackStore(file);
+  const book = readFrom(store);
   if (!book[id]) return book;
   delete book[id];
-  writeEnvironmentAcks(file, book);
+  writeEnvironmentAcks(store, file, book);
   return book;
 }
 

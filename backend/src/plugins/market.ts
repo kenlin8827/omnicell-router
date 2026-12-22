@@ -3,6 +3,8 @@ import path from 'node:path';
 import JSON5 from 'json5';
 
 import { safeWriteJson } from '../cli/clients/base.js';
+import { writeFileAtomic } from '../utils/atomic-write.js';
+import { openJsonStore } from '../kv/json-store.js';
 import { compiledSnapshotExe } from '../cli/paths.js';
 import { resolveGithubToken } from '../integrations/github.js';
 import { githubHeaders } from '../harness/common/github.js';
@@ -713,6 +715,25 @@ export function marketSettingsPath(): string {
 }
 
 /**
+ * A handle per operation: `pluginsRoot()` is re-resolved on every call, so a
+ * shared handle would freeze the first root it saw.
+ */
+function marketSettingsStore() {
+  return openJsonStore({
+    filePath: marketSettingsPath,
+    logTag: '[market-settings]',
+    throwOnPersistError: true,
+  });
+}
+
+/** Anything but a JSON object (an array included) is not a settings document. */
+function marketSettingsRecord(parsed: unknown): Record<string, unknown> | null {
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+}
+
+/**
  * The ONE remote registry this gateway pulls: the official list in the OCR
  * gateway's own repository (ADR-0037 §12).
  *
@@ -918,10 +939,7 @@ export async function syncRemoteRegistry(
       }
       const text = outcome.text;
       const target = registryFilePath();
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const tmp = `${target}.tmp.${process.pid}.${now}`;
-      fs.writeFileSync(tmp, text, 'utf8');
-      fs.renameSync(tmp, target);
+      writeFileAtomic(target, text);
       const next: RegistrySyncState = {
         url,
         file: target,
@@ -1027,22 +1045,14 @@ function normalizeSourceRow(raw: unknown): MarketSource | undefined {
  *  absent or unreadable. A corrupt value degrades to the default (never throws):
  *  the market is a read surface and a half-written file must not brick it. */
 export function readMarketSettings(): MarketSettings {
-  try {
-    const raw = JSON.parse(fs.readFileSync(marketSettingsPath(), 'utf8')) as {
-      egress?: unknown;
-      sources?: unknown;
-      /** Opt-OUT of the official registry pull. Absent = ON (the shipped
-       *  default); `false` = this gateway pulls nothing. */
-      registrySync?: unknown;
-      /** RETIRED spelling (§12 shipped with a free-form `registryUrl`). Ignored
-       *  on read: the URL is `OFFICIAL_REGISTRY_URL` now, so an old stored value
-       *  must not keep steering the pull. */
-      registryUrl?: unknown;
-      /** RETIRED spelling (§10 shipped with `discoveryOrgs: string[]`). Folded
-       *  into token-less sources on read so an install that configured the old
-       *  field does not silently lose its scan scope. */
-      discoveryOrgs?: unknown;
-    };
+  const outcome = marketSettingsStore().load(marketSettingsRecord);
+  if (outcome.status !== 'ok') return { ...DEFAULT_MARKET_SETTINGS, sources: [] };
+  {
+    // Retired spellings still honoured on read: `registryUrl` is ignored (the
+    // URL is `OFFICIAL_REGISTRY_URL` now, so an old stored value must not keep
+    // steering the pull) while `discoveryOrgs` folds into token-less sources so
+    // an install that configured the old field keeps its scan scope.
+    const raw = outcome.value;
     const fromSources = Array.isArray(raw?.sources)
       ? raw.sources.map(normalizeSourceRow).filter((v): v is MarketSource => v !== undefined)
       : [];
@@ -1065,8 +1075,6 @@ export function readMarketSettings(): MarketSettings {
       sources,
       registrySync: raw?.registrySync !== false,
     };
-  } catch {
-    return { ...DEFAULT_MARKET_SETTINGS, sources: [] };
   }
 }
 
@@ -1091,9 +1099,10 @@ export function writeMarketSettings(next: {
   // (ON), so a hand-edited `"no"` cannot silently disable the official list.
   const registrySync = next.registrySync === undefined ? current.registrySync : next.registrySync !== false;
   const stored = { egress, sources, registrySync };
-  const file = marketSettingsPath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
+  const store = marketSettingsStore();
+  // Load first so a malformed document is moved aside instead of overwritten.
+  store.load(marketSettingsRecord);
+  store.write(stored);
   return stored;
 }
 

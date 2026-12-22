@@ -205,4 +205,110 @@ describe('TimelineDialog fold sections', () => {
     expect(marker.title).toContain('apply_patch (custom) · web_search (builtin)');
     expect(marker.textContent).toContain('2');
   });
+
+  it('surfaces native-chain aggregates in the session summary and request row', async () => {
+    const nativeSession = session({
+      nativeChain: {
+        requests: 2,
+        initialized: 0,
+        attached: 1,
+        rebased: 1,
+        failed: 0,
+        disabled: 0,
+        restoredItems: 3,
+        droppedNativeItems: 1,
+        committed: 1,
+        cleanupScopes: 1,
+        reasons: [
+          { reason: 'prefix_mismatch', count: 2 },
+          { reason: 'trimmed', count: 1 },
+        ],
+      },
+    });
+    const nativeTrace = {
+      ...trace(),
+      execution: {
+        ...trace().execution,
+        nativeChain: {
+          outcome: 'attached',
+          protocol: 'anthropic-messages',
+          reason: 'prefix_mismatch',
+          restoredItems: 3,
+          droppedNativeItems: 1,
+          committed: true,
+          cleanupScopes: 1,
+        },
+      },
+    } as TraceRecord;
+    getSessionTraces.mockResolvedValue([nativeTrace]);
+    render(
+      <I18nProvider>
+        <ToastProvider>
+          <TimelineDialog session={nativeSession} initialDetailOpen onClose={() => {}} />
+        </ToastProvider>
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(detailFold()).not.toBeNull());
+
+    expect(document.body.textContent).toContain('Native chain');
+    expect(document.body.textContent).toContain('prefix_mismatch ×2 · trimmed');
+
+    fireEvent.click(document.querySelector('button[aria-label="Expand all turns"]')!);
+    const marker = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[aria-label="Native chain"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(marker.title).toContain('Native chain: attached (prefix_mismatch) · restored 3 · dropped 1');
+    expect(marker.title).toContain('Snapshot committed for this response.');
+    expect(marker.title).toContain('Old protocol scopes cleaned: 1');
+    expect(marker.textContent).toContain('3');
+  });
+
+  it('surfaces compression outcomes in the session summary and request row', async () => {
+    const compressionSession = session({
+      compression: {
+        turns: 2,
+        rtkTurns: 1,
+        rtkSavedBytes: 60,
+        headroomTurns: 1,
+        headroomSavedTokens: 8,
+        headroomReplayedTurns: 1,
+        skippedTurns: 1,
+        skippedReasons: [{ reason: 'sidecar unavailable', count: 1 }],
+        cavemanTurns: 1,
+      },
+    });
+    const compressionTrace = {
+      ...trace(),
+      request: {
+        compression: {
+          rtk: { bytesBefore: 100, bytesAfter: 40, hits: 1, kinds: ['git-status'] },
+          headroomSkippedReason: 'sidecar unavailable',
+        },
+      },
+    } as TraceRecord;
+    getSessionTraces.mockResolvedValue([compressionTrace]);
+    render(
+      <I18nProvider>
+        <ToastProvider>
+          <TimelineDialog session={compressionSession} initialDetailOpen onClose={() => {}} />
+        </ToastProvider>
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(detailFold()).not.toBeNull());
+
+    expect(document.body.textContent).toContain('Compression');
+    expect(document.body.textContent).toContain('sidecar unavailable');
+
+    fireEvent.click(document.querySelector('button[aria-label="Expand all turns"]')!);
+    const marker = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[aria-label="Compression"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(marker.title).toContain('RTK saved 60 B (git-status)');
+    expect(marker.title).toContain('Headroom skipped: sidecar unavailable');
+    expect(marker.textContent).toContain('2');
+  });
 });

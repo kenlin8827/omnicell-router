@@ -72,6 +72,10 @@ export interface ProtocolCapabilities {
   midConversationSystem: boolean;
   textVerbosity: boolean;
   toolStrict: boolean;
+  /** `text.format.strict` on a json_schema response format. */
+  responseFormatStrict: boolean;
+  /** Replayable opaque signature on a tool call (Gemini `thoughtSignature`). */
+  toolCallSignature: boolean;
   parallelToolCalls: boolean;
   allowedToolChoice: boolean;
   cache: Readonly<Partial<Record<CacheKind, true>>>;
@@ -125,6 +129,8 @@ const OPENAI_CHAT: ProtocolCapabilities = {
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: false,
   toolStrict: true,
+  responseFormatStrict: true,
+  toolCallSignature: false,
   parallelToolCalls: true,
   allowedToolChoice: false,
   // Chat adapters can carry Anthropic/Responses cache extensions explicitly;
@@ -167,6 +173,8 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: true,
   toolStrict: true,
+  responseFormatStrict: true,
+  toolCallSignature: false,
   parallelToolCalls: true,
   allowedToolChoice: true,
   // `item_breakpoint` is true because an item-level marker IS expressible: it rides the
@@ -212,6 +220,8 @@ const ANTHROPIC: ProtocolCapabilities = {
   responseFormat: { json_schema: true },
   textVerbosity: false,
   toolStrict: true,
+  responseFormatStrict: true,
+  toolCallSignature: false,
   parallelToolCalls: true,
   allowedToolChoice: false,
   // Anthropic renders the system-prompt marker natively (`system[].cache_control`),
@@ -247,8 +257,10 @@ const GOOGLE: ProtocolCapabilities = {
   responseFormat: { json_object: true, json_schema: true },
   textVerbosity: false,
   toolStrict: false,
+  responseFormatStrict: false,
+  toolCallSignature: true,
   parallelToolCalls: false,
-  allowedToolChoice: false,
+  allowedToolChoice: true,
   // Gemini has no request-level marker field at all; it caches the longest stable
   // prefix implicitly and reports the hits as `cachedContentTokenCount`, which the
   // usage mapping already forwards (AGENTS.md cache-integrity gate). Every marker

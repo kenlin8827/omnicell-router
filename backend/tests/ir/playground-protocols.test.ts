@@ -26,6 +26,11 @@ import {
   type WireUsage,
 } from '../../../frontend/src/lib/playground-protocols';
 import { anthropicRequestToIR } from '../../src/ir/adapters/anthropic-messages';
+import {
+  GoogleGeminiEventEncoder,
+  canonicalToGoogleResponseObject,
+  googleRequestToIR,
+} from '../../src/ir/adapters/google-gemini-compat';
 import { chatRequestToIR } from '../../src/ir/adapters/openai-chat';
 import { responsesRequestToIR } from '../../src/ir/adapters/openai-responses';
 import { assertCanonicalRequestSupported } from '../../src/ir/validate';
@@ -34,12 +39,13 @@ import type { CanonicalRequest, ContentPart } from '../../src/ir/types';
 import { responseIR } from '../helpers/ir';
 
 /**
- * The playground console speaks the three chat-shaped wires through ONE adapter
+ * The playground console speaks the four chat-shaped wires through ONE adapter
  * table (`frontend/src/lib/playground-protocols.ts`) — the page itself never
  * spells a wire field. Nothing in the typechecker links that table to the
  * backend converters, so this file is the link: it drives the REAL encoders
- * (`AnthropicMessagesEventEncoder`, `OpenAIResponsesEventEncoder`, `formatChatChunkForClient`)
- * and asserts the console can decode what the gateway actually emits.
+ * (`AnthropicMessagesEventEncoder`, `OpenAIResponsesEventEncoder`,
+ * `GoogleGeminiEventEncoder`, `formatChatChunkForClient`) and asserts the
+ * console can decode what the gateway actually emits.
  *
  * Two failure modes it exists to catch:
  *  - a request field the console spells itself (e.g. sending `max_tokens` to
@@ -84,9 +90,23 @@ function decodeAny(payload: string): WireFrame | null {
 }
 
 describe('playground wire adapters — request bodies', () => {
-  it('registers exactly the three chat-shaped surfaces, in backend table order', () => {
-    expect(CHAT_PROTOCOLS.map((p) => p.id)).toEqual(['openai-chat', 'openai-responses', 'anthropic-messages']);
-    expect(CHAT_PROTOCOLS.map((p) => p.path)).toEqual(['/v1/chat/completions', '/v1/responses', '/v1/messages']);
+  it('registers exactly the four chat-shaped surfaces, in page tab order', () => {
+    expect(CHAT_PROTOCOLS.map((p) => p.id)).toEqual([
+      'openai-chat',
+      'openai-responses',
+      'anthropic-messages',
+      'google-gemini',
+    ]);
+    expect(CHAT_PROTOCOLS.map((p) => p.pathFor('gateway-model', false))).toEqual([
+      '/v1/chat/completions',
+      '/v1/responses',
+      '/v1/messages',
+      '/v1beta/models/gateway-model:generateContent',
+    ]);
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].pathFor('gemini-2.5-pro', true))
+      .toBe('/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse');
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].pathFor('', false))
+      .toBe('/v1beta/models/auto:generateContent');
   });
 
   it('chat keeps the system prompt as the first message and asks for the usage frame', () => {
@@ -122,24 +142,45 @@ describe('playground wire adapters — request bodies', () => {
     expect(body.messages).toBeUndefined();
   });
 
+  it('gemini maps system to systemInstruction, the cap into generationConfig, and effort into thinkingConfig', () => {
+    const body = CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(MESSAGES, 'be terse', PARAMS);
+    expect(body.systemInstruction).toEqual({ parts: [{ text: 'be terse' }] });
+    expect(body.contents).toEqual([
+      { role: 'model', parts: [{ text: 'earlier answer' }] },
+      { role: 'user', parts: [{ text: 'hello' }] },
+    ]);
+    expect(body.generationConfig).toEqual({
+      temperature: 0.2,
+      maxOutputTokens: 512,
+      thinkingConfig: { thinkingLevel: 'high' },
+    });
+    expect(body.stream).toBeUndefined();
+    expect(body.messages).toBeUndefined();
+  });
+
   it('omits the system slot and the unused params when the operator left them empty', () => {
     const bare = { model: 'auto', stream: false };
     for (const protocol of CHAT_PROTOCOLS) {
       const body = protocol.buildBody(MESSAGES, '', bare);
       expect(body.system).toBeUndefined();
       expect(body.instructions).toBeUndefined();
+      expect(body.systemInstruction).toBeUndefined();
       expect(body.messages === undefined || !JSON.stringify(body.messages).includes('system')).toBe(true);
       expect(body.stream).toBeUndefined();
       expect(body.stream_options).toBeUndefined();
       expect(body.temperature).toBeUndefined();
+      expect(body.generationConfig).toBeUndefined();
     }
   });
 
   it('narrows an unknown stored protocol instead of trusting it', () => {
     expect(asChatProtocolId('openai-responses')).toBe('openai-responses');
     expect(asChatProtocolId('anthropic-messages')).toBe('anthropic-messages');
+    expect(asChatProtocolId('google-gemini')).toBe('google-gemini');
     expect(asChatProtocolId('responses')).toBe('openai-responses');
     expect(asChatProtocolId('anthropic')).toBe('anthropic-messages');
+    expect(asChatProtocolId('google')).toBe('google-gemini');
+    expect(asChatProtocolId('gemini')).toBe('google-gemini');
     expect(asChatProtocolId('systemone')).toBe('openai-chat');
     expect(asChatProtocolId(undefined)).toBe('openai-chat');
     expect(asChatProtocolId(42)).toBe('openai-chat');
@@ -170,6 +211,30 @@ describe('playground wire adapters — non-streaming answers', () => {
     const answer = CHAT_PROTOCOL_BY_ID['openai-responses'].decodeJson(wire);
     expect(answer.content).toBe('hi');
     expect(answer.usage).toEqual({ prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, cached_tokens: 4 });
+  });
+
+  it('decodes the gemini JSON body the gateway emits', () => {
+    const wire = canonicalToGoogleResponseObject(
+      responseIR('hola', { usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 60 } }),
+      'gateway-model',
+    ) as Record<string, unknown>;
+    wire.candidates = [{
+      index: 0,
+      content: {
+        role: 'model',
+        parts: [
+          { text: 'thinking', thought: true },
+          { text: 'hola' },
+          { functionCall: { name: 'read', args: { path: 'a' } } },
+        ],
+      },
+      finishReason: 'STOP',
+    }];
+    const answer = CHAT_PROTOCOL_BY_ID['google-gemini'].decodeJson(wire);
+    expect(answer.content).toBe('hola');
+    expect(answer.reasoning).toBe('thinking');
+    expect(answer.toolCalls).toEqual([{ id: 'gemini_call_0', name: 'read', arguments: '{"path":"a"}' }]);
+    expect(answer.usage).toEqual({ prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cached_tokens: 60 });
   });
 
   it('decodes a chat completion whose cache carrier sits in prompt_tokens_details', () => {
@@ -274,6 +339,47 @@ describe('playground wire adapters — streaming frames', () => {
     expect(folded.usage).toEqual({ prompt_tokens: 5, completion_tokens: 2, total_tokens: 7, cached_tokens: undefined });
   });
 
+  it('folds a gemini turn the gateway encoder produces', () => {
+    active = 'google-gemini';
+    const final = responseIR('hello world', {
+      usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 60 },
+    });
+    const enc = new GoogleGeminiEventEncoder();
+    const payloads = [
+      ...enc.encode({ type: 'response.created' } as StreamEvent, 'gateway-model', final),
+      ...enc.encode(
+        {
+          type: 'response.output_item.added',
+          index: 0,
+          item: { type: 'message', id: 'm1', role: 'assistant', content: [] },
+        } as StreamEvent,
+        'gateway-model',
+        final,
+      ),
+      ...enc.encode(
+        { type: 'response.content_part.added', index: 0, partIndex: 0, part: { type: 'text', text: '' } } as StreamEvent,
+        'gateway-model',
+        final,
+      ),
+      ...enc.encode(
+        { type: 'response.output_text.delta', index: 0, partIndex: 0, text: 'hello ' } as StreamEvent,
+        'gateway-model',
+        final,
+      ),
+      ...enc.encode(
+        { type: 'response.output_text.delta', index: 0, partIndex: 0, text: 'world' } as StreamEvent,
+        'gateway-model',
+        final,
+      ),
+      ...enc.encode({ type: 'response.completed' } as StreamEvent, 'gateway-model', final),
+    ];
+    const frames = payloads.map((p) => `data: ${JSON.stringify(p)}\n\n`);
+    const folded = foldFrames(frames);
+    expect(folded.content).toBe('hello world');
+    expect(folded.error).toBeUndefined();
+    expect(folded.usage).toEqual({ prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, cached_tokens: 60 });
+  });
+
   it('surfaces a protocol failure frame instead of an empty bubble', () => {
     active = 'anthropic-messages';
     expect(CHAT_PROTOCOL_BY_ID['anthropic-messages'].decodeFrame({ type: 'error', error: { message: 'boom' } })).toEqual({
@@ -286,6 +392,10 @@ describe('playground wire adapters — streaming frames', () => {
         response: { status: 'failed', error: { message: 'upstream died' } },
       }),
     ).toEqual({ error: 'upstream died' });
+    active = 'google-gemini';
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].decodeFrame({ error: { message: 'quota' } })).toEqual({
+      error: 'quota',
+    });
   });
 
   it('ignores frames that carry nothing the transcript renders', () => {
@@ -349,6 +459,14 @@ describe('playground wire adapters — image attachments', () => {
       { type: 'input_text', text: 'what is this' },
       { type: 'input_image', image_url: `data:image/png;base64,${PNG}` },
     ]);
+
+    const geminiBody = CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody([message], '', params) as {
+      contents: { parts: Record<string, unknown>[] }[];
+    };
+    expect(geminiBody.contents[0].parts).toEqual([
+      { text: 'what is this' },
+      { inlineData: { mimeType: 'image/png', data: PNG } },
+    ]);
   });
 
   it('keeps a plain string when the turn carries no image', () => {
@@ -381,6 +499,12 @@ describe('playground wire adapters — image attachments', () => {
     expect(anthropicBody.messages[0].content).toEqual([
       { type: 'image', source: { type: 'url', url: 'https://example.test/a.png' } },
     ]);
+    const geminiBody = CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody([message], '', params) as {
+      contents: { parts: Record<string, unknown>[] }[];
+    };
+    expect(geminiBody.contents[0].parts).toEqual([
+      { fileData: { fileUri: 'https://example.test/a.png', mimeType: 'image/*' } },
+    ]);
   });
 
   // The real contract: the gateway's OWN inbound parser must accept what the
@@ -403,6 +527,12 @@ describe('playground wire adapters — image attachments', () => {
       responsesRequestToIR(CHAT_PROTOCOL_BY_ID['openai-responses'].buildBody([message], '', params) as never)
     );
     expect(fromResponses[0].source).toEqual({ kind: 'base64', mediaType: 'image/png', data: PNG });
+
+    const fromGemini = imagePartsOf(
+      googleRequestToIR(CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody([message], '', params) as never)
+    );
+    expect(fromGemini).toHaveLength(1);
+    expect(fromGemini[0].source).toEqual({ kind: 'base64', mediaType: 'image/png', data: PNG });
   });
 
   it('surfaces the capability gate for every implemented image source', () => {
@@ -411,6 +541,7 @@ describe('playground wire adapters — image attachments', () => {
     expect(() => assertCanonicalRequestSupported(ir, 'openai-chat')).not.toThrow();
     expect(() => assertCanonicalRequestSupported(ir, 'anthropic-messages')).not.toThrow();
     expect(() => assertCanonicalRequestSupported(ir, 'openai-responses')).not.toThrow();
+    expect(() => assertCanonicalRequestSupported(ir, 'google-gemini')).not.toThrow();
   });
 
   it('elides bytes from a displayed or persisted body but keeps the receipt', () => {
@@ -452,7 +583,7 @@ describe('playground wire adapters — tool calls', () => {
     { role: 'user', content: '', toolResults: [{ id: 'call_1', name: 'read', content: '1\timport x' }] },
   ];
 
-  it('spells one tool definition three different ways', () => {
+  it('spells one tool definition four different ways', () => {
     const chat = CHAT_PROTOCOL_BY_ID['openai-chat'].buildBody(MESSAGES, '', params);
     expect(chat.tools).toEqual([
       {
@@ -478,6 +609,19 @@ describe('playground wire adapters — tool calls', () => {
     ]);
     expect(responses.tool_choice).toBe('auto');
     expect(responses.parallel_tool_calls).toBe(true);
+
+    const gemini = CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(MESSAGES, '', params);
+    expect(gemini.tools).toEqual([
+      {
+        functionDeclarations: [
+          { name: 'read', description: 'read a file', parameters: TOOLS[0]!.parameters },
+        ],
+      },
+    ]);
+    expect(gemini.toolConfig).toEqual({ functionCallingConfig: { mode: 'AUTO' } });
+    // No parallel flag exists on this wire, and the page hides the checkbox.
+    expect(gemini.parallel_tool_calls).toBeUndefined();
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].supportsParallelTools).toBe(false);
   });
 
   it('maps tool_choice and parallel_tool_calls onto each wire spelling', () => {
@@ -489,15 +633,24 @@ describe('playground wire adapters — tool calls', () => {
       disable_parallel_tool_use: true,
     });
     expect(CHAT_PROTOCOL_BY_ID['openai-responses'].buildBody(MESSAGES, '', off).parallel_tool_calls).toBe(false);
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(MESSAGES, '', off).toolConfig).toEqual({
+      functionCallingConfig: { mode: 'AUTO' },
+    });
 
     // `required` is a chat/responses string and an anthropic `{type: 'any'}`.
     const required = { ...params, toolChoice: 'required' as const };
     expect(CHAT_PROTOCOL_BY_ID['openai-chat'].buildBody(MESSAGES, '', required).tool_choice).toBe('required');
     expect(CHAT_PROTOCOL_BY_ID['anthropic-messages'].buildBody(MESSAGES, '', required).tool_choice).toEqual({ type: 'any' });
     expect(CHAT_PROTOCOL_BY_ID['openai-responses'].buildBody(MESSAGES, '', required).tool_choice).toBe('required');
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(MESSAGES, '', required).toolConfig).toEqual({
+      functionCallingConfig: { mode: 'ANY' },
+    });
 
     const none = { ...params, toolChoice: 'none' as const };
     expect(CHAT_PROTOCOL_BY_ID['anthropic-messages'].buildBody(MESSAGES, '', none).tool_choice).toEqual({ type: 'none' });
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(MESSAGES, '', none).toolConfig).toEqual({
+      functionCallingConfig: { mode: 'NONE' },
+    });
   });
 
   it('omits the whole tool axis when no tool is checked', () => {
@@ -505,6 +658,7 @@ describe('playground wire adapters — tool calls', () => {
       const body = protocol.buildBody(MESSAGES, '', { model: 'auto', stream: true });
       expect(body.tools).toBeUndefined();
       expect(body.tool_choice).toBeUndefined();
+      expect(body.toolConfig).toBeUndefined();
       expect(body.parallel_tool_calls).toBeUndefined();
     }
   });
@@ -551,6 +705,26 @@ describe('playground wire adapters — tool calls', () => {
       { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{"path":"src/index.ts"}' },
       { type: 'function_call_output', call_id: 'call_1', output: '1\timport x' },
     ]);
+
+    const gemini = CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(ROUND, '', PARAMS) as {
+      contents: Record<string, unknown>[];
+    };
+    // `contents` with model/user roles, object-typed `functionCall.args`, and a
+    // `functionResponse` part keyed by NAME rather than a call id.
+    expect(gemini.contents).toEqual([
+      { role: 'user', parts: [{ text: 'read src/index.ts' }] },
+      {
+        role: 'model',
+        parts: [
+          { text: 'ok' },
+          { functionCall: { name: 'read', args: { path: 'src/index.ts' } } },
+        ],
+      },
+      {
+        role: 'user',
+        parts: [{ functionResponse: { name: 'read', response: { result: '1\timport x' } } }],
+      },
+    ]);
   });
 
   // The real contract: the gateway's OWN inbound parser must undo exactly what
@@ -584,6 +758,13 @@ describe('playground wire adapters — tool calls', () => {
     );
     expect(fromResponses.map((x) => x.kind)).toEqual(['call', 'result']);
     expect(fromResponses[1]).toEqual({ kind: 'result', callId: 'call_1' });
+
+    const fromGemini = kindsOf(
+      googleRequestToIR(CHAT_PROTOCOL_BY_ID['google-gemini'].buildBody(ROUND, '', PARAMS) as never)
+    );
+    expect(fromGemini.map((x) => x.kind)).toEqual(['call', 'result']);
+    expect(fromGemini[0]).toMatchObject({ name: 'read', arguments: '{"path":"src/index.ts"}' });
+    expect(fromGemini[1]).toEqual({ kind: 'result', callId: fromGemini[0]?.callId });
   });
 
   it('assembles streamed arguments from each wire fragment container', () => {
@@ -636,6 +817,29 @@ describe('playground wire adapters — tool calls', () => {
       responsesStream.push(payload);
     }
     expect(responsesStream.calls()).toEqual([{ id: 'call_1', name: 'read', arguments: '{"path":"src/a.ts"}' }]);
+
+    // gemini: whole `functionCall` parts arrive in one frame; the accumulator
+    // appends them in part order and mints local ids.
+    const geminiStream = CHAT_PROTOCOL_BY_ID['google-gemini'].createToolStream();
+    for (const payload of [
+      {
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [
+              { functionCall: { name: 'read', args: { path: 'src/a.ts' } } },
+              { functionCall: { name: 'ls', args: {} } },
+            ],
+          },
+        }],
+      },
+    ]) {
+      geminiStream.push(payload);
+    }
+    expect(geminiStream.calls()).toEqual([
+      { id: 'gemini_call_0', name: 'read', arguments: '{"path":"src/a.ts"}' },
+      { id: 'gemini_call_1', name: 'ls', arguments: '{}' },
+    ]);
   });
 
   it('decodes a buffered answer that carries calls', () => {
@@ -662,6 +866,18 @@ describe('playground wire adapters — tool calls', () => {
       output: [{ type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{"path":"a"}' }],
     });
     expect(responses.toolCalls).toEqual([{ id: 'call_1', name: 'read', arguments: '{"path":"a"}' }]);
+
+    const gemini = CHAT_PROTOCOL_BY_ID['google-gemini'].decodeJson({
+      candidates: [
+        {
+          content: {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read', args: { path: 'a' } } }],
+          },
+        },
+      ],
+    });
+    expect(gemini.toolCalls).toEqual([{ id: 'gemini_call_0', name: 'read', arguments: '{"path":"a"}' }]);
   });
 
   it('keeps a truncated argument payload verbatim and reports it as a tool error', () => {

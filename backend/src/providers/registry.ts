@@ -13,6 +13,7 @@ import { PoolMembership, ReasoningEffort, TierLevel, TIER_RANK, COST_MODE_TIER_C
 import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
+import { clampMaxOutputTokens } from '../ir/generation-limit.js';
 import { createEventAccumulator } from '../ir/stream.js';
 import { createToolMarkupScanner, detectToolMarkupLeak, type ToolMarkupLeak } from './compat/tool-markup-leak.js';
 import { createToolMarkupStreamRecovery, recoverToolMarkupInResponse, toolMarkupRecoveryFor } from './compat/tool-markup-recovery.js';
@@ -1331,6 +1332,11 @@ export class ProviderRegistry {
     /** Client abort signal (client disconnect → cancel upstream). */
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
+    // Final chokepoint for the candidate's declared output cap: every dial —
+    // orchestrator candidates, SystemOne decisions, direct callers — passes
+    // through here, and running it before the SystemOne compaction budget
+    // keeps the reserve derived from the clamped ask.
+    request = clampMaxOutputTokens(request, model.maxOutputTokens).request;
     if (this.mockMode) {
       relay?.onTransport?.('buffered');
       return this.mockExecute(request, model);

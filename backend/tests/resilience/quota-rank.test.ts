@@ -93,12 +93,12 @@ describe('windowClassRank / byWindowClass', () => {
 });
 
 describe('headlineWindow', () => {
-  it('a session window headlines over a TIGHTER weekly', () => {
+  it('a TIGHTER weekly headlines over a full session window', () => {
     const windows = [
       win({ name: 'Weekly', nameCode: 'weekly', remainingPct: 5 }),
       win({ name: 'Session (5h)', nameCode: 'session5h', remainingPct: 90 }),
     ];
-    expect(headlineWindow(windows)?.name).toBe('Session (5h)');
+    expect(headlineWindow(windows)?.name).toBe('Weekly');
   });
 
   it('within one class the scarcest window wins', () => {

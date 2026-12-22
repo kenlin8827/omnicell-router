@@ -6,6 +6,7 @@ import { DATA_URL_RE } from '../media.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
 import { planSystemPlacement, systemPlacementFor } from '../system-placement.js';
 import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
+import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import type {
   Annotation,
   CacheBreakpoint,
@@ -451,6 +452,7 @@ function itemToWire(
   if (item.type === 'item_reference') return { type: 'item_reference', id: item.id };
   if (item.type === 'reasoning') {
     if (item.signature) throw new IrUnsupportedError('reasoning_signature', 'Responses cannot replay a foreign reasoning signature.', PROTOCOL);
+    if (hasForeignSignature(item, PROTOCOL)) throw new IrUnsupportedError('reasoning_signature', foreignSignatureMessage(item, PROTOCOL), PROTOCOL);
     return {
       type: 'reasoning',
       ...(item.id ? { id: item.id } : {}),
@@ -462,6 +464,7 @@ function itemToWire(
   }
   if (item.type === 'tool_call') {
     if (item.signature) throw new IrUnsupportedError('tool_call_signature', 'Responses cannot replay a foreign tool-call signature.', PROTOCOL);
+    if (hasForeignSignature(item, PROTOCOL)) throw new IrUnsupportedError('tool_call_signature', foreignSignatureMessage(item, PROTOCOL), PROTOCOL);
     const custom = item.vendor?.[PROTOCOL]?.itemType === 'custom_tool_call';
     // The item id is OPTIONAL in canonical state while `responsesToolItemId` indexes
     // it, so a call that carries only a correlation id used to die with a TypeError
@@ -816,6 +819,7 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
         ...(summary ? { summary } : {}),
         ...(typeof item.signature === 'string' ? { signature: item.signature } : {}),
         ...(typeof item.encrypted_content === 'string' ? { encrypted: item.encrypted_content } : {}),
+        ...(typeof item.signature === 'string' || typeof item.encrypted_content === 'string' ? { issuer: 'openai' as const } : {}),
       }];
     }
     if (type === 'function_call' || type === 'custom_tool_call') {
@@ -1002,6 +1006,7 @@ export function responsesResponseToIR(data: unknown): CanonicalResponse {
           ? { summary: item.summary.flatMap((part: unknown) => typeof record(part).text === 'string' ? [record(part).text] : []) }
           : {}),
         ...(typeof item.encrypted_content === 'string' ? { encrypted: item.encrypted_content } : {}),
+        ...(typeof item.encrypted_content === 'string' ? { issuer: 'openai' as const } : {}),
       });
     } else if (item.type === 'function_call' || item.type === 'custom_tool_call') {
       const callId = upstreamToolCallId(typeof item.call_id === 'string' ? item.call_id
@@ -1032,7 +1037,7 @@ export function responsesResponseToIR(data: unknown): CanonicalResponse {
   const incomplete = body.status === 'incomplete';
   const failed = body.status === 'failed';
   const reason = failed ? 'error' : incomplete
-    ? body.incomplete_details?.reason === 'content_filter' ? 'content_filter' : 'length'
+    ? responsesIncompleteReason(body.incomplete_details?.reason)
     : output.some((item) => item.type === 'tool_call') ? 'tool_calls' : 'stop';
   return {
     ...(body.id ? { id: body.id } : {}),
@@ -1046,6 +1051,14 @@ export function responsesResponseToIR(data: unknown): CanonicalResponse {
     ...(body.previous_response_id ? { previousResponseId: body.previous_response_id } : {}),
     ...(body.error ? { error: { code: body.error.code, message: body.error.message ?? 'Responses turn failed.' } } : {}),
   };
+}
+
+/** ONE Responses `incomplete_details.reason` → canonical mapping for buffered and streamed bodies. */
+export function responsesIncompleteReason(wireReason: unknown): string {
+  if (wireReason === 'content_filter') return 'content_filter';
+  if (wireReason === 'max_output_tokens') return 'length';
+  if (typeof wireReason === 'string' && wireReason.length > 0) return wireReason;
+  return 'length';
 }
 
 export {

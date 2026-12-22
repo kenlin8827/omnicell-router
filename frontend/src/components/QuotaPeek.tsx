@@ -129,7 +129,7 @@ export const QuotaPeek: React.FC = () => {
     let m: number | null = null;
     for (const r of rows) {
       const w = headlineWindow(r.quota?.windows ?? []);
-      if (w && w.remainingPct !== null && (m === null || w.remainingPct < m)) m = w.remainingPct;
+      if (w && (m === null || w.remainingPct < m)) m = w.remainingPct;
     }
     return m;
   }, [rows]);
@@ -294,7 +294,7 @@ export const QuotaPeek: React.FC = () => {
                     let subLabel = '';
                     let pct: number | null = null;
                     let resetText: string | null = null;
-                    if (w && w.remainingPct !== null) {
+                    if (w) {
                       pct = w.remainingPct;
                       headValue = (
                         <span style={{ ...MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', color: pctColor(pct), flexShrink: 0 }}>

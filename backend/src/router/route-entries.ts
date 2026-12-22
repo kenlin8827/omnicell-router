@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { TierLevel, ReasoningEffort } from '../types/router.js';
@@ -6,6 +5,7 @@ import { DEFAULT_ROUTE_ENTRIES_MAX } from '../config/defaults.js';
 import { RouteEntriesConfig } from '../config/types.js';
 import { getEnvPaths } from '../config/env.js';
 import { loadConfig } from '../config/index.js';
+import { JsonStore } from '../kv/json-store.js';
 
 /**
  * RouteEntry experience table — persistent routing memory. One entry per
@@ -24,10 +24,12 @@ import { loadConfig } from '../config/index.js';
  * `@ocr-*` directives never write back: a manual override is a decision, not
  * statistical experience.
  *
- * Storage: <envRoot>/data/route-entries.json, whole-file JSON with a debounced
- * save (2s) — the table is bounded (maxEntries LRU by updatedAt), so a full
- * rewrite stays cheap. Crash window loses at most the debounce window of
- * increments; every persisted byte stays consistent.
+ * Storage: <envRoot>/data/route-entries.json, whole-file JSON through the
+ * shared L1 document store (ADR-0061) with a debounced save (2s) — atomic
+ * temp+rename, so a crash mid-write can no longer tear the table. The table is
+ * bounded (maxEntries LRU by updatedAt), so a full rewrite stays cheap. Crash
+ * window loses at most the debounce window of increments; every persisted byte
+ * stays consistent.
  *
  * Privacy: the snippet (first 200 chars of the prompt, display/edit aid only)
  * rides `routeEntries.snippetEnabled` (default ON — same default-visible +
@@ -116,57 +118,53 @@ export class RouteEntryStore {
   private entries = new Map<string, RouteEntry>();
   private filePath: string;
   private loaded = false;
-  private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly doc: JsonStore;
 
   constructor(filePath?: string) {
     this.filePath = filePath ?? path.join(getEnvPaths().dataDir, 'route-entries.json');
+    this.doc = new JsonStore({
+      filePath: this.filePath,
+      debounceMs: SAVE_DEBOUNCE_MS,
+      logTag: '[RouteEntries]',
+    });
   }
 
   /** Load once from disk (absent/corrupt file = empty table, never a throw). */
   private ensureLoaded(): void {
     if (this.loaded) return;
     this.loaded = true;
-    try {
-      if (!fs.existsSync(this.filePath)) return;
-      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as RouteEntriesFile;
-      for (const e of Object.values(parsed.entries ?? {})) {
-        if (!e || typeof e.promptHash !== 'string' || !e.tier) continue;
-        // Migration: the retired 'correction' producer (automatic retry
-        // escalation) left learned rows behind, and the pre-rename automatic
-        // source was spelled 'l2_confident'. Both are ordinary learned routes
-        // now, so fold them into 'judge_confident' instead of rendering an
-        // unknown source label on the console.
-        const source: string = e.source;
-        if (source === 'correction' || source === 'l2_confident') e.source = 'judge_confident';
-        this.entries.set(e.promptHash, e);
-      }
-    } catch (err: any) {
-      console.warn(`[RouteEntries] load failed, starting empty: ${err?.message}`);
+    const outcome = this.doc.load((parsed) => {
+      const file = parsed as Partial<RouteEntriesFile> | null | undefined;
+      if (typeof file !== 'object' || file === null) return null;
+      if (!file.entries || typeof file.entries !== 'object') return null;
+      return file as RouteEntriesFile;
+    });
+    if (outcome.status !== 'ok') return;
+    for (const e of Object.values(outcome.value.entries ?? {})) {
+      if (!e || typeof e.promptHash !== 'string' || !e.tier) continue;
+      // Migration: the retired 'correction' producer (automatic retry
+      // escalation) left learned rows behind, and the pre-rename automatic
+      // source was spelled 'l2_confident'. Both are ordinary learned routes
+      // now, so fold them into 'judge_confident' instead of rendering an
+      // unknown source label on the console.
+      const source: string = e.source;
+      if (source === 'correction' || source === 'l2_confident') e.source = 'judge_confident';
+      this.entries.set(e.promptHash, e);
     }
   }
 
+  private buildFile(): RouteEntriesFile {
+    return { version: 1, entries: Object.fromEntries(this.entries) };
+  }
+
   private scheduleSave(): void {
-    if (this.saveTimer) return;
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      this.saveNow();
-    }, SAVE_DEBOUNCE_MS);
-    // Never hold the process open for a debounce flush.
-    (this.saveTimer as any)?.unref?.();
+    this.doc.requestSave(() => this.buildFile());
   }
 
   /** Flush immediately (also the test seam). */
   public saveNow(): void {
-    try {
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const file: RouteEntriesFile = {
-        version: 1,
-        entries: Object.fromEntries(this.entries),
-      };
-      fs.writeFileSync(this.filePath, JSON.stringify(file, null, 2), 'utf8');
-    } catch (err: any) {
-      console.warn(`[RouteEntries] save failed: ${err?.message}`);
-    }
+    this.doc.cancelPending();
+    this.doc.write(this.buildFile());
   }
 
   /** Exact-hash lookup WITHOUT side effects (pure read for tests/routes). */
@@ -306,10 +304,7 @@ export class RouteEntryStore {
 
   /** Test seam: drop in-memory state + pending timer. */
   public resetForTests(): void {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
+    this.doc.cancelPending();
     this.entries.clear();
     this.loaded = false;
   }

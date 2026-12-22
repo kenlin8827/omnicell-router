@@ -4,6 +4,7 @@ import type { GatewayCatalog, GatewayCatalogCapabilities } from '../plugins/type
 import {
   comboEnvelope,
   findMemberCatalogRecords,
+  resolvedOutputCap,
   tierAliasEnvelope,
   TIER_LADDER,
   type VirtualEnvelope,
@@ -54,8 +55,12 @@ function virtualCapabilities(env: VirtualEnvelope): GatewayCatalogCapabilities {
 function concreteCapabilities(
   cat: CatalogModel | undefined,
   supported: readonly string[] | undefined,
-  defaultEffort: string | undefined
+  defaultEffort: string | undefined,
+  registrationMaxOutputTokens?: number
 ): GatewayCatalogCapabilities {
+  // The served model's effective output cap: registration declaration first,
+  // catalog fallback (one rule shared with the virtual envelopes).
+  const maxOutputTokens = resolvedOutputCap(registrationMaxOutputTokens, cat);
   const vision =
     cat?.attachment === true ||
     (Array.isArray(cat?.modalities?.input) && cat.modalities.input.includes('image'));
@@ -70,7 +75,7 @@ function concreteCapabilities(
   const pinned = defaultEffort && supported?.includes(defaultEffort) ? defaultEffort : undefined;
   return {
     ...(cat?.limit?.context ? { contextWindow: cat.limit.context } : {}),
-    ...(cat?.limit?.output ? { maxOutputTokens: cat.limit.output } : {}),
+    ...(maxOutputTokens ? { maxOutputTokens } : {}),
     ...(vision ? { vision: true } : {}),
     ...(thinks !== undefined ? { thinking: thinks } : {}),
     ...(supported && supported.length > 0 ? { supportedEfforts: [...supported] } : {}),
@@ -91,7 +96,7 @@ function registrySignature(registry: ProviderRegistry): string {
     parts.push(
       `${model.id}\u0001${model.tier ?? ''}\u0001${(model.supportedReasoningEfforts ?? []).join(',')}` +
         `\u0001${model.supportsReasoningEffort === true ? '1' : ''}\u0001${model.reasoningDisableable === false ? '0' : ''}` +
-        `\u0001${model.defaultEffort ?? ''}`
+        `\u0001${model.defaultEffort ?? ''}\u0001${model.maxOutputTokens ?? ''}`
     );
   }
   for (const variant of registry.getVariantExposures()) parts.push(`v:${variant.id}`);
@@ -159,7 +164,7 @@ async function project(
       effort: v.reasoningEffort,
     }));
     capabilities[model.id] = {
-      ...concreteCapabilities(byId.get(model.id), supported, model.defaultEffort),
+      ...concreteCapabilities(byId.get(model.id), supported, model.defaultEffort, model.maxOutputTokens),
       ...(variants.length > 0 ? { variants } : {}),
     };
   }

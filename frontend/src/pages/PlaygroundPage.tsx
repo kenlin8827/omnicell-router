@@ -2,18 +2,19 @@
  * /playground — client-simulation playground for the gateway's four inference
  * protocol surfaces, one menu entry:
  *
- *  - chat tab: ONE conversation view over the three CHAT-SHAPED wires selected
+ *  - chat tab: ONE conversation view over the four CHAT-SHAPED wires selected
  *    by the protocol selector — `POST /v1/chat/completions`,
- *    `POST /v1/messages` (anthropic), `POST /v1/responses` (responses). The
- *    bubbles, the multi-turn history and the observation chips are shared; only
- *    the serialization differs, which is exactly what the selector exercises.
+ *    `POST /v1/messages` (anthropic), `POST /v1/responses` (responses), and
+ *    `POST /v1beta/models/<model>:generateContent` (Gemini). The bubbles, the
+ *    multi-turn history and the observation chips are shared; only the
+ *    serialization differs, which is exactly what the selector exercises.
  *    Behaves like an external SDK client (inbound key validation + rate limits,
  *    per-key model access, the routing ladder, failover, capture, sessions).
  *  - decision tab: `POST /v1/systemone` — the System One decision wire: one
  *    `state` evaluated against typed `questions`, answered with values and
  *    probabilities. Served natively by a decision-wire provider or by protocol
  *    conversion through a chat model. Not a conversation, so it stays a MODE
- *    beside the three chat-shaped protocols rather than a fourth adapter.
+ *    beside the four chat-shaped protocol adapters rather than becoming one.
  *
  * Deliberately NOT a console API client: every request is sent over the real
  * client wire with the selected key as `Authorization: Bearer`, and the X-OCR
@@ -2662,8 +2663,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const proto = CHAT_PROTOCOL_BY_ID[target.protocol];
     const transcript = titleTranscript(messages);
     if (!transcript || !activeKey) return false;
+    const modelId = (target.model ?? '').trim() || 'auto';
     const body = proto.buildBody([{ role: 'user', content: transcript }], TITLE_SYSTEM, {
-      model: (target.model ?? '').trim() || 'auto',
+      model: modelId,
       stream: false,
       temperature: 0.2,
       maxTokens: TITLE_MAX_TOKENS,
@@ -2672,7 +2674,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const timer = setTimeout(() => controller.abort(), TITLE_TIMEOUT_MS);
     setTitleBusyId(convId);
     try {
-      const res = await fetch(proto.path, {
+      const res = await fetch(proto.pathFor(modelId, false), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2802,7 +2804,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   /** Request parameters, re-spelled per wire by the adapter (chat
    *  `reasoning_effort` / `max_tokens` + `stream_options`, anthropic
    *  `output_config.effort` + top-level `system`, responses `reasoning.effort` +
-   *  `instructions` + `max_output_tokens`). */
+   *  `instructions` + `max_output_tokens`, Gemini `generationConfig` +
+   *  `systemInstruction`). */
   const wireParams = (): WireParams => ({
     model: model.trim() || 'auto',
     stream,
@@ -2883,7 +2886,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     };
     startWatchdog();
     try {
-      const res = await fetch(wire.path, {
+      const res = await fetch(wire.pathFor(model.trim() || 'auto', stream), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3343,7 +3346,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     // The preview elides attachment bytes for the same reason the drawer does;
     // a copied sample with a 3 MB data URL in it is not pasteable anyway.
     const body = JSON.stringify(elideDataUrls(buildRequestBody(messages, systemPrompt.trim()))).replace(/'/g, "'\\''");
-    const curl = `curl -sS ${window.location.origin}${wire.path} \\
+    const curl = `curl -sS ${window.location.origin}${wire.pathFor(model.trim() || 'auto', stream)} \\
   -H "Content-Type: application/json" \\
   -H "User-Agent: ${PG_CLIENT_ID}" \\
   -H "${HDR_CLIENT_HINT}: ${PG_CLIENT_ID}" \\
@@ -3845,7 +3848,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
           </div>
 
           {/* Which wire THIS conversation speaks — the one axis that differs between
-            the three chat-shaped surfaces, so it lives beside the path it
+            the four chat-shaped surfaces, so it lives beside the path it
             determines rather than as a peer of the page tabs. Per conversation,
             not per page: the value is stored with the conversation, so comparing
             one prompt across wires is a switch, not a retype. No label: each option
@@ -3865,7 +3868,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   options={CHAT_PROTOCOLS.map((p) => ({ value: p.id, label: p.id }))}
                 />
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}>
-                  POST {wire.path}
+                  POST {wire.pathFor(model.trim() || 'auto', stream)}
                 </span>
               </div>
             ) : (
@@ -3883,7 +3886,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   fontSize: 'var(--text-xs)', color: 'var(--text-dim)',
                 }}
               >
-                <span style={{ fontFamily: FONT_MONO, color: 'var(--text-main)' }}>POST {wire.path}</span>
+                <span style={{ fontFamily: FONT_MONO, color: 'var(--text-main)' }}>
+                  POST {wire.pathFor(model.trim() || 'auto', stream)}
+                </span>
                 <span>·</span>
                 <span>{t('chat.keyLabel')}: {keySource === 'manual' ? t('chat.keyManual') : keyOptions.find((o) => o.value === keyId)?.label ?? t('chat.keyPlaceholder')}</span>
                 <span>·</span>
@@ -4328,17 +4333,19 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                         ]}
                       />
                     </div>
-                    <label
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-sm)', cursor: 'pointer' }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={parallelTools}
-                        onChange={(e) => setParallelTools(e.target.checked)}
-                        style={{ accentColor: 'var(--accent)' }}
-                      />
-                      <span style={{ fontFamily: FONT_MONO }}>parallel_tool_calls</span>
-                    </label>
+                    {wire.supportsParallelTools && (
+                      <label
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-sm)', cursor: 'pointer' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={parallelTools}
+                          onChange={(e) => setParallelTools(e.target.checked)}
+                          style={{ accentColor: 'var(--accent)' }}
+                        />
+                        <span style={{ fontFamily: FONT_MONO }}>parallel_tool_calls</span>
+                      </label>
+                    )}
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px 18px', alignItems: 'center' }}>
                     <label

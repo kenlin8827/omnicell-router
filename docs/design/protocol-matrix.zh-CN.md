@@ -4,14 +4,15 @@
 
 ## 1. 转换覆盖
 
-北向：OpenAI Chat Completions（`openai-chat`）、OpenAI Responses（`openai-responses`）、Anthropic Messages（`anthropic-messages`）。南向：上述三种加 Google Gemini `generateContent`（`google-gemini`）。每一跳都是“客户端协议 → Canonical IR → provider 协议”；响应与流沿反向路径经过同一 IR。
+北向：OpenAI Chat Completions（`openai-chat`）、OpenAI Responses（`openai-responses`）、Anthropic Messages（`anthropic-messages`）以及按路径寻址的 Google Gemini 协议面（`google-gemini`；`/v1beta/models/:modelaction`、`:generateContent`／`:streamGenerateContent`、`alt=sse`）。南向：同样这四种协议。每一跳都是“客户端协议 → Canonical IR → provider 协议”；响应与流沿反向路径经过同一 IR。
 
 | 维度 | 完整组合 | 数量 | 可执行证明 |
 | --- | --- | ---: | --- |
-| 请求转换 | 3 北向 × 4 南向 | 12 | `backend/tests/ir/ir-matrix.test.ts` |
-| 缓冲响应转换 | 4 南向 × 3 北向 | 12 | `backend/tests/ir/ir-matrix.test.ts` |
-| 流式转换 | 3 客户端协议 × 4 上游协议 × 2 客户端形态（JSON／SSE）× 2 上游形态（缓冲／原生） | 48 | `backend/tests/ir/ir-matrix.test.ts` |
+| 请求转换 | 4 北向 × 4 南向 | 16 | `backend/tests/ir/ir-matrix.test.ts` |
+| 缓冲响应转换 | 4 南向 × 4 北向 | 16 | `backend/tests/ir/ir-matrix.test.ts` |
+| 流式转换 | 4 客户端协议 × 4 上游协议 × 2 客户端形态（JSON／SSE）× 2 上游形态（缓冲／原生） | 64 | `backend/tests/ir/ir-matrix.test.ts` |
 | 流式 posture | 客户端 `allow/deny/always` × 上游 `follow/stream/buffered` | 9 | `backend/tests/ir/ir-matrix.test.ts` |
+| 原生链连续性 | 4 客户端协议 × 4 上游协议，覆盖核心、工具调用、指令、工具定义与压缩矩阵 | 每矩阵 16 | `backend/tests/pipeline/native-chain-e2e.test.ts` 与 `backend/tests/surfaces/surface-gemini.test.ts` |
 | 原生 transport 与 JSON fallback | 四个 provider 实现 | 全部 | `backend/tests/providers/provider-native-streams.test.ts` |
 | 脱敏持久化流语料 | Chat／Responses／Anthropic／Gemini golden JSON | 4 | `backend/tests/ir/ir-golden-fixtures.test.ts` 与 `backend/tests/fixtures/ir/` |
 | 脱敏生产会话重放（对话中途 system） | Anthropic 输入 → Chat／Responses／Anthropic／Gemini，仅 mock（无 provider、无 HTTP 客户端） | 9 | `backend/tests/ir/prod-replay-system-placement.test.ts` 与 `backend/tests/fixtures/ir/prod-mid-system-replay.json` |
@@ -38,13 +39,13 @@
 
 其他门禁覆盖媒体 source 类型、strict 工具 schema、allowed tool choice、并行工具调用、generation 字段、verbosity、logprobs、service tier、归因、metadata、item reference 与 stream options。同载体 opaque 扩展可以往返；异载体 opaque item／part 或无法忠实表达的关键特性抛 `unsupported_parameter`。客户端可见的 `error.message` 会点名特性、拨号出站协议、经 registry 拨号时的模型及其声明的 `protocols[]`，以及简短修复提示——不再是一句光秃秃的 “Protocol cannot…”。适配器不会把未知内容字符串化进 prompt，也不会静默丢弃签名推理、引用、工具定义或 usage 明细。
 
-**插件 Chat 边界降级。** 插件兼容不是协议矩阵的能力。插件 wire 的 canonical 请求先经插件 Chat 边界（`toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门：推理 item 的 `summary` 折入它本就渲染进 `reasoning_content` 的 item 文本（承载 prompt 的内容绝不丢弃），Chat 契约无法承载的输出塑形偏好（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表）在此丢弃而非让整个请求失败，无法承载的 builtin／custom 工具定义也被丢弃而 function 工具保留（复用下方共享的 `ir/portable-chat-compat.ts` 规则）。其余无法表达的特性（异载体 extension 工具定义、签名推理、缓存标记）仍到达闸门并显式失败。因此三大核心协议与 canonical IR 不会为插件放宽。
+**插件 Chat 边界降级。** 插件兼容不是协议矩阵的能力。插件 wire 的 canonical 请求先经插件 Chat 边界（`toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门：推理 item 的 `summary` 折入它本就渲染进 `reasoning_content` 的 item 文本（承载 prompt 的内容绝不丢弃），Chat 契约无法承载的输出塑形偏好（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表）在此丢弃而非让整个请求失败，无法承载的 builtin／custom 工具定义也被丢弃而 function 工具保留（复用下方共享的 `ir/portable-chat-compat.ts` 规则）。其余无法表达的特性（异载体 extension 工具定义、签名推理、缓存标记）仍到达闸门并显式失败。因此四大核心协议与 canonical IR 不会为插件放宽。
 
 **Chat 输出方向剥离签名条目（ADR-0033 修订案）。** chat 客户端既无法渲染也无法回放不透明的推理 `signature` / `encrypted` 数据块，或带签名的工具调用——请求方向的门禁会拒绝它们，所以在这条线路上这些 token 按构造就是死重。为它们在中途拒绝整个轮次，会杀掉一个本来完美的答案（历史上 chat 表面客户端被 responses 线路模型服务时出现的 `Signed or encrypted reasoning replay` 错误）。因此 chat 表面边界（`surfaces/chat.ts` → `ir/portable-chat-compat.ts` 中的 `stripSignedOutputItemsForChat` / `stripSignedResponseForChat`）在**输出方向**剥离这个不透明字段：推理文本／summary 继续以 `reasoning_content` 输出，带签名的工具调用保留 name 与 arguments，而一个没有任何可渲染内容、只剩不透明字段的推理 item 会被丢弃。这绝不静默：计数会出现在 `ExecutionResult.strippedSignatures`、trace 的 `execution.strippedSignatures` 以及 `X-OCR-Stripped-Signatures` 响应头（以及末尾的 `ocr-summary` 帧）上；会话汇总携带 `strippedSignatures`／`strippedSignatureTurns`，控制台在有关键剥离的轮次时展示对应行。canonical 响应是拷贝而非就地修改——capture、历史与同 provider 回放继续保留签名——而**请求方向**保持严格：客户端把签名回放给 chat 线路仍会被拒绝（`reasoning_signature`）。原始的 `ChatEventEncoder` 同样保持严格；剥离只发生在它**之前**，且仅在表面边界。
 
 **Chat 工具种类。** `openai-chat` 只宣称 **function** 工具。该 id 是 OCR 的可移植 OpenAI 兼容 Chat Completions 契约（小米／DeepSeek／Kimi 一类端点）。OpenAI 平台 Chat Completions 在 2025-08 增加了 `type:"custom"`（自由文本／Lark 或正则 grammar）；该方言**不属于**通用 `openai-chat` 线——若在全局矩阵打开，会把仅 OpenAI 支持的载荷转发给会拒绝或过滤它的兼容上游。Responses 继续承载 `custom` 与 `builtin`。直接调用严格闸门与适配器时仍会拒绝这些种类。可移植 Chat **边界**（`degradePortableChatTools`，由 `openai-chat` 执行器、插件 Chat 桥和拨号线扫描共享）则会对无法以其他方式服务的请求做降级：丢弃 builtin／hosted 与 custom 工具定义，保留 function 工具及其 schema，移除指向被丢弃工具的 tool_choice 引用（若已无任何工具则整个 tool_choice 丢弃），capture 与历史所见的 canonical 请求保持不变。`trace.request.droppedToolDefs` 记录被服务请求丢失的定义数，`trace.request.droppedTools` 记录具体 `{ type, name }`；会话汇总暴露 `droppedToolDefs`／`droppedToolTurns`／`droppedTools` 并在会话观测控制台展示数量与工具名。Codex／ChatGPT Desktop（Responses 的 `web_search` 与 `apply_patch`）因此能打到仅 chat 的上游；当模型同时声明了严格准入该请求的线（例如 `openai-responses`）时，那条线仍优先于降级 chat。异载体 extension 工具定义、签名推理与缓存标记仍是显式拒绝。
 
-**对话中途的 system 指令。** 在第一个 user 轮次**之后**发来的 `system` / `developer` 项是轮次作用域的，不是 prompt 级的，它保持自己的下标（ADR-0051）。边界只在**一个**地方计算：`ir/system-placement.ts:planSystemPlacement` → `{ leading, midConversation, expired }`，切分点是第一个 `user` 消息或 `tool_result`；`prompt-optimizer.ts:normalizeMessages` 与 `compression/index.ts:restoreSystemItems` 只可前置 `leading` 桶里的项。`capabilities.ts:midConversationSystem` 是逐协议事实——`openai-chat` 就地渲染一条真正的 `system` 消息，`anthropic-messages` 渲染一条独立的对话中途 `{role:'system'}` 轮次（回传厂商的 `clear_at`，并由**编码后的载荷**推导 `mid-conversation-system-2026-04-07` / `mid-conversation-system-clear-at-2026-08-21` 两个 beta token，绝不来自配置表）；`openai-responses` 则渲染一条 `input` 中 `role` 为 `system`/`developer` 的消息项，位于客户端给出的原下标（项级缓存断点必须搭车时，该载体本来就会发出这么一个），而只有一个 prompt 槽位的 `google-gemini`（`systemInstruction`）保持**有文档的折叠**，且只合并纯文本项，于是客户端断点绝不会被重新锚定到改写后的文本上。`compatibility.foldMidConversationSystem`（provider 与 model 两级，默认关闭，只由 `systemPlacementFor` 读取）是给无法承载下标 > 0 的 `system` 消息的 chat-compat 宿主的运营者退路；无法放置的指令被折叠而非拒绝，因为 Claude Code 在被拒绝时会 sticky-reject 整个 beta 家族，一次 400 会连带禁用 `mid-conversation-tool-changes-2026-07-01`、`inline-tools` 与 `tool_reference`。作域已过的项（`clearAt: 'next_user_message'` 且其后有 user 或 tool 轮次）在**每一条** wire 上都不发送，折叠线也不例外——折叠一条已过期的规则恰恰是客户端要求移除的永久化。`clear_at_least` 属于 `context-management-2025-06-27`，不在此范围。
+**对话中途的 system 指令。** 在第一个 user 轮次**之后**发来的 `system` / `developer` 项是轮次作用域的，不是 prompt 级的，它保持自己的下标（ADR-0051）。边界只在**一个**地方计算：`ir/system-placement.ts:planSystemPlacement` → `{ leading, midConversation, expired }`，切分点是第一个 `user` 消息或 `tool_result`；`prompt-optimizer.ts:normalizeMessages` 只可前置 `leading` 桶里的项；`compression/index.ts:buildHeadroomProjection` 仅把该桶投影为不可写上下文，并按索引只回写标记的纯文本项，因此 system/developer 指令永远不会被改写。`capabilities.ts:midConversationSystem` 是逐协议事实——`openai-chat` 就地渲染一条真正的 `system` 消息，`anthropic-messages` 渲染一条独立的对话中途 `{role:'system'}` 轮次（回传厂商的 `clear_at`，并由**编码后的载荷**推导 `mid-conversation-system-2026-04-07` / `mid-conversation-system-clear-at-2026-08-21` 两个 beta token，绝不来自配置表）；`openai-responses` 则渲染一条 `input` 中 `role` 为 `system`/`developer` 的消息项，位于客户端给出的原下标（项级缓存断点必须搭车时，该载体本来就会发出这么一个），而只有一个 prompt 槽位的 `google-gemini`（`systemInstruction`）保持**有文档的折叠**，且只合并纯文本项，于是客户端断点绝不会被重新锚定到改写后的文本上。`compatibility.foldMidConversationSystem`（provider 与 model 两级，默认关闭，只由 `systemPlacementFor` 读取）是给无法承载下标 > 0 的 `system` 消息的 chat-compat 宿主的运营者退路；无法放置的指令被折叠而非拒绝，因为 Claude Code 在被拒绝时会 sticky-reject 整个 beta 家族，一次 400 会连带禁用 `mid-conversation-tool-changes-2026-07-01`、`inline-tools` 与 `tool_reference`。作域已过的项（`clearAt: 'next_user_message'` 且其后有 user 或 tool 轮次）在**每一条** wire 上都不发送，折叠线也不例外——折叠一条已过期的规则恰恰是客户端要求移除的永久化。`clear_at_least` 属于 `context-management-2025-06-27`，不在此范围。
 
 **工具结果错误状态。** `tool_result.isError` 是分档能力（`capabilities.ts` 中的
 `toolResultError: 'field' | 'inband' | 'none'`）。Anthropic 拥有无损的 `is_error`
@@ -102,6 +103,8 @@ ADR-0054 §1 废弃了 `tool_result_error` 拒绝——它在一次生产会话�
 
 `backend/tests/ir/compression-integrity.test.ts` 同时钉住上述规则和抓包顺序：客户端方向记录压缩前的客户端协议 body，上游方向记录实际压缩后的 provider payload。
 
+实际运行的每个阶段都记录在 `trace.request.compression`（RTK 节省字节与改写类型、headroom token 减少与会话前缀重放、caveman 级别，以及 fail-open 时的 `headroomSkippedReason`），并汇总到会话级 `compression` 聚合；会话观测 UI 以计数展示，悬停或展开才列出明细，确保成功响应不会掩盖跳过或降级的压缩轮次（`backend/tests/pipeline/compression-observability.test.ts`）。
+
 ## 6. 抓包保真
 
 抓包留在两条物理 HTTP 交换上，不落在 IR：客户端事件保留客户端协议 envelope，上游事件保留实际 provider wire body。因此经过 IR 转换不会把任何一侧替换成规范调试载荷。
@@ -112,14 +115,14 @@ ADR-0054 §1 废弃了 `tool_result_error` 拒绝——它在一次生产会话�
 
 - `bun run test`——隔离、无外网供应商调用的完整测试。
 - `bun run test -- ir-matrix ir-golden-fixtures provider-native-streams compression-integrity system-placement prod-replay-system-placement stream-resource-boundaries`——聚焦转换／资源套件。
-- `bun run bench:ir`——本地确定性基线：四种请求渲染、四种原生解码、长上下文、10k delta、48 种流式组合、慢客户端背压与并发堆使用。结果是机器测量，不是可移植的 CI 时间阈值。
+- `bun run bench:ir`——本地确定性基线：四种请求渲染、四种原生解码、长上下文、10k delta、64 种流式组合、慢客户端背压与并发堆使用。结果是机器测量，不是可移植的 CI 时间阈值。
 - `bun run test:live`——只有显式设置 `OCR_LIVE_TEST=1` 和 `OCR_LIVE_PROVIDERS` 才执行。每个选中 provider 需要独立的 `OCR_LIVE_<PROTOCOL>_API_KEY` 与 `_MODEL`；可选 `_BASE_URL`、`_TIMEOUT_MS` 和 Chat `_ORGANIZATION`。运行缓冲／原生流的文本与工具调用契约，返回缓存 usage 时如实报告，不打印凭证，缺配置标记 `skipped`，绝不计作 `pass`。
 
 实网检查没有真正对相应账号与模型运行前，不能算入普通 CI 的兼容性证据。
 
 ## 8. 明确边界与后续工作
 
-- Gemini 仅作为上游协议使用。网关不注册 Gemini SDK 的推理入口。独立代理透传仍按代理自身的规则处理。
+- Gemini 既可作为上游载体，也可作为网关入站协议面：按路径寻址的 `/v1beta/models/:modelaction` 路由接受 `:generateContent` 与 `:streamGenerateContent`（动作大小写不敏感，支持 `alt=sse` 与请求体 `stream`），并注册在协议面表中用于检测与计量。其它 Gemini API（token 计数、上下文缓存管理）以及网关协议面之外的显式代理透传仍按各自的路由策略处理。
 - Responses 北向 Conversations、background 执行／轮询与自动 truncation 均显式拒绝，不是已实现的网关功能。
 - 插件 model-service API v1 仍是有版本的 Chat 执行器边界；未宣称也未实现插件原生 IR v2。
 - System One 是决策协议，不是另一种 chat item 协议面。

@@ -3,7 +3,7 @@ import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { ChatCompletionChunk, ChatCompletionResponse } from '../../types/openai.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { chatResponseToIR, irToChatRequest, applyReasoningField } from '../../ir/adapters/openai-chat.js';
-import { degradePortableChatTools } from '../../ir/portable-chat-compat.js';
+import { degradePortableChatRequest } from '../../ir/portable-chat-compat.js';
 import { ChatStreamDecoder } from '../../ir/adapters/openai-chat-stream.js';
 import { postProviderJson, setDefaultHeaderCaseInsensitive, setHeaderCaseInsensitive } from './http-json.js';
 import { postProviderStream } from './http-stream.js';
@@ -47,7 +47,7 @@ export class OpenAIChatProvider implements LLMProvider {
   /** One explicit, adapter-owned whitelist feeds both buffered and streaming calls. */
   private payload(request: CanonicalRequest, model: ModelRegistration, stream: boolean): Record<string, unknown> {
     const compat = model.compatibility ?? this.config.compatibility;
-    const chat = irToChatRequest(degradePortableChatTools(request).request, model.upstreamModel, {
+    const chat = irToChatRequest(degradePortableChatRequest(request).request, model.upstreamModel, {
       carrierExtensions: false,
       compatibility: compat,
     });
@@ -70,6 +70,15 @@ export class OpenAIChatProvider implements LLMProvider {
     // override anything the wire produced for a quirky host.
     const extraBody = model.body ?? this.config.body;
     if (extraBody) Object.assign(out, extraBody);
+    // The model's declared output cap also bounds operator `body` overrides,
+    // so an extra body cannot re-open the 400 the candidate clamp closed.
+    const maxOutputTokens = model.maxOutputTokens;
+    if (typeof maxOutputTokens === 'number' && Number.isFinite(maxOutputTokens) && maxOutputTokens > 0) {
+      for (const key of ['max_tokens', 'max_completion_tokens'] as const) {
+        const value = out[key];
+        if (typeof value === 'number' && value > maxOutputTokens) out[key] = maxOutputTokens;
+      }
+    }
     if (useMaxCompletionTokens && out.max_tokens !== undefined) {
       out.max_completion_tokens = out.max_tokens;
       delete out.max_tokens;

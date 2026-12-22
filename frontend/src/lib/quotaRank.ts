@@ -1,9 +1,8 @@
 import type { QuotaPairRow, QuotaWindow } from './api';
 
 /**
- * Window-class order for display: short-period caps first — a rolling
- * session window (5h) throttles the NEXT request, the weekly/monthly cap is
- * the slower burn — credit pools last. Classes ride the window's nameCode
+ * Window-class order for detailed lists: short periods first, then longer
+ * periods and credit pools. Classes ride the window's nameCode
  * (the machine-readable identity the declaration table and the console i18n
  * table share); unknown or codeless windows (forked entries, legacy
  * snapshots) sit in the middle band.
@@ -36,22 +35,25 @@ export function byWindowClass(a: QuotaWindow, b: QuotaWindow): number {
 }
 
 /**
- * The window a compact surface headlines: the scarcest window of the
- * shortest-period class present — a 5h session leads over a weekly even
- * when the weekly is tighter, because the session is what throttles the
- * next request. Cash balances and capless windows carry no burn signal and
- * never headline.
+ * Compact summaries show the tightest cap across periods. If several caps
+ * are exhausted, prefer the one with an unknown reset or the latest known
+ * reset. Credit breakdowns supply the headline when no other cap is reported.
  */
-export function headlineWindow(windows: QuotaWindow[]): QuotaWindow | null {
-  let best: QuotaWindow | null = null;
+export function headlineWindow(windows: QuotaWindow[]): (QuotaWindow & { remainingPct: number }) | null {
+  let best: (QuotaWindow & { remainingPct: number }) | null = null;
   for (const w of windows) {
     if (w.unlimited || w.remainingPct === null || w.nameCode === 'balance') continue;
-    if (best === null) {
-      best = w;
-      continue;
+    if (best) {
+      const creditPool = windowClassRank(w) === 4;
+      const bestCreditPool = windowClassRank(best) === 4;
+      if (creditPool && !bestCreditPool) continue;
+      if (creditPool === bestCreditPool) {
+        const resetsLater = (w.resetAt ?? Infinity) > (best.resetAt ?? Infinity);
+        const exhaustedAndResetsLater = w.remainingPct === 0 && best.remainingPct === 0 && resetsLater;
+        if (w.remainingPct >= best.remainingPct && !exhaustedAndResetsLater) continue;
+      }
     }
-    const d = windowClassRank(w) - windowClassRank(best);
-    if (d < 0 || (d === 0 && (w.remainingPct as number) < (best.remainingPct as number))) best = w;
+    best = { ...w, remainingPct: w.remainingPct };
   }
   return best;
 }
@@ -66,17 +68,15 @@ export function headlineWindow(windows: QuotaWindow[]): QuotaWindow | null {
  */
 export function quotaUrgencyRank(r: QuotaPairRow): number {
   const windows = r.quota?.windows ?? [];
-  let worst: number | null = null;
+  const worst = headlineWindow(windows)?.remainingPct ?? null;
+  if (worst !== null) return worst < 10 ? worst : worst < 25 ? 100 + worst : 200 + worst;
   let balance: number | null = null;
   for (const w of windows) {
     if (w.nameCode === 'balance' && w.total !== null) {
       const left = Math.max(0, (w.total ?? 0) - (w.used ?? 0));
       balance = balance === null ? left : Math.min(balance, left);
-      continue;
     }
-    if (!w.unlimited && w.remainingPct !== null) worst = worst === null ? w.remainingPct : Math.min(worst, w.remainingPct);
   }
-  if (worst !== null) return worst < 10 ? worst : worst < 25 ? 100 + worst : 200 + worst;
   if (balance !== null) return balance <= 0 ? 310 : 320;
   if (r.quota?.badge === 'stale') return 350;
   return r.quota ? 400 : 450;

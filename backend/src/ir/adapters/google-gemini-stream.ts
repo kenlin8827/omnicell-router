@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { ContentPart, OutputItem, StreamEvent } from '../types.js';
 import { IrUpstreamError } from '../errors.js';
-import { googleUsageFromWire } from './google-gemini.js';
+import { googleFinishReason, googleUsageFromWire } from './google-gemini.js';
 import { upstreamToolCallId } from '../tool-identity.js';
 
 function record(value: unknown): Record<string, any> {
@@ -95,7 +95,7 @@ export class GoogleGeminiStreamDecoder {
           const item: OutputItem = {
             type: 'tool_call', id, callId: id,
             name: String(call.name ?? ''), arguments: JSON.stringify(call.args ?? {}),
-            ...(typeof part.thoughtSignature === 'string' ? { signature: part.thoughtSignature } : {}),
+            ...(typeof part.thoughtSignature === 'string' ? { signature: part.thoughtSignature, issuer: 'google' as const } : {}),
           };
           events.push(
             { type: 'response.output_item.added', candidateIndex, index: itemIndex, item: { ...item, arguments: '' } },
@@ -150,7 +150,7 @@ export class GoogleGeminiStreamDecoder {
       events.push(...this.emitMetadata(candidateIndex, state));
     }
     const primary = this.candidates.get(0) ?? [...this.candidates.entries()].sort(([a], [b]) => a - b)[0]?.[1];
-    const reason = this.reason(primary?.finishReason);
+    const reason = googleFinishReason(primary?.finishReason, false);
     events.push(reason === 'length' || reason === 'content_filter'
       ? { type: 'response.incomplete', reason }
       : { type: 'response.completed' });
@@ -194,7 +194,10 @@ export class GoogleGeminiStreamDecoder {
     }
     if (active.item.type !== 'reasoning') invalid('internal reasoning item mismatch.');
     active.item.text = (active.item.text ?? '') + part.text;
-    if (typeof part.thoughtSignature === 'string') active.item.signature = part.thoughtSignature;
+    if (typeof part.thoughtSignature === 'string') {
+      active.item.signature = part.thoughtSignature;
+      active.item.issuer = 'google';
+    }
     if (part.text) {
       events.push({ type: 'response.reasoning.delta', candidateIndex, index: active.itemIndex, text: part.text });
     }
@@ -273,9 +276,4 @@ export class GoogleGeminiStreamDecoder {
     return state;
   }
 
-  private reason(finishReason: string | undefined): string {
-    if (finishReason === 'MAX_TOKENS') return 'length';
-    if (finishReason === 'SAFETY' || finishReason === 'RECITATION' || finishReason === 'PROHIBITED_CONTENT') return 'content_filter';
-    return 'stop';
-  }
 }

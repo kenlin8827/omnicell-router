@@ -1,5 +1,6 @@
 import { anthropicSurface } from './anthropic.js';
 import { chatSurface } from './chat.js';
+import { geminiSurface } from './gemini.js';
 import { responsesCompactSurface, responsesSurface } from './responses.js';
 import { systemoneSurface } from './systemone.js';
 import type { ProtocolSurface } from './types.js';
@@ -19,6 +20,7 @@ export const SURFACES: readonly ProtocolSurface[] = [
   anthropicSurface,
   responsesSurface,
   responsesCompactSurface,
+  geminiSurface,
   systemoneSurface,
 ];
 
@@ -38,6 +40,32 @@ export const SURFACES: readonly ProtocolSurface[] = [
  */
 export const INFERENCE_ROUTE_PATHS: ReadonlySet<string> = new Set(SURFACES.map((s) => s.routePath));
 
+function surfaceMatchesPath(surface: ProtocolSurface, lowerPath: string): boolean {
+  if (surface.exec === 'chat-pipeline' && surface.matchesPath) return surface.matchesPath(lowerPath);
+  return lowerPath.endsWith(surface.detectSuffix);
+}
+
+/** Whether a request path (query allowed) is served as an inference route. */
+export function isInferenceRoutePath(pathAndQuery: string): boolean {
+  const p = (pathAndQuery || '').split('?')[0].toLowerCase();
+  for (const s of SURFACES) {
+    if (s.routePath === p) return true;
+    if (s.exec === 'chat-pipeline' && s.matchesPath?.(p)) return true;
+    if (s.exec === 'decision-pipeline' && p.endsWith(s.detectSuffix)) return true;
+  }
+  return false;
+}
+
+/** Resolve a concrete path (query allowed) to the surface that would parse it. */
+export function surfaceForRequestPath(pathAndQuery: string): ProtocolSurface | null {
+  const p = (pathAndQuery || '').split('?')[0].toLowerCase();
+  for (const s of SURFACES) {
+    if (s.routePath === p) return s;
+    if (surfaceMatchesPath(s, p)) return s;
+  }
+  return null;
+}
+
 /**
  * Suffix match against the table. Lowercased, query stripped. detectSuffix
  * is intentionally WIDER than routePath on the decision transport —
@@ -46,6 +74,7 @@ export const INFERENCE_ROUTE_PATHS: ReadonlySet<string> = new Set(SURFACES.map((
  */
 export function detectSurface(pathAndQuery: string): ProtocolSurface | null {
   const p = (pathAndQuery || '').split('?')[0].toLowerCase();
-  for (const s of SURFACES) if (p.endsWith(s.detectSuffix)) return s;
+  for (const s of SURFACES) if (s.routePath === p) return s;
+  for (const s of SURFACES) if (surfaceMatchesPath(s, p)) return s;
   return null;
 }

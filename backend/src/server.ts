@@ -18,7 +18,7 @@ import { registerTranslationRoutes } from './routes/translation.js';
 import { registerClientRoutes, isClientAckPath } from './routes/clients/index.js';
 import { MarketplaceRescanScheduler } from './harness/common/marketplace-rescan-scheduler.js';
 import { allHostProbes, probeOptionsFor } from './harness/plugin/adapters/index.js';
-import { INFERENCE_ROUTE_PATHS, SURFACES } from './surfaces/table.js';
+import { SURFACES, isInferenceRoutePath, surfaceForRequestPath } from './surfaces/table.js';
 
 import {
   adminBodyErrorHandler,
@@ -368,9 +368,10 @@ export function createServer(
   app.server.on('checkContinue', (req, res) => {
     const answered = settleContinuationExpectation(req, res, (url): ContinueAdmissionRoute | undefined => {
       const path = url.split('?')[0];
-      const capBytes = explicitRouteCaps.get(path);
+      const surface = surfaceForRequestPath(path);
+      const capBytes = explicitRouteCaps.get(path)
+        ?? (surface ? explicitRouteCaps.get(surface.routePath) : undefined);
       if (capBytes === undefined) return undefined;
-      const surface = SURFACES.find((s) => s.routePath === path);
       return {
         capBytes,
         errorBody: surface
@@ -439,9 +440,9 @@ export function createServer(
   // Register console dashboard and management routes
   registerConsoleRoutes(app, registry, orchestrator);
 
-  // All protocol endpoints — chat, anthropic, responses, systemone — register
-  // through the SURFACES table loop below; there is no per-wire route code
-  // left in this file.
+  // All protocol endpoints — chat, anthropic, responses, gemini, systemone —
+  // register through the SURFACES table loop below; there is no per-wire route
+  // code left in this file.
 
   // Environment administration (book-sets): list/create/rename/trash/switch/
   // reset/export/import. Under /api/admin/* → covered by the webAuth gate.
@@ -662,7 +663,7 @@ export function createServer(
     // fingerprint the User-Agent on the four inference wires only (model /
     // admin browsing is not "using a client"). Forgeable by design of HTTP —
     // never routing state, a spoofed UA costs at most a wrong card position.
-    if (path !== null && INFERENCE_ROUTE_PATHS.has(path)) {
+    if (path !== null && isInferenceRoutePath(path)) {
       noteClientActivityFromUserAgent(req.headers['user-agent']);
     }
 
@@ -688,7 +689,7 @@ export function createServer(
     // request may have lost the freed slot to a peer — Retry-After comes from
     // the POST-GRACE verdict, never the pre-sleep one); and an aborted client
     // is never re-checked (it would burn the freed slot for a dead request).
-    if (validation.keyConfig && path !== null && INFERENCE_ROUTE_PATHS.has(path)) {
+    if (validation.keyConfig && path !== null && isInferenceRoutePath(path)) {
       const subject = apiKeySubject(validation.keyConfig.id);
       const rl = getRateLimiter();
       // Admission-time prompt estimate for the token pre-reservation: the
@@ -1731,6 +1732,13 @@ export function createServer(
       req.log.warn(err, 'snapshot cascade delete errored — left to retention sweep');
     }
 
+    // Cascade: drop this session's native-chain snapshots for every principal.
+    try {
+      orchestrator.getNativeChainStore().deleteSession(id);
+    } catch (err) {
+      req.log.warn(err, 'native-chain cascade delete errored — left to retention sweep');
+    }
+
     return {
       status: 'ok',
       message: `Session '${id}' and its traces have been successfully cleared`,
@@ -2049,14 +2057,14 @@ export function createServer(
     };
   });
 
-  // 4. Table-registered protocol surfaces (backend/src/surfaces/). ALL FOUR
-  //    wires — chat / anthropic / responses / systemone — live in SURFACES:
-  //    this loop registers the Fastify transport and the MITM interceptor detects
-  //    + dispatches through the same table. Capture finalization is owned by
-  //    the two transport adapters under the terminal-send discipline (the
-  //    former server-level capture hooks are deleted). `return reply` mirrors
-  //    the old handler's terminal pattern — the Fastify transport has already
-  //    sent via reply / reply.raw.
+  // 4. Table-registered protocol surfaces (backend/src/surfaces/). ALL FIVE
+  //    wires — chat / anthropic / responses / gemini / systemone — live in
+  //    SURFACES: this loop registers the Fastify transport and the MITM
+  //    interceptor detects + dispatches through the same table. Capture
+  //    finalization is owned by the two transport adapters under the
+  //    terminal-send discipline (the former server-level capture hooks are
+  //    deleted). `return reply` mirrors the old handler's terminal pattern —
+  //    the Fastify transport has already sent via reply / reply.raw.
   //
   //    bodyLimit is NOT decoration: Fastify's instance default is 1 MiB, so an
   //    unset value makes the native transport answer 413 "Payload Too Large" on any

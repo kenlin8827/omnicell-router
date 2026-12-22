@@ -34,6 +34,22 @@ export type CoreProtocolId =
   | 'systemone';
 export type ProtocolId = CoreProtocolId | (string & {});
 
+/**
+ * The protocol family that MINTED an opaque signature / encrypted blob.
+ *
+ * One canonical `signature` field carries four incompatible opaque formats
+ * (Anthropic `thinking.signature`, Gemini `thoughtSignature` on a part, and the
+ * northbound echo of an OpenAI `signature`), and one canonical `encrypted`
+ * carries two (Anthropic `redacted_thinking.data`, OpenAI `encrypted_content`).
+ * Only the issuer's backend can verify or decrypt its own bytes, so replay is
+ * legal **only** back to the issuer: any other carrier either refuses the blob
+ * or hands it to a backend that accepts the field name and misreads the bytes.
+ *
+ * Absent = the carrier put no issuer on the wire (a hand-written request, an
+ * older snapshot); the gate then keeps the pre-issuer rules rather than guessing.
+ */
+export type SignatureIssuer = 'anthropic' | 'openai' | 'google';
+
 export type VendorBag = Record<string, Record<string, unknown>>;
 
 /** A cache breakpoint attached to a part or tool definition. */
@@ -189,6 +205,10 @@ export interface ToolCallItem {
   arguments: string;
   /** Gemini `thoughtSignature` / carrier signature that must be replayed. */
   signature?: string;
+  /** Which vendor minted `signature`. Absent = unknown (no issuer on the wire).
+   *  Only the issuer can verify its own bytes; another carrier would either
+   *  refuse them or misread them as its own, so the gate refuses a mismatch. */
+  issuer?: SignatureIssuer;
   cache?: CacheBreakpoint;
   vendor?: VendorBag;
 }
@@ -212,6 +232,12 @@ export interface ReasoningItem {
   /** Opaque signed/encrypted payload that MUST be replayed unchanged. */
   signature?: string;
   encrypted?: string;
+  /** Which vendor minted `signature` / `encrypted`. Absent = unknown (the
+   *  carrier put no issuer on the wire). Replay is only ever legal back to the
+   *  issuer: Anthropic `signature` (`thinking`), Anthropic `redacted_thinking`
+   *  `data`, OpenAI `encrypted_content` and Gemini `thoughtSignature` are four
+   *  different opaque formats that share two canonical fields. */
+  issuer?: SignatureIssuer;
   vendor?: VendorBag;
 }
 

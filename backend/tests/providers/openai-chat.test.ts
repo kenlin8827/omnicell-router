@@ -458,4 +458,56 @@ describe('OpenAIChatProvider payload shaping', () => {
       server.stop(true);
     }
   });
+
+  test('createCompletion folds a reasoning history summary into reasoning_content instead of refusing (reported deepseek-flash 400)', async () => {
+    let received: any = null;
+    const server = serve({
+      port: 0,
+      async fetch(req) {
+        received = await req.json();
+        return Response.json({
+          id: 'chatcmpl-test',
+          object: 'chat.completion',
+          created: 1700000000,
+          model: 'upstream-model-id',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' },
+          ],
+          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+        });
+      },
+    });
+
+    try {
+      const provider = new OpenAIChatProvider({
+        name: 'test-provider',
+        type: 'openai-chat',
+        baseUrl: `http://localhost:${server.port}`,
+        apiKey: 'sk-test',
+      });
+      const ir: CanonicalRequest = {
+        model: 'test-provider/test-model',
+        stream: false,
+        input: [
+          { type: 'reasoning', text: 'plan', summary: ['headline', 'detail'] },
+          { type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        ],
+        include: ['reasoning.encrypted_content'],
+        text: { verbosity: 'high' },
+        reasoning: { effort: 'high', summary: 'auto' },
+      };
+
+      const res = await provider.createCompletion(ir, makeModel());
+      expect(res.status).toBe('completed');
+      expect(received).not.toBeNull();
+      expect(received.include).toBeUndefined();
+      expect(received.verbosity).toBeUndefined();
+      expect(received.reasoning).toBeUndefined();
+      const assistant = received.messages.find((m: any) => m.role === 'assistant');
+      expect(assistant.reasoning_content).toBe('plan\nheadline\ndetail');
+      expect(JSON.stringify(received)).not.toContain('summary');
+    } finally {
+      server.stop(true);
+    }
+  });
 });

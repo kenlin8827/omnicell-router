@@ -260,3 +260,72 @@ describe('anthropic surface — execution errors', () => {
     }
   });
 });
+
+/**
+ * Output-direction portable projection (ADR-0033 amendment): anthropic has no
+ * summary slot, so a reasoning summary folds into the thinking text — never a
+ * refusal on a surface an upstream Responses model answered.
+ */
+describe('anthropic surface — reasoning summary folding on the output direction', () => {
+  const withSummary = () => responseIR(undefined, {
+    output: [{ type: 'reasoning', text: 'plan', summary: ['headline', 'detail'] }],
+  });
+
+  it('buffered encodeJson folds the summary into the thinking block and leaves the canonical response intact', () => {
+    const response = withSummary();
+    const json = anthropicSurface.encodeJson!(stubResult('mock-1', response)) as {
+      content: Array<{ type: string; thinking?: string }>;
+    };
+    expectNoError: {
+      const thinking = json.content.find((b) => b.type === 'thinking');
+      assert.equal(thinking?.thinking, 'plan\nheadline\ndetail');
+      assert.deepEqual((response.output[0] as { summary?: string[] }).summary, ['headline', 'detail']);
+    }
+  });
+
+  it('streamed summary events become thinking deltas with no in-band error', async () => {
+    const { t, calls, ops } = makeFakeTransport();
+    const response = withSummary();
+    const orchestrator: Parameters<typeof runChatSurface>[2] = {
+      async process(_request, _ctx, relay) {
+        assert.ok(relay);
+        await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', summary: [] } });
+        await relay.onChunk({ type: 'response.reasoning_summary_part.added', index: 0, summaryIndex: 0 });
+        await relay.onChunk({ type: 'response.reasoning_summary.delta', index: 0, summaryIndex: 0, text: 'headline' });
+        await relay.onChunk({ type: 'response.reasoning_summary.done', index: 0, summaryIndex: 0, text: 'headline' });
+        await relay.onChunk({ type: 'response.output_item.done', index: 0, item: { type: 'reasoning', text: '', summary: ['headline'] } });
+        return stubResult('mock-1', response);
+      },
+    };
+    const result = await runChatSurface(t, anthropicSurface, orchestrator, anthropicBody({ stream: true }));
+    assert.equal(result, undefined);
+    assert.equal(ops().at(-1), 'endSse');
+    const chunks = calls.filter((c) => c.op === 'writeSseChunk').map((c) => c.args[0] as string).join('');
+    assert.ok(chunks.includes('headline'));
+    assert.ok(!chunks.includes('unsupported_parameter'));
+    assert.ok(!calls.some((c) => c.op === 'logError'));
+    assert.ok(chunks.includes('message_stop'));
+  });
+});
+
+describe('anthropic surface — foreign opaque signatures on output', () => {
+  it('buffered encodeJson strips foreign bytes instead of failing the turn', () => {
+    const response = responseIR(undefined, {
+      output: [
+        { type: 'reasoning', text: 'plan', signature: 'sig-goog', issuer: 'google' },
+        { type: 'reasoning', encrypted: 'blob-oai', issuer: 'openai' },
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'answer' }] },
+      ],
+    });
+    const json = anthropicSurface.encodeJson!(stubResult('mock-1', response)) as {
+      content: Array<{ type: string; thinking?: string; signature?: string }>;
+    };
+    const thinking = json.content.find((block) => block.type === 'thinking');
+    assert.equal(thinking?.thinking, 'plan');
+    assert.equal(thinking?.signature, undefined);
+    assert.equal(json.content.some((block) => block.type === 'redacted_thinking'), false);
+    const original = response.output[0];
+    assert.ok(original && original.type === 'reasoning' && 'signature' in original);
+    assert.equal(original.signature, 'sig-goog');
+  });
+});

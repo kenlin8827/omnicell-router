@@ -55,7 +55,7 @@ the client sent it is the faithful choice.
 | Site | File | Rule |
 | :--- | :--- | :--- |
 | Pre-snapshot normalization | `pipeline/prompt-optimizer.ts:normalizeMessages` | front-load only items before the first user turn; everything else keeps its index |
-| Headroom restore (×2 write-backs) | `compression/index.ts:restoreSystemItems` | restore the original item and metadata when the sidecar echoes it in place; retain the original request if the sidecar changes instruction order, rewrites a mid-conversation instruction, or drops one |
+| Headroom projection/write-back | `compression/index.ts:buildHeadroomProjection` + `applyCompression` | system/developer items (leading, mid-conversation, expired) are non-writable projection-only context; only marked plain-text items are replaced by index, message count/roles must match, and any mismatch fails open to the original input |
 | OpenAI Chat | `ir/adapters/openai-chat.ts` | a real `system` message in place; `developer` maps to `system` because `supportsDeveloperRole` is documented INERT (`config/types.ts`) and the long tail of chat-compat hosts 400 on `developer` |
 | Anthropic Messages | `ir/adapters/anthropic-messages.ts` | a standalone mid-conversation `{role:'system', content:[…]}` turn; the prompt-level fold is unchanged |
 | Google Gemini | `ir/adapters/google-gemini.ts` | ONE `systemInstruction` slot → documented fold |

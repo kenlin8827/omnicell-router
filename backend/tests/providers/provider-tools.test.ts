@@ -195,7 +195,7 @@ describe('Anthropic upstream wire: tools mapping', () => {
       model
     ) as any;
     assert.deepStrictEqual(p.output_config, {
-      format: { type: 'json_schema', schema: { type: 'object' } },
+      format: { type: 'json_schema', name: 'files', schema: { type: 'object' }, strict: true },
     });
     assert.strictEqual(p.tools[0].strict, true);
   });

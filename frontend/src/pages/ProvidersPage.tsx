@@ -422,11 +422,7 @@ function formatCountdown(ms: number): string {
 function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
   const { t } = useI18n();
   const now = Date.now();
-  // The badge headlines the shortest-period capped window (a 5h session leads
-  // over a weekly even when the weekly is tighter — it throttles the next
-  // request). Balance pools carry no burn signal (their percent is a
-  // flattening artifact, always 100) and never headline.
-  const tightest = headlineWindow(quota.windows) ?? undefined;
+  const tightest = headlineWindow(quota.windows);
 
   let color = 'var(--text-dim)';
   let label = '';
@@ -436,7 +432,7 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
     label = pct === null ? '•' : `${Math.round(pct)}%`;
   } else if (quota.badge === 'stale') {
     color = 'var(--text-dim)';
-    label = tightest ? `${Math.round(tightest.remainingPct ?? 0)}%` : '—';
+    label = tightest ? `${Math.round(tightest.remainingPct)}%` : '—';
   } else if (quota.badge === 'declared') {
     label = t('op.quotaBadgeDeclared');
   } else {

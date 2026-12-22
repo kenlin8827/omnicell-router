@@ -1,9 +1,11 @@
 import { anthropicCacheOf as cacheOf } from '../cache-markers.js';
 import crypto from 'node:crypto';
 import type { ModelRegistration } from '../../config/types.js';
-import { EFFORT_LADDER, EFFORT_TO_BUDGET, type ReasoningEffort } from '../../types/router.js';
+import { EFFORT_LADDER, type ReasoningEffort } from '../../types/router.js';
+import { fitAnthropicMaxTokens } from '../generation-limit.js';
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
+import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
 import { upstreamToolCallId } from '../tool-identity.js';
 import { CLEAR_AT_NEXT_USER_MESSAGE, planSystemPlacement, systemItemCache, systemPlacementFor } from '../system-placement.js';
@@ -238,6 +240,7 @@ function itemsFromMessage(
         ...(typeof block.thinking === 'string' ? { text: block.thinking } : {}),
         ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
         ...(typeof block.data === 'string' ? { encrypted: block.data } : {}),
+        ...(typeof block.signature === 'string' || typeof block.data === 'string' ? { issuer: 'anthropic' as const } : {}),
         vendor: { anthropic: { blockType: block.type } },
       });
       continue;
@@ -361,6 +364,13 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
   if (outputConfig.effort !== undefined && !configuredEffort) {
     fail('reasoning_effort', `Unsupported Anthropic output_config.effort: ${String(outputConfig.effort)}.`);
   }
+  // thinking.type='enabled' demands a positive integer budget_tokens. A missing,
+  // non-number or <=0 budget with no effort fallback would silently disable thinking
+  // the client explicitly asked for (prompt integrity / reasoning-chain gate) — refuse.
+  if (thinking.type === 'enabled' && !configuredEffort
+    && (typeof thinking.budget_tokens !== 'number' || !Number.isFinite(thinking.budget_tokens) || thinking.budget_tokens <= 0)) {
+    fail('thinking_budget', 'Anthropic thinking.type "enabled" requires a positive budget_tokens.');
+  }
   const metadata = record(req.metadata);
   return {
     model: typeof req.model === 'string' && req.model.trim() ? req.model.trim() : 'auto',
@@ -411,6 +421,10 @@ function appendMessage(messages: Wire[], role: 'user' | 'assistant', blocks: Wir
 }
 
 function reasoningToWire(item: Extract<InputItem, { type: 'reasoning' }>): Wire {
+  // A signature minted by another vendor is not ours to read back: Anthropic
+  // would reject the bytes, or — for an opaque blob replayed as
+  // `redacted_thinking` — accept the shape and misread its contents.
+  if (hasForeignSignature(item, PROTOCOL)) fail('reasoning_signature', foreignSignatureMessage(item, PROTOCOL));
   const redacted = item.vendor?.anthropic?.blockType === 'redacted_thinking' || (!item.text && item.encrypted);
   if (redacted) {
     if (!item.encrypted) fail('reasoning_signature', 'Redacted Anthropic thinking requires its opaque data.');
@@ -556,25 +570,15 @@ export function canonicalToAnthropicPayload(
       // Never invent a cache breakpoint the client did not declare.
       ? [{ type: 'text', text: systemText, ...(systemWire ? { cache_control: systemWire } : {}) }]
       : undefined;
-  const maxFromRequest = ir.generation?.maxOutputTokens ?? DEFAULT_MAX_TOKENS;
-  let maxTokens = maxFromRequest;
-  let thinking: Wire | undefined;
-  const effort = ir.reasoning?.effort;
-  const explicitBudget = ir.reasoning?.budgetTokens !== undefined && ir.reasoning.budgetTokens > 0
-    ? ir.reasoning.budgetTokens
+  // One pure fit drives both the Anthropic wire and the trace report
+  // (`fitAnthropicMaxTokens`): thinking headroom (`budget + 1024`) must never
+  // raise the ask back above the candidate's `limit.output`, and the budget
+  // shrinks with the cap or drops when the cap cannot fit the 1024 floor.
+  const fit = fitAnthropicMaxTokens(ir, model.maxOutputTokens);
+  const maxTokens = fit.maxOutputTokens;
+  const thinking: Wire | undefined = fit.thinkingBudget !== undefined
+    ? { type: 'enabled', budget_tokens: fit.thinkingBudget }
     : undefined;
-  if ((effort && effort !== 'none') || explicitBudget !== undefined) {
-    // Anthropic enforces a 1024-token minimum for thinking.budget_tokens: a
-    // smaller value is rejected with HTTP 400. The floor applies to EVERY path
-    // — a catalog/`max_thinking_tokens` budget as well as the effort ladder —
-    // so an explicit value below 1024 is raised, not forwarded ({ type:'disabled' }
-    // is the only legitimate way to ask for "off").
-    const budget = Math.max(1024, explicitBudget ?? EFFORT_TO_BUDGET[effort as ReasoningEffort]);
-    if (budget > 0) {
-      maxTokens = Math.max(maxTokens, budget + 1024);
-      thinking = { type: 'enabled', budget_tokens: budget };
-    }
-  }
   const tools = ir.tools?.map((tool) => {
     if (tool.type !== 'function') fail('tool_type', `Anthropic carries function tools only, not ${tool.type}.`);
     return {
@@ -596,7 +600,16 @@ export function canonicalToAnthropicPayload(
           : fail('tool_choice', `Anthropic cannot express ${ir.toolChoice.type}.`)
     : undefined;
   const applyDisableParallel = disableParallel && toolChoice?.type !== 'none';
-  const schema = ir.text?.format?.type === 'json_schema' ? ir.text.format.schema : undefined;
+  const format = ir.text?.format?.type === 'json_schema' ? ir.text.format : undefined;
+  const schemaFormat = format
+    ? {
+      type: 'json_schema',
+      schema: format.schema,
+      ...(format.name !== undefined ? { name: format.name } : {}),
+      ...(format.description !== undefined ? { description: format.description } : {}),
+      ...(format.strict !== undefined ? { strict: format.strict } : {}),
+    }
+    : undefined;
   const outputFormat = ir.vendor?.anthropic?.outputFormat;
   return {
     model: model.upstreamModel,
@@ -614,8 +627,8 @@ export function canonicalToAnthropicPayload(
     ...(toolChoice || applyDisableParallel
       ? { tool_choice: { ...(toolChoice ?? { type: 'auto' }), ...(applyDisableParallel ? { disable_parallel_tool_use: true } : {}) } }
       : {}),
-    ...(schema || outputFormat
-      ? { output_config: { ...(schema ? { format: { type: 'json_schema', schema } } : outputFormat ? { format: outputFormat } : {}) } }
+    ...(schemaFormat || outputFormat
+      ? { output_config: { format: schemaFormat ?? outputFormat } }
       : {}),
     ...(ir.user ? { metadata: { user_id: ir.user } } : {}),
   };
@@ -665,6 +678,7 @@ export function anthropicResponseToIR(data: unknown): CanonicalResponse {
         ...(typeof block.thinking === 'string' ? { text: block.thinking } : {}),
         ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
         ...(typeof block.data === 'string' ? { encrypted: block.data } : {}),
+        ...(typeof block.signature === 'string' || typeof block.data === 'string' ? { issuer: 'anthropic' as const } : {}),
         vendor: { anthropic: { blockType: block.type } },
       });
     } else {
@@ -672,7 +686,7 @@ export function anthropicResponseToIR(data: unknown): CanonicalResponse {
     }
   }
   const reason = body.stop_reason === 'tool_use' ? 'tool_calls'
-    : body.stop_reason === 'max_tokens' ? 'length'
+    : body.stop_reason === 'max_tokens' || body.stop_reason === 'model_context_window_exceeded' ? 'length'
       : body.stop_reason === 'refusal' ? 'content_filter' : 'stop';
   return {
     ...(typeof body.id === 'string' ? { id: body.id } : {}),
@@ -958,6 +972,7 @@ export class AnthropicMessagesEventEncoder {
 }
 
 function reasoningStart(item: Extract<OutputItem, { type: 'reasoning' }>): Wire {
+  if (hasForeignSignature(item, PROTOCOL)) fail('reasoning_signature', foreignSignatureMessage(item, PROTOCOL));
   const redacted = item.vendor?.anthropic?.blockType === 'redacted_thinking' || (!item.text && item.encrypted);
   // Signature is delivered via `signature_delta` on output_item.done, never on
   // content_block_start (emitting it in both places duplicates the signature).

@@ -216,6 +216,30 @@ describe('buildChatOcrHeaders — conditional Thinking-* / Variant', () => {
     assert.equal('X-OCR-Stripped-Signatures' in buildChatOcrHeaders(chatResult({ strippedSignatures: 0 }), 'auto'), false);
   });
 
+  it('7f. native-chain outcome and counts ride X-OCR headers (ADR-0062)', () => {
+    const attached = buildChatOcrHeaders(
+      chatResult({
+        nativeChain: {
+          outcome: 'attached',
+          protocol: 'anthropic-messages',
+          restoredItems: 4,
+          droppedNativeItems: 1,
+          committed: true,
+          cleanupScopes: 1,
+        },
+      }),
+      'auto',
+    );
+    assert.equal(attached['X-OCR-Native-Chain-Outcome'], 'attached');
+    assert.equal(attached['X-OCR-Native-Chain-Protocol'], 'anthropic-messages');
+    assert.equal(attached['X-OCR-Native-Chain-Restored'], '4');
+    assert.equal(attached['X-OCR-Native-Chain-Dropped'], '1');
+    assert.equal(attached['X-OCR-Native-Chain-Committed'], 'true');
+    assert.equal(attached['X-OCR-Native-Chain-Cleanup'], '1');
+    const none = buildChatOcrHeaders(chatResult(), 'auto');
+    assert.equal('X-OCR-Native-Chain-Outcome' in none, false);
+  });
+
   it('8. thinking + variant combine: 19 keys total', () => {
     const headers = buildChatOcrHeaders(
       chatResult({ requestedEffort: 'low', actualEffort: 'low', variantUsed: 'quick' }),

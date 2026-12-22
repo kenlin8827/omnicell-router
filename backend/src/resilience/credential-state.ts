@@ -1,11 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import {
   CredentialPaths,
   resolveDefaultPaths,
   suspectCredentialsFile,
 } from '../opencode/credentials/paths.js';
-import { renameWithRetry } from '../utils/atomic-write.js';
+import { JsonStore } from '../kv/json-store.js';
 
 /**
  * The SUSPECT credential flag store.
@@ -67,101 +65,50 @@ export interface CredentialStateStoreDeps {
 }
 
 export class CredentialStateStore {
-  /** Undefined = resolve from the real environment at first touch (boot path). */
-  private readonly paths: CredentialPaths | undefined;
   private readonly nowFn: () => number;
+  private readonly doc: JsonStore;
   private loaded = false;
-  private resolvedFile: string | undefined;
   private credentials = new Map<string, SuspectCredential>();
   // Operator takedowns — see SuspectFile.disabled: independent lifecycle, so an
   // independent map rather than a flag that `clear()` would sweep away.
   private disabled = new Map<string, DisabledCredential>();
-  // A file that existed but could not be parsed is preserved on the first
-  // write instead of being overwritten (cp-dataloss: the flags are the only
-  // record of a credential an operator may have been working on).
-  private preserveCorrupt = false;
-  /** The file the preserveCorrupt rename-aside targets (may be the LEGACY name). */
-  private corruptSourceFile: string | undefined;
-  /**
-   * Migration state: the legacy file was read and seeded, and must be removed
-   * after the FIRST successful persist of the new file — never earlier (a
-   * crash before any mutation would otherwise lose every flag: a disabled
-   * credential routes no traffic, so no diagnostic would re-write them).
-   */
-  private legacyCleanupFile: string | undefined;
 
   constructor(deps: CredentialStateStoreDeps = {}) {
-    this.paths = deps.paths;
     this.nowFn = deps.now ?? Date.now;
+    this.doc = new JsonStore({
+      // Lazy: OCR_HOME is resolved at first touch, not at import.
+      filePath: () => suspectCredentialsFile(deps.paths ?? resolveDefaultPaths()),
+      now: this.nowFn,
+      logTag: '[resilience]',
+      // Every mutation is an operator-visible flag flip: write through, and
+      // let a failed persist reach the caller (this store predates the
+      // never-throw rule and its callers report the failure).
+      throwOnPersistError: true,
+    });
   }
 
   /** Where the flags live — log/diagnostic surface, never a secret. */
   public get filePath(): string {
-    if (!this.resolvedFile) this.resolvedFile = suspectCredentialsFile(this.paths ?? resolveDefaultPaths());
-    return this.resolvedFile;
+    return this.doc.filePath;
   }
 
   /**
    * Load-once; a missing or malformed file is an empty set (never fatal).
-   * One-time migration: flags saved under the pre-rename name
-   * (suspect-accounts.json, inner key `accounts`) are read, seeded and the
-   * legacy file removed ONLY after the first successful persist of the new
-   * file — deleting earlier would lose every SUSPECT/DISABLED flag if the
-   * process died before any mutation produced a write (a disabled
-   * credential routes no traffic, so no diagnostic would ever re-write it).
-   * An unparsable LEGACY file is renamed aside under its own name.
+   * A malformed file is moved aside on the next write (ADR-0061) instead of
+   * reading as "no suspects" and being overwritten by the next mutation.
    */
   private ensureLoaded(): void {
     if (this.loaded) return;
     this.loaded = true;
-    const legacyFile = this.filePath.replace(/suspect-credentials\.json$/, 'suspect-accounts.json');
-    let raw: string;
-    let legacy = false;
-    try {
-      raw = fs.readFileSync(this.filePath, 'utf8');
-    } catch {
-      if (legacyFile !== this.filePath) {
-        try {
-          raw = fs.readFileSync(legacyFile, 'utf8');
-          legacy = true;
-        } catch {
-          return; // neither file present -> no flags
-        }
-      } else {
-        return; // absent/unreadable -> no flags
-      }
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (e) {
-      // Loud, not silent: a half-written file must not read as "no suspects".
-      // Rename aside the SOURCE that is corrupt (the legacy name when the
-      // migration read it — the new file may not exist yet to be renamed).
-      this.preserveCorrupt = true;
-      this.corruptSourceFile = legacy ? legacyFile : this.filePath;
-      console.warn(
-        `[resilience] ${this.corruptSourceFile} is unparseable, starting empty: ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      );
-      return;
-    }
-    const file = parsed as Partial<SuspectFile> & { accounts?: Record<string, unknown> };
-    // The legacy layout keyed its suspect map `accounts`; the rename carries it.
-    const suspectMap =
-      file.credentials && typeof file.credentials === 'object'
-        ? file.credentials
-        : legacy && file.accounts && typeof file.accounts === 'object'
-          ? file.accounts
-          : undefined;
-    if (file.version !== 1 || !suspectMap) {
-      this.preserveCorrupt = true;
-      this.corruptSourceFile = legacy ? legacyFile : this.filePath;
-      console.warn(`[resilience] ${this.corruptSourceFile} has an unexpected shape, starting empty`);
-      return;
-    }
-    for (const [id, entry] of Object.entries(suspectMap)) {
+    const outcome = this.doc.load((parsed) => {
+      const file = parsed as Partial<SuspectFile> | null | undefined;
+      if (typeof file !== 'object' || file === null) return null;
+      if (file.version !== 1) return null;
+      if (!file.credentials || typeof file.credentials !== 'object') return null;
+      return file as SuspectFile;
+    });
+    if (outcome.status !== 'ok') return;
+    for (const [id, entry] of Object.entries(outcome.value.credentials)) {
       const c = entry as Partial<SuspectCredential> | null;
       if (!c || typeof c.providerId !== 'string' || typeof c.keyHashPrefix !== 'string') continue;
       this.credentials.set(id, {
@@ -172,8 +119,8 @@ export class CredentialStateStore {
       });
     }
     // Optional in v1 files (both directions): absent = nothing takedown.
-    if (file.disabled && typeof file.disabled === 'object') {
-      for (const [id, entry] of Object.entries(file.disabled)) {
+    if (outcome.value.disabled && typeof outcome.value.disabled === 'object') {
+      for (const [id, entry] of Object.entries(outcome.value.disabled)) {
         const d = entry as Partial<DisabledCredential> | null;
         if (!d || typeof d.providerId !== 'string' || typeof d.keyHashPrefix !== 'string') continue;
         this.disabled.set(id, {
@@ -184,55 +131,21 @@ export class CredentialStateStore {
         });
       }
     }
-    if (legacy) {
-      // Deferred: the legacy file stays on disk until the new file is durably
-      // written (persist() unlinks it) — never deleted on load alone.
-      this.legacyCleanupFile = legacyFile;
-    }
   }
 
-  /** Atomic write (temp + rename), best-effort 0600 — OcrStore.save precedent. */
+  /** Atomic write (temp + rename), best-effort 0600 — via the shared L1 store (ADR-0061). */
   private persist(): void {
-    if (this.preserveCorrupt) {
-      this.preserveCorrupt = false;
-      const corruptSource = this.corruptSourceFile ?? this.filePath;
-      try {
-        fs.renameSync(corruptSource, `${corruptSource}.corrupt.${this.nowFn()}`);
-      } catch {
-        // best effort — a rename race must not block the write of live flags
-      }
-      this.corruptSourceFile = undefined;
-    }
     const credentials: Record<string, SuspectCredential> = {};
     for (const [id, entry] of this.credentials) credentials[id] = entry;
     const disabled: Record<string, DisabledCredential> = {};
-    for ( const [id, entry] of this.disabled) disabled[id] = entry;
+    for (const [id, entry] of this.disabled) disabled[id] = entry;
     // Written only when non-empty so a reader from before this feature keeps
     // parsing the file exactly as it did.
-    const content = `${JSON.stringify(
-      { version: 1, credentials, ...(this.disabled.size > 0 ? { disabled } : {}) } satisfies SuspectFile,
-      null,
-      2
-    )}\n`;
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmpPath = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-    try {
-      fs.chmodSync(tmpPath, 0o600);
-    } catch {
-      // best effort — Windows chmod semantics differ
-    }
-    renameWithRetry(tmpPath, this.filePath);
-    // The new file is durable — only now may the legacy name go away. A failed
-    // unlink leaves the flag set; the next persist retries the cleanup.
-    if (this.legacyCleanupFile) {
-      try {
-        fs.unlinkSync(this.legacyCleanupFile);
-        this.legacyCleanupFile = undefined;
-      } catch {
-        // best effort — retried on the next persist
-      }
-    }
+    this.doc.write({
+      version: 1,
+      credentials,
+      ...(this.disabled.size > 0 ? { disabled } : {}),
+    } satisfies SuspectFile);
   }
 
   /**

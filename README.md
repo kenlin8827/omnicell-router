@@ -25,7 +25,7 @@
 It does six jobs in one process, exposed through one web console and a desktop app:
 
 1. **Routes intelligently** — a cascading tier pipeline (`auto` / `lite` / `plus` / `pro` / `ultra` / combos / direct models) with an experience table, an optional routing judge, a monotonic session ratchet, and explicit `@ocr-*` directives.
-2. **Translates protocols faithfully** — OpenAI Chat Completions, Anthropic Messages, OpenAI Responses (including `/compact`), and Google Gemini outbound, all through one vendor-neutral canonical IR with strict prompt- and cache-integrity gates.
+2. **Translates protocols faithfully** — OpenAI Chat Completions, Anthropic Messages, OpenAI Responses (including `/compact`), and Google Gemini, all through one vendor-neutral canonical IR with strict prompt- and cache-integrity gates.
 3. **Survives failures** — a seven-class error taxonomy, scoped circuit breakers with editable rules, in-place KV-cache-preserving retries, tier failover, a failure ledger, inbound/outbound rate limits, and declarative quota probing.
 4. **Runs local models** — a manage-by-console local runtime: model marketplace (Hugging Face + pinned engine catalogs), integrity-verified downloads, GGUF inspection, placement planning, supervised launches, and a live Run Monitor; engines register as plugins.
 5. **Manages proxies and clients** — an inbound forward/MITM proxy with a single ordered rule table, an outbound proxy (manual URL or a managed proxy core), and one-click hooks for 14+ coding clients plus plugin-contributed hooks for Cursor, Qoder, JetBrains, Antigravity, and OpenCode proxy mode.
@@ -48,8 +48,8 @@ Plugins are **optional and never distributed** with the app (ADR-0032): a fresh 
 
 ### 2. Protocol Surfaces & Canonical IR
 
-- **Inbound surfaces** — `POST /v1/chat/completions`, `POST /v1/messages` (Anthropic), `POST /v1/responses`, `POST /v1/responses/compact`, and `POST /v1/systemone` (typed-question "System One" decision wire).
-- **Outbound wires** — the three chat-shaped protocols plus Google Gemini `generateContent`; every hop is `client protocol → canonical IR → provider protocol`, streaming and buffered alike (ADR-0033; see [docs/design/protocol-matrix.md](docs/design/protocol-matrix.md)).
+- **Inbound surfaces** — `POST /v1/chat/completions`, `POST /v1/messages` (Anthropic), `POST /v1/responses`, `POST /v1/responses/compact`, path-addressed Gemini `/v1beta/models/<model>:generateContent` / `:streamGenerateContent`, and `POST /v1/systemone` (typed-question "System One" decision wire).
+- **Outbound wires** — the four core protocols (OpenAI Chat, OpenAI Responses, Anthropic Messages, Google Gemini); every hop is `client protocol → canonical IR → provider protocol`, streaming and buffered alike (ADR-0033; see [docs/design/protocol-matrix.md](docs/design/protocol-matrix.md)).
 - **Prompt integrity** — system/developer blocks joined (never overwritten), tool definitions / tool choice / history converted, mid-conversation instructions kept at their original position (ADR-0051), and unrepresentable parameters refused with `400 unsupported_parameter` instead of dropped.
 - **Cache integrity** — cached-token mapping across every carrier, client cache breakpoints translated to a native position, refused, or explicitly dropped with accounting (ADR-0052 / ADR-0053), and foreign markers stripped for generic OpenAI-compatible upstreams.
 - **Fidelity & recovery** — streamed/buffered postures per direction, scoped tool-call markup recovery with residual-leak headers (ADR-0034), Responses compaction passthrough and read-back (ADR-0050), and client-abort propagation that cancels the upstream dial without polluting accounting (ADR-0057).

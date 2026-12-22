@@ -4,8 +4,8 @@ import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingD
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
-import { applyCompression } from '../compression/index.js';
-import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget, withoutNativeContextManagement } from '../compression/cross-protocol.js';
+import { applyCompression, compressionTraceOf, type CompressionTrace } from '../compression/index.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayContextBudget } from '../compression/cross-protocol.js';
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
 import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
@@ -29,22 +29,28 @@ import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
 import { protocolForWire } from '../providers/vocabulary.js';
-import { capabilitiesFor } from '../ir/capabilities.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
+import { clampMaxOutputTokens, fitAnthropicMaxTokens } from '../ir/generation-limit.js';
 import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
-import { stripSignedResponseForChat, droppedPortableChatTools } from '../ir/portable-chat-compat.js';
+import { stripSignedResponseForChat, droppedPortableChatTools, foldedReasoningSummaries } from '../ir/portable-chat-compat.js';
+import { stripForeignSignatureResponse } from '../ir/signature-issuer.js';
+import { stripResponsesControlsForNonResponses } from '../ir/responses-controls.js';
+import { stripForeignOpaqueState } from '../ir/opaque-state.js';
+import { NativeChainStore } from '../native-chain/store.js';
+import { attachNativeChain } from '../native-chain/chain.js';
+import { copyInputItems, draftFromResponse } from '../native-chain/visible.js';
+import { nativeChainCanonicalJson, nativeChainEnabled, nativeChainScopeOf, sha256Hex } from '../native-chain/scope.js';
+import type {
+  NativeChainNode,
+  NativeChainOutcome,
+  NativeChainResult,
+  NativeChainScope,
+} from '../native-chain/types.js';
+import { isCompactionTrigger } from '../session/resp-store.js';
 
-/**
- * Gate codes a LATER step of the candidate loop can still cure for the same
- * candidate, so a refusal carrying them must stay attempt-bound and must never
- * authorise a structural skip: the encrypted/signed-reasoning strip only runs
- * once the chain has already failed over, and skipping on the refusal that strip
- * exists to remove would withhold the very candidate it rescues.
- */
-const STRUCTURAL_SKIP_DEFERRED_CODES = new Set<string>(['reasoning_signature']);
 import { computeRequestCost } from '../metrics/request-cost.js';
 import {
   getRateLimiter,
@@ -115,11 +121,31 @@ import {
   type CredentialSelection,
 } from './credential-selection.js';
 
+
+/**
+ * Opaque-state restore plan produced for one candidate attempt. Only the
+ * candidate that actually serves the turn is committed to the native-chain
+ * store (after the final served candidate is selected).
+ */
+interface CandidateNativeChainPlan {
+  scope: NativeChainScope;
+  baseRevision: number;
+  baseIncarnation?: number;
+  baseNodes: NativeChainNode[];
+  outcome: NativeChainOutcome;
+  reason?: string;
+  restoredItems: number;
+  droppedNativeItems: number;
+  committedCandidates: boolean;
+  principalHash: string;
+  sessionId: string;
+}
+
 export interface ProcessContext {
   clientIp?: string;
   headers?: Record<string, string | string[] | undefined>;
   /** Inbound wire that produced this request — recorded as session birth metadata. */
-  wire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses';
+  wire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'google-gemini';
   /**
    * Per-key model access policy (from the validated client API key). When set,
    * every candidate model entering the execution pool is filtered through it —
@@ -170,6 +196,12 @@ export interface ProcessContext {
    * Session identity and execution keep using the scrubbed IR snapshot.
    */
   clientBody?: unknown;
+  /**
+   * Surface-owned retention policy for the protocol-native chain snapshot.
+   * A retention veto (Responses `store:false`) or a gateway-owned previous
+   * response chain disables snapshot use for the turn.
+   */
+  nativeChain?: { retention?: boolean; previousResponseId?: boolean };
   /**
    * Transport's own "the client is gone" probe (ADR-0040). The gateway keeps
    * draining the upstream after a client disconnect (the response is already
@@ -268,7 +300,7 @@ function routeExhaustedError(
   }
   return Object.assign(
     new Error(
-      `Every model on ${routeLabel} is cooling down (tried: ${attemptedPath}) — last upstream error: ${lastMsg}. Clear the cooldowns in the console breaker panel or add credentials; retrying will not help until then.`
+      `No model on ${routeLabel} could serve this request (tried: ${attemptedPath}) — last upstream error: ${lastMsg}. If models are cooling down, clear the cooldowns in the console breaker panel or add credentials; otherwise check the upstream error above.`
     ),
     { statusCode: statusCodeOf(lastErr) ?? 502 }
   );
@@ -504,6 +536,7 @@ export class PipelineOrchestrator {
   private traceTracker: TraceTracker;
   private captureRecorder: CaptureRecorder;
   private snapshotStore: SessionSnapshotStore;
+  private nativeChainStore: NativeChainStore;
   private healthProber?: ActiveHealthProber;
 
   constructor(
@@ -527,6 +560,7 @@ export class PipelineOrchestrator {
     // incremental, semantic transcript written for conversation MOVES, not a
     // byte-faithful debug log.
     this.snapshotStore = new SessionSnapshotStore(config.sessionSnapshots);
+    this.nativeChainStore = new NativeChainStore();
 
     if (config.circuitBreaker?.activeProbing?.enabled) {
       this.healthProber = new ActiveHealthProber(
@@ -555,6 +589,10 @@ export class PipelineOrchestrator {
 
   public getSnapshotStore(): SessionSnapshotStore {
     return this.snapshotStore;
+  }
+
+  public getNativeChainStore(): NativeChainStore {
+    return this.nativeChainStore;
   }
 
   public getRegistry(): ProviderRegistry {
@@ -1076,6 +1114,7 @@ export class PipelineOrchestrator {
     const fingerprintItems = SessionManager.serializeInput(normalizedRequest.input);
     const epochItems = SessionManager.serializeEpochInput(normalizedRequest.input);
     const epochRequestDigest = SessionManager.epochPrefixDigest(epochItems);
+    const compressionEpoch = SessionManager.epochIdentityDigest(epochItems);
     const canTriggerEpochReset = hasUserPromptWithoutTrailingToolResult(normalizedRequest.input);
 
     // Resolve session-interaction mode before routing so a monotonic session
@@ -1097,22 +1136,38 @@ export class PipelineOrchestrator {
       requestTurn.turnDecision === 'compaction_handover' ||
       (shouldResetRatchet && isCompactionHandover(normalizedRequest.input));
 
-    // Repair unmatched/duplicate tool results after fingerprinting and before
-    // any carrier renders the request. Unchanged histories keep their array.
-    const pairing = repairToolCallPairing(normalizedRequest.input);
-    if (pairing.input !== normalizedRequest.input) {
-      console.log(
-        `[pipeline:tool-pairing] repaired history: ${pairing.synthesized} missing repl${pairing.synthesized === 1 ? 'y' : 'ies'}, ` +
-        `${pairing.duplicates} duplicate repl${pairing.duplicates === 1 ? 'y' : 'ies'}, ` +
-        `${pairing.orphans} orphan repl${pairing.orphans === 1 ? 'y' : 'ies'}`
-      );
-      normalizedRequest.input = pairing.input;
-    }
+    // Native-chain snapshot source of truth: the client-visible chain exactly
+    // as it arrived (after directive scrubbing, before tool-pair repair and
+    // candidate compression). Cross-protocol snapshots only; same-protocol
+    // traffic keeps its opaque state on the wire.
+    const nativeClientInput = copyInputItems(normalizedRequest.input);
+    const nativePrincipalHash = sha256Hex(
+      `principal:${keyIdentityOf(context)?.id ?? preResolvedSession.keyId ?? 'anonymous'}`
+    );
+    const nativeDisabledReason = !purpose.stateful
+      ? 'helper_request'
+      : !context?.wire
+        ? 'no_inbound_wire'
+        : context.nativeChain?.previousResponseId || normalizedRequest.previousResponseId
+          ? 'previous_response_id'
+          : context.nativeChain?.retention === false
+            ? 'store_false'
+            : normalizedRequest.store === false
+              ? 'store_false'
+              : normalizedRequest.contextManagement
+                ? 'context_management'
+                : normalizedRequest.responsesCompact || normalizedRequest.input.some(isCompactionTrigger)
+                  ? 'compaction_request'
+                  : !sessionId
+                    ? 'no_session'
+                    : undefined;
+    const nativeChainAllowed = nativeDisabledReason === undefined;
+
     // 2B'. Freeze the PRE-compression request for the snapshot handoff plane
-    // (ADR-0038). After tool-pair repair (the history is now forwardable) and
-    // before compression (which rewrites tool outputs in place for this
-    // upstream). A private clone the snapshot store owns — null when the plane
-    // is off, so a disabled feature costs nothing on the hot path.
+    // (ADR-0038): the client-visible request before any candidate-only repair
+    // or compression. A private clone the snapshot store owns — null when the
+    // plane is off, so a disabled feature costs nothing on the hot path. Tool
+    // pairing is applied per candidate and never enters this frozen view.
     const snapshotRequest = this.snapshotStore.isEnabled()
       ? snapshotRequestViewOf(normalizedRequest)
       : undefined;
@@ -1123,11 +1178,6 @@ export class PipelineOrchestrator {
     // path, which is why the abort seam can safely assume "a throw means nothing
     // was recorded yet".
     let snapshotRecorded = false;
-    // Responses compression depends on the selected carrier and model budget.
-    const optionalCompression = context?.wire && this.config.compression
-      ? { caveman: this.config.compression.caveman }
-      : this.config.compression;
-    await applyCompression(normalizedRequest, optionalCompression, sessionId);
 
     // 2C. Route-entry experience (ADR-0011). One normalized prompt hash feeds
     // the experience-table lookup and write. Directives were scrubbed above, so
@@ -2009,6 +2059,8 @@ export class PipelineOrchestrator {
     // hot-applies, so a read after a long stream can describe a different
     // dial. undefined = unknown (plugin transport / mock), never direct.
     let servedEgress: AttemptEgress | undefined = undefined;
+    let servedNativeChainPlan: CandidateNativeChainPlan | undefined;
+    let servedCompression: CompressionTrace | undefined;
 
     // 5. Execution with Cascading Fallback & Schema Assertion
     // (lite-lead cascade is skipped for explicit model choices, combos AND
@@ -2052,6 +2104,13 @@ export class PipelineOrchestrator {
           sessionId,
           sessionKeyId,
           bindAffinity: sessionMode !== 'stateless',
+          nativeChain: {
+            clientInput: nativeClientInput,
+            principalHash: nativePrincipalHash,
+            allowed: nativeChainAllowed,
+            ...(nativeDisabledReason ? { disabledReason: nativeDisabledReason } : {}),
+          },
+          compressionEpoch: compressionEpoch ?? undefined,
           inboundWire: context?.wire,
           signal: context?.signal,
         },
@@ -2089,6 +2148,8 @@ export class PipelineOrchestrator {
           servedCredentialPrefix = liteResult.servedCredentialPrefix;
           upstreamStream = liteResult.transport;
           servedEgress = liteResult.egress;
+          servedNativeChainPlan = liteResult.nativeChainPlan;
+          servedCompression = liteResult.compression;
         } else {
           assertionError = validation.error || 'Schema validation assertion failed';
         }
@@ -2132,6 +2193,13 @@ export class PipelineOrchestrator {
             sessionId,
             sessionKeyId,
             bindAffinity: sessionMode !== 'stateless',
+            nativeChain: {
+              clientInput: nativeClientInput,
+              principalHash: nativePrincipalHash,
+              allowed: nativeChainAllowed,
+              ...(nativeDisabledReason ? { disabledReason: nativeDisabledReason } : {}),
+            },
+            compressionEpoch: compressionEpoch ?? undefined,
             // The escalation response is final (no re-assertion below), so it
             // streams under the same commit-point contract as the direct path.
             relay,
@@ -2196,6 +2264,8 @@ export class PipelineOrchestrator {
         poolTiming = plusResult.timing;
         upstreamStream = plusResult.transport;
         servedEgress = plusResult.egress;
+        servedNativeChainPlan = plusResult.nativeChainPlan;
+        servedCompression = plusResult.compression;
       }
     } else {
       // Unified candidate-chain resolution for the direct path. One shape for
@@ -2337,6 +2407,13 @@ export class PipelineOrchestrator {
           sessionId,
           sessionKeyId,
           bindAffinity: sessionMode !== 'stateless',
+          nativeChain: {
+            clientInput: nativeClientInput,
+            principalHash: nativePrincipalHash,
+            allowed: nativeChainAllowed,
+            ...(nativeDisabledReason ? { disabledReason: nativeDisabledReason } : {}),
+          },
+          compressionEpoch: compressionEpoch ?? undefined,
           // Streaming here and on the cascade's escalation call (whose response
           // is final). The cascade's LITE lead stays relay-less: it must inspect
           // the full `message.content` before its verdict, and that verdict can
@@ -2451,6 +2528,8 @@ export class PipelineOrchestrator {
       structuralSkips = execResult.structuralSkips ?? [];
       inplaceRetries = execResult.inplaceRetries;
       servedCredentialPrefix = execResult.servedCredentialPrefix;
+      servedNativeChainPlan = execResult.nativeChainPlan;
+      servedCompression = execResult.compression;
 
       // Explicit-mode pin write-back: when the explicitly named model itself
       // served the request at the session's current ceiling tier, migrate the
@@ -2565,17 +2644,87 @@ export class PipelineOrchestrator {
 
     const usage = finalResponse.usage;
     const cachedTokens = PromptOptimizer.extractCachedTokens(usage);
-    // Stripped-signature count (ADR-0033 amendment): the chat surface strips
-    // opaque signed/encrypted fields from reasoning items and signed tool
-    // calls before the strict encoder sees them. Counted HERE with the same
-    // pure rule over the same canonical response so the trace and the X-OCR
-    // header report exactly what the surface strips. Chat inbound only — other
-    // surfaces carry the items unchanged. The response is NOT mutated:
+    // Stripped-signature count (ADR-0033 amendment): each surface strips
+    // opaque signed/encrypted fields its wire cannot carry before the strict
+    // encoder sees them — chat strips every signature it renders, while
+    // Anthropic/Responses strip foreign-issued blobs (and drop unreachable tool
+    // call signatures) per the issuer rule. Counted HERE with the same pure
+    // rules over the same canonical response so the trace and the X-OCR header
+    // report exactly what the surface strips. The response is NOT mutated:
     // capture/history keep the signatures for same-provider replay.
     const strippedSignatures =
       context?.wire === 'openai-chat'
         ? stripSignedResponseForChat(finalResponse).stripped || undefined
-        : undefined;
+        : context?.wire === 'anthropic-messages'
+          ? stripForeignSignatureResponse(finalResponse, 'anthropic-messages', { dropOpaqueReasoning: true }).stripped || undefined
+          : context?.wire === 'openai-responses'
+            ? stripForeignSignatureResponse(finalResponse, 'openai-responses').stripped || undefined
+            : context?.wire === 'google-gemini'
+              ? stripForeignSignatureResponse(finalResponse, 'google-gemini', { dropOpaqueReasoning: true }).stripped || undefined
+              : undefined;
+    // Protocol-native chain snapshot commit (ADR-0062). Only the served
+    // candidate's restore plan is committed; the upstream response node is
+    // captured from the raw canonical output BEFORE any surface stripping, so
+    // opaque state stays available to the target protocol on later turns.
+    const actualProtocol = protocolForWire(actualModel.wire ?? 'openai-chat');
+    let nativeChainResult: NativeChainResult | undefined;
+    if (servedNativeChainPlan) {
+      const plan = servedNativeChainPlan;
+      const baseResult: NativeChainResult = {
+        outcome: plan.outcome,
+        protocol: plan.scope.protocol,
+        ...(plan.reason ? { reason: plan.reason } : {}),
+        ...(plan.restoredItems > 0 ? { restoredItems: plan.restoredItems } : {}),
+        ...(plan.droppedNativeItems > 0 ? { droppedNativeItems: plan.droppedNativeItems } : {}),
+      };
+      const clientAbortedBeforeCommit = context?.didClientLeave
+        ? context.didClientLeave()
+        : context?.isClientGone?.() === true || context?.signal?.aborted === true;
+      if (!plan.committedCandidates || plan.outcome === 'failed') {
+        nativeChainResult = baseResult;
+      } else if (clientAbortedBeforeCommit) {
+        nativeChainResult = { ...baseResult, reason: baseResult.reason ?? 'client_aborted', committed: false };
+      } else if (finalResponse!.status !== 'completed') {
+        nativeChainResult = { ...baseResult, reason: baseResult.reason ?? `response_${finalResponse!.status}`, committed: false };
+      } else {
+        const responseDraft = draftFromResponse(finalResponse!.output ?? [], context!.wire!, Date.now(), actualProtocol);
+        if (!responseDraft) {
+          nativeChainResult = { ...baseResult, outcome: 'failed', reason: 'response_projection_failed', committed: false };
+        } else {
+          try {
+            const commit = this.nativeChainStore.commit({
+              principalHash: plan.principalHash,
+              sessionId: plan.sessionId,
+              scope: plan.scope,
+              baseRevision: plan.baseRevision,
+              ...(plan.baseIncarnation !== undefined ? { baseIncarnation: plan.baseIncarnation } : {}),
+              baseNodes: plan.baseNodes,
+              responseDraft,
+            });
+            nativeChainResult = {
+              ...baseResult,
+              committed: commit.committed,
+              ...(commit.committed && commit.cleanupScopes > 0 ? { cleanupScopes: commit.cleanupScopes } : {}),
+              ...(!commit.committed && commit.reason
+                ? { reason: baseResult.reason ? `${baseResult.reason}:${commit.reason}` : `commit_${commit.reason}` }
+                : {}),
+            };
+          } catch (error) {
+            throttle.warn(
+              'native-chain-commit',
+              `[ocr] native chain commit failed: ${error instanceof Error ? error.message : String(error)}`
+            );
+            nativeChainResult = { ...baseResult, committed: false, reason: 'commit_error' };
+          }
+        }
+      }
+    } else if (context?.wire && nativeChainEnabled(context.wire, actualProtocol)) {
+      nativeChainResult = {
+        outcome: 'disabled',
+        protocol: actualProtocol,
+        ...(nativeDisabledReason ? { reason: nativeDisabledReason } : {}),
+      };
+    }
     this.tracker.record({
       tier: actualTier,
       fallbackOccurred,
@@ -2688,6 +2837,21 @@ export class PipelineOrchestrator {
     // the gateway hands these bytes to every model unchanged.
     const prefixBytes = prefixBytesOf(normalizedRequest);
     const droppedToolDefs = droppedPortableChatTools(normalizedRequest, servedWire);
+    const requestedMaxOutputTokens = normalizedRequest.generation?.maxOutputTokens;
+    const outputCap = actualModel.maxOutputTokens;
+    const clampedMaxOutputTokens = typeof requestedMaxOutputTokens === 'number' &&
+      typeof outputCap === 'number' &&
+      outputCap > 0 &&
+      requestedMaxOutputTokens > outputCap
+      ? { requested: requestedMaxOutputTokens, applied: outputCap }
+      : undefined;
+    // Anthropic wire only: thinking headroom can force the budget to shrink or
+    // drop under the served model's output cap. Reported independently from
+    // `maxOutputTokensClamped` (the two events can happen together).
+    const thinkingBudgetAdjusted = servedWire === 'anthropic-messages'
+      ? fitAnthropicMaxTokens(normalizedRequest, outputCap).adjustment
+      : undefined;
+    const foldedSummaryItems = foldedReasoningSummaries(normalizedRequest, servedWire);
     const userPromptSummary = requestTurn.isPromptStart
       ? (envelopeHints.declaredPrompt ??
         clipDisplayText(displayPromptText(lastUserTextForSummary, { profile: envelopeHints.profile })))
@@ -2729,10 +2893,17 @@ export class PipelineOrchestrator {
         // zero, absent means the trace predates the fields.
         systemPromptBytes: prefixBytes.systemBytes,
         toolsSchemaBytes: prefixBytes.toolsBytes,
+        // Compression stages that ACTUALLY ran on the served candidate, so
+        // savings and fail-open skips stay measurable per request.
+        ...(servedCompression ? { compression: servedCompression } : {}),
         // ADR-0053: counted against the wire that actually served, on the same IR the
         // encoder received, so the reported number describes this response and not a
         // candidate that was planned and skipped.
         droppedCacheMarkers: planCacheMarkers(normalizedRequest, servedWire).dropped,
+        // Output-token ask lowered to the served model's declared catalog cap
+        // (never silent: the requested and applied values ride the trace).
+        ...(clampedMaxOutputTokens ? { maxOutputTokensClamped: clampedMaxOutputTokens } : {}),
+        ...(thinkingBudgetAdjusted ? { thinkingBudgetAdjusted } : {}),
         // ADR-0054 §4: non-text tool_result parts the served wire's text-only tool
         // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
         // encoder received, so a lossy degradation is countable and never silent.
@@ -2742,12 +2913,15 @@ export class PipelineOrchestrator {
         // is visible on the trace and the session console.
         droppedToolDefs: droppedToolDefs.length,
         ...(droppedToolDefs.length > 0 ? { droppedTools: droppedToolDefs } : {}),
+        // Reasoning history items whose prompt-bearing `summary[]` the served
+        // wire folded into the item text (ADR-0033 amendment, portable projection).
+        foldedReasoningSummaries: foldedSummaryItems,
         // Response shape actually written to the client (surface-owned: the
         // C-3-normalized ask, or `client.mode: always` forcing SSE).
         clientStream: context?.clientStream === true,
         // Inbound protocol surface the client addressed (chat / anthropic /
-        // responses) — the console's protocol column reads it directly.
-        inboundWire: context?.wire as 'openai-chat' | 'anthropic-messages' | 'openai-responses' | undefined,
+        // responses / gemini) — the console's protocol column reads it directly.
+        inboundWire: context?.wire as 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'google-gemini' | undefined,
         clientHeaders: extractClientHeaders(context?.headers),
         ...(clientRef ? { clientRef } : {}),
         // ADR-0051: how many instructions arrived mid-conversation, and which
@@ -2814,6 +2988,7 @@ export class PipelineOrchestrator {
         reasoningDegraded,
         effortSource,
         ...(strippedSignatures ? { strippedSignatures } : {}),
+        ...(nativeChainResult ? { nativeChain: nativeChainResult } : {}),
       },
       finops: {
         inputTokens: usage?.inputTokens ?? 0,
@@ -2909,6 +3084,7 @@ export class PipelineOrchestrator {
       // X-OCR-Variant header (sibling `base-variant` / `base#variant`).
       variantUsed,
       ...(strippedSignatures ? { strippedSignatures } : {}),
+      ...(nativeChainResult ? { nativeChain: nativeChainResult } : {}),
     };
   }
 
@@ -3099,6 +3275,15 @@ export class PipelineOrchestrator {
       streamRouting?: StreamRoutingFacts;
       /** Inbound client surface protocol for prefer-native dial. */
       inboundWire?: string;
+      /** Frozen client-visible chain and policy for protocol-native snapshots. */
+      nativeChain?: {
+        clientInput: InputItem[];
+        principalHash: string;
+        allowed: boolean;
+        disabledReason?: string;
+      };
+      /** Request-epoch digest used in the keyed headroom compression session. */
+      compressionEpoch?: string;
       /**
        * Client abort signal. Aborted = the pool stops immediately: no breaker
        * record, no in-place retry, no failover (a re-dial would re-spend on a
@@ -3139,6 +3324,10 @@ export class PipelineOrchestrator {
     clientAborted?: boolean;
     /** Display-safe keyHash prefix of the credential that served (undefined = baked-key path). */
     servedCredentialPrefix?: string;
+    /** Native-chain restore plan produced for the served attempt. */
+    nativeChainPlan?: CandidateNativeChainPlan;
+    /** Compression stages that ran on the served candidate. */
+    compression?: CompressionTrace;
     /**
      * Wall-clock stamps (epoch ms) of the committed attempt's stream, present
      * only when that attempt streamed through the relay: firstChunkAt = first
@@ -3245,6 +3434,7 @@ export class PipelineOrchestrator {
       : undefined;
     const affinityWindowMs =
       this.config.circuitBreaker?.credentialAffinity?.cacheTtlMs ?? DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS;
+    const compressionConfigFingerprint = sha256Hex(nativeChainCanonicalJson(this.config.compression ?? null));
 
     for (let ci = 0; ci < candidateList.length; ci++) {
       const { model: candidate, accessTier: candidateAccessTier, effortMap: candidateEffortMap } = candidateList[ci];
@@ -3277,91 +3467,53 @@ export class PipelineOrchestrator {
         };
       }
 
-      // Reject impossible pairs before selecting credentials or consuming a
-      // half-open probe. A skip explains an empty pool but cannot supersede
-      // an upstream failure. Mock executors have no wire constraints.
+      // Choose the outbound wire ONCE per candidate. A failover candidate
+      // checks the ORIGINAL request first; transformations below only shape
+      // this candidate's private copy, never re-negotiating the wire.
       const protocols = candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined);
-      let dialPick = pickDialWireDecision(protocols, opts.inboundWire, request);
+      const dialPick = pickDialWireDecision(protocols, opts.inboundWire, request);
+      const dialWire = dialPick.wire;
+      const dialCandidate: ModelRegistration =
+        dialWire === candidate.wire ? candidate : { ...candidate, wire: dialWire };
       const compactionOrigin = request.responsesCompactionOrigin;
-      if (compactionOrigin && (dialPick.wire !== 'openai-responses' ||
+      if (compactionOrigin && (dialWire !== 'openai-responses' ||
         candidate.id !== compactionOrigin.model || candidate.provider !== compactionOrigin.provider ||
         candidate.upstreamModel !== compactionOrigin.upstreamModel ||
         (compactionOrigin.endpointFingerprint !== undefined &&
-          this.registry.compactionEndpointFingerprint(candidate) !== compactionOrigin.endpointFingerprint))) {
-        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original Responses deployment. Resend readable history to switch deployments.', dialPick.wire);
-        continue;
-      }
-      let executionRequest = request;
-      let contextBudget: number | undefined;
-      if (opts.inboundWire === 'openai-responses' && dialPick.wire !== 'openai-responses') {
-        if (['openai-chat', 'anthropic-messages', 'google-gemini'].includes(dialPick.wire)) {
-          contextBudget = crossProtocolContextBudget(request, candidate);
-          executionRequest = withoutNativeContextManagement(request);
-        }
-        if (executionRequest.store === false) {
-          // `store` is the Responses wire's retention control, not a chat field;
-          // `irToChatRequest` would otherwise forward it and a strict
-          // OpenAI-compatible upstream field-validates and 400s.
-          const { store: _store, ...stateless } = executionRequest;
-          executionRequest = stateless;
-        }
-        if (executionRequest !== request) {
-          dialPick = pickDialWireDecision(protocols, opts.inboundWire, executionRequest);
-        }
-      }
-      const skipRefusal =
-        !this.registry.isMockMode &&
-        dialPick.admitted === false &&
-        dialPick.refusal !== undefined &&
-        !STRUCTURAL_SKIP_DEFERRED_CODES.has(dialPick.refusal.code)
-          ? withDialContext(dialPick.refusal, {
-              modelId: candidate.id,
-              dialWire: dialPick.wire,
-              protocols: candidate.protocols,
-            })
-          : undefined;
-      if (skipRefusal) {
-        structuralSkips.push({
-          model: candidate.id,
-          wire: dialPick.wire,
-          code: skipRefusal.code,
-          message: skipRefusal.message,
-        });
-        lastError ??= skipRefusal;
+          this.registry.compactionEndpointFingerprint(dialCandidate) !== compactionOrigin.endpointFingerprint))) {
+        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original Responses deployment. Resend readable history to switch deployments.', dialWire);
         continue;
       }
 
-      if (!this.registry.isMockMode && usesGatewayContextBudget(request, dialPick.wire)) {
-        contextBudget ??= crossProtocolContextBudget(request, candidate);
-        try {
-          executionRequest = await compactCrossProtocolContext(
-            executionRequest, contextBudget, this.config.compression, candidate.upstreamModel, dialPick.wire,
-            opts.sessionId && opts.bindAffinity !== false
-              ? JSON.stringify([opts.sessionKeyId ?? null, opts.sessionId, candidate.provider]) : undefined,
-          );
-        } catch (error) {
-          if (!(error instanceof IrUnsupportedError)) throw error;
-          const refusal = withDialContext(error, { modelId: candidate.id, dialWire: dialPick.wire, protocols });
-          structuralSkips.push({ model: candidate.id, wire: dialPick.wire, code: refusal.code, message: refusal.message });
-          lastError ??= refusal;
-          continue;
-        }
+      // Every transformation below mutates only this candidate's clone.
+      let candidateReq = structuredClone(request);
+      candidateReq = clampMaxOutputTokens(candidateReq, candidate.maxOutputTokens).request;
+
+      if (dialWire !== 'openai-responses') {
+        candidateReq = stripResponsesControlsForNonResponses(candidateReq);
       }
 
-      // Per-candidate credential selection (Decision 7). The chain belongs to the
-      // CANDIDATE's provider — a model failover that crosses providers
-      // re-spreads on the new chain (a binding the new provider does not know
-      // counts as stale and is force-rebound after the new credential serves).
-      // No session / no chain / single credential => the prefix stays
-      // undefined and every call below degenerates to the pre-P3 model path.
-      // The registry's unknown-selector throw is unreachable from here: the
-      // resolver only ever returns entries of the live chain (stale-binding
-      // recovery happens at this boundary, never as a 500).
+      // Repair unmatched/duplicate tool results on this candidate copy only;
+      // the frozen client chain and native snapshot never see the synthesis.
+      const pairing = repairToolCallPairing(candidateReq.input);
+      if (pairing.input !== candidateReq.input) {
+        console.log(
+          `[pipeline:tool-pairing] repaired history: ${pairing.synthesized} missing repl${pairing.synthesized === 1 ? 'y' : 'ies'}, ` +
+          `${pairing.duplicates} duplicate repl${pairing.duplicates === 1 ? 'y' : 'ies'}, ` +
+          `${pairing.orphans} orphan repl${pairing.orphans === 1 ? 'y' : 'ies'}`
+        );
+        candidateReq = { ...candidateReq, input: pairing.input };
+      }
+
+      // Per-candidate credential selection (Decision 7). The chain belongs to
+      // the CANDIDATE's provider — a model failover that crosses providers
+      // re-spreads on the new chain. Selection happens before the headroom key
+      // and native-chain scope are derived from the credential that will run.
       const pinnedPrefix = compactionOrigin?.credentialPrefix;
       const credentialChain = this.registry.getCredentialChain(candidate.provider);
       const pinnedCredential = pinnedPrefix ? credentialChain?.find(key => key.keyHashPrefix === pinnedPrefix) : undefined;
       if (pinnedPrefix && (!pinnedCredential || cbManager.isDisabled(candidate.id, pinnedPrefix))) {
-        lastError ??= new IrUnsupportedError('compaction_origin', 'The original compaction credential is unavailable. Resend readable history to switch credentials.', dialPick.wire);
+        lastError ??= new IrUnsupportedError('compaction_origin', 'The original compaction credential is unavailable. Resend readable history to switch credentials.', dialWire);
         continue;
       }
       const selection: CredentialSelection = pinnedCredential
@@ -3375,18 +3527,12 @@ export class PipelineOrchestrator {
           {
             sessionId: opts.sessionId,
             affinityWindowMs,
-            // Rate-limit shaping input (see CredentialSelectionCtx.spreadCapped):
-            // a peek per chain member, map lookups only — no state consumed.
             spreadCapped: (prefix) =>
               !getRateLimiter().peek(credentialSubject(candidate.provider, prefix)).allowed,
-            // A capped member the slack filter actually excluded from the
-            // landing is a TRIGGERED outbound cap — record it where the
-            // shaping lands (never for a kept binding, never on the
-            // all-capped re-open).
             onSpreadCapped: (prefix) => {
               const subject = credentialSubject(candidate.provider, prefix);
               const verdict = getRateLimiter().peek(subject);
-              if (verdict.allowed) return; // defensive — the filter just said capped
+              if (verdict.allowed) return;
               recordRateLimitEvent({
                 direction: 'outbound',
                 kind: 'shaped',
@@ -3405,11 +3551,6 @@ export class PipelineOrchestrator {
         : { forcedMove: false, reason: 'no-chain' };
       const credentialPrefix = selection.credential?.keyHashPrefix;
 
-      // Operator takedown is absolute — an ADMINISTRATIVE refusal, not a health
-      // guess, so it suppresses even the last-candidate force (that force exists
-      // to retry through uncertain breaker state; there is nothing uncertain
-      // here). Without this the undefined prefix would fall through to the
-      // boot-baked key of a credential the operator just parked.
       if (selection.reason === 'all-disabled') {
         lastError = new Error(
           `Every credential of provider '${candidate.provider}' is disabled — taking one down requires re-enabling it in the console`
@@ -3417,33 +3558,168 @@ export class PipelineOrchestrator {
         continue;
       }
 
-      // Outbound sliding-window gate (`credentials:` overlay) — evaluated BEFORE the
-      // breaker gate so an at-cap credential never burns a half-open canary.
-      // The default credential stands in when the selector degenerated (single-credential
-      // / sessionless paths — the head IS the boot-baked credential registry.execute
-      // serves with, registry invariant), so caps fire on one-key providers too.
-      // NON-CONSUMING peek: the request slot is taken below only when the call
-      // actually proceeds.
       const limitPrefix =
         credentialPrefix ?? this.registry.getCredentialChain(candidate.provider)?.[0]?.keyHashPrefix;
       if (compactionOrigin && (limitPrefix !== compactionOrigin.credentialPrefix ||
         (compactionOrigin.credentialFingerprint !== undefined &&
           this.registry.compactionCredentialFingerprint(candidate.provider, limitPrefix) !== compactionOrigin.credentialFingerprint))) {
-        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original credential. Resend readable history to switch credentials.', dialPick.wire);
+        lastError ??= new IrUnsupportedError('compaction_origin', 'Encrypted compaction state requires its original credential. Resend readable history to switch credentials.', dialWire);
         continue;
       }
+
+      const targetProtocol = protocolForWire(dialWire);
+      const crossProtocol = Boolean(opts.inboundWire && nativeChainEnabled(opts.inboundWire, targetProtocol));
+      const nativeScope = nativeChainScopeOf({
+        protocol: targetProtocol,
+        model: candidate.id,
+        provider: candidate.provider,
+        upstreamModel: candidate.upstreamModel,
+        endpointFingerprint: this.registry.compactionEndpointFingerprint(dialCandidate),
+        credentialFingerprint: this.registry.compactionCredentialFingerprint(candidate.provider, limitPrefix),
+        credentialPrefix: limitPrefix,
+      });
+      // Headroom memo identity is a hash over stable, tenant-scoped inputs —
+      // never the raw session id and never anything credential-bearing.
+      const headroomSessionKey = sha256Hex(nativeChainCanonicalJson({
+        principalHash: opts.nativeChain?.principalHash ?? sha256Hex('principal:anonymous'),
+        sessionId: opts.sessionId ?? '',
+        scopeId: nativeScope.scopeId,
+        compressionConfigFingerprint,
+        epoch: opts.compressionEpoch ?? '',
+      }));
+
+      // Gateway compression runs once on this candidate copy in the frozen
+      // order rtk -> headroom -> caveman; neither the client chain nor the
+      // native snapshot is rewritten by it. Client `instructions` and
+      // system/developer items stay verbatim because projection marks only
+      // plain-text message/tool-result items writable.
+      const compressionOutcome = await applyCompression(candidateReq, this.config.compression, headroomSessionKey, {
+        protectRecentTail: true,
+      });
+      const candidateCompression = compressionTraceOf(compressionOutcome);
+
+      // Context-budget compaction runs after the gateway pass and reuses its
+      // rtk/headroom results instead of compressing a second time.
+      if (!this.registry.isMockMode && usesGatewayContextBudget(candidateReq, dialWire)) {
+        const contextBudget = crossProtocolContextBudget(candidateReq, candidate);
+        try {
+          candidateReq = await compactCrossProtocolContext(
+            candidateReq, contextBudget, this.config.compression, candidate.upstreamModel, dialWire,
+            headroomSessionKey, { skipInternalCompression: true },
+          );
+        } catch (error) {
+          if (!(error instanceof IrUnsupportedError)) throw error;
+          const refusal = withDialContext(error, { modelId: candidate.id, dialWire, protocols });
+          structuralSkips.push({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
+      }
+
+      // Cross-protocol / failover boundary: strip opaque fields the target
+      // wire cannot verify. Target-native opaque state is restored from the
+      // native snapshot after the structural check below.
+      if (crossProtocol || failoverAttempts > 0 || structuralSkips.length > 0) {
+        const strippedInput = stripForeignOpaqueState(candidateReq.input, targetProtocol);
+        if (strippedInput !== candidateReq.input) {
+          candidateReq = { ...candidateReq, input: strippedInput };
+        }
+      }
+
+      // Structural check before native attachment: a candidate this wire can
+      // never encode is skipped without spending an attempt or attaching state.
+      if (!this.registry.isMockMode) {
+        const preAttachScan = pickDialWireDecision([dialWire], undefined, candidateReq);
+        if (preAttachScan.admitted === false && preAttachScan.refusal) {
+          const refusal = withDialContext(preAttachScan.refusal, { modelId: candidate.id, dialWire, protocols });
+          structuralSkips.push({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
+      }
+
+      // Native-chain restoration runs LAST before the strict gate. Alignment
+      // fails closed (drops/rebases on any mismatch); storage is fail-open;
+      // only the served candidate's plan is committed later.
+      let candidateNativeChainPlan: CandidateNativeChainPlan | undefined;
+      if (crossProtocol && opts.nativeChain?.allowed && opts.sessionId) {
+        const principalHash = opts.nativeChain.principalHash;
+        const sessionId = opts.sessionId;
+        const inboundWire = opts.inboundWire!;
+        try {
+          const read = this.nativeChainStore.read({
+            principalHash,
+            sessionId,
+            scopeId: nativeScope.scopeId,
+          });
+          const attach = attachNativeChain({
+            inboundWire,
+            targetProtocol,
+            clientInput: opts.nativeChain.clientInput,
+            snapshot: read.snapshot,
+            candidateInput: candidateReq.input,
+          });
+          candidateReq = { ...candidateReq, input: attach.input };
+          if (dialWire === 'openai-responses' && attach.committedCandidates) {
+            const include = [...(candidateReq.include ?? [])];
+            if (!include.includes('reasoning.encrypted_content')) include.push('reasoning.encrypted_content');
+            candidateReq = { ...candidateReq, include };
+          }
+          candidateNativeChainPlan = {
+            scope: nativeScope,
+            baseRevision: read.revision,
+            baseIncarnation: read.incarnation,
+            baseNodes: attach.baseNodes,
+            outcome: attach.outcome,
+            ...(attach.reason ? { reason: attach.reason } : {}),
+            restoredItems: attach.restoredItems,
+            droppedNativeItems: attach.droppedNativeItems,
+            committedCandidates: attach.committedCandidates,
+            principalHash,
+            sessionId,
+          };
+        } catch (error) {
+          getWarnThrottle().warn(
+            'native-chain-attach',
+            `[ocr] native chain attach failed: ${error instanceof Error ? error.message : String(error)}`
+          );
+          candidateNativeChainPlan = {
+            scope: nativeScope,
+            baseRevision: 0,
+            baseIncarnation: 0,
+            baseNodes: [],
+            outcome: 'failed',
+            reason: 'attach_error',
+            restoredItems: 0,
+            droppedNativeItems: 0,
+            committedCandidates: false,
+            principalHash,
+            sessionId,
+          };
+        }
+      }
+
+      // Strict gate AFTER native attachment: the chosen wire must admit the
+      // final payload including restored opaque state. A refusal is a
+      // structural skip, never a model failure.
+      if (!this.registry.isMockMode) {
+        const strictScan = pickDialWireDecision([dialWire], undefined, candidateReq);
+        if (strictScan.admitted === false && strictScan.refusal) {
+          const refusal = withDialContext(strictScan.refusal, { modelId: candidate.id, dialWire, protocols });
+          structuralSkips.push({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          lastError ??= refusal;
+          continue;
+        }
+      }
+
+      // Outbound sliding-window gate (`credentials:` overlay) — evaluated
+      // BEFORE the breaker gate so an at-cap credential never burns a
+      // half-open canary. NON-CONSUMING peek: the slot is taken only after
+      // every gate above has admitted the call.
       const limitSubject = limitPrefix ? credentialSubject(candidate.provider, limitPrefix) : undefined;
-      // Deferred cap-override ledger entry for THIS candidate — set at the
-      // rate gate, emitted only after the breaker gate confirms the call
-      // proceeds (MINOR-3: no "forced" for a call that never went out).
       let forcedPass: ForcedPassRecord | undefined;
       if (limitSubject) {
         const cap = getRateLimiter().peek(limitSubject);
-        // KEEP-BOUND IRON LAW: a conversation already bound to this credential is
-        // never moved off it by a local cap (selection.credential set with no
-        // pending bind = the keep branch). Rebinding burns the upstream prompt
-        // cache over a shaping hint; cap ≠ failure — the provider's own 429 is
-        // the real signal and still flows through the breaker chain unchanged.
         const keepBound = selection.credential !== undefined && selection.bind === undefined;
         if (!cap.allowed && !keepBound && ci < candidateList.length - 1) {
           recordRateLimitEvent({
@@ -3465,13 +3741,6 @@ export class PipelineOrchestrator {
           continue;
         }
         if (!cap.allowed) {
-          // At cap but the gate would let the call through anyway — the two
-          // policy force-overs (keep-bound session / last candidate). The
-          // event is DEFERRED (recorded only once the breaker gate also lets
-          // the call proceed): a cap-forced candidate that the breaker then
-          // skips must not show a "forced through" in the ledger for a call
-          // that never went out (review MINOR-3 — dispatch() below is already
-          // post-gate, the window stays honest).
           forcedPass = {
             subject: limitSubject,
             rule: cap.rule,
@@ -3484,14 +3753,8 @@ export class PipelineOrchestrator {
         }
       }
 
-      // Execution gate — position-based skip: drop an unavailable candidate
-      // while an untried one remains AFTER it; the last candidate is always
-      // attempted (the pool builder already exhausted healthy-only options,
-      // and a rejected upstream call is free). With a selected credential this is
-      // the scoped gate (model peek + pair canary consume); without one (single
-      // chain, chain-less, or 'all-unhealthy') it is exactly the old
-      // model-level canExecute — the last-candidate force semantics are
-      // preserved for every reason the selector returned undefined.
+      // Execution gate — drop an unavailable candidate while an untried one
+      // remains after it; the last candidate is always attempted.
       const check = cbManager.canExecuteScoped(candidate.id, credentialPrefix);
       if (!check.allowed && ci < candidateList.length - 1) {
         continue;
@@ -3500,9 +3763,6 @@ export class PipelineOrchestrator {
       failoverAttempts++;
       failoverPath.push(candidate.id);
 
-      // Consume the outbound request slot now that the call proceeds —
-      // forced passes (last candidate / keep-bound at cap) included: the window
-      // must reflect what was actually dispatched upstream.
       if (limitSubject) getRateLimiter().dispatch(limitSubject);
       if (forcedPass) {
         recordRateLimitEvent({
@@ -3520,25 +3780,16 @@ export class PipelineOrchestrator {
         });
       }
 
-      // Prefer-native dial for THIS attempt — resolved by the structural gate
-      // above, so effort prep, staging headers and the returned modelUsed.wire all
-      // stay keyed to the wire that was actually scanned for encodability.
-      const dialWire = dialPick.wire;
-      const dialCandidate: ModelRegistration =
-        dialWire === candidate.wire ? candidate : { ...candidate, wire: dialWire };
-
-      // per-candidate effort translation. Each chain member serves
-      // through ITS OWN effortMap (`none` included), clamped by its declared
-      // capability — the request copy carries exactly what gets sent (a
-      // byte-identical request when nothing is in play).
-      let candidateReq = executionRequest;
+      // Per-candidate effort translation. Each chain member serves through ITS
+      // OWN effortMap (`none` included), clamped by its declared capability —
+      // the request copy carries exactly what gets sent.
       {
         const budgetAsk =
           opts.requestedEffort === undefined &&
-          typeof request.reasoning?.budgetTokens === 'number' &&
-          request.reasoning.budgetTokens > 0 &&
+          typeof candidateReq.reasoning?.budgetTokens === 'number' &&
+          candidateReq.reasoning.budgetTokens > 0 &&
           !this.wireConsumesBudgetNatively(dialCandidate.wire)
-            ? effortFromThinkingBudget(request.reasoning.budgetTokens)
+            ? effortFromThinkingBudget(candidateReq.reasoning.budgetTokens)
             : undefined;
         const ask = opts.requestedEffort ?? budgetAsk ?? 'none';
         const target = applyEffortMap(candidateEffortMap, ask);
@@ -3548,56 +3799,27 @@ export class PipelineOrchestrator {
           candidate.reasoningDisableable
         ) ?? [];
         const candidateAlwaysThink = candidate.reasoningDisableable === false;
-        // ADR-0035: an always-think model with a declared ladder never serves
-        // `none` — the rewire must run even for an explicit none ask so the
-        // upstream payload carries the clamped rung, not the forbidden none.
         const forbidsNone = candidateAlwaysThink && supported.length > 0;
         if (
-          // The always-think clamp (below) owns a disableable:false model whose
-          // ladder has no `none`: its declared rung is the honest floor, never
-          // an omission. Only the NO-RUNG-TO-CLAMP-TO shapes route here.
           !(candidateAlwaysThink && supported.length > 0) &&
           ((isDeclaredNoControl(candidate.supportedReasoningEfforts) && target !== 'none') ||
             (target === 'none' && opts.requestedEffort !== undefined && declaresLadderWithoutNone(candidate.supportedReasoningEfforts)))
         ) {
-          // The level is not one this model can honour — never forward it as a
-          // clamped `none` (a positive "off" on the chat wire, or an HTTP 400 on
-          // a model whose table omits `none`). Send nothing; the vendor's own
-          // default governs. Only rewrite when the request still carries an
-          // effort. An UNDECLARED set (undefined) keeps the legacy clamp below.
-          if (effortOf(request) !== undefined) {
-            candidateReq = { ...executionRequest, reasoning: { ...request.reasoning, effort: undefined } };
+          if (effortOf(candidateReq) !== undefined) {
+            candidateReq = { ...candidateReq, reasoning: { ...candidateReq.reasoning, effort: undefined } };
           }
         } else if (!(target === 'none' && ask === 'none') || forbidsNone) {
           let candidateEffort = target === 'none' && !forbidsNone ? 'none' : matchEffortToSupport(target, supported, candidateAlwaysThink, this.config.routing?.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK);
           if (candidateEffort === 'none' && candidateAlwaysThink && supported.length === 0) {
             candidateEffort = ask;
           }
-          if (candidateEffort !== effortOf(request)) {
+          if (candidateEffort !== effortOf(candidateReq)) {
             candidateReq = {
-              ...executionRequest,
-              reasoning: { ...request.reasoning, effort: candidateEffort },
+              ...candidateReq,
+              reasoning: { ...candidateReq.reasoning, effort: candidateEffort },
             };
           }
         }
-      }
-      // On cross-protocol failover candidates, strip non-portable reasoning
-      // signatures / encrypted blobs so long multi-turn threads can still fail over
-      // to Chat-only upstreams instead of failing with 400 on the backup model.
-      // A STRUCTURAL SKIP counts as cross-protocol here too: nothing was dialed on
-      // the skipped member, but its wire was refused for exactly these fields, so
-      // the surviving candidate still gets the curve.
-      if (
-        (failoverAttempts > 1 || structuralSkips.length > 0) &&
-        !capabilitiesFor(protocolForWire(dialCandidate.wire ?? 'openai-chat')).reasoningSignature &&
-        candidateReq.input.some((item) => item.type === 'reasoning' && (item.signature !== undefined || item.encrypted !== undefined))
-      ) {
-        const strippedInput = candidateReq.input.flatMap((item): InputItem[] => {
-          if (item.type !== 'reasoning' || (item.signature === undefined && item.encrypted === undefined)) return [item];
-          const { signature: _sig, encrypted: _enc, ...rest } = item;
-          return rest.text || rest.summary ? [rest] : [];
-        });
-        candidateReq = { ...candidateReq, input: strippedInput };
       }
 
       // Stage this attempt's routing facts BEFORE the call: a relay that gets
@@ -3917,6 +4139,8 @@ export class PipelineOrchestrator {
           egress: attemptEgress,
           // The translation that actually applied to the served candidate.
           effortMap: candidateEffortMap,
+          ...(candidateNativeChainPlan ? { nativeChainPlan: candidateNativeChainPlan } : {}),
+          ...(candidateCompression ? { compression: candidateCompression } : {}),
         };
       }
     }

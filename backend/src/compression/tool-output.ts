@@ -1,5 +1,7 @@
 import type { CanonicalRequest } from '../ir/types.js';
 import { MIN_BLOB_BYTES, MAX_BLOB_BYTES } from './constants.js';
+import { isCompressibleText } from './compressible.js';
+import { mostRecentBarrierIndex } from '../session/resp-store.js';
 import { detectContentKind, ContentKind } from './detect.js';
 import {
   compressGitStatus, compressGitLog, compressGitDiff, compressGrepHits,
@@ -62,11 +64,12 @@ export function compressToolOutputs(request: CanonicalRequest, enabled?: boolean
   const stats: CompressionStats = { bytesBefore: 0, bytesAfter: 0, hits: [] };
   try {
     let inputChanged = false;
-    const nextInput = request.input.map((item) => {
-      if (item.type !== 'tool_result') return item;
+    const barrierIndex = mostRecentBarrierIndex(request.input);
+    const nextInput = request.input.map((item, index) => {
+      if (index <= barrierIndex || item.type !== 'tool_result' || item.cache) return item;
       let contentChanged = false;
       const nextContent = item.content.map((part) => {
-        if (part.type !== 'text') return part;
+        if (!isCompressibleText(part)) return part;
         const compressed = compressText(part.text, stats);
         if (compressed === part.text) return part;
         contentChanged = true;

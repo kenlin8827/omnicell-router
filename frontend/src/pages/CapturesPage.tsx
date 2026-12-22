@@ -129,23 +129,25 @@ const PAGE_SIZE_OPTIONS = [20, 50, 100, 200];
 
 // Inbound-protocol badge (backend CaptureSessionRow.protocol): i18n key +
 // hue per surface. Semantic coloring: the conversation surfaces (chat /
-// Anthropic / Responses) take the THEME ACCENT — primary human traffic
-// (the palette defines no purple hue; a `--hue-purple` var would silently
-// fall back to accent anyway, so it is written explicitly). The decision
-// surface shares the blue family with the per-request decision chips — the
-// hue this UI already uses for informational/system-metadata chips
+// Anthropic / Responses / Gemini) take the THEME ACCENT — primary human
+// traffic (the palette defines no purple hue; a `--hue-purple` var would
+// silently fall back to accent anyway, so it is written explicitly). The
+// decision surface shares the blue family with the per-request decision chips —
+// the hue this UI already uses for informational/system-metadata chips
 // (egress glyph, circled-plus day-span). Legacy archives without request lines
 // stay unbadged.
 const PROTOCOL_LABEL: Record<NonNullable<CaptureSessionRow['protocol']>, string> = {
   'openai-chat': 'captures.protocolChat',
   'anthropic-messages': 'captures.protocolAnthropic',
   'openai-responses': 'captures.protocolResponses',
+  'google-gemini': 'captures.protocolGemini',
   systemone: 'captures.protocolDecision',
 };
 const PROTOCOL_HUE: Record<NonNullable<CaptureSessionRow['protocol']>, { bg: string; fg: string }> = {
   'openai-chat': { bg: 'color-mix(in srgb, var(--accent) 12%, transparent)', fg: 'var(--accent)' },
   'anthropic-messages': { bg: 'color-mix(in srgb, var(--accent) 12%, transparent)', fg: 'var(--accent)' },
   'openai-responses': { bg: 'color-mix(in srgb, var(--accent) 12%, transparent)', fg: 'var(--accent)' },
+  'google-gemini': { bg: 'color-mix(in srgb, var(--accent) 12%, transparent)', fg: 'var(--accent)' },
   systemone: { bg: 'var(--hue-blue-soft)', fg: 'var(--hue-blue)' },
 };
 

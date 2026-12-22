@@ -95,6 +95,7 @@ export class AnthropicMessagesStreamDecoder {
           ...(block.type === 'thinking' ? { text: typeof block.thinking === 'string' ? block.thinking : '' } : {}),
           ...(typeof block.signature === 'string' ? { signature: block.signature } : {}),
           ...(typeof block.data === 'string' ? { encrypted: block.data } : {}),
+          ...(typeof block.signature === 'string' || typeof block.data === 'string' ? { issuer: 'anthropic' as const } : {}),
           vendor: { anthropic: { blockType: block.type } },
         };
         state = { wireIndex, itemIndex, item, kind: 'reasoning' };
@@ -128,6 +129,7 @@ export class AnthropicMessagesStreamDecoder {
       if (delta.type === 'signature_delta' && state.item.type === 'reasoning') {
         if (typeof delta.signature !== 'string') invalid('signature_delta requires signature.');
         state.item.signature = (state.item.signature ?? '') + delta.signature;
+        state.item.issuer = 'anthropic';
         return [];
       }
       if (delta.type === 'input_json_delta' && state.item.type === 'tool_call') {
@@ -169,7 +171,7 @@ export class AnthropicMessagesStreamDecoder {
         events.push({ type: 'response.created' });
       }
       for (const index of [...this.blocks.keys()].sort((a, b) => a - b)) events.push(...this.closeBlock(index));
-      const reason = this.stopReason === 'max_tokens' ? 'length'
+      const reason = this.stopReason === 'max_tokens' || this.stopReason === 'model_context_window_exceeded' ? 'length'
         : this.stopReason === 'refusal' ? 'content_filter' : undefined;
       events.push(reason ? { type: 'response.incomplete', reason } : { type: 'response.completed' });
       return events;
@@ -189,7 +191,7 @@ export class AnthropicMessagesStreamDecoder {
     this.terminalSent = true;
     const events: StreamEvent[] = [];
     for (const index of [...this.blocks.keys()].sort((a, b) => a - b)) events.push(...this.closeBlock(index));
-    events.push(this.stopReason === 'max_tokens'
+    events.push(this.stopReason === 'max_tokens' || this.stopReason === 'model_context_window_exceeded'
       ? { type: 'response.incomplete', reason: 'length' }
       : this.stopReason === 'refusal'
         ? { type: 'response.incomplete', reason: 'content_filter' }

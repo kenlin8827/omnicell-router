@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchHfJson, hfCredentialKey, hfEndpoint, type HfModelSummary } from './hf.js';
 import { modelsRoot } from './model-store.js';
-import { renameWithRetry } from '../utils/atomic-write.js';
+import { writeFileAtomic } from '../utils/atomic-write.js';
 
 export type HfRecommendedCat = 'chat' | 'code' | 'vision' | 'reasoning';
 
@@ -140,11 +140,7 @@ function saveSnapshot(snapshot: HfRecommendedSnapshot): void {
   memory = snapshot;
   memoryLoaded = true;
   try {
-    fs.mkdirSync(modelsRoot(), { recursive: true });
-    const target = snapshotFile();
-    const temp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, `${JSON.stringify({ ...snapshot, credential }, null, 2)}\n`, 'utf8');
-    renameWithRetry(temp, target);
+    writeFileAtomic(snapshotFile(), `${JSON.stringify({ ...snapshot, credential }, null, 2)}\n`);
   } catch {
     // The snapshot is a cache; the in-memory copy still serves this process.
   }

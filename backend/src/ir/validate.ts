@@ -1,6 +1,7 @@
 import { capabilitiesFor, type ProtocolCapabilities } from './capabilities.js';
 import { cacheTierFor, systemCacheMarkers, type CacheTier } from './cache-markers.js';
 import { IrUnsupportedError } from './errors.js';
+import { foreignSignatureMessage, hasForeignSignature } from './signature-issuer.js';
 import type {
   CacheBreakpoint,
   CanonicalRequest,
@@ -228,6 +229,9 @@ export function assertCanonicalRequestSupported(
   if (ir.text?.format && ir.text.format.type !== 'text' && !caps.responseFormat[ir.text.format.type]) {
     fail(protocol, 'response_format', `${ir.text.format.type} response format`);
   }
+  if (ir.text?.format?.type === 'json_schema' && ir.text.format.strict === true && !caps.responseFormatStrict) {
+    fail(protocol, 'response_format_strict', 'Strict json_schema response format');
+  }
   if (ir.text?.verbosity && !caps.textVerbosity) fail(protocol, 'text_verbosity', 'text.verbosity');
   if (ir.reasoning?.budgetTokens !== undefined && !caps.reasoningBudget) {
     fail(protocol, 'reasoning_budget', 'Thinking-token budgets');
@@ -321,6 +325,13 @@ function validateItem(
     if ((item.signature || item.encrypted) && !caps.reasoningSignature) {
       fail(protocol, 'reasoning_signature', 'Signed or encrypted reasoning replay');
     }
+    // The stated issuer must be this carrier: opaque bytes verify only at the
+    // backend that minted them. The field-name rules below catch the known
+    // shape clashes; this one catches every stated mismatch (an Anthropic
+    // thinking signature bound for Gemini, an OpenAI blob bound for Anthropic).
+    if (direction === 'request' && hasForeignSignature(item, protocol)) {
+      fail(protocol, 'reasoning_signature', 'Foreign reasoning signatures', foreignSignatureMessage(item, protocol));
+    }
     // Responses replays `encrypted_content` on the request wire and may echo a
     // `signature` on northbound output, but a foreign signature has no request
     // field — reject here so the matrix matches `itemToWire`, not only the adapter.
@@ -346,8 +357,8 @@ function validateItem(
     return;
   }
   if (item.type === 'tool_call') {
-    if (item.signature && !caps.reasoningSignature) {
-      fail(protocol, 'tool_call_signature', 'Signed tool-call replay');
+    if (direction === 'request' && hasForeignSignature(item, protocol)) {
+      fail(protocol, 'tool_call_signature', 'Foreign tool-call signatures', foreignSignatureMessage(item, protocol));
     }
     if (direction === 'request' && protocol === 'openai-responses' && item.signature) {
       fail(
@@ -356,6 +367,9 @@ function validateItem(
         'Foreign tool-call signatures',
         'Strip signatures before dialing Responses, or stay on the signing carrier',
       );
+    }
+    if (item.signature && !caps.toolCallSignature) {
+      fail(protocol, 'tool_call_signature', 'Signed tool-call replay');
     }
     if (item.cache) {
       validateCache(

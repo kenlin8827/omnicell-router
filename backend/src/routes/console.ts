@@ -7271,6 +7271,7 @@ export function registerConsoleRoutes(
     const sessionMgr = orchestrator.getSessionManager();
     const sessionsCleared = sessionMgr?.getAllSessions().length ?? 0;
     sessionMgr?.clear();
+    orchestrator.getNativeChainStore().clear();
     const { traces } = orchestrator.getTraceTracker().clearAll();
     return {
       status: 'ok',

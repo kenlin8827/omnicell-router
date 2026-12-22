@@ -202,7 +202,6 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'compression.headroom.enabled': 'headroom 上下文压缩：转发前调用 headroom sidecar 的 /v1/compress（失败/超时自动放行原文；会话模式保上游前缀缓存）',
   'compression.headroom.url': 'headroom sidecar 地址（需自行运行 headroom proxy，默认 127.0.0.1:8787，仅本机回环）',
   'compression.headroom.timeoutMs': 'headroom 调用超时（毫秒，超时放行原文）',
-  'compression.headroom.compressUserMessages': '同时压缩 user 角色文本（会话模式下自动忽略）',
   'compression.headroom.autoStart': '网关启动时自动拉起 headroom sidecar（先探测 /health 复用已在运行的实例，没有才以分离进程启动 headroom proxy --mode cache；仅支持 loopback 地址；sidecar 独立常驻、不随网关退出，会话重放状态跨网关重启保留）',
   'compression.caveman.enabled': 'caveman 输出压缩：向 system 幂等注入简洁风格提示词，显著压缩输出 token（代码/路径/命令逐字保留）',
   'compression.caveman.level': 'caveman 强度：lite / full / ultra / wenyan-lite / wenyan / wenyan-ultra（文言）',

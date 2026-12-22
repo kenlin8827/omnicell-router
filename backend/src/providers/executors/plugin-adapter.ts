@@ -1,17 +1,20 @@
 import type { ModelServicePlugin } from '../../plugins/types.js';
 import type { ProviderConfig } from '../../config/types.js';
-import type { CanonicalRequest, CanonicalResponse, InputItem, ReasoningItem, StreamEvent } from '../../ir/types.js';
+import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { chatResponseToIR, irToChatRequest } from '../../ir/adapters/openai-chat.js';
 import { ChatStreamDecoder } from '../../ir/adapters/openai-chat-stream.js';
-import { degradePortableChatTools } from '../../ir/portable-chat-compat.js';
+import { degradePortableChatRequest } from '../../ir/portable-chat-compat.js';
 import type { LLMProvider, UpstreamEventContext, CallCredential } from '../base.js';
 import type { ModelRegistration } from '../../config/types.js';
 
 /**
  * Degrade a canonical request to what the versioned plugin Chat contract can
  * express. Plugin compat lives HERE and only here: the canonical IR and the
- * three core protocols stay strict, so the boundary a plugin exposes is the one
- * place allowed to be lossy — and only for OUTPUT-SHAPING preferences.
+ * four core protocols stay strict, so the boundary a plugin exposes is the one
+ * place allowed to be lossy — and only for OUTPUT-SHAPING preferences. The
+ * projection itself is the shared portable boundary
+ * (`ir/portable-chat-compat.ts:degradePortableChatRequest`), so this bridge and
+ * the core chat/anthropic/gemini executors can never drift apart:
  *
  *  - A reasoning ITEM's `summary` is prompt-bearing, so it is FOLDED into the
  *    item text (which the Chat adapter already renders into `reasoning_content`)
@@ -28,35 +31,7 @@ import type { ModelRegistration } from '../../config/types.js';
  * request, and only the rendered wire sees the degraded copy.
  */
 export function toPluginChatRequest(ir: CanonicalRequest): CanonicalRequest {
-  const out: CanonicalRequest = { ...ir, input: ir.input.map(foldReasoningSummary) };
-  delete out.include;
-  if (out.text) {
-    const text = { ...out.text };
-    delete text.verbosity;
-    if (Object.keys(text).length > 0) out.text = text;
-    else delete out.text;
-  }
-  if (out.reasoning) {
-    const reasoning = { ...out.reasoning };
-    delete reasoning.summary;
-    delete reasoning.include;
-    if (Object.keys(reasoning).length > 0) out.reasoning = reasoning;
-    else delete out.reasoning;
-  }
-  const degraded = degradePortableChatTools(out);
-  return degraded.dropped.length > 0 ? degraded.request : out;
-}
-
-function foldReasoningSummary(item: InputItem): InputItem {
-  if (item.type !== 'reasoning' || !item.summary?.length) return item;
-  const merged: ReasoningItem = { ...item };
-  delete merged.summary;
-  const text = [item.text, ...item.summary]
-    .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    .join('\n');
-  if (text) merged.text = text;
-  else delete merged.text;
-  return merged;
+  return degradePortableChatRequest(ir).request;
 }
 
 /**

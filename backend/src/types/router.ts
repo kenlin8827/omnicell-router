@@ -466,6 +466,8 @@ export interface ExecutionResult {
    * only; absent when nothing was stripped. Rides `X-OCR-Stripped-Signatures`.
    */
   strippedSignatures?: number;
+  /** Protocol-native upstream chain snapshot outcome for this turn (ADR-0062). */
+  nativeChain?: import('../native-chain/types.js').NativeChainResult;
   /**
    * Reasoning-effort observability. `requestedEffort` is the value the
    * client sent (or undefined if the client omitted the field).

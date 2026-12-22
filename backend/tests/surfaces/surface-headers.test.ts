@@ -64,6 +64,11 @@ const THINKING3 = ['x-ocr-thinking-requested', 'x-ocr-thinking-actual', 'x-ocr-t
 // transports served by a REAL orchestrator (fastify rows) gain the source header;
 // stub-fed harnesses (mitm rows) keep the 3-key set.
 const THINKING4 = [...THINKING3, 'x-ocr-thinking-source'];
+const NATIVE_CHAIN3 = [
+  'x-ocr-native-chain-outcome',
+  'x-ocr-native-chain-protocol',
+  'x-ocr-native-chain-committed',
+];
 const sortedKeys = (...extra: string[]): string[] => [...BASE15, ...extra].sort();
 
 type Transport = 'fastify' | 'mitm';
@@ -113,10 +118,13 @@ const HEADER_ROWS: Row[] = [
   { name: 'chat json/fastify', transport: 'fastify', path: '/v1/chat/completions', body: bodies.chat(), expected: sortedKeys() },
   { name: 'chat stream/fastify', transport: 'fastify', path: '/v1/chat/completions', body: { ...bodies.chat(), stream: true }, expected: sortedKeys() },
   { name: 'chat + effort/fastify', transport: 'fastify', path: '/v1/chat/completions', body: { ...bodies.chat(), reasoning_effort: 'high' }, expected: sortedKeys(...THINKING4) },
-  { name: 'anthropic json/fastify', transport: 'fastify', path: '/v1/messages', body: bodies.anthropic(), expected: sortedKeys() },
-  { name: 'anthropic stream/fastify', transport: 'fastify', path: '/v1/messages', body: { ...bodies.anthropic(), stream: true }, expected: sortedKeys() },
-  { name: 'responses json/fastify', transport: 'fastify', path: '/v1/responses', body: bodies.responses(), expected: sortedKeys() },
-  { name: 'responses stream/fastify', transport: 'fastify', path: '/v1/responses', body: { ...bodies.responses(), stream: true }, expected: sortedKeys() },
+  // ADR-0062: mock tier models speak openai-chat, so an Anthropic/Responses
+  // inbound turn crosses the protocol boundary and emits the committed native
+  // chain snapshot headers.
+  { name: 'anthropic json/fastify', transport: 'fastify', path: '/v1/messages', body: bodies.anthropic(), expected: sortedKeys(...NATIVE_CHAIN3) },
+  { name: 'anthropic stream/fastify', transport: 'fastify', path: '/v1/messages', body: { ...bodies.anthropic(), stream: true }, expected: sortedKeys(...NATIVE_CHAIN3) },
+  { name: 'responses json/fastify', transport: 'fastify', path: '/v1/responses', body: bodies.responses(), expected: sortedKeys(...NATIVE_CHAIN3) },
+  { name: 'responses stream/fastify', transport: 'fastify', path: '/v1/responses', body: { ...bodies.responses(), stream: true }, expected: sortedKeys(...NATIVE_CHAIN3) },
   { name: 'chat json/mitm', transport: 'mitm', path: '/v1/chat/completions', body: bodies.chat(), expected: sortedKeys() },
   { name: 'chat stream/mitm', transport: 'mitm', path: '/v1/chat/completions', body: { ...bodies.chat(), stream: true }, expected: sortedKeys() },
   { name: 'chat + effort/mitm', transport: 'mitm', path: '/v1/chat/completions', body: { ...bodies.chat(), reasoning_effort: 'high' }, expected: sortedKeys(...THINKING3) },

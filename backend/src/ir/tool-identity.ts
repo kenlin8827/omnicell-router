@@ -41,3 +41,36 @@ export function mintToolCallId(): string {
 export function upstreamToolCallId(id: string | undefined | null): string {
   return id || mintToolCallId();
 }
+
+/**
+ * Canonical JSON encoding of a tool call's arguments, so a client that
+ * re-compacts whitespace or object key order still matches the same call.
+ * Shared by session anchoring and the native-chain snapshot alignment: two spellings
+ * of "same tool call" would make one layer restore state the other cannot
+ * find.
+ */
+export function canonicalToolArgs(value: unknown): string {
+  let parsed: unknown = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return value.trim();
+    }
+  }
+  return canonicalJson(parsed);
+}
+
+/**
+ * Recursive key-sorted JSON encoding, matching `nativeChainCanonicalJson` so the
+ * session-anchoring and native-chain layers agree on "same tool call" regardless
+ * of object key order or whitespace. Kept local to avoid an IR->native-chain import
+ * cycle; the two encoders share this exact normalization rule.
+ */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? '';
+  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`;
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).filter((key) => record[key] !== undefined).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
+}

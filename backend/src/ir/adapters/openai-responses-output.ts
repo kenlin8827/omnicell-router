@@ -112,6 +112,16 @@ function extensionPayloadOf(item: OutputItem): Record<string, unknown> {
 }
 
 /**
+ * Canonical `length` is wire-neutral; every other canonical reason names its
+ * specific condition (`content_filter`, `model_context_window_exceeded`, …)
+ * and must survive an Responses→Responses round trip instead of collapsing.
+ */
+function responseIncompleteDetailReason(reason: CanonicalResponse['reason']): string {
+  if (reason === undefined || reason === 'length') return 'max_output_tokens';
+  return reason;
+}
+
+/**
  * `anchor` is the id the CALLER has settled on for THIS item — the streaming encoder passes
  * its cached value, so an item never changes name between `output_item.added`, the terminal
  * response, and a later replay, on ANY item type. A mint inside a branch below is therefore
@@ -203,7 +213,7 @@ export function canonicalToResponsesObject(
 ): Record<string, unknown> {
   assertCanonicalResponseSupported(response, PROTOCOL);
   const incompleteReason = response.status === 'incomplete'
-    ? response.reason === 'content_filter' ? 'content_filter' : 'max_output_tokens'
+    ? responseIncompleteDetailReason(response.reason)
     : null;
   return {
     id: ids.respId,

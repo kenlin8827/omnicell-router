@@ -849,6 +849,114 @@ describe('POST /v1/systemone end-to-end', () => {
     const res3 = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { questions: {} } });
     expect(res3.statusCode).toBe(400);
   });
+
+  test('oversized decision prompt fails explicitly before the upstream call', async () => {
+    useSandbox('plain');
+    let calls = 0;
+    const upstream = serve({
+      port: 0,
+      fetch() {
+        calls++;
+        return Response.json(fakeChat('{}'));
+      },
+    });
+    try {
+      const config = makeConfig(
+        [
+          {
+            name: 'tiny-upstream',
+            type: 'openai-chat',
+            baseUrl: `http://localhost:${upstream.port}`,
+            apiKey: 'sk-test',
+            timeoutMs: 5000,
+          },
+        ],
+        [
+          {
+            id: 'test/tiny',
+            provider: 'tiny-upstream',
+            upstreamModel: 'tiny',
+            tier: 'plus',
+            contextWindow: 1000,
+            pricing: { input: 0, output: 0, cacheRead: 0 },
+          },
+        ]
+      );
+      const { app } = bootServer(config);
+      const res = await app.inject({
+        method: 'POST',
+        url: '/v1/systemone',
+        payload: { ...REQ, model: 'test/tiny', state: 'x'.repeat(20_000) },
+      });
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.type).toBe('invalid_request_error');
+      expect(res.json().error.code).toBe('context_length_exceeded');
+      expect(calls).toBe(0);
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('in-budget decision prompts bypass chat compression stages', async () => {
+    useSandbox('plain');
+    const seen: any[] = [];
+    let headroomCalls = 0;
+    const headroom = serve({
+      port: 0,
+      fetch() {
+        headroomCalls++;
+        return Response.json({ messages: [] });
+      },
+    });
+    const upstream = serve({
+      port: 0,
+      async fetch(req) {
+        seen.push(await req.json());
+        return Response.json(fakeChat(JSON.stringify({
+          answers: { department: { choice: 'billing' }, escalate: { noul: 0.5 }, severity: { score: 1 } },
+        })));
+      },
+    });
+    try {
+      const config = makeConfig(
+        [
+          {
+            name: 'decision-upstream',
+            type: 'openai-chat',
+            baseUrl: `http://localhost:${upstream.port}`,
+            apiKey: 'sk-test',
+            timeoutMs: 5000,
+          },
+        ],
+        [
+          {
+            id: 'test/chat',
+            provider: 'decision-upstream',
+            upstreamModel: 'chat',
+            tier: 'plus',
+            contextWindow: 8000,
+            pricing: { input: 0, output: 0, cacheRead: 0 },
+          },
+        ]
+      );
+      config.compression = {
+        rtk: { enabled: true },
+        headroom: { enabled: true, url: `http://127.0.0.1:${headroom.port}`, timeoutMs: 1000 },
+        caveman: { enabled: true, level: 'full' },
+      };
+      const { app } = bootServer(config);
+      const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ, model: 'test/chat' } });
+      expect(res.statusCode).toBe(200);
+      expect(headroomCalls).toBe(0);
+      expect(seen).toHaveLength(1);
+      const payload = JSON.stringify(seen[0]);
+      expect(payload).toContain('System One decision engine');
+      expect(payload).not.toContain('Be extremely terse');
+    } finally {
+      headroom.stop(true);
+      upstream.stop(true);
+    }
+  });
 });
 
 describe('System One: tier alias resolution', () => {

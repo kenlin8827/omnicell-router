@@ -4,7 +4,7 @@ import { decodeRate, formatCost, formatCostCompact, formatSpeed } from '../../..
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { NO_VALUE } from '../constants';
-import { droppedToolsTip, fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
+import { compressionTip, droppedToolsTip, fixedPrefixAdvisory, nativeChainTip, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
 import { IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine } from './cells';
@@ -291,6 +291,31 @@ export const SessionCard: React.FC<{
                 >
                   {' · '}
                   {t('sessions.signatureStripped')} {s.strippedSignatures}
+                </span>
+              )}
+              {s.nativeChain && s.nativeChain.requests > 0 && (
+                <span
+                  style={{
+                    color:
+                      s.nativeChain.failed > 0 ||
+                      s.nativeChain.rebased > 0 ||
+                      s.nativeChain.droppedNativeItems > 0
+                        ? 'var(--accent-amber)'
+                        : undefined,
+                  }}
+                  title={nativeChainTip(s, t)}
+                >
+                  {' · '}
+                  {t('sessions.nativeChain')} {s.nativeChain.requests}
+                </span>
+              )}
+              {s.compression && s.compression.turns > 0 && (
+                <span
+                  style={{ color: s.compression.skippedTurns > 0 ? 'var(--accent-amber)' : undefined }}
+                  title={compressionTip(s, t)}
+                >
+                  {' · '}
+                  {t('sessions.compression')} {s.compression.turns}
                 </span>
               )}
             </>

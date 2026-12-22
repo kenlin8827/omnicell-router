@@ -92,9 +92,9 @@ semantic model. The model must sit above all of them.
      text/refusal/reasoning/summary completion and terminal status events.
 
 2. **Every northbound surface parses directly into IR.** Chat Completions,
-   Responses and Anthropic Messages retain their external wire contracts.
-   Gemini is an OUTBOUND provider protocol only; no Gemini northbound surface is
-   claimed. System One remains a separate decision protocol, not a chat item
+   Responses, Anthropic Messages and path-addressed Gemini `generateContent`
+   retain their external wire contracts. Gemini is also an OUTBOUND provider
+   protocol. System One remains a separate decision protocol, not a chat item
    model.
 
 3. **Every southbound provider consumes and returns IR.** OpenAI Chat, OpenAI
@@ -126,17 +126,18 @@ semantic model. The model must sit above all of them.
    tools, structured output, reasoning, tool-result error status, state,
    generation, attribution and cache breakpoints. Client-only `stream_options`
    is consumed by the northbound Chat encoder and is not misreported as an
-   upstream capability. Plugin compat is NOT a capability of that matrix: a
-   plugin wire's canonical request is degraded at the plugin Chat boundary
-   (`toPluginChatRequest` in `providers/executors/plugin-adapter.ts`) before
-   the SAME strict `openai-chat` gate runs. That boundary may fold a reasoning
-   item's `summary` into the item text it already renders into
-   `reasoning_content`, and may drop output-shaping preferences the Chat
-   contract cannot carry (`text.verbosity`, `reasoning.summary`,
-   `reasoning.include`, the Responses `include` list). Prompt-bearing content
-   is folded, never dropped, and every other unrepresentable feature still
-   fails visibly, so plugin compat never widens the three core protocols or
-   the canonical IR.
+   upstream capability. A portable Chat wire is NOT a capability of that
+   matrix: its canonical request is projected at ONE shared portable-Chat
+   boundary (`degradePortableChatRequest` in `ir/portable-chat-compat.ts`,
+   applied by the `openai-chat` executor, the Anthropic/Gemini executors, the
+   compressor, the plugin Chat bridge and the dial-wire scan) before the SAME
+   strict gate runs. That boundary folds a reasoning item's `summary` into the
+   item text the wire already renders (prompt-bearing content is folded,
+   NEVER dropped) and drops output-shaping preferences a Chat-only contract
+   cannot carry (`text.verbosity`, `reasoning.summary`, `reasoning.include`,
+   the Responses `include` list). Every other unrepresentable feature still
+   fails visibly, so the portable boundary never widens the four core
+   protocols or the canonical IR.
 
 6. **Payloads are explicit whitelists.** No provider spreads a client request
    into an upstream body. Generic OpenAI-compatible Chat still strips
@@ -236,8 +237,8 @@ resulting `400` was blamed on the upstream.
 - `backend/tests/ir/ir-conformance.test.ts` pins cross-protocol ordering, tool and
   media fidelity, reasoning, cache controls, usage, explicit failures, stream
   lifecycle/id stability and bounded conversion work.
-- `backend/tests/ir/ir-matrix.test.ts` executes 12 request, 12 buffered-response,
-  48 streaming and 9 posture combinations. Golden sanitized stream fixtures,
+- `backend/tests/ir/ir-matrix.test.ts` executes 16 request, 16 buffered-response,
+  64 streaming and 9 posture combinations. Golden sanitized stream fixtures,
   compression/cache integrity and resource-boundary suites are listed in
   `docs/design/protocol-matrix.md`.
 - `bun run test:live` is the explicit opt-in real-account contract entry point;
@@ -402,3 +403,179 @@ them, at the surface), and every other unrepresentable output feature. This
 supersedes the output-direction half of the 2026-12-18 amendment's closing
 sentence — "signed reasoning" remains an explicit refusal on the request
 direction only.
+
+## Amendment — reasoning summaries fold on the portable Chat boundary, both directions (2026-12-21)
+
+A Responses-surface client (Codex) served by a model whose only declared wire
+is `openai-chat` (e.g. `deepseek/deepseek-flash`) failed the whole turn with
+`400 unsupported_parameter: Unsupported on outbound protocol 'openai-chat':
+Structured reasoning summaries` as soon as the conversation history replayed a
+`reasoning` item carrying a `summary[]` array — the same fold the plugin Chat
+bridge already performed, missing on the built-in executor path, so a session
+could never recover on its own.
+
+The shared portable-Chat boundary (`ir/portable-chat-compat.ts`) now owns that
+projection for BOTH paths: `degradePortableChatRequest` folds a reasoning
+item's `summary[]` into the item text (one deterministic `\n` join,
+`REASONING_PART_JOIN`, the slot the Chat wire renders as `reasoning_content`), drops `include`,
+`text.verbosity`, `reasoning.summary` and `reasoning.include`, and runs the
+existing non-function tool degradation. The dial-wire scan keeps the strict
+pass first and gives the portable wires one second chance
+(`admitsAfterPortableProjection`): a model declaring a wire that strictly
+admits the request (`openai-responses`) still wins, and a plugin wire keeps
+its own boundary. The canonical request (capture, history, session state) is
+never mutated.
+
+On the OUTPUT direction, `foldReasoningSummaryResponse` /
+`foldReasoningSummaryEvent` fold a reasoning item's `summary` into the
+reasoning text at the chat and Anthropic surfaces before the existing signed-
+item stripping runs (the Responses surface renders summaries natively and is
+untouched) — a summary-only reasoning item becomes ordinary
+`reasoning_content` / `thinking`, never an in-band error.
+
+The loss is counted: `trace.request.foldedReasoningSummaries`, and session
+aggregates `foldedReasoningSummaries` / `foldedReasoningSummaryTurns`. The
+gate is NOT widened: `capabilities.ts`, `validate.ts` and
+`irToChatRequest` still refuse `reasoning.summary` and every other
+unrepresentable feature; signed/encrypted reasoning replay remains an
+explicit refusal on the portable request direction.
+
+## Amendment — max output tokens clamp to the target model's catalog limit (2026-12-21)
+
+A client asks with its own model row's budget: the Antigravity gateway plugin
+forwards `gemini-4-neon-high`'s `maxOutputTokens = 262144`, the tier resolves
+to a physical model whose catalog row declares `limit.output = 131072`, and
+the upstream rejects the whole turn with `400 ... Range of max_tokens should
+be [1, 131072]` instead of serving a shorter answer. `limit.output` now rides
+the model registration as `ModelRegistration.maxOutputTokens`
+(`providers/boot-direct.ts` reads `catModel.limit.output`, falling back to the
+provider def's `limit.output`), and one shared helper
+(`ir/generation-limit.ts:clampMaxOutputTokens`) lowers
+`generation.maxOutputTokens` to the candidate's declared limit when the ask is
+larger. It is applied at BOTH the orchestrator's per-candidate dispatch (before
+any context-budget derivation so every derived request, the compaction reserve
+and the effort ladder inherit the clamped ask) AND the provider registry's
+execute entry — the single chokepoint every dial passes through — so SystemOne
+decision calls and any direct execution are covered too. It only ever lowers:
+an ask within the limit, or a model whose catalog row declares no
+`limit.output`, leaves the request byte-identical.
+
+The bound is enforced on every wire that can re-raise the ask: the Anthropic
+adapter clamps `max_tokens` (including the thinking `budget + 1024` headroom and
+the 4096 default; it shrinks `thinking.budget_tokens` with the cap and drops
+thinking when the cap cannot fit Anthropic's 1024-token floor), and the
+OpenAI-Chat executor clamps operator `body` overrides (`max_tokens` /
+`max_completion_tokens`) after they merge. The clamp is visible rather than
+silent: `trace.request.maxOutputTokensClamped = { requested, applied }` records
+the clamp when one happened and is absent otherwise (optional trace field, no
+schema bump, no response header). This is a bound to the model's OWN declared
+capacity — the ceiling the client already sees in the projected catalog — not
+a dropped parameter; the strict capability gate and the
+`400 unsupported_parameter` refusal surface are untouched.
+
+The Anthropic thinking fit is ONE pure helper
+(`ir/generation-limit.ts:fitAnthropicMaxTokens`) shared by the adapter and the
+trace, so the reported fit can never drift from the wire bytes: when the cap
+shrinks or drops `thinking.budget_tokens`, `trace.request.thinkingBudgetAdjusted
+= { requested, applied?, dropped }` records it independently of
+`maxOutputTokensClamped` (both can occur on the same request). The projected
+catalog (`surfaces/gateway-catalog.ts`, `providers/virtual-meta.ts`) publishes
+the effective output cap with the registration's `maxOutputTokens` taking
+precedence over the catalog `limit.output` (concrete ids as well as tier/auto
+and combo envelopes), and `registrySignature` includes `maxOutputTokens` so a
+cap change rebuilds the projection.
+
+## Amendment — opaque signatures carry the issuer that minted them (2026-12-21)
+
+The `signature` field of a reasoning item, and of a tool call, is not one
+thing: it is four mutually unreadable opaque formats (Anthropic's thinking
+signature, Gemini's `thoughtSignature`, plus `encrypted` holding either
+Anthropic's redacted blob or OpenAI's `encrypted_content`). Until now the IR
+kept only the bytes and the field name, so each boundary guessed provenance
+from the field name alone. That guess is wrong in both directions: an
+Anthropic signature was echoed to Gemini as a `thoughtSignature`, an
+Anthropic redacted blob was sent to Responses as `encrypted_content`, and an
+OpenAI blob was rendered back as an Anthropic `redacted_thinking` block.
+
+- `SignatureIssuer = 'anthropic' | 'openai' | 'google'` joins `ProtocolId` in
+  `ir/types.ts`, and `ReasoningItem.issuer?` / `ToolCallItem.issuer?` carry
+  it. The three replayable protocols map to their issuer in
+  `ir/signature-issuer.ts` (`PROTOCOL_ISSUER`, `signatureIssuerOf`).
+- Ingress stamps the issuer **only when opaque bytes are actually present**.
+  A bare `thinking` block, or a reasoning item with neither `signature` nor
+  `encrypted`, states no provenance and gets no issuer. Absent issuer = unknown
+  provenance: the older field-name rules (Anthropic `signature` on Responses,
+  `encrypted` on Gemini) still decide alone, so recorded history and
+  hand-built canonical state keep working.
+- The request gate refuses any **stated** mismatch before the encoder runs:
+  - `ir/validate.ts` reports `reasoning_signature` or `tool_call_signature` with
+  the hint from `foreignSignatureMessage` (`<issuer> signature is not
+  replayable to <protocol>`). The issuer rule itself adds no flag (a signature's
+  issuer is provenance): the later 2026-12-22 amendment adds
+  `capabilities.toolCallSignature` because `reasoningSignature` describes
+  thinking blocks only, not signed tool calls.
+- Encoders repeat the check (`reasoningToWire`, `reasoningStart`, the Gemini
+  reasoning/tool-call branches, the Responses reasoning/tool-call branches) so
+  a caller that skips the gate cannot leak bytes either.
+- Northbound paths drop the issuer together with the bytes it belongs to:
+  `stripSignedOutputItemsForChat` destructures `issuer` out with `signature`
+  and `encrypted`, and the Anthropic-shaped handoff transcript only carries a
+  `thinkingSignature` whose issuer is Anthropic (or unknown).
+  `session/session-manager.ts` folds the issuer into its serialization keys so
+  two formats never collapse into one entry.
+- Out of scope here: the **part-level** `signature` (Gemini's `thoughtSignature`
+  on a `ContentPart`) carries no issuer. Cross-protocol replay of part-level
+  signatures is owned by the native-chain snapshot design (Amendment below,
+  ADR-0062); on the direct request direction the field rule
+  (`content_signature`, ADR-0033 body) remains the gate.
+
+## Amendment — output-plane issuer stripping and conversion-gate fixes (2026-12-22)
+
+The protocol-conversion gate audit closed four silent gaps on the response and
+request planes:
+
+- **Tool-call signatures have their own capability.** `reasoningSignature`
+  describes thinking blocks; a signed tool call was previously admitted on
+  Anthropic and Responses because those carriers have signed reasoning.
+  `capabilities.toolCallSignature` is `true` only for `google-gemini` (its
+  `thoughtSignature` on a call). The issuer check still fires first, so a stated
+  foreign mismatch keeps `Foreign tool-call signatures`; an own or unknown
+  signature on a carrier without the slot fails `Signed tool-call replay`.
+- **Anthropic and Responses output planes strip foreign bytes too.**
+  `ir/signature-issuer.ts` now owns
+  `stripForeignOutputSignatures` / `stripForeignSignatureResponse` /
+  `stripForeignSignatureEvent`: a reasoning item whose stated issuer is not the
+  serving carrier loses `signature` / `encrypted` / `issuer`, and any
+  tool-call signature the carrier cannot carry is stripped. Anthropic drops a
+  reasoning item that has nothing renderable left; Responses keeps the empty
+  item so streamed and buffered output indices stay identical. The canonical
+  response is copied, never mutated (capture/history keep the signatures), and
+  `pipeline/orchestrator.ts` counts `strippedSignatures` with the same surface
+  rule.
+- **Stop reasons map faithfully on both paths.** Anthropic's
+  `model_context_window_exceeded` maps to canonical `length` in buffered and
+  streamed decoders; Gemini's `BLOCKLIST` / `SPII` / `IMAGE_SAFETY` join the
+  content-filter set through one shared `googleFinishReason`; Responses
+  preserves a specific `incomplete_details.reason` (e.g.
+  `model_context_window_exceeded`) through shared decode/encode helpers
+  (`responsesIncompleteReason` / `responseIncompleteDetailReason`) instead of
+  collapsing it to `length`; only canonical `length` maps back to
+  `max_output_tokens`. The Anthropic output request keeps
+  `output_config.format`'s `name`,
+  `description` and `strict` alongside `schema`.
+- **Strict response formats are gated by carrier.**
+  `capabilities.responseFormatStrict` (`false` on `google-gemini`, which has no
+  strict slot) makes `text.format.json_schema.strict: true` refuse
+  `response_format_strict` before any encoder drops the flag; Chat, Responses
+  and Anthropic keep it.
+
+## Amendment — protocol-native chain snapshots (2026-12-22)
+
+Opaque upstream state lost at a cross-protocol boundary (reasoning signatures,
+encrypted content, tool-call signatures and any other protocol-native opaque
+field) is now carried by protocol-native upstream chain snapshots rather than a
+surface-visible anchor bundle. The complete design, persistence and lifecycle
+contract lives in [ADR-0062](0062-native-chain-snapshot.md); this amendment
+replaces the earlier ad-hoc opaque-field replay with the protocol-native chain
+snapshot design.
+

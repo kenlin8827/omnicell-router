@@ -91,4 +91,25 @@ describe('virtual context windows (ADR-0041)', () => {
     } as never);
     expect(env.contextWindow).toBe(64_000);
   });
+
+  it('prefers a registration output cap over the catalog limit for tiers and combos', async () => {
+    const registry = {
+      getCandidateModelsForTier: () => [
+        { id: 'p/big', provider: 'p', upstreamModel: 'big', maxOutputTokens: 32_000 },
+      ],
+      getModel: (id: string) => ({
+        id,
+        provider: 'p',
+        upstreamModel: id,
+        ...(id === 'p/big' ? { maxOutputTokens: 32_000 } : {}),
+      }),
+    } as unknown as ProviderRegistry;
+    const tier = await tierAliasEnvelope(registry, listCatalog, 'pro');
+    expect(tier.maxTokens).toBe(32_000);
+    const combo = await comboEnvelope(registry, listCatalog, {
+      id: 'c',
+      models: ['p/big', 'p/small'],
+    } as never);
+    expect(combo.maxTokens).toBe(8_000);
+  });
 });

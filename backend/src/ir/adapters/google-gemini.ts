@@ -3,6 +3,7 @@ import { EFFORT_TO_BUDGET } from '../../types/router.js';
 import { IrUnsupportedError } from '../errors.js';
 import { toolResultOmittedMarker } from './tool-error.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import { planSystemPlacement } from '../system-placement.js';
 import type {
   CanonicalCandidate,
@@ -18,11 +19,11 @@ const PROTOCOL = 'google-gemini' as const;
 
 type Wire = Record<string, any>;
 
-function record(value: unknown): Wire {
+export function record(value: unknown): Wire {
   return value && typeof value === 'object' ? value as Wire : {};
 }
 
-function fail(code: string, message: string): never {
+export function fail(code: string, message: string): never {
   throw new IrUnsupportedError(code, message, PROTOCOL);
 }
 
@@ -138,7 +139,7 @@ function sanitizeGeminiSchema(raw: unknown): Wire {
   return visit(root, new Set());
 }
 
-function parseObject(raw: unknown): Record<string, any> {
+export function parseObject(raw: unknown): Record<string, any> {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
   if (typeof raw !== 'string' || !raw.trim()) return {};
   try {
@@ -149,7 +150,7 @@ function parseObject(raw: unknown): Record<string, any> {
   }
 }
 
-function parseToolArguments(raw: unknown): Record<string, any> {
+export function parseToolArguments(raw: unknown): Record<string, any> {
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
   if (typeof raw !== 'string' || !raw.trim()) return {};
   try {
@@ -176,7 +177,7 @@ function sourceToWire(part: Extract<ContentPart, { source: unknown }>): Wire {
   return { fileData: { fileUri: part.source.fileId } };
 }
 
-function partToWire(part: ContentPart): Wire {
+export function partToWire(part: ContentPart): Wire {
   if (part.type === 'extension') {
     if (part.protocol !== PROTOCOL) fail('content_part', `Cannot convert ${part.protocol} content.`);
     return record(part.payload);
@@ -202,7 +203,7 @@ function partFromWire(raw: unknown): { part?: ContentPart; reasoning?: string; r
       call: {
         type: 'tool_call', id, callId: id,
         name: String(call.name ?? ''), arguments: JSON.stringify(call.args ?? {}),
-        ...(typeof value.thoughtSignature === 'string' ? { signature: value.thoughtSignature } : {}),
+        ...(typeof value.thoughtSignature === 'string' ? { signature: value.thoughtSignature, issuer: 'google' as const } : {}),
       },
     };
   }
@@ -265,6 +266,7 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
       append(item.role === 'assistant' ? 'model' : 'user', item.content.map(partToWire));
     } else if (item.type === 'reasoning') {
       if (item.encrypted) fail('reasoning_signature', 'Gemini reasoning replay cannot carry encrypted OpenAI/Anthropic thought blobs.');
+      if (hasForeignSignature(item, PROTOCOL)) fail('reasoning_signature', foreignSignatureMessage(item, PROTOCOL));
       if (item.text || item.signature) {
         append('model', [{
           text: item.text ?? '',
@@ -273,6 +275,7 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
         }]);
       }
     } else if (item.type === 'tool_call') {
+      if (hasForeignSignature(item, PROTOCOL)) fail('tool_call_signature', foreignSignatureMessage(item, PROTOCOL));
       append('model', [{
         functionCall: { name: item.name, args: parseToolArguments(item.arguments) },
         ...(item.signature ? { thoughtSignature: item.signature } : {}),
@@ -343,10 +346,18 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
       parameters: sanitizeGeminiSchema(tool.function.parameters),
     };
   });
+  const allowedChoice = ir.toolChoice?.type === 'allowed' ? ir.toolChoice : undefined;
+  const allowedNames = allowedChoice?.tools
+    ?.filter((entry): entry is { type: 'function'; name: string } => entry.type === 'function')
+    .map((entry) => entry.name);
   const mode = ir.toolChoice?.type === 'none' ? 'NONE'
-    : ir.toolChoice?.type === 'required' || ir.toolChoice?.type === 'function' ? 'ANY'
-      : ir.toolChoice?.type === 'auto' ? 'AUTO' : undefined;
+    : ir.toolChoice?.type === 'required' || ir.toolChoice?.type === 'function'
+      || (allowedChoice && allowedChoice.mode === 'required') ? 'ANY'
+      : ir.toolChoice?.type === 'auto' || allowedChoice ? 'AUTO' : undefined;
   if (ir.toolChoice && !mode) fail('tool_choice', `Gemini cannot express ${ir.toolChoice.type}.`);
+  const functionNames = ir.toolChoice?.type === 'function'
+    ? [ir.toolChoice.name]
+    : allowedNames?.length ? allowedNames : undefined;
   return {
     contents,
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
@@ -356,14 +367,14 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
       toolConfig: {
         functionCallingConfig: {
           mode,
-          ...(ir.toolChoice?.type === 'function' ? { allowedFunctionNames: [ir.toolChoice.name] } : {}),
+          ...(functionNames ? { allowedFunctionNames: functionNames } : {}),
         },
       },
     } : {}),
   };
 }
 
-function audioTokens(raw: unknown): number | undefined {
+export function audioTokens(raw: unknown): number | undefined {
   if (!Array.isArray(raw)) return undefined;
   const total = raw.reduce((sum, entry) => {
     const detail = record(entry);
@@ -372,7 +383,7 @@ function audioTokens(raw: unknown): number | undefined {
   return total > 0 ? total : undefined;
 }
 
-function usageFromWire(raw: unknown): Usage | undefined {
+export function usageFromWire(raw: unknown): Usage | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const usage = record(raw);
   const audioInputTokens = audioTokens(usage.promptTokensDetails);
@@ -410,7 +421,7 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
         output.push({
           type: 'reasoning',
           text: converted.reasoning,
-          ...(converted.reasoningSignature ? { signature: converted.reasoningSignature } : {}),
+          ...(converted.reasoningSignature ? { signature: converted.reasoningSignature, issuer: 'google' as const } : {}),
         });
       }
       if (converted.part) output.push({ type: 'message', role: 'assistant', content: [converted.part] });
@@ -422,10 +433,7 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
     if (Object.keys(metadata).length) {
       output.push({ type: 'extension', protocol: PROTOCOL, payload: { type: 'candidate_metadata', ...metadata } });
     }
-    const finish = candidate.finishReason;
-    const reason = output.some((item) => item.type === 'tool_call') ? 'tool_calls'
-      : finish === 'MAX_TOKENS' ? 'length'
-        : finish === 'SAFETY' || finish === 'RECITATION' || finish === 'PROHIBITED_CONTENT' ? 'content_filter' : 'stop';
+    const reason = googleFinishReason(candidate.finishReason, output.some((item) => item.type === 'tool_call'));
     return {
       index: typeof candidate.index === 'number' ? candidate.index : index,
       status: reason === 'length' || reason === 'content_filter' ? 'incomplete' : 'completed',
@@ -443,6 +451,26 @@ export function googleResponseToIR(data: unknown): CanonicalResponse {
     ...(candidates.length > 1 ? { candidates } : {}),
     ...(body.usageMetadata ? { usage: usageFromWire(body.usageMetadata) } : {}),
   };
+}
+
+const GOOGLE_CONTENT_FILTER_REASONS: Readonly<Record<string, true>> = {
+  SAFETY: true,
+  RECITATION: true,
+  PROHIBITED_CONTENT: true,
+  BLOCKLIST: true,
+  SPII: true,
+  IMAGE_SAFETY: true,
+};
+
+/** ONE Gemini finishReason → canonical stop-reason mapping for buffered and streamed responses. */
+export function googleFinishReason(
+  finishReason: string | undefined,
+  hasToolCall: boolean,
+): 'tool_calls' | 'length' | 'content_filter' | 'stop' {
+  if (hasToolCall) return 'tool_calls';
+  if (finishReason === 'MAX_TOKENS') return 'length';
+  if (finishReason && GOOGLE_CONTENT_FILTER_REASONS[finishReason] === true) return 'content_filter';
+  return 'stop';
 }
 
 export { usageFromWire as googleUsageFromWire };

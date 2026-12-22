@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { FastifyRequest } from 'fastify';
 import { chatSurface } from '../../src/surfaces/chat.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
-import { INFERENCE_ROUTE_PATHS, SURFACES, detectSurface } from '../../src/surfaces/table.js';
+import { INFERENCE_ROUTE_PATHS, SURFACES, detectSurface, isInferenceRoutePath } from '../../src/surfaces/table.js';
 import { __resetResponsesSurfaceForTests } from '../../src/surfaces/responses.js';
 import type { CanonicalRequest, StreamEvent } from '../../src/ir/types.js';
 import type { ExecutionResult } from '../../src/types/router.js';
@@ -86,6 +86,32 @@ const WIRE_SPEC: Record<string, WireSpec> = {
     // 502 upstream_error — the one error-policy asymmetry among the three.
     passthroughStatuses: [400, 500],
     isTerminalFrame: (f) => f.startsWith('event: response.completed'),
+  },
+  'google-gemini': {
+    validBody: () => ({
+      model: 'gemini-2.5-pro',
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+    }),
+    invalidBody: () => ({}),
+    invalidBodyError: 'Invalid request: "contents" array is required.',
+    fallbackStatus: 500,
+    fallbackMessage: 'Internal Router Error',
+    passthroughStatuses: [400, 600],
+    isTerminalFrame: (f) => {
+      if (!f.startsWith('data: ')) return false;
+      try {
+        const payload = JSON.parse(f.slice('data: '.length)) as {
+          candidates?: Array<{ finishReason?: unknown }>;
+          promptFeedback?: { blockReason?: unknown };
+          error?: unknown;
+        };
+        return Boolean(payload.error)
+          || typeof payload.promptFeedback?.blockReason === 'string'
+          || Boolean(payload.candidates?.some((candidate) => typeof candidate.finishReason === 'string'));
+      } catch {
+        return false;
+      }
+    },
   },
 };
 
@@ -210,13 +236,25 @@ describe('surface table — row-level shape', () => {
       assert.equal(detectSurface(`${s.routePath}?key=x`), s, `${s.wire}: query must not break detection`);
       assert.equal(detectSurface(s.routePath.toUpperCase()), s, `${s.wire}: detection is case-insensitive`);
       assert.ok(INFERENCE_ROUTE_PATHS.has(s.routePath), `${s.wire}: routePath is absent from the metered inference set — its traffic would route and bill but never hit a rate-limit window`);
+      assert.ok(isInferenceRoutePath(s.routePath), `${s.wire}: its routePath must be metered`);
     }
     for (const path of [
       '/v1beta/models/gemini-test:generateContent',
+      '/v1beta/models/gemini-test:generateContent?key=x',
       '/v1beta/models/gemini-test:streamGenerateContent?alt=sse',
+      '/v1beta/models/gemini-test:streamGenerateContent?key=x&alt=sse',
+      '/proxy/v1beta/models/gemini-test:generateContent',
     ]) {
-      assert.equal(detectSurface(path), null, 'Gemini is an upstream carrier only');
-      assert.ok(!INFERENCE_ROUTE_PATHS.has(path.split('?')[0]!));
+      assert.equal(detectSurface(path), SURFACES.find((s) => s.wire === 'google-gemini'), `Gemini path must resolve: ${path}`);
+      assert.ok(isInferenceRoutePath(path), `Gemini path must be metered: ${path}`);
+    }
+    for (const path of [
+      '/v1beta/models/gemini-test:countTokens',
+      '/v1beta/models/gemini-test/models/gemini-test:generateContent',
+      '/v1/models/gemini-test:generateContent',
+    ]) {
+      assert.equal(detectSurface(path), null, `non-inference Gemini path must not be claimed: ${path}`);
+      assert.ok(!isInferenceRoutePath(path));
     }
     for (const junk of ['', '/', '/v1/chat/completion', '/v1/chat/completions/extra', '/api/admin/models', '/systemoneX']) {
       assert.equal(detectSurface(junk), null, `'${junk}' must not be claimed by any surface`);
@@ -293,6 +331,12 @@ describe('surface error envelopes', () => {
         const body = s.errorBody(status, `msg-${status}`);
         assert.equal(messageOf(body), `msg-${status}`, `${s.wire}: errorBody must round-trip the message at ${status}`);
         assert.ok(JSON.stringify(body).length > 0, `${s.wire}: errorBody must be JSON-serializable`);
+        if (s.wire === 'google-gemini') {
+          const error = (body as { error?: { code?: number; status?: string } }).error;
+          assert.equal(error?.code, status, `${s.wire}: error envelope must carry the HTTP code at ${status}`);
+          assert.equal(typeof error?.status, 'string', `${s.wire}: error envelope must carry a gRPC status at ${status}`);
+          continue;
+        }
         const type = typeOf(body);
         if (isChatFamily(s) && s.wire === 'openai-responses') {
           // This wire pins type=invalid_request_error at EVERY status (documented quirk).

@@ -4,6 +4,10 @@ import {
   stripSignedResponseForChat,
   degradePortableChatTools,
   droppedPortableChatTools,
+  degradePortableChatRequest,
+  foldedReasoningSummaries,
+  foldReasoningSummaryResponse,
+  foldReasoningSummaryEvent,
 } from '../../src/ir/portable-chat-compat.js';
 import type { CanonicalRequest, CanonicalResponse, OutputItem, ToolDef } from '../../src/ir/types.js';
 
@@ -115,6 +119,22 @@ describe('chat output-direction signed-item stripping (ADR-0033 amendment)', () 
     expect(items[2]).toMatchObject({ signature: 'sig' });
   });
 
+  test('strips target-native content-part signatures without mutating the item', () => {
+    const signed: OutputItem = {
+      ...message,
+      content: [{ type: 'text', text: 'answer', signature: 'gemini-part-sig' }],
+    };
+    const { items: out, stripped } = stripSignedOutputItemsForChat([signed]);
+
+    expect(stripped).toBe(1);
+    expect(out[0]).toEqual({
+      ...message,
+      content: [{ type: 'text', text: 'answer' }],
+    });
+    expect(signed.type === 'message' ? signed.content[0] : undefined)
+      .toMatchObject({ signature: 'gemini-part-sig' });
+  });
+
   test('returns the SAME array reference when nothing was stripped', () => {
     const items: OutputItem[] = [message];
     const r = stripSignedOutputItemsForChat(items);
@@ -149,5 +169,103 @@ describe('chat output-direction signed-item stripping (ADR-0033 amendment)', () 
     const r = stripSignedResponseForChat(response);
     expect(r.stripped).toBe(0);
     expect(r.response).toBe(response);
+  });
+});
+
+describe('portable Chat request projection (ADR-0033 amendment)', () => {
+  test('folds reasoning summary[] into the item text, drops Responses-only controls and unportable tools', () => {
+    const ir = request({
+      input: [
+        { type: 'reasoning', text: 'plan', summary: ['headline', 'detail'] },
+        { type: 'reasoning', summary: ['only-summary'] },
+        { type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] },
+      ],
+      include: ['reasoning.encrypted_content'],
+      text: { format: { type: 'text' }, verbosity: 'high' },
+      reasoning: { effort: 'high', summary: 'auto', include: ['reasoning.encrypted_content'] },
+      tools: [fnTool, customTool],
+    });
+    const projection = degradePortableChatRequest(ir);
+
+    expect(projection.foldedReasoningSummaries).toBe(2);
+    expect(projection.droppedControls).toEqual([
+      'include',
+      'text.verbosity',
+      'reasoning.summary',
+      'reasoning.include',
+    ]);
+    expect(projection.dropped).toEqual([{ type: 'custom', name: 'apply_patch' }]);
+    expect(projection.request.input[0]).toEqual({ type: 'reasoning', text: 'plan\nheadline\ndetail' });
+    expect(projection.request.input[1]).toEqual({ type: 'reasoning', text: 'only-summary' });
+    expect(projection.request.include).toBeUndefined();
+    expect(projection.request.text).toEqual({ format: { type: 'text' } });
+    expect(projection.request.reasoning).toEqual({ effort: 'high' });
+    expect(projection.request.tools).toEqual([fnTool]);
+    // Canonical request is never mutated.
+    expect((ir.input[0] as { summary?: string[] }).summary).toEqual(['headline', 'detail']);
+    expect(ir.include).toEqual(['reasoning.encrypted_content']);
+    expect(ir.reasoning?.summary).toBe('auto');
+  });
+
+  test('returns the request by identity when nothing needed folding or dropping', () => {
+    const ir = request({ reasoning: { effort: 'high' } });
+    const projection = degradePortableChatRequest(ir);
+    expect(projection.request).toBe(ir);
+    expect(projection.foldedReasoningSummaries).toBe(0);
+    expect(projection.droppedControls).toEqual([]);
+  });
+
+  test('a wire with reasoningSummary counts nothing to fold', () => {
+    const ir = request({ input: [{ type: 'reasoning', summary: ['s'] }] });
+    expect(foldedReasoningSummaries(ir, 'openai-responses')).toBe(0);
+    expect(foldedReasoningSummaries(ir, 'openai-chat')).toBe(1);
+  });
+});
+
+describe('reasoning summary folding on the output direction', () => {
+  const answer: OutputItem = { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] };
+  const response = (): CanonicalResponse => ({
+    id: 'r1', createdAt: 1, model: 'm', status: 'completed', reason: 'stop',
+    output: [
+      { type: 'reasoning', text: 't', summary: ['head', 'body'], signature: 'sig' },
+      answer,
+    ],
+  });
+
+  test('folds output items (primary + candidates), keeping signatures for the later strip', () => {
+    const r = response();
+    r.candidates = [{ index: 0, status: 'completed', output: [{ type: 'reasoning', summary: ['cand'] }] }];
+    const folded = foldReasoningSummaryResponse(r);
+    expect(folded.response.output[0]).toEqual({ type: 'reasoning', text: 't\nhead\nbody', signature: 'sig' });
+    expect(folded.response.candidates![0]!.output[0]).toEqual({ type: 'reasoning', text: 'cand' });
+    expect(folded.response.output[1]).toBe(answer);
+    expect(folded.response).not.toBe(r);
+    expect((r.output[0] as { summary?: string[] }).summary).toEqual(['head', 'body']);
+  });
+
+  test('a response with no summary is passed through by identity', () => {
+    const clean: CanonicalResponse = {
+      id: 'r1', createdAt: 1, model: 'm', status: 'completed', reason: 'stop',
+      output: [answer],
+    };
+    expect(foldReasoningSummaryResponse(clean).response).toBe(clean);
+  });
+
+  test('summary stream events fold into reasoning deltas and part markers disappear', () => {
+    expect(foldReasoningSummaryEvent({ type: 'response.reasoning_summary.delta', index: 0, summaryIndex: 0, text: 'h' }))
+      .toEqual({ type: 'response.reasoning.delta', index: 0, text: 'h' });
+    expect(foldReasoningSummaryEvent({ type: 'response.reasoning_summary_part.added', index: 0, summaryIndex: 0 }))
+      .toBeNull();
+    expect(foldReasoningSummaryEvent({ type: 'response.reasoning_summary_part.added', index: 2, summaryIndex: 1 }))
+      .toEqual({ type: 'response.reasoning.delta', index: 2, text: '\n' });
+    expect(foldReasoningSummaryEvent({ type: 'response.reasoning_summary.done', index: 0, summaryIndex: 0, text: 'h' }))
+      .toBeNull();
+    expect(foldReasoningSummaryEvent({
+      type: 'response.output_item.done',
+      index: 0,
+      item: { type: 'reasoning', text: '', summary: ['h'] },
+    })).toEqual({ type: 'response.output_item.done', index: 0, item: { type: 'reasoning', text: 'h' } });
+    const clean = { type: 'response.output_text.delta', index: 0, text: 'x' } as const;
+    expect(foldReasoningSummaryEvent(clean)).toBe(clean);
   });
 });

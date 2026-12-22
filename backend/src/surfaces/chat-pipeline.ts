@@ -2,6 +2,7 @@ import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import type { StreamRelay, StreamRoutingFacts } from '../utils/stream-relay.js';
 import { buildChatOcrHeaders, buildChatOcrRoutingHeaders, buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfacePathContext, TransportContext } from './types.js';
+import type { StreamEvent } from '../ir/types.js';
 import { ClientAbortedError } from '../resilience/error-classifier.js';
 import { streamingPosture } from '../pipeline/streaming-posture.js';
 
@@ -125,7 +126,9 @@ export async function runChatSurface(
           // minted by parse (afterResult has not run yet).
           opening.push(...surface.streamStart?.(parsed.state, chunkCtx()) ?? []);
         }
-        const frame = surface.encodeChunk!(chunk, chunkCtx());
+        // The protocol terminal event is held back by the relay so `streamEnd`
+        // can emit a single terminal frame from the accumulated result.
+        const frame = isTerminalStreamEvent(chunk) ? null : surface.encodeChunk!(chunk, chunkCtx());
         if (frame !== null) opening.push(frame);
         return writeSseFrames(t, opening);
       },
@@ -153,6 +156,7 @@ export async function runChatSurface(
         // Capture keeps the client's protocol envelope; IR belongs to routing
         // and execution, never to the inbound wire archive.
         clientBody: body,
+        nativeChain: surface.nativeChainPolicy?.(parsed.state),
         // A client that disconnected mid-stream leaves the upstream draining into
         // a dead socket. This probe lets the snapshot plane record such a turn as
         // `aborted` rather than `completed` (ADR-0040). Transport-owned so a
@@ -259,4 +263,10 @@ export async function runChatSurface(
 function pathContextOf(url: string): SurfacePathContext {
   const q = url.indexOf('?');
   return q === -1 ? { path: url, query: '' } : { path: url.slice(0, q), query: url.slice(q + 1) };
+}
+
+function isTerminalStreamEvent(event: StreamEvent): boolean {
+  return event.type === 'response.completed'
+    || event.type === 'response.incomplete'
+    || event.type === 'response.failed';
 }

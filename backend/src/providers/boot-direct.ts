@@ -529,11 +529,15 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // at every resolution, not only on the published table (ADR-0035 rule 2).
       const disableable = catModel?.reasoningDisableable ?? catalogDisableable(catModel);
 
+      // Catalog wins; the provider def's own limit is the fallback for
+      // definitions outside the aggregated catalog.
+      const maxOutputTokens = catModel?.limit?.output ?? (d as any)?.limit?.output;
       models.push({
         id: `${rec.id}/${mid}`,
         provider: rec.id,
         upstreamModel: (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid),
         contextWindow: catModel?.limit?.context,
+        ...(typeof maxOutputTokens === 'number' && maxOutputTokens > 0 ? { maxOutputTokens } : {}),
         // Absent for machine-derived models: the claim loop at the end of this
         // function assigns the home tier from the member lists.
         tier: configTier,

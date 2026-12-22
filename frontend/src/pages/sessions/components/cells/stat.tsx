@@ -5,7 +5,7 @@ import { fmtLatency } from '../../../../lib/format';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { STALL_RATIO_WARN } from '../../constants';
-import { droppedToolsTip, fixedPrefixAdvisory, fmtStallRatio } from '../../domain';
+import { compressionTip, droppedToolsTip, fixedPrefixAdvisory, fmtStallRatio, nativeChainTip } from '../../domain';
 
 /**
  * One labeled stat line inside the merged tokens cell. The fixed-width dim
@@ -176,6 +176,46 @@ export const StrippedSignatureRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
       value={String(s.strippedSignatures)}
       title={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
       color="var(--accent-amber)"
+    />
+  );
+};
+
+/**
+ * Protocol-native chain snapshot row (ADR-0062). Cross-protocol traffic keeps
+ * opaque upstream state in a scoped snapshot; the count here is how many
+ * requests touched it, and the tooltip carries the outcome/reason breakdown
+ * without exposing any opaque payload or credential material.
+ */
+export const NativeChainRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  const nc = s.nativeChain;
+  if (!nc || nc.requests <= 0) return null;
+  const degraded = nc.failed > 0 || nc.rebased > 0 || nc.droppedNativeItems > 0;
+  return (
+    <TokenStatRow
+      label={t('sessions.nativeChain')}
+      value={String(nc.requests)}
+      title={nativeChainTip(s, t)}
+      color={degraded ? 'var(--accent-amber)' : undefined}
+    />
+  );
+};
+
+/**
+ * Compression-stage row: counts requests that ran any gateway compression
+ * stage (RTK, headroom, caveman). Amber when a headroom stage failed open so
+ * a skip reason is never hidden behind a successful response.
+ */
+export const CompressionRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const { t } = useI18n();
+  const c = s.compression;
+  if (!c || c.turns <= 0) return null;
+  return (
+    <TokenStatRow
+      label={t('sessions.compression')}
+      value={String(c.turns)}
+      title={compressionTip(s, t)}
+      color={c.skippedTurns > 0 ? 'var(--accent-amber)' : undefined}
     />
   );
 };

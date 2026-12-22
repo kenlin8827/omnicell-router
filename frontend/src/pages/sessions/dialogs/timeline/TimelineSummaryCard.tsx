@@ -8,7 +8,7 @@ import { useI18n } from '../../../../i18n/I18nContext';
 import { useToast } from '../../../../components/ToastProvider';
 import { Descriptions } from '../../../../components/Descriptions';
 import { NO_VALUE, STALL_RATIO_WARN } from '../../constants';
-import { droppedToolsTip, fmtStallRatio, formatDroppedTools, modelFullRef, tokenDisplay } from '../../domain';
+import { compressionTip, droppedToolsTip, fmtStallRatio, formatCompressionSkippedReasons, formatDroppedTools, formatNativeChainReasons, modelFullRef, nativeChainTip, tokenDisplay } from '../../domain';
 import { ProtocolMap, StreamMap, SummarySeries, SummaryStat, TierBadge } from '../../components/cells';
 
 /** Session summary card inside the request-detail dialog (collapsible). */
@@ -512,6 +512,89 @@ ${wires.filter((w) => w !== undefined).join(' · ')}`}
                               }}
                             >
                               {formatDroppedTools(session.droppedTools)}
+                            </span>
+                          )}
+                        </div>
+                      ),
+                    },
+                  ]
+                : []),
+              ...(session.nativeChain && session.nativeChain.requests > 0
+                ? [
+                    {
+                      key: 'nativeChain',
+                      label: t('sessions.nativeChain'),
+                      title: nativeChainTip(session, t),
+                      span: 2,
+                      children: (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'baseline',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            minWidth: 0,
+                            fontFamily: FONT_MONO,
+                          }}
+                        >
+                          <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>
+                            {session.nativeChain.requests}
+                          </span>
+                          {formatNativeChainReasons(session.nativeChain.reasons) && (
+                            <span
+                              title={nativeChainTip(session, t)}
+                              style={{
+                                fontSize: 'var(--text-xs)',
+                                color: 'var(--text-muted)',
+                                minWidth: 0,
+                                overflowWrap: 'anywhere',
+                              }}
+                            >
+                              {formatNativeChainReasons(session.nativeChain.reasons)}
+                            </span>
+                          )}
+                        </div>
+                      ),
+                    },
+                  ]
+                : []),
+              ...(session.compression && session.compression.turns > 0
+                ? [
+                    {
+                      key: 'compression',
+                      label: t('sessions.compression'),
+                      title: compressionTip(session, t),
+                      span: 2,
+                      children: (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'baseline',
+                            flexWrap: 'wrap',
+                            gap: 8,
+                            minWidth: 0,
+                            fontFamily: FONT_MONO,
+                          }}
+                        >
+                          <span
+                            style={{
+                              fontSize: 'var(--text-sm)',
+                              color: session.compression.skippedTurns > 0 ? 'var(--accent-amber)' : 'var(--text-main)',
+                            }}
+                          >
+                            {session.compression.turns}
+                          </span>
+                          {formatCompressionSkippedReasons(session.compression.skippedReasons) && (
+                            <span
+                              title={compressionTip(session, t)}
+                              style={{
+                                fontSize: 'var(--text-xs)',
+                                color: 'var(--text-muted)',
+                                minWidth: 0,
+                                overflowWrap: 'anywhere',
+                              }}
+                            >
+                              {formatCompressionSkippedReasons(session.compression.skippedReasons)}
                             </span>
                           )}
                         </div>

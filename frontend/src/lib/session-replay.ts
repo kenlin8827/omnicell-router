@@ -118,8 +118,9 @@ const IDLE_TIMEOUT_MS = DEFAULT_STREAM_IDLE_TIMEOUT_MS + 15_000;
  * Replay one session's prompts, ONE AT A TIME: the next request is sent only
  * after the previous answer's SSE stream has ENDED. The stream end is the
  * turn-end signal — each wire's terminal event (`[DONE]`, `message_stop`,
- * `response.completed`) closes the response body, so no extra protocol hook is
- * needed: the reader loop exits, the answer is folded, the next prompt goes.
+ * `response.completed`) or Gemini's closed `alt=sse` response body ends the
+ * reader loop, so no extra protocol hook is needed: the answer is folded, the
+ * next prompt goes.
  *
  * Streaming (not a buffered exchange) is what lets the caller render the
  * answer as it arrives and lets Stop cut generation mid-flight. The history
@@ -140,10 +141,11 @@ export async function runSessionReplay(
   for (const prompt of plan.prompts) {
     if (signal.aborted) return { outcome: 'stopped', done, total };
 
+    const modelId = plan.model.trim() || 'auto';
     const body = wire.buildBody(
       wireHistoryFromTurns(history, { role: 'user', content: prompt }),
       '',
-      { model: plan.model.trim() || 'auto', stream: true },
+      { model: modelId, stream: true },
     );
     history.push({ role: 'user', content: prompt });
     hooks.onUser(prompt);
@@ -171,7 +173,7 @@ export async function runSessionReplay(
 
     try {
       beat();
-      const res = await fetch(wire.path, {
+      const res = await fetch(wire.pathFor(modelId, true), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

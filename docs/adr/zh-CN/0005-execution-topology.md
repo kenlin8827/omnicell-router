@@ -29,7 +29,7 @@
 
 ### 5. 客户端与上游流式是两个独立轴
 
-`streaming.client.mode` 为 `allow | deny | always`；`streaming.upstream.mode` 为 `follow | stream | buffered`。3×3 posture 矩阵独立于协议转换：三个北向协议面均可输出 JSON 或 SSE，四个内置南向 provider 均支持缓冲 JSON 与原生 SSE。JSON 客户端配合上游 `stream` 时，把原生上游事件排干聚合成一个 Canonical IR 响应，不提交客户端字节，因此重试／failover 仍合法。SSE 客户端配合缓冲上游时，接收由最终 IR 合成的规范事件。原生中继逐事件转发，两种 node transport 都等待客户端 drain，不存在无界慢客户端队列。注册表累积**同一批**事件完成 usage 与终态记账，不维护第二条 Chat 形状的流。
+`streaming.client.mode` 为 `allow | deny | always`；`streaming.upstream.mode` 为 `follow | stream | buffered`。3×3 posture 矩阵独立于协议转换：四个北向协议面均可输出 JSON 或 SSE，四个内置南向 provider 均支持缓冲 JSON 与原生 SSE。JSON 客户端配合上游 `stream` 时，把原生上游事件排干聚合成一个 Canonical IR 响应，不提交客户端字节，因此重试／failover 仍合法。SSE 客户端配合缓冲上游时，接收由最终 IR 合成的规范事件。原生中继逐事件转发，两种 node transport 都等待客户端 drain，不存在无界慢客户端队列。注册表累积**同一批**事件完成 usage 与终态记账，不维护第二条 Chat 形状的流。
 
 提交点优先于可用性：响应头或首个 SSE 字节到达客户端后，失败只关闭流，不再发送第二个 JSON 终态，也不重试客户端可能已经持有的输出。提交前仍遵循普通两级重试。客户端离场逐方向检测、合成 499（nginx 惯例）记录、永不上游发送；迭代器提前退出会取消 body，正常中继排空则保留计费所需终态 usage。MITM 中不匹配 surface 表的流量走裸双向 splice（跳逐头双向剥离；ADR-0008）。资源上限、fallback 语义与可执行 12+12+48+9 转换／posture 矩阵见 ADR-0033 和 `docs/design/protocol-matrix.zh-CN.md`。
 

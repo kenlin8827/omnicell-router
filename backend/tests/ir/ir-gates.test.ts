@@ -1,10 +1,21 @@
 import { describe, expect, test } from 'bun:test';
 import type { ModelRegistration } from '../../src/config/types.js';
-import { anthropicRequestToIR, canonicalToAnthropicPayload, canonicalToAnthropicResponse } from '../../src/ir/adapters/anthropic-messages.js';
+import {
+  anthropicRequestToIR,
+  anthropicResponseToIR,
+  canonicalToAnthropicPayload,
+  canonicalToAnthropicResponse,
+} from '../../src/ir/adapters/anthropic-messages.js';
+import { AnthropicMessagesStreamDecoder } from '../../src/ir/adapters/anthropic-messages-stream.js';
 import { irToChatRequest, irToChatResponse } from '../../src/ir/adapters/openai-chat.js';
 import { degradedToolResultParts, TOOL_RESULT_ERROR_MARKER } from '../../src/ir/adapters/tool-error.js';
-import { canonicalToGooglePayload } from '../../src/ir/adapters/google-gemini.js';
-import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
+import { canonicalToGooglePayload, googleResponseToIR } from '../../src/ir/adapters/google-gemini.js';
+import { GoogleGeminiStreamDecoder } from '../../src/ir/adapters/google-gemini-stream.js';
+import {
+  canonicalToResponsesPayload,
+  responsesIncompleteReason,
+  responsesResponseToIR,
+} from '../../src/ir/adapters/openai-responses.js';
 import { canonicalToResponsesObject } from '../../src/ir/adapters/openai-responses-output.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
 import { canonicalResponseToEvents } from '../../src/ir/stream.js';
@@ -389,6 +400,93 @@ describe('IR fail-visible response and stream gates', () => {
     }]), { respId: 'resp_1' }, 'm') as any;
     expect(wire.output[0].signature).toBe('signed');
     expect(wire.output[0].encrypted_content).toBe('opaque');
+  });
+});
+
+describe('conversion-gate mappings', () => {
+  test('Anthropic keeps response-format metadata and maps context-window stops to length', () => {
+    const parsed = anthropicRequestToIR({
+      model: 'claude', max_tokens: 32,
+      messages: [{ role: 'user', content: 'hi' }],
+      output_config: {
+        format: {
+          type: 'json_schema', name: 'answer', description: 'shape',
+          schema: { type: 'object', properties: {} }, strict: true,
+        },
+      },
+    });
+    const payload = canonicalToAnthropicPayload(parsed, model);
+    expect(payload.output_config).toEqual({
+      format: {
+        type: 'json_schema', name: 'answer', description: 'shape',
+        schema: { type: 'object', properties: {} }, strict: true,
+      },
+    });
+
+    const buffered = anthropicResponseToIR({
+      id: 'msg', type: 'message', role: 'assistant', model: 'claude',
+      stop_reason: 'model_context_window_exceeded',
+      content: [{ type: 'text', text: 'partial' }],
+    });
+    expect(buffered.status).toBe('incomplete');
+    expect(buffered.reason).toBe('length');
+
+    const decoder = new AnthropicMessagesStreamDecoder();
+    decoder.push({
+      type: 'message_start',
+      message: { id: 'msg', type: 'message', role: 'assistant', model: 'claude', content: [], usage: { input_tokens: 1, output_tokens: 0 } },
+    });
+    decoder.push({ type: 'message_delta', delta: { stop_reason: 'model_context_window_exceeded' }, usage: { output_tokens: 1 } });
+    expect(decoder.push({ type: 'message_stop' }).at(-1)).toEqual({ type: 'response.incomplete', reason: 'length' });
+  });
+
+  test('Gemini safety stop reasons map to content_filter on both paths', () => {
+    const buffered = googleResponseToIR({
+      candidates: [{
+        content: { parts: [{ text: 'partial' }] },
+        finishReason: 'BLOCKLIST',
+      }],
+    });
+    expect(buffered.status).toBe('incomplete');
+    expect(buffered.reason).toBe('content_filter');
+
+    const decoder = new GoogleGeminiStreamDecoder();
+    decoder.push({
+      candidates: [{ index: 0, content: { parts: [{ text: 'partial' }] }, finishReason: 'BLOCKLIST' }],
+    });
+    expect(decoder.finish()).toContainEqual({ type: 'response.incomplete', reason: 'content_filter' });
+  });
+
+  test('Responses preserves a specific incomplete reason instead of collapsing it to length', () => {
+    expect(responsesIncompleteReason('max_output_tokens')).toBe('length');
+    expect(responsesIncompleteReason('content_filter')).toBe('content_filter');
+    expect(responsesIncompleteReason('model_context_window_exceeded')).toBe('model_context_window_exceeded');
+    const buffered = responsesResponseToIR({
+      status: 'incomplete', incomplete_details: { reason: 'model_context_window_exceeded' }, output: [],
+    });
+    expect(buffered.status).toBe('incomplete');
+    expect(buffered.reason).toBe('model_context_window_exceeded');
+    const output = canonicalToResponsesObject(buffered, { respId: 'resp_1' }, 'm') as {
+      incomplete_details?: { reason?: string };
+    };
+    expect(output.incomplete_details?.reason).toBe('model_context_window_exceeded');
+  });
+
+  test('strict json_schema is admitted only where the carrier has a strict slot', () => {
+    const ir = request({
+      text: {
+        format: { type: 'json_schema', name: 'answer', schema: { type: 'object' }, strict: true },
+      },
+    });
+    for (const protocol of ['openai-chat', 'openai-responses', 'anthropic-messages'] as const) {
+      expect(() => assertCanonicalRequestSupported(ir, protocol)).not.toThrow();
+    }
+    expect(() => assertCanonicalRequestSupported(ir, 'google-gemini')).toThrow(IrUnsupportedError);
+    try {
+      assertCanonicalRequestSupported(ir, 'google-gemini');
+    } catch (error) {
+      expect((error as IrUnsupportedError).code).toBe('response_format_strict');
+    }
   });
 });
 

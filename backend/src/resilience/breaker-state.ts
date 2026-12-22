@@ -1,7 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { peekEnvName } from '../config/env.js';
-import { renameWithRetry } from '../utils/atomic-write.js';
+import { JsonStore } from '../kv/json-store.js';
 import {
   CredentialPaths,
   breakerStateFile,
@@ -119,69 +117,38 @@ function sanitizeRecord(raw: unknown): BreakerRecord | null {
 }
 
 export class BreakerStateStore {
-  /** Undefined = resolve from the real environment at first touch (boot path). */
-  private readonly paths: CredentialPaths | undefined;
   private readonly debounceMs: number;
+  private readonly doc: JsonStore;
   private loaded = false;
   private file: BreakerStateFile | null = null;
-  private resolvedFile: string | undefined;
-  // A file that existed but could not be parsed is preserved on the first
-  // write instead of being overwritten (same cp-dataloss rule as the
-  // suspect-flag file).
-  private preserveCorrupt = false;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private pendingBuild: (() => BreakerStateFile) | undefined;
 
   constructor(deps: BreakerStateStoreDeps = {}) {
-    this.paths = deps.paths;
     this.debounceMs = deps.debounceMs ?? DEFAULT_BREAKER_PERSIST_DEBOUNCE_MS;
+    this.doc = new JsonStore({
+      // Lazy: OCR_HOME + the environment suffix are resolved at first touch.
+      filePath: () => breakerStateFile(deps.paths ?? resolveDefaultPaths(), peekEnvName()),
+      debounceMs: this.debounceMs,
+      logTag: '[resilience] breaker memory',
+    });
   }
 
   /** Where the memory lives — log/diagnostic surface, never a secret. */
   public get filePath(): string {
-    if (!this.resolvedFile) {
-      this.resolvedFile = breakerStateFile(this.paths ?? resolveDefaultPaths(), peekEnvName());
-    }
-    return this.resolvedFile;
+    return this.doc.filePath;
   }
 
   /** Load-once; a missing or malformed file is empty memory (never fatal). */
   public load(): BreakerStateFile | null {
     if (this.loaded) return this.file;
     this.loaded = true;
-    let raw: string;
-    try {
-      raw = fs.readFileSync(this.filePath, 'utf8');
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') return null; // genuinely absent -> fresh memory
-      // Present but unreadable (EACCES, a transient AV/indexer lock): treat
-      // it as empty memory LOUDLY, and mark it for preservation — silently
-      // returning null here would let the first successful save overwrite
-      // the whole cooldown ledger without a trace.
-      this.preserveCorrupt = true;
-      console.warn(`[resilience] breaker memory unreadable (${this.filePath}, ${code}); starting with empty memory, file preserved aside on first write`);
-      return null;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (e) {
-      // Loud, not silent: a half-written file must not read as "no cooldowns".
-      this.preserveCorrupt = true;
-      console.warn(
-        `[resilience] ${this.filePath} is unparseable, starting with empty breaker memory: ${
-          e instanceof Error ? e.message : String(e)
-        }`
-      );
-      return null;
-    }
-    const file = parsed as Partial<BreakerStateFile>;
-    if (file.version !== 1 || !Array.isArray(file.models) || !Array.isArray(file.pairs)) {
-      this.preserveCorrupt = true;
-      console.warn(`[resilience] ${this.filePath} has an unexpected shape, starting with empty breaker memory`);
-      return null;
-    }
+    const outcome = this.doc.load((parsed) => {
+      const file = parsed as Partial<BreakerStateFile> | null | undefined;
+      if (typeof file !== 'object' || file === null) return null;
+      if (file.version !== 1 || !Array.isArray(file.models) || !Array.isArray(file.pairs)) return null;
+      return file as BreakerStateFile;
+    });
+    if (outcome.status !== 'ok') return null;
+    const file = outcome.value;
     const models = file.models.map(sanitizeRecord).filter((r): r is BreakerRecord => r !== null);
     const pairs = file.pairs
       .map(sanitizeRecord)
@@ -199,82 +166,24 @@ export class BreakerStateStore {
    * Coalesce saves: the FIRST mutation starts a debounce timer, later ones just
    * replace the snapshot thunk. The thunk is evaluated at flush time, so the
    * written file always reflects the state machine's latest truth.
+   *
+   * A failed write re-arms the snapshot (see `JsonStore.flush`): the failure may
+   * be transient (AV holding the rename target, a momentary ENOSPC), and
+   * dropping it would make the next shutdown flush a no-op with a manual trip
+   * permanently lost. The gateway keeps running on in-memory breakers.
    */
   public requestSave(build: () => BreakerStateFile): void {
-    this.pendingBuild = build;
-    if (this.timer) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      this.flush();
-    }, this.debounceMs);
-    // Never hold the event loop open for a background snapshot (test runners,
-    // CLI one-shots).
-    this.timer.unref?.();
+    this.doc.requestSave(build);
   }
 
   /** Write any pending snapshot NOW (shutdown hook; debounce fires this too). */
   public flush(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
-    const build = this.pendingBuild;
-    if (!build) return;
-    this.pendingBuild = undefined;
-    let tmpPath: string | undefined;
-    try {
-      if (this.preserveCorrupt) {
-        try {
-          fs.renameSync(this.filePath, `${this.filePath}.corrupt.${Date.now()}`);
-          this.preserveCorrupt = false; // only after the aside really landed —
-        } catch {
-          // clearing it before a failed rename would let the atomic write
-          // below clobber the very file cp-dataloss exists to protect.
-          // best effort — a rename race must not block the write of live state
-        }
-      }
-      const content = `${JSON.stringify(build(), null, 2)}\n`;
-      fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      // Atomic write (temp + rename), best-effort 0600 — OcrStore.save precedent.
-      // NOTE: the mode bits are effectively a no-op on Windows (they map to
-      // the read-only attribute only); real ACLs would need icacls. Accepted
-      // because the payload is display-safe.
-      tmpPath = `${this.filePath}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-      try {
-        fs.chmodSync(tmpPath, 0o600);
-      } catch {
-        // best effort — Windows chmod semantics differ
-      }
-      renameWithRetry(tmpPath, this.filePath);
-    } catch (e) {
-      // The gateway keeps running on in-memory breakers; only persistence
-      // degrades. Loud so an operator on a read-only HOME notices the gap.
-      console.warn(`[resilience] breaker memory save failed (${this.filePath}): ${e instanceof Error ? e.message : String(e)}`);
-      // Reset the snapshot: the failure may be transient (AV holding the
-      // rename target for a second, a momentary ENOSPC). Dropping it here
-      // would mean the NEXT shutdown flush is a no-op and a manual trip is
-      // permanently lost even though the disk recovered. The next mutation
-      // or the exit flush retries; a permanently broken HOME degrades to a
-      // warn per attempt, bounded the same as any other warn.
-      this.pendingBuild = this.pendingBuild ?? build;
-      if (tmpPath) {
-        try {
-          fs.unlinkSync(tmpPath); // no orphaned tmp files beside credentials.json
-        } catch {
-          // best effort
-        }
-      }
-    }
+    this.doc.flush();
   }
 
   /** Test seam: drop any pending snapshot/timer without writing. */
   public cancelPendingForTests(): void {
-    if (this.timer) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
-    this.pendingBuild = undefined;
+    this.doc.cancelPending();
   }
 }
 

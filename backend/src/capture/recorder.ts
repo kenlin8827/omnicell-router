@@ -393,6 +393,7 @@ export type CaptureSessionProtocol =
   | 'openai-chat'
   | 'anthropic-messages'
   | 'openai-responses'
+  | 'google-gemini'
   | 'systemone';
 
 interface CaptureSessionRow {
@@ -2378,11 +2379,14 @@ export class CaptureRecorder {
       case '/v1/messages':
         return 'anthropic-messages';
       case '/v1/responses':
+      case '/v1/responses/compact':
         return 'openai-responses';
       case '/v1/systemone':
         return 'systemone';
       default:
-        return undefined; // anything unrecognized
+        return /^\/v1beta\/models\/[^/:]+:(?:generateContent|streamGenerateContent)$/i.test(m[1])
+          ? 'google-gemini'
+          : undefined; // anything unrecognized
     }
   }
 
@@ -2415,6 +2419,7 @@ export class CaptureRecorder {
     const body = request as Record<string, unknown>;
     if (Array.isArray(body.messages)) return CaptureRecorder.lastUserSlotInMessages(body.messages);
     if (Array.isArray(body.input)) return CaptureRecorder.lastUserSlotInMessages(body.input);
+    if (Array.isArray(body.contents)) return CaptureRecorder.lastUserSlotInGeminiContents(body.contents);
     if (typeof body.input === 'string') return { text: body.input };
     // System One decision surface — evaluated content lives in `state`.
     return { text: CaptureRecorder.stateText(body.state) };
@@ -2466,6 +2471,9 @@ export class CaptureRecorder {
         CaptureRecorder.firstHumanText(body.input, profile) ??
         CaptureRecorder.stateText(body.state)
       );
+    }
+    if (Array.isArray(body.contents)) {
+      return CaptureRecorder.firstHumanTextInGeminiContents(body.contents, profile);
     }
     if (typeof body.input === 'string') return body.input;
     // System One decision surface — evaluated content lives in `state`.
@@ -2545,6 +2553,39 @@ export class CaptureRecorder {
       return { text: CaptureRecorder.messageText(msg) };
     }
     return {};
+  }
+
+  private static geminiContentText(content: unknown): string | undefined {
+    if (!content || typeof content !== 'object' || !('parts' in content)) return undefined;
+    const parts = (content as { parts?: unknown }).parts;
+    if (!Array.isArray(parts)) return undefined;
+    const texts = parts
+      .map(part => (part && typeof part === 'object' && 'text' in part && typeof part.text === 'string' ? part.text : ''))
+      .filter(Boolean);
+    return texts.length > 0 ? texts.join(' ') : undefined;
+  }
+
+  private static lastUserSlotInGeminiContents(contents: unknown[]): { text?: string } {
+    for (let i = contents.length - 1; i >= 0; i--) {
+      const content = contents[i];
+      if (!content || typeof content !== 'object' || !('role' in content) || content.role !== 'user') continue;
+      const text = CaptureRecorder.geminiContentText(content);
+      if (text) return { text };
+    }
+    return {};
+  }
+
+  private static firstHumanTextInGeminiContents(
+    contents: unknown[],
+    profile?: HarnessProfile
+  ): string | undefined {
+    const texts: string[] = [];
+    for (const content of contents) {
+      if (!content || typeof content !== 'object' || !('role' in content) || content.role !== 'user') continue;
+      const text = CaptureRecorder.geminiContentText(content);
+      if (text) texts.push(text);
+    }
+    return firstDisplayText(texts, 300, { profile });
   }
 
   /**

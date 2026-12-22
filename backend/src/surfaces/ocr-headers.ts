@@ -20,7 +20,7 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
 
 /**
  * The 14 base X-OCR headers plus conditionals for a chat-shaped execution
- * result (chat / anthropic / responses wires share this exact set). ADR-0021:
+ * result (chat / anthropic / responses / gemini wires share this exact set). ADR-0021:
  * `X-OCR-Request-ID` names THIS request (the console row); the caller's own
  * correlation value is never echoed back. `X-OCR-Protocol` names the OUTBOUND
  * protocol id the served attempt spoke (the inbound surface is the URL the
@@ -103,6 +103,19 @@ export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: stri
   // Output-direction stripping is a degradation like the siblings: the count
   // rides the header so a silently-stripped signature never goes unreported.
   if (result.strippedSignatures) headers['X-OCR-Stripped-Signatures'] = result.strippedSignatures.toString();
+  // Native-chain snapshot observability (ADR-0062): the outbound chain outcome
+  // and restoration counts stay visible next to the strip count they compensate
+  // for. Opaque state itself never rides these headers.
+  const nativeChain = result.nativeChain;
+  if (nativeChain) {
+    headers['X-OCR-Native-Chain-Outcome'] = nativeChain.outcome;
+    if (nativeChain.protocol) headers['X-OCR-Native-Chain-Protocol'] = nativeChain.protocol;
+    if (nativeChain.reason) headers['X-OCR-Native-Chain-Reason'] = nativeChain.reason;
+    if (nativeChain.restoredItems) headers['X-OCR-Native-Chain-Restored'] = nativeChain.restoredItems.toString();
+    if (nativeChain.droppedNativeItems) headers['X-OCR-Native-Chain-Dropped'] = nativeChain.droppedNativeItems.toString();
+    if (nativeChain.committed) headers['X-OCR-Native-Chain-Committed'] = 'true';
+    if (nativeChain.cleanupScopes) headers['X-OCR-Native-Chain-Cleanup'] = nativeChain.cleanupScopes.toString();
+  }
   return headers;
 }
 

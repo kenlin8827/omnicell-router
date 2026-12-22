@@ -9,10 +9,12 @@ import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
 import {
+  CompressionRow,
   DroppedCacheRow,
   DegradedToolResultRow,
   DroppedToolsRow,
   FixedPrefixRow,
+  NativeChainRow,
   StrippedSignatureRow,
   IdSourceBadge,
   LastActiveCell,
@@ -248,6 +250,10 @@ export const SessionRow: React.FC<{
           <DroppedToolsRow s={s} />
           {/* Signed reasoning / tool-call metadata stripped for chat clients. */}
           <StrippedSignatureRow s={s} />
+          {/* Protocol-native chain snapshot activity (ADR-0062). */}
+          <NativeChainRow s={s} />
+          {/* Gateway compression stages (RTK, headroom, caveman). */}
+          <CompressionRow s={s} />
         </div>
       </td>
       <td style={{ padding: '10px 10px', textAlign: 'left' }}>

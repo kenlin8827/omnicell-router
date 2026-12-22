@@ -3,6 +3,7 @@ import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
 import { canonicalToGooglePayload, googleResponseToIR } from '../../ir/adapters/google-gemini.js';
 import { GoogleGeminiStreamDecoder } from '../../ir/adapters/google-gemini-stream.js';
+import { degradePortableChatRequest } from '../../ir/portable-chat-compat.js';
 import {
   DEFAULT_PROVIDER_TIMEOUT_MS,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
@@ -46,7 +47,7 @@ export class GoogleGeminiProvider implements LLMProvider {
     const data = await postProviderJson({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model.upstreamModel)}:generateContent`,
       headers: this.headers(credential),
-      payload: canonicalToGooglePayload(request, model),
+      payload: canonicalToGooglePayload(degradePortableChatRequest(request).request, model),
       model,
       provider: this.name,
       label: 'google',
@@ -68,7 +69,7 @@ export class GoogleGeminiProvider implements LLMProvider {
     return postProviderStream({
       url: `${this.config.baseUrl.replace(/\/+$/, '')}/models/${encodeURIComponent(model.upstreamModel)}:streamGenerateContent?alt=sse`,
       headers: this.headers(credential),
-      payload: canonicalToGooglePayload(request, model),
+      payload: canonicalToGooglePayload(degradePortableChatRequest(request).request, model),
       model,
       provider: this.name,
       label: 'google',

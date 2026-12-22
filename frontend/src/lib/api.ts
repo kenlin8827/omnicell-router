@@ -1184,6 +1184,64 @@ export interface SessionDroppedTool extends DroppedToolDef {
   count: number;
 }
 
+/** Outcome of one request's protocol-native upstream chain snapshot (ADR-0062). */
+export type NativeChainOutcome = 'disabled' | 'initialized' | 'attached' | 'rebased' | 'failed';
+
+/** Per-request native-chain observation (counts and stable reason codes only). */
+export interface NativeChainTraceResult {
+  outcome: NativeChainOutcome;
+  protocol?: string;
+  reason?: string;
+  restoredItems?: number;
+  droppedNativeItems?: number;
+  committed?: boolean;
+  cleanupScopes?: number;
+}
+
+export interface NativeChainReasonCount {
+  reason: string;
+  count: number;
+}
+
+/** Session aggregate of native-chain activity, derived from traces. */
+export interface SessionNativeChainSummary {
+  requests: number;
+  initialized: number;
+  attached: number;
+  rebased: number;
+  failed: number;
+  disabled: number;
+  restoredItems: number;
+  droppedNativeItems: number;
+  committed: number;
+  cleanupScopes: number;
+  reasons: NativeChainReasonCount[];
+}
+
+export interface CompressionTrace {
+  rtk?: { bytesBefore: number; bytesAfter: number; hits: number; kinds: string[] };
+  headroom?: { tokensBefore: number; tokensAfter: number; tokensSaved: number; sessionReplayed: boolean };
+  headroomSkippedReason?: string;
+  caveman?: { level: string };
+}
+
+export interface SessionCompressionSkipReason {
+  reason: string;
+  count: number;
+}
+
+export interface SessionCompressionSummary {
+  turns: number;
+  rtkTurns: number;
+  rtkSavedBytes: number;
+  headroomTurns: number;
+  headroomSavedTokens: number;
+  headroomReplayedTurns: number;
+  skippedTurns: number;
+  skippedReasons: SessionCompressionSkipReason[];
+  cavemanTurns: number;
+}
+
 // Mirrors backend ExecutionTrace (backend/src/trace/tracker.ts) returned by /api/admin/traces
 export interface TraceRecord {
   /**
@@ -1212,6 +1270,8 @@ export interface TraceRecord {
     systemPromptBytes?: number;
     toolsSchemaBytes?: number;
     droppedCacheMarkers?: number;
+    /** Compression stages that ran on the served candidate. */
+    compression?: CompressionTrace;
     degradedToolResultParts?: number;
     /** Portable-Chat tool definitions the served wire dropped (count + names). */
     droppedToolDefs?: number;
@@ -1230,11 +1290,11 @@ export interface TraceRecord {
     clientStream?: boolean;
     /**
      * INBOUND protocol id the client addressed (`openai-chat` =
-     * chat/completions, `anthropic-messages`, `openai-responses`). Legacy
-     * traces are normalized at the backend read boundary (`persist.ts`).
-     * Absent on pre-tag traces.
+     * chat/completions, `anthropic-messages`, `openai-responses`,
+     * `google-gemini`). Legacy traces are normalized at the backend read
+     * boundary (`persist.ts`). Absent on pre-tag traces.
      */
-    inboundWire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses';
+    inboundWire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'google-gemini';
   };
   routing: {
     targetTier: 'lite' | 'plus' | 'pro' | 'ultra';
@@ -1288,6 +1348,8 @@ export interface TraceRecord {
      *  output direction (ADR-0033 amendment). Absent when nothing was stripped
      *  or the inbound was not chat. */
     strippedSignatures?: number;
+    /** Protocol-native upstream chain snapshot outcome (ADR-0062). */
+    nativeChain?: NativeChainTraceResult;
     /** WHO authored the ask (ADR-0012): 'client' or a gateway decision
      *  (judge / entry / directive / model default; legacy rows from the
      *  retired retry-escalation ladder may still read 'escalation' — display
@@ -1426,7 +1488,7 @@ export interface CaptureSessionRow {
    * surface is labeled explicitly — chat included. Undefined = a legacy
    * archive without request lines or an unrecognized path (unbadged).
    */
-  protocol?: 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'systemone';
+  protocol?: 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'google-gemini' | 'systemone';
 }
 
 /** One date-dir fragment of a stitched (cross-midnight) conversation read. */
@@ -1983,6 +2045,10 @@ export interface SessionRecord {
    */
   strippedSignatures: number;
   strippedSignatureTurns: number;
+  /** Protocol-native chain snapshot activity for this session (ADR-0062). */
+  nativeChain: SessionNativeChainSummary;
+  /** Gateway compression stage summary; legacy sessions report zero turns. */
+  compression: SessionCompressionSummary;
   /** Distinct client API-key identities (applications) seen on this
    *  session's traces, write order — first element is the display anchor. */
   apiKeys?: CaptureKeyIdentity[];

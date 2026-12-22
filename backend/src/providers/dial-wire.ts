@@ -15,7 +15,9 @@ import type { CanonicalRequest } from '../ir/types.js';
 import type { ProtocolId } from '../ir/types.js';
 import { assertCanonicalRequestSupported } from '../ir/validate.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
-import { degradePortableChatTools } from '../ir/portable-chat-compat.js';
+import { degradePortableChatRequest } from '../ir/portable-chat-compat.js';
+import { stripResponsesControlsForNonResponses } from '../ir/responses-controls.js';
+import { stripForeignOpaqueState } from '../ir/opaque-state.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { WireKind } from './wire.js';
 import { primaryProtocol } from './protocols-field.js';
@@ -61,16 +63,23 @@ function admits(ir: CanonicalRequest, protocol: string): Admission {
     return { admitted: undefined };
   }
   try {
+    // Cross-protocol candidates strip opaque state the target cannot verify
+    // before encoding; probe the same shape so a signed inbound history never
+    // looks like a structural refusal. Inside the try so any unexpected throw is
+    // classified as a refusal, never escaping as a raw error (the gate's contract).
+    const normalized = stripForeignOpaqueState(protocol === 'openai-responses' ? ir.input : stripResponsesControlsForNonResponses(ir).input, protocol as ProtocolId);
+    const base = normalized === ir.input ? ir : { ...ir, input: normalized };
+    const probe = protocol === 'openai-responses' ? base : stripResponsesControlsForNonResponses(base);
     // Scan with the SAME carrier-extension policy the dialing executor uses: the
     // generic Chat wire (and the plugin chat bridge) always dials with
     // `carrierExtensions: false`, so a foreign cache marker is stripped there, not
     // refused (AGENTS.md cache-integrity gate). Scanning without the strip would
     // make this verdict stricter than the wire it describes and skip a candidate
     // that would in fact have served.
-    assertCanonicalRequestSupported(ir, protocol as ProtocolId, {
+    assertCanonicalRequestSupported(probe, protocol as ProtocolId, {
       stripCarrierExtensions: protocol === 'openai-chat',
     });
-    const { dropped } = planCacheMarkers(ir, protocol);
+    const { dropped } = planCacheMarkers(probe, protocol);
     return dropped > 0 ? { admitted: true, droppedCacheMarkers: dropped } : { admitted: true };
   } catch (err) {
     // Only the gate's own typed refusal describes the wire; anything else is an
@@ -79,15 +88,33 @@ function admits(ir: CanonicalRequest, protocol: string): Admission {
   }
 }
 
-/** Second-chance admission: the portable Chat wire drops hosted/builtin and
- *  custom tools its contract cannot carry, so only a remaining refusal is real. */
-function admitsAfterChatToolDegradation(ir: CanonicalRequest, protocol: string): Admission | undefined {
-  if (protocol !== 'openai-chat') return undefined;
-  const degraded = degradePortableChatTools(ir);
-  if (degraded.dropped.length === 0) return undefined;
+/** Wires that dial through the portable projection before their strict gate. */
+const PORTABLE_PROJECTION_WIRES = new Set<string>([
+  'openai-chat',
+  'anthropic-messages',
+  'google-gemini',
+]);
+
+/**
+ * Second-chance admission: a wire whose contract has no field for one of the
+ * portable projections (hosted/custom tool definitions, a reasoning item's
+ * prompt-bearing `summary[]`, Responses-only output-shaping controls) is
+ * scanned AGAIN with the same projection its executor will render
+ * (`degradePortableChatRequest`) — so only a remaining refusal is real. Returns
+ * `undefined` when the projection changes nothing, so an unrelated refusal is
+ * never re-scanned.
+ */
+function admitsAfterPortableProjection(ir: CanonicalRequest, protocol: string): Admission | undefined {
+  if (!PORTABLE_PROJECTION_WIRES.has(protocol)) return undefined;
   try {
-    assertCanonicalRequestSupported(degraded.request, protocol as ProtocolId, { stripCarrierExtensions: true });
-    const { dropped } = planCacheMarkers(degraded.request, protocol);
+    const normalized = stripForeignOpaqueState(protocol === 'openai-responses' ? ir.input : stripResponsesControlsForNonResponses(ir).input, protocol as ProtocolId);
+    const base = normalized === ir.input ? ir : { ...ir, input: normalized };
+    const probe = protocol === 'openai-responses' ? base : stripResponsesControlsForNonResponses(base);
+    const projection = degradePortableChatRequest(probe);
+    if (projection.request === probe) return undefined;
+    const stripCarrierExtensions = protocol === 'openai-chat';
+    assertCanonicalRequestSupported(projection.request, protocol as ProtocolId, { stripCarrierExtensions });
+    const { dropped } = planCacheMarkers(projection.request, protocol);
     return dropped > 0 ? { admitted: true, droppedCacheMarkers: dropped } : { admitted: true };
   } catch (err) {
     return err instanceof IrUnsupportedError ? { admitted: false, refusal: err } : { admitted: false };
@@ -137,7 +164,7 @@ export function pickDialWireDecision(
     if (admission.refusal) {
       refusal ??= admission.refusal;
       if (degraded === undefined) {
-        const viaDegrade = admitsAfterChatToolDegradation(request, id);
+        const viaDegrade = admitsAfterPortableProjection(request, id);
         if (viaDegrade?.admitted) {
           degraded = viaDegrade.droppedCacheMarkers === undefined
             ? { wire: id as WireKind }
@@ -150,7 +177,7 @@ export function pickDialWireDecision(
   }
   // A conclusive refusal requires every wire to have refused. Prefer a
   // verified admission above, then try the earliest unclassified wire, then the
-  // portable Chat wire's tool-kind degradation before reporting a refusal.
+  // portable projection's second chance before reporting a refusal.
   if (unknownWire !== undefined) return { wire: unknownWire, admitted: undefined };
   if (degraded !== undefined) {
     return degraded.droppedCacheMarkers === undefined

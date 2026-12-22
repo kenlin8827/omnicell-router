@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { FastifyRequest } from 'fastify';
 import { anthropicSurface } from '../../src/surfaces/anthropic.js';
 import { chatSurface } from '../../src/surfaces/chat.js';
+import { geminiSurface } from '../../src/surfaces/gemini.js';
 import { responsesCompactSurface, responsesSurface } from '../../src/surfaces/responses.js';
 import { systemoneSurface } from '../../src/surfaces/systemone.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
@@ -97,7 +98,7 @@ const chatBody = (extra: Partial<ChatCompletionRequest> = {}): ChatCompletionReq
   ...extra,
 });
 
-describe('chat surface — committed SSE failures', () => {  for (const failure of ['reasoning summary', 'unrelated error', 'disconnected client', 'error frame write failure'] as const) {
+describe('chat surface — committed SSE failures', () => {  for (const failure of ['unrelated error', 'disconnected client', 'error frame write failure'] as const) {
     it(`closes once without a success terminal: ${failure}`, async () => {
       const { t, calls, ops } = makeFakeTransport();
       const attemptedErrors: string[] = [];
@@ -118,8 +119,12 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
           await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'message', role: 'assistant', content: [] } });
           assert.equal(relay.committed, true);
           if (failure === 'unrelated error') throw new Error('upstream socket closed');
-          await relay.onChunk({ type: 'response.reasoning_summary.delta', index: 1, summaryIndex: 0, text: 's' });
-          throw new Error('expected stream encoder to reject the summary delta');
+          await relay.onChunk({
+            type: 'response.output_item.added',
+            index: 1,
+            item: { type: 'extension', protocol: 'anthropic-messages', data: {} },
+          });
+          throw new Error('expected stream encoder to reject the foreign extension item');
         },
       };
       await runChatSurface(t, chatSurface, orchestrator, chatBody({ stream: true }));
@@ -131,13 +136,13 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
       assert.ok(!ops().includes('sendJson'));
       const frames = calls.filter(({ op }) => op === 'writeSseChunk').map(({ args }) => args[0] as string);
       assert.match(frames[0]!, /"finish_reason":null/);
-      assert.equal(frames.length, failure === 'reasoning summary' ? 2 : 1);
-      assert.equal(attemptedErrors.length, failure === 'reasoning summary' || failure === 'error frame write failure' ? 1 : 0);
+      assert.equal(frames.length, 1);
+      assert.equal(attemptedErrors.length, failure === 'error frame write failure' ? 1 : 0);
       if (attemptedErrors.length) {
         assert.deepEqual(JSON.parse(attemptedErrors[0]!.slice('data: '.length)), {
           error: {
             message:
-              "Unsupported on outbound protocol 'openai-chat': Streaming structured reasoning summaries. Omit this field or use a protocol that supports it.",
+              "Unsupported on outbound protocol 'openai-chat': anthropic-messages extension items. Keep same-carrier extensions only.",
             type: 'invalid_request_error',
             code: 'unsupported_parameter',
           },
@@ -153,17 +158,11 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
    * what the pipeline does with an IrUnsupportedError but not that the real
    * chat encoder produces one. These cases feed the genuine `ChatEventEncoder`
    * (mounted by `chatSurface.parse`) a canonical event it cannot represent and
-   * assert the in-band frame reaches the wire. Every sibling code is covered
-   * because the guard is `protocol === 'openai-chat'`, not a code allowlist
-   * (`reasoning_summary` was the same silent close before it).
+   * assert the in-band frame reaches the wire. Every chat-side rejection is
+   * covered because the guard is `protocol === 'openai-chat'`, not a code
+   * allowlist.
    */
   const encoderRejections = [
-    {
-      name: 'reasoning summary on a wire that has none (reasoning_summary)',
-      event: { type: 'response.reasoning_summary.delta', index: 1, summaryIndex: 0, text: 's' } as const,
-      message:
-        "Unsupported on outbound protocol 'openai-chat': Streaming structured reasoning summaries. Omit this field or use a protocol that supports it.",
-    },
     {
       name: 'a foreign extension item (output_item)',
       event: {
@@ -209,6 +208,61 @@ describe('chat surface — committed SSE failures', () => {  for (const failure 
       chatSurface.streamError!(new IrUnsupportedError('reasoning_signature', 'm', 'openai-chat')),
       'data: {"error":{"message":"m","type":"invalid_request_error","code":"unsupported_parameter"}}\n\n'
     );
+  });
+});
+
+/**
+ * Output-direction portable projection (ADR-0033 amendment): chat has no summary
+ * slot, so a reasoning summary is folded into the reasoning text (the only slot
+ * chat renders as `reasoning_content`) — never dropped, never a 400/500.
+ */
+describe('chat surface — reasoning summary folding on the output direction', () => {
+  it('buffered encodeJson folds the summary into reasoning_content', () => {
+    const response = responseIR(undefined, {
+      output: [{ type: 'reasoning', text: 'plan', summary: ['headline', 'detail'] }],
+    });
+    const json = chatSurface.encodeJson!(stubResult('mock-1', response)) as Record<string, unknown>;
+    const choice = (json.choices as Array<Record<string, unknown>>)[0]!;
+    assert.equal((choice.message as Record<string, unknown>).reasoning_content, 'plan\nheadline\ndetail');
+    // Canonical plane untouched: capture/history keep the summary array.
+    assert.deepEqual((response.output[0] as { summary?: string[] }).summary, ['headline', 'detail']);
+  });
+
+  it('streamed summary deltas become reasoning_content with no error frame', async () => {
+    const { t, calls, ops } = makeFakeTransport();
+    const foldedResponse = () => responseIR(undefined, {
+      output: [{ type: 'reasoning', summary: ['headline'] }],
+    });
+    const orchestrator: Parameters<typeof runChatSurface>[2] = {
+      async process(_request, _ctx, relay) {
+        assert.ok(relay);
+        await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', summary: [] } });
+        assert.equal(relay.committed, true);
+        await relay.onChunk({ type: 'response.reasoning_summary_part.added', index: 0, summaryIndex: 0 });
+        await relay.onChunk({ type: 'response.reasoning_summary.delta', index: 0, summaryIndex: 0, text: 'headline' });
+        await relay.onChunk({ type: 'response.reasoning_summary.done', index: 0, summaryIndex: 0, text: 'headline' });
+        await relay.onChunk({
+          type: 'response.output_item.done',
+          index: 0,
+          item: { type: 'reasoning', text: '', summary: ['headline'] },
+        });
+        return stubResult('mock-1', foldedResponse());
+      },
+    };
+    const result = await runChatSurface(t, chatSurface, orchestrator, chatBody({ stream: true }));
+    assert.equal(result, undefined);
+    assert.equal(ops().at(-1), 'endSse');
+    const frames = calls.filter(({ op }) => op === 'writeSseChunk').map(({ args }) => args[0] as string);
+    assert.ok(frames.some((f) => f.includes('[DONE]')));
+    assert.ok(!frames.some((f) => f.includes('"error"')), 'a summary fold never becomes an in-band error');
+    assert.ok(!calls.some(({ op }) => op === 'logError'));
+    const body = frames
+      .filter((f) => f.startsWith('data: ') && !f.startsWith('data: [DONE]'))
+      .flatMap((f) => {
+        try { return [JSON.parse(f.slice('data: '.length))]; } catch { return []; }
+      });
+    assert.ok(body.some((frame) => (frame as { choices?: Array<{ delta?: { reasoning_content?: string } }> })
+      .choices?.some((c) => c.delta?.reasoning_content === 'headline')));
   });
 });
 
@@ -454,18 +508,21 @@ describe('chat surface — frozen §1.3 order', () => {
 });
 
 describe('surface table (step 4 contents)', () => {
-  it('SURFACES routes chat, Anthropic, both Responses operations, and SystemOne', () => {
-    assert.equal(SURFACES.length, 5);
+  it('SURFACES routes chat, Anthropic, both Responses operations, Gemini and SystemOne', () => {
+    assert.equal(SURFACES.length, 6);
     assert.equal(SURFACES[0], chatSurface);
     assert.equal(SURFACES[1], anthropicSurface);
     assert.equal(SURFACES[2], responsesSurface);
     assert.equal(SURFACES[3], responsesCompactSurface);
-    assert.equal(SURFACES[4], systemoneSurface);
+    assert.equal(SURFACES[4], geminiSurface);
+    assert.equal(SURFACES[5], systemoneSurface);
     assert.equal(detectSurface('/v1/chat/completions'), chatSurface);
     assert.equal(detectSurface('/v1/chat/completions?x=1'), chatSurface);
     assert.equal(detectSurface('/V1/Chat/Completions'), chatSurface);
     assert.equal(detectSurface('/v1/messages'), anthropicSurface, 'anthropic joined in step 3a');
     assert.equal(detectSurface('/v1/responses'), responsesSurface, 'responses joined in step 3b');
+    assert.equal(detectSurface('/v1beta/models/gemini-2.5-pro:generateContent'), geminiSurface, 'Gemini path-addressed surface');
+    assert.equal(detectSurface('/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse'), geminiSurface);
     assert.equal(detectSurface('/v1/systemone'), systemoneSurface, 'decision surface joined in step 4');
     assert.equal(detectSurface('/systemone'), systemoneSurface, 'the wide suffix claims native upstream paths');
   });

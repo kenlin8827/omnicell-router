@@ -5,7 +5,7 @@ import { chatRequestToIR, irToChatResponse } from '../ir/adapters/openai-chat.js
 import { canonicalResponseToEvents } from '../ir/stream.js';
 import { ChatEventEncoder } from '../ir/adapters/openai-chat-stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { stripSignedOutputItemsForChat, stripSignedResponseForChat } from '../ir/portable-chat-compat.js';
+import { foldReasoningSummaryEvent, foldReasoningSummaryResponse, stripSignedOutputItemsForChat, stripSignedResponseForChat } from '../ir/portable-chat-compat.js';
 import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfaceParseResult } from './types.js';
@@ -43,7 +43,10 @@ export const chatSurface: ChatSurface = {
     // signed tool calls are stripped here (never on the canonical response —
     // capture/history keep the signatures). The count rides the trace and the
     // X-OCR-Stripped-Signatures header, stamped by the orchestrator.
-    const response = stripSignedResponseForChat(result.response!).response;
+    // The reasoning summary is folded into the reasoning text FIRST (portable
+    // projection): chat has no summary slot, and the summary is prompt-bearing.
+    const folded = foldReasoningSummaryResponse(result.response!).response;
+    const response = stripSignedResponseForChat(folded).response;
     return irToChatResponse(response, response.id ?? `chatcmpl-${Date.now()}`, result.modelUsed);
   },
 
@@ -70,7 +73,10 @@ export const chatSurface: ChatSurface = {
     // signed/encrypted reasoning item or signed tool call must not kill a turn
     // whose bytes are already committed; the count is visible on the trace and
     // the summary frame, and the canonical response keeps its signatures.
-    const response = stripSignedResponseForChat(result.response!).response;
+    // Reasoning summaries are folded first, same as `encodeJson`.
+    const response = stripSignedResponseForChat(
+      foldReasoningSummaryResponse(result.response!).response,
+    ).response;
     return [
       ...encoder.finish(response, result.modelUsed).map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`),
       buildChatOcrSummaryFrame(result),
@@ -82,23 +88,26 @@ export const chatSurface: ChatSurface = {
     if (event.type === 'response.usage' && !ctx.includeUsage) return null;
     const state = ctx.state as ChatSurfaceState | undefined;
     const encoder = state?.encoder ?? new ChatEventEncoder();
-    const safe = stripSignedEventItem(event);
+    const folded = foldReasoningSummaryEvent(event);
+    if (folded === null) return null;
+    const safe = stripSignedEventItem(folded);
     if (safe === null) return null;
     const chunk = encoder.encode(safe, ctx.model);
     return chunk ? `data: ${JSON.stringify(chunk)}\n\n` : null;
   },
 
   /**
-   * The output-direction signed-item stripping (ADR-0033 amendment) runs in
-   * `encodeChunk`/`streamEnd` BEFORE the encoder, so signed reasoning and
-   * signed tool calls no longer reach this path. The chat encoder still
-   * validates every canonical stream event up front
+   * The output-direction portable projection (ADR-0033 amendment) runs in
+   * `encodeChunk`/`streamEnd` BEFORE the encoder: a reasoning summary is folded
+   * into the reasoning text (the only slot chat renders) and signed reasoning /
+   * signed tool calls are stripped, so neither reaches this path. The chat
+   * encoder still validates every canonical stream event up front
    * (`assertCanonicalStreamEventSupported`) and throws `IrUnsupportedError`
-   * mid-turn for anything chat cannot represent — structured reasoning
-   * summaries (`reasoning_summary`), extra candidates, extension items. That
-   * is NOT one code: gating on a single code leaves the same silent close (no
-   * `[DONE]`, no reason) for its siblings. Answer in-band for every chat-side
-   * rejection; anything else keeps the bare close.
+   * mid-turn for anything chat cannot represent — extra candidates, extension
+   * items, unrecognized controls. That is NOT one code: gating on a single code
+   * leaves the same silent close (no `[DONE]`, no reason) for its siblings.
+   * Answer in-band for every chat-side rejection; anything else keeps the bare
+   * close.
    */
   streamError(err): string | null {
     if (!(err instanceof IrUnsupportedError) || err.protocol !== 'openai-chat') return null;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { compactCrossProtocolContext, crossProtocolContextBudget } from '../../src/compression/cross-protocol.js';
+import { compactCrossProtocolContext, crossProtocolContextBudget, protectedTailStart } from '../../src/compression/cross-protocol.js';
+import { clampMaxOutputTokens } from '../../src/ir/generation-limit.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 
 const user = (text: string): InputItem => ({ type: 'message', role: 'user', content: [{ type: 'text', text }] });
@@ -27,6 +28,14 @@ describe('gateway context budget', () => {
     expect(crossProtocolContextBudget(request, { ...model, contextWindow: 1 })).toBe(1);
   });
 
+  it('prices the output reserve against the clamped ask when the cap is lower', () => {
+    const model = { id: 'm', provider: 'p', upstreamModel: 'up', contextWindow: 1_000_000 };
+    const raw: CanonicalRequest = { model: 'm', stream: false, input: [user('test')], generation: { maxOutputTokens: 262_144 } };
+    const clamped = clampMaxOutputTokens(raw, 131_072).request;
+    expect(crossProtocolContextBudget(raw, model)).toBe(737_856);
+    expect(crossProtocolContextBudget(clamped, model)).toBe(800_000);
+  });
+
   it('does not count inline image bytes as text tokens', async () => {
     const request: CanonicalRequest = {
       model: 'm', stream: false,
@@ -35,6 +44,95 @@ describe('gateway context budget', () => {
       ] }],
     };
     expect(await compactCrossProtocolContext(request, 1_000, undefined, 'up', 'openai-chat')).toBe(request);
+  });
+
+  it('does not count inline file or audio bytes as text tokens', async () => {
+    const request: CanonicalRequest = {
+      model: 'm', stream: false,
+      input: [{ type: 'message', role: 'user', content: [
+        { type: 'file', filename: 'report.pdf', source: { kind: 'base64', mediaType: 'application/pdf', data: 'A'.repeat(50_000) } },
+        { type: 'audio', source: { kind: 'base64', mediaType: 'audio/wav', data: 'B'.repeat(50_000) } },
+      ] }],
+    };
+    expect(await compactCrossProtocolContext(request, 5_000, undefined, 'up', 'openai-chat')).toBe(request);
+  });
+
+  it('keeps recent user turns and complete tool-call groups in the protected tail', () => {
+    const toolCall = (id: string): InputItem => ({
+      type: 'tool_call', id, callId: id, name: 'read', arguments: '{}',
+    });
+    const toolResult = (id: string): InputItem => ({
+      type: 'tool_result', callId: id, content: [{ type: 'text', text: id }],
+    });
+    const plainTurns: InputItem[] = [
+      user('one'),
+      { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'two' }] },
+      user('three'),
+      { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'four' }] },
+      user('five'),
+    ];
+    expect(protectedTailStart(plainTurns)).toBe(2);
+
+    const singleUserLoop: InputItem[] = [
+      user('task'),
+      toolCall('c1'), toolResult('c1'),
+      toolCall('c2'), toolResult('c2'),
+      toolCall('c3'), toolResult('c3'),
+    ];
+    expect(protectedTailStart(singleUserLoop)).toBe(3);
+
+    const parallelResults: InputItem[] = [
+      user('task'),
+      toolCall('c1'), toolCall('c2'), toolResult('c1'), toolResult('c2'),
+      toolCall('c3'), toolResult('c3'),
+    ];
+    expect(protectedTailStart(parallelResults)).toBe(1);
+  });
+
+  it('does not send multimodal messages or error tool results to fallback headroom', async () => {
+    const seen: unknown[] = [];
+    const server = Bun.serve({
+      hostname: '127.0.0.1', port: 0,
+      async fetch(req) {
+        const body = await req.json();
+        seen.push(body);
+        const { messages } = body as { messages: { role: string; content: string; name?: string }[] };
+        return Response.json({ messages: messages.map(message => ({ ...message, content: 'short' })) });
+      },
+    });
+    try {
+      const config = { headroom: { enabled: true, url: 'http://127.0.0.1:' + server.port } };
+      const multimodal: CanonicalRequest = {
+        model: 'm', stream: false,
+        input: [
+          { type: 'message', role: 'user', content: [
+            { type: 'text', text: 'text inside multimodal message' },
+            { type: 'image', source: { kind: 'base64', mediaType: 'image/png', data: 'A'.repeat(50_000) } },
+          ] },
+          user('recent'),
+          user('latest'),
+        ],
+      };
+      await expect(compactCrossProtocolContext(multimodal, 1_000, config, 'm', 'openai-chat'))
+        .rejects.toThrow(/exceeds/);
+      expect(seen).toHaveLength(0);
+
+      const errored: CanonicalRequest = {
+        model: 'm', stream: false,
+        input: [
+          user('task'),
+          { type: 'tool_call', id: 'c1', callId: 'c1', name: 'run', arguments: '{}' },
+          { type: 'tool_result', callId: 'c1', isError: true, content: [{ type: 'text', text: 'error output '.repeat(5_000) }] },
+          user('recent'),
+          user('latest'),
+        ],
+      };
+      await expect(compactCrossProtocolContext(errored, 1_000, config, 'm', 'openai-chat'))
+        .rejects.toThrow(/exceeds/);
+      expect(JSON.stringify(seen)).not.toContain('error output');
+    } finally {
+      server.stop(true);
+    }
   });
 
   it('reuses shortened text in a session without crossing session scopes', async () => {

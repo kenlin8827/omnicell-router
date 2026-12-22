@@ -133,16 +133,35 @@ describe('pickDialWireDecision — structural refusals', () => {
     expect(decision.refusal).toBeUndefined();
   });
 
-  it('still refuses when degradation cannot cure the request', () => {
-    // Tool-kind degradation removes the tool refusal, not an unrelated one.
+  it('still refuses when the portable projection cannot cure the request', () => {
+    // The projection removes the tool refusal (and folds portable-only controls),
+    // not an unrelated one: a foreign extension item is still refused.
     const decision = pickDialWireDecision(
       ['openai-chat'],
       'anthropic-messages',
-      req([userText], { tools: [customTool], reasoning: { summary: 'auto' } }),
+      req([userText, pluginTool], { tools: [customTool] }),
     );
     expect(decision.wire).toBe('openai-chat');
     expect(decision.admitted).toBe(false);
-    expect(decision.refusal?.code).toBe('reasoning_summary');
+    expect(decision.refusal?.code).toBe('extension_item');
+  });
+
+  it('admits the reported deepseek-flash case: portable Chat folds a reasoning summary and drops custom tools', () => {
+    // The reported 400 (`Unsupported on outbound protocol 'openai-chat':
+    // Structured reasoning summaries`): a Responses-history request replayed with
+    // hosted/custom tools and a non-empty reasoning item `summary[]` must be
+    // admitted by portable Chat's own projection, never pre-judged here.
+    const decision = pickDialWireDecision(
+      ['openai-chat'],
+      'anthropic-messages',
+      req([
+        { type: 'reasoning', summary: ['plan', 'check'] },
+        userText,
+      ], { tools: [customTool], reasoning: { summary: 'auto' } }),
+    );
+    expect(decision.wire).toBe('openai-chat');
+    expect(decision.admitted).toBe(true);
+    expect(decision.refusal).toBeUndefined();
   });
 
   it('keeps declaration order when the first wire drops what the later one places', () => {

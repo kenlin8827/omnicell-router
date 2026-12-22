@@ -9,14 +9,57 @@ import type { StructuralSkip } from '../providers/dial-wire.js';
 import { openTraceStore, type TraceStore } from './persist.js';
 import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
+import type { CompressionTrace } from '../compression/index.js';
 
 export interface DroppedToolDef {
   type: 'builtin' | 'custom';
   name: string;
 }
 
+export interface SessionCompressionSkipReason {
+  reason: string;
+  count: number;
+}
+
+export interface SessionCompressionSummary {
+  /** Traces that reported a compression outcome; legacy traces contribute nothing. */
+  turns: number;
+  rtkTurns: number;
+  rtkSavedBytes: number;
+  headroomTurns: number;
+  headroomSavedTokens: number;
+  headroomReplayedTurns: number;
+  skippedTurns: number;
+  skippedReasons: SessionCompressionSkipReason[];
+  cavemanTurns: number;
+}
+
 export interface SessionDroppedTool extends DroppedToolDef {
   count: number;
+}
+
+export interface SessionNativeChainReason {
+  reason: string;
+  count: number;
+}
+
+/**
+ * Session aggregate of protocol-native chain snapshot activity (ADR-0062).
+ * Legacy traces without `execution.nativeChain` contribute nothing; the summary
+ * is still present with zero counts so readers never need a migration branch.
+ */
+export interface SessionNativeChainSummary {
+  requests: number;
+  initialized: number;
+  attached: number;
+  rebased: number;
+  failed: number;
+  disabled: number;
+  restoredItems: number;
+  droppedNativeItems: number;
+  committed: number;
+  cleanupScopes: number;
+  reasons: SessionNativeChainReason[];
 }
 
 /**
@@ -113,6 +156,14 @@ export interface ExecutionTrace {
     systemPromptBytes?: number;
     toolsSchemaBytes?: number;
     /**
+     * Compression stages that actually ran on the served candidate: RTK tool
+     * output savings, headroom token savings/replay, a fail-open headroom skip
+     * reason, or caveman prompt injection. Absent when nothing ran or on legacy
+     * traces; every lossy/fail-open outcome is recorded here so it is never
+     * invisible behind a successful response.
+     */
+    compression?: CompressionTrace;
+    /**
      * Cache markers the served wire ACCEPTED but could not place, so it dropped
      * them (ADR-0053: the wire caches the stable prefix implicitly, so the drop
      * costs no bytes). Recorded so a dropped marker is never invisible — this is
@@ -120,6 +171,16 @@ export interface ExecutionTrace {
      * satisfied the same boundary on its own".
      */
     droppedCacheMarkers?: number;
+    /** Output-token ask lowered to the served model's declared catalog cap. */
+    maxOutputTokensClamped?: { requested: number; applied: number };
+    /** Anthropic wire only: thinking budget lowered or dropped to fit the served model's output cap. */
+    thinkingBudgetAdjusted?: {
+      /** Pre-fit budget (>= 1024). */
+      requested: number;
+      /** Fitted budget; absent when thinking was dropped. */
+      applied?: number;
+      dropped: boolean;
+    };
     /**
      * Non-text tool_result parts the served wire degraded in band to a
      * `[<kind> omitted]` placeholder because its tool-result slot carries text
@@ -144,6 +205,14 @@ export interface ExecutionTrace {
      */
     droppedTools?: DroppedToolDef[];
     /**
+     * Reasoning history items whose structured `summary[]` the served wire
+     * folded into the item text because its contract has no summary field
+     * (ADR-0033 amendment, portable projection). The summary is prompt-bearing,
+     * so it was preserved — only its SHAPE changed; reported so the projection
+     * is countable and never silent.
+     */
+    foldedReasoningSummaries?: number;
+    /**
      * INBOUND stream tag: the response shape actually written to the client
      * (client `stream === true` after the C-3 normalization, or
      * `streaming.client.mode: always`). Forgiving forward-compat: traces
@@ -153,12 +222,12 @@ export interface ExecutionTrace {
     clientStream?: boolean;
     /**
      * INBOUND protocol id the client addressed (`openai-chat` =
-     * chat/completions, `anthropic-messages`, `openai-responses`). Legacy
-     * rows are normalized at the SQLite read boundary (`persist.ts`).
-     * Absent on traces written before the field existed and on internal calls
-     * that carry no surface.
+     * chat/completions, `anthropic-messages`, `openai-responses`,
+     * `google-gemini`). Legacy rows are normalized at the SQLite read boundary
+     * (`persist.ts`). Absent on traces written before the field existed and on
+     * internal calls that carry no surface.
      */
-    inboundWire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses';
+    inboundWire?: 'openai-chat' | 'anthropic-messages' | 'openai-responses' | 'google-gemini';
     /**
      * Non-sensitive subset of inbound request headers. Three categories:
      *   - userAgent / acceptLanguage: client fingerprint.
@@ -333,6 +402,8 @@ export interface ExecutionTrace {
      * chat. Same forward-compat rule.
      */
     strippedSignatures?: number;
+    /** Protocol-native upstream chain snapshot outcome (ADR-0062). */
+    nativeChain?: import('../native-chain/types.js').NativeChainResult;
   };
   finops: {
     inputTokens: number;
@@ -979,6 +1050,17 @@ export class TraceTracker {
      */
     strippedSignatures: number;
     strippedSignatureTurns: number;
+    /**
+     * Reasoning history items whose `summary[]` the served wire folded into the
+     * item text (ADR-0033 amendment, portable projection). Sum + count of the
+     * traces that folded at least one; `0` / `0` means nothing was folded.
+     */
+    foldedReasoningSummaries: number;
+    foldedReasoningSummaryTurns: number;
+    /** Protocol-native chain snapshot activity for this session (ADR-0062). */
+    nativeChain: SessionNativeChainSummary;
+    /** Gateway compression stage summary; legacy traces contribute nothing. */
+    compression: SessionCompressionSummary;
   } {
     const traces = this.getTracesBySession(sessionId);
     let switchCount = 0;
@@ -1003,7 +1085,35 @@ export class TraceTracker {
     let droppedToolTurns = 0;
     let strippedSignatures = 0;
     let strippedSignatureTurns = 0;
+    let foldedReasoningSummaries = 0;
+    let foldedReasoningSummaryTurns = 0;
     const droppedToolCounts = new Map<string, SessionDroppedTool>();
+    const nativeChain: SessionNativeChainSummary = {
+      requests: 0,
+      initialized: 0,
+      attached: 0,
+      rebased: 0,
+      failed: 0,
+      disabled: 0,
+      restoredItems: 0,
+      droppedNativeItems: 0,
+      committed: 0,
+      cleanupScopes: 0,
+      reasons: [],
+    };
+    const nativeChainReasonCounts = new Map<string, number>();
+    const compression: SessionCompressionSummary = {
+      turns: 0,
+      rtkTurns: 0,
+      rtkSavedBytes: 0,
+      headroomTurns: 0,
+      headroomSavedTokens: 0,
+      headroomReplayedTurns: 0,
+      skippedTurns: 0,
+      skippedReasons: [],
+      cavemanTurns: 0,
+    };
+    const compressionSkippedReasonCounts = new Map<string, number>();
     const ttftSamples: number[] = [];
     const byModelRows = new Map<string, SessionModelCostRow>();
     let prevModel: string | null = null;
@@ -1060,6 +1170,62 @@ export class TraceTracker {
       if (typeof t.execution.strippedSignatures === 'number' && t.execution.strippedSignatures > 0) {
         strippedSignatures += t.execution.strippedSignatures;
         strippedSignatureTurns++;
+      }
+      if (
+        typeof t.request.foldedReasoningSummaries === 'number' &&
+        t.request.foldedReasoningSummaries > 0
+      ) {
+        foldedReasoningSummaries += t.request.foldedReasoningSummaries;
+        foldedReasoningSummaryTurns++;
+      }
+      const nc = t.execution.nativeChain;
+      if (nc && typeof nc === 'object') {
+        nativeChain.requests++;
+        if (nc.outcome === 'initialized') nativeChain.initialized++;
+        else if (nc.outcome === 'attached') nativeChain.attached++;
+        else if (nc.outcome === 'rebased') nativeChain.rebased++;
+        else if (nc.outcome === 'failed') nativeChain.failed++;
+        else if (nc.outcome === 'disabled') nativeChain.disabled++;
+        if (typeof nc.restoredItems === 'number' && nc.restoredItems > 0) {
+          nativeChain.restoredItems += nc.restoredItems;
+        }
+        if (typeof nc.droppedNativeItems === 'number' && nc.droppedNativeItems > 0) {
+          nativeChain.droppedNativeItems += nc.droppedNativeItems;
+        }
+        if (nc.committed === true) nativeChain.committed++;
+        if (typeof nc.cleanupScopes === 'number' && nc.cleanupScopes > 0) {
+          nativeChain.cleanupScopes += nc.cleanupScopes;
+        }
+        if (typeof nc.reason === 'string' && nc.reason) {
+          nativeChainReasonCounts.set(nc.reason, (nativeChainReasonCounts.get(nc.reason) ?? 0) + 1);
+        }
+      }
+      const compressionTrace = t.request.compression;
+      if (compressionTrace && typeof compressionTrace === 'object') {
+        compression.turns++;
+        const rtk = compressionTrace.rtk;
+        if (rtk && typeof rtk === 'object') {
+          compression.rtkTurns++;
+          if (typeof rtk.bytesBefore === 'number' && typeof rtk.bytesAfter === 'number') {
+            compression.rtkSavedBytes += Math.max(0, rtk.bytesBefore - rtk.bytesAfter);
+          }
+        }
+        const headroom = compressionTrace.headroom;
+        if (headroom && typeof headroom === 'object') {
+          compression.headroomTurns++;
+          if (typeof headroom.tokensSaved === 'number' && headroom.tokensSaved > 0) {
+            compression.headroomSavedTokens += headroom.tokensSaved;
+          }
+          if (headroom.sessionReplayed === true) compression.headroomReplayedTurns++;
+        }
+        if (typeof compressionTrace.headroomSkippedReason === 'string' && compressionTrace.headroomSkippedReason) {
+          compression.skippedTurns++;
+          const reason = compressionTrace.headroomSkippedReason;
+          compressionSkippedReasonCounts.set(reason, (compressionSkippedReasonCounts.get(reason) ?? 0) + 1);
+        }
+        if (compressionTrace.caveman && typeof compressionTrace.caveman === 'object') {
+          compression.cavemanTurns++;
+        }
       }
       const droppedList = Array.isArray(t.request.droppedTools) ? t.request.droppedTools : undefined;
       const droppedCount = droppedList
@@ -1119,6 +1285,20 @@ export class TraceTracker {
       droppedToolTurns,
       strippedSignatures,
       strippedSignatureTurns,
+      foldedReasoningSummaries,
+      foldedReasoningSummaryTurns,
+      nativeChain: {
+        ...nativeChain,
+        reasons: [...nativeChainReasonCounts.entries()]
+          .map(([reason, count]) => ({ reason, count }))
+          .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0)),
+      },
+      compression: {
+        ...compression,
+        skippedReasons: [...compressionSkippedReasonCounts.entries()]
+          .map(([reason, count]) => ({ reason, count }))
+          .sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0)),
+      },
       droppedTools: [...droppedToolCounts.values()].sort(
         (a, b) =>
           b.count - a.count ||

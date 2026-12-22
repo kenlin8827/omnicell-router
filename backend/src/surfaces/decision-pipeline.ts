@@ -12,6 +12,7 @@ import type { ProviderRegistry } from '../providers/registry.js';
 import { computeRequestCost } from '../metrics/request-cost.js';
 import { getRateLimiter, credentialSubject, apiKeySubject } from '../ratelimit/rate-limiter.js';
 import { UpstreamError, ClientAbortedError } from '../resilience/error-classifier.js';
+import { IrUnsupportedError } from '../ir/errors.js';
 import { buildSystemoneOcrHeaders } from './ocr-headers.js';
 import { systemoneSurface } from './systemone.js';
 import type { TransportContext } from './types.js';
@@ -300,7 +301,8 @@ export async function runDecisionSurface(
   } catch (err) {
     // Error policy verbatim: integer statusCode in [400,600) passes through,
     // else UpstreamError.status likewise, else 502; the code prefers the
-    // executor's own systemoneCode tag. A client abort is the client's own
+    // executor's own systemoneCode tag, then the IR refusal code, then
+    // upstream_error / api_error. A client abort is the client's own
     // departure, not a failed decision — no operator-visible ERROR for a
     // routine hang-up (the JSON send below is usually unreachable noise on a
     // dead socket, kept for transports whose socket outlives the signal).
@@ -314,7 +316,9 @@ export async function runDecisionSurface(
       systemoneSurface.errorBody(
         status,
         e?.message || 'System One upstream failure',
-        e?.systemoneCode || (err instanceof UpstreamError ? 'upstream_error' : 'api_error')
+        e?.systemoneCode || (err instanceof IrUnsupportedError
+          ? err.code === 'context_length_exceeded' ? err.code : 'unsupported_parameter'
+          : err instanceof UpstreamError ? 'upstream_error' : 'api_error')
       )
     );
   }

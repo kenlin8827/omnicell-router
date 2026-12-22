@@ -11,6 +11,7 @@ import {
   type ResponsesEcho,
 } from '../ir/adapters/openai-responses-output.js';
 import { canonicalResponseToEvents } from '../ir/stream.js';
+import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { getEnvPaths } from '../config/env.js';
 import { RespStore, compactionFingerprint, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
@@ -227,6 +228,11 @@ export const responsesSurface: ChatSurface = {
     };
   },
 
+  nativeChainPolicy(state: unknown): { retention?: boolean; previousResponseId?: boolean } {
+    const s = state as ResponsesState;
+    return { retention: s.store && !s.parent, previousResponseId: Boolean(s.parent) };
+  },
+
   afterResult(result: ExecutionResult, state: unknown): void {
     const s = state as ResponsesState;
     const node: RespNode = {
@@ -245,7 +251,8 @@ export const responsesSurface: ChatSurface = {
 
   encodeJson(result: ExecutionResult, state: unknown): unknown {
     const s = state as ResponsesState;
-    return canonicalToResponsesObject(result.response!, {
+    const response = stripForeignSignatureResponse(result.response!, 'openai-responses').response;
+    return canonicalToResponsesObject(response, {
       respId: s.respId, messageId: s.messageId,
     }, result.modelUsed, s.store, s.echo);
   },
@@ -253,8 +260,9 @@ export const responsesSurface: ChatSurface = {
   encodeStream(result: ExecutionResult, state: unknown): string[] {
     const s = state as ResponsesState;
     const frames: string[] = [];
-    for (const event of canonicalResponseToEvents(result.response!)) {
-      for (const payload of s.encoder.encode(event, result.modelUsed, result.response)) {
+    const response = stripForeignSignatureResponse(result.response!, 'openai-responses').response;
+    for (const event of canonicalResponseToEvents(response)) {
+      for (const payload of s.encoder.encode(event, result.modelUsed, response)) {
         frames.push(responsesEventFrame(payload));
       }
     }
@@ -274,13 +282,15 @@ export const responsesSurface: ChatSurface = {
   encodeChunk(event: StreamEvent, ctx: ChatChunkContext): string | null {
     const s = ctx.state as ResponsesState | undefined;
     if (!s) return null;
-    const payloads = s.encoder.encode(event, ctx.model);
+    const safe = stripForeignSignatureEvent(event, 'openai-responses');
+    if (safe === null) return null;
+    const payloads = s.encoder.encode(safe, ctx.model);
     return payloads.length ? payloads.map(responsesEventFrame).join('') : null;
   },
 
   streamEnd(result: ExecutionResult, state: unknown): string[] {
     const s = state as ResponsesState;
-    const response = result.response!;
+    const response = stripForeignSignatureResponse(result.response!, 'openai-responses').response;
     const event: StreamEvent = response.status === 'failed'
       ? { type: 'response.failed', reason: response.reason }
       : response.status === 'incomplete'

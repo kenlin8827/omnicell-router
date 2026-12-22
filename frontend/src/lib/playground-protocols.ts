@@ -1,5 +1,5 @@
 /**
- * Playground wire adapters — the three chat-shaped protocol surfaces the
+ * Playground wire adapters — the four chat-shaped protocol surfaces the
  * gateway serves, reduced to the two operations the playground needs: build a
  * request body from one conversation, and decode the answer from either the
  * JSON body or one SSE frame. The decision wire (`/v1/systemone`) is NOT here:
@@ -12,24 +12,30 @@
  *
  * The observation plane is deliberately out of scope. Every chat-shaped surface
  * funnels through backend/src/surfaces/ocr-headers.ts, so the X-OCR headers and
- * the trailing `: ocr-summary` frame carry the SAME vocabulary on all three
+ * the trailing `: ocr-summary` frame carry the SAME vocabulary on all four
  * wires; a protocol switch therefore never touches the fact chips. Only the
  * body and the frame vocabulary differ — which is exactly what lives here.
  *
  * Parameters: `temperature` and the token cap are re-spelled per wire
- * (`max_tokens` on chat/anthropic, `max_output_tokens` on responses) but always
- * carry the same meaning. Reasoning effort is the one that MOVES: chat takes
- * the flat `reasoning_effort`, anthropic nests it under `output_config.effort`,
- * responses under `reasoning.effort`. Every surface here has a faithful field,
- * so no wire silently drops it.
+ * (`max_tokens` on chat/anthropic, `max_output_tokens` on responses,
+ * `generationConfig.maxOutputTokens` on Gemini) but always carry the same
+ * meaning. Reasoning effort is the one that MOVES: chat takes the flat
+ * `reasoning_effort`, anthropic nests it under `output_config.effort`,
+ * responses under `reasoning.effort`, Gemini under
+ * `generationConfig.thinkingConfig.thinkingLevel`. Every surface here has a
+ * faithful field, so no wire silently drops it.
  *
  * Wire shapes are owned by backend/src/ir/adapters — this file mirrors the
  * client-facing half of them and must be re-read against
- * `ir/adapters/{anthropic,responses}.ts` when a converter changes.
+ * `ir/adapters/{anthropic,responses,google-gemini}.ts` when a converter changes.
  */
 
 /** The canonical chat-shaped protocol ids (protocol id = wire id). */
-export type ChatProtocolId = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
+export type ChatProtocolId =
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-gemini';
 
 /** One image attached to a user turn. Two shapes, because the gateway's
  *  canonical IR has exactly two that a browser can produce: `base64` (bytes the
@@ -77,10 +83,11 @@ export const imageBytes = (img: WireImage): number =>
   img.kind === 'base64' ? (img.bytes ?? Math.floor((img.data.length * 3) / 4)) : 0;
 
 /** One tool call the model asked for. `arguments` stays the RAW JSON STRING the
- *  wire carried: the three wires stream it as a string fragment sequence, and
- *  re-encoding it as an object here would hide exactly the corruption a
- *  protocol switch can cause (chat `function.arguments`, anthropic
- *  `input_json_delta.partial_json`, responses `function_call_arguments.delta`). */
+ *  wire carried: chat and the canonical text wires stream it as string
+ *  fragments, and re-encoding it as an object here would hide exactly the
+ *  corruption a protocol switch can cause (chat `function.arguments`, anthropic
+ *  `input_json_delta.partial_json`, responses `function_call_arguments.delta`,
+ *  Gemini whole-object `functionCall.args`). */
 export interface WireToolCall {
   id: string;
   name: string;
@@ -103,8 +110,9 @@ export interface WireToolDef {
   parameters: Record<string, unknown>;
 }
 
-/** `required` is chat/responses `tool_choice: 'required'` and anthropic
- *  `{type: 'any'}`; `none` disables the tools on all three. */
+/** `required` is chat/responses `tool_choice: 'required'`, anthropic
+ *  `{type: 'any'}` and Gemini `functionCallingConfig.mode: 'ANY'`; `none`
+ *  disables the tools on all four. */
 export type WireToolChoice = 'auto' | 'required' | 'none';
 
 /** Accumulates the streamed fragments of one or more tool calls. Stateful by
@@ -246,7 +254,8 @@ export interface WireUsage {
   total_tokens?: number;
   /** Cached prompt tokens: chat `prompt_tokens_details.cached_tokens`,
    *  anthropic `cache_read_input_tokens`, responses
-   *  `input_tokens_details.cached_tokens`. */
+   *  `input_tokens_details.cached_tokens`, Gemini
+   *  `usageMetadata.cachedContentTokenCount`. */
   cached_tokens?: number;
 }
 
@@ -270,10 +279,14 @@ export interface WireAnswer {
 
 export interface WireProtocol {
   readonly id: ChatProtocolId;
-  readonly path: string;
+  /** Endpoint for one request. Most wires have a fixed path; Gemini addresses
+   *  the model in the path and the streaming action/query separately. */
+  pathFor(model: string, stream: boolean): string;
   /** This wire's spelling of the output token cap — the param panel labels the
    *  field with it, so the operator reads the name they must send. */
   readonly tokenCapField: string;
+  /** Whether the wire has a knob for disabling parallel tool calls. */
+  readonly supportsParallelTools: boolean;
   buildBody(messages: WireMessage[], system: string, params: WireParams): Record<string, unknown>;
   decodeJson(body: unknown): WireAnswer;
   /** `null` = this frame carries nothing the transcript renders. */
@@ -380,8 +393,9 @@ const chatToolCalls = (calls?: WireToolCall[]): Record<string, unknown>[] =>
 
 const chatProtocol: WireProtocol = {
   id: 'openai-chat',
-  path: '/v1/chat/completions',
+  pathFor: () => '/v1/chat/completions',
   tokenCapField: 'max_tokens',
+  supportsParallelTools: true,
 
   buildBody(messages, system, p) {
     // This is the only wire with a `system` ROLE and a `tool` ROLE, so its
@@ -568,8 +582,9 @@ function anthropicParts(m: WireMessage): Record<string, unknown> {
 
 const anthropicProtocol: WireProtocol = {
   id: 'anthropic-messages',
-  path: '/v1/messages',
+  pathFor: () => '/v1/messages',
   tokenCapField: 'max_tokens',
+  supportsParallelTools: true,
   buildBody(messages, system, p) {
     const history = messages.map(m => {
       if (m.role === 'assistant') {
@@ -752,8 +767,9 @@ function responsesUsage(raw: unknown): WireUsage | undefined {
 
 const responsesProtocol: WireProtocol = {
   id: 'openai-responses',
-  path: '/v1/responses',
+  pathFor: () => '/v1/responses',
   tokenCapField: 'max_output_tokens',
+  supportsParallelTools: true,
 
   buildBody(messages, system, p) {
     // This wire's history is a FLAT ITEM LIST: a tool call and its output are
@@ -899,20 +915,216 @@ const responsesProtocol: WireProtocol = {
   },
 };
 
-/** The registry — one row per chat-shaped protocol. Order is the page's tab
- *  order (`openai-chat`, `openai-responses`, `anthropic-messages`). */
+// ── gemini: POST /v1beta/models/<model>:generateContent ─────────────────────
 
-export const CHAT_PROTOCOLS: readonly WireProtocol[] = [chatProtocol, responsesProtocol, anthropicProtocol];
+function geminiCandidate(payload: Record<string, unknown>): Record<string, unknown> {
+  const candidates = arr(payload.candidates).map(rec);
+  return candidates.find((candidate) => candidate.index === 0) ?? candidates[0] ?? {};
+}
+
+function geminiPartsOf(payload: Record<string, unknown>): Record<string, unknown>[] {
+  return arr(rec(geminiCandidate(payload).content).parts).map(rec);
+}
+
+function geminiUsage(raw: unknown): WireUsage | undefined {
+  const usage = rec(raw);
+  const prompt = num(usage.promptTokenCount);
+  // Gemini splits thoughts from candidates; completion must include both so that
+  // total = prompt + completion holds and the streamed mergeUsage recompute matches
+  // the buffered wire total (ONE accounting plane, same as chat/anthropic/responses).
+  const candidates = num(usage.candidatesTokenCount);
+  const thoughts = num(usage.thoughtsTokenCount);
+  const completion = candidates === undefined && thoughts === undefined
+    ? undefined
+    : (candidates ?? 0) + (thoughts ?? 0);
+  const total = num(usage.totalTokenCount);
+  const cached = num(usage.cachedContentTokenCount);
+  if (prompt === undefined && completion === undefined && total === undefined && cached === undefined) {
+    return undefined;
+  }
+  return {
+    prompt_tokens: prompt,
+    completion_tokens: completion,
+    total_tokens: total,
+    cached_tokens: cached,
+  };
+}
+
+function geminiImagePart(img: WireImage): Record<string, unknown> {
+  if (img.kind === 'base64') {
+    return { inlineData: { mimeType: img.mediaType, data: img.data } };
+  }
+  // A remote URL has no media type on WireImage; the gateway accepts `image/*`
+  // to classify the part as an image while keeping the URL source intact.
+  return { fileData: { fileUri: img.url, mimeType: 'image/*' } };
+}
+
+function geminiContentParts(m: WireMessage): Record<string, unknown>[] {
+  const parts: Record<string, unknown>[] = [];
+  if (m.content) parts.push({ text: m.content });
+  for (const img of m.images ?? []) parts.push(geminiImagePart(img));
+  return parts;
+}
+
+const geminiProtocol: WireProtocol = {
+  id: 'google-gemini',
+  pathFor(model, stream) {
+    const target = encodeURIComponent(model.trim() || 'auto');
+    return stream
+      ? `/v1beta/models/${target}:streamGenerateContent?alt=sse`
+      : `/v1beta/models/${target}:generateContent`;
+  },
+  tokenCapField: 'maxOutputTokens',
+  supportsParallelTools: false,
+
+  buildBody(messages, system, p) {
+    const contents: Record<string, unknown>[] = [];
+    for (const m of messages) {
+      if (m.role === 'assistant') {
+        const parts: Record<string, unknown>[] = [];
+        if (m.content) parts.push({ text: m.content });
+        for (const call of m.toolCalls ?? []) {
+          // Gemini carries tool arguments as an OBJECT (`functionCall.args`).
+          parts.push({ functionCall: { name: call.name, args: argsObject(call.arguments) } });
+        }
+        if (parts.length > 0) contents.push({ role: 'model', parts });
+        continue;
+      }
+      if (m.toolResults?.length) {
+        contents.push({
+          role: 'user',
+          parts: m.toolResults.map((r) => ({
+            functionResponse: { name: r.name, response: { result: r.content } },
+          })),
+        });
+        continue;
+      }
+      const parts = geminiContentParts(m);
+      if (parts.length > 0) contents.push({ role: 'user', parts });
+    }
+
+    const generationConfig: Record<string, unknown> = {};
+    if (p.temperature !== undefined) generationConfig.temperature = p.temperature;
+    if (p.maxTokens !== undefined) generationConfig.maxOutputTokens = p.maxTokens;
+    if (p.effort) generationConfig.thinkingConfig = { thinkingLevel: p.effort };
+
+    const choiceMode =
+      p.toolChoice === 'required' ? 'ANY' : p.toolChoice === 'none' ? 'NONE' : 'AUTO';
+
+    return {
+      ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+      contents,
+      ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
+      ...(p.tools?.length
+        ? {
+          tools: [{
+            functionDeclarations: p.tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            })),
+          }],
+          toolConfig: { functionCallingConfig: { mode: choiceMode } },
+        }
+        : {}),
+    };
+  },
+
+  decodeJson(body) {
+    const json = rec(body);
+    const texts: string[] = [];
+    const thoughts: string[] = [];
+    const calls: WireToolCall[] = [];
+    for (const part of geminiPartsOf(json)) {
+      if (part.thought === true) {
+        if (typeof part.text === 'string' && part.text) thoughts.push(part.text);
+        continue;
+      }
+      if (typeof part.text === 'string' && part.text) texts.push(part.text);
+      const fn = part.functionCall ? rec(part.functionCall) : undefined;
+      if (fn && typeof fn.name === 'string' && fn.name) {
+        calls.push({
+          id: `gemini_call_${calls.length}`,
+          name: fn.name,
+          arguments: JSON.stringify(fn.args ?? {}),
+        });
+      }
+    }
+    return {
+      content: texts.join(''),
+      reasoning: thoughts.length > 0 ? thoughts.join('') : undefined,
+      ...(calls.length > 0 ? { toolCalls: calls } : {}),
+      usage: geminiUsage(json.usageMetadata),
+    };
+  },
+
+  decodeFrame(payload) {
+    if (payload.error) {
+      const errObj = rec(payload.error);
+      const message = typeof errObj.message === 'string'
+        ? errObj.message
+        : typeof payload.error === 'string'
+          ? payload.error
+          : 'upstream error';
+      return { error: message };
+    }
+    const frame: WireFrame = {};
+    for (const part of geminiPartsOf(payload)) {
+      if (typeof part.text !== 'string' || !part.text) continue;
+      if (part.thought === true) frame.reasoning = (frame.reasoning ?? '') + part.text;
+      else frame.text = (frame.text ?? '') + part.text;
+    }
+    const usage = geminiUsage(payload.usageMetadata);
+    if (usage) frame.usage = usage;
+    return frame.text || frame.reasoning || frame.usage ? frame : null;
+  },
+
+  createToolStream() {
+    // Gemini sends a `functionCall` part WHOLE (no argument fragments), so the
+    // accumulator appends completed calls in part order and mints local ids.
+    const calls: WireToolCall[] = [];
+    return {
+      push(payload) {
+        for (const part of geminiPartsOf(payload)) {
+          if (!part.functionCall) continue;
+          const fn = rec(part.functionCall);
+          if (typeof fn.name !== 'string' || !fn.name) continue;
+          calls.push({
+            id: `gemini_call_${calls.length}`,
+            name: fn.name,
+            arguments: JSON.stringify(fn.args ?? {}),
+          });
+        }
+      },
+      calls() {
+        return [...calls];
+      },
+    };
+  },
+};
+
+/** The registry — one row per chat-shaped protocol. Order is the page's tab
+ *  order (`openai-chat`, `openai-responses`, `anthropic-messages`,
+ *  `google-gemini`). */
+
+export const CHAT_PROTOCOLS: readonly WireProtocol[] = [
+  chatProtocol,
+  responsesProtocol,
+  anthropicProtocol,
+  geminiProtocol,
+];
 
 export const CHAT_PROTOCOL_BY_ID: Record<ChatProtocolId, WireProtocol> = {
   'openai-chat': chatProtocol,
   'openai-responses': responsesProtocol,
   'anthropic-messages': anthropicProtocol,
+  'google-gemini': geminiProtocol,
 };
 
 /** Narrow an untrusted value (localStorage from an older build) to a canonical protocol id. */
 export function asChatProtocolId(v: unknown): ChatProtocolId {
   if (v === 'anthropic-messages' || v === 'anthropic') return 'anthropic-messages';
   if (v === 'openai-responses' || v === 'responses') return 'openai-responses';
+  if (v === 'google-gemini' || v === 'google' || v === 'gemini') return 'google-gemini';
   return 'openai-chat';
 }

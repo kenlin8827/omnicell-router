@@ -519,7 +519,7 @@ describe('canonical IR conformance', () => {
       type: 'url_citation', url: 'https://example.test', title: 'Example', startIndex: 0, endIndex: 6,
     });
     assert.deepEqual(ir.output[1], {
-      type: 'reasoning', id: 'rs_1', summary: ['summary'], encrypted: 'encrypted',
+      type: 'reasoning', id: 'rs_1', summary: ['summary'], encrypted: 'encrypted', issuer: 'openai',
     });
   });
 

@@ -20,7 +20,6 @@ interface CompressionShape {
     enabled?: boolean;
     url?: string;
     timeoutMs?: number;
-    compressUserMessages?: boolean;
     autoStart?: boolean;
   };
   caveman?: { enabled?: boolean; level?: string };
@@ -355,14 +354,6 @@ export const TokenSaverPage: React.FC = () => {
                   className="input"
                 />
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-sm)', cursor: 'pointer', paddingBottom: '8px' }}>
-                <Switch
-                  size="sm"
-                  checked={headroom.compressUserMessages ?? false}
-                  onChange={v => setCompression({ ...compression, headroom: { ...headroom, compressUserMessages: v } })}
-                />
-                <span>{t('tokenSaver.headroomCompressUser')}</span>
-              </label>
             </div>
             </>)}
           </div>

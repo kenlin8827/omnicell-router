@@ -1,16 +1,19 @@
 import { createHash } from 'node:crypto';
 import type { CompressionConfig, ModelRegistration } from '../config/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import type { CanonicalRequest, ContentPart, InputItem, TextPart } from '../ir/types.js';
+import type { CanonicalRequest, InputItem, TextPart } from '../ir/types.js';
 import { compressWithHeadroom } from './headroom.js';
 import { compressToolOutputs } from './tool-output.js';
-import { isCompactionBarrier, isCompactionTrigger } from '../session/resp-store.js';
+import { isCompressibleText } from './compressible.js';
+import { isCompactionBarrier, isCompactionTrigger, mostRecentBarrierIndex } from '../session/resp-store.js';
+import { isUserTurn } from '../ir/system-placement.js';
 
 /** Apply the gateway budget only to conversations whose contents it can read. */
 export function usesGatewayContextBudget(request: CanonicalRequest, wire: string): boolean {
   if (!['openai-chat', 'openai-responses', 'anthropic-messages', 'google-gemini'].includes(wire)) return false;
+  if (request.input.some(isCompactionBarrier)) return false;
   if (wire === 'openai-responses' && (request.contextManagement || request.responsesCompact ||
-    request.input.some(item => isCompactionBarrier(item) || isCompactionTrigger(item) ||
+    request.input.some(item => isCompactionTrigger(item) ||
       (item.type === 'extension' && item.wireExact)))) return false;
   return true;
 }
@@ -69,49 +72,96 @@ export function withoutNativeContextManagement(request: CanonicalRequest): Canon
 
 /** Estimate text and tool schema size without relying on the sidecar's tokenizer. */
 function estimateInputTokens(request: CanonicalRequest): number {
-  let imageReserve = 0;
+  let mediaReserve = 0;
   const input = request.input.map(item => {
     if (item.type !== 'message' && item.type !== 'tool_result') return item;
     return { ...item, content: item.content.map(part => {
-      if (part.type !== 'image') return part;
-      // Base64 size is transport overhead, not visual token usage. Reserve
-      // capacity for tiling without fetching a remote image or decoding bytes.
-      imageReserve += part.detail === 'low' ? 256 : 2_048;
-      const { source: _imageSource, ...image } = part;
-      return image;
+      if (part.type !== 'image' && part.type !== 'file' && part.type !== 'audio') return part;
+      // Base64 size is transport overhead, not token usage. Reserve bounded
+      // capacity without fetching a remote payload or decoding bytes.
+      if (part.type === 'image') {
+        mediaReserve += part.detail === 'low' ? 256 : 2_048;
+      } else if (part.source.kind === 'base64') {
+        // Cap the per-part reserve, scaled from the encoded payload so a tiny
+        // inline attachment cannot consume a small window's whole budget.
+        mediaReserve += Math.min(2_048, Math.ceil(part.source.data.length / 2));
+      } else {
+        return part;
+      }
+      const { source: _mediaSource, ...media } = part;
+      return media;
     }) };
   });
   const prompt = JSON.stringify([request.instructions, request.tools, request.toolChoice, request.text, input]);
-  return Math.ceil(Buffer.byteLength(prompt, 'utf8') / 2) + imageReserve;
+  return Math.ceil(Buffer.byteLength(prompt, 'utf8') / 2) + mediaReserve;
 }
 
-function protectedTailStart(input: readonly InputItem[]): number {
-  let start = 0;
+export function protectedTailStart(input: readonly InputItem[]): number {
+  let start = -1;
   let turns = 0;
   for (let index = input.length - 1; index >= 0; index--) {
-    const item = input[index];
-    if (item?.type !== 'message' || item.role !== 'user') continue;
+    if (!isUserTurn(input[index]!)) continue;
     if (++turns === RECENT_USER_TURNS) {
       start = index;
       break;
     }
   }
+  if (start <= 0) return 0;
+  const includeAssistantContext = (): void => {
+    while (start > 0) {
+      const prev = input[start - 1]!;
+      if (
+        prev.type === 'tool_call' || prev.type === 'reasoning' ||
+        (prev.type === 'message' && prev.role === 'assistant')
+      ) {
+        start--;
+      } else {
+        break;
+      }
+    }
+  };
+  if (input[start]?.type === 'tool_result') includeAssistantContext();
+  // A protected tool result must keep its tool call on the same side of the boundary.
+  for (;;) {
+    const tailCallIds = new Set<string>();
+    for (let index = start; index < input.length; index++) {
+      const item = input[index];
+      if (item?.type === 'tool_result') tailCallIds.add(item.callId);
+    }
+    if (tailCallIds.size === 0) break;
+    let earliest = start;
+    for (let index = 0; index < start; index++) {
+      const item = input[index];
+      if (item?.type === 'tool_call' && tailCallIds.has(item.callId ?? item.id)) {
+        earliest = Math.min(earliest, index);
+      }
+    }
+    if (earliest >= start) break;
+    start = earliest;
+    includeAssistantContext();
+    if (start === 0) break;
+  }
   return start;
-}
-
-function isCompressibleText(part: ContentPart): part is TextPart {
-  return part.type === 'text' && !part.cache && !part.signature && !part.annotations?.length && !part.logprobs?.length;
 }
 
 function canCompress(
   item: InputItem, completedToolCalls: ReadonlySet<string>,
 ): item is Extract<InputItem, { type: 'message' | 'tool_result' }> {
   if ('cache' in item && item.cache) return false;
-  if (item.type === 'tool_result') return completedToolCalls.has(item.callId) && item.content.every(isCompressibleText);
-  return item.type === 'message' && (item.role === 'user' || item.role === 'assistant');
+  if (item.type === 'tool_result') {
+    return !item.isError && completedToolCalls.has(item.callId) && item.content.every(isCompressibleText);
+  }
+  return item.type === 'message' && (item.role === 'user' || item.role === 'assistant') &&
+    item.content.length > 0 && item.content.every(isCompressibleText);
 }
 
 /** Compact a candidate copy. The original transcript remains the replay source. */
+export interface CompactCrossProtocolOptions {
+  /** The caller already ran the gateway compression pass (`applyCompression`),
+   *  so the budget helper must not repeat rtk/headroom. */
+  skipInternalCompression?: boolean;
+}
+
 export async function compactCrossProtocolContext(
   request: CanonicalRequest,
   budget: number,
@@ -119,22 +169,31 @@ export async function compactCrossProtocolContext(
   model: string,
   wire: string,
   sessionScope?: string,
+  options: CompactCrossProtocolOptions = {},
 ): Promise<CanonicalRequest> {
   if (estimateInputTokens(request) <= budget) return request;
+  const skipInternal = options.skipInternalCompression === true;
   const cutoff = protectedTailStart(request.input);
   const older = request.input.slice(0, cutoff);
   const tail = request.input.slice(cutoff);
   // Leave tool results alone when their call/result pair crosses the protected boundary.
   const completed = new Set(older.flatMap(item => item.type === 'tool_call' ? [item.callId ?? item.id] : []));
   for (const item of tail) if (item.type === 'tool_result') completed.delete(item.callId);
-  const eligible = older.filter(item => canCompress(item, completed));
+  const barrierIndex = mostRecentBarrierIndex(request.input);
+  const eligible = older.filter((item, index) => index > barrierIndex && canCompress(item, completed));
   const toolResults = eligible.filter(item => item.type === 'tool_result');
   const local = { ...request, input: toolResults };
-  compressToolOutputs(local, config?.rtk?.enabled);
-  const localChanges = new Map<InputItem, InputItem>(toolResults.map((item, index) => [item, local.input[index]!]));
-  const withLocalCompression = older.map(item => localChanges.get(item) ?? item);
+  if (!skipInternal) compressToolOutputs(local, config?.rtk?.enabled);
+  const localChanges = skipInternal
+    ? new Map<InputItem, InputItem>()
+    : new Map<InputItem, InputItem>(toolResults.map((item, index) => [item, local.input[index]!]));
+  const withLocalCompression = skipInternal ? older : older.map(item => localChanges.get(item) ?? item);
   const compacted = { ...request, input: [...withLocalCompression, ...tail] };
   if (estimateInputTokens(compacted) <= budget) return compacted;
+  if (skipInternal) {
+    throw new IrUnsupportedError('context_length_exceeded',
+      `The request still exceeds the estimated ${budget}-token input budget after gateway compression. Enable gateway compression, resend a shorter readable history, or use a model with a larger context window.`, wire);
+  }
 
   const headroom = config?.headroom;
   const targets = new Set<InputItem>(eligible.map(item => localChanges.get(item) ?? item));

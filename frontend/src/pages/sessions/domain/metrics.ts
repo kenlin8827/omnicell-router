@@ -1,4 +1,4 @@
-import type { DroppedToolDef, SessionRecord } from '../../../lib/api';
+import type { CompressionTrace, DroppedToolDef, NativeChainTraceResult, SessionRecord } from '../../../lib/api';
 import type { Translate } from '../../../lib/reason';
 import { NO_VALUE } from '../constants';
 
@@ -77,6 +77,108 @@ export const droppedToolsTraceTip = (
   const lines = [t('sessions.droppedToolsTraceTip', { defs: count })];
   const names = formatDroppedTools(tools);
   if (names) lines.push(names);
+  return lines.join('\n');
+};
+
+/** Human-readable native-chain reason counts, e.g. `prefix_mismatch ×2 · trimmed`. */
+export const formatNativeChainReasons = (
+  reasons: ReadonlyArray<{ reason: string; count: number }> | undefined,
+): string =>
+  (reasons ?? [])
+    .map((entry) => `${entry.reason}${entry.count > 1 ? ` ×${entry.count}` : ''}`)
+    .join(' · ');
+
+/** Session-level native-chain tooltip: full outcome counts plus reason codes. */
+export const nativeChainTip = (s: SessionRecord, t: Translate): string => {
+  const nc = s.nativeChain;
+  if (!nc) return '';
+  const lines = [
+    t('sessions.nativeChainTip', {
+      requests: nc.requests,
+      initialized: nc.initialized,
+      attached: nc.attached,
+      rebased: nc.rebased,
+      failed: nc.failed,
+      disabled: nc.disabled,
+      restored: nc.restoredItems,
+      dropped: nc.droppedNativeItems,
+      committed: nc.committed,
+      cleanup: nc.cleanupScopes,
+    }),
+  ];
+  const reasons = formatNativeChainReasons(nc.reasons);
+  if (reasons) lines.push(t('sessions.nativeChainReasons', { reasons }));
+  return lines.join('\n');
+};
+
+/** Per-request native-chain tooltip. */
+export const nativeChainTraceTip = (nc: NativeChainTraceResult, t: Translate): string => {
+  const reason = nc.reason ? ` (${nc.reason})` : '';
+  const lines = [
+    t('sessions.nativeChainTraceTip', {
+      outcome: nc.outcome,
+      reason,
+      restored: nc.restoredItems ?? 0,
+      dropped: nc.droppedNativeItems ?? 0,
+    }),
+  ];
+  if (nc.committed) lines.push(t('sessions.nativeChainCommitted'));
+  if (nc.cleanupScopes && nc.cleanupScopes > 0) {
+    lines.push(`${t('sessions.nativeChainCleanup')} ${nc.cleanupScopes}`);
+  }
+  return lines.join('\n');
+};
+
+/** Human-readable compression skip reason counts, e.g. `sidecar unavailable ×2 · opaque context`. */
+export const formatCompressionSkippedReasons = (
+  reasons: ReadonlyArray<{ reason: string; count: number }> | undefined,
+): string =>
+  (reasons ?? [])
+    .map((entry) => `${entry.reason}${entry.count > 1 ? ` ×${entry.count}` : ''}`)
+    .join(' · ');
+
+/** Session-level compression tooltip: stage runs, savings and fail-open skip reasons. */
+export const compressionTip = (s: SessionRecord, t: Translate): string => {
+  const c = s.compression;
+  if (!c || c.turns <= 0) return '';
+  const lines = [
+    t('sessions.compressionTip', {
+      turns: c.turns,
+      rtkTurns: c.rtkTurns,
+      rtkSaved: c.rtkSavedBytes,
+      headroomTurns: c.headroomTurns,
+      headroomSaved: c.headroomSavedTokens,
+      replayed: c.headroomReplayedTurns,
+      skipped: c.skippedTurns,
+      caveman: c.cavemanTurns,
+    }),
+  ];
+  const reasons = formatCompressionSkippedReasons(c.skippedReasons);
+  if (reasons) lines.push(t('sessions.compressionSkippedReasons', { reasons }));
+  return lines.join('\n');
+};
+
+/** Per-request compression tooltip: every stage that ran or failed open. */
+export const compressionTraceTip = (c: CompressionTrace, t: Translate): string => {
+  const lines: string[] = [];
+  if (c.rtk) {
+    lines.push(t('sessions.compressionRtk', {
+      bytes: Math.max(0, c.rtk.bytesBefore - c.rtk.bytesAfter),
+      kinds: c.rtk.kinds.join(', '),
+    }));
+  }
+  if (c.headroom) {
+    lines.push(t('sessions.compressionHeadroom', {
+      tokens: c.headroom.tokensSaved,
+      before: c.headroom.tokensBefore,
+      after: c.headroom.tokensAfter,
+    }));
+    if (c.headroom.sessionReplayed) lines.push(t('sessions.compressionHeadroomReplayed'));
+  }
+  if (c.headroomSkippedReason) {
+    lines.push(t('sessions.compressionSkipped', { reason: c.headroomSkippedReason }));
+  }
+  if (c.caveman) lines.push(t('sessions.compressionCaveman', { level: c.caveman.level }));
   return lines.join('\n');
 };
 

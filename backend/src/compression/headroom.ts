@@ -38,6 +38,11 @@ export interface HeadroomResult {
   sessionReplayed: boolean;
 }
 
+/** Non-sensitive diagnostic filled when the sidecar call fails open. */
+export interface HeadroomCallMeta {
+  failureReason?: string;
+}
+
 function buildCompressEndpoint(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -58,14 +63,19 @@ export async function compressWithHeadroom(
   messages: ChatMessage[],
   model: string,
   opts: HeadroomOptions,
-  sessionId?: string
+  sessionId?: string,
+  meta?: HeadroomCallMeta
 ): Promise<HeadroomResult | null> {
-  if (!opts?.enabled) return null;
-  if (!opts.url) return null;
-  if (!Array.isArray(messages) || messages.length === 0) return null;
+  const fail = (reason: string): null => {
+    if (meta) meta.failureReason = reason;
+    return null;
+  };
+  if (!opts?.enabled) return fail('disabled');
+  if (!opts.url) return fail('missing url');
+  if (!Array.isArray(messages) || messages.length === 0) return fail('no messages');
 
   const endpoint = buildCompressEndpoint(opts.url);
-  if (!endpoint) return null;
+  if (!endpoint) return fail('invalid url');
 
   const timeoutMs =
     typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
@@ -94,15 +104,15 @@ export async function compressWithHeadroom(
     });
     if (!res.ok) {
       console.warn(`[compression:headroom] proxy returned HTTP ${res.status} — passthrough`);
-      return null;
+      return fail(`http ${res.status}`);
     }
     const data: any = await res.json();
     if (!Array.isArray(data?.messages) || data.messages.length !== messages.length) {
       console.warn('[compression:headroom] proxy response missing/mismatched messages[] — passthrough');
-      return null;
+      return fail('malformed response');
     }
     if (data.compression_skipped === true) {
-      return null;
+      return fail('compression skipped');
     }
     return {
       messages: data.messages,
@@ -114,7 +124,7 @@ export async function compressWithHeadroom(
     };
   } catch (err: any) {
     console.warn(`[compression:headroom] request failed (${err?.message || err}) — passthrough`);
-    return null;
+    return fail('request failed');
   }
 }
 

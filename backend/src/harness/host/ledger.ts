@@ -1,7 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { getOcrHomeDir } from '../../cli/paths.js';
-import { renameWithRetry } from '../../utils/atomic-write.js';
+import { JsonStore } from '../../kv/json-store.js';
 import {
   EventRing,
   EVENT_MESSAGE_MAX_CHARS,
@@ -46,44 +45,56 @@ function appliesPath(): string {
 
 /** Fail-open durable mirror: bounded array of rows, upsert-by-id, newest-kept trim. */
 class AppliesFileStore implements RingEventStore<HarnessApplyEvent> {
-  private rows(): HarnessApplyEvent[] {
-    try {
-      if (!fs.existsSync(appliesPath())) return [];
-      const parsed = JSON.parse(fs.readFileSync(appliesPath(), 'utf8')) as unknown;
-      return Array.isArray(parsed) ? (parsed as HarnessApplyEvent[]) : [];
-    } catch {
-      return [];
-    }
+  /**
+   * One document handle per operation. `appliesPath()` reads `OCR_HOME` at every
+   * touch (never memoised), which is what lets a test switch environments while
+   * the ring singleton stays module-level; the quarantine arm lives on the
+   * handle, so a read and the write that follows it must share one.
+   */
+  private doc(): JsonStore {
+    return new JsonStore({ filePath: appliesPath(), logTag: '[harness] applies' });
   }
 
-  private write(rows: HarnessApplyEvent[]): void {
+  private rowsOf(doc: JsonStore): HarnessApplyEvent[] {
+    const outcome = doc.load((parsed) => (Array.isArray(parsed) ? (parsed as HarnessApplyEvent[]) : null));
+    return outcome.status === 'ok' ? outcome.value : [];
+  }
+
+  upsert(ev: HarnessApplyEvent): void {
     try {
-      fs.mkdirSync(path.dirname(appliesPath()), { recursive: true });
-      const tmp = `${appliesPath()}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmp, JSON.stringify(rows, null, 2) + '\n', 'utf8');
-      renameWithRetry(tmp, appliesPath());
+      const doc = this.doc();
+      const rows = this.rowsOf(doc).filter((r) => r.id !== ev.id);
+      rows.push(ev);
+      doc.write(rows.slice(-CAP));
     } catch {
       // fail-open — an observability write never breaks the apply path
     }
   }
 
-  upsert(ev: HarnessApplyEvent): void {
-    const rows = this.rows().filter((r) => r.id !== ev.id);
-    rows.push(ev);
-    this.write(rows.slice(-CAP));
-  }
-
   loadRecent(limit: number): HarnessApplyEvent[] {
-    return this.rows().slice(-limit);
+    try {
+      return this.rowsOf(this.doc()).slice(-limit);
+    } catch {
+      return [];
+    }
   }
 
   trim(keep: number): void {
-    const rows = this.rows();
-    if (rows.length > keep) this.write(rows.slice(-keep));
+    try {
+      const doc = this.doc();
+      const rows = this.rowsOf(doc);
+      if (rows.length > keep) doc.write(rows.slice(-keep));
+    } catch {
+      // fail-open
+    }
   }
 
   clearAll(): void {
-    this.write([]);
+    try {
+      this.doc().write([]);
+    } catch {
+      // fail-open
+    }
   }
 }
 

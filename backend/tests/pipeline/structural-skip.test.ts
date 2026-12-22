@@ -6,6 +6,7 @@ import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
+import { CAVEMAN_PROMPTS } from '../../src/compression/caveman-prompts.js';
 
 /**
  * A structural refusal is a verdict about the PAIR (candidate's dialed wire ×
@@ -372,8 +373,10 @@ it('uses gateway compaction when Responses is routed to Chat', async () => {
       const body = await req.json() as typeof bodies[number] & { config?: Record<string, unknown> };
       if (new URL(req.url).pathname.endsWith('/compress')) {
         sidecarCalls++;
-        expect(body.config).toEqual({ compress_user_messages: true, protect_recent: 0 });
-        expect(body.messages.every(message => [oldText, 'old tool output'].includes(message.content))).toBe(true);
+        expect(Object.keys(body.config ?? {})).toEqual(['session_id']);
+        expect(String(body.config?.session_id)).toMatch(/^[a-f0-9]{64}$/);
+        expect(body.messages.some(message => message.content === oldText)).toBe(true);
+        expect(body.messages.some(message => message.content === 'old tool output')).toBe(true);
         if (sidecarMode === 'fail') return new Response(null, { status: 503 });
         if (sidecarMode === 'echo') return Response.json({ messages: body.messages });
         const messages = body.messages.map(message => message.content === oldText
@@ -468,6 +471,17 @@ it('strips a Responses store:false before rendering onto a chat upstream', async
   await gateway.process(request('chat', [plainUser], { store: false }), { wire: 'openai-responses' });
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).not.toHaveProperty('store');
+});
+
+it('keeps the caveman suffix on instructions-only requests', async () => {
+  const upstream = await startChatUpstream();
+  const gateway = boot(upstream.base, false, { caveman: { enabled: true, level: 'full' } });
+  await gateway.process(request('chat', [plainUser], { instructions: 'keep policy' }));
+  expect(upstream.bodies()).toHaveLength(1);
+  const leading = upstream.bodies()[0]!.messages[0];
+  expect(typeof leading.content).toBe('string');
+  expect(leading.content).toContain('keep policy');
+  expect(leading.content).toContain(CAVEMAN_PROMPTS.full);
 });
 
 it('guards readable tool history across the supported chat ingress and egress matrix', async () => {

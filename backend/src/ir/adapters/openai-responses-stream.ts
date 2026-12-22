@@ -2,6 +2,7 @@ import type { OutputItem, StreamEvent } from '../types.js';
 import { IrUpstreamError } from '../errors.js';
 import {
   responsesAnnotationFromWire,
+  responsesIncompleteReason,
   responsesPartFromWire,
   responsesResponseToIR,
   responsesUsageFromWire,
@@ -202,7 +203,7 @@ export class OpenAIResponsesStreamDecoder {
         const wireReason = record(response.incomplete_details).reason;
         events.push({
           type: 'response.incomplete',
-          reason: wireReason === 'content_filter' ? 'content_filter' : wireReason === 'max_output_tokens' ? 'length' : wireReason,
+          reason: responsesIncompleteReason(wireReason),
         });
       } else {
         events.push({ type: 'response.completed' });

@@ -202,6 +202,50 @@ describe('runSessionReplay', () => {
     expect(calls[0]!.headers['x-session-id']).toBe('pg_replay_1');
   });
 
+  it('replays on the Gemini path-addressed endpoint and folds its SSE frames', async () => {
+    const calls: { url: string; init: FetchInit }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init: FetchInit) => {
+        calls.push({ url, init });
+        const frames = [
+          { candidates: [{ content: { role: 'model', parts: [{ text: 'hel' }] } }] },
+          {
+            candidates: [{ content: { role: 'model', parts: [{ text: 'lo' }, { thought: true, text: 'why' }] } }],
+            usageMetadata: {
+              promptTokenCount: 3,
+              candidatesTokenCount: 1,
+              totalTokenCount: 4,
+              cachedContentTokenCount: 2,
+            },
+          },
+        ];
+        const body = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('');
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }),
+    );
+    const { dones, hooks } = recorder();
+
+    const result = await runSessionReplay(
+      { ...plan(['hi']), protocol: 'google-gemini', model: 'gemini-2.5-pro', sessionId: 'pg_replay_gemini' },
+      hooks,
+      new AbortController().signal,
+    );
+
+    expect(result).toEqual({ outcome: 'completed', done: 1, total: 1 });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse');
+    expect(calls[0]!.init.headers['x-session-id']).toBe('pg_replay_gemini');
+    const body = JSON.parse(calls[0]!.init.body) as { contents: unknown[]; systemInstruction?: unknown };
+    expect(body.systemInstruction).toBeUndefined();
+    expect(body.contents).toEqual([{ role: 'user', parts: [{ text: 'hi' }] }]);
+    expect(dones[0]!.answer).toEqual({
+      content: 'hello',
+      reasoning: 'why',
+      usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4, cached_tokens: 2 },
+    });
+  });
+
   it('stops on the first failed turn and keeps the later prompts unsent', async () => {
     const fetchMock = vi.fn(async () => new Response('upstream exploded', { status: 502 }));
     vi.stubGlobal('fetch', fetchMock);

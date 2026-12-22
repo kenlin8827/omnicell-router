@@ -457,3 +457,27 @@ describe('responses surface — unimplemented parameters fail visible', () => {
     assert.equal(sent()[0]!.status, 200);
   });
 });
+
+describe('responses surface — foreign opaque signatures on output', () => {
+  it('encodeJson strips foreign signatures and blobs before the strict output encoder', () => {
+    const response = responseIR('', {
+      output: [
+        { type: 'reasoning', text: 'plan', summary: ['head'], signature: 'sig-ant', issuer: 'anthropic' },
+        { type: 'reasoning', encrypted: 'blob-ant', issuer: 'anthropic' },
+        { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'answer' }] },
+      ],
+    });
+    const parsed = responsesSurface.parse({ model: 'auto', input: 'x' });
+    const body = responsesSurface.encodeJson(
+      stubResult('served', response),
+      parsed.state,
+    ) as { output: Array<Record<string, unknown>> };
+    assert.equal(body.output[0]?.signature, undefined);
+    assert.equal(body.output[0]?.encrypted_content, undefined);
+    assert.equal(JSON.stringify(body).includes('blob-ant'), false);
+    assert.equal(JSON.stringify(body).includes('sig-ant'), false);
+    const original = response.output[0];
+    assert.ok(original && original.type === 'reasoning' && 'signature' in original);
+    assert.equal(original.signature, 'sig-ant');
+  });
+});

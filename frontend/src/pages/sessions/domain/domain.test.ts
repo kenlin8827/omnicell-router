@@ -5,13 +5,19 @@ import {
   buildSessionForest,
   buildSwitchTimeline,
   commonProviderOf,
+  compressionTip,
+  compressionTraceTip,
   droppedToolsTip,
   droppedToolsTraceTip,
   fixedPrefixAdvisory,
+  formatCompressionSkippedReasons,
   formatDroppedTools,
+  formatNativeChainReasons,
   fmtStallRatio,
   groupByTurn,
   modelFullRef,
+  nativeChainTip,
+  nativeChainTraceTip,
   tokenDisplay,
 } from './index';
 
@@ -261,5 +267,134 @@ describe('session metrics', () => {
       'sessions.droppedToolsTraceTip:2',
       'apply_patch (custom) · web_search (builtin)',
     ]);
+  });
+
+  it('formats native-chain reason counts and builds session and per-request tooltips', () => {
+    expect(formatNativeChainReasons(undefined)).toBe('');
+    expect(
+      formatNativeChainReasons([
+        { reason: 'prefix_mismatch', count: 2 },
+        { reason: 'trimmed', count: 1 },
+      ]),
+    ).toBe('prefix_mismatch ×2 · trimmed');
+
+    const tip = nativeChainTip(
+      {
+        nativeChain: {
+          requests: 5,
+          initialized: 1,
+          attached: 3,
+          rebased: 1,
+          failed: 0,
+          disabled: 0,
+          restoredItems: 7,
+          droppedNativeItems: 2,
+          committed: 4,
+          cleanupScopes: 1,
+          reasons: [{ reason: 'prefix_mismatch', count: 1 }],
+        },
+      } as SessionRecord,
+      (key, params) =>
+        key === 'sessions.nativeChainReasons'
+          ? `${key}:${params?.reasons ?? ''}`
+          : `${key}:${params?.requests ?? ''}:${params?.restored ?? ''}:${params?.reasons ?? ''}`,
+    );
+    expect(tip.split('\n')).toEqual([
+      'sessions.nativeChainTip:5:7:',
+      'sessions.nativeChainReasons:prefix_mismatch',
+    ]);
+
+    expect(nativeChainTip({} as SessionRecord, t)).toBe('');
+
+    const traceTip = nativeChainTraceTip(
+      {
+        outcome: 'attached',
+        protocol: 'anthropic-messages',
+        reason: 'prefix_mismatch',
+        restoredItems: 3,
+        droppedNativeItems: 1,
+        committed: true,
+        cleanupScopes: 2,
+      },
+      (key, params) =>
+        key === 'sessions.nativeChainCommitted' || key === 'sessions.nativeChainCleanup'
+          ? key
+          : `${key}:${params?.outcome ?? ''}:${params?.reason ?? ''}:${params?.restored ?? ''}:${params?.dropped ?? ''}`,
+    );
+    expect(traceTip.split('\n')).toEqual([
+      'sessions.nativeChainTraceTip:attached: (prefix_mismatch):3:1',
+      'sessions.nativeChainCommitted',
+      'sessions.nativeChainCleanup 2',
+    ]);
+
+    const noCommitTip = nativeChainTraceTip(
+      { outcome: 'disabled', reason: 'store_false', committed: false },
+      (key, params) => `${key}:${params?.outcome ?? ''}:${params?.restored ?? ''}:${params?.dropped ?? ''}`,
+    );
+    expect(noCommitTip).toBe('sessions.nativeChainTraceTip:disabled:0:0');
+  });
+
+  it('formats compression skip reasons and builds session and per-request tooltips', () => {
+    expect(formatCompressionSkippedReasons(undefined)).toBe('');
+    expect(
+      formatCompressionSkippedReasons([
+        { reason: 'sidecar unavailable', count: 2 },
+        { reason: 'opaque context', count: 1 },
+      ]),
+    ).toBe('sidecar unavailable ×2 · opaque context');
+
+    const tip = compressionTip(
+      {
+        compression: {
+          turns: 3,
+          rtkTurns: 2,
+          rtkSavedBytes: 120,
+          headroomTurns: 1,
+          headroomSavedTokens: 40,
+          headroomReplayedTurns: 1,
+          skippedTurns: 1,
+          skippedReasons: [{ reason: 'sidecar unavailable', count: 1 }],
+          cavemanTurns: 2,
+        },
+      } as SessionRecord,
+      (key, params) =>
+        key === 'sessions.compressionSkippedReasons'
+          ? `${key}:${params?.reasons ?? ''}`
+          : `${key}:${params?.turns ?? ''}:${params?.rtkTurns ?? ''}:${params?.rtkSaved ?? ''}:${params?.headroomTurns ?? ''}:${params?.headroomSaved ?? ''}:${params?.replayed ?? ''}:${params?.skipped ?? ''}:${params?.caveman ?? ''}`,
+    );
+    expect(tip.split('\n')).toEqual([
+      'sessions.compressionTip:3:2:120:1:40:1:1:2',
+      'sessions.compressionSkippedReasons:sidecar unavailable',
+    ]);
+
+    expect(compressionTip({} as SessionRecord, t)).toBe('');
+
+    const traceTip = compressionTraceTip(
+      {
+        rtk: { bytesBefore: 100, bytesAfter: 40, hits: 2, kinds: ['git-status', 'ls'] },
+        headroom: { tokensBefore: 100, tokensAfter: 60, tokensSaved: 40, sessionReplayed: true },
+        caveman: { level: 'full' },
+      },
+      (key, params) => {
+        if (key === 'sessions.compressionHeadroomReplayed') return key;
+        if (key === 'sessions.compressionRtk') return `${key}:${params?.bytes ?? ''}:${params?.kinds ?? ''}`;
+        if (key === 'sessions.compressionHeadroom') {
+          return `${key}:${params?.tokens ?? ''}:${params?.before ?? ''}:${params?.after ?? ''}`;
+        }
+        return `${key}:${params?.level ?? ''}`;
+      },
+    );
+    expect(traceTip.split('\n')).toEqual([
+      'sessions.compressionRtk:60:git-status, ls',
+      'sessions.compressionHeadroom:40:100:60',
+      'sessions.compressionHeadroomReplayed',
+      'sessions.compressionCaveman:full',
+    ]);
+
+    const skipTip = compressionTraceTip(
+      { headroomSkippedReason: 'sidecar unavailable' },
+      (key, params) => `${key}:${params?.reason ?? ''}`,
+    );
+    expect(skipTip).toBe('sessions.compressionSkipped:sidecar unavailable');
   });
 });

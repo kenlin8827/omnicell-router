@@ -7,6 +7,7 @@ import { SessionConfig } from '../config/types.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import { classifyTurnBoundary, NO_INSTRUCTIONS_FAMILY, type TurnAssignment } from '../capture/turn-boundary.js';
 import { isCompactionHandover } from '../capture/compaction-handover.js';
+import { canonicalToolArgs } from '../ir/tool-identity.js';
 
 /**
  * RESERVED session-id namespace for the gateway's OWN loopback calls
@@ -390,13 +391,13 @@ export class SessionManager {
       return `message:${item.role}:${name ?? ''}:${SessionManager.contentText(item.content)}`;
     }
     if (item.type === 'tool_call') {
-      return `tool_call:${item.callId ?? item.id}\u0000${item.name}\u0000${SessionManager.canonicalToolArgs(item.arguments)}\u0000${item.signature ?? ''}`;
+      return `tool_call:${item.callId ?? item.id}\u0000${item.name}\u0000${canonicalToolArgs(item.arguments)}\u0000${item.signature ?? ''}\u0000${item.issuer ?? ''}`;
     }
     if (item.type === 'tool_result') {
       return `tool_result:${item.callId}:${SessionManager.contentText(item.content)}:${item.isError === true}`;
     }
     if (item.type === 'reasoning') {
-      return `reasoning:${item.text ?? ''}:${JSON.stringify(item.summary ?? [])}:${item.signature ?? ''}:${item.encrypted ?? ''}`;
+      return `reasoning:${item.text ?? ''}:${JSON.stringify(item.summary ?? [])}:${item.signature ?? ''}:${item.encrypted ?? ''}:${item.issuer ?? ''}`;
     }
     return `${item.type}:${JSON.stringify(item)}`;
   }
@@ -409,13 +410,6 @@ export class SessionManager {
       const { cache: _cache, ...rest } = part as typeof part & { cache?: unknown };
       return `${part.type}:${JSON.stringify(rest)}`;
     }).join(' ');
-  }
-
-  private static canonicalToolArgs(value: unknown): string {
-    if (typeof value === 'string') {
-      try { return JSON.stringify(JSON.parse(value)); } catch { return value.trim(); }
-    }
-    return value && typeof value === 'object' ? JSON.stringify(value) : '';
   }
 
   /** One canonical string per item: no content-tree clone on the request path. */
@@ -501,6 +495,16 @@ export class SessionManager {
     }
     const target = end > 0 ? epochItems.slice(0, end) : epochItems;
     return SessionManager.hashEpochPrefix(target);
+  }
+
+  /**
+   * Stable conversation identity for long-lived caches (headroom session mode).
+   * Anchored to the first finalized conversation item so ordinary turns keep
+   * the same key while a compaction hand-over or fresh topic root rotates it.
+   */
+  public static epochIdentityDigest(epochItems: readonly string[]): string | null {
+    if (epochItems.length === 0) return null;
+    return SessionManager.hashEpochPrefix(epochItems.slice(0, 1));
   }
 
   private static hashSerializedWindow(input: readonly string[], salt: string): string {

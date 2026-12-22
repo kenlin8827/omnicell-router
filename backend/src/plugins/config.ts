@@ -1,8 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
 import type { PluginConfigField } from './types.js';
 import { pluginsRoot } from './host.js';
+import { openJsonStore } from '../kv/json-store.js';
 
 /**
  * Plugin-level operator configuration (ADR-0017).
@@ -33,14 +32,27 @@ export function pluginConfigPath(id: string): string {
   return path.join(pluginsRoot(), 'config', `${id}.json`);
 }
 
+/**
+ * A handle per operation: `pluginsRoot()` is re-resolved on every call, so a
+ * shared handle would freeze the first root it saw.
+ */
+function configStore(id: string) {
+  return openJsonStore({
+    filePath: () => pluginConfigPath(id),
+    logTag: '[plugin-config]',
+    throwOnPersistError: true,
+  });
+}
+
+/** Anything but a JSON object (an array included) is not a values document. */
+function storedRecord(parsed: unknown): PluginConfigValues | null {
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as PluginConfigValues) : null;
+}
+
 /** Raw stored values; a corrupt artifact degrades to empty (never throws). */
 export function readStoredConfig(id: string): PluginConfigValues {
-  try {
-    const raw = JSON.parse(readFileSync(pluginConfigPath(id), 'utf8')) as unknown;
-    return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as PluginConfigValues) : {};
-  } catch {
-    return {};
-  }
+  const outcome = configStore(id).load(storedRecord);
+  return outcome.status === 'ok' ? outcome.value : {};
 }
 
 function isStringArray(v: unknown): v is string[] {
@@ -117,8 +129,6 @@ export function writePluginConfig(
   values: PluginConfigValues
 ): { values: PluginConfigValues; warnings: string[] } {
   const result = validatePluginConfig(schema, values);
-  const file = pluginConfigPath(id);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
   // Store ONLY the operator's effective keys (post-validation) — defaults stay in
   // the manifest, never duplicated into the artifact.
   const stored: PluginConfigValues = {};
@@ -130,7 +140,10 @@ export function writePluginConfig(
     if (Array.isArray(field.default) ? JSON.stringify(v) === JSON.stringify(field.default) : v === field.default) continue;
     stored[field.key] = v;
   }
-  fs.writeFileSync(file, JSON.stringify(stored, null, 2) + '\n', 'utf8');
+  const store = configStore(id);
+  // Load first so a malformed artifact is moved aside instead of overwritten.
+  store.load(storedRecord);
+  store.write(stored);
   configCache.set(id, result.values);
   return result;
 }

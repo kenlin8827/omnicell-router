@@ -1534,6 +1534,28 @@ hiddenBadge: string;
     /** Tooltip: affected request count and that the answer survived while
      *  the unreplayable signature did not. */
     signatureStrippedTip: string;
+    nativeChain: string;
+    nativeChainTip: string;
+    nativeChainReasons: string;
+    nativeChainTraceTip: string;
+    nativeChainCommitted: string;
+    nativeChainCleanup: string;
+    /** Gateway compression stage label and counts (RTK, headroom, caveman). */
+    compression: string;
+    /** Tooltip: per-stage run counts, savings and fail-open headroom skips. */
+    compressionTip: string;
+    /** Tooltip suffix listing headroom skip reasons with counts. */
+    compressionSkippedReasons: string;
+    /** Per-request tooltip: RTK byte reduction and rewrite kinds. */
+    compressionRtk: string;
+    /** Per-request tooltip: headroom token reduction. */
+    compressionHeadroom: string;
+    /** Per-request tooltip: headroom replayed the cached session prefix. */
+    compressionHeadroomReplayed: string;
+    /** Per-request tooltip: headroom skipped with a reason. */
+    compressionSkipped: string;
+    /** Per-request tooltip: caveman prompt level injected. */
+    compressionCaveman: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;
@@ -2192,6 +2214,7 @@ hiddenBadge: string;
     protocolChat: string;
     protocolAnthropic: string;
     protocolResponses: string;
+    protocolGemini: string;
     protocolDecision: string;
     protocolTip: string;
     clientLatency: string;
@@ -4732,7 +4755,6 @@ hiddenBadge: string;
     copied: string;
     headroomUrl: string;
     headroomTimeout: string;
-    headroomCompressUser: string;
     headroomAutoStart: string;
     headroomAutoStartShort: string;
     headroomSidecarLabel: string;

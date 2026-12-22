@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asChatProtocolId,
+  CHAT_PROTOCOLS,
+  CHAT_PROTOCOL_BY_ID,
   hasUnansweredToolCalls,
   PLAYGROUND_DEFAULT_TOOL_ROUNDS,
   PLAYGROUND_MAX_TOOL_ROUNDS,
@@ -27,6 +30,31 @@ const assistant = (patch: Partial<WireHistoryTurn> = {}): WireHistoryTurn => ({
   role: 'assistant',
   content: '',
   ...patch,
+});
+
+describe('chat-shaped protocol registry', () => {
+  it('lists the four native surfaces and builds each endpoint from the model', () => {
+    expect(CHAT_PROTOCOLS.map((p) => p.id)).toEqual([
+      'openai-chat',
+      'openai-responses',
+      'anthropic-messages',
+      'google-gemini',
+    ]);
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].pathFor('gemini-2.5-pro', true))
+      .toBe('/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse');
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].pathFor('provider/model:tag', false))
+      .toBe('/v1beta/models/provider%2Fmodel%3Atag:generateContent');
+    expect(CHAT_PROTOCOL_BY_ID['google-gemini'].pathFor('', false))
+      .toBe('/v1beta/models/auto:generateContent');
+    expect(CHAT_PROTOCOL_BY_ID['openai-chat'].pathFor('auto', false)).toBe('/v1/chat/completions');
+  });
+
+  it('normalizes Gemini aliases and rejects unknown stored ids', () => {
+    expect(asChatProtocolId('google-gemini')).toBe('google-gemini');
+    expect(asChatProtocolId('google')).toBe('google-gemini');
+    expect(asChatProtocolId('gemini')).toBe('google-gemini');
+    expect(asChatProtocolId('unknown')).toBe('openai-chat');
+  });
 });
 
 describe('unansweredToolTurnIndex / hasUnansweredToolCalls', () => {

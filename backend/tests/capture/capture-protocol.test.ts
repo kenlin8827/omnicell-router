@@ -53,14 +53,38 @@ function clientRequest(sessionId: string, requestId: string, requestLine: string
 }
 
 describe('capture-protocol (session-list protocol badge + decision titles)', () => {
-  it('protocolFromRequestLine classifies the four inference surfaces', () => {
+  it('protocolFromRequestLine classifies the inference surfaces', () => {
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/chat/completions HTTP/1.1'), 'openai-chat', 'chat labeled explicitly');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/messages HTTP/1.1'), 'anthropic-messages');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/responses?beta=true HTTP/1.1'), 'openai-responses', 'query string stripped');
+    assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/responses/compact HTTP/1.1'), 'openai-responses');
+    assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1beta/models/gemini-2.5-pro:generateContent?key=k HTTP/1.1'), 'google-gemini', 'path-addressed Gemini ingress');
+    assert.equal(CaptureRecorder.protocolFromRequestLine('POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse HTTP/1.1'), 'google-gemini', 'absolute-form Gemini ingress');
     assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1/systemone HTTP/1.1'), 'systemone');
     assert.equal(CaptureRecorder.protocolFromRequestLine('CONNECT host:443 HTTP/1.1'), undefined, 'non-inference lines stay unbadged');
+    assert.equal(CaptureRecorder.protocolFromRequestLine('POST /v1beta/models/gemini-2.5-pro:countTokens HTTP/1.1'), undefined, 'non-inference Gemini action stays unbadged');
     assert.equal(CaptureRecorder.protocolFromRequestLine(''), undefined);
     assert.equal(CaptureRecorder.protocolFromRequestLine(undefined), undefined);
+  });
+
+  it('extractSessionPreview + listSessions read Gemini contents', async () => {
+    const body = {
+      contents: [
+        { role: 'user', parts: [{ text: 'Gemini opening prompt' }] },
+        { role: 'model', parts: [{ text: 'answer' }] },
+        { role: 'user', parts: [{ functionResponse: { name: 'tool', response: { ok: true } } }] },
+      ],
+    };
+    assert.equal(CaptureRecorder.extractSessionPreview(body), 'Gemini opening prompt');
+    assert.equal(CaptureRecorder.extractTurnPrompt(body), 'Gemini opening prompt', 'model/tool-only trailing contents do not hide the last user text');
+    const sid = `sess_gemini_${Date.now()}`;
+    await recorder.recordEvent(
+      clientRequest(sid, 'tr-gemini-1', 'POST /v1beta/models/gemini-2.5-pro:generateContent HTTP/1.1', body)
+    );
+    const row = recorder.listSessions(dateDir).find(r => r.sessionId === sid);
+    assert.ok(row, 'gemini archive row exists');
+    assert.equal(row!.protocol, 'google-gemini');
+    assert.equal(row!.preview, 'Gemini opening prompt');
   });
 
   it('extractSessionPreview reads System One state (string and structured)', () => {

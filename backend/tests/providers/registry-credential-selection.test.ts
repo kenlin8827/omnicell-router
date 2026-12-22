@@ -4,7 +4,7 @@ import { UpstreamError } from '../../src/resilience/error-classifier.js';
 import { keyHashPrefix } from '../../src/opencode/credentials/index.js';
 import type { LLMProvider, CallCredential } from '../../src/providers/base.js';
 import type { ModelRegistration, RouterConfig } from '../../src/config/types.js';
-import type { ChatCompletionRequest, ChatCompletionResponse } from '../../src/types/openai.js';
+import type { CanonicalRequest, CanonicalResponse } from '../../src/ir/types.js';
 
 /**
  * Registry-level credential selection + error attribution.
@@ -27,9 +27,10 @@ const cred = (key: string, label?: string): CallCredential => ({
 });
 const chain = [cred('sk-one', 'acct-1'), cred('sk-two', 'acct-2')];
 
-const request: ChatCompletionRequest = {
+const request: CanonicalRequest = {
   model: 'p/m1',
-  messages: [{ role: 'user', content: 'hi' }],
+  stream: false,
+  input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }],
 };
 
 const model: ModelRegistration = {
@@ -54,7 +55,7 @@ function makeRegistry(): ProviderRegistry {
 }
 
 /** Stub provider recording the 4th createCompletion argument (the credential). */
-function makeStub(behavior?: (credential?: CallCredential) => Promise<ChatCompletionResponse>) {
+function makeStub(behavior?: (credential?: CallCredential) => Promise<CanonicalResponse>) {
   const seen: (CallCredential | undefined)[] = [];
   const provider: LLMProvider = {
     name: 'p',
@@ -63,18 +64,27 @@ function makeStub(behavior?: (credential?: CallCredential) => Promise<ChatComple
       if (behavior) return behavior(credential);
       return {
         id: 'ok',
-        object: 'chat.completion',
-        created: 1,
+        createdAt: 1,
         model: 'm1',
-        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-      } as ChatCompletionResponse;
+        status: 'completed',
+        reason: 'stop',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }],
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      };
     },
   };
   return { provider, seen };
 }
 
-const okResponse = async (): Promise<ChatCompletionResponse> =>
-  ({ id: 'ok', object: 'chat.completion', created: 1, model: 'm1', choices: [] }) as ChatCompletionResponse;
+const okResponse = async (): Promise<CanonicalResponse> => ({
+  id: 'ok',
+  createdAt: 1,
+  model: 'm1',
+  status: 'completed',
+  reason: 'stop',
+  output: [],
+  usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+});
 
 describe('(c) no-selector path stays backward compatible', () => {
   it('executor receives NO credential (baked config.apiKey path) and the response passes through', async () => {

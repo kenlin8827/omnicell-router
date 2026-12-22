@@ -46,7 +46,7 @@ ADR-0008 曾把所有转换统一到 `ChatCompletionRequest`。那是务实的�
    - usage 保留缓存输入、缓存写入、推理、音频与预测 token 明细；
    - 流式使用厂商中立的 item 生命周期（`StreamEvent`），包含 text／refusal／reasoning／summary 完成事件与终态事件。
 
-2. **每个北向协议面直接解析为 IR**。Chat Completions、Responses 与 Anthropic Messages 保持各自外部线协议。Gemini 仅是**出站** provider 协议，不宣称存在 Gemini 北向面。System One 仍是独立决策协议，不是 chat item 模型。
+2. **每个北向协议面直接解析为 IR**。Chat Completions、Responses、Anthropic Messages 与路径寻址的 Gemini `generateContent` 保持各自外部线协议。Gemini 同时也是**出站** provider 协议。System One 仍是独立决策协议，不是 chat item 模型。
 
 3. **每个南向 provider 都消费并返回 IR**。OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Gemini `generateContent` 各有独立适配器。编排器、路由、会话历史、RespStore、usage 计费与协议面编码器都不需要 Chat 中间形态。
 
@@ -56,7 +56,7 @@ ADR-0008 曾把所有转换统一到 `ChatCompletionRequest`。那是务实的�
 
 4. **厂商知识命名空间化，丢失必须可见**。载体自有数据放在 `VendorBag` 或 `extension` item／part。同载体转换可原样回放；异载体 opaque item、不支持的媒体来源、工具种类、引用、签名或缓存控制抛 `IrUnsupportedError`，映射为 `400 unsupported_parameter`，绝不置空或 JSON 字符串化成另一种含义。Gemini grounding／logprob 响应元数据在存在忠实目标映射前，保留为 opaque extension 输出。
 
-5. **渲染 payload 前经过同一能力闸门**。每个南向适配器调用 `assertCanonicalRequestSupported`，依据 `ir/capabilities.ts` 的可执行矩阵检查。矩阵覆盖 content／source 种类、工具、结构化输出、推理、状态、generation、归因与缓存断点。客户端专用的 `stream_options` 由北向 Chat 编码器消费，不误报为上游能力缺失。插件兼容**不是**该矩阵的能力：插件 wire 的 canonical 请求先经插件 Chat 边界（`providers/executors/plugin-adapter.ts` 的 `toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门。该边界可以把推理 item 的 `summary` 折入它本就渲染进 `reasoning_content` 的 item 文本，并可丢弃 Chat 契约无法承载的**输出塑形偏好**（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表）。承载 prompt 的内容只折叠、绝不丢弃，其余无法表达的特性仍然显式失败，因此插件兼容不会放宽三大核心协议或 canonical IR。
+5. **渲染 payload 前经过同一能力闸门**。每个南向适配器调用 `assertCanonicalRequestSupported`，依据 `ir/capabilities.ts` 的可执行矩阵检查。矩阵覆盖 content／source 种类、工具、结构化输出、推理、状态、generation、归因与缓存断点。客户端专用的 `stream_options` 由北向 Chat 编码器消费，不误报为上游能力缺失。插件兼容**不是**该矩阵的能力：插件 wire 的 canonical 请求先经插件 Chat 边界（`providers/executors/plugin-adapter.ts` 的 `toPluginChatRequest`）降级，再跑**同一套严格的** `openai-chat` 闸门。该边界可以把推理 item 的 `summary` 折入它本就渲染进 `reasoning_content` 的 item 文本，并可丢弃 Chat 契约无法承载的**输出塑形偏好**（`text.verbosity`、`reasoning.summary`、`reasoning.include`、Responses 的 `include` 列表）。承载 prompt 的内容只折叠、绝不丢弃，其余无法表达的特性仍然显式失败，因此插件兼容不会放宽四大核心协议或 canonical IR。
 
 6. **payload 使用显式白名单**。provider 不把客户端请求对象 spread 进上游正文。通用 OpenAI-compatible Chat 仍按缓存完整性闸门要求，在自身边界剥离载体专属缓存标记；这是刻意的适配器策略，不是第二套规范模型或跨协议转换链。
 
@@ -87,7 +87,7 @@ ADR-0008 曾把所有转换统一到 `ChatCompletionRequest`。那是务实的�
 - 核心执行与观测链只使用 IR；旧 route 级 Chat 转换库与 Chat chunk 累积器已删除。
 - Responses 续接节点保存规范 input／output items（`v: 2`）；只有回放旧恢复记录时才进行 Chat 转换。
 - `backend/tests/ir/ir-conformance.test.ts` 钉住跨协议顺序、工具与媒体保真、推理、缓存控制、usage、显式失败、流式生命周期／id 稳定性与有界转换工作。
-- `backend/tests/ir/ir-matrix.test.ts` 执行 12 项请求、12 项缓冲响应、48 项流式与 9 项 posture 组合。脱敏 golden 流 fixture、压缩／缓存完整性与资源边界套件列于 `docs/design/protocol-matrix.zh-CN.md`。
+- `backend/tests/ir/ir-matrix.test.ts` 执行 16 项请求、16 项缓冲响应、64 项流式与 9 项 posture 组合。脱敏 golden 流 fixture、压缩／缓存完整性与资源边界套件列于 `docs/design/protocol-matrix.zh-CN.md`。
 - `bun run test:live` 是显式 opt-in 的真实账号契约入口，不进入隔离测试；跳过配置绝不是 provider 兼容性证据。`bun run bench:ir` 提供本地性能基线。
 - ADR-0008 §9 现在陈述 IR 不变量，不再描述规范 Chat 链。
 
@@ -144,3 +144,86 @@ chat 表面的客户端由 responses 线的模型服务时，只要上游发出�
 chat 表面边界（`surfaces/chat.ts`，经由 `ir/portable-chat-compat.ts` 的 `stripSignedOutputItemsForChat`／`stripSignedResponseForChat`）现在只在**输出方向**剥离不透明字段：推理文本／摘要继续以 `reasoning_content` 流动，带签名的工具调用保留其名称与参数，毫无可渲染内容的纯不透明推理条目则被丢弃。canonical 响应只做拷贝、绝不原地修改——capture、历史与同载体回放完整保留签名（提示词完整性）。损失绝不沉默：数量记录于 `ExecutionResult.strippedSignatures`、`trace.execution.strippedSignatures` 与 `X-OCR-Stripped-Signatures` 头（缓冲响应与尾部 `ocr-summary` 帧皆然）；会话汇总以 `strippedSignatures`／`strippedSignatureTurns` 镜像它，控制台在有关键剥离的轮次时在会话行与卡片展示。
 
 刻意保持严格的部分：**请求方向**（客户端向 chat 线回放签名仍以 `reasoning_signature` 拒绝）、原始 `ChatEventEncoder`／`irToChatResponse` 闸门（剥离发生在它们之前、仅在表面边界），以及其余一切无法表达的输出特性。这覆盖上一修订案结尾那句的一半适用范围——「签名推理」仅在**请求方向**仍是显式拒绝。
+
+## 修订案 —— 输出上限按目标模型目录声明夹取（2026-12-21）
+
+客户端按自己的模型行发言：antigravity gateway 插件为 `gemini-4-neon-high` 转发 `maxOutputTokens = 262144`，该 tier 解析到的物理模型目录行声明 `limit.output = 131072`，上游于是以 `400 ... Range of max_tokens should be [1, 131072]` 拒绝整轮，而不是给出更短的回答。`limit.output` 现在以 `ModelRegistration.maxOutputTokens` 随注册走（`providers/boot-direct.ts` 读取 `catModel.limit.output`，缺失时回退到 provider def 的 `limit.output`），共享助手 `ir/generation-limit.ts:clampMaxOutputTokens` 在请求值更大时把 `generation.maxOutputTokens` 降到该候选的声明上限。夹取同时施加于编排器的逐候选派发（先于任何上下文预算计算，因此所有派生请求、压缩预留与 effort 阶梯都继承夹取值）与 provider registry 的 execute 入口——所有拨号必经的单一收口——从而 SystemOne 决策调用与任何直接执行也被覆盖。它只会降低：未超上限的请求、或目录行未声明 `limit.output` 的模型，请求保持字节不变。
+
+该上限在所有能重新抬高请求值的线上都被执行：Anthropic 适配器夹取 `max_tokens`（包括 thinking 的 `budget + 1024` 余量与 4096 默认值；thinking 预算随上限收缩，上限容不下 Anthropic 1024 下限时丢弃 thinking），OpenAI-Chat 执行器在 operator `body` 覆盖合并后夹取 `max_tokens` / `max_completion_tokens`。夹取可见而非静默：`trace.request.maxOutputTokensClamped = { requested, applied }` 在发生夹取时记录，否则缺席（可选 trace 字段，不跳 schema 版本，不加响应头）。这是对模型自身声明容量——客户端在投影目录里已经看到的那个上限——的约束，不是丢弃参数；严格能力闸门与 `400 unsupported_parameter` 拒绝面保持不变。
+
+Anthropic 的 thinking 适配是单一纯函数（`ir/generation-limit.ts:fitAnthropicMaxTokens`），由适配器与 trace 共用，因此上报结果不会与实际线字节漂移：当上限迫使 `thinking.budget_tokens` 收缩或丢弃时，`trace.request.thinkingBudgetAdjusted = { requested, applied?, dropped }` 独立记录（与 `maxOutputTokensClamped` 可同时出现）。投影目录（`surfaces/gateway-catalog.ts`、`providers/virtual-meta.ts`）发布有效输出上限时优先采用注册的 `maxOutputTokens`，再回退到目录 `limit.output`（具体 id、tier/auto 与 combo envelope 同一规则）；`registrySignature` 纳入 `maxOutputTokens`，使上限变更触发投影重建。
+
+## 修订案 —— 不透明签名携带签发方（2026-12-21）
+
+推理项与工具调用的 `signature` 字段承载的不是同一种东西，而是四种互相
+无法读懂的格式（Anthropic thinking 签名、Gemini `thoughtSignature`，加上
+`encrypted` 里的 Anthropic redacted 密文或 OpenAI `encrypted_content`）。
+此前 IR 只保留字节与字段名，各边界只能凭字段名猜来源，猜错的代价是双向的：
+Anthropic 签名被当 Gemini `thoughtSignature` 回传、Anthropic redacted 密文被
+当 `encrypted_content` 发给 Responses、OpenAI 密文被还原成 Anthropic
+`redacted_thinking` 块。
+
+- `ir/types.ts` 新增 `SignatureIssuer = 'anthropic' | 'openai' | 'google'`，
+  `ReasoningItem.issuer?` / `ToolCallItem.issuer?` 承载它；三个可回放协议到
+  签发方的映射在 `ir/signature-issuer.ts`（`PROTOCOL_ISSUER`、
+  `signatureIssuerOf`）。
+- 入站在**确实存在不透明字节**时才打标：裸 `thinking` 块、既无 `signature`
+  也无 `encrypted` 的推理项不声明来源，因而不带 issuer。缺省 issuer = 来源
+  未知，此时仍由旧字段规则单独判定（Anthropic `signature` 打 Responses、
+  `encrypted` 打 Gemini），历史记录与手工构造的规范态不受影响。
+- 请求闸在编码前就拒掉任何**已声明**的错配：`ir/validate.ts` 报
+  `reasoning_signature` 或 `tool_call_signature`，提示语取自
+  `foreignSignatureMessage`（`<issuer> signature is not replayable to
+  <protocol>`）。没有新增能力标志——签名来源是溯源信息而非目标模型能力，
+  `capabilities.ts` 未改动。
+- 编码器复检同一规则（`reasoningToWire`、`reasoningStart`、Gemini 的推理与
+  工具调用分支、Responses 的推理与工具调用分支），使跳过闸的调用方也无法
+  泄露字节。
+- 北向路径把 issuer 与字节一起丢弃：`stripSignedOutputItemsForChat` 在解构
+  `signature` / `encrypted` 时一并去掉 `issuer`；Anthropic 形状的 handoff
+  转录只在 issuer 为 Anthropic（或未知）时才写入 `thinkingSignature`；
+  `session/session-manager.ts` 把 issuer 折进序列化键，避免两种格式塌缩成
+  同一条目。
+- 此处不在范围：**part 级** `signature`（`ContentPart` 上 Gemini 的
+  `thoughtSignature`）不带 issuer。part 级签名的跨协议回放由协议原生消息链
+  快照设计承载（见下方修订案与 ADR-0062）；请求直达方向仍由字段规则
+  （`content_signature`）把关。
+
+## 修订案 —— 输出平面的签发方剥离与转换闸门修复（2026-12-22）
+
+协议转换闸门审计补齐了响应面与请求面的四处静默缺口：
+
+- **工具调用签名拥有独立能力位。** `reasoningSignature` 描述的是思考块；带签名的
+  工具调用此前因 Anthropic / Responses 支持签名推理而被放行。新增
+  `capabilities.toolCallSignature`，仅 `google-gemini` 为 `true`（工具调用上的
+  `thoughtSignature`）。来源校验仍先执行，已声明的外部错配仍报
+  `Foreign tool-call signatures`；无该槽位的载体上的自有或未知签名报
+  `Signed tool-call replay`。
+- **Anthropic 与 Responses 输出平面同样剥离外部字节。**
+  `ir/signature-issuer.ts` 新增 `stripForeignOutputSignatures` /
+  `stripForeignSignatureResponse` / `stripForeignSignatureEvent`：推理项的已声明
+  签发方不是当前载体时去掉 `signature` / `encrypted` / `issuer`，载体无法承载的
+  工具调用签名也一并去掉。Anthropic 丢弃剥离后无可渲染内容的推理项；Responses
+  保留空条目，使流式与缓冲的 output 索引一致。规范响应只做拷贝、绝不原地修改
+  （capture 与历史仍保留签名），`pipeline/orchestrator.ts` 用同一套表面规则统计
+  `strippedSignatures`。
+- **停止原因在两条路径上忠实映射。** Anthropic 的
+  `model_context_window_exceeded` 在缓冲与流式解码器中都映射为规范 `length`；
+  Gemini 的 `BLOCKLIST` / `SPII` / `IMAGE_SAFETY` 通过共享
+  `googleFinishReason` 归入 content-filter；Responses 通过共享的解码/编码助手
+  （`responsesIncompleteReason` / `responseIncompleteDetailReason`）保留具体的
+  `incomplete_details.reason`（如 `model_context_window_exceeded`），不再折叠为
+  `length`；仅规范 `length` 映射回 `max_output_tokens`。Anthropic 输出请求的
+  `output_config.format` 保留 `name`、`description`、`strict` 与 `schema`。
+- **严格响应格式按载体设闸。** `capabilities.responseFormatStrict`（在无严格
+  槽位的 `google-gemini` 上为 `false`）使
+  `text.format.json_schema.strict: true` 在任何编码器丢失该标志前以
+  `response_format_strict` 拒绝；Chat、Responses 与 Anthropic 保留它。
+
+## 修订案 —— 协议原生消息链快照（2026-12-22）
+
+跨协议边界丢失的不透明上游状态（推理签名、加密内容、工具调用签名以及其他协议
+原生不透明字段）现在由协议原生上游消息链快照承载，不再使用表面可见锚点束。完整
+设计、持久化与生命周期契约见 [ADR-0062](0062-native-chain-snapshot.md)；本修订案
+完整取代此前的签名回放桥。
+
