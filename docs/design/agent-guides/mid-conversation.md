@@ -1,0 +1,3 @@
+# Mid-conversation instructions
+
+Before touching mid-conversation instructions — the first-user-turn cut, `planSystemPlacement`, `MessageItem.clearAt` / the vendor `clear_at`, `capabilities.midConversationSystem`, or `compatibility.foldMidConversationSystem` — query ADR-0051 (position is part of the prompt; a `system` / `developer` item after the first user turn is turn-scoped and keeps its index, an instruction that cannot be placed is **folded, never refused**, because Claude Code sticky-rejects the whole beta family on a 400, and only `ir/system-placement.ts` computes the boundary — `prompt-optimizer.ts` and `compression/index.ts` must never front-load an item the client sent mid-conversation). 
