@@ -1202,20 +1202,34 @@ export interface CatalogConfig {
   autoPullPatterns?: Record<string, string>;
 }
 
-/** The baseline catalog source is MANDATORY — console locks it against removal/disabling. */
-export const BUILTIN_SOURCE_ID = 'opencode';
+/**
+ * The baseline catalog source is MANDATORY: the console locks it against
+ * removal/disabling, and `resolveSources` re-injects it when a hand-edited
+ * `catalog.sources` omits the row — only the baseline seeds model ENTRIES.
+ */
+export const BUILTIN_SOURCE_ID = 'models-dev';
+
+/** The baseline row, exported so `resolveSources` re-injects THIS copy (no drift twin). */
+export const BASELINE_CATALOG_SOURCE: CatalogSourceConfig = {
+  // Baseline: models.dev — the canonical origin of the catalog (MIT, the same
+  // project the OpenCode client reads) — lowest priority number, processed first,
+  // so its non-blank values win and later sources only fill blanks.
+  id: BUILTIN_SOURCE_ID,
+  type: 'provider-catalog',
+  url: 'https://models.dev/api.json',
+  enabled: true,
+  priority: 10,
+};
 
 export const DEFAULT_CATALOG_SOURCES: CatalogSourceConfig[] = [
-  // Baseline: the OpenCode built-in catalog (models.opencode.ai — same models.dev
-  // schema, OpenCode's own domain) — lowest priority number, processed first, so
-  // its non-blank values win and later sources only fill blanks. This source is
-  // mandatory: it defines the model universe and can never be removed/disabled.
-  { id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'https://models.opencode.ai/api.json', enabled: true, priority: 10 },
+  BASELINE_CATALOG_SOURCE,
   // Extension sources fill missing fields only (never overwrite non-blank values).
   { id: 'openrouter', type: 'model-list', url: 'https://openrouter.ai/api/v1/models', enabled: true, priority: 30 },
-  // Disabled by default: models.dev mirrors the opencode catalog (same schema) —
-  // a spare baseline the user can enable from the console for cross-checking.
-  { id: 'models-dev', type: 'provider-catalog', url: 'https://models.dev/api.json', enabled: false, priority: 20 },
+  // No second provider-catalog row: models.opencode.ai serves the byte-identical
+  // payload (measured 2026-12-23: same size, sha256 and ETag) through the client
+  // project's own hostname, so a mirror of it cross-checks nothing. An operator
+  // who wants one adds it under their own id; `opencode` + that url is the
+  // retired default, handled by the read alias in sources/registry.ts.
 ];
 
 /**

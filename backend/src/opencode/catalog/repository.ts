@@ -1,11 +1,27 @@
+import { createHash } from 'node:crypto';
 import { OpenCodeConnector } from '../connector.js';
 import { listConfigProviders, getProviderNodeById } from '../user-config.js';
 import { getProviderDefsPath } from '../provider-defs.js';
 import { providerLogosSignature, providerLogoApiPath } from '../provider-logos.js';
 import { BUILTIN_SOURCE_ID, type CatalogConfig, type CatalogSourceConfig, type SourceMapConfig } from '../../config/types.js';
-import { resolveSources, parseByType, isKnownSourceType, type RemoteSourceDef, type ParsedSource } from './sources/registry.js';
+import {
+  CATALOG_FETCH_TIMEOUT_MS,
+  CATALOG_SYNC_INTERVAL_MIN_MS,
+  CATALOG_SYNC_RETRY_MS,
+  DEFAULT_CATALOG_SYNC_INTERVAL_MS,
+} from '../../config/defaults.js';
+import {
+  resolveSources,
+  parseByType,
+  isKnownSourceType,
+  isRetiredBaselineRow,
+  liftRetiredSourceTags,
+  RETIRED_BASELINE_ROWS,
+  type RemoteSourceDef,
+  type ParsedSource,
+} from './sources/registry.js';
 import { modelsDevLogoUrl } from './sources/models-dev.js';
-import { readCacheFile, writeCacheFile } from './cache.js';
+import { readCacheFile, retireCacheFile, writeCacheFile } from './cache.js';
 import { readOverridesStore, getOverridesStorePath } from './overrides-store.js';
 import { proxiedFetch } from '../../utils/proxy.js';
 import { CATALOG_USER_AGENT } from './constants.js';
@@ -25,9 +41,9 @@ import type { CatalogModel, CatalogProviderRecord, CatalogSourceId } from './typ
  * source of a known type requires zero code changes.
  *
  * Merge semantics (fill-missing-only): sources are processed in ascending
- * `priority` — the `builtin` baseline (OpenCode's built-in catalog, models.dev)
- * first, then extension sources. Config definitions are established before all
- * remotes, so they win by order. A later source may only fill fields that are
+ * `priority` — the mandatory baseline (models.dev) first, then extension sources.
+ * Config definitions are established before all remotes, so they win by order.
+ * A later source may only fill fields that are
  * absent / empty / zero; non-blank values are never overwritten. Every
  * provider/model keeps the `source` marker of its creating source.
  *
@@ -83,6 +99,39 @@ export function mergeFillMissing(base: any, overlay: any): any {
 }
 
 /**
+ * One model entry the aggregate OWNS. `aggregate()` writes onto the entries it
+ * produces — step 3d assigns inherited `cost` / `limit` / `name` / `modalities` /
+ * `tool_call` / `reasoning`, step 3e assigns the override-plane fields — and those
+ * entries are reached straight out of a source payload (`unified.set(md.id,
+ * { ...md, models: md.models })`). Without a copy here the writes land inside
+ * `remote.parsed`, so the console's source view (`sourceData`) displays
+ * gateway-inherited values as source data, an override that is later REMOVED never
+ * reverts while the upstream bytes are stable, and the content digest makes that
+ * permanent: `applyRemote` keeps the previous payload on an unchanged digest instead
+ * of replacing it, which is exactly what the rebuild-avoidance gate is for.
+ *
+ * The sub-objects are copied too, shallowly: 7,800 entries x 3 small objects is
+ * nothing next to the aggregation that already copies every one of them into the
+ * cross-provider index. The scope is the PAYLOAD: a field a later step fills in from
+ * a config overlay (`mergeFillMissing` returns the overlay value by reference when the
+ * base field is blank) still points at the parsed `providers.json` node, so aggregate
+ * steps must keep ASSIGNING onto model entries rather than mutating them in place.
+ */
+function ownModel(m: CatalogModel): CatalogModel {
+  return {
+    ...m,
+    cost: m.cost ? { ...m.cost } : m.cost,
+    limit: m.limit ? { ...m.limit } : m.limit,
+    modalities: m.modalities ? { ...m.modalities } : m.modalities,
+  };
+}
+
+/** The whole model list of a source payload, copied for the aggregate to own. */
+function ownModels(models: CatalogModel[]): CatalogModel[] {
+  return models.map(ownModel);
+}
+
+/**
  * Extension sources may only ENRICH existing model entries (fill-missing per
  * field) — never add new ones. The model universe is defined by config + the
  * builtin baseline; anything else is an overlay, not a source of truth.
@@ -110,7 +159,9 @@ export function mergeModels(base: CatalogModel[], overlay: CatalogModel[], locke
   for (const m of overlay) {
     const existing = byId.get(m.id);
     if (!existing) {
-      byId.set(m.id, m);
+      // An overlay-only entry joins the aggregate as a COPY: the payload it came from
+      // stays pristine (see `ownModel`).
+      byId.set(m.id, ownModel(m));
       continue;
     }
     if (locked?.has(m.id)) continue;
@@ -126,13 +177,16 @@ export function mergeModels(base: CatalogModel[], overlay: CatalogModel[], locke
 
 /**
  * Is this provider CUSTOM (console badge)? DYNAMIC, never stored: a provider is
- * custom iff it is NOT covered by the built-in provider catalogs
- * (models.opencode.ai, models.dev). Self-declared relays and catalog-unknown ids
- * are custom; anything the builtin books cover is not, no matter how it
- * connected. Exported so the rule has ONE definition and one test.
+ * custom iff it is NOT covered by a curated provider catalog. Self-declared
+ * relays and catalog-unknown ids are custom; anything the baseline books cover
+ * is not, no matter how it connected. Exported so the rule has ONE definition
+ * and one test.
  */
 export function isCustomProvider(rec: { sources: readonly CatalogSourceId[] }): boolean {
-  return !(rec.sources.includes('opencode') || rec.sources.includes('models-dev'));
+  // ONE id, no alias list here: retired baseline spellings are lifted at the read
+  // boundary (`applyRemote` → `sources/registry.ts:liftRetiredSourceTags`), so a replayed
+  // pre-rename cache arrives canonical and every consumer tests the live id only.
+  return !rec.sources.includes(BUILTIN_SOURCE_ID);
 }
 
 function addSource(sources: CatalogSourceId[], s: CatalogSourceId): CatalogSourceId[] {
@@ -151,6 +205,8 @@ interface RemoteState {
   /** last successful sync (epoch ms) — fetch time from network, write time from cache */
   fetchedAt?: number;
   lastError?: string;
+  /** sha256 of the NORMALIZED payload — content identity (see `applyRemote`) */
+  digest: string;
 }
 
 /** Console view of one catalog source: config def joined with its live sync state. */
@@ -160,13 +216,22 @@ export interface CatalogSourceView {
   url: string;
   enabled: boolean;
   priority: number;
-  /** mandatory baseline (models.opencode.ai) — locked against removal/disabling */
+  /** mandatory baseline (models.dev) — locked against removal/disabling */
   builtin: boolean;
   origin: RemoteState['origin'];
   fetchedAt?: number;
   lastError?: string;
   /** provider + model records currently ocr from this source */
   records: number;
+}
+
+/**
+ * Content identity of one source's payload. Hashed over the NORMALIZED records, not
+ * the raw body: a re-formatted or re-ordered response that yields the same providers
+ * and models is not a change, and the aggregation would rewrite it identically.
+ */
+function payloadDigest(parsed: ParsedSource): string {
+  return createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
 }
 
 /** Throw helper carrying an HTTP status for console routes. */
@@ -178,15 +243,21 @@ export class CatalogRepository {
   private remote = new Map<string, RemoteState>();
   private serviceProbe: ServiceProbe | null = null;
   private serviceProbedAt = 0;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer?: NodeJS.Timeout;
+  /** `stop()` ran: an in-flight pass must not schedule a successor (see `syncTick`). */
+  private stopped = false;
+  /** epoch ms of the scheduled pass; 0 = not started (the ladder is per-pass, so the
+   *  next run is NOT always `now + syncIntervalMs` — see `scheduleTick`) */
+  private nextTickAt = 0;
   private connector: OpenCodeConnector | null = null;
   private sources: RemoteSourceDef[] = resolveSources();
-  private intervalMs = 24 * 3600 * 1000;
+  private intervalMs = DEFAULT_CATALOG_SYNC_INTERVAL_MS;
   private started = false;
-  // Static ocr-catalog store (catalog-ocr.json): the repository RUNS on
+  // Static ocr-catalog store (catalog/ocr.json): the repository RUNS on
   // this materialized aggregation. list() serves the in-memory copy; a rebuild
-  // happens only when a source sync lands or the signature (jsonc/config.yaml
-  // mtimes + source defs + locked ids) drifts — then the store is rewritten.
+  // happens only when a source sync lands NEW CONTENT or the signature
+  // (config/defs mtimes + source defs + per-source payload digests + locked ids)
+  // drifts — then the store is rewritten. An unchanged revalidation writes nothing.
   private ocr: CatalogProviderRecord[] | null = null;
   private ocrDirty = true;
   private ocrSig = '';
@@ -197,7 +268,14 @@ export class CatalogRepository {
    */
   applyConfig(catalog?: CatalogConfig): this {
     if (this.started) return this;
-    if (catalog?.syncIntervalMs && catalog.syncIntervalMs > 0) this.intervalMs = catalog.syncIntervalMs;
+    // The floor applies to EVERY read of the knob, not just the console route: a pass
+    // re-dials every enabled source AND the same value is the per-source freshness
+    // window, so a hand-edited `syncIntervalMs: 5000` would hammer the origin and serve
+    // nothing but cache-busted fetches. `intervalMs` is therefore always >= the floor.
+    const configured = catalog?.syncIntervalMs;
+    if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+      this.intervalMs = Math.max(CATALOG_SYNC_INTERVAL_MIN_MS, Math.floor(configured));
+    }
     this.sources = resolveSources(catalog?.sources);
     return this;
   }
@@ -209,11 +287,13 @@ export class CatalogRepository {
     this.stop();
     this.remote.clear();
     this.sources = resolveSources();
-    this.intervalMs = 24 * 3600 * 1000;
+    this.intervalMs = DEFAULT_CATALOG_SYNC_INTERVAL_MS;
     this.started = false;
+    this.stopped = false;
     this.ocr = null;
     this.ocrDirty = true;
     this.ocrSig = '';
+    this.nextTickAt = 0;
     this.serviceProbe = null;
     this.serviceProbedAt = 0;
   }
@@ -221,6 +301,7 @@ export class CatalogRepository {
   /** Boot-time sync of every enabled source + periodic refresh. */
   async start(): Promise<void> {
     this.started = true;
+    this.stopped = false;
     await Promise.all(this.enabledSources().map((def) => this.syncRemote(def)));
     // Disabled sources: hydrate the console viewer from their per-source disk
     // cache WITHOUT network — disabled means no auto-sync/aggregation, not
@@ -231,7 +312,9 @@ export class CatalogRepository {
         this.applyRemote(def, cached.data, 'cache', cached.fetchedAt);
       }
     }
-    this.resetTimer();
+    // A boot revalidation that left any source on stale/absent data is retried in
+    // the retry window, not a full period later.
+    this.scheduleTick(this.nextDelayMs());
     // Materialize / load the static ocr store up front — if it exists and the
     // signature matches, boot runs on it with zero aggregation.
     await this.ensureOcrStore().catch(() => undefined);
@@ -270,42 +353,120 @@ export class CatalogRepository {
         console.log(`[OCR] Auto model pull: cleared stale hidden flags on ${cleared} model(s)`);
         if (pulled === 0) requestPoolRefresh();
       }
-    } catch {
-      // best effort — next sync period retries
+    } catch (err) {
+      // best effort — next sync period retries, but say so: a wire that throws on
+      // every sweep would otherwise look like a provider with no new models.
+      console.warn(`[OCR] Auto model pull: sweep failed (${err instanceof Error ? err.message : String(err)}) — retrying next period`);
     }
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.nextTickAt = 0;
+    this.stopped = true;
+  }
+
+  /**
+   * The ONE place the ladder's next delay is decided: a pass that left the aggregate
+   * behind (any source on stale cache or on nothing — `isDegraded`) comes back in
+   * `CATALOG_SYNC_RETRY_MS`, a clean one on the configured period. Boot's first pass and
+   * every scheduled successor read the same rule, so the two can never drift.
+   */
+  private nextDelayMs(): number {
+    return this.isDegraded() ? CATALOG_SYNC_RETRY_MS : this.intervalMs;
   }
 
   private enabledSources(): RemoteSourceDef[] {
     return this.sources.filter((s) => s.enabled);
   }
 
+  /** The effective period (floor applied) — reported by the sources view so the
+   *  console shows what the repository RUNS on, not what the file says. */
   get syncInterval(): number {
     return this.intervalMs;
   }
 
-  private resetTimer(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = setInterval(() => {
-      void Promise.all(this.enabledSources().map((def) => this.syncRemote(def)))
-        .then(() => this.ensureOcrStore())
-        .then(() => this.autoPullSafely())
-        .catch(() => undefined);
-    }, this.intervalMs);
-    if (typeof this.timer.unref === 'function') this.timer.unref();
+  /**
+   * Schedule the next pass. SELF-CHAINING (a timeout, not `setInterval`)
+   * because the delay is decided per pass: `CATALOG_SYNC_RETRY_MS` after a degraded
+   * pass, the configured period after a clean one, always capped by the period so a
+   * short user setting is never lengthened. Unref'd: an idle gateway still exits, and
+   * a long sleep resumes on the next fire rather than in a burst.
+   */
+  private scheduleTick(delayMs = this.intervalMs): void {
+    // The ONE stop latch for the ladder. Every caller can race an in-flight network pass:
+    // `start()` schedules after its boot sync, `syncTick()` after its pass, and
+    // `setSyncInterval()` while the repository may already be torn down by `stop()` (which
+    // leaves `started` true). Refusing here — the only place a timer is set — means a stopped
+    // repository can never be resurrected by whichever await lands last, and `nextSyncAt`
+    // stays 0, which is what the console reports as "not scheduled".
+    if (this.stopped) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      this.nextTickAt = 0;
+      return;
+    }
+    clearTimeout(this.timer);
+    // No extra floor here: `applyConfig`/`setSyncInterval` keep `intervalMs` at or above
+    // `CATALOG_SYNC_INTERVAL_MIN_MS`, and the retry window is a constant above it too,
+    // so the capped delay can never fall below the floor.
+    const ms = Math.min(delayMs, this.intervalMs);
+    this.nextTickAt = Date.now() + ms;
+    this.timer = setTimeout(() => void this.syncTick(), ms);
+    this.timer.unref();
   }
 
-  /** Hot-apply a new auto-sync period (ms) — resets the periodic timer at once. */
+  /** Epoch ms of the scheduled pass (0 = stopped). Exposed because the ladder is not
+   *  derivable from `syncIntervalMs` alone — a degraded source comes back sooner. */
+  get nextSyncAt(): number {
+    return this.nextTickAt;
+  }
+
+  /**
+   * Is the SERVED AGGREGATE behind? A required (baseline) source on stale cache or on
+   * nothing at all is degraded — most of the model universe came from there. A
+   * non-required source that fell back to its OWN cache is not: the aggregate still
+   * carries that source's records, the per-source row reports the `warn`, and serving
+   * them is exactly what stale-while-revalidate means. One that contributed NOTHING is.
+   * This verdict also picks the scheduler delay (see `syncTick`).
+   */
+  private isDegraded(): boolean {
+    return this.enabledSources().some((d) => {
+      const st = this.remote.get(d.id);
+      if (!st) return false;
+      const empty = st.origin === 'none' && !!st.lastError;
+      return d.id === BUILTIN_SOURCE_ID ? st.origin === 'stale' || empty : empty;
+    });
+  }
+
+  /**
+   * One scheduler pass: revalidate every enabled source, rebuild the store, then run
+   * the auto-pull sweep, and schedule the next one (sooner when anything is degraded).
+   * The scheduled timer calls this; it is public so a test can drive exactly one pass
+   * instead of waiting out a day, and it never rejects — a failed pass must not break
+   * the ladder. A pass still running when `stop()` lands must not resurrect it either.
+   */
+  async syncTick(): Promise<'healthy' | 'degraded'> {
+    try {
+      await Promise.all(this.enabledSources().map((def) => this.syncRemote(def)));
+      await this.ensureOcrStore();
+      await this.autoPullSafely();
+    } catch (err) {
+      console.warn(`[OCR] Catalog sync tick: rebuild failed (${err instanceof Error ? err.message : String(err)})`);
+    }
+    const verdict = this.isDegraded() ? 'degraded' : 'healthy';
+    this.scheduleTick(this.nextDelayMs());
+    return verdict;
+  }
+
+  /** Hot-apply a new auto-sync period (ms) — reschedules the ladder at once. */
   setSyncInterval(ms: number): void {
-    if (!Number.isFinite(ms) || ms < 60_000) {
-      throw sourceError(400, 'syncIntervalMs must be a number >= 60000 (1 minute)');
+    if (!Number.isFinite(ms) || ms < CATALOG_SYNC_INTERVAL_MIN_MS) {
+      throw sourceError(400, `syncIntervalMs must be a number >= ${CATALOG_SYNC_INTERVAL_MIN_MS} (1 minute)`);
     }
     this.intervalMs = Math.floor(ms);
-    if (this.started) this.resetTimer();
+    if (this.started) this.scheduleTick();
   }
 
   get lastSyncOrigin(): string {
@@ -314,21 +475,68 @@ export class CatalogRepository {
       .join(', ');
   }
 
+  /**
+   * Cache names a previous build used for THIS row's payload, and that nothing in this
+   * build reads: the pre-restructure flat name (`catalog-v2-<id>.json`; the baseline row
+   * was id `builtin` back then) and, for the baseline, the nested name of every retired
+   * baseline id (`catalog/opencode.json`). A nested name a RESOLVED row owns is excluded —
+   * an operator may run a mirror row named after a retired baseline, and that file is that
+   * row's live cache, not garbage.
+   */
+  private staleCacheNames(def: RemoteSourceDef, cacheName: string): string[] {
+    // Newest era FIRST, because `syncRemote` breaks an equal `fetchedAt` by list order (a
+    // stable sort): the nested name of a retired baseline id is a later build's payload
+    // than the pre-restructure flat one.
+    const names: string[] = [];
+    if (def.id === BUILTIN_SOURCE_ID) {
+      // `slice(1)` skips the FIRST retired row: that era predates nested naming, so it wrote
+      // only the flat file (pushed below) and a nested `catalog/builtin.json` never existed.
+      // Reversed because `RETIRED_BASELINE_ROWS` is oldest-first and the tie-break wants the
+      // newest era, so appending a future rename keeps this list correct.
+      for (const retired of RETIRED_BASELINE_ROWS.slice(1).reverse()) {
+        if (retired.id === BUILTIN_SOURCE_ID || this.sources.some((s) => s.id === retired.id)) continue;
+        names.push(`catalog/${retired.id}`);
+      }
+      // Same ownership rule as the nested names: an operator row literally id'd `builtin`
+      // reads that file as ITS stale cache (`staleCacheNames` hands it back in the other
+      // branch), so the baseline must not race it for the payload.
+      if (!this.sources.some((s) => s.id === 'builtin')) names.push('catalog-v2-builtin');
+    } else {
+      names.push(`catalog-v2-${def.id}`);
+    }
+    return names.filter((n) => n !== cacheName);
+  }
+
   private async syncRemote(def: RemoteSourceDef, force = false): Promise<void> {
     // Per-source cache: ~/.cache/omnicell-router/catalog/<sourceId>.json
     const cacheName = `catalog/${def.id}`;
     let cached = readCacheFile<ParsedSource>(cacheName);
-    // One-shot migration from the pre-restructure flat names
-    // (catalog-v2-<id>.json; the baseline source was id 'builtin' back then).
+    // One-shot migration of payload a PREVIOUS build cached under a name this build does
+    // not read (see `staleCacheNames`). This is not cosmetic: the cache is keyed by the
+    // RESOLVED row id, so on the first boot after a baseline rename the retired file is
+    // the ONLY catalog an offline install has — replaying it forward is what keeps the
+    // baseline serving models instead of degrading the pass to `origin: 'none'`.
     if (!cached) {
-      const legacyName = def.id === BUILTIN_SOURCE_ID ? 'catalog-v2-builtin' : `catalog-v2-${def.id}`;
-      const legacy = readCacheFile<ParsedSource>(legacyName);
-      if (legacy?.data) {
-        writeCacheFile(cacheName, legacy.data);
-        cached = legacy;
+      const found = this.staleCacheNames(def, cacheName)
+        .map((name) => ({ state: readCacheFile<ParsedSource>(name) }))
+        .filter((e) => e.state?.data)
+        .sort((a, b) => (b.state?.fetchedAt ?? 0) - (a.state?.fetchedAt ?? 0))[0];
+      if (found?.state?.data && looksLikeParsed(found.state.data)) {
+        // Lifted BEFORE the copy: a read path must not re-emit a retired spelling either,
+        // so the cache this build writes carries canonical provenance tags. Only a payload
+        // THIS build can serve is copied forward — an unreadable shape (a pre-restructure
+        // bare array) must not create a successor, because that would license the sweep
+        // below to delete the only file the install holds.
+        writeCacheFile(cacheName, liftRetiredSourceTags(found.state.data));
+        cached = found.state;
       }
     }
-    // Shape validation: legacy caches (pre-repository) stored a bare array and
+    // Those names are unreachable from here on (~9 MB of them for the baseline), so they
+    // do not stay in the cache directory. `retireCacheFile` only removes one once the
+    // successor is actually on disk, so an install that has fetched nothing yet — or cannot
+    // write its cache at all — keeps the only payload it has.
+    for (const name of this.staleCacheNames(def, cacheName)) retireCacheFile(name, cacheName);
+    // Shape validation: pre-repository caches stored a bare array and
     // must NOT be treated as a valid ParsedSource.
     const cachedValid = looksLikeParsed(cached?.data);
     // `force` (manual console refresh) bypasses the freshness window and always
@@ -342,7 +550,7 @@ export class CatalogRepository {
 
     try {
       const res = await proxiedFetch(def.url, {
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS),
         headers: { 'User-Agent': CATALOG_USER_AGENT },
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -353,20 +561,45 @@ export class CatalogRepository {
       this.applyRemote(def, parsed, nonEmpty ? 'network' : 'none', Date.now(), nonEmpty ? undefined : 'payload contained no records');
     } catch (err: any) {
       const message = err?.message || String(err);
-      if (cachedValid && cached) this.applyRemote(def, cached.data, 'stale', cached.fetchedAt, message);
-      else this.applyRemote(def, {}, 'none', undefined, message);
+      // `lastError` only reaches the console page, so an unattended box can sit on
+      // a degraded source for a whole sync period without a trace in the log.
+      if (cachedValid && cached) {
+        console.warn(
+          `[OCR] Catalog source '${def.id}': revalidate failed (${message}) — serving cache from ${new Date(cached.fetchedAt!).toISOString()}`
+        );
+        this.applyRemote(def, cached.data, 'stale', cached.fetchedAt, message);
+      } else {
+        console.warn(`[OCR] Catalog source '${def.id}': sync failed (${message}) — no cache to fall back to`);
+        this.applyRemote(def, {}, 'none', undefined, message);
+      }
     }
   }
 
   private applyRemote(
     def: RemoteSourceDef,
-    parsed: ParsedSource,
+    raw: ParsedSource,
     origin: RemoteState['origin'],
     fetchedAt?: number,
     lastError?: string,
   ): void {
-    this.remote.set(def.id, { def, parsed, origin, fetchedAt, lastError });
-    this.ocrDirty = true; // source data changed → ocr store needs a rebuild
+    // The ONE read boundary for source payloads: a cache written before a baseline rename
+    // carries the retired tag (`sources: ['builtin']` on the pre-restructure flat file this
+    // method still replays), and lifted here no consumer downstream has to know a retired
+    // spelling ever existed. `isCustomProvider` therefore stays a single-id test.
+    const parsed = liftRetiredSourceTags(raw);
+    const prev = this.remote.get(def.id);
+    const digest = payloadDigest(parsed);
+    // CONTENT identity. `fetchedAt` advances on EVERY revalidation while a model
+    // catalog is byte-stable for days, so treating a new fetch time as a change used
+    // to re-aggregate 300+ providers and rewrite a multi-MB store on every pass.
+    // Unchanged bytes keep the previous payload (stable record identity for anything
+    // holding a reference) and leave the store clean; only a digest change rebuilds.
+    if (prev && prev.digest === digest) {
+      this.remote.set(def.id, { ...prev, origin, fetchedAt, lastError });
+      return;
+    }
+    this.remote.set(def.id, { def, parsed, origin, fetchedAt, lastError, digest });
+    this.ocrDirty = true; // source CONTENT changed → ocr store needs a rebuild
   }
 
   // ── Console source management (runtime mutations; routes persist config.yaml) ──
@@ -420,6 +653,13 @@ export class CatalogRepository {
     }
     if (id === BUILTIN_SOURCE_ID) {
       throw sourceError(403, `'${BUILTIN_SOURCE_ID}' is the mandatory baseline source and cannot be redefined`);
+    }
+    // A retired default row is a read-only alias (sources/registry.ts): with the
+    // canonical baseline present, `resolveSources` DROPS this exact shape, so an
+    // add that reproduced it would create a source that vanishes on the next
+    // restart. A mirror of that host is welcome — under its own id.
+    if (isRetiredBaselineRow({ id, type: input.type as CatalogSourceConfig['type'], url: String(input.url).trim() })) {
+      throw sourceError(403, `'${id}' at that url is the retired baseline row; the baseline is '${BUILTIN_SOURCE_ID}' — add a mirror under a different id`);
     }
     if (!isKnownSourceType(String(input.type || ''))) {
       throw sourceError(400, `unknown source type '${input.type}'`);
@@ -610,10 +850,10 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
       }
     };
     const srcs = this.sources.map((s) => `${s.id}:${s.url}:${s.enabled}:${s.priority}`).join('|');
-    // Per-source fetchedAt: when a sync lands newer source data (auto refresh
-    // included), the signature drifts and the store is rebuilt — never served
-    // stale against fresher per-source caches.
-    const fetched = this.sources.map((s) => `${s.id}:${this.remote.get(s.id)?.fetchedAt ?? 0}`).join('|');
+    // Per-source CONTENT digest (not `fetchedAt`): a sync that lands new records
+    // always drifts it, so the store is never served stale against a fresher
+    // per-source cache — while a revalidation that changes nothing rebuilds nothing.
+    const digests = this.sources.map((s) => `${s.id}:${this.remote.get(s.id)?.digest ?? '-'}`).join('|');
     const locked = (loadConfig().catalog?.lockedModels ?? []).join(',');
     const overridesMtime = mtime(getOverridesStorePath());
     // The defs file replaced opencode.jsonc as the def truth: its mtime drives
@@ -625,7 +865,7 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
     const defsMtime = mtime(getProviderDefsPath());
     // The logo directory is IN: an upload/delete changes the logo the
     // defs views carry, and the store must not serve the old set.
-    return `${defsMtime}:${providerLogosSignature()}:${mtime(getConfigPath())}:${srcs}:${fetched}:${locked}:${overridesMtime}:${mtime(ocrCredentialsFile())}`;
+    return `${defsMtime}:${providerLogosSignature()}:${mtime(getConfigPath())}:${srcs}:${digests}:${locked}:${overridesMtime}:${mtime(ocrCredentialsFile())}`;
   }
 
   private ocrLoadOrigin = 'not-built';
@@ -719,7 +959,7 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
           // Provider records may be created by any provider-catalog source, but
           // model ENTRIES only by the builtin baseline (config came earlier and
           // keeps priority through fill-missing order).
-          unified.set(md.id, { ...md, models: isBaseline ? md.models : [] });
+          unified.set(md.id, { ...md, models: isBaseline ? ownModels(md.models) : [] });
           continue;
         }
         existing.name = existing.name || md.name;

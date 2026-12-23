@@ -124,7 +124,7 @@ describe('live model pull — wire-aware auth, headers, shapes and diagnostics',
 
     saveConfig({
       catalog: {
-        sources: [{ id: 'opencode', type: 'provider-catalog', url: `http://127.0.0.1:${catalogServer.port}/api.json`, enabled: true, priority: 10 }],
+        sources: [{ id: 'models-dev', type: 'provider-catalog', url: `http://127.0.0.1:${catalogServer.port}/api.json`, enabled: true, priority: 10 }],
         autoPullModels: true,
         // Only the sweep parity case is opted in.
         autoPullPatterns: { 'anth-lane': 'claude-*' },

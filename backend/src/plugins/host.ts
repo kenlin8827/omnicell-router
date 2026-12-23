@@ -1354,7 +1354,12 @@ async function doLoadInstalledPlugins(): Promise<PluginView[]> {
   // points (`wireFor`, the dispatch tables, the console vocabulary) read this
   // set instead of enumerating vendor protocols, so a loaded/removed plugin
   // adds/removes its wires atomically with the registry swap.
-  claimPluginWires([...registry.values()].flatMap((entry) => entry.view.wires));
+  claimPluginWires(
+    [...registry.values()].flatMap((entry) => entry.view.wires),
+    [...registry.values()]
+      .filter((entry) => pluginRunsCredentialless(entry.plugin))
+      .flatMap((entry) => entry.view.wires),
+  );
   // Quota coverage follows the plugin set (ADR-0009 §5): which wires have a
   // `quotaCheck` capability changes right here, atomically with the swap, so a
   // plan built before this commit must not keep describing the old universe.

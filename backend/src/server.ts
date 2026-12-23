@@ -1144,7 +1144,7 @@ export function createServer(
   // `ocr` routing plugins) rides under each row's `metadata`.
   //
   // GET /v1/catalog.json — models.dev-shaped provider map (aligned with
-  // https://models.opencode.ai/api.json): body keyed by provider id, each
+  // https://models.dev/api.json): body keyed by provider id, each
   // provider carrying `models` as a model-id keyed map of capability blocks
   // (snake_case: reasoning/tool_call/modalities/limit/cost/reasoning_options).
   // Consumers that want provider-grouped capability data (opencode-style

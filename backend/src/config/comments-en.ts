@@ -1,7 +1,7 @@
 /**
  * English (en) config comment dictionary — the counterpart of
  * YAML_FIELD_COMMENTS_ZH in comments-zh.ts. Key sets MUST stay in lockstep;
- * a parity test in backend/tests/comments-lang.test.ts fails the suite when
+ * a parity test in backend/tests/config/comments-lang.test.ts fails the suite when
  * a key is added to one dictionary only. A missing entry at runtime falls
  * back to the zh-CN text (never a blank comment).
  *
@@ -220,7 +220,7 @@ export const YAML_FIELD_COMMENTS_EN: Record<string, string> = {
   'sessionSnapshots.maxTotalMB': 'Total directory budget (default 1024 MB): oldest sessions deleted first when exceeded',
   'sessionSnapshots.maxTurnMB': 'Per-request ceiling (default 8 MB): a request larger than this is dropped and the session is marked incomplete — a handoff that silently lost a tool result or a system block is worse than no handoff, so export then refuses instead of shipping a broken transcript',
   catalog: 'Catalog data sources: remote catalog source definitions and local anchoring (visual editing on the console /catalog page, applies immediately)',
-  'catalog.syncIntervalMs': 'Catalog auto-sync period (ms, default 86400000 = 24h)',
+  'catalog.syncIntervalMs': 'Catalog auto-sync period (ms, default 86400000 = 24h; console floor 60000). ALSO the per-source cache freshness window, so a longer period serves cached payload for longer. A pass that left any source stale or empty is retried after 15 min instead of a whole period; catalog/ocr.json is rebuilt only when a source payload actually changes. Console-set applies immediately; a hand edit needs a restart',
   'catalog.lockedModels': 'Locally anchored model ids: these models\' local definition values (including explicit zero prices) are never overwritten by any remote source',
   'catalog.autoPullModels': 'Auto-pull master switch: each sync period pulls model lists for custom providers (live /v1/models first, ADD-ONLY, never overwrites; default true). Note: a provider is only pulled if declared in catalog.autoPullPatterns',
   'catalog.autoPullPatterns': 'Per-provider auto-pull whitelist: only declared providers are periodically pulled, and only model ids matching the glob (comma-separated alternates, e.g. zhipu/glm-*); undeclared providers are never auto-pulled; manual console pulls are unaffected. Hot-applies',

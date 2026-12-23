@@ -1,11 +1,70 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeModelsDev } from '../../src/opencode/catalog/sources/models-dev.js';
+import { liftRetiredSourceTags } from '../../src/opencode/catalog/sources/registry.js';
+import { isCustomProvider } from '../../src/opencode/catalog/repository.js';
+import { BUILTIN_SOURCE_ID } from '../../src/config/types.js';
 import { effortLadderFor } from '../../src/providers/boot-direct.js';
 import { modelsDevBlock } from '../../src/providers/virtual-meta.js';
 import { catalogDisableable } from '../../src/opencode/catalog/reasoning-declaration.js';
 import { EFFORT_LADDER, EFFORT_TO_BUDGET, matchEffortToSupport } from '../../src/types/router.js';
 import type { CatalogModel } from '../../src/opencode/catalog/types.js';
+
+/**
+ * The retired-baseline-tag invariants of ADR-0010's models.dev amendment, pinned
+ * WITHOUT the filesystem: the lift happens at the ONE payload read boundary
+ * (`sources/registry.ts:liftRetiredSourceTags`, keyed on the same
+ * `RETIRED_BASELINE_ROWS` list as the config-row alias), so no consumer — the custom
+ * badge, the auto-pull mode, the create guard's coverage predicate — ever names a
+ * retired spelling, and the union type can therefore omit it entirely.
+ */
+describe('retired baseline tags', () => {
+  it('lifts every retired spelling on both axes', () => {
+    for (const retired of ['builtin', 'opencode']) {
+      const lifted = liftRetiredSourceTags({
+        providers: [{ id: 'anthropic', sources: [retired], models: [{ id: 'claude-x', source: retired }] }],
+        models: [{ id: 'orphan', source: retired }],
+      } as never);
+      assert.deepEqual(lifted.providers![0].sources, [BUILTIN_SOURCE_ID]);
+      assert.equal(lifted.providers![0].models![0].source, BUILTIN_SOURCE_ID);
+      assert.equal(lifted.models![0].source, BUILTIN_SOURCE_ID);
+      // The badge rule follows from the lift: a replayed baseline record is covered.
+      assert.equal(isCustomProvider(lifted.providers![0]), false);
+    }
+  });
+
+  it('lifts bytes-identically, so content identity does not move', () => {
+    // The repository hashes JSON.stringify(parsed) as a source's content digest. If the
+    // lift reordered keys, added a field, or otherwise changed the BYTES of a replayed
+    // payload, every boot would see a "new" digest and re-aggregate + rewrite a multi-MB
+    // store for data nobody changed.
+    const retired = {
+      providers: [{ id: 'a', sources: ['builtin'], models: [{ id: 'm', source: 'builtin' }] }],
+      models: [{ id: 'n', source: 'builtin' }],
+    };
+    const canonical = {
+      providers: [{ id: 'a', sources: [BUILTIN_SOURCE_ID], models: [{ id: 'm', source: BUILTIN_SOURCE_ID }] }],
+      models: [{ id: 'n', source: BUILTIN_SOURCE_ID }],
+    };
+    assert.equal(JSON.stringify(liftRetiredSourceTags(retired as never)), JSON.stringify(canonical));
+  });
+
+  it('returns a canonical payload by identity', () => {
+    // The baseline books 300+ providers. Rewriting them on every pass to change nothing
+    // would move the content digest, re-aggregate, and rewrite a multi-MB store daily.
+    const canonical = { providers: [{ id: 'x', sources: [BUILTIN_SOURCE_ID], models: [] }] };
+    assert.equal(liftRetiredSourceTags(canonical as never), canonical);
+  });
+
+  it('never lifts an operator row into the baseline', () => {
+    // Only the retired BASELINE spellings are lifted. A user row — even one NAMED after a
+    // retired baseline but pointed at its own url — is a mirror, not the curated catalog,
+    // and must stay badged custom.
+    const mirror = { providers: [{ id: 'x', sources: ['corp-mirror'], models: [] }] };
+    assert.deepEqual(liftRetiredSourceTags(mirror as never).providers![0].sources, ['corp-mirror']);
+    assert.equal(isCustomProvider({ sources: ['corp-mirror'] }), true);
+  });
+});
 
 /**
  * ADR-0035 §3a–3f invariants, pinned WITHOUT the network. Every shape class that

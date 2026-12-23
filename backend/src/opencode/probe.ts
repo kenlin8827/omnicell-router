@@ -195,6 +195,317 @@ function hintForStatus(status: number, body = ''): { authHint?: boolean; hintCod
   return {};
 }
 
+/**
+ * Which protocols a baseURL SPEAKS, decided on the protocol's OWN dial endpoint
+ * rather than on a model list.
+ *
+ * The list route is the wrong instrument: most relays and aggregators do not expose
+ * `/models` at all (and those that do often hide it behind a plan), so a list probe
+ * returns "nothing answered" on exactly the endpoints operators add here. Every core
+ * wire has a distinct request mount instead — `/chat/completions`, `/responses`,
+ * `/v1/messages`, `/models/{m}:generateContent`, `/systemone` — so probing those is
+ * both more general and finer-grained: it separates chat from responses, which share
+ * a list mount and a `{data:[…]}` shape.
+ *
+ * The ask is deliberately UNEXECUTABLE (a model id that cannot exist, no messages, no
+ * input, no max_tokens), so detection costs zero tokens and cannot produce content.
+ * A refusal is still evidence, but only when it is ATTRIBUTABLE: an auth middleware in
+ * front of a router answers 401 for every path, so a verdict requires the answer to
+ * arrive in that wire's own error family. One documented limit follows from the same
+ * fact: `openai-chat` and `openai-responses` share the OpenAI family, so a relay that
+ * answers a bogus `/responses` path with a family-shaped 400 is reported as present —
+ * the post-save per-protocol Test is the tie-breaker.
+ */
+const PRESENCE_TIMEOUT_MS = 6000;
+
+/** A model id that cannot exist. A host validating the model BEFORE the body answers
+ *  "model not found" (Ark reports an unopened model as 404), which still proves the
+ *  mount is live — so a 404 counts only when it names a model, never a route. */
+const PRESENCE_PROBE_MODEL = 'ocr-presence-probe';
+
+/** The error family each core wire answers in. */
+function familyOfWire(kind: string): ProbeFamily {
+  if (kind === 'anthropic-messages') return 'anthropic';
+  if (kind === 'google-gemini') return 'google';
+  // openai-chat, openai-responses and the TypeSafe decision wire all error OpenAI-style.
+  return 'openai';
+}
+
+/** The model-level wording a live mount uses when the id (not the route) is the problem.
+ *  Deliberately narrow: a catch-all JSON 404 handler says "Not Found", which must stay an
+ *  `absent` verdict — "invalid request" was dropped for exactly that reason. */
+const MODEL_LEVEL_RE = /\bmodel|\bno such\b|\bnot exist\b|\bunsupported\b/i;
+
+/** A run that STARTS with `/` and continues with path characters — an echoed URL or
+ *  route, not prose. See `withoutEchoedPaths`. */
+const ECHOED_PATH_RE = /\/[A-Za-z0-9._~:%[\]-]+/g;
+
+/**
+ * Remove echoed request paths before asking whether a 404 body complains about the MODEL.
+ *
+ * A router names the ROUTE it could not match, so its body repeats the path it was given
+ * (`Route GET:/v1/models/foo not found`, Fastify's `Cannot match /v1/models`), and the
+ * mounted path prefix is part of that echo. For a provider served under a prefix that
+ * contains the word — a gateway's own `/model-service/v1`, or the Gemini mount, whose path
+ * IS `/models/{id}:generateContent` — every unmounted route therefore quotes `model` and
+ * `MODEL_LEVEL_RE` alone would credit it as a live mount. Stripping the slashed runs leaves
+ * a genuine complaint intact ("The model `x` does not exist", "model not found: /v1/models/x"):
+ * only the word as PROSE counts as evidence, never the word as address.
+ */
+const withoutEchoedPaths = (text: string): string => text.replace(ECHOED_PATH_RE, ' ');
+
+/** Envelope names, so a refusal can be attributed to a family. */
+type ProbeFamily = 'anthropic' | 'openai' | 'google';
+
+/** One unchecked read of a parsed JSON object (`typeof` probes the shape below). */
+const jsonRecord = (value: unknown): Record<string, unknown> | undefined =>
+  (typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined);
+
+/**
+ * The error envelope a host answered with. Anthropic wraps everything as
+ * `{ type:'error', error:{…} }`; Google names the failure with an enum `status` /
+ * numeric `code`; OpenAI keeps a string `code` + `type` and no top-level `type`.
+ * `undefined` = not an error envelope at all (HTML, empty, a gateway `message`).
+ */
+function errorEnvelopeOf(body: string): ProbeFamily | undefined {
+  const t = body.trim();
+  if (!t.startsWith('{')) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(t);
+  } catch {
+    return undefined;
+  }
+  const root = jsonRecord(parsed);
+  if (!root) return undefined;
+  if (root.type === 'error') return 'anthropic';
+  const err = jsonRecord(root.error);
+  // A TOP-LEVEL `code` + `message` with no `error` object is the DashScope / compatible-mode
+  // shape (measured: `401 {"code":401,"message":"Authorization header is required."}`), which
+  // is OpenAI-family. Google answers INSIDE `error`, naming the failure with an enum `status`
+  // (`UNAUTHENTICATED`, `INVALID_ARGUMENT`) or a `google.rpc` detail. Requiring that is what
+  // stops an OpenAI-compatible relay from being credited with `google-gemini` — the numeric
+  // `code` shortcut did exactly that, reporting gemini as the ONE live protocol of a host
+  // that speaks none of it.
+  if (!err) return typeof root.message === 'string' ? 'openai' : undefined;
+  const status = typeof err.status === 'string' ? err.status : '';
+  const details = Array.isArray(err.details) ? err.details : [];
+  const googleType = details.some((d) => {
+    const at = jsonRecord(d)?.['@type'];
+    return typeof at === 'string' && at.includes('google.api');
+  });
+  if (/^[A-Z][A-Z0-9_]*$/.test(status) || googleType) return 'google';
+  if (typeof err.message === 'string' || err.type !== undefined || typeof err.code !== 'undefined') return 'openai';
+  return undefined;
+}
+
+/** The endpoint + carrier + body a wire's REAL dial uses, minus anything executable.
+ *  Mirrors `probeProvider`'s construction on purpose: a probe that dials a different
+ *  URL than the executor would report a protocol the def cannot actually speak. */
+function presenceAsk(kind: string, base: string, key: string): { url: string; headers: Record<string, string>; body: string } {
+  const headers: Record<string, string> = { 'content-type': 'application/json' };
+  if (kind === 'anthropic-messages') {
+    headers['anthropic-version'] = '2023-06-01';
+    if (key) headers['x-api-key'] = key;
+    return { url: anthropicMessagesUrl(base), headers, body: JSON.stringify({ model: PRESENCE_PROBE_MODEL }) };
+  }
+  if (kind === 'google-gemini') {
+    // Gemini names the model in the PATH, so the mount itself is what is probed; an
+    // unknown model answers 404 `NOT_FOUND` in Google's envelope, which is a live API.
+    if (key) headers['x-goog-api-key'] = key;
+    return {
+      url: `${base}/models/${encodeURIComponent(PRESENCE_PROBE_MODEL)}:generateContent`,
+      headers,
+      body: JSON.stringify({ contents: [] }),
+    };
+  }
+  if (key) headers.authorization = `Bearer ${key}`;
+  if (kind === 'openai-responses') {
+    return { url: `${base}/responses`, headers, body: JSON.stringify({ model: PRESENCE_PROBE_MODEL }) };
+  }
+  if (kind === 'systemone') {
+    return { url: `${base}/systemone`, headers, body: JSON.stringify({ model: PRESENCE_PROBE_MODEL }) };
+  }
+  return { url: `${base}/chat/completions`, headers, body: JSON.stringify({ model: PRESENCE_PROBE_MODEL }) };
+}
+
+export interface ProtocolPresence {
+  /** OCR protocol id (== wire id, ADR-0033). */
+  protocol: string;
+  /** `present` — the mount answered as its own protocol; `absent` — the mount is not
+   *  there (route-level 404/405, a gateway-shaped refusal); `unknown` — no evidence
+   *  either way (5xx, redirect, a foreign error shape, nothing dialed, or an answer the
+   *  front wall gives every mount, which only names the family's primary wire). */
+  verdict: 'present' | 'absent' | 'unknown';
+  /** Envelope the host answered in, when it answered with one at all. */
+  envelope?: ProbeFamily;
+  /** Nothing was dialed: transport failure, timeout, or an egress the policy demanded
+   *  but could not supply. Never read as `absent` — the URL was not asked. */
+  transportCode?: ProbeTransportCode | 'egressRefused';
+}
+
+/** The wire a family-level answer credits when the mounts cannot be told apart. */
+const PRIMARY_WIRE_OF_FAMILY: Record<ProbeFamily, string> = {
+  openai: 'openai-chat',
+  anthropic: 'anthropic-messages',
+  google: 'google-gemini',
+};
+
+/**
+ * Two hosts whose answers differ only by a request id gave the SAME answer, so volatile
+ * hex runs and digits are folded out before they are compared.
+ */
+const answerKey = (status: number, text: string): string =>
+  `${status}|${text.replace(/[0-9a-f]{12,}/gi, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 400)}`;
+
+interface PresenceAnswer {
+  kind: WireKind;
+  /** Absent when nothing was dialed (transport failure, timeout, refused egress). */
+  status?: number;
+  text: string;
+  transportCode?: ProbeTransportCode | 'egressRefused';
+  /** The answer arrived but its BODY did not (reset mid-body, a codec that failed, the
+   *  timeout firing after headers). A status with no readable body is NOT evidence the
+   *  mount is missing, so it can never carry the `absent` verdict. */
+  bodyUnavailable?: boolean;
+}
+
+/**
+ * Ask all five core wires' dial endpoints at an UNSAVED baseURL which of them the host
+ * actually serves. Read-only and advisory: it writes nothing, spends no tokens, consults
+ * no credential store (the only secret that can leave is the inline key typed beside the
+ * URL, going to that URL), and dials through `proxiedFetch` so the operator's egress
+ * policy applies exactly as it will to a real call. WITHOUT a key the answer is only
+ * family-level evidence, because a gatekeeper mounted ahead of the router replies to every
+ * path alike — so the create form withholds the probe until a key is entered, and re-runs
+ * it whenever that field changes.
+ */
+export async function probeProtocolPresence(opts: {
+  baseURL: string;
+  apiKey?: string;
+  headers?: Record<string, string>;
+  /** Egress-policy label for an unsaved def. */
+  provider?: string;
+}): Promise<ProtocolPresence[]> {
+  const base = opts.baseURL.replace(/\/+$/, '');
+  const key = opts.apiKey ?? '';
+  const wires = Object.keys(BUILTIN_PROBE_KINDS) as WireKind[];
+  const answers = await Promise.all(
+    wires.map(async (kind): Promise<PresenceAnswer> => {
+      const { url, headers, body } = presenceAsk(kind, base, key);
+      for (const [k, v] of Object.entries(opts.headers ?? {})) {
+        if (typeof v === 'string') setHeaderCaseInsensitive(headers, k, v);
+      }
+      try {
+        const res = await proxiedFetch(
+          url,
+          { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(PRESENCE_TIMEOUT_MS) },
+          { provider: opts.provider }
+        );
+        // A failed body read is its own outcome, never `text: ''`: an empty 404 body IS
+        // a route-level answer, while an unreadable one says nothing about the mount.
+        try {
+          return { kind, status: res.status, text: await res.text() };
+        } catch {
+          // No transport code here: a status DID arrive, and the code is only read on the
+          // never-dialed branch (`status == null`). The body-failure fact is what carries.
+          return { kind, status: res.status, text: '', bodyUnavailable: true };
+        }
+      } catch (err) {
+        const e = err as { name?: string; code?: string; message?: string };
+        return {
+          kind,
+          text: '',
+          transportCode: e?.code === 'outbound_egress_refused' ? 'egressRefused'
+            : e?.name === 'TimeoutError' ? 'timeout'
+            : 'unreachable',
+        };
+      }
+    }),
+  );
+  // THE FRONT WALL. A gatekeeper that answers EVERY path the same way (an auth or a
+  // model-validation handler mounted ahead of the router) says one thing: which family the
+  // host errors in. It says nothing about which mounts it serves — so an answer shared by
+  // three or more mounts credits that family's PRIMARY wire ONLY and leaves its siblings
+  // `unknown`. Measured on an OpenAI compatible-mode relay: `/chat/completions`,
+  // `/responses` and `/v1/messages` all answered ONE identical
+  // `400 {"error":{"type":"invalid_request_error","message":"Invalid model request or
+  // protocol"}}`, so "anything but 404 means supported" would have proposed three
+  // protocols from a single catch-all, and `/systemone` plus the Gemini mount answered
+  // `403 {"code":16,"msg":"<auth failed>",…}` with a per-request id.
+  const tally = new Map<string, number>();
+  for (const a of answers) {
+    if (a.status == null) continue;
+    const k = answerKey(a.status, a.text);
+    tally.set(k, (tally.get(k) ?? 0) + 1);
+  }
+  return answers.map((a): ProtocolPresence => {
+    if (a.status == null) {
+      return { protocol: a.kind, verdict: 'unknown', transportCode: a.transportCode };
+    }
+    const status = a.status;
+    const text = a.text;
+    const envelope = errorEnvelopeOf(text);
+    const family = familyOfWire(a.kind);
+    const uniform = (tally.get(answerKey(status, text)) ?? 0) >= 3;
+    // A shared answer still counts for the one wire that names the family.
+    const ownEvidence = !uniform || PRIMARY_WIRE_OF_FAMILY[family] === a.kind;
+    let verdict: ProtocolPresence['verdict'];
+    if (status < 300) {
+      verdict = ownEvidence ? 'present' : 'unknown';
+    } else if (status === 404 || status === 405) {
+      // A route-level answer. Live only when the mount complains about the MODEL — an
+      // unopened plan or an unknown id, which Ark and DashScope both report as 404 —
+      // and when the complaint is attributable to this family. OpenAI-compatible hosts
+      // answer with top-level `code`+`message` bodies no envelope classifier can name,
+      // so an unclassified structured body counts for that family only.
+      const complainsAboutModel = structuredApiError(text) !== null && MODEL_LEVEL_RE.test(withoutEchoedPaths(text));
+      const attributable = envelope === family || (family === 'openai' && envelope === undefined);
+      // An unreadable body cannot prove the mount is missing. A bare route-level 404/405
+      // always can, SHARED or not: an unopened path is exactly what a framework answers for
+      // every mount it does not route, so `absent` is the evidence, not a wall.
+      // A complaint that names the MODEL is different — only a handler that parsed the body
+      // can produce it — so when the answer is SHARED it came from a gatekeeper mounted ahead
+      // of the router, and it credits nothing but the family its envelope names (the wire that
+      // owns that family, per `ownEvidence`). Siblings stay `unknown`, the same rule the
+      // `<300` and 400-branch verdicts apply: the same wall answering 401 already reads
+      // `unknown`, and a status code must not flip `absent` versus `unknown`.
+      verdict = a.bodyUnavailable
+        ? 'unknown'
+        : !complainsAboutModel
+          ? 'absent'
+          : attributable && ownEvidence
+            ? 'present'
+            : uniform
+              ? 'unknown'
+              : 'absent';
+    } else if (status >= 500 || (status >= 300 && status < 400)) {
+      verdict = 'unknown';
+    } else {
+      // 400/401/403/409/413/415/422/429: a handler refused the ask. Attributable only
+      // when the refusal carries this family's envelope AND is this mount's own answer.
+      verdict = envelope === family && ownEvidence ? 'present' : 'unknown';
+    }
+    return { protocol: a.kind, verdict, ...(envelope ? { envelope } : {}) };
+  });
+}
+
+/**
+ * The console contract: one verdict per protocol, keyed by the canonical OCR protocol
+ * id (== wire id, ADR-0033 — never a short `responses` / `anthropic` alias, which would
+ * be a second vocabulary). A boolean cannot carry the difference between "the host said
+ * no" and "the host never answered", and the UI must not render the second as the first.
+ */
+export type ProtocolVerdict = ProtocolPresence['verdict'];
+export type ProtocolPresenceMap = Record<string, ProtocolVerdict>;
+
+/** Collapse the per-wire probes into the map the console consumes. */
+export function protocolPresenceMap(presences: readonly ProtocolPresence[]): ProtocolPresenceMap {
+  const map: ProtocolPresenceMap = {};
+  for (const p of presences) map[p.protocol] = p.verdict;
+  return map;
+}
+
 export async function probeProvider(opts: ProbeOptions): Promise<ProbeResult> {
   // Callers may carry a legacy short wire spelling; normalize so a stored def
   // probed on the old name still reaches the same native HTTP branch.

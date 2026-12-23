@@ -14,7 +14,7 @@ import { resetCredentialStoreForTests } from '../../src/opencode/credentials/fac
  *  - a real pull lands catalog metadata (cost/limit) + live-only new ids,
  *    ADD-ONLY over operator-maintained defs
  *  - the periodic sweep reports mode 'merged' with the same union
- * Everything is hermetic: the "models.opencode.ai" baseline and the provider's
+ * Everything is hermetic: the baseline catalog source and the provider's
  * own /v1/models are both loopback mocks.
  */
 describe('builtin provider merged model pull (catalog-first + live top-up)', () => {
@@ -85,7 +85,7 @@ describe('builtin provider merged model pull (catalog-first + live top-up)', () 
     saveConfig({
       catalog: {
         sources: [
-          { id: 'opencode', type: 'provider-catalog', url: `http://127.0.0.1:${catalogServer!.port}/api.json`, enabled: true, priority: 10 },
+          { id: 'models-dev', type: 'provider-catalog', url: `http://127.0.0.1:${catalogServer!.port}/api.json`, enabled: true, priority: 10 },
           { id: 'openrouter', type: 'model-list', url: 'http://127.0.0.1:9/models', enabled: false, priority: 30 },
         ],
       },
@@ -200,7 +200,7 @@ describe('builtin provider merged model pull (catalog-first + live top-up)', () 
     saveConfig({
       catalog: {
         sources: [
-          { id: 'opencode', type: 'provider-catalog', url: `http://127.0.0.1:${catalogServer!.port}/api.json`, enabled: true, priority: 10 },
+          { id: 'models-dev', type: 'provider-catalog', url: `http://127.0.0.1:${catalogServer!.port}/api.json`, enabled: true, priority: 10 },
           { id: 'openrouter', type: 'model-list', url: 'http://127.0.0.1:9/models', enabled: false, priority: 30 },
         ],
         autoPullModels: true,

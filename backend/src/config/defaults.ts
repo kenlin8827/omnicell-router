@@ -784,6 +784,29 @@ export const DEFAULT_REGISTRY_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 export const REGISTRY_SYNC_RETRY_MS = 15 * 60 * 1000;
 
 /**
+ * Remote CATALOG sources (`catalog.sources`): the auto-sync period, its console
+ * floor, the per-source fetch ceiling and the retry window after a degraded pass.
+ * The period is ALSO the per-source cache freshness window, and
+ * `repository.ts:syncRemote` is the ONE place both are read: every configured source
+ * is dialed there, so a normalizer module never carries its own copy of the window.
+ */
+export const DEFAULT_CATALOG_SYNC_INTERVAL_MS = 24 * 3600_000;
+
+/** Floor for `catalog.syncIntervalMs`: a pass re-dials every enabled source and the
+ *  baseline payload is multi-MB, so a sub-minute ladder is always a typo. */
+export const CATALOG_SYNC_INTERVAL_MIN_MS = 60_000;
+
+/** Per-source fetch ceiling. Boot AWAITS the first revalidation, so a blackholed
+ *  origin must not stall startup — the pass degrades to the stale cache instead. */
+export const CATALOG_FETCH_TIMEOUT_MS = 15_000;
+
+/** Retry window after a pass that left a source on stale cache or on nothing at all
+ *  — the same shape as `REGISTRY_SYNC_RETRY_MS` for the same reason: one transient
+ *  blip must not age the model catalog for a whole period. Capped by the configured
+ *  period, so a short user setting is never lengthened (`repository.scheduleTick`). */
+export const CATALOG_SYNC_RETRY_MS = 15 * 60_000;
+
+/**
  * Follow-catalog auto-resync debounce (event-driven, not a poll).
  * Key-policy edits coalesce quickly; pool rebuilds (catalog auto-pull storms)
  * wait longer so one rewrite covers a burst of defs/credential mutations.

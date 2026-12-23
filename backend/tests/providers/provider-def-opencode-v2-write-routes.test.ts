@@ -5,6 +5,7 @@ import path from 'node:path';
 import { loadConfig } from '../../src/config/index.js';
 import { CredentialPaths } from '../../src/opencode/credentials/paths.js';
 import { resetCredentialStoreForTests } from '../../src/opencode/credentials/factory.js';
+import { claimPluginWires } from '../../src/providers/plugin-wires.js';
 
 /**
  * Provider-definition WRITES at the route + boot level.
@@ -195,6 +196,135 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     expect(fs.readFileSync(credFile, 'utf8')).toContain('acme');
     expect(fs.readFileSync(credFile, 'utf8')).toContain('sk-ocr-123456');
     expect(fs.existsSync(p.authJsonPath)).toBe(false);
+  });
+
+  // A defs node the pool cannot use is a silent dead record: boot-direct excludes
+  // a provider with no credential (`no_credential`), the Connected tab lists
+  // providers WITH a credential, and the connect catalog drops pure defs rows —
+  // so the create must REFUSE rather than answer ✓ for an invisible row.
+  it('keyless create is refused with no node written', async () => {
+    const p = credPaths();
+    bindStore(p);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'keyless', baseURL: 'https://keyless.test/v1' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(String(res.json().error)).toContain('apiKey is required');
+    expect(rawJsonc().providers.keyless).toBeUndefined();
+  });
+
+  // The guard must not be STRICTER than the pool it documents: boot resolves
+  // `inlineKey || storeCreds[0]?.key || resolved?.key`, and a credential survives a def
+  // delete without `purgeAuth` (this file's own doctrine — the bind sweep re-creates
+  // that node). Re-connecting such a provider without repeating the key in the body is
+  // a routable, visible record, so it must be accepted.
+  it('keyless create passes when the bound store already holds a key for that id', async () => {
+    const p = credPaths();
+    bindStore(p);
+    const { getCredentialStore } = await import('../../src/opencode/credentials/index.js');
+    const store = await getCredentialStore();
+    await store.connectKey('rekey', 'sk-rekey-123456');
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'rekey', baseURL: 'https://rekey.test/v1' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(rawJsonc().providers.rekey?.settings?.baseURL).toBe('https://rekey.test/v1');
+    // The stored credential is untouched by a def-only create.
+    expect(store.listCredentials('rekey')).toHaveLength(1);
+  });
+
+  // The carried-key read must use the axis BOOT expands (`def.options.apiKey`), and
+  // `normalizeProviderDef` synthesizes that from a def's `env` list. An env-referenced
+  // provider is therefore routable with no store row and no body key, so a key-less
+  // upsert of it edits a live record.
+  it('keyless create passes when the existing node carries an {env:VAR} key', async () => {
+    const p = credPaths();
+    bindStore(p);
+    process.env.OCR_TEST_CARRIED_KEY = 'sk-from-env-123456';
+    writeProviderDefs({
+      envkey: {
+        package: '@opencode/ai/providers/openai-compatible',
+        baseURL: 'https://envkey.test/v1',
+        env: ['OCR_TEST_CARRIED_KEY'],
+        models: {},
+      },
+    });
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/admin/opencode/providers',
+        payload: { id: 'envkey', baseURL: 'https://envkey.test/v1', name: 'Env key' },
+      });
+      expect(res.statusCode).toBe(200);
+      // The node keeps its key axis: `buildV2ProviderNode` writes an env reference as the
+      // `env` list (never a materialized secret), so the provider is still routable.
+      expect(rawJsonc().providers.envkey?.env).toEqual(['OCR_TEST_CARRIED_KEY']);
+      expect(rawJsonc().providers.envkey?.settings?.baseURL).toBe('https://envkey.test/v1');
+      expect(rawJsonc().providers.envkey?.options?.apiKey).toBeUndefined();
+    } finally {
+      delete process.env.OCR_TEST_CARRIED_KEY;
+    }
+  });
+
+  // …and the mirror case: with the variable UNSET, `expandEnvTemplate` yields `''`, so the
+  // provider is NOT routable and the guard still refuses — the rule stays aligned with
+  // boot's `no_credential` exclusion instead of drifting in either direction.
+  it('keyless create is refused when the node\'s env var is not set', async () => {
+    const p = credPaths();
+    bindStore(p);
+    delete process.env.OCR_TEST_UNSET_KEY;
+    writeProviderDefs({
+      envunset: {
+        package: '@opencode/ai/providers/openai-compatible',
+        baseURL: 'https://envunset.test/v1',
+        env: ['OCR_TEST_UNSET_KEY'],
+        models: {},
+      },
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'envunset', baseURL: 'https://envunset.test/v1' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(String(res.json().error)).toContain('apiKey is required');
+  });
+
+  it('create without a baseURL is refused — the pool would exclude it as undetermined', async () => {
+    const p = credPaths();
+    bindStore(p);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'nourl', apiKey: 'sk-nourl-123456' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('baseURL is required');
+    expect(rawJsonc().providers.nourl).toBeUndefined();
+  });
+
+  // The ONE exemption: a wire whose model-service plugin declares a login-less
+  // auth method routes with no OCR credential, so the def alone is the answer —
+  // the same rule boot-direct applies via `pluginRunsCredentialless`.
+  it('keyless create passes on a login-less protocol', async () => {
+    const p = credPaths();
+    bindStore(p);
+    claimPluginWires(['acme-loginless'], ['acme-loginless']);
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/admin/opencode/providers',
+        payload: { id: 'loginless', baseURL: 'https://loginless.test/v1', protocols: ['acme-loginless'] },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(rawJsonc().providers.loginless?.protocols).toEqual(['acme-loginless']);
+    } finally {
+      claimPluginWires([]);
+    }
   });
 
   it('self-referencing baseURL is rejected — the gateway cannot be its own upstream', async () => {

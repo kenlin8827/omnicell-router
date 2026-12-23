@@ -31,7 +31,7 @@ describe('POST /api/admin/tiers/check — windowBelowRung advisory', () => {
       },
     });
     (catalogRepository as never as { applyRemote: Function }).applyRemote(
-      { id: 'opencode', type: 'provider-catalog', url: 'https://x', enabled: true, priority: 1 },
+      { id: 'models-dev', type: 'provider-catalog', url: 'https://x', enabled: true, priority: 1 },
       { providers: fake },
       'network',
       Date.now(),

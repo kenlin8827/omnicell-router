@@ -41,7 +41,7 @@ export interface VirtualEnvelope {
 
 /**
  * models.dev-shaped capability block for ONE model record (snake_case, aligned
- * with https://models.opencode.ai/api.json). Fields absent from the record stay
+ * with https://models.dev/api.json). Fields absent from the record stay
  * absent — consumers treat missing as unknown, not false.
  *
  * An always-think model is projected onto the models.dev vocabulary the way

@@ -1,7 +1,4 @@
-import { writeCacheFile, readCacheFile } from '../cache.js';
-import { CATALOG_USER_AGENT } from '../constants.js';
 import type { CatalogModel } from '../types.js';
-import { directFetch } from '../../../utils/proxy.js';
 
 /**
  * OpenRouter source — first-party model catalog with live pricing.
@@ -11,8 +8,9 @@ import { directFetch } from '../../../utils/proxy.js';
  * the repository-wide USD per 1M convention here (×1e6).
  */
 
-const OPENROUTER_MODELS_URL = 'https://openrouter.ai/api/v1/models';
-const CACHE_NAME = 'catalog-openrouter';
+// The fetch/cache half of this module (`syncOpenRouter`) was deleted: `repository.ts:syncRemote`
+// is the ONE dialer for every configured source, and a second network+cache path could only
+// drift from it (it had no content digest, so it rewrote its store on every pass).
 export const OPENROUTER_PROVIDER_ID = 'openrouter';
 
 function toPerMillion(v: unknown): number | undefined {
@@ -45,36 +43,9 @@ export function normalizeOpenRouter(raw: { data?: any[] }): CatalogModel[] {
         output: toPerMillion(m.pricing?.completion),
         cache_read: toPerMillion(m.pricing?.input_cache_read ?? m.pricing?.internal_cache),
       },
-      source: 'openrouter',
+      source: OPENROUTER_PROVIDER_ID,
     });
   }
   return models;
 }
 
-export async function syncOpenRouter(
-  force = false,
-  opts: { url?: string; cacheName?: string } = {}
-): Promise<{ origin: 'network' | 'cache' | 'stale' | 'none'; models: CatalogModel[] }> {
-  const url = opts.url || OPENROUTER_MODELS_URL;
-  const cacheName = opts.cacheName || CACHE_NAME;
-  const cached = readCacheFile<CatalogModel[]>(cacheName);
-  const fresh = cached && Date.now() - cached.fetchedAt < 24 * 3600 * 1000;
-
-  if (!force && fresh && cached) {
-    return { origin: 'cache', models: cached.data };
-  }
-
-  try {
-    const res = await directFetch(url, {
-      signal: AbortSignal.timeout(10000),
-      headers: { 'User-Agent': CATALOG_USER_AGENT },
-    });
-    if (!res.ok) throw new Error(`openrouter HTTP ${res.status}`);
-    const models = normalizeOpenRouter((await res.json()) as { data?: any[] });
-    if (models.length > 0) writeCacheFile(cacheName, models);
-    return { origin: models.length > 0 ? 'network' : 'none', models };
-  } catch {
-    if (cached) return { origin: 'stale', models: cached.data };
-    return { origin: 'none', models: [] };
-  }
-}

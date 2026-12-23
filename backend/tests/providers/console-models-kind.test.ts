@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'bun:test';
-import fs from 'node:fs';
-import path from 'node:path';
 import Fastify from 'fastify';
 import { registerConsoleRoutes } from '../../src/routes/console.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
@@ -33,7 +31,7 @@ describe('/api/admin/opencode/models exposes and filters by type', () => {
       },
     } as never);
 
-    // Seed the catalog AGGREGATE (where kind lives). `opencode` is the builtin
+    // Seed the catalog AGGREGATE (where kind lives). `models-dev` is the builtin
     // baseline source id — model ENTRIES are only created by it.
     const fake = normalizeModelsDev({
       kindprov: {
@@ -48,7 +46,7 @@ describe('/api/admin/opencode/models exposes and filters by type', () => {
       },
     });
     (catalogRepository as never as { applyRemote: Function }).applyRemote(
-      { id: 'opencode', type: 'provider-catalog', url: 'https://x', enabled: true, priority: 1 },
+      { id: 'models-dev', type: 'provider-catalog', url: 'https://x', enabled: true, priority: 1 },
       { providers: fake },
       'network',
       Date.now(),

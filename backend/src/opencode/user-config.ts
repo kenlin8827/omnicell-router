@@ -507,6 +507,12 @@ export function buildV2ProviderNode(def: ProviderDefInput): { node?: Record<stri
   const protocols = normalizeProtocols(
     normalizeProtocols(def.protocols).map((p) => currentPackageFor(p)),
   );
+  // An empty set is NEVER written as `protocols: []`. The client copy renders its
+  // `package` from this list (`credentials/def-materialize.ts`), and a provider
+  // node with no package is a node the opencode client cannot load, so both the
+  // undeclared input (`undefined`) and a cleared editor (`[]`) materialize the
+  // default wire — which is exactly what an undeclared provider routes on, and is
+  // what "the operator cleared every chip" means downstream.
   node.protocols = protocols.length > 0 ? protocols : [...DEFAULT_PROTOCOLS];
   if (def.canonical) node.canonical = def.canonical;
   if (envNames.size > 0) node.env = [...envNames];

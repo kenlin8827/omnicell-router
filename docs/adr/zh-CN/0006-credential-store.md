@@ -208,3 +208,16 @@ defs 文件的 key 槽此前处于半死状态：控制台 CREATE 路由早已�
 - **控制台。** 表单的内联开关与其提示文案移除；key 字段写明新契约：字面量 → 凭据库，`{env:VAR}` → 环境变量引用。provider 卡片的「内联」徽标改为「文件内 Key」——表示 key 槽在 defs 文件而非凭据库。
 
 测试：`user-config-opencode-v2-write`（字面量拒绝、opt-in 已废、透传携带）、`user-config`（env 引用落地）、`credentials-console-routes`（create：字面量入 store 且忽略残留标志；`{env:VAR}` 落 env 引用且不写 store；update：key 入 store）。
+
+## 修订 —— 自定义 provider 创建必须带上「可路由」与「可见」这两项事实（2026-12-23）
+
+症状：控制台「新增自定义 Provider」回答 ✓，随后该 provider 哪里都不出现。没有凭据的 defs 节点会被 boot 以 `no_credential` 排除（`providers/boot-direct.ts`），控制台也没有它的行：已连接页列出的是「有凭据」的 provider（`auth.connected`），而连接目录刻意丢弃纯 defs 文件行——它是发现面，不是运维自配中转的镜像。于是一次无 Key 的创建产下了一条既不路由、也不显示、更无法在 UI 里删除的记录。
+
+决定：在拥有该判定的层面于准入处拒绝。
+
+- `POST /api/admin/opencode/providers` 要求非空 `baseURL` 且有密钥材料（`400`，与 `connect` 路由已有的 `apiKey is required` 同形）。密钥材料指字面量（→ 绑定的凭据库）或整串 `{env:VAR}` 值（→ defs 的环境变量引用）——**也包括网关已经为该 id 持有的材料**：这道判定会去查绑定的凭据库，以及既有节点里已带的字面量，因为 boot 取的是 `inlineKey || storeCreds[0]?.key || resolved?.key`，而凭据在没有 `purgeAuth` 时不会随 defs 删除而消失。三处皆无才不创建，因此也不涉及回滚路径。只读请求体的判定会拒掉一个本来就能路由的 provider——比它自己引用的那条排除规则更严。
+- 唯一的例外就是 boot 已经在用的那个谓词（`pluginRunsCredentialless`）：当 PRIMARY 协议对应的 model-service 插件在 auth 方法里声明了 `none`，该 provider 无需 OCR 凭据即可路由，defs 本身就是连接。
+- 这个答案以数据抵达 UI，绝不再建一份前端清单：`providers/vocabulary.ts` 的行带上 `credentialless`，来源是既有的插件宿主提交点——`claimPluginWires(wires, loginlessWires)`。第二个参数在同一次调用里整体替换，并且会按第一个参数过滤，所以 login-less 视图不可能描述出与已声明线路不同的注册表。
+- 控制台：Key 字段标记为必填，并按同一规则在本地拦下创建——两个轴都算（PRIMARY 协议要不要密钥、该 id 是否已持有凭据）：绝不发出服务器必拒的请求，也绝不在服务器会接受处设卡。提示只说当前成立的那个理由，所以 login-less 文案与「已绑定凭据」文案是两条串，不是一条。
+
+测试：`providers/vocabulary`（标志随声明落地、不在已声明集合内的 login-less 线路一并丢弃、core 行为 false）、`providers/provider-def-opencode-v2-write-routes`（无 Key 创建被拒且不落节点、缺 `baseURL` 被拒、login-less 协议创建放行、绑定库里已有该 id 的凭据时创建放行）、`opencode/provider-logos`（夹具带上 Key）、`frontend/src/pages/ProvidersPage.test.tsx`（无 Key 创建在发请求前被拦下；`credentialless` 词表行会解除该要求；该 id 已绑定凭据同样解除）。

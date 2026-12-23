@@ -3,7 +3,7 @@
  * SINGLE SOURCE of config field comments; they are never written into
  * config.yaml (zero-comment disk contract, ADR-0016) — the console renders
  * them dynamically in the operator's language. Parity with comments-en.ts
- * is asserted in backend/tests/comments-lang.test.ts.
+ * is asserted in backend/tests/config/comments-lang.test.ts.
  */
 export type CommentLang = 'zh-CN' | 'en';
 
@@ -213,7 +213,7 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'sessionSnapshots.maxTotalMB': '目录总量上限（默认 1024 MB）：超限时先删最旧的会话',
   'sessionSnapshots.maxTurnMB': '单次请求上限（默认 8 MB）：超过即放弃该条记录并把会话标记为不完整——静默丢了一条工具结果或一段 system 的交接比没有交接更糟，因此导出会拒绝而不是交出坏转录',
   catalog: '目录数据源：远程 catalog 源定义与本地锚定（控制台 /catalog 页可视化编辑，改后即时生效）',
-  'catalog.syncIntervalMs': '目录自动同步周期（毫秒，默认 86400000 = 24h）',
+  'catalog.syncIntervalMs': '目录自动同步周期（毫秒，默认 86400000 = 24h；控制台下限 60000）。同时也是各源缓存的新鲜期，周期越长越久地复用已缓存负载。某次同步若有源落在陈旧缓存或空数据，将在 15 分钟后重试，而不是等一整个周期；catalog/ocr.json 只在某个源的内容真正变化时才重建。控制台修改即时生效，手工编辑配置需重启',
   'catalog.lockedModels': '本地锚定的模型 id 列表：这些模型的本地定义值（含 0 价）不被任何远程源覆盖',
   'catalog.autoPullModels': '自动拉取总开关：每个同步周期为自定义服务商拉取模型清单（live /v1/models 优先，只新增不覆盖；默认 true）。注意：按服务商需在 catalog.autoPullPatterns 中声明才会真正拉取',
   'catalog.autoPullPatterns': '按服务商的自动拉取白名单：仅声明的服务商才会被定时拉取，且只拉取匹配 glob 的模型 id（逗号分隔多模式，如 zhipu/glm-*）；未声明的服务商完全不自动拉取，控制台手动拉取不受影响。热生效',

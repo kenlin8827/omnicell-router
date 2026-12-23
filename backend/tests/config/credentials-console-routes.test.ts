@@ -1503,7 +1503,7 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
     seedOcr(p, { anthropic: [{ id: 'c-live', key: 'sk-tk-live' }] });
     bindStore(p);
     catalogRecs = [
-      { id: 'anthropic', name: 'Anthropic', custom: false, connected: true, models: [{ id: 'claude-x', name: 'Claude X', source: 'opencode' }] },
+      { id: 'anthropic', name: 'Anthropic', custom: false, connected: true, models: [{ id: 'claude-x', name: 'Claude X', source: 'models-dev' }] },
     ];
     const modelRows = async () =>
       (await app.inject({ method: 'GET', url: '/api/admin/opencode/models?provider=anthropic' }))
@@ -1986,7 +1986,7 @@ describe('GET .../opencode/catalog — plugin preset webLogin forwarding', () =>
   };
 
   it('forwards webLogin onto an existing catalog-covered row', async () => {
-    catalogRecs = [catalogRow('workbuddy', ['opencode'])];
+    catalogRecs = [catalogRow('workbuddy', ['models-dev'])];
     presetEntries = [preset('workbuddy', true)];
     const row = (await catalogRows()).find((p) => p.id === 'workbuddy');
     expect(row?.webLogin).toBe(true);
@@ -2000,14 +2000,14 @@ describe('GET .../opencode/catalog — plugin preset webLogin forwarding', () =>
   });
 
   it('keeps webLogin false/absent for presets without the capability', async () => {
-    catalogRecs = [catalogRow('plain', ['opencode'])];
+    catalogRecs = [catalogRow('plain', ['models-dev'])];
     presetEntries = [preset('plain', false)];
     const row = (await catalogRows()).find((p) => p.id === 'plain');
     expect(row?.webLogin ?? false).toBe(false);
   });
 
   it('forwards authTypes onto the wire row on every merge path (console default = first entry)', async () => {
-    catalogRecs = [catalogRow('workbuddy', ['opencode'])];
+    catalogRecs = [catalogRow('workbuddy', ['models-dev'])];
     presetEntries = [preset('workbuddy', true, ['webLogin', 'key'])];
     const covered = (await catalogRows()).find((p) => p.id === 'workbuddy');
     expect(covered?.authTypes).toEqual(['webLogin', 'key']);

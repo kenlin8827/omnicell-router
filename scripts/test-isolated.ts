@@ -181,8 +181,16 @@ function sandboxEnvFor(tag: string): Record<string, string | undefined> {
   // XDG overrides still work — this is only the default).
   const xdgConfig = path.join(dir, 'xdg-config');
   const xdgData = path.join(dir, 'xdg-data');
+  // The catalog's per-source disk cache is XDG_CACHE_HOME-relative
+  // (opencode/catalog/cache.ts), NOT OCR_HOME-relative — production keeps one
+  // cache across envs by design. Unpinned, every suite that boots the repository
+  // shares the OPERATOR's `~/.cache/omnicell-router/catalog/*.json`: a loopback
+  // mock source then reads whichever payload was cached last instead of its own
+  // fixture, and a suite writes test payloads into the live cache.
+  const xdgCache = path.join(dir, 'xdg-cache');
   fs.mkdirSync(xdgConfig, { recursive: true });
   fs.mkdirSync(xdgData, { recursive: true });
+  fs.mkdirSync(xdgCache, { recursive: true });
   // OpenClaw resolves its config/state from the vendor's own env vars (the host adapter and the
   // takeover client share `cli/paths.ts`), so both are pinned into the per-file sandbox — a test
   // must never read or rewrite the operator's `~/.openclaw`.
@@ -224,6 +232,7 @@ function sandboxEnvFor(tag: string): Record<string, string | undefined> {
     OCR_BUNDLED_PLUGIN_SRC: bundledSrc,
     XDG_CONFIG_HOME: xdgConfig,
     XDG_DATA_HOME: xdgData,
+    XDG_CACHE_HOME: xdgCache,
     OPENCLAW_STATE_DIR: openclawState,
     OPENCLAW_CONFIG_PATH: path.join(openclawState, 'openclaw.json'),
     TMP: tmpDir,

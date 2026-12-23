@@ -97,6 +97,31 @@ describe('plugin-owned protocols are registry-driven', () => {
     }
   });
 
+  // The key rule for the custom-provider form is served on these same rows: a
+  // wire whose plugin declares a login-less method takes no key, everything else
+  // does (the boot pool excludes a credential-less provider as `no_credential`).
+  test('the login-less half rides the same claim and never covers a core wire', () => {
+    claimPluginWires(['acme-vendor', 'acme-loginless'], ['acme-loginless']);
+    try {
+      const rows = protocolVocabulary();
+      expect(rows.find((e) => e.alias === 'acme-vendor')?.credentialless).toBe(false);
+      expect(rows.find((e) => e.alias === 'acme-loginless')?.credentialless).toBe(true);
+      expect(rows.find((e) => e.alias === 'openai-chat')?.credentialless).toBe(false);
+    } finally {
+      claimPluginWires([]);
+    }
+  });
+
+  test('a login-less wire outside the claimed set is dropped with it', () => {
+    claimPluginWires(['acme-vendor'], ['acme-loginless']);
+    try {
+      expect(protocolVocabulary().find((e) => e.alias === 'acme-loginless')).toBeUndefined();
+      expect(protocolVocabulary().find((e) => e.alias === 'acme-vendor')?.credentialless).toBe(false);
+    } finally {
+      claimPluginWires([]);
+    }
+  });
+
   test('an uninstalled plugin wire is NOT offered — no executor, no suggestion', () => {
     claimPluginWires([]);
     expect(protocolVocabulary().find((e) => e.alias === 'acme-vendor')).toBeUndefined();

@@ -11,8 +11,16 @@
 
 import type { ReasoningEffort } from '../../types/router.js';
 
+/**
+ * The tags a record can carry. Deliberately WITHOUT the retired baseline spellings
+ * (`'builtin'`, `'opencode'`): those exist only inside old on-disk payloads and are
+ * lifted to `'models-dev'` where a payload is read (`sources/registry.ts`
+ * `liftRetiredSourceTags`), so no consumer has to branch on a dead name. The id is also
+ * open-ended in practice — a source row the OPERATOR names is stamped verbatim
+ * (`repository.ts:875` casts `def.id`), which is why every consumer of this type must
+ * treat an unlisted tag as "a user row", never as the baseline.
+ */
 export type CatalogSourceId =
-  | 'opencode'
   | 'models-dev'
   | 'openrouter'
   | 'openai-compatible'

@@ -45,6 +45,8 @@ export interface PullResult {
 /** Bound for model-list pagination — a broken upstream must never loop. */
 const MAX_MODEL_LIST_PAGES = 10;
 const MODEL_LIST_PAGE_SIZE = '1000';
+/** The ONE live list request's transport ceiling. */
+const LIVE_PULL_TIMEOUT_MS = 15000;
 
 interface LiveModelListResult {
   ok: boolean;
@@ -78,6 +80,8 @@ function liveModelsUrl(wire: string, baseURL: string): string {
 
 /** The credential carrier each wire actually accepts — NOT Bearer for all. */
 function liveAuthHeaders(wire: string, key: string): Record<string, string> {
+  // No empty-key branch: both callers (`pullLiveModels`, the auto-pull sweep) refuse the
+  // dial before reaching here, so a keyless ask has no path to this function.
   if (wire === 'anthropic-messages') return { 'x-api-key': key, 'anthropic-version': '2023-06-01' };
   if (wire === 'google-gemini') return { 'x-goog-api-key': key };
   return { Authorization: `Bearer ${key}` };
@@ -147,7 +151,7 @@ async function fetchLiveModelList(opts: {
     try {
       res = await proxiedFetch(
         pageUrl,
-        { headers, redirect: 'manual', signal: AbortSignal.timeout(15000) },
+        { headers, redirect: 'manual', signal: AbortSignal.timeout(LIVE_PULL_TIMEOUT_MS) },
         { provider: opts.providerId }
       );
     } catch (err: any) {
@@ -369,7 +373,7 @@ function infoScore(m: CatalogModel): number {
 
 /**
  * Enrich freshly pulled models from the aggregated catalog (fill-missing-only):
- * bare /v1/models lists carry just ids, while the catalog (models.opencode.ai,
+ * bare /v1/models lists carry just ids, while the catalog (models.dev,
  * OpenRouter, …) holds authoritative pricing/limits/modalities for the same
  * ids. Matching is by bare id (last '/' segment), excluding the provider's own
  * entries; among duplicates the info-richest record wins. Values already
@@ -620,7 +624,8 @@ export async function autoPullProviderModels(): Promise<AutoPullEntry[]> {
 
 /**
  * True when the provider exists in the aggregated catalog AND is not custom —
- * i.e. its sources include a first-party catalog (opencode / models-dev).
+ * i.e. its sources include the first-party provider catalog (`BUILTIN_SOURCE_ID`;
+ * retired spellings are lifted before aggregation, so this never names a dead id).
  * Builtin providers get CATALOG-FIRST pulls: the live /v1/models list of a
  * first-party upstream is bare (ids + display names only), while the catalog
  * carries the curated pricing/limits/modalities the router and console rely on.

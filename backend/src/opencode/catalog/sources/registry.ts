@@ -1,7 +1,13 @@
-import { DEFAULT_CATALOG_SOURCES, type CatalogSourceConfig, type SourceMapConfig } from '../../../config/types.js';
+import {
+  BASELINE_CATALOG_SOURCE,
+  BUILTIN_SOURCE_ID,
+  DEFAULT_CATALOG_SOURCES,
+  type CatalogSourceConfig,
+  type SourceMapConfig,
+} from '../../../config/types.js';
 import { normalizeModelsDev } from './models-dev.js';
 import { normalizeOpenRouter } from './openrouter.js';
-import type { CatalogModel, CatalogProviderRecord, CatalogCost, CatalogLimit, CatalogModalities } from '../types.js';
+import type { CatalogModel, CatalogProviderRecord, CatalogSourceId, CatalogCost, CatalogLimit, CatalogModalities } from '../types.js';
 
 /**
  * Normalizer registry — the extension point for catalog sources.
@@ -131,19 +137,115 @@ export function isKnownSourceType(type: string): type is CatalogSourceConfig['ty
 }
 
 /**
+ * Baseline spellings that older releases PERSISTED into `catalog.sources`. Read-only
+ * input aliases, the same doctrine as `providers/protocol.ts:canonicalProtocol`: the
+ * row is repointed where it is read, no write path emits these spellings again, and no
+ * config migration or dual-file state read is added. Matching is VERBATIM on id AND url
+ * AND type — a row the operator re-pointed at their own mirror keeps its own id.
+ *   - `builtin`    — the baseline before the 2026-10-09 restructure
+ *   - `opencode`   — the baseline from 2026-10-09 until models.dev was restored as origin
+ */
+export const RETIRED_BASELINE_ROWS: ReadonlyArray<Pick<CatalogSourceConfig, 'id' | 'type' | 'url'>> = [
+  { id: 'builtin', type: 'provider-catalog', url: 'https://models.dev/api.json' },
+  { id: 'opencode', type: 'provider-catalog', url: 'https://models.opencode.ai/api.json' },
+];
+
+/** The exact shape of a retired default row (id + type + url, all verbatim). */
+export function isRetiredBaselineRow(row: Pick<CatalogSourceConfig, 'id' | 'type' | 'url'>): boolean {
+  return RETIRED_BASELINE_ROWS.some((r) => r.id === row.id && r.type === row.type && r.url === row.url);
+}
+
+/**
+ * Lift the RETIRED baseline spellings a payload can carry onto the canonical tag. The
+ * ids come from `RETIRED_BASELINE_ROWS`, so one list owns both axes (config row and
+ * provenance tag) and a future rename lands in exactly one place.
+ *
+ * Why this is not defensive: a per-source cache is keyed by the RESOLVED row id, so the
+ * file the `opencode` baseline wrote (`catalog/opencode.json`) is never read again — but
+ * the one-shot replay in `repository.ts:syncRemote` DOES read `catalog-v2-builtin`, the
+ * flat name from before the restructure, and that payload is stamped `sources: ['builtin']`
+ * / `source: 'builtin'`. Unlifted, those records read as UNCOVERED: the whole baseline
+ * catalog gets badged CUSTOM and `isBuiltinCatalogProvider` sends every builtin provider
+ * down the LIVE-first pull instead of the catalog-first one, for as long as the replayed
+ * payload stays inside the freshness window. Lifting at the read boundary (never per
+ * consumer) is the same doctrine as `providers/protocol.ts:canonicalProtocol`.
+ */
+export function canonicalSourceTag(tag: CatalogSourceId): CatalogSourceId {
+  return RETIRED_BASELINE_ROWS.some((r) => r.id === tag) ? BUILTIN_SOURCE_ID : tag;
+}
+
+/**
+ * Every source tag in one parsed payload, retired spellings lifted. A payload that is
+ * already canonical (every fetch made by a current build) is returned BY IDENTITY, so the
+ * repository's content digest and record identity are untouched on the common path — the
+ * baseline books hundreds of providers, and rewriting them per pass to change nothing
+ * would re-aggregate the whole catalog and rewrite a multi-MB store.
+ */
+export function liftRetiredSourceTags(parsed: ParsedSource): ParsedSource {
+  const retired = (tag: CatalogSourceId | undefined): boolean => tag !== undefined && tag !== BUILTIN_SOURCE_ID
+    && RETIRED_BASELINE_ROWS.some((r) => r.id === tag);
+  const liftModels = (models?: CatalogModel[]): CatalogModel[] | undefined =>
+    models?.map((m) => (m && retired(m.source) ? { ...m, source: BUILTIN_SOURCE_ID } : m));
+  const needsLift = parsed.providers?.some((p) => p && (p.sources?.some(retired) || p.models?.some((m) => retired(m?.source))))
+    || parsed.models?.some((m) => retired(m?.source));
+  if (!needsLift) return parsed;
+  return {
+    ...parsed,
+    providers: parsed.providers?.map((p) => (p
+      // `?? p.models` keeps the field's own presence: a record without a model list stays
+      // without one, rather than gaining an `undefined` where the type requires an array.
+      ? { ...p, sources: p.sources?.map(canonicalSourceTag) ?? p.sources, models: liftModels(p.models) ?? p.models }
+      : p)),
+    models: liftModels(parsed.models),
+  };
+}
+
+/**
  * Configured sources, falling back to built-in defaults. DISABLED entries are
  * retained (enabled=false) so the console can list and re-enable them; callers
  * that only want active sources must filter on `enabled` themselves.
+ *
+ * The mandatory baseline is enforced HERE, not only by the console mutation
+ * locks: only the baseline source seeds model ENTRIES (repository step 2), so a
+ * hand-edited `catalog.sources` that dropped its row — or one still carrying a
+ * retired baseline id — would otherwise aggregate providers with zero models.
+ * A persisted retired-default row becomes the baseline when no canonical row is
+ * configured; with the canonical row present it is DROPPED (it is the same
+ * payload that row fetches, so keeping it — even disabled — is a dead row in the
+ * console); a missing row is appended from `BASELINE_CATALOG_SOURCE`; a
+ * present-but-disabled one is forced back on. A user row that keeps the baseline
+ * id is honored verbatim (its own url/priority win).
  */
 export function resolveSources(cfg?: CatalogSourceConfig[]): RemoteSourceDef[] {
-  const list = cfg && cfg.length > 0 ? cfg : DEFAULT_CATALOG_SOURCES;
+  // Drop unusable rows BEFORE the baseline is looked for. The order is the whole
+  // guarantee: a hand-edited row that keeps the baseline id but blanks `url` (or
+  // `type`) can never be dialed, so if it were allowed to satisfy the id check
+  // below, injection would be skipped and the row would then be filtered away —
+  // resolving to ZERO baseline sources, i.e. providers aggregated with no models.
+  const configured = (cfg && cfg.length > 0 ? cfg : DEFAULT_CATALOG_SOURCES).filter(
+    (s) => Boolean(s.id && s.type && s.url)
+  );
+  // The FIRST row owning the baseline role wins: a retired row becomes the
+  // baseline (new id + url, its own priority kept); any later retired row — or
+  // any retired row when the canonical one is already configured — is dropped,
+  // never a second catalog re-downloading the same payload and never two rows
+  // sharing the baseline id.
+  let baselineClaimed = configured.some((s) => s.id === BUILTIN_SOURCE_ID);
+  const rows = configured
+    .map((s) => {
+      if (!isRetiredBaselineRow(s)) return s;
+      if (baselineClaimed) return null;
+      baselineClaimed = true;
+      return { ...s, id: BUILTIN_SOURCE_ID, url: BASELINE_CATALOG_SOURCE.url };
+    })
+    .filter((s): s is CatalogSourceConfig => s !== null);
+  const list = rows.some((s) => s.id === BUILTIN_SOURCE_ID) ? rows : [...rows, BASELINE_CATALOG_SOURCE];
   return list
-    .filter((s) => s.id && s.type && s.url)
     .map((s) => ({
       id: s.id,
       type: s.type,
       url: s.url,
-      enabled: s.enabled !== false,
+      enabled: s.id === BUILTIN_SOURCE_ID ? true : s.enabled !== false,
       priority: typeof s.priority === 'number' ? s.priority : 50,
       map: s.map,
     }))

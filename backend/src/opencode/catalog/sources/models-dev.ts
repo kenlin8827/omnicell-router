@@ -1,17 +1,18 @@
-import { writeCacheFile, readCacheFile } from '../cache.js';
-import { CATALOG_USER_AGENT } from '../constants.js';
+import { BUILTIN_SOURCE_ID } from '../../../config/types.js';
 import { protocolIdFromNpm } from '../../provider-package.js';
-import type { CatalogModel, CatalogProviderRecord, CatalogSourceState } from '../types.js';
-import { directFetch } from '../../../utils/proxy.js';
+import type { CatalogModel, CatalogProviderRecord } from '../types.js';
 
 /**
- * models.dev source — the same catalog OpenCode uses for `opencode auth login`.
+ * The `provider-catalog` normalizer — models.dev, the canonical catalog the
+ * OpenCode client reads. Its byte-identical models.opencode.ai mirror is the SAME
+ * payload through the client project's own hostname, so it is not a configured
+ * source (`catalog.sources[]` may name any host of this shape under its own id).
  * Pricing arrives already in USD/1M tokens. Logos are static assets keyed by provider id.
  */
 
-const MODELS_DEV_URL = 'https://models.dev/api.json';
-const CACHE_NAME = 'catalog-models-dev';
-
+/** Logos are static assets on the origin host, keyed by provider id. (The former
+ *  `syncModelsDev` fetcher was deleted: `repository.ts:syncRemote` is the ONE dialer for
+ *  every configured source, so a second network+cache path here could only drift from it.) */
 export function modelsDevLogoUrl(providerId: string): string {
   return `https://models.dev/logos/${providerId}.svg`;
 }
@@ -73,7 +74,10 @@ export function normalizeModelsDev(raw: Record<string, any>): CatalogProviderRec
           modalities: m.modalities && typeof m.modalities === 'object' ? m.modalities : undefined,
           cost: m.cost && typeof m.cost === 'object' ? m.cost : undefined,
           limit: m.limit && typeof m.limit === 'object' ? m.limit : undefined,
-          source: 'opencode',
+          // Class tag for curated provider-catalog coverage (the models.dev
+          // schema family), NOT a hostname: `isCustomProvider` keys on it, and
+          // the aggregation adds the fetching source's own `def.id` on top.
+          source: BUILTIN_SOURCE_ID,
         });
       }
     }
@@ -88,7 +92,7 @@ export function normalizeModelsDev(raw: Record<string, any>): CatalogProviderRec
       env: Array.isArray(entry.env) ? entry.env : undefined,
       custom: false,
       connected: false,
-      sources: ['opencode'],
+      sources: [BUILTIN_SOURCE_ID],
       models,
     });
   }
@@ -98,9 +102,11 @@ export function normalizeModelsDev(raw: Record<string, any>): CatalogProviderRec
 }
 
 /** External npm / raw protocol strings become OCR `protocols: string[]`.
- *  Idempotent on already-canonical ids. Cache replays call this too, including
- *  caches a pre-protocols build wrote in the retired singular `npm` slot. */
-export function withProtocolIds(providers: CatalogProviderRecord[]): CatalogProviderRecord[] {
+ *  Runs at the END of `normalizeModelsDev`, i.e. at the parse boundary, BEFORE the records
+ *  are cached — so what `repository.ts:syncRemote` replays from `catalog/<id>.json` is
+ *  already canonical and the replay path needs no second translation. Idempotent on
+ *  canonical ids, so re-normalizing a payload never loses a declaration. */
+function withProtocolIds(providers: CatalogProviderRecord[]): CatalogProviderRecord[] {
   return providers.map((p) => {
     const legacyProvider = p as CatalogProviderRecord & { npm?: unknown };
     const rawProvider = p.protocols ?? (typeof legacyProvider.npm === 'string' ? [legacyProvider.npm] : []);
@@ -124,38 +130,3 @@ export function withProtocolIds(providers: CatalogProviderRecord[]): CatalogProv
   });
 }
 
-/**
- * Sync models.dev: network → 24h cache → stale-on-error.
- * Returns the payload plus where it came from.
- */
-export async function syncModelsDev(
-  force = false,
-  opts: { url?: string; cacheName?: string } = {}
-): Promise<{ origin: 'network' | 'cache' | 'stale' | 'none'; providers: CatalogProviderRecord[] }> {
-  const url = opts.url || MODELS_DEV_URL;
-  const cacheName = opts.cacheName || CACHE_NAME;
-  const cached = readCacheFile<CatalogProviderRecord[]>(cacheName);
-  const fresh = cached && Date.now() - cached.fetchedAt < 24 * 3600 * 1000;
-
-  if (!force && fresh && cached) {
-    return { origin: 'cache', providers: withProtocolIds(cached.data) };
-  }
-
-  try {
-    const res = await directFetch(url, {
-      signal: AbortSignal.timeout(10000),
-      headers: { 'User-Agent': CATALOG_USER_AGENT },
-    });
-    if (!res.ok) throw new Error(`models.dev HTTP ${res.status}`);
-    const providers = normalizeModelsDev((await res.json()) as Record<string, any>);
-    if (providers.length > 0) writeCacheFile(cacheName, providers);
-    return { origin: providers.length > 0 ? 'network' : 'none', providers };
-  } catch {
-    if (cached) return { origin: 'stale', providers: withProtocolIds(cached.data) };
-    return { origin: 'none', providers: [] };
-  }
-}
-
-export function readModelsDevCache(cacheName: string = CACHE_NAME): CatalogSourceState<CatalogProviderRecord[]> | null {
-  return readCacheFile<CatalogProviderRecord[]>(cacheName);
-}

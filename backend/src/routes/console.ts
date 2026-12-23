@@ -12,6 +12,7 @@ import { refreshDirectPool } from '../providers/boot-direct.js';
 import { TIER_PURPOSE, VIRTUAL_CONTEXT_WINDOWS, findMemberCatalogRecords } from '../providers/virtual-meta.js';
 import { getProviderTakedownStore } from '../providers/provider-takedown.js';
 import { protocolVocabulary } from '../providers/vocabulary.js';
+import { normalizeProtocols, primaryProtocol } from '../providers/protocols-field.js';
 import { pluginPackageZip, pluginProviderOrigins, getPluginConfig } from '../plugins/host.js';
 import { operatorEgressChoice, PLUGIN_EGRESS_CONFIG_KEY } from '../plugins/manifest.js';
 import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '../plugins/types.js';
@@ -73,7 +74,7 @@ import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/type
 import { CLI_LOGIN_QUOTA_PREFIX, providerMayUseLocalLogin, providerUsesCliLogin } from '../quota/cli-login.js';
 import type { CatalogModel } from '../opencode/catalog/types.js';
 import { resolveComboHints } from '../opencode/catalog/combo-hints.js';
-import { catalogRepository } from '../opencode/catalog/repository.js';
+import { catalogRepository, isCustomProvider } from '../opencode/catalog/repository.js';
 import type { CircuitBreakerManager } from '../resilience/index.js';
 import { CLASSIFIER_TAXONOMY } from '../resilience/index.js';
 import type { TraceTracker } from '../trace/tracker.js';
@@ -3287,8 +3288,10 @@ export function registerConsoleRoutes(
   // 6b-2. Catalog source management — view/add/remove/toggle/refresh the remote
   // catalog sources (config.catalog.sources). Mutations apply to the live
   // CatalogRepository immediately (no gateway restart) and are persisted to
-  // config.yaml so they survive restarts. The 'opencode' baseline source is
-  // mandatory: the repository rejects its removal/disabling with 403.
+  // config.yaml so they survive restarts. The 'models-dev' baseline source is
+  // mandatory: the repository rejects its removal/disabling with 403, and a row
+  // reproducing a RETIRED baseline shape is refused too (sources/registry.ts
+  // drops that alias, so accepting it would persist a source that vanishes).
   const persistCatalogSources = async () => {
     const { catalogRepository } = await import('../opencode/catalog/repository.js');
     const current = loadConfig().catalog ?? {};
@@ -3314,6 +3317,9 @@ export function registerConsoleRoutes(
     return {
       status: 'ok',
       syncIntervalMs: catalogRepository.syncInterval,
+      // The ladder is per-pass (a degraded run comes back in the retry window), so the
+      // console cannot derive this from the period — the repository reports it.
+      nextSyncAt: catalogRepository.nextSyncAt,
       sources: catalogRepository.sourceStates(),
     };
   };
@@ -4007,22 +4013,79 @@ export function registerConsoleRoutes(
       const rawKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
       const envRefKey = isEnvVarKeyRef(rawKey) ? rawKey : undefined;
       const keyToStore = rawKey !== '' && envRefKey === undefined;
-      // An id covered by the remote catalog (opencode / models-dev) may NOT be
-      // redefined as a custom provider — it would shadow the catalog entry.
-      // Connect it with credentials through the bound store instead, no definition needed.
-      const { catalogRepository } = await import('../opencode/catalog/repository.js');
+      // An id covered by a provider catalog may NOT be redefined as a custom
+      // provider — it would shadow the catalog entry. Connect it with credentials
+      // through the bound store instead, no definition needed. The rule is the ONE
+      // predicate the custom badge uses (repository.ts), so a row can never be
+      // badged non-custom here and refused there.
       const covered = await catalogRepository.getProvider(id);
-      if (covered && covered.sources.some((s) => s === 'opencode' || s === 'models-dev')) {
+      if (covered && !isCustomProvider(covered)) {
         return reply.status(409).send({
           success: false,
           error: `'${id}' is covered by the built-in catalog — connect it with credentials instead of redefining it`,
         });
       }
+      // A defs node needs the two facts that make it ROUTABLE and VISIBLE. Without
+      // a baseURL the boot pool excludes it ('baseURL undetermined'); without key
+      // material it is excluded as `no_credential` (providers/boot-direct.ts) AND
+      // invisible: the Connected tab lists providers with a credential, and the
+      // connect catalog drops pure defs-file rows — so the operator got a success
+      // reply for a record that routes nothing and has no row to fix or delete.
+      // Refuse up front instead. The ONE exception is a wire whose model-service
+      // plugin declares a login-less method (`none` in its authTypes): there the
+      // def IS the connection, exactly as boot treats it.
+      if (!String(body.baseURL ?? '').trim()) {
+        return reply.status(400).send({ success: false, error: 'baseURL is required' });
+      }
       const { getCredentialStore } = await import('../opencode/credentials/index.js');
       const store = await getCredentialStore();
       // Captured BEFORE the def write — decides whether a failed key push may roll
-      // the node back (only a node this request created).
-      const existedBefore = getProviderNodeById(id) !== undefined;
+      // the node back (only a node this request created), and whether a node already
+      // carries key material the request body does not repeat.
+      const existingNode = getProviderNodeById(id);
+      const existedBefore = existingNode !== undefined;
+      if (rawKey === '') {
+        // The question is the PRIMARY wire's (boot-direct resolves exactly that
+        // one), and the vocabulary table is the single owner of the answer —
+        // the same rows the console dropdown renders.
+        const primary = primaryProtocol(normalizeProtocols(body.protocols));
+        const loginless = protocolVocabulary().some((e) => e.alias === primary && e.credentialless);
+        // Boot consults more than this request: the bound store and any literal the
+        // existing node carries are key material too (`providers/boot-direct.ts`
+        // `inlineKey || storeCreds[0]?.key || resolved?.key`), and a credential SURVIVES
+        // a def delete without `purgeAuth` — the bind sweep re-creates that node, so
+        // credential truth outranks the def here as well. Refusing a record the pool
+        // would route makes this guard stricter than the exclusion it documents.
+        // `options.apiKey` is the axis boot reads (`boot-direct.ts` expands
+        // `def?.options?.apiKey`) and the one `normalizeProviderDef` owns: it copies a
+        // `settings.apiKey` across AND synthesizes `{env:VAR}` from the def's `env` list,
+        // so reading `settings` here would miss an env-referenced provider that routes
+        // fine and refuse its key-less upsert. An UNSET variable expands to `''`, which
+        // keeps the refusal exactly aligned with boot's `no_credential` exclusion.
+        const carried = typeof existingNode?.options?.apiKey === 'string'
+          ? expandEnvTemplate(existingNode.options.apiKey)
+          : '';
+        if (!loginless && !carried && !store.resolveKey(id)?.key) {
+          return reply.status(400).send({
+            success: false,
+            error:
+              'apiKey is required — a provider with no credential cannot route (it is excluded as no_credential) and never appears in the console. Provide a key, or a full {env:VAR} reference.',
+          });
+        }
+      }
+      // A key-less edit must not ERASE key material the node already carries:
+      // `upsertProviderDef` replaces the whole node, so an env-referenced provider saved
+      // from the console without retyping anything would come back unroutable (`no_credential`)
+      // — a silent break of a working provider, which the guard above exists to prevent.
+      // The carry is scoped to a body that says NOTHING about keys: `env: []` or an inline
+      // `options.apiKey` is an explicit statement and clears the axis, exactly as
+      // `protocols: []` clears the protocol axis. `buildV2ProviderNode` translates a
+      // `{env:X}` value back into `env:["X"]` and keeps a pre-abolition literal in settings.
+      const keyUnstated = rawKey === '' && body.env === undefined
+        && (body.options as Record<string, unknown> | undefined)?.apiKey === undefined;
+      const carriedKey = keyUnstated && typeof existingNode?.options?.apiKey === 'string'
+        ? existingNode.options.apiKey
+        : undefined;
       // A literal key is NEVER written into a file by
       // the def helper — it goes to the bound store, and upsertProviderDef is fed no
       // apiKey at all (an env reference value is the one exception: it
@@ -4042,12 +4105,12 @@ export function registerConsoleRoutes(
         name: body.name,
         protocols: body.protocols,
         baseURL: body.baseURL,
-        apiKey: envRefKey,
+        apiKey: envRefKey ?? carriedKey,
         headers: body.headers,
         models: body.models,
         options: body.options,
         // opencode-v2-only passthrough slots (ignored on a legacy-resident node).
-        env: body.env,
+        env: body.env ?? (carriedKey ? existingNode?.env : undefined),
         canonical: body.canonical,
         body: body.body,
       });
@@ -4159,8 +4222,11 @@ export function registerConsoleRoutes(
       const result = upsertProviderDef({
         id,
         name: body.name ?? existing.name,
-        // An explicit [] (the editor cleared every protocol) is a real edit:
-        // upsertProviderDef falls back to the default set only for undefined.
+        // An explicit [] (the editor cleared every chip) IS a real edit: it must not
+        // fall back to `existing.protocols`, or the clear would be silently ignored.
+        // The writer turns an empty set into the default wire, which is what an
+        // undeclared provider resolves to anyway; only an ABSENT body key keeps the
+        // stored declaration.
         protocols: body.protocols ?? existing.protocols,
         baseURL: body.baseURL ?? existing.options?.baseURL,
         apiKey: envRefKey,
@@ -4546,6 +4612,77 @@ export function registerConsoleRoutes(
       } catch (err) {
         return reply.code(502).send({ success: false, error: err instanceof Error ? err.message : String(err) });
       }
+    },
+    /**
+     * Async protocol detection for the custom-provider form: ask each core wire's DIAL
+     * endpoint at an UNSAVED baseURL which protocols the host actually serves. Advisory
+     * by design — it writes nothing and never consults the credential store, so the
+     * S-03 refusal that `test` must apply (a stored key × a body URL) has no pairing
+     * to guard here: the only secret that can leave is the inline key the operator
+     * typed, going to the URL they typed. `assertAllowedUpstream` still gates the
+     * destination (metadata, link-local, self-loop, cleartext to a public host).
+     */
+    detectProtocols: async (req: FastifyRequest, reply: FastifyReply) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const readString = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+      const baseURL = readString(body.baseURL);
+      if (!baseURL) {
+        return reply.status(400).send({ success: false, reasonCode: 'no_base_url', error: 'baseURL is required' });
+      }
+      // Lazy like every handler in this object: the console route table is built at
+      // boot, and the pull/egress graph reaches config → quota → ingress-proxy, which
+      // a static import would drag into it (see the surface-registry cycle note).
+      let upstreamUrl: URL;
+      try {
+        const { assertAllowedUpstream } = await import('../utils/upstream-url-guard.js');
+        upstreamUrl = assertAllowedUpstream(baseURL, loadConfig().port);
+      } catch (err) {
+        const e = err as { reasonCode?: string; message?: string };
+        return reply.status(400).send({
+          success: false,
+          reasonCode: e.reasonCode || 'invalid_upstream_url',
+          error: e.message || 'baseURL is not an allowed upstream',
+        });
+      }
+      // Operator-declared headers ride the probe too (a relay's own key header is
+      // often the only thing that makes its list route answer). Bounded, string-only.
+      const headers: Record<string, string> = {};
+      const rawHeaders = body.headers;
+      if (rawHeaders && typeof rawHeaders === 'object' && !Array.isArray(rawHeaders)) {
+        let taken = 0;
+        for (const [k, v] of Object.entries(rawHeaders as Record<string, unknown>)) {
+          if (taken >= 32) break;
+          if (k.trim() && typeof v === 'string') {
+            headers[k] = v;
+            taken += 1;
+          }
+        }
+      }
+      const { probeProtocolPresence, protocolPresenceMap } = await import('../opencode/probe.js');
+      const started = Date.now();
+      const protocols = protocolPresenceMap(
+        await probeProtocolPresence({
+          baseURL,
+          apiKey: readString(body.apiKey),
+          headers,
+          provider: readString(body.providerId) || undefined,
+        }),
+      );
+      // The guard above PARSED this URL (and answered 400 when it could not), so the
+      // origin is already in hand — a second `new URL` with a catch for an error that
+      // cannot occur here would only hide that fact.
+      const origin = upstreamUrl.origin;
+      // One line per probe, verdicts only: no key, no path (a base URL can carry a
+      // token in its path), so the log stays safe to ship.
+      app.log.info(
+        {
+          origin,
+          protocols,
+          ms: Date.now() - started,
+        },
+        'protocol-detect',
+      );
+      return { status: 'ok', success: true, protocols };
     },
     /**
      * One-shot upstream connectivity probe behind the console "Test" buttons.
@@ -5774,6 +5911,7 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/opencode/providers/:id/web-login/poll`, withPoolSync(registry, ocHandlers.webLoginPoll));
     app.post(`${prefix}/opencode/providers/:id/web-login/submit`, withPoolSync(registry, ocHandlers.webLoginSubmit));
     app.post(`${prefix}/opencode/providers/:id/key`, withPoolSync(registry, ocHandlers.setKey));
+    app.post(`${prefix}/opencode/protocol-detect`, ocHandlers.detectProtocols);
     app.post(`${prefix}/opencode/providers/:id/test`, ocHandlers.test);
     app.delete(`${prefix}/opencode/providers/:id`, withPoolSync(registry, ocHandlers.remove));
     // Provider-level operator takedown: routing state, not a defs write — the
@@ -5861,7 +5999,7 @@ export function registerConsoleRoutes(
       return { status: 'ok', success: true, logo: providerLogoApiPath(id) };
     });
 
-    app.delete(`${prefix}/opencode/providers/:id/logo`, async (req, reply) => {
+    app.delete(`${prefix}/opencode/providers/:id/logo`, async (req) => {
       const { id } = req.params as { id: string };
       const { deleteProviderLogo } = await import('../opencode/provider-logos.js');
       deleteProviderLogo(id);

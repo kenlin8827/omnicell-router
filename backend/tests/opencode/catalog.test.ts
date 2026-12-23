@@ -3,17 +3,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { saveConfig } from '../../src/config/index.js';
-import { normalizeModelsDev, modelsDevLogoUrl, syncModelsDev } from '../../src/opencode/catalog/sources/models-dev.js';
+import { normalizeModelsDev, modelsDevLogoUrl } from '../../src/opencode/catalog/sources/models-dev.js';
 import { normalizeOpenRouter, OPENROUTER_PROVIDER_ID } from '../../src/opencode/catalog/sources/openrouter.js';
-import { getProviderDefsPath, writeProviderDefs } from '../../src/opencode/provider-defs.js';
+import { writeProviderDefs } from '../../src/opencode/provider-defs.js';
 import { mergeModels, CatalogRepository, isCustomProvider } from '../../src/opencode/catalog/repository.js';
 import { readCacheFile, writeCacheFile } from '../../src/opencode/catalog/cache.js';
 import { readOcrStore, writeOcrStore } from '../../src/opencode/catalog/ocr-store.js';
-import { readOverridesStore, upsertOverride } from '../../src/opencode/catalog/overrides-store.js';
+import { readOverridesStore, upsertOverride, removeOverride } from '../../src/opencode/catalog/overrides-store.js';
 import { ocrCredentialsFile, resolveDefaultPaths } from '../../src/opencode/credentials/paths.js';
 import { resetCredentialStoreForTests } from '../../src/opencode/credentials/factory.js';
 import { isAllowedLogoUrl, localLogoApiPath, getLogoCached, writeLogoCache } from '../../src/opencode/catalog/logos.js';
-import { resolveSources, parseByType, normalizeOpenAICompatible, normalizeMapped } from '../../src/opencode/catalog/sources/registry.js';
+import { resolveSources, parseByType, normalizeOpenAICompatible } from '../../src/opencode/catalog/sources/registry.js';
+import { BUILTIN_SOURCE_ID } from '../../src/config/types.js';
+import {
+  CATALOG_SYNC_INTERVAL_MIN_MS,
+  CATALOG_SYNC_RETRY_MS,
+  DEFAULT_CATALOG_SYNC_INTERVAL_MS,
+} from '../../src/config/defaults.js';
 import { effortLadderFor } from '../../src/providers/boot-direct.js';
 import { catalogDisableable } from '../../src/opencode/catalog/reasoning-declaration.js';
 import { modelsDevBlock } from '../../src/providers/virtual-meta.js';
@@ -89,7 +95,7 @@ describe('Catalog sources & repository', () => {
     expect(a.protocols).toEqual(['anthropic-messages']); // @ai-sdk/anthropic → protocol id at ingest
     expect(a.logo).toBe('https://models.dev/logos/anthropic.svg');
     const m = a.models[0];
-    expect(m.source).toBe('opencode');
+    expect(m.source).toBe('models-dev');
     expect(m.tool_call).toBe(true);
     expect(m.reasoning).toBe(true);
     expect(m.limit).toEqual({ context: 200000, input: 180000, output: 64000 });
@@ -176,26 +182,6 @@ describe('Catalog sources & repository', () => {
     expect(zen.models.find((m) => m.id === 'already')?.protocols).toEqual(['openai-responses']);
     expect(zen.models.find((m) => m.id === 'mystery')?.protocols).toEqual(['@ai-sdk/not-a-protocol']);
     expect(zen.models.find((m) => m.id === 'opencode-pkg')?.protocols).toEqual(['google-gemini']);
-  });
-
-  it('translates a stale models.dev cache written in the old npm slot', async () => {
-    // A cache written by a pre-protocols OCR build still carries `npm`; the
-    // replay boundary lifts it into `protocols[]` without rewriting the cache.
-    writeCacheFile('catalog-protocol-replay', [
-      {
-        id: 'anthropic',
-        name: 'Anthropic',
-        npm: '@ai-sdk/anthropic',
-        custom: false,
-        connected: false,
-        sources: ['opencode'],
-        models: [{ id: 'claude', npm: '@opencode/ai/providers/anthropic', source: 'opencode' }],
-      },
-    ]);
-    const replay = await syncModelsDev(false, { cacheName: 'catalog-protocol-replay', url: 'http://127.0.0.1:9/unused' });
-    expect(replay.origin).toBe('cache');
-    expect(replay.providers[0].protocols).toEqual(['anthropic-messages']);
-    expect(replay.providers[0].models[0].protocols).toEqual(['anthropic-messages']);
   });
 
   it('migrates a legacy override npm slot through the v2 hop and normalizes protocol ids on write', () => {
@@ -522,7 +508,7 @@ describe('Catalog sources & repository', () => {
       { id: 'plan-model', name: 'Subscription', cost: { input: 0, output: 0 }, source: 'config' },
     ];
     const remote: CatalogModel[] = [
-      { id: 'plan-model', name: 'Subscription', cost: { input: 5, output: 15 }, limit: { context: 200000 }, source: 'opencode' },
+      { id: 'plan-model', name: 'Subscription', cost: { input: 5, output: 15 }, limit: { context: 200000 }, source: 'models-dev' },
     ];
 
     // unlocked: 0 is "unset" → backfilled from the remote source (existing semantics)
@@ -550,8 +536,8 @@ describe('Catalog sources & repository', () => {
         name: 'Anthropic',
         custom: false,
         connected: false,
-        sources: ['config', 'opencode'],
-        models: [{ id: 'claude-haiku-4-5', cost: { input: 1 }, source: 'opencode' }],
+        sources: ['config', 'models-dev'],
+        models: [{ id: 'claude-haiku-4-5', cost: { input: 1 }, source: 'models-dev' }],
       },
     ];
     writeOcrStore('sig-1', providers as any);
@@ -579,26 +565,325 @@ describe('Catalog sources & repository', () => {
     expect(readCacheFile('missing-src')).toBeNull();
   });
 
+  it('leaves the source payload pristine when the aggregate fills blanks', async () => {
+    // Aggregation steps 3d (cross-provider inheritance) and 3e (the override plane) ASSIGN
+    // onto model entries. If those entries are the payload's own objects the writes land
+    // inside the stored source data: the console's source view shows gateway-inherited
+    // values as what the origin sent, and — because `applyRemote` keeps the previous
+    // payload when the content digest is unchanged — an override that is later REMOVED
+    // never reverts while the upstream bytes stay stable.
+    writeCacheFile(`catalog/${BUILTIN_SOURCE_ID}`, {
+      providers: [
+        {
+          id: 'alpha',
+          name: 'Alpha',
+          // `sources` on every record, exactly as `normalizeModelsDev` stamps it: the
+          // aggregate reads it for the custom badge, and a record without one is a shape
+          // no normalizer emits.
+          sources: [BUILTIN_SOURCE_ID],
+          models: [{ id: 'alpha/claude-x', name: 'Claude X', cost: { input: 5, output: 10 }, limit: { context: 2000 } }],
+        },
+        { id: 'beta', name: 'Beta', sources: [BUILTIN_SOURCE_ID], models: [{ id: 'beta/claude-x', name: 'Claude X Beta' }] },
+      ],
+    });
+    const repo = new CatalogRepository();
+    repo.applyConfig({
+      sources: [{ id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'http://127.0.0.1:9/api.json', enabled: true, priority: 10 }],
+    });
+    await repo.syncTick();
+    const rawBeta = () => repo.sourceData(BUILTIN_SOURCE_ID).providers?.find((p) => p.id === 'beta')!.models![0];
+    // The aggregate DID inherit...
+    expect((await repo.getProvider('beta'))!.models[0].cost?.input).toBe(5);
+    // ...and the payload it inherited into is untouched.
+    expect(rawBeta().cost).toBeUndefined();
+    expect(rawBeta().name).toBe('Claude X Beta');
+
+    upsertOverride('beta', 'beta/claude-x', { name: 'OVERRIDDEN' });
+    await repo.syncTick();
+    expect((await repo.getProvider('beta'))!.models[0].name).toBe('OVERRIDDEN');
+    removeOverride('beta', 'beta/claude-x');
+    await repo.syncTick();
+    expect((await repo.getProvider('beta'))!.models[0].name).toBe('Claude X Beta');
+    expect(rawBeta().name).toBe('Claude X Beta');
+    repo.stop();
+  });
+
+  it('replays the nested baseline cache of the previous build', async () => {
+    // A baseline rename orphans a cache file, because the cache is keyed by the RESOLVED row
+    // id. On an OFFLINE first boot after that upgrade the retired file is the whole catalog
+    // the install has: without a forward copy the pass degrades to `origin: 'none'` and zero
+    // models are served until the network returns. So it is replayed, not merely noticed.
+    writeCacheFile('catalog/opencode', {
+      providers: [
+        {
+          id: 'anthropic',
+          name: 'Anthropic',
+          sources: ['opencode'],
+          models: [{ id: 'claude-x', name: 'Claude X', source: 'opencode' }],
+        },
+      ],
+    });
+    // An OLDER payload under the other stale name must lose: both exist on an install that
+    // upgraded twice, and the newer era's file is the better catalog. Written raw because
+    // `writeCacheFile` stamps `fetchedAt` with the current time.
+    const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'omnicell-router');
+    fs.writeFileSync(
+      path.join(cacheRoot, 'catalog-v2-builtin.json'),
+      JSON.stringify({ fetchedAt: Date.now() - 86400_000, data: { providers: [{ id: 'obsolete', name: 'Obsolete', sources: ['builtin'], models: [] }] } }),
+      'utf8'
+    );
+    const repo = new CatalogRepository();
+    repo.applyConfig({
+      sources: [{ id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'http://127.0.0.1:9/api.json', enabled: true, priority: 10 }],
+    });
+    await repo.syncTick();
+    const rec = await repo.getProvider('anthropic');
+    expect(rec).toBeTruthy();
+    expect(rec!.sources).toEqual([BUILTIN_SOURCE_ID]);
+    expect(isCustomProvider(rec!)).toBe(false);
+    // The copy is written ALREADY lifted — no retired spelling is re-emitted by a read path —
+    // and the old name is gone once the successor is on disk.
+    const copied = readCacheFile<{ providers: Array<{ sources: string[] }> }>(`catalog/${BUILTIN_SOURCE_ID}`);
+    expect(copied?.data.providers[0].sources).toEqual([BUILTIN_SOURCE_ID]);
+    expect(await repo.getProvider('obsolete')).toBeUndefined(); // the older payload lost
+    expect(readCacheFile('catalog/opencode')).toBeNull();
+    expect(readCacheFile('catalog-v2-builtin')).toBeNull();
+    repo.stop();
+  });
+
+  it('never sweeps an orphan this build cannot serve', async () => {
+    // A pre-restructure cache stored a BARE ARRAY, which `looksLikeParsed` rejects. Copying
+    // that forward would create a successor this build cannot read, and the sweep keys on the
+    // successor EXISTING — so the install's only file would be deleted for nothing. It must
+    // survive the pass; the source simply degrades to a network refetch like any empty cache.
+    const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'omnicell-router');
+    // No `writeCacheFile` call precedes this, so the cache directory does not exist yet.
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, 'catalog-v2-builtin.json'),
+      JSON.stringify({ fetchedAt: Date.now() - 86400_000, data: [] }),
+      'utf8'
+    );
+    const repo = new CatalogRepository();
+    repo.applyConfig({
+      sources: [{ id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'http://127.0.0.1:9/api.json', enabled: true, priority: 10 }],
+    });
+    await repo.syncTick();
+    expect(await repo.getProvider('anthropic')).toBeUndefined();
+    expect(readCacheFile(`catalog/${BUILTIN_SOURCE_ID}`)).toBeNull();
+    expect(fs.existsSync(path.join(cacheRoot, 'catalog-v2-builtin.json'))).toBe(true);
+    repo.stop();
+  });
+
+  it('keeps the orphan when the successor cannot be read back', async () => {
+    // The sweep gates on a successor that READS BACK, not on `existsSync`: an atomic write can
+    // fail (Windows `rename` onto a locked or read-only target returns EPERM, and
+    // `writeCacheFile` swallows it), and deleting the orphan after such a failure would cost
+    // the install the only catalog it has. A directory at the successor name reproduces the
+    // state deterministically: `existsSync` true, `readCacheFile` null, rename cannot land.
+    const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'omnicell-router');
+    writeCacheFile('catalog/opencode', {
+      providers: [{ id: 'anthropic', name: 'Anthropic', sources: ['opencode'], models: [{ id: 'claude-x', name: 'Claude X', source: 'opencode' }] }],
+    });
+    fs.mkdirSync(path.join(cacheRoot, 'catalog', `${BUILTIN_SOURCE_ID}.json`), { recursive: true });
+    const repo = new CatalogRepository();
+    repo.applyConfig({
+      sources: [{ id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'http://127.0.0.1:9/api.json', enabled: true, priority: 10 }],
+    });
+    await repo.syncTick();
+    expect(readCacheFile('catalog/opencode')).toBeTruthy();
+    repo.stop();
+  });
+
+  it('leaves the flat cache to a row that owns the retired builtin id', async () => {
+    // `catalog-v2-builtin.json` is the pre-nested cache of a row id'd `builtin`. An operator
+    // row with that id reads it as ITS stale name, so the baseline must not race it for the
+    // payload — the ownership exclusion covers the flat name, not only nested ones.
+    const cacheRoot = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), 'omnicell-router');
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(cacheRoot, 'catalog-v2-builtin.json'),
+      JSON.stringify({ fetchedAt: Date.now() - 3600_000, data: { providers: [{ id: 'mirror', name: 'Mirror', sources: ['builtin'], models: [] }] } }),
+      'utf8'
+    );
+    const repo = new CatalogRepository();
+    repo.applyConfig({
+      sources: [
+        { id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'http://127.0.0.1:9/a.json', enabled: true, priority: 10 },
+        { id: 'builtin', type: 'provider-catalog', url: 'http://127.0.0.1:9/b.json', enabled: true, priority: 20 },
+      ],
+    });
+    await repo.syncTick();
+    // The owner consumed it into its own cache name; the baseline never took it.
+    expect(readCacheFile('catalog/builtin')?.data.providers[0].id).toBe('mirror');
+    expect(readCacheFile('catalog/' + BUILTIN_SOURCE_ID)).toBeNull();
+    expect(fs.existsSync(path.join(cacheRoot, 'catalog-v2-builtin.json'))).toBe(false);
+    repo.stop();
+  });
+
+  it('retires the orphaned cache of a renamed baseline, never a live row', async () => {
+    // The sweep only fires when the successor READS BACK (see the offline case above): an
+    // install that has fetched nothing yet keeps the payload it has.
+    const dead = (url: string) => ({
+      id: BUILTIN_SOURCE_ID,
+      type: 'provider-catalog' as const,
+      url,
+      enabled: true,
+      priority: 10,
+    });
+    const payload = { providers: [{ id: 'anthropic', name: 'Anthropic', models: [] }] };
+    writeCacheFile(`catalog/${BUILTIN_SOURCE_ID}`, payload); // fresh: the pass needs no network
+    writeCacheFile('catalog/opencode', payload); // the previous build's nested name
+    const repo = new CatalogRepository();
+    repo.applyConfig({ sources: [dead('http://127.0.0.1:9/api.json')] });
+    await repo.syncTick();
+    expect(readCacheFile(`catalog/${BUILTIN_SOURCE_ID}`)).toBeTruthy();
+    expect(readCacheFile('catalog/opencode')).toBeNull();
+    repo.stop();
+
+    // The same file is NOT garbage when a row owns the id: an operator mirror named after
+    // a retired baseline keeps its offline fallback.
+    writeCacheFile('catalog/opencode', payload);
+    const mirror = new CatalogRepository();
+    mirror.applyConfig({
+      sources: [
+        dead('http://127.0.0.1:9/api.json'),
+        { id: 'opencode', type: 'provider-catalog', url: 'http://127.0.0.1:9/mine.json', enabled: true, priority: 30 },
+      ],
+    });
+    await mirror.syncTick();
+    expect(readCacheFile('catalog/opencode')).toBeTruthy();
+    mirror.stop();
+  });
+
   it('openrouter provider id is stable', () => {
     expect(OPENROUTER_PROVIDER_ID).toBe('openrouter');
   });
 
-  it('resolveSources falls back to defaults with opencode as the baseline (first)', () => {
+  it('reads the baseline through a replayed pre-rename cache', async () => {
+    // The reachable shape, not a hypothetical: `syncRemote` still replays the flat
+    // `catalog-v2-builtin` file, written when the baseline row was id `builtin`, and its
+    // payload is stamped with that id. Unlifted, EVERY provider of the baseline reads as
+    // uncovered — badged CUSTOM, pulled live-first instead of catalog-first, and refused
+    // by the create guard as if it were a self-declared relay.
+    writeCacheFile('catalog-v2-builtin', {
+      providers: [
+        {
+          id: 'anthropic',
+          name: 'Anthropic',
+          sources: ['builtin'],
+          models: [{ id: 'claude-x', name: 'Claude X', source: 'builtin' }],
+        },
+      ],
+    });
+    const repo = new CatalogRepository();
+    // Dead origin: the replayed cache is the ONLY source of data for the pass.
+    repo.applyConfig({
+      sources: [
+        { id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'http://127.0.0.1:9/api.json', enabled: true, priority: 10 },
+      ],
+    });
+    await repo.syncTick();
+    const rec = await repo.getProvider('anthropic');
+    expect(rec).toBeTruthy();
+    expect(rec!.sources).toEqual([BUILTIN_SOURCE_ID]);
+    expect(isCustomProvider(rec!)).toBe(false);
+    expect(rec!.models?.[0]?.source).toBe(BUILTIN_SOURCE_ID);
+    // The flat file is migrated, not merely read: nothing in this build reads that name
+    // again, so keeping it strands ~9 MB per upgraded install. The successor must exist
+    // first — a payload is never dropped before its copy is on disk.
+    expect(readCacheFile('catalog-v2-builtin')).toBeNull();
+    expect(readCacheFile(`catalog/${BUILTIN_SOURCE_ID}`)).toBeTruthy();
+    repo.stop();
+  });
+
+  it('resolveSources falls back to defaults with models.dev as the baseline (first)', () => {
     const defaults = resolveSources(undefined);
-    // priority ascending; the disabled models-dev mirror is retained for the console
-    expect(defaults.map((s) => s.id)).toEqual(['opencode', 'models-dev', 'openrouter']);
+    // priority ascending; two rows only — the byte-identical models.opencode.ai
+    // mirror is no default at all (it cross-checks nothing), and an operator's own
+    // mirror is an ordinary row added under its own id
+    expect(defaults.map((s) => s.id)).toEqual(['models-dev', 'openrouter']);
     expect(defaults[0].priority).toBeLessThan(defaults[1].priority);
-    expect(defaults[0].url).toBe('https://models.opencode.ai/api.json'); // mandatory baseline
-    expect(defaults.find((s) => s.id === 'models-dev')?.enabled).toBe(false); // spare, off by default
+    expect(defaults[0].url).toBe('https://models.dev/api.json'); // mandatory baseline
 
     // config override replaces the whole list; DISABLED entries are retained
-    // (enabled=false) so the console can list and re-enable them
+    // (enabled=false) so the console can list and re-enable them. The mandatory
+    // baseline is the one exception: only it seeds model ENTRIES, so a hand-edited
+    // list that dropped it gets the default row re-injected (and forced on).
     const custom = resolveSources([
       { id: 'relay', type: 'openai-compatible', url: 'http://x/v1/models', priority: 10 },
       { id: 'off', type: 'model-list', url: 'https://y', enabled: false },
     ]);
-    expect(custom.map((s) => s.id)).toEqual(['relay', 'off']);
+    expect(custom.map((s) => s.id)).toEqual(['models-dev', 'relay', 'off']);
+    expect(custom[0].url).toBe('https://models.dev/api.json');
     expect(custom.find((s) => s.id === 'off')?.enabled).toBe(false);
+
+    // a present-but-disabled baseline row is switched back on; a user row KEEPING
+    // the baseline id is honored verbatim (its own url and priority win)
+    const kept = resolveSources([{ id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: 'https://mirror.test/api.json', enabled: false, priority: 5 }]);
+    expect(kept).toHaveLength(1); // no second default row was injected
+    expect(kept[0]).toMatchObject({ url: 'https://mirror.test/api.json', enabled: true, priority: 5 });
+
+    // An id-only row is NOT the baseline: it cannot be dialed, and the unusable rows
+    // are dropped BEFORE the baseline is looked for. Filtering afterwards would let a
+    // blank `url` satisfy the id check, skip injection, and then vanish itself —
+    // resolving to zero baseline sources (providers aggregate with no models).
+    const broken = resolveSources([
+      { id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: '', priority: 5 },
+      { id: 'relay', type: 'openai-compatible', url: 'http://x/v1/models' },
+    ]);
+    expect(broken.map((s) => s.id)).toEqual(['models-dev', 'relay']);
+    expect(broken[0].url).toBe('https://models.dev/api.json');
+  });
+
+  it('repoints a persisted retired baseline row at the read boundary, no migration', () => {
+    // The shape an install saved under the PREVIOUS defaults: the opencode mirror
+    // enabled as baseline + the disabled models-dev spare. The spare takes the
+    // baseline role and the retired row is DROPPED — it fetches the same payload as
+    // the canonical row, so keeping it (even off) leaves a dead row that the read
+    // alias would switch back off on every restart anyway.
+    const upgraded = resolveSources([
+      { id: 'opencode', type: 'provider-catalog', url: 'https://models.opencode.ai/api.json', enabled: true, priority: 10 },
+      { id: 'models-dev', type: 'provider-catalog', url: 'https://models.dev/api.json', enabled: false, priority: 20 },
+      { id: 'openrouter', type: 'model-list', url: 'https://openrouter.ai/api/v1/models', enabled: true, priority: 30 },
+    ]);
+    // each surviving row keeps its configured priority; the retired row is gone
+    expect(upgraded.map((s) => [s.id, s.enabled])).toEqual([
+      ['models-dev', true],
+      ['openrouter', true],
+    ]);
+    expect(upgraded.find((s) => s.id === 'models-dev')?.url).toBe('https://models.dev/api.json');
+
+    // A config that only carries the retired default row: that row IS the
+    // baseline, so it takes the new id + canonical url and keeps its priority
+    // (no injected duplicate).
+    const onlyRetired = resolveSources([
+      { id: 'opencode', type: 'provider-catalog', url: 'https://models.opencode.ai/api.json', enabled: true, priority: 10 },
+    ]);
+    expect(onlyRetired.map((s) => s.id)).toEqual(['models-dev']);
+    expect(onlyRetired[0].url).toBe('https://models.dev/api.json');
+
+    // The pre-2026-10 spelling (`builtin`) resolves the same way — such a config
+    // had NO baseline at all after the restructure, so it aggregated zero models.
+    expect(resolveSources([{ id: 'builtin', type: 'provider-catalog', url: 'https://models.dev/api.json', priority: 10 }]).map((s) => s.id)).toEqual([
+      'models-dev',
+    ]);
+
+    // Only the FIRST retired row claims the role; a later one is dropped, so the
+    // baseline id can never be carried by two rows.
+    const both = resolveSources([
+      { id: 'builtin', type: 'provider-catalog', url: 'https://models.dev/api.json', priority: 10 },
+      { id: 'opencode', type: 'provider-catalog', url: 'https://models.opencode.ai/api.json', priority: 20 },
+    ]);
+    expect(both.map((s) => [s.id, s.enabled])).toEqual([['models-dev', true]]);
+
+    // A row the operator re-pointed at their own mirror keeps its id and stays an
+    // ordinary source (the default baseline is then injected alongside it).
+    const customMirror = resolveSources([
+      { id: 'opencode', type: 'provider-catalog', url: 'https://mirror.corp/api.json', enabled: true, priority: 5 },
+    ]);
+    expect(customMirror.map((s) => s.id)).toEqual(['opencode', 'models-dev']);
+    expect(customMirror[0].url).toBe('https://mirror.corp/api.json');
   });
 
   it('parseByType dispatches to the registered normalizer', () => {
@@ -727,7 +1012,6 @@ describe('CatalogRepository source management', () => {
     // to any book. Both directions pinned — a self-declared relay is custom,
     // anything a builtin provider catalog covers is not, however it connected.
     expect(isCustomProvider({ sources: ['config'] })).toBe(true);
-    expect(isCustomProvider({ sources: ['opencode', 'config'] })).toBe(false);
     expect(isCustomProvider({ sources: ['models-dev'] })).toBe(false);
     expect(isCustomProvider({ sources: ['config', 'models-dev', 'openrouter'] })).toBe(false);
     expect(isCustomProvider({ sources: [] })).toBe(true);
@@ -735,11 +1019,18 @@ describe('CatalogRepository source management', () => {
 
   it('guards the mandatory baseline source (no removal, no disable)', async () => {
     const repo = new CatalogRepository();
-    expect(() => repo.removeSource('opencode')).toThrow(/mandatory/);
-    await expect(repo.setSourceEnabled('opencode', false)).rejects.toThrow(/mandatory/);
+    expect(() => repo.removeSource(BUILTIN_SOURCE_ID)).toThrow(/mandatory/);
+    await expect(repo.setSourceEnabled(BUILTIN_SOURCE_ID, false)).rejects.toThrow(/mandatory/);
     await expect(
-      repo.addSource({ id: 'opencode', type: 'provider-catalog', url: DEAD_URL })
+      repo.addSource({ id: BUILTIN_SOURCE_ID, type: 'provider-catalog', url: DEAD_URL })
     ).rejects.toThrow(/cannot be redefined/);
+    // The retired default row's exact shape is refused at the WRITE boundary, since
+    // the read alias drops it: an accepted add would create a source that vanishes
+    // on the next restart. It is not in the defaults any more either.
+    await expect(
+      repo.addSource({ id: 'opencode', type: 'provider-catalog', url: 'https://models.opencode.ai/api.json' })
+    ).rejects.toThrow(/retired baseline row/);
+    expect(() => repo.removeSource('opencode')).toThrow(/not found/);
   });
 
   it('adds, lists, toggles and removes sources at runtime', async () => {
@@ -758,8 +1049,8 @@ describe('CatalogRepository source management', () => {
     expect(view.lastError).toBeTruthy();
     expect(view.records).toBe(0);
 
-    // listed with live state, priority-ascending (builtin 10 → relay_list 20 → openrouter 30)
-    expect(repo.sourceStates().map((s) => s.id)).toEqual(['opencode', 'models-dev', 'relay_list', 'openrouter']);
+    // listed with live state, priority-ascending (baseline 10 → relay_list 20 → openrouter 30)
+    expect(repo.sourceStates().map((s) => s.id)).toEqual(['models-dev', 'relay_list', 'openrouter']);
 
     // validation errors
     await expect(
@@ -786,12 +1077,175 @@ describe('CatalogRepository source management', () => {
 
     // remove → row gone, builtin untouched
     repo.removeSource('relay_list');
-    expect(repo.sourceStates().map((s) => s.id)).toEqual(['opencode', 'models-dev', 'openrouter']);
+    expect(repo.sourceStates().map((s) => s.id)).toEqual(['models-dev', 'openrouter']);
     expect(repo.removeSource.bind(repo, 'nope')).toThrow(/not found/);
 
     // runtime defs are exportable for config persistence
-    expect(repo.configuredSources().map((s) => s.id)).toEqual(['opencode', 'models-dev', 'openrouter']);
-    expect(repo.configuredSources()[0].url).toBe('https://models.opencode.ai/api.json');
+    expect(repo.configuredSources().map((s) => s.id)).toEqual(['models-dev', 'openrouter']);
+    expect(repo.configuredSources()[0].url).toBe('https://models.dev/api.json');
+  });
+
+  it('an unchanged revalidation rebuilds nothing and rewrites no store', async () => {
+    // Regression: the aggregation signature used to carry per-source `fetchedAt`,
+    // which advances on EVERY pass — so a byte-stable catalog re-aggregated 300+
+    // providers and rewrote a multi-MB catalog/ocr.json once a day by default (and
+    // every 60 s on a short period), for a payload nobody had to re-read.
+    let payload: Record<string, unknown> = {
+      anthropic: { name: 'Anthropic', models: { 'claude-x': { limit: { context: 2000 } } } },
+    };
+    const server = Bun.serve({ port: 0, fetch: () => Response.json(payload) });
+    try {
+      const repo = new CatalogRepository();
+      // The row OWNS the baseline id, so resolveSources injects no default row and
+      // the pass stays on loopback — a test never dials the real origin.
+      repo.applyConfig({
+        sources: [
+          {
+            id: BUILTIN_SOURCE_ID,
+            type: 'provider-catalog',
+            url: `http://127.0.0.1:${server.port}/api.json`,
+            enabled: true,
+            priority: 10,
+          },
+        ],
+      });
+
+      await repo.refreshSource(BUILTIN_SOURCE_ID);
+      const store1 = readOcrStore();
+      expect(store1).toBeTruthy();
+
+      // Same bytes → NOT rebuilt. `origin: 'network'` proves the pass did re-dial the
+      // source, so this is content identity, not a skipped revalidation.
+      await repo.refreshSource(BUILTIN_SOURCE_ID);
+      expect(repo.sourceStates().find((s) => s.id === BUILTIN_SOURCE_ID)?.origin).toBe('network');
+      const store2 = readOcrStore();
+      expect(store2?.builtAt).toBe(store1?.builtAt);
+      expect(store2?.sig).toBe(store1?.sig);
+
+      // Changed content → the per-source digest drifts, so the signature moves, the
+      // store is rewritten, and the served view follows the new records.
+      payload = { anthropic: { name: 'Anthropic', models: { 'claude-y': { limit: { context: 4000 } } } } };
+      await repo.refreshSource(BUILTIN_SOURCE_ID);
+      const store3 = readOcrStore();
+      expect(store3?.sig).not.toBe(store1?.sig);
+      expect(store3?.providers.find((p) => p.id === 'anthropic')?.models?.[0]?.id).toBe('claude-y');
+      repo.stop();
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  it('schedules a degraded pass in the retry window, a clean pass on the period', async () => {
+    // The scheduler is a self-chaining timeout precisely so the delay can differ per
+    // pass: one blip must not age the catalog for a whole period, and a retry must
+    // never OUTLIVE a short period the operator configured.
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ anthropic: { name: 'Anthropic', models: { 'claude-x': {} } } }),
+    });
+    // `isDegraded` has no baseline exemption — a baseline on stale cache degrades the
+    // pass too — so the failing row here is deliberately the extension source: the
+    // baseline is a live loopback, which also keeps `resolveSources` from injecting the
+    // default row, so no pass ever dials the real origin.
+    const LIVE = `http://127.0.0.1:${server.port}/api.json`;
+    const baseline = () => ({
+      id: BUILTIN_SOURCE_ID,
+      type: 'provider-catalog' as const,
+      url: LIVE,
+      enabled: true,
+      priority: 10,
+    });
+    const dead = () => ({
+      id: 'probe',
+      type: 'provider-catalog' as const,
+      url: 'http://127.0.0.1:9/api.json',
+      enabled: true,
+      priority: 50,
+    });
+    try {
+      const healthy = new CatalogRepository();
+      healthy.applyConfig({ sources: [baseline()] });
+      expect(await healthy.syncTick()).toBe('healthy');
+      const period = healthy.nextSyncAt - Date.now();
+      expect(period).toBeGreaterThan(DEFAULT_CATALOG_SYNC_INTERVAL_MS - 5_000);
+      expect(period).toBeLessThanOrEqual(DEFAULT_CATALOG_SYNC_INTERVAL_MS);
+
+      // dead origin, no per-source cache (XDG_CACHE_HOME is this file's tmp dir) →
+      // the source ends on 'none' with a lastError
+      const degraded = new CatalogRepository();
+      degraded.applyConfig({ sources: [baseline(), dead()] });
+      expect(await degraded.syncTick()).toBe('degraded');
+      const retry = degraded.nextSyncAt - Date.now();
+      expect(retry).toBeGreaterThan(CATALOG_SYNC_RETRY_MS - 5_000);
+      expect(retry).toBeLessThanOrEqual(CATALOG_SYNC_RETRY_MS);
+
+      const fast = new CatalogRepository();
+      fast.applyConfig({ sources: [baseline(), dead()], syncIntervalMs: CATALOG_SYNC_INTERVAL_MIN_MS });
+      expect(await fast.syncTick()).toBe('degraded');
+      expect(fast.nextSyncAt - Date.now()).toBeLessThanOrEqual(CATALOG_SYNC_INTERVAL_MIN_MS);
+
+      // The floor also holds on the CONFIG path, not just the console route: a
+      // hand-edited sub-minute period is a typo, and the same value is the per-source
+      // freshness window, so an unclamped one re-dials every source every few seconds.
+      const typo = new CatalogRepository();
+      typo.applyConfig({ sources: [baseline()], syncIntervalMs: 5_000 });
+      expect(typo.syncInterval).toBe(CATALOG_SYNC_INTERVAL_MIN_MS);
+      // `stop()` is a hard stop: a pass that finishes after it must not schedule a
+      // successor (the ladder would resurrect a stopped repository).
+      typo.stop();
+      expect(await typo.syncTick()).toBe('healthy');
+      expect(typo.nextSyncAt).toBe(0);
+
+      // The same latch has to hold for the OTHER scheduling callers, which reach it from a
+      // different direction: a hot interval change against a torn-down repository (stop()
+      // leaves `started` true, so the `if (this.started)` test alone would re-arm it).
+      typo.setSyncInterval(CATALOG_SYNC_INTERVAL_MIN_MS);
+      expect(typo.nextSyncAt).toBe(0);
+
+      // …and the boot pass, which schedules only AFTER its network await: a `stop()` that
+      // lands mid-pass must win over the schedule that follows it, or a shut-down repository
+      // keeps dialing every source for the life of the process.
+      const raced = new CatalogRepository();
+      raced.applyConfig({ sources: [baseline()] });
+      const realFetch = globalThis.fetch;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      globalThis.fetch = (async (...args: Parameters<typeof fetch>) => {
+        await gate;
+        return realFetch(...(args as [never, never]));
+      }) as typeof fetch;
+      try {
+        const boot = raced.start();
+        raced.stop();
+        release();
+        await boot;
+        expect(raced.nextSyncAt).toBe(0);
+      } finally {
+        globalThis.fetch = realFetch;
+        raced.stop();
+      }
+
+      // a degraded pass leaves the ladder scheduled, and the same repo recovers once the
+      // origin answers again (a failed pass must never be the last one)
+      degraded.applyConfig({ sources: [baseline()] });
+      expect(await degraded.syncTick()).toBe('healthy');
+
+      for (const r of [healthy, degraded, fast]) r.stop();
+      expect(healthy.nextSyncAt).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  it('refuses an auto-sync period below the floor', () => {
+    // A pass dials every enabled source and the baseline payload is multi-MB, so the
+    // floor is enforced in the repository, not only by the console preset list.
+    const repo = new CatalogRepository();
+    expect(() => repo.setSyncInterval(1_000)).toThrow(String(CATALOG_SYNC_INTERVAL_MIN_MS));
+    expect(() => repo.setSyncInterval(Number.NaN)).toThrow();
+    expect(() => repo.setSyncInterval(CATALOG_SYNC_INTERVAL_MIN_MS)).not.toThrow();
+    expect(repo.syncInterval).toBe(CATALOG_SYNC_INTERVAL_MIN_MS);
+    repo.stop();
   });
 
   it('disabled sources stay refreshable + viewable but never enter the OCR aggregation', async () => {

@@ -208,7 +208,9 @@ describe('provider logo routes', () => {
     const created = await app.inject({
       method: 'POST',
       url: '/api/admin/opencode/providers',
-      payload: { id: 'my-relay', baseURL: 'https://relay.example.com/v1' },
+      // A credential is part of a routable create (the route refuses a keyless
+      // def — boot would exclude it as no_credential), so the fixture brings one.
+      payload: { id: 'my-relay', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-logo-relay' },
     });
     expect(created.statusCode).toBe(200);
 
@@ -271,8 +273,10 @@ describe('provider logo routes', () => {
   // LAST — it points the catalog at a local mock source, and the
   // singleton keeps that source for the rest of the process.
   it('decorates a CATALOG-covered provider (no def node)', async () => {
-    // A local provider-catalog source covering `abliteration` —
-    // the models.dev shape, no def node anywhere.
+    // A local BASELINE provider-catalog source covering `abliteration` — the
+    // models.dev shape, no def node anywhere. The id must be the baseline id:
+    // only it seeds model entries, and a list without it gets the real
+    // models.dev row re-injected (this test stays off the network).
     const catalogBody = JSON.stringify({ abliteration: { name: 'Abliteration', models: {} } });
     const mock = Bun.serve({
       port: 0,
@@ -282,11 +286,16 @@ describe('provider logo routes', () => {
     try {
       saveConfig({
         catalog: {
-          sources: [{ id: 'mock', type: 'provider-catalog', url: `http://127.0.0.1:${mock.port}/api.json`, enabled: true, priority: 10 }],
+          sources: [{ id: 'models-dev', type: 'provider-catalog', url: `http://127.0.0.1:${mock.port}/api.json`, enabled: true, priority: 10 }],
         },
       });
       catalogRepository.resetForTests();
       await catalogRepository.applyConfig(loadConfig().catalog).start();
+      // The mock shares the baseline id (only it seeds model entries), so it also
+      // shares that id's disk cache — and app boot in this process already
+      // refreshed it from the real origin. Force one sync so the loopback payload
+      // is the one under test instead of a fresh 24 h cache.
+      await catalogRepository.refreshSource('models-dev');
 
       // Not defined, not connected — but catalog-covered: the
       // connect tab renders the row, so the upload decorates it.

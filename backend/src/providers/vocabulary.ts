@@ -14,7 +14,7 @@
  */
 import { wireFor } from './wire.js';
 import { canonicalProtocol } from './protocol.js';
-import { claimedPluginWires } from './plugin-wires.js';
+import { claimedPluginWires, isCredentiallessWire } from './plugin-wires.js';
 
 export interface ProtocolVocabularyEntry {
   /** Canonical protocol id (also the value rendered in the dropdown). */
@@ -25,9 +25,13 @@ export interface ProtocolVocabularyEntry {
   wire: string;
   /** UI dropdown order (ascending). */
   order: number;
+  /** The wire's plugin declares a login-less method, so a provider on it routes
+   *  with NO OCR credential and the console must not require a key. Every core
+   *  wire is `false`: the boot pool excludes a credential-less provider there. */
+  credentialless: boolean;
 }
 
-const RAW_ENTRIES: Omit<ProtocolVocabularyEntry, 'wire'>[] = [
+const RAW_ENTRIES: Omit<ProtocolVocabularyEntry, 'wire' | 'credentialless'>[] = [
   { alias: 'openai-chat', package: 'openai-chat', order: 10 },
   { alias: 'anthropic-messages', package: 'anthropic-messages', order: 20 },
   { alias: 'openai-responses', package: 'openai-responses', order: 30 },
@@ -60,10 +64,10 @@ const PLUGIN_ORDER_BASE = 95;
  * with no core edit. Uninstalling drops the rows back out.
  */
 export function protocolVocabulary(): ProtocolVocabularyEntry[] {
-  const entries: ProtocolVocabularyEntry[] = RAW_ENTRIES.map((e) => ({
-    ...e,
-    wire: wireFor(e.alias),
-  }));
+  const entries: ProtocolVocabularyEntry[] = RAW_ENTRIES.map((e) => {
+    const wire = wireFor(e.alias);
+    return { ...e, wire, credentialless: isCredentiallessWire(wire) };
+  });
   const taken = new Set(entries.map((e) => e.alias));
   let order = PLUGIN_ORDER_BASE;
   for (const wire of claimedPluginWires()) {
@@ -71,7 +75,7 @@ export function protocolVocabulary(): ProtocolVocabularyEntry[] {
     // resolves to itself (a plugin cannot annex a core protocol).
     if (taken.has(wire) || wireFor(wire) !== wire) continue;
     taken.add(wire);
-    entries.push({ alias: wire, package: wire, wire, order: order++ });
+    entries.push({ alias: wire, package: wire, wire, order: order++, credentialless: isCredentiallessWire(wire) });
   }
   return entries;
 }
