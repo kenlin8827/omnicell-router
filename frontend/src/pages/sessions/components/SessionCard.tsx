@@ -3,11 +3,12 @@ import { ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import { decodeRate, formatCost, formatCostCompact, formatSpeed } from '../../../lib/format';
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
+import { HoverCard } from '../../../components/HoverCard';
 import { NO_VALUE } from '../constants';
-import { compressionTip, droppedToolsTip, fixedPrefixAdvisory, nativeChainTip, tokenDisplay, type SessionRowModel } from '../domain';
+import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
-import { IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine } from './cells';
+import { IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine, speedTip, tokensTip } from './cells';
 import { SessionActions } from './SessionActions';
 import {
   BoundCredentialChip,
@@ -33,21 +34,35 @@ const CardTile: React.FC<{
   value: React.ReactNode;
   sub?: React.ReactNode;
   title?: string;
+  /** Structured hover card content; replaces the plain `title` when present. */
+  tip?: React.ReactNode;
   color?: string;
   subColor?: string;
-}> = ({ label, value, sub, title, color, subColor }) => (
-  <div className="session-card-tile" title={title}>
-    <span className="session-card-label">{label}</span>
-    <span className="session-card-tile-value" style={color ? { color } : undefined}>
-      {value}
-    </span>
-    {sub !== undefined && (
-      <span className="session-card-tile-sub" style={subColor ? { color: subColor } : undefined}>
-        {sub}
+}> = ({ label, value, sub, title, tip, color, subColor }) => {
+  const body = (
+    <div className="session-card-tile" title={tip === undefined ? title : undefined}>
+      <span className="session-card-label">{label}</span>
+      <span className="session-card-tile-value" style={color ? { color } : undefined}>
+        {value}
       </span>
-    )}
-  </div>
-);
+      {sub !== undefined && (
+        <span className="session-card-tile-sub" style={subColor ? { color: subColor } : undefined}>
+          {sub}
+        </span>
+      )}
+    </div>
+  );
+  if (tip === undefined) return body;
+  // Grid display keeps the inner tile stretched to the wrapper's full width and
+  // row height (a flex row would leave it at content width, a flex column at
+  // content height). The hover card sits on the whole tile so label, figure
+  // and sub-line explain themselves together.
+  return (
+    <HoverCard as="div" content={tip} style={{ display: 'grid', minWidth: 0 }}>
+      {body}
+    </HoverCard>
+  );
+};
 
 /** Dim label prefixing one fact on the card's meta row ("应用", "当前模型"). */
 const CardMetaLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
@@ -239,6 +254,7 @@ export const SessionCard: React.FC<{
           label={t('sessions.thTokensTotal')}
           value={tokenDisplay(s.inputTokens + s.outputTokens)}
           title={t('sessions.tokensTotalTip')}
+          tip={tokensTip(s, t)}
           sub={
             <>
               {t('sessions.tokenIn')} {tokenDisplay(s.inputTokens)} · {t('sessions.tokenOut')}{' '}
@@ -248,47 +264,35 @@ export const SessionCard: React.FC<{
                   {' · '}
                   {t('sessions.tokenCached')} {tokenDisplay(s.cachedTokens)}
                   {/* Hit rate is a ratio OF these tokens, so it belongs beside
-                      them; the tooltip carries the precise value. */}
+                      them; the hover card carries the precise value. */}
                   {' · '}
-                  <span title={t('sessions.cacheHitRate', { pct: ((s.cachedTokens / s.inputTokens) * 100).toFixed(1) })}>
-                    {t('sessions.tokenHit')} {Math.round((s.cachedTokens / s.inputTokens) * 100)}%
-                  </span>
+                  {t('sessions.tokenHit')} {Math.round((s.cachedTokens / s.inputTokens) * 100)}%
                 </>
               )}
-              {/* Dropped cache markers explain the cache figures above: the
-                  gateway dropped breakpoints this line caches anyway. */}
+              {/* Advisory flags stay on the sub-line so the amber warning is
+                  visible without hovering; the hover card carries their full
+                  definitions (no per-span native titles — they would stack a
+                  second tooltip under the card). */}
               {s.droppedCacheTurns > 0 && (
-                <span
-                  style={{ color: 'var(--accent-amber)' }}
-                  title={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
-                >
+                <span style={{ color: 'var(--accent-amber)' }}>
                   {' · '}
                   {t('sessions.cacheDropped')} {s.droppedCacheMarkers}
                 </span>
               )}
               {s.degradedToolResultTurns > 0 && (
-                <span
-                  style={{ color: 'var(--accent-amber)' }}
-                  title={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
-                >
+                <span style={{ color: 'var(--accent-amber)' }}>
                   {' · '}
                   {t('sessions.toolResultDegraded')} {s.degradedToolResultParts}
                 </span>
               )}
               {s.droppedToolTurns > 0 && (
-                <span
-                  style={{ color: 'var(--accent-amber)' }}
-                  title={droppedToolsTip(s, t)}
-                >
+                <span style={{ color: 'var(--accent-amber)' }}>
                   {' · '}
                   {t('sessions.droppedTools')} {s.droppedToolDefs}
                 </span>
               )}
               {s.strippedSignatureTurns > 0 && (
-                <span
-                  style={{ color: 'var(--accent-amber)' }}
-                  title={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
-                >
+                <span style={{ color: 'var(--accent-amber)' }}>
                   {' · '}
                   {t('sessions.signatureStripped')} {s.strippedSignatures}
                 </span>
@@ -303,7 +307,6 @@ export const SessionCard: React.FC<{
                         ? 'var(--accent-amber)'
                         : undefined,
                   }}
-                  title={nativeChainTip(s, t)}
                 >
                   {' · '}
                   {t('sessions.nativeChain')} {s.nativeChain.requests}
@@ -312,7 +315,6 @@ export const SessionCard: React.FC<{
               {s.compression && s.compression.turns > 0 && (
                 <span
                   style={{ color: s.compression.skippedTurns > 0 ? 'var(--accent-amber)' : undefined }}
-                  title={compressionTip(s, t)}
                 >
                   {' · '}
                   {t('sessions.compression')} {s.compression.turns}
@@ -337,6 +339,7 @@ export const SessionCard: React.FC<{
               ? `${formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum))} ${t('usage.thToks')} · ${t('sessions.speedOutputTip')}`
               : t('sessions.speedOutputTip')
           }
+          tip={speedTip(s, t)}
           sub={speedSubLine(s, t)}
         />
       </div>

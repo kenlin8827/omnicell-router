@@ -1,7 +1,7 @@
 import React from 'react';
 import type { SessionRecord } from '../../../../lib/api';
 import type { Translate } from '../../../../lib/reason';
-import { fmtLatency } from '../../../../lib/format';
+import { decodeRate, fmtLatency, formatSpeed } from '../../../../lib/format';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { STALL_RATIO_WARN } from '../../constants';
@@ -11,18 +11,16 @@ import { compressionTip, droppedToolsTip, fixedPrefixAdvisory, fmtStallRatio, na
  * One labeled stat line inside the merged tokens cell. The fixed-width dim
  * label keeps the number columns vertically aligned across the cell's 2×2
  * grid (In/Out stacked left, Cached/Hit stacked right) and across the Speed
- * column's two rows. `title` carries the exact value when the displayed one is
- * compacted or ellipsized.
+ * column's two rows. Exact values and definitions ride the cell's hover card.
  *
  * The row NEVER wraps: a two-line row would grow the whole table row and, in
  * the 2×2 grid, break the left/right pairing. A number too wide for its half
  * ellipsizes instead (the full value stays in the tooltip).
  */
-export const TokenStatRow: React.FC<{ label: string; value: string; color?: string; title?: string }> = ({
+export const TokenStatRow: React.FC<{ label: string; value: string; color?: string }> = ({
   label,
   value,
   color,
-  title,
 }) => (
   <div
     style={{
@@ -52,7 +50,6 @@ export const TokenStatRow: React.FC<{ label: string; value: string; color?: stri
       {label}
     </span>
     <span
-      title={title}
       style={{
         fontFamily: FONT_MONO,
         // One step below the table body: the 2×2 halves and the speed pair
@@ -86,7 +83,6 @@ export const FixedPrefixRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <TokenStatRow
       label={t('sessions.prefixShare')}
       value={`≈${advisory.pct}%`}
-      title={t('sessions.prefixShareTip', { pct: advisory.pct, kb: advisory.kb })}
       color="var(--accent-amber)"
     />
   );
@@ -109,7 +105,6 @@ export const DroppedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <TokenStatRow
       label={t('sessions.cacheDropped')}
       value={String(s.droppedCacheMarkers)}
-      title={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
       color="var(--accent-amber)"
     />
   );
@@ -131,7 +126,6 @@ export const DegradedToolResultRow: React.FC<{ s: SessionRecord }> = ({ s }) => 
     <TokenStatRow
       label={t('sessions.toolResultDegraded')}
       value={String(s.degradedToolResultParts)}
-      title={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
       color="var(--accent-amber)"
     />
   );
@@ -152,7 +146,6 @@ export const DroppedToolsRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <TokenStatRow
       label={t('sessions.droppedTools')}
       value={String(s.droppedToolDefs)}
-      title={droppedToolsTip(s, t)}
       color="var(--accent-amber)"
     />
   );
@@ -174,7 +167,6 @@ export const StrippedSignatureRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <TokenStatRow
       label={t('sessions.signatureStripped')}
       value={String(s.strippedSignatures)}
-      title={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
       color="var(--accent-amber)"
     />
   );
@@ -195,7 +187,6 @@ export const NativeChainRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <TokenStatRow
       label={t('sessions.nativeChain')}
       value={String(nc.requests)}
-      title={nativeChainTip(s, t)}
       color={degraded ? 'var(--accent-amber)' : undefined}
     />
   );
@@ -214,7 +205,6 @@ export const CompressionRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
     <TokenStatRow
       label={t('sessions.compression')}
       value={String(c.turns)}
-      title={compressionTip(s, t)}
       color={c.skippedTurns > 0 ? 'var(--accent-amber)' : undefined}
     />
   );
@@ -262,11 +252,15 @@ export const SummarySeries: React.FC<{ items: { key: string; node: React.ReactNo
 /**
  * Speed sub-line for a card tile: ONLY the parts a trace actually measured.
  *
- * `TTFT P50 — · P95 — · 卡顿率 —` is not information — it draws the ABSENCE of
- * three numbers as if they were there, so an unmeasured session reads as
- * broken data instead of "nothing was measured". Unmeasured parts are dropped;
- * when nothing was measured the sub-line is `undefined` and the tile keeps just
- * its figure (a tile without a sub-line still stretches to the band height).
+ * `TTFT — · 卡顿率 —` is not information — it draws the ABSENCE of numbers as
+ * if they were there, so an unmeasured session reads as broken data instead of
+ * "nothing was measured". Unmeasured parts are dropped; when nothing was
+ * measured the sub-line is `undefined` and the tile keeps just its figure (a
+ * tile without a sub-line still stretches to the band height).
+ *
+ * The tile is one of four columns, so the percentile qualifiers stay OFF the
+ * line (`TTFT 25ms / 23.5s`) and the tile's hover card (`speedTip`) carries
+ * them: one row per percentile with its micro-badge, value and definition.
  */
 export const speedSubLine = (s: SessionRecord, t: Translate): React.ReactNode | undefined => {
   const parts: React.ReactNode[] = [];
@@ -274,19 +268,15 @@ export const speedSubLine = (s: SessionRecord, t: Translate): React.ReactNode | 
   const hasP95 = s.ttftP95Ms !== undefined && s.ttftSamples >= 2;
   if (hasP50) {
     parts.push(
-      <span
-        key="p50"
-        title={`${t('sessions.ttftP50Tip')} · ${t('sessions.samples', { n: String(s.ttftSamples) })}`}
-      >
-        {t('usage.ttft')} P50 {fmtLatency(s.ttftP50Ms!)}
+      <span key="ttft">
+        {t('usage.ttft')} {fmtLatency(s.ttftP50Ms!)}
+        {hasP95 && ` / ${fmtLatency(s.ttftP95Ms!)}`}
       </span>,
     );
-  }
-  if (hasP95) {
+  } else if (hasP95) {
     parts.push(
-      <span key="p95" title={t('sessions.ttftP95Tip')}>
-        {/* `P95` rides the `TTFT` prefix P50 established; alone it carries its own. */}
-        {hasP50 ? '' : `${t('usage.ttft')} `}P95 {fmtLatency(s.ttftP95Ms!)}
+      <span key="ttft">
+        {t('usage.ttft')} P95 {fmtLatency(s.ttftP95Ms!)}
       </span>,
     );
   }
@@ -295,7 +285,6 @@ export const speedSubLine = (s: SessionRecord, t: Translate): React.ReactNode | 
       <span
         key="stall"
         style={s.stallRatio >= STALL_RATIO_WARN ? { color: 'var(--accent-amber)' } : undefined}
-        title={t('sessions.speedStallRatioTip')}
       >
         {t('sessions.speedStallRatio')} {fmtStallRatio(s.stallRatio)}
       </span>,
@@ -308,4 +297,290 @@ export const speedSubLine = (s: SessionRecord, t: Translate): React.ReactNode | 
       {part}
     </React.Fragment>
   ));
+};
+
+/** Micro-badge for one row of a metric hover card (`P50`, `P95`, `卡顿率`). */
+const TipBadge: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <span
+    style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      padding: '1px 5px',
+      borderRadius: 4,
+      border: '1px solid var(--card-border)',
+      background: 'var(--chip-bg)',
+      fontFamily: FONT_MONO,
+      fontSize: 'var(--text-2xs)',
+      lineHeight: '14px',
+      letterSpacing: '0.02em',
+      color: 'var(--text-muted)',
+      whiteSpace: 'nowrap',
+    }}
+  >
+    {children}
+  </span>
+);
+
+/** One hover-card row: badge + figure, with an optional one-line definition. */
+const TipMetric: React.FC<{
+  badge: string;
+  value: string;
+  detail?: string;
+  valueColor?: string;
+}> = ({ badge, value, detail, valueColor }) => (
+  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+      <TipBadge>{badge}</TipBadge>
+      <span
+        style={{
+          fontFamily: FONT_MONO,
+          fontSize: 'var(--text-sm)',
+          fontWeight: 'var(--font-semibold)',
+          fontVariantNumeric: 'tabular-nums',
+          color: valueColor ?? 'var(--text-main)',
+        }}
+      >
+        {value}
+      </span>
+    </div>
+    {detail && (
+      <span
+        style={{
+          fontSize: 'var(--text-2xs)',
+          lineHeight: 'var(--leading-snug)',
+          color: 'var(--text-dim)',
+        }}
+      >
+        {detail}
+      </span>
+    )}
+  </div>
+);
+
+/**
+ * Hover-card body for the card view's speed tile. The sub-line keeps only the
+ * figures; this lists EVERY measured speed metric as its own row so the two
+ * TTFT numbers stay distinguishable (P50 median vs P95 tail) without
+ * lengthening the line.
+ *
+ * Descriptions are kept only where the number is NOT self-explanatory: the
+ * output-speed window boundary (ADR-0005 requires it beside the figure), the
+ * TTFT window once for the group (the P50/P95 badges already name the
+ * percentiles), and the bespoke stall-ratio definition. The per-percentile
+ * long tips live on the table row and timeline instead of repeating here.
+ */
+export const speedTip = (s: SessionRecord, t: Translate): React.ReactNode | undefined => {
+  const sections: React.ReactNode[] = [];
+
+  if (s.genOutputTokens > 0 && s.genMsSum > 0) {
+    sections.push(
+      <TipMetric
+        key="output"
+        badge={`${t('sessions.speedOutput')} ${t('usage.thToks')}`}
+        value={formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum))}
+        detail={t('sessions.speedOutputTip')}
+      />,
+    );
+  }
+
+  const hasP50 = s.ttftP50Ms !== undefined;
+  const hasP95 = s.ttftP95Ms !== undefined && s.ttftSamples >= 2;
+  if (hasP50 || hasP95) {
+    const rows: React.ReactNode[] = [];
+    if (hasP50) {
+      rows.push(<TipMetric key="p50" badge="P50" value={fmtLatency(s.ttftP50Ms!)} />);
+    }
+    if (hasP95) {
+      rows.push(<TipMetric key="p95" badge="P95" value={fmtLatency(s.ttftP95Ms!)} />);
+    }
+    sections.push(
+      <div key="ttft" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+          <span
+            style={{
+              fontSize: 'var(--text-2xs)',
+              fontWeight: 'var(--font-semibold)',
+              letterSpacing: '0.04em',
+              color: 'var(--text-muted)',
+            }}
+          >
+            {t('usage.ttft')}
+          </span>
+          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+            {t('sessions.samples', { n: String(s.ttftSamples) })}
+          </span>
+        </div>
+        <span
+          style={{
+            fontSize: 'var(--text-2xs)',
+            lineHeight: 'var(--leading-snug)',
+            color: 'var(--text-dim)',
+          }}
+        >
+          {t('usage.ttftTip')}
+        </span>
+        <div style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 12 }}>{rows}</div>
+      </div>,
+    );
+  }
+
+  if (s.stallRatio !== undefined) {
+    sections.push(
+      <TipMetric
+        key="stall"
+        badge={t('sessions.speedStallRatio')}
+        value={fmtStallRatio(s.stallRatio)}
+        valueColor={s.stallRatio >= STALL_RATIO_WARN ? 'var(--accent-amber)' : undefined}
+        detail={t('sessions.speedStallRatioTip')}
+      />,
+    );
+  }
+
+  if (sections.length === 0) return undefined;
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {sections.map((section, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && <div style={{ borderTop: '1px solid var(--divider)' }} />}
+          {section}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+};
+
+/**
+ * Hover-card body for the card view's tokens tile and the list view's tokens
+ * cell — ONE body for both views. The visible stack keeps compact figures; the
+ * card carries the exact counts (locale-grouped), the hit rate with its
+ * decimal, and the full text of every advisory row that the session triggered.
+ */
+export const tokensTip = (s: SessionRecord, t: Translate): React.ReactNode | undefined => {
+  if (s.inputTokens === 0 && s.cachedTokens === 0 && s.outputTokens === 0) return undefined;
+  const sections: React.ReactNode[] = [
+    <TipMetric
+      key="total"
+      badge={t('sessions.thTokensTotal')}
+      value={(s.inputTokens + s.outputTokens).toLocaleString()}
+      detail={t('sessions.tokensTotalTip')}
+    />,
+  ];
+
+  const base: React.ReactNode[] = [
+    <TipMetric key="in" badge={t('sessions.tokenIn')} value={s.inputTokens.toLocaleString()} />,
+    <TipMetric
+      key="cached"
+      badge={t('sessions.tokenCached')}
+      value={s.cachedTokens.toLocaleString()}
+      valueColor={s.cachedTokens > 0 ? 'var(--accent-emerald)' : undefined}
+    />,
+    <TipMetric key="out" badge={t('sessions.tokenOut')} value={s.outputTokens.toLocaleString()} />,
+  ];
+  if (s.inputTokens > 0) {
+    base.push(
+      <TipMetric
+        key="hit"
+        badge={t('sessions.tokenHit')}
+        value={`${((s.cachedTokens / s.inputTokens) * 100).toFixed(1)}%`}
+      />,
+    );
+  }
+  sections.push(
+    <div key="base" style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 14 }}>
+      {base}
+    </div>,
+  );
+
+  const advisory = fixedPrefixAdvisory(s);
+  if (advisory) {
+    sections.push(
+      <TipMetric
+        key="prefix"
+        badge={t('sessions.prefixShare')}
+        value={`≈${advisory.pct}%`}
+        valueColor="var(--accent-amber)"
+        detail={t('sessions.prefixShareTip', { pct: advisory.pct, kb: advisory.kb })}
+      />,
+    );
+  }
+  if (s.droppedCacheTurns > 0) {
+    sections.push(
+      <TipMetric
+        key="dropped-cache"
+        badge={t('sessions.cacheDropped')}
+        value={String(s.droppedCacheMarkers)}
+        valueColor="var(--accent-amber)"
+        detail={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
+      />,
+    );
+  }
+  if (s.degradedToolResultTurns > 0) {
+    sections.push(
+      <TipMetric
+        key="degraded-tool-result"
+        badge={t('sessions.toolResultDegraded')}
+        value={String(s.degradedToolResultParts)}
+        valueColor="var(--accent-amber)"
+        detail={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
+      />,
+    );
+  }
+  if (s.droppedToolTurns > 0) {
+    sections.push(
+      <TipMetric
+        key="dropped-tools"
+        badge={t('sessions.droppedTools')}
+        value={String(s.droppedToolDefs)}
+        valueColor="var(--accent-amber)"
+        detail={droppedToolsTip(s, t)}
+      />,
+    );
+  }
+  if (s.strippedSignatureTurns > 0) {
+    sections.push(
+      <TipMetric
+        key="stripped-signatures"
+        badge={t('sessions.signatureStripped')}
+        value={String(s.strippedSignatures)}
+        valueColor="var(--accent-amber)"
+        detail={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
+      />,
+    );
+  }
+  const nc = s.nativeChain;
+  if (nc && nc.requests > 0) {
+    const degraded = nc.failed > 0 || nc.rebased > 0 || nc.droppedNativeItems > 0;
+    sections.push(
+      <TipMetric
+        key="native-chain"
+        badge={t('sessions.nativeChain')}
+        value={String(nc.requests)}
+        valueColor={degraded ? 'var(--accent-amber)' : undefined}
+        detail={nativeChainTip(s, t)}
+      />,
+    );
+  }
+  const compression = s.compression;
+  if (compression && compression.turns > 0) {
+    sections.push(
+      <TipMetric
+        key="compression"
+        badge={t('sessions.compression')}
+        value={String(compression.turns)}
+        valueColor={compression.skippedTurns > 0 ? 'var(--accent-amber)' : undefined}
+        detail={compressionTip(s, t)}
+      />,
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {sections.map((section, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && <div style={{ borderTop: '1px solid var(--divider)' }} />}
+          {section}
+        </React.Fragment>
+      ))}
+    </div>
+  );
 };

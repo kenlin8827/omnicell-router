@@ -4,6 +4,7 @@ import { decodeRate, fmtLatency, formatCost, formatCostCompact, formatSessionId,
 import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { stickyBodyCell } from '../../../components/ScrollTable';
+import { HoverCard } from '../../../components/HoverCard';
 import { BRANCH_INDENT, BRANCH_RAIL_BASE, NO_VALUE, STALL_RATIO_WARN } from '../constants';
 import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
@@ -21,6 +22,8 @@ import {
   ModelRefCell,
   TierBadge,
   TokenStatRow,
+  speedTip,
+  tokensTip,
 } from './cells';
 import { SessionActions } from './SessionActions';
 import {
@@ -200,109 +203,100 @@ export const SessionRow: React.FC<{
       <td style={{ padding: '10px 14px', fontFamily: FONT_MONO, textAlign: 'center' }}>
         {s.traceCount.toLocaleString()}
       </td>
-      <td style={{ padding: '10px 10px', textAlign: 'left' }}>
+      <td style={{ padding: 0, textAlign: 'left' }}>
         {/* Volume: In / Cached / Out / Hit — 1×4 stack, same shape as the
             speed cell (see .tokens-stat-grid in index.css). A session whose
-            fixed prefix dominates adds a fifth ADVISORY row. */}
-        <div className="tokens-stat-grid">
-          <TokenStatRow
-            label={t('sessions.tokenIn')}
-            value={tokenDisplay(s.inputTokens)}
-            title={s.inputTokens.toLocaleString()}
-          />
-          <TokenStatRow
-            label={t('sessions.tokenCached')}
-            value={tokenDisplay(s.cachedTokens)}
-            title={s.cachedTokens.toLocaleString()}
-            color={s.cachedTokens > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)'}
-          />
-          <TokenStatRow
-            label={t('sessions.tokenOut')}
-            value={tokenDisplay(s.outputTokens)}
-            title={s.outputTokens.toLocaleString()}
-            color="var(--text-muted)"
-          />
-          <TokenStatRow
-            label={t('sessions.tokenHit')}
-            value={
-              s.inputTokens > 0
-                ? // Integer percent: a half-column is ~60px of room at ordinary
-                  // window widths, and one decimal pushes "100.0%" past it (the
-                  // row would ellipsize). The exact rate is in the tooltip.
-                  `${Math.round((s.cachedTokens / s.inputTokens) * 100)}%`
-                : NO_VALUE
-            }
-            title={
-              s.inputTokens > 0
-                ? t('sessions.cacheHitRate', { pct: ((s.cachedTokens / s.inputTokens) * 100).toFixed(1) })
-                : undefined
-            }
-            color="var(--text-dim)"
-          />
-          {/* Repeated fixed prefix (instructions + tool defs), from the
-              traces' byte measurement — see fixedPrefixAdvisory. */}
-          <FixedPrefixRow s={s} />
-          {/* Cache breakpoints the served wire dropped (ADR-0053). */}
-          <DroppedCacheRow s={s} />
-          {/* Tool-result attachments degraded to an omitted marker (ADR-0054). */}
-          <DegradedToolResultRow s={s} />
-          {/* Builtin/custom tool definitions dropped at a portable-Chat boundary. */}
-          <DroppedToolsRow s={s} />
-          {/* Signed reasoning / tool-call metadata stripped for chat clients. */}
-          <StrippedSignatureRow s={s} />
-          {/* Protocol-native chain snapshot activity (ADR-0062). */}
-          <NativeChainRow s={s} />
-          {/* Gateway compression stages (RTK, headroom, caveman). */}
-          <CompressionRow s={s} />
-        </div>
+            fixed prefix dominates adds a fifth ADVISORY row. The WHOLE cell
+            shares the card view's HoverCard + tokensTip body, so both views
+            explain the same figures with one component; exact counts and
+            advisory text live in the card, not per-row titles. */}
+        <HoverCard as="div" content={tokensTip(s, t)} style={{ padding: '10px 10px' }}>
+          <div className="tokens-stat-grid">
+            <TokenStatRow
+              label={t('sessions.tokenIn')}
+              value={tokenDisplay(s.inputTokens)}
+            />
+            <TokenStatRow
+              label={t('sessions.tokenCached')}
+              value={tokenDisplay(s.cachedTokens)}
+              color={s.cachedTokens > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)'}
+            />
+            <TokenStatRow
+              label={t('sessions.tokenOut')}
+              value={tokenDisplay(s.outputTokens)}
+              color="var(--text-muted)"
+            />
+            <TokenStatRow
+              label={t('sessions.tokenHit')}
+              value={
+                s.inputTokens > 0
+                  ? // Integer percent: a half-column is ~60px of room at ordinary
+                    // window widths, and one decimal pushes "100.0%" past it (the
+                    // row would ellipsize). The exact rate is in the hover card.
+                    `${Math.round((s.cachedTokens / s.inputTokens) * 100)}%`
+                  : NO_VALUE
+              }
+              color="var(--text-dim)"
+            />
+            {/* Repeated fixed prefix (instructions + tool defs), from the
+                traces' byte measurement — see fixedPrefixAdvisory. */}
+            <FixedPrefixRow s={s} />
+            {/* Cache breakpoints the served wire dropped (ADR-0053). */}
+            <DroppedCacheRow s={s} />
+            {/* Tool-result attachments degraded to an omitted marker (ADR-0054). */}
+            <DegradedToolResultRow s={s} />
+            {/* Builtin/custom tool definitions dropped at a portable-Chat boundary. */}
+            <DroppedToolsRow s={s} />
+            {/* Signed reasoning / tool-call metadata stripped for chat clients. */}
+            <StrippedSignatureRow s={s} />
+            {/* Protocol-native chain snapshot activity (ADR-0062). */}
+            <NativeChainRow s={s} />
+            {/* Gateway compression stages (RTK, headroom, caveman). */}
+            <CompressionRow s={s} />
+          </div>
+        </HoverCard>
       </td>
-      <td style={{ padding: '10px 10px', textAlign: 'left' }}>
+      <td style={{ padding: 0, textAlign: 'left' }}>
         {/* Speed cell — same 1×4 shape as the tokens cell (shared CSS):
             TTFT P50 → P95 → output tok/s → stall ratio, one metric per line,
             label carries the qualifier so the bare value never squeezes it
-            out. Blank when never streamed. */}
-        <div className="tokens-speed-stack">
-          <TokenStatRow
-            // The LABEL carries the unit ("TTFT P50"), the value stays a bare
-            // compact number. The full figure + unit + sample count ride the
-            // tooltip.
-            label={`${t('usage.ttft')} P50`}
-            value={s.ttftP50Ms !== undefined ? fmtLatency(s.ttftP50Ms) : NO_VALUE}
-            title={
-              s.ttftP50Ms !== undefined
-                ? `${t('sessions.ttftP50Tip')} · ${t('sessions.samples', { n: String(s.ttftSamples) })}`
-                : t('usage.ttftTip')
-            }
-            color="var(--text-muted)"
-          />
-          <TokenStatRow
-            // Same metric as the row above, tail percentile: below two samples
-            // P95 IS P50 — showing the same number twice reads as a bug, hence
-            // a blank.
-            label={`${t('usage.ttft')} P95`}
-            value={s.ttftP95Ms !== undefined && s.ttftSamples >= 2 ? fmtLatency(s.ttftP95Ms) : NO_VALUE}
-            title={t('sessions.ttftP95Tip')}
-            color="var(--text-dim)"
-          />
-          <TokenStatRow
-            label={`${t('sessions.speedOutput')} ${t('usage.thToks')}`}
-            value={s.genOutputTokens > 0 && s.genMsSum > 0 ? formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum)) : NO_VALUE}
-            title={
-              s.genOutputTokens > 0 && s.genMsSum > 0
-                ? `${formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum))} ${t('usage.thToks')} · ${t('sessions.speedOutputTip')}`
-                : t('sessions.speedOutputTip')
-            }
-            color="var(--text-muted)"
-          />
-          {/* Perceived stall ratio: share of the decode window spent in ≥1 s
-              pauses. A BLANK value means no gap was measurable. */}
-          <TokenStatRow
-            label={t('sessions.speedStallRatio')}
-            value={fmtStallRatio(s.stallRatio)}
-            title={t('sessions.speedStallRatioTip')}
-            color={s.stallRatio !== undefined && s.stallRatio >= STALL_RATIO_WARN ? 'var(--accent-amber)' : 'var(--text-dim)'}
-          />
-        </div>
+            out. Blank when never streamed. The WHOLE cell shares the card
+            view's HoverCard + speedTip body, so both views explain the same
+            figures with one component; per-row titles are gone (they would
+            stack a second tooltip on top of the card). The td padding rides
+            the trigger wrapper so hovering the cell's padding counts too. */}
+        <HoverCard as="div" content={speedTip(s, t)} style={{ padding: '10px 10px' }}>
+          <div className="tokens-speed-stack">
+            <TokenStatRow
+              // The LABEL carries the unit ("TTFT P50"), the value stays a bare
+              // compact number. The full figure + unit + sample count ride the
+              // shared hover card.
+              label={`${t('usage.ttft')} P50`}
+              value={s.ttftP50Ms !== undefined ? fmtLatency(s.ttftP50Ms) : NO_VALUE}
+              color="var(--text-muted)"
+            />
+            <TokenStatRow
+              // Same metric as the row above, tail percentile: below two samples
+              // P95 IS P50 — showing the same number twice reads as a bug, hence
+              // a blank.
+              label={`${t('usage.ttft')} P95`}
+              value={s.ttftP95Ms !== undefined && s.ttftSamples >= 2 ? fmtLatency(s.ttftP95Ms) : NO_VALUE}
+              color="var(--text-dim)"
+            />
+            <TokenStatRow
+              label={`${t('sessions.speedOutput')} ${t('usage.thToks')}`}
+              value={s.genOutputTokens > 0 && s.genMsSum > 0 ? formatSpeed(decodeRate(s.genOutputTokens, s.genMsSum)) : NO_VALUE}
+              color="var(--text-muted)"
+            />
+            {/* Perceived stall ratio: share of the decode window spent in ≥1 s
+                pauses. A BLANK value means no gap was measurable. */}
+            <TokenStatRow
+              label={t('sessions.speedStallRatio')}
+              value={fmtStallRatio(s.stallRatio)}
+              color={s.stallRatio !== undefined && s.stallRatio >= STALL_RATIO_WARN ? 'var(--accent-amber)' : 'var(--text-dim)'}
+            />
+          </div>
+        </HoverCard>
       </td>
       <td
         style={{
