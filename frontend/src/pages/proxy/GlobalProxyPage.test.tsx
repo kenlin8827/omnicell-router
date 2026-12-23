@@ -342,6 +342,27 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(await screen.findByText(/Restart the gateway elevated/i)).toBeTruthy();
   });
 
+  it('reports an unreadable OS proxy and keeps clear reachable when a snapshot exists', async () => {
+    getGlobalProxy.mockResolvedValue(status({
+      state: 'unreadable',
+      currentServer: undefined,
+      readError: 'Access denied',
+      snapshot: { platform: 'darwin', setAt: 1, targetServer: '127.0.0.1:4555' },
+    }));
+    exitGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));
+    renderPage();
+
+    expect((await screen.findAllByText('System proxy unreadable')).length).toBeGreaterThan(1);
+    expect(screen.getByText('OS proxy read failed')).toBeTruthy();
+    expect(screen.getByText('Access denied')).toBeTruthy();
+    const clear = screen.getByRole('button', { name: /clear proxy/i });
+    expect(clear.className).toContain('btn-danger');
+    fireEvent.click(clear);
+    await screen.findByText('Exit Global Proxy?');
+    clickConfirm(/clear proxy/i);
+    await waitFor(() => expect(exitGlobalProxy).toHaveBeenCalledTimes(1));
+  });
+
   it('offers clear when the snapshot is stale', async () => {
     getGlobalProxy.mockResolvedValue(status({ state: 'stale', currentServer: '127.0.0.1:7890' }));
     exitGlobalProxy.mockResolvedValue(status({ state: 'off', currentServer: undefined }));

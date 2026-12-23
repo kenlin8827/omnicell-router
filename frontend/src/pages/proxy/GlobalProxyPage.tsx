@@ -345,8 +345,11 @@ export const GlobalProxyPage: React.FC = () => {
   const systemActive = activeMode === 'system-proxy' && gp.state === 'on';
   const systemStale = activeMode === 'system-proxy' && gp.state === 'stale';
   const systemExternal = activeMode === 'system-proxy' && gp.state === 'external';
-  const ownsSystemSnapshot = activeMode === 'system-proxy' && (gp.state === 'on' || gp.state === 'stale');
-  const systemBadgeTone: PillTone = !gp.supported ? 'muted' : systemActive ? 'success' : systemStale || systemExternal ? 'warning' : 'muted';
+  const systemUnreadable = activeMode === 'system-proxy' && gp.state === 'unreadable';
+  // A snapshot survives an unreadable OS read — keep Clear reachable, or the
+  // snapshot would be stranded with no UI path to clear/restore the machine.
+  const ownsSystemSnapshot = activeMode === 'system-proxy' && (gp.state === 'on' || gp.state === 'stale' || (systemUnreadable && Boolean(gp.snapshot)));
+  const systemBadgeTone: PillTone = !gp.supported ? 'muted' : systemActive ? 'success' : systemStale || systemExternal || systemUnreadable ? 'warning' : 'muted';
   const systemBadgeLabel = !gp.supported
     ? t('proxyLog.sysStateUnsupported')
     : systemActive
@@ -355,7 +358,9 @@ export const GlobalProxyPage: React.FC = () => {
         ? t('proxyLog.sysStateStale')
         : systemExternal
           ? t('proxyLog.sysStateExternal')
-          : t('proxyLog.sysStateOff');
+          : systemUnreadable
+            ? t('proxyLog.sysStateUnreadable')
+            : t('proxyLog.sysStateOff');
   const tunActive = gp.mode === 'tun' && gp.state === 'on' && gp.tun?.active !== false;
   const tunConfigured = gp.tun?.configured ?? gp.mode === 'tun';
   const tunStale = gp.mode === 'tun' && tunConfigured && !tunActive;
@@ -643,6 +648,7 @@ export const GlobalProxyPage: React.FC = () => {
                 <span style={modeTitleStyle}>{t('proxyLog.sysForwardTitle')}</span>
                 {systemActive && <StatusPill tone="success" label={t('proxyLog.sysActiveBtn')} />}
                 {systemStale && <StatusPill tone="warning" label={t('proxyLog.sysStateStale')} />}
+                {systemUnreadable && <StatusPill tone="warning" label={t('proxyLog.sysStateUnreadable')} />}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <Link to="/proxy/ingress" className="link-quiet">
@@ -692,7 +698,7 @@ export const GlobalProxyPage: React.FC = () => {
                   <InfoTip text={t('ingressProxy.forwardHint')} />
                 </div>
                 {gp.currentServer && <MetaRow label={t('proxyLog.sysCurrentLabel')}>{gp.currentServer}</MetaRow>}
-                {gp.readError && <MetaRow label={t('proxyLog.sysEnableFailed')}>{gp.readError}</MetaRow>}
+                {gp.readError && <MetaRow label={t('proxyLog.sysReadError')}>{gp.readError}</MetaRow>}
                 {gp.override && <MetaRow label={t('proxyLog.sysOverrideLabel')}>{gp.override}</MetaRow>}
                 {systemStale && (
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysStaleHint')}</div>

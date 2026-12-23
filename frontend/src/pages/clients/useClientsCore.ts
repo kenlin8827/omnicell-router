@@ -563,15 +563,20 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
     const pluginId = focusedPluginId;
     if (!pluginId) return;
     if (!(gatewaySchema[pluginId] ?? []).some((field) => field.key === PLUGIN_MODEL_MAPPINGS_KEY)) return;
+    let alive = true;
+    let inFlight = false;
     const timer = setInterval(() => {
+      if (inFlight) return;
+      inFlight = true;
       opencodeApi
         .getPluginConfig(pluginId)
         .then((cfg) => {
-          setGatewayClientModels((prev) => ({ ...prev, [pluginId]: cfg.clientModels ?? [] }));
+          if (alive) setGatewayClientModels((prev) => ({ ...prev, [pluginId]: cfg.clientModels ?? [] }));
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { inFlight = false; });
     }, 30_000);
-    return () => clearInterval(timer);
+    return () => { alive = false; clearInterval(timer); };
   }, [focusedPluginId, gatewaySchema]);
 
   // Follow mode on a gateway card is the same snapshot idea as the clients

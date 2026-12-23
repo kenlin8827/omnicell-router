@@ -85,7 +85,7 @@ function RuleOverview({ group, patterns, onOpen }: {
           <span className="egress-patterns__index" aria-hidden="true">{group === 'excludes' ? 1 : 2}</span>
           <h3 id={headingId}>{t(text.title)}</h3>
           {group === 'excludes' && <span className="badge badge-info">{t('proxyPatterns.priority')}</span>}
-          <span className="badge">{t('proxyPatterns.ruleCount', { n: patterns.length })}</span>
+          <span className="badge egress-patterns__count">{t('proxyPatterns.ruleCount', { n: patterns.length })}</span>
         </div>
         <div className="egress-patterns__actions">
           <button type="button" className={`btn btn-sm${group === 'includes' ? ' btn-primary' : ''}`}

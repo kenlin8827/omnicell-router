@@ -183,7 +183,6 @@ export const ModelsPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [models, setModels] = useState<OpenCodeModelView[]>([]);
-  const [source, setSource] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [editTarget, setEditTarget] = useState<{ providerId: string; modelId: string } | null>(null);
@@ -239,7 +238,6 @@ export const ModelsPage: React.FC = () => {
         opencodeApi.lockedCatalogModels().catch(() => null),
       ]);
       setModels(res.models);
-      setSource(res.source);
       if (lockRes) setLockedIds(new Set(lockRes.lockedModels));
       setError('');
     } catch (err: any) {
@@ -635,7 +633,6 @@ export const ModelsPage: React.FC = () => {
         <div className="page-intro-copy">
           <h1>{t('models.title')}</h1>
           <p>{t('models.desc')}</p>
-          {source && <p className="page-intro-source">{t('models.source', { source })}</p>}
         </div>
         <div className="page-intro-actions">
           <button className="btn" onClick={load} disabled={loading}>

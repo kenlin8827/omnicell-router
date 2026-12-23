@@ -18,6 +18,7 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Switch } from '../components/Switch';
 import { Combobox } from '../components/Combobox';
+import { stickyBodyCell } from '../components/ScrollTable';
 import { Chip, EffortChips } from '../components/Chip';
 import { VariantListEditor } from '../components/VariantListEditor';
 import { ModalityPicker } from '../components/ModalityPicker';
@@ -38,7 +39,7 @@ import { copyToClipboard } from '../lib/clipboard';
  * excludes them from the aggregated OCR catalog (and from auto-sync).
  */
 
-const GRID = 'minmax(170px, 1fr) minmax(200px, 1.8fr) 205px 60px 72px minmax(180px, 1fr) auto';
+const GRID = 'minmax(170px, 1fr) minmax(200px, 1.8fr) 205px 60px 72px minmax(180px, 1fr) 72px 112px';
 
 const fmtTime = (ts?: number): string => (ts ? new Date(ts).toLocaleString() : '—');
 
@@ -1600,6 +1601,7 @@ export const CatalogSourcesPage: React.FC = () => {
     letterSpacing: 'var(--tracking-wide)',
     color: 'var(--text-dim)',
     padding: '0 8px 10px 0',
+    borderBottom: '1px solid var(--divider)',
   };
 
   const tabBtn = (active: boolean): React.CSSProperties => ({
@@ -1701,19 +1703,25 @@ export const CatalogSourcesPage: React.FC = () => {
         </div>
       ) : (
         <div style={{ overflowX: 'auto' }}>
-          <div style={{ minWidth: '1000px', display: 'grid', gridTemplateColumns: GRID, rowGap: '2px', alignItems: 'center' }}>
+          <div style={{ minWidth: '1080px', display: 'grid', gridTemplateColumns: GRID }}>
             <div style={headCell}>{t('catalogPage.colSource')}</div>
             <div style={headCell}>{t('catalogPage.colUrl')}</div>
             <div style={headCell}>{t('catalogPage.colType')}</div>
             <div style={headCell}>{t('catalogPage.colPriority')}</div>
             <div style={headCell}>{t('catalogPage.colRecords')}</div>
             <div style={headCell}>{t('catalogPage.colSync')}</div>
-            <div style={{ ...headCell, textAlign: 'right' }}>{t('catalogPage.colActions')}</div>
+            <div style={{ ...headCell, textAlign: 'center' }}>{t('catalogPage.colEnabled')}</div>
+            <div style={{ ...headCell, ...stickyBodyCell, paddingLeft: '8px', textAlign: 'right' }}>{t('catalogPage.colActions')}</div>
 
-            {sortedSources.map((s) => (
+            {sortedSources.map((s, idx) => {
+              // Divider on every cell of each row (except the last) so the
+              // grid tiles a continuous rule, matching ModelTable / ScrollTable.
+              const rowLine: React.CSSProperties =
+                idx === sortedSources.length - 1 ? {} : { borderBottom: '1px solid var(--divider)' };
+              return (
               <React.Fragment key={s.id}>
                 {/* source id + badges */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '10px 8px 10px 0', minWidth: 0 }}>
+                <div style={{ ...rowLine, display: 'flex', alignItems: 'center', gap: '6px', padding: '10px 8px 10px 0', minWidth: 0 }}>
                   <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)' }}>{s.id}</span>
                   {s.builtin && (
                     <span
@@ -1737,21 +1745,21 @@ export const CatalogSourcesPage: React.FC = () => {
                 {/* url */}
                 <div
                   title={s.url}
-                  style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '10px 8px 10px 0', display: 'flex', alignItems: 'center', gap: '5px' }}
+                  style={{ ...rowLine, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '10px 8px 10px 0', display: 'flex', alignItems: 'center', gap: '5px' }}
                 >
                   <Globe size={12} style={{ flexShrink: 0 }} />
                   {s.url}
                 </div>
                 {/* type */}
-                <div style={{ padding: '10px 8px 10px 0' }}>
+                <div style={{ ...rowLine, display: 'flex', alignItems: 'center', padding: '10px 8px 10px 0' }}>
                   <TypeBadge source={s} />
                 </div>
                 {/* priority */}
-                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-main)', padding: '10px 8px 10px 0' }}>{s.priority}</div>
+                <div style={{ ...rowLine, display: 'flex', alignItems: 'center', fontSize: 'var(--text-sm)', color: 'var(--text-main)', padding: '10px 8px 10px 0' }}>{s.priority}</div>
                 {/* records */}
-                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-main)', padding: '10px 8px 10px 0' }}>{s.records.toLocaleString()}</div>
+                <div style={{ ...rowLine, display: 'flex', alignItems: 'center', fontSize: 'var(--text-sm)', color: 'var(--text-main)', padding: '10px 8px 10px 0' }}>{s.records.toLocaleString()}</div>
                 {/* sync state + last update */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', padding: '10px 8px 10px 0', minWidth: 0 }}>
+                <div style={{ ...rowLine, display: 'flex', flexDirection: 'column', gap: '3px', padding: '10px 8px 10px 0', minWidth: 0 }}>
                   <StatusBadge source={s} />
                   <span
                     title={s.fetchedAt ? new Date(s.fetchedAt).toLocaleString() : undefined}
@@ -1765,8 +1773,8 @@ export const CatalogSourcesPage: React.FC = () => {
                     </span>
                   )}
                 </div>
-                {/* actions */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', padding: '10px 0' }}>
+                {/* enabled */}
+                <div style={{ ...rowLine, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '10px 8px 10px 0' }}>
                   <Switch
                     size="sm"
                     checked={s.enabled}
@@ -1774,6 +1782,9 @@ export const CatalogSourcesPage: React.FC = () => {
                     ariaLabel={`${t('catalogPage.colSource')}: ${s.id}`}
                     onChange={(v) => void handleToggle(s, v)}
                   />
+                </div>
+                {/* actions */}
+                <div style={{ ...rowLine, ...stickyBodyCell, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', padding: '10px 0 10px 8px' }}>
                   <button
                     className="btn btn-sm"
                     style={{ padding: '4px 8px' }}
@@ -1806,7 +1817,8 @@ export const CatalogSourcesPage: React.FC = () => {
                   )}
                 </div>
               </React.Fragment>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

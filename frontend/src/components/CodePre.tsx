@@ -62,7 +62,7 @@ export const CodePre: React.FC<{
         margin: flush ? 0 : '6px 0 0 0',
         padding: '8px 10px',
         display: 'flex',
-        alignItems: 'flex-start',
+        alignItems: text.includes('\n') ? 'flex-start' : 'center',
         gap: '6px',
         whiteSpace: 'normal',
       }}

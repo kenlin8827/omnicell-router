@@ -1,14 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { Zap, Save, Check, Copy, Loader2 } from 'lucide-react';
+import { Zap, Save, Loader2 } from 'lucide-react';
 import { api, HeadroomSidecarStatus } from '../lib/api';
-import { copyToClipboard } from '../lib/clipboard';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
 import { Combobox } from '../components/Combobox';
+import { CodePre } from '../components/CodePre';
 import { DEFAULT_HEADROOM_URL } from '../lib/defaults';
-
-import { FONT_MONO } from '../lib/fonts';
 const CAVEMAN_LEVELS = ['lite', 'full', 'ultra', 'wenyan-lite', 'wenyan', 'wenyan-ultra'] as const;
 
 /** Shared spinner style (keyframes in styles/index.css; same pattern as EnvironmentsPage). */
@@ -24,50 +22,6 @@ interface CompressionShape {
   };
   caveman?: { enabled?: boolean; level?: string };
 }
-
-const CmdLine: React.FC<{ cmd: string }> = ({ cmd }) => {
-  const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', maxWidth: '440px' }}>
-      <code
-        style={{
-          flex: 1,
-          fontSize: 'var(--text-sm)',
-          padding: '5px 10px',
-          borderRadius: '6px',
-          background: 'var(--btn-bg)',
-          color: 'var(--text-muted)',
-          fontFamily: FONT_MONO,
-          whiteSpace: 'nowrap',
-          overflowX: 'auto',
-        }}
-      >
-        {cmd}
-      </code>
-      <button
-        title={copied ? t('tokenSaver.copied') : t('tokenSaver.copy')}
-        onClick={async () => {
-          if (await copyToClipboard(cmd)) {
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
-          }
-        }}
-        style={{
-          background: 'transparent',
-          border: 'none',
-          cursor: 'pointer',
-          padding: '4px',
-          display: 'flex',
-          alignItems: 'center',
-          color: 'var(--text-dim)',
-        }}
-      >
-        {copied ? <Check size={13} color="var(--accent-emerald)" /> : <Copy size={13} />}
-      </button>
-    </div>
-  );
-};
 
 const Section: React.FC<{
   title: string;
@@ -238,8 +192,8 @@ export const TokenSaverPage: React.FC = () => {
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <CmdLine cmd={t('tokenSaver.headroomStepInstall')} />
-              <CmdLine cmd={t('tokenSaver.headroomStepRun')} />
+              <CodePre flush text={t('tokenSaver.headroomStepInstall')} prompt="$" />
+              <CodePre flush text={t('tokenSaver.headroomStepRun')} prompt="$" />
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span>{t('tokenSaver.headroomStepNote')}</span>

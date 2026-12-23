@@ -189,7 +189,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
   };
 
   /**
-   * 智能添加行 — fold the client-reported official ids into
+   * Smart-add rows — fold the client-reported official ids into
    * FAMILY globs (`claude-opus-4-8` → `claude-opus-*`,
    * `kimi-k3` → `kimi-k*`) so one row survives version bumps.
    * The dialog lists the families MISSING from the table with
@@ -243,7 +243,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
     // list the filter+check flow IS the selection — "check
     // what you see" — and nothing a deliberate click added is
     // ever silently dropped by a later filter edit. Scaffold
-    // everything with the 全选 button instead.
+    // everything with the Select-all button instead.
     setSmartPicked(new Set());
     setSmartFilter('');
     setSmartDialogOpen(true);
@@ -283,7 +283,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
     setSmartDialogOpen(false);
   };
 
-  /** 清空全部 — destructive, so it confirms first: the smart
+  /** Clear all — destructive, so it confirms first: the smart
    *  add can scaffold twenty rows at once and a stray click
    *  must not erase a hand-filled table. */
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);

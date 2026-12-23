@@ -821,6 +821,9 @@ export interface GlobalProxyStatus {
   /** Modes this machine can activate (`tun` when TUN capture is available). */
   availableModes?: GlobalProxyMode[];
   state: 'off' | 'on' | 'external' | 'stale' | 'unsupported' | 'unreadable';
+  /** Pre-OCR OS record while OCR owns (or owned) the capture; present even
+   *  when the live OS read fails, so Clear stays reachable. */
+  snapshot?: { platform?: string; setAt?: number; targetServer?: string };
   currentServer?: string;
   /** Sanitized OS read failure when the proxy state could not be inspected. */
   readError?: string;

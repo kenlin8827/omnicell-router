@@ -39,7 +39,7 @@
 }
 
 .egress-patterns__heading h3 {
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: var(--font-bold);
 }
 
@@ -56,6 +56,25 @@
   border-radius: 8px;
 }
 
+/* The status strip is the page's primary answer, not an annotation: lift its
+   pill, endpoint and labels one step above the muted body notes. */
+.egress-patterns__status .badge {
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-normal);
+}
+
+.egress-patterns__status code,
+.egress-patterns__status .egress-patterns__note {
+  font-size: var(--text-md);
+}
+
+/* The rule count is data, not a tone tag: keep the pill but at the page's
+   --text-sm body size so it is not the smallest text in the heading row. */
+.egress-patterns .egress-patterns__count {
+  font-size: var(--text-sm);
+  letter-spacing: var(--tracking-normal);
+}
+
 .egress-patterns__index {
   display: inline-grid;
   place-items: center;
@@ -64,7 +83,7 @@
   border-radius: 50%;
   border: 1px solid var(--divider);
   color: var(--text-dim);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .egress-patterns__note {
@@ -93,8 +112,11 @@
 .egress-patterns__status code,
 .egress-patterns__rules code {
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
   overflow-wrap: anywhere;
+}
+
+.egress-patterns__rules code {
+  font-size: var(--text-sm);
 }
 
 .egress-patterns__rules {
@@ -112,4 +134,6 @@
   padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--divider);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
 }

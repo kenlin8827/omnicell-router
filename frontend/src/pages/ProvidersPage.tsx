@@ -1750,7 +1750,7 @@ export const ProvidersPage: React.FC = () => {
     setSavingDef(true);
     try {
       const res = await opencodeApi.uploadProviderLogo(editDef.id, file);
-      setEditDef({ ...editDef, logo: res.logo });
+      setEditDef((prev) => (prev ? { ...prev, logo: res.logo } : prev));
       toast.success(t('op.logoSaved'));
       await refreshAll();
     } catch (err) {
@@ -1767,7 +1767,7 @@ export const ProvidersPage: React.FC = () => {
     setSavingDef(true);
     try {
       await opencodeApi.deleteProviderLogo(editDef.id);
-      setEditDef({ ...editDef, logo: undefined });
+      setEditDef((prev) => (prev ? { ...prev, logo: undefined } : prev));
       toast.success(t('op.logoRemoved'));
       await refreshAll();
     } catch (err) {

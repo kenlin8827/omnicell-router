@@ -730,9 +730,6 @@ kbd {
    unrelated type scales in the same block. */
 .page-intro h1 { color: var(--text-main); font-size: var(--text-2xl); font-weight: var(--font-semibold); line-height: var(--leading-title); letter-spacing: var(--tracking-tight); }
 .page-intro p { max-width: 72ch; margin-top: 6px; color: var(--text-muted); font-size: var(--text-md); line-height: var(--leading-relaxed); }
-/* Provenance ("data source: …") is metadata, not prose: it gets its own
-   smaller mono line so it never wraps the description into three rows. */
-.page-intro p.page-intro-source { max-width: 72ch; margin-top: 4px; color: var(--text-dim); font-family: var(--font-mono); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .page-intro-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; padding-top: 3px; }
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 /* Six-card KPI row (Overview: 4 primary metrics + 2 rate cards) — 3×2. */
