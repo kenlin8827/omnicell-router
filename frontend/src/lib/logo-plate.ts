@@ -14,12 +14,18 @@ import type { CSSProperties } from 'react';
  *
  * Fixed size is part of the contract: a row whose icon 404s must measure the
  * same before and after the fallback, never shift the text next to it.
+ *
+ * The corner is a FIXED RATIO, never a floor: the old `max(6, size * 0.28)`
+ * made small marks proportionally rounder (6/16 = 38 %) than large ones
+ * (9/32 = 28 %), so a table row and a card tile read as two icon systems.
  */
+export const LOGO_PLATE_RADIUS_RATIO = 0.25;
+
 export function logoPlateStyle(size: number): CSSProperties {
   return {
     width: size,
     height: size,
-    borderRadius: Math.max(6, Math.round(size * 0.28)),
+    borderRadius: Math.round(size * LOGO_PLATE_RADIUS_RATIO),
     background: 'var(--logo-plate-bg)',
     display: 'flex',
     alignItems: 'center',

@@ -9,12 +9,24 @@
  * getting it wrong either pads every nameless row into two-line height or hides
  * the id on exactly the rows where a name exists and the id is least guessable.
  */
+import { type ReactElement } from 'react';
+import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { modelOption, sortModelOptions } from './model-options';
+
+import { modelOption, sortModelOptions, type ModelOption } from './model-options';
+
+/** Display fields only — `icon` is pinned separately (it is a React element). */
+const shape = (o: ModelOption) => ({
+  value: o.value,
+  label: o.label,
+  sublabel: o.sublabel,
+  triggerLabel: o.triggerLabel,
+  tip: o.tip,
+});
 
 describe('modelOption', () => {
   it('shows name over id when the def carries a real name', () => {
-    expect(modelOption('qoder/gmodel', 'GLM-5.4')).toEqual({
+    expect(shape(modelOption('qoder/gmodel', 'GLM-5.4'))).toEqual({
       value: 'qoder/gmodel',
       label: 'GLM-5.4',
       sublabel: 'qoder/gmodel',
@@ -22,13 +34,49 @@ describe('modelOption', () => {
     });
   });
 
+  it('always carries one row mark — the family glyph, else the provider/initial', () => {
+    // Unconditional: the icon is also the row gutter, so a panel never mixes
+    // indented and flush rows. Asserted on the RENDERED mark, not on the element
+    // type: deleting `ModelFamilyLogo`'s body to return a letter would satisfy a
+    // `type` check and still break the row.
+    const { container } = render(modelOption('acme/qwen3-32b').icon as ReactElement);
+    const img = container.querySelector('img');
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute('src')).toContain('model-logos/qwen.svg');
+    // The plate is a fixed 16px gutter, so a nameless row can never indent deeper.
+    expect((container.firstChild as HTMLElement).style.width).toBe('16px');
+  });
+
+  it('marks a hosted row by its MODEL segment, never the host token', () => {
+    // `cerebras` is itself a family keyword, so an id-wide match marks every
+    // nameless Cerebras row with the host glyph — qwen, llama and gpt-oss
+    // included. The mark is what distinguishes rows in a long provider list.
+    const src = (id: string) =>
+      render(modelOption(id).icon as ReactElement).container.querySelector('img')?.getAttribute('src');
+    expect(src('cerebras/qwen-3-32b')).toContain('model-logos/qwen.svg');
+    expect(src('cerebras/llama-3.3-70b')).toContain('model-logos/llama.svg');
+    expect(src('cerebras/gpt-oss-120b')).toContain('model-logos/gpt-oss.svg');
+    // An unmatched hosted model still shows WHO serves it (the provider mark).
+    expect(src('cerebras/mystery-9b')).toContain('provider-logos/cerebras.svg');
+  });
+
+  it('marks a virtual address (auto / tier) with the route glyph, never a monogram', () => {
+    // `A`, `L`, `P` read as brand letters for something that has no brand: a
+    // slash-less id that names no model family is a routing stage. Rendered, so a
+    // fallback that prints the initial letter FAILS here instead of passing a
+    // `type === 'span'` check the monogram would satisfy too.
+    const { container } = render(modelOption('auto').icon as ReactElement);
+    expect(container.querySelector('svg')).toBeTruthy();
+    expect(container.textContent).toBe('');
+  });
+
   it('keeps ONE line when the def has no name', () => {
     // No second line to draw: the id is the only fact, and an empty sublabel
     // would render as a two-line row with a blank second line. Tip still
     // carries the id so a truncated one-liner stays verifiable on hover.
-    expect(modelOption('qoder/gmodel')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
-    expect(modelOption('qoder/gmodel', '')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
-    expect(modelOption('qoder/gmodel', '   ')).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
+    expect(shape(modelOption('qoder/gmodel'))).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
+    expect(shape(modelOption('qoder/gmodel', ''))).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
+    expect(shape(modelOption('qoder/gmodel', '   '))).toEqual({ value: 'qoder/gmodel', label: 'qoder/gmodel', tip: 'qoder/gmodel' });
   });
 
   it('treats an id-shaped "name" as no name (catalog pull fallback)', () => {
@@ -48,7 +96,7 @@ describe('modelOption', () => {
     // shows both facts: a hover tooltip that restates them is noise, and
     // Combobox does not fall back to a displayed sublabel. Keyboard and touch
     // users get no hover tooltip at all, hence the inline id.
-    expect(modelOption('qoder/gmodel', 'GLM-5.4', { configBound: true })).toEqual({
+    expect(shape(modelOption('qoder/gmodel', 'GLM-5.4', { configBound: true }))).toEqual({
       value: 'qoder/gmodel',
       label: 'GLM-5.4',
       sublabel: 'qoder/gmodel',

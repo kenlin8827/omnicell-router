@@ -18,6 +18,9 @@ export type ChipProps = {
   ariaLabel?: string;
   /** Accent used in the pressed state; `amber` for warning-style filters (locked-only). */
   tone?: 'accent' | 'amber';
+  /** `md` is the tag-row default; `lg` is the toolbar tier (30px, matching
+   *  `.btn-sm` and a segmented switch on the same line). */
+  size?: 'md' | 'lg';
   style?: React.CSSProperties;
 };
 
@@ -25,13 +28,13 @@ export type ChipProps = {
  * Toggle chip — the app-wide multi-select control for short option rows
  * (thinking-effort levels, filter pills). A real <button>, so it is
  * keyboard-focusable and exposes `aria-pressed`; every visual lives in the
- * `.chip` CSS class (styles/index.css) so all themes apply at once. Never
- * restyle chips inline — that is how they regressed into unclickable text.
+ * `.chip` CSS class (styles/index.css) so all themes apply at once, and the
+ * `size` tier picks that class — never a local padding or font override.
  */
-export const Chip: React.FC<ChipProps> = ({ label, pressed, onToggle, title, ariaLabel, tone = 'accent', style }) => (
+export const Chip: React.FC<ChipProps> = ({ label, pressed, onToggle, title, ariaLabel, tone = 'accent', size = 'md', style }) => (
   <button
     type="button"
-    className={`chip${tone === 'amber' ? ' chip--amber' : ''}`}
+    className={`chip${tone === 'amber' ? ' chip--amber' : ''}${size === 'lg' ? ' chip--lg' : ''}`}
     aria-pressed={pressed}
     aria-label={ariaLabel}
     title={title}

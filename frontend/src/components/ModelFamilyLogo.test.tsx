@@ -13,6 +13,17 @@ describe('ModelFamilyLogo', () => {
     expect(screen.getByText('O')).toBeTruthy();
   });
 
+  it('falls back to the provider mark for an unmatched hosted model', () => {
+    const { container } = render(<ModelFamilyLogo name="Ornith-1.0-9B" providerId="openai" />);
+    expect(container.querySelector('img')?.getAttribute('src')).toContain('provider-logos/openai.svg');
+  });
+
+  it('steps from the provider mark to the initial when the mark fails', () => {
+    const { container } = render(<ModelFamilyLogo name="Ornith-1.0-9B" providerId="openai" />);
+    fireEvent.error(container.querySelector('img')!);
+    expect(screen.getByText('O')).toBeTruthy();
+  });
+
   it('falls back to a letter when the family artwork fails to load', () => {
     const { container } = render(<ModelFamilyLogo name="Qwen3-8B" />);
     fireEvent.error(container.querySelector('img')!);

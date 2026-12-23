@@ -1,5 +1,5 @@
 /**
- * Model-family identity for the installed-models console icons.
+ * Model-family identity for every console model mark (installed rows, catalog cards).
  *
  * DISPLAY-ONLY derivation: every input already rides on the registry row
  * (`name`, `meta.name`, `filename`, `repo`, `meta.arch`), so the backend has
@@ -65,7 +65,7 @@ export const MODEL_FAMILIES = [
   {
     id: 'gpt-oss',
     icon: 'openai',
-    pattern: /\b(?:gpt[-_. ]?oss|openai)(?![a-z])/i,
+    pattern: /\bgpt[-_. ]?oss(?![a-z])/i,
     arch: ['gpt-oss', 'gptoss', 'gpt_oss'],
   },
   { id: 'nemotron', icon: 'nvidia-color', pattern: /\bnemotron(?![a-z])/i, arch: ['nemotron'] },
@@ -111,6 +111,18 @@ export const MODEL_FAMILIES = [
   // family mark. Fine-tune brands (OpenChat, Dolphin, …) stay unmapped: their
   // bloodline is the base model, and that is the icon the row must show.
   { id: 'grok', icon: 'grok', pattern: /\bgrok(?![a-z])/i, arch: ['grok'] },
+  // Closed frontier lines: no open weights, but the serving provider is often
+  // not the lab (OpenRouter, Bedrock, a reseller), so the MODEL must carry the
+  // lab mark — a claude row must not show the host's logo. Patterns are
+  // ordered so `gpt-oss` above keeps its own family and `gemini` never
+  // swallows `gemma`.
+  { id: 'claude', icon: 'claude-color', pattern: /\b(?:claude|anthropic)(?![a-z])/i, arch: ['claude'] },
+  { id: 'gemini', icon: 'gemini-color', pattern: /\bgemini(?![a-z])/i, arch: ['gemini'] },
+  // ByteDance ships two lines under different names: open-weight Seed-OSS
+  // keeps its own family below, the hosted Doubao line takes the Doubao mark.
+  { id: 'doubao', icon: 'doubao-color', pattern: /\bdoubao\b/i, arch: ['doubao'] },
+  { id: 'sakana', icon: 'sakana-color', pattern: /\bsakana\b|\bfugu(?![a-z])/i, arch: ['sakana'] },
+  { id: 'perplexity', icon: 'perplexity-color', pattern: /\bperplexity\b|\bsonar(?![a-z])/i, arch: [] },
   { id: 'reka', icon: 'reka', pattern: /\breka(?![a-z])/i, arch: ['reka'] },
   { id: 'arcee', icon: 'arcee', pattern: /\b(?:arcee|afm[-_ ]?\d)/i, arch: ['arcee'] },
   { id: 'rnj', icon: 'essentialai', pattern: /\b(?:rnj|essential[-_ ]?ai|essentialai)(?![a-z])/i, arch: ['rnj'] },
@@ -149,6 +161,15 @@ export const MODEL_FAMILIES = [
   { id: 'index', icon: 'bilibiliindex', pattern: /\b(?:bilibili[-_ ]?index|index[-_ ]?1\.9b)/i, arch: ['index'] },
   { id: 'gpt2', icon: 'openai', pattern: /\bgpt[-_. ]?2\b/i, arch: ['gpt2'] },
   { id: 'gptj', vendored: true, pattern: /\bgpt[-_. ]?j\b/i, arch: ['gptj'] },
+  // Placed after the GPT-2/J/NeoX lines: equal-index keyword hits keep table
+  // order, and those families must keep their own marks. The lookahead keeps
+  // `gpt-oss` on its own family above.
+  {
+    id: 'gpt',
+    icon: 'openai',
+    pattern: /\bgpt(?![-_. ]?oss)(?![a-z])|chatgpt|\bcodex(?![a-z])|\bo[1-4](?![a-z0-9])/i,
+    arch: ['gpt'],
+  },
   // Thinking Machines' Inkling family has no glyph in the LobeHub pack; its
   // official family artwork (shapes only, no wordmark) is checked in as
   // inkling.svg — see NOTICE.txt for the source.
@@ -172,6 +193,12 @@ export type ModelFamilyId = (typeof MODEL_FAMILIES)[number]['id'];
 export const MODEL_FAMILY_LABELS: Record<ModelFamilyId, string> = {
   qwen: 'Qwen',
   deepseek: 'DeepSeek',
+  claude: 'Claude',
+  gemini: 'Gemini',
+  doubao: 'Doubao',
+  sakana: 'Sakana AI',
+  perplexity: 'Perplexity',
+  gpt: 'GPT',
   llama: 'Llama',
   gemma: 'Gemma',
   mistral: 'Mistral',

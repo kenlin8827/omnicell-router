@@ -122,6 +122,13 @@ export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
 /** `directives.prefix` backend default (`@ocr-*` reserved namespace). */
 export const DEFAULT_DIRECTIVE_PREFIX = '@ocr-';
 
+/**
+ * Mirror of `DEFAULT_CATALOG_SYNC_INTERVAL_MS` in `backend/src/config/defaults.ts`
+ * (the `catalog.sources` auto-sync period, which is ALSO the per-source cache
+ * freshness window). Update this copy in the same commit as the backend value.
+ */
+export const DEFAULT_CATALOG_SYNC_INTERVAL_MS = 24 * 3600_000;
+
 /** `client.autoResyncFollowCatalogs` backend default (event-driven follow catalog rewrite). */
 export const DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS = true;
 
@@ -252,3 +259,10 @@ export const DEFAULT_RETENTION_DAYS = 30;
 /** `tracePersist.maxTotalMB` backend default — mirrors
  *  `DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB` (backend/src/config/defaults.ts). */
 export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
+
+/** The protocol a provider def dials when it declares none — mirrors
+ *  `DEFAULT_PROTOCOL` / `DEFAULT_PROTOCOLS` (backend/src/providers/protocols-field.ts,
+ *  backend/src/opencode/user-config.ts). The custom-provider form shows it
+ *  pre-selected so the field is the truth of what gets written. Update both in
+ *  the same commit. */
+export const DEFAULT_PROVIDER_PROTOCOL = 'openai-chat';

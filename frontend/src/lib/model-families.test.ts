@@ -85,6 +85,18 @@ const CASES: Array<[string, ModelIconFacts, string | null]> = [
   ['gpt2 by filename', { filename: 'gpt2-124M-Q4_K_M.gguf' }, 'gpt2'],
   ['gptj by filename', { filename: 'GPT-J-6B-Q4_K_M.gguf' }, 'gptj'],
 
+  // Closed frontier lines carry the lab mark even on a reseller's catalog.
+  ['claude by name', { name: 'Claude Sonnet 4.5' }, 'claude'],
+  ['anthropic is claude', { filename: 'anthropic-claude-haiku-4.5.gguf' }, 'claude'],
+  ['gemini by name', { name: 'Gemini 2.5 Pro' }, 'gemini'],
+  ['doubao by name', { name: 'Doubao-Seed-1.6' }, 'doubao'],
+  ['fugu is sakana', { name: 'Fugu-Ultra' }, 'sakana'],
+  ['sonar is perplexity', { name: 'sonar-pro' }, 'perplexity'],
+  ['gpt by name', { name: 'GPT-5' }, 'gpt'],
+  ['chatgpt is gpt', { name: 'ChatGPT-4o' }, 'gpt'],
+  ['o-series is gpt', { name: 'o3-mini' }, 'gpt'],
+  ['openai gpt-oss keeps its own family', { name: 'openai/gpt-oss-120b' }, 'gpt-oss'],
+
   // Architecture fallback: the row name says nothing, the weights do.
   ['arch fallback qwen', { name: 'Ornith-1.0-9B', meta: { arch: 'qwen35' } }, 'qwen'],
   ['arch fallback moe qwen', { name: 'Ornith-1.5-35B', meta: { arch: 'qwen35moe' } }, 'qwen'],

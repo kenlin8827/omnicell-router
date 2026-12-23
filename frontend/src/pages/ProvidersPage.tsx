@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { providerLogoSources } from '../components/ProviderLogo';
 import { logoPlateStyle } from '../lib/logo-plate';
-import { createPortal } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Key, Check, RefreshCw, Trash2, Plug, Plus, Cpu, Zap, Upload, Download, AlertTriangle, Pencil, Unplug, Clock, ShieldAlert, Ban, PowerOff, Power, Copy, Gauge, GripVertical, ArrowUpToLine, ArrowUp, ArrowDown, ListOrdered, RotateCcw, CloudDownload } from 'lucide-react';
 import {
@@ -24,9 +23,10 @@ import {
   type RateLimitSnapshotEntry,
   type CredentialQuotaView,
   type ProtocolVocabularyEntry,
+  type ProtocolPresenceMap,
   type PluginAuthType,
 } from '../lib/api';
-import { CREDENTIAL_WEIGHT_MAX, PROVIDER_LOGO_MAX_BYTES } from '../lib/defaults';
+import { CREDENTIAL_WEIGHT_MAX, DEFAULT_PROVIDER_PROTOCOL, PROVIDER_LOGO_MAX_BYTES } from '../lib/defaults';
 import { pickLogoFile } from '../lib/logo-pick';
 import { isDesktopShell } from '../lib/download';
 import { moveProviderToPriority, normalizeProviderPriority, readProviderPriority, writeProviderPriority } from '../lib/provider-priority';
@@ -51,7 +51,6 @@ import { EgressIcon } from '../components/EgressIcon';
 import { Switch } from '../components/Switch';
 import { InfoTip } from '../components/InfoTip';
 import { useModelTest } from '../lib/useModelTest';
-import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 import { fmtLatency } from '../lib/format';
 import { byWindowClass, headlineWindow } from '../lib/quotaRank';
 import { QUOTA_SNAPSHOT_POLL_MS } from '../lib/useQuotaOverview';
@@ -165,14 +164,39 @@ const HeadersEditor: React.FC<{
 const normalizeProviderIdInput = (raw: string): string =>
   raw.toLowerCase().replace(/[^a-z0-9._-]/g, '').replace(/^[._-]+/, '');
 
+/** Wait for the URL/key field to SETTLE before dialing: a probe per keystroke would
+ *  be three requests per character, and a half-typed host answers nothing useful. */
+const PROTOCOL_DETECT_DEBOUNCE_MS = 900;
+/** A verdict is a clickable chip, never an auto-edit of the declaration. */
+const detectChipStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+  padding: '1px 7px',
+  borderRadius: 999,
+  border: '1px solid var(--card-border)',
+  background: 'var(--chip-bg)',
+  color: 'var(--accent)',
+  fontSize: 'var(--text-2xs)',
+  cursor: 'pointer',
+};
+
 /** Custom-provider form cell: a real label sits above the control and the
  *  placeholder is free to show an example — a typed field must not lose its
- *  identity when its placeholder disappears. */
-const FormField: React.FC<{ label: string; required?: boolean; style?: React.CSSProperties; children: React.ReactNode }> = ({ label, required, style, children }) => (
+ *  identity when its placeholder disappears.
+ *
+ *  A field's `hint` rides an InfoTip BESIDE its label, never as a text line
+ *  under the control (same rule as components/EngineProfileFields.tsx): this
+ *  form is one dense grid, and a per-field explanation row doubles its height
+ *  for no gained comprehension. Nothing here is syntax the operator types
+ *  against — the id input normalizes, the protocol list is a dropdown — so no
+ *  hint has to stay readable while typing. */
+const FormField: React.FC<{ label: string; required?: boolean; hint?: string; style?: React.CSSProperties; children: React.ReactNode }> = ({ label, required, hint, style, children }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: 4, ...style }}>
-    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}>
+    <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
       {label}
       {required && <span style={{ color: 'var(--accent-rose)', marginLeft: 3 }} aria-hidden>*</span>}
+      {hint && <InfoTip text={hint} />}
     </span>
     {children}
   </div>
@@ -1581,7 +1605,6 @@ export const ProvidersPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [ocProviders, setOcProviders] = useState<OpenCodeProviderView[]>([]);
-  const [ocPaths, setOcPaths] = useState<{ configPath: string }>({ configPath: '' });
   const [storeStatus, setStoreStatus] = useState<CredentialStoreStatus | null>(null);
   const [catalog, setCatalog] = useState<OpenCodeCatalogProvider[]>([]);
   const [catalogSource, setCatalogSource] = useState('');
@@ -1635,20 +1658,62 @@ export const ProvidersPage: React.FC = () => {
   const [formLogo, setFormLogo] = useState<File | null>(null);
   const [customProtocolDraft, setCustomProtocolDraft] = useState('');
   const [editCustomProtocolDraft, setEditCustomProtocolDraft] = useState('');
+  /** A typed protocol id joins the draft list at the END — `protocols[0]` stays the
+   *  primary wire, so appending never overrides a dropdown selection. Enter in the
+   *  lane and the `+` button share these.
+   *
+   *  Lowercased HERE, at the lane that feeds the list: every protocol id is lowercase
+   *  on disk and in the vocabulary (`providers/protocol.ts:currentProtocol` also folds
+   *  case on a read), so the stored value and the `credentialless` lookup in this
+   *  page must see the same canonical spelling the backend will. Typing `Qoder`
+   *  otherwise matches no vocabulary row and the key gate demands a key for a wire
+   *  that needs none. */
+  const addCustomProtocol = () => {
+    const id = customProtocolDraft.trim().toLowerCase();
+    if (!id || form.protocols.includes(id)) return;
+    setForm({ ...form, protocols: [...form.protocols, id] });
+    setCustomProtocolDraft('');
+  };
+  const addEditCustomProtocol = () => {
+    const id = editCustomProtocolDraft.trim().toLowerCase();
+    if (!id || !editDef || editDef.protocols.includes(id)) return;
+    setEditDef({ ...editDef, protocols: [...editDef.protocols, id] });
+    setEditCustomProtocolDraft('');
+  };
+  /** Back to the untouched create form — the one shape the state initializes with,
+   *  so a reset never leaves a half-filled field that the operator then submits. */
+  const resetCustomForm = () => {
+    setForm({ id: '', name: '', baseURL: '', protocols: [], apiKey: '', pullPattern: '', headerRows: [] });
+    setFormLogo(null);
+    setCustomProtocolDraft('');
+    // A verdict belongs to the URL that was just thrown away.
+    setDetect(null);
+  };
+  /** The reset button earns its place only once the form differs from that state;
+   *  the protocol list counts as dirty only when something is declared, since an
+   *  empty list IS the pristine state, so a pristine form never shows two buttons. */
+  const customFormDirty = !!formLogo
+    || form.headerRows.length > 0
+    || form.protocols.length > 0
+    || !!(form.id || form.name || form.baseURL || form.apiKey || form.pullPattern || customProtocolDraft);
   /** Provider-def edit dialog (connected card pencil): def-node providers only.
    *  `logo` mirrors the row's current mark: the upload path when an upload
    *  exists, the sourced path otherwise (the Remove button only offers an
    *  upload for removal). */
   const [editDef, setEditDef] = useState<{ id: string; name: string; baseURL: string; protocols: string[]; pullPattern: string; headerRows: HeaderRow[]; logo?: string } | null>(null);
   const [savingDef, setSavingDef] = useState(false);
-  // Backdrop closes only on a press+release that both land on the overlay
-  // (shared guard: useBackdropDismiss).
-  const defBackdrop = useBackdropDismiss(() => { if (!savingDef) { setEditDef(null); setEditCustomProtocolDraft(''); } });
+  /** Every dismissal path of the def edit dialog (×, Escape, backdrop, Cancel)
+   *  goes through here, so none of them can close under an in-flight save. */
+  const closeDefEdit = () => { if (!savingDef) { setEditDef(null); setEditCustomProtocolDraft(''); } };
   const openDefEdit = (p: OpenCodeProviderView) => {
     setEditDef({
       id: p.id,
       name: p.name ?? '',
       baseURL: p.baseURL ?? '',
+      // What the def declares, nothing more. An empty list is a faithful display, not
+      // a missing fact: it already means openai-chat downstream, and the writer
+      // materializes that default on the next save whether the operator touched the
+      // field or not (user-config.ts `DEFAULT_PROTOCOLS`).
       protocols: p.protocols ?? [],
       pullPattern: p.autoPullPattern ?? '',
       headerRows: headersToRows(p.headers),
@@ -1718,7 +1783,7 @@ export const ProvidersPage: React.FC = () => {
       await opencodeApi.updateProvider(editDef.id, {
         name: editDef.name.trim() || undefined,
         baseURL: editDef.baseURL.trim() || undefined,
-        protocols: editDef.protocols.length ? editDef.protocols : undefined,
+        protocols: editDef.protocols,
         // Always sent: an emptied editor CLEARS the def's headers (the
         // backend contract is presence = full replace).
         headers: rowsToHeaders(editDef.headerRows) ?? {},
@@ -1735,6 +1800,94 @@ export const ProvidersPage: React.FC = () => {
     }
   };
   const [activeTab, setActiveTab] = useState<'connected' | 'catalog' | 'custom' | 'sync'>('connected');
+  /** Async protocol detection for the create form. The probe asks each protocol's OWN
+   *  dial endpoint with an unexecutable body (no messages, an impossible model id), so it
+   *  spends zero tokens, cannot produce content, and still separates chat from responses —
+   *  which share a `/models` mount and answer shape. It dials through `proxiedFetch`, so
+   *  the operator's egress policy applies exactly as it will to a real call.
+   *
+   *  It runs only once a key is in the field. It fills `form.protocols` in exactly one
+   *  case — the declaration is EMPTY, where the field would otherwise silently mean
+   *  `openai-chat` (backend `primaryProtocol()`) whatever the host turns out to speak. Into
+   *  a non-empty list nothing is ever written: `protocols[0]` is the primary wire the
+   *  executor dials, so a silent reorder is a routing change, and those verdicts stay
+   *  clickable chips. A stale row hides itself (`detect.url` no longer matches the field)
+   *  instead of showing a verdict for a URL that was just edited. */
+  const [detect, setDetect] = useState<{ url: string; running: boolean; verdicts: ProtocolPresenceMap } | null>(null);
+  /** The map is one protocol per key; these two lines are the whole read of it. */
+  const detection = useMemo(() => {
+    const entries = Object.entries(detect?.verdicts ?? {});
+    return {
+      present: entries.filter(([, verdict]) => verdict === 'present').map(([protocol]) => protocol),
+      inconclusive: entries.some(([, verdict]) => verdict === 'unknown'),
+    };
+  }, [detect]);
+  const detectSeq = useRef(0);
+  /** Bumped by the row's re-check button: the verdicts depend on the URL, key and headers,
+   *  so clearing the declaration alone cannot start a probe — this is the extra dep that
+   *  lets the operator ask again without touching the key field. */
+  const [detectNonce, setDetectNonce] = useState(0);
+  useEffect(() => {
+    const url = form.baseURL.trim();
+    const key = form.apiKey.trim();
+    const seq = ++detectSeq.current;
+    // Key first, or the row is noise: an unauthenticated knock lands on the gatekeeper in
+    // front of the router, which answers every mount alike (measured on a compatible-mode
+    // relay: ONE identical 400 on `/chat/completions`, `/responses` and `/v1/messages`).
+    // That names the host's family, not its protocols — and a create without a key is
+    // refused by the backend for every credential-carrying protocol anyway.
+    if (activeTab !== 'custom' || !key || !/^https?:\/\/[^/\s]+/i.test(url)) {
+      setDetect(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      if (seq !== detectSeq.current) return;
+      setDetect({ url, running: true, verdicts: {} });
+      void opencodeApi
+        .detectProviderProtocols(
+          {
+            baseURL: url,
+            apiKey: form.apiKey.trim(),
+            headers: rowsToHeaders(form.headerRows),
+            providerId: form.id.trim() || undefined,
+          },
+          ctrl.signal,
+        )
+        .then((res) => {
+          if (seq !== detectSeq.current) return;
+          const verdicts = res.protocols ?? {};
+          setDetect({ url, running: false, verdicts });
+          const present = Object.entries(verdicts).filter(([, verdict]) => verdict === 'present').map(([protocol]) => protocol);
+          if (!present.length) return;
+          // Functional update: the guard is the CURRENT value, not the one this effect
+          // closed over when the operator was still typing. Every probe that finds the
+          // field empty fills it — a hand-clear is an invitation to re-decide, not a lock.
+          setForm((prev) => (prev.protocols.length ? prev : { ...prev, protocols: present }));
+        })
+        .catch(() => {
+          // A cancelled probe, or one the ADMIN plane refused, carries no verdict about
+          // the upstream — the row disappears instead of claiming "nothing answered".
+          if (seq !== detectSeq.current || ctrl.signal.aborted) return;
+          setDetect(null);
+        });
+    }, PROTOCOL_DETECT_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+    // `form.id` rides along only as the egress-policy label; re-probing on a rename is
+    // harmless and keeps the verdict attached to the row the operator is filling.
+    // `form.protocols` is deliberately NOT a dep: the fill writes it, and a re-check is
+    // the operator's own click.
+  }, [activeTab, form.baseURL, form.apiKey, form.headerRows, form.id, detectNonce]);
+  const appendDetectedProtocol = (protocol: string) => {
+    if (form.protocols.includes(protocol)) return;
+    setForm({ ...form, protocols: [...form.protocols, protocol] });
+  };
+  const promoteDetectedProtocol = (protocol: string) => {
+    setForm({ ...form, protocols: [protocol, ...form.protocols.filter((p) => p !== protocol)] });
+  };
   // Three-state catalog filter (all / connected / unconnected). The old binary
   // "hide connected" toggle could not answer "which catalog entries have I
   // already connected?" — the segmented filter covers both directions.
@@ -1791,6 +1944,22 @@ export const ProvidersPage: React.FC = () => {
     [protocolVocabulary]
   );
 
+  /**
+   * AXIS 1 of the key gate — does the PRIMARY WIRE want a key at all? The backend
+   * refuses a def that routes nothing: with no credential it is excluded from the
+   * routing pool (`no_credential`, providers/boot-direct.ts) and has no console row
+   * either (the Connected tab lists providers WITH a credential, the connect catalog
+   * drops pure defs-file rows), so a keyless create is a record the operator can
+   * neither see nor delete. The exception is a protocol whose model-service plugin
+   * declares a login-less mode — read from the `credentialless` flag on the same
+   * vocabulary rows the dropdown renders, never a frontend list. Empty protocols mean
+   * the `openai-chat` default (backend `primaryProtocol()`), so a blank list wants one.
+   */
+  const customKeyWanted = useMemo(() => {
+    const primary = form.protocols[0] || DEFAULT_PROVIDER_PROTOCOL;
+    return protocolVocabulary.find((e) => e.alias === primary || e.package === primary)?.credentialless !== true;
+  }, [form.protocols, protocolVocabulary]);
+
   const connectedIds = useMemo(() => new Set(ocProviders.map((p) => p.id)), [ocProviders]);
   // "Hide connected" in the catalog tab means HAS A CREDENTIAL — a merely
   // defined provider (e.g. a plugin-registered preset awaiting its key) must
@@ -1810,6 +1979,18 @@ export const ProvidersPage: React.FC = () => {
    */
   const keyedProviders = useMemo(() => ocProviders.filter((p) => p.auth.connected), [ocProviders]);
   const keyedProviderIds = useMemo(() => new Set(keyedProviders.map((p) => p.id)), [keyedProviders]);
+
+  /**
+   * AXIS 2 — does this ID already hold a credential? A credential outlives a def
+   * deleted without `purgeAuth`, and `POST /opencode/providers` accepts an empty body
+   * key in that case (it consults the bound store, exactly as boot resolves
+   * `inlineKey || storeCreds[0]?.key || resolved?.key`). Re-connecting the def of a
+   * still-keyed provider is therefore a routable record, so the form must not demand a
+   * key the gateway would ignore — the gate stays one rule with the server.
+   */
+  const customKeyBound =
+    form.id.trim() !== '' && keyedProviderIds.has(form.id.trim());
+  const customKeyRequired = customKeyWanted && !customKeyBound;
 
   /** Effective order for the cards: saved preference first, then unlisted
    *  connected providers by id (the same fallback auto-create uses). */
@@ -1851,11 +2032,13 @@ export const ProvidersPage: React.FC = () => {
   // would get overwrite without the UI changing.
   const multiCredentialStore = !!storeStatus?.capabilities.multiCredential;
   /**
-   * The file the BOUND store actually addresses — the truth behind every "stored
-   * in X" claim on this page. opencode v2 keeps credentials in `opencode.db`, an
-   * OCR-only install in `credentials.json`; only opencode v1 uses `auth.json`, so
-   * hardcoding that filename mislabeled the credential source on 2 of 3 bindings.
-   * Basename only (the full path stays in the store badge's tooltip), and the
+   * The file the BOUND store addresses — the truth behind every "stored in X"
+   * claim on this page. Since the credential-truth unification the factory binds
+   * the OCR book only (credentials/sync.ts), so today this is `credentials.json`;
+   * the name is still READ from the status endpoint instead of hardcoded —
+   * `StoreKind` still carries the opencode-v2 spellings, and an earlier build that
+   * assumed one filename for every binding mislabeled the credential source.
+   * Basename only (the full path is printed in the store-status row), and the
    * neutral word when the status endpoint failed — never a guessed filename.
    */
   const sinkLabel = useMemo(() => {
@@ -2359,16 +2542,15 @@ export const ProvidersPage: React.FC = () => {
     width: 'fit-content',
   };
 
-  const loadOpenCodeProviders = async (): Promise<boolean> => {
+  const loadOpenCodeProviders = async (): Promise<OpenCodeProviderView[] | null> => {
     try {
       const res = await opencodeApi.listProviders();
       setOcProviders(res.providers);
-      setOcPaths({ configPath: res.configPath });
       setOcError('');
-      return true;
+      return res.providers;
     } catch (err: any) {
       setOcError(err.message);
-      return false;
+      return null;
     }
   };
 
@@ -2528,8 +2710,8 @@ export const ProvidersPage: React.FC = () => {
 
   /** Credential mutations change both the provider view AND the bound-store status. */
   const refreshAll = async (): Promise<boolean> => {
-    const [providersOk] = await Promise.all([loadOpenCodeProviders(), loadCredentialStore()]);
-    return providersOk;
+    const [providers] = await Promise.all([loadOpenCodeProviders(), loadCredentialStore()]);
+    return providers !== null;
   };
 
   /**
@@ -2711,8 +2893,17 @@ export const ProvidersPage: React.FC = () => {
   };
 
   const handleCreateCustom = async () => {
-    if (!form.id.trim() || !form.baseURL.trim()) {
+    const id = form.id.trim();
+    if (!id || !form.baseURL.trim()) {
       toast.error(t('op.idAndUrlRequired'));
+      return;
+    }
+    // Same gate as the backend refusal, on both of its axes: a def with no key
+    // anywhere routes nothing and has no row, while an id that already holds a
+    // credential is routable without a body value. Never send a create the server
+    // would reject, and never block one it would accept.
+    if (customKeyRequired && !form.apiKey.trim()) {
+      toast.error(t('op.keyRequired'));
       return;
     }
     if (formLogo && formLogo.size > PROVIDER_LOGO_MAX_BYTES) {
@@ -2722,9 +2913,13 @@ export const ProvidersPage: React.FC = () => {
     setBusy(true);
     try {
       await opencodeApi.createProvider({
-        id: form.id.trim(),
+        id,
         name: form.name.trim() || undefined,
         baseURL: form.baseURL.trim(),
+        // Absent when nothing was picked. On a create the two shapes are one outcome —
+        // the writer materializes openai-chat for an empty set either way
+        // (user-config.ts `DEFAULT_PROTOCOLS`) — and the edit dialog sends the raw
+        // list because there `[]` means "cleared" and must not read back as untouched.
         protocols: form.protocols.length ? form.protocols : undefined,
         headers: rowsToHeaders(form.headerRows),
         apiKey: form.apiKey.trim() || undefined,
@@ -2735,17 +2930,21 @@ export const ProvidersPage: React.FC = () => {
       // dialog offers a retry, so it never rolls back the provider.
       if (formLogo) {
         try {
-          await opencodeApi.uploadProviderLogo(form.id.trim(), formLogo);
+          await opencodeApi.uploadProviderLogo(id, formLogo);
           showNotice(t('op.logoSaved'));
         } catch (err) {
           toast.error(reasonError(err));
         }
       }
       showNotice(t('op.customTitle') + ' ✓');
-      setForm({ id: '', name: '', baseURL: '', protocols: [], apiKey: '', pullPattern: '', headerRows: [] });
-      setFormLogo(null);
-      setCustomProtocolDraft('');
-      await refreshAll();
+      resetCustomForm();
+      // Landing mirrors every other connect door: the created provider grows the
+      // Connected tab, so land on its card. The refreshed roster is the arbiter —
+      // an env reference this gateway cannot resolve, or a login-less protocol
+      // whose def carries no credential, still has no Connected row, so there is
+      // no card to land on and the form stays put.
+      const [providers] = await Promise.all([loadOpenCodeProviders(), loadCredentialStore()]);
+      if (providers?.some((p) => p.id === id && p.auth.connected)) focusConnectedCard(id);
     } catch (err: any) {
       toast.error(reasonError(err));
       // The def may have survived the failure (integration_unmatched keeps it for
@@ -2763,7 +2962,11 @@ export const ProvidersPage: React.FC = () => {
           <Plug size={18} color="var(--accent)" />
           <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-lg)' }}>{t('op.title')}</span>
         </div>
-        <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-sm)', margin: '0 0 16px' }} title={ocPaths.configPath}>{t('op.desc', { sink: sinkLabel })}</p>
+        {/* No tooltip here: the bound store's FULL path is printed in the
+            store-status row below, and the client config path belongs to the
+            Clients page — hovering this sentence for it named a file the
+            sentence never mentions. */}
+        <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-sm)', margin: '0 0 16px' }}>{t('op.desc', { sink: sinkLabel })}</p>
 
         {notice && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: noticeTone === 'err' ? 'color-mix(in srgb, var(--accent-rose) 12%, transparent)' : 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: `1px solid ${noticeTone === 'err' ? 'color-mix(in srgb, var(--accent-rose) 30%, transparent)' : 'color-mix(in srgb, var(--accent-emerald) 30%, transparent)'}`, color: noticeTone === 'err' ? 'var(--accent-rose)' : 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
@@ -3204,8 +3407,8 @@ export const ProvidersPage: React.FC = () => {
                       </button>
                     )}
                     {/* The api-key sink badge ("credentials.json") was removed:
-                        the bound store is PAGE-level truth (stated in the tab
-                        descriptions), identical on every card — a per-card
+                        the bound store is PAGE-level truth (stated in the page
+                        description), identical on every card — a per-card
                         repetition carried zero information. */}
                 </div>
                 </div>
@@ -3546,14 +3749,13 @@ export const ProvidersPage: React.FC = () => {
             input to ~900px on wide screens). Base URL spans the row — it is the one
             long value. auto-fit collapses to a single column below ~580px. */}
         <div style={{ maxWidth: 720, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '12px 14px' }}>
-          <FormField label={t('op.fId')} required>
+          <FormField label={t('op.fId')} required hint={t('op.idRule')}>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phId')} value={form.id} onChange={e => setForm({ ...form, id: normalizeProviderIdInput(e.target.value) })} />
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.idRule')}</span>
           </FormField>
           <FormField label={t('op.fName')}>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phName')} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
           </FormField>
-          <FormField label={t('op.fLogo')}>
+          <FormField label={t('op.fLogo')} hint={t('op.fLogoTip')}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <LogoChipPreview file={formLogo} />
               <LogoPickLabel onPick={setFormLogo}>
@@ -3567,42 +3769,60 @@ export const ProvidersPage: React.FC = () => {
                 </button>
               )}
             </div>
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fLogoTip')}</span>
           </FormField>
           <FormField label={t('op.fBaseUrl')} required style={{ gridColumn: '1 / -1' }}>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phBaseUrl')} value={form.baseURL} onChange={e => setForm({ ...form, baseURL: e.target.value })} />
           </FormField>
-          {/* Key cell spans the row: long sk- values want the width.
+          {/* Key cell spans the row: long sk- values want the width. It sits BEFORE the
+              protocol declaration because the detection row under that field needs the
+              credential — an unauthenticated knock lands on the gatekeeper mounted ahead
+              of the router, which answers every mount alike, and that names the host's
+              family at best.
               The inline switch is GONE (ADR-0006): the value decides —
               a literal key lands in the bound credential store, a
               {env:VAR} value becomes the def's env reference. No
               surface writes key material into providers.json. */}
-          <FormField label={t('op.fKey', { sink: sinkLabel })} style={{ gridColumn: '1 / -1' }}>
+          <FormField
+            label={t('op.fKey', { sink: sinkLabel })}
+            required={customKeyRequired}
+            style={{ gridColumn: '1 / -1' }}
+            hint={
+              // Three states, never one string covering two reasons: the wire needs no
+              // key, this id already holds one, or key material is required.
+              customKeyWanted
+                ? customKeyBound ? t('op.fKeyBoundTip') : t('op.fKeyTip')
+                : t('op.fKeyOptionalTip')
+            }
+          >
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phKey')} value={form.apiKey} onChange={e => setForm({ ...form, apiKey: e.target.value })} />
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 2 }}>{t('op.fKeyTip')}</span>
           </FormField>
-          <FormField label={t('op.fPullPattern')} style={{ gridColumn: '1 / -1' }}>
-            <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} placeholder={t('op.phPullPattern')} value={form.pullPattern} onChange={e => setForm({ ...form, pullPattern: e.target.value })} />
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fPullPatternTip')}</span>
-          </FormField>
-          {/* Protocol id is low-frequency (almost always the openai-chat
-              default) — parked last so the common path reads ID → name → URL → key. */}
-          <FormField label={t('op.fNpmLabel')}>
-            <Combobox
-              multiple
-              clearable
-              style={{ fontSize: 'var(--text-sm)', cursor: 'pointer' }}
-              value={form.protocols}
-              onChange={(v) => setForm({ ...form, protocols: v })}
-              placeholder={t('op.fNpm')}
-              options={[
-                ...form.protocols
-                  .filter((p) => !protocolOptions.includes(p))
-                  .map((p) => ({ value: p, label: p })),
-                ...protocolOptions.map((pkg) => ({ value: pkg, label: pkg })),
-              ]}
-            />
-            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+          {/* Protocol is the last dial fact of the create form, and matches the edit
+              dialog order, in a full-width cell so the dropdown, the custom-id lane
+              and `+` share ONE row. It opens EMPTY: an empty list already resolves to
+              openai-chat (user-config.ts DEFAULT_PROTOCOLS), so the field would be
+              lying if it pre-declared one, and the detection row underneath gets the
+              job of filling it once a key is in. The list stays the operator's to
+              order afterwards, since protocols[0] is the primary wire
+              (providers/protocols-field.ts). */}
+          <FormField label={t('op.fNpmLabel')} hint={t('op.fNpmTip')} style={{ gridColumn: '1 / -1' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Combobox
+                multiple
+                clearable
+                style={{ fontSize: 'var(--text-sm)', cursor: 'pointer', flex: 1, minWidth: 0 }}
+                /* The trigger degrades to "N selected", which tells a screen reader
+                   nothing about WHICH field that is. */
+                ariaLabel={`${t('op.fNpmLabel')} · ${t('combobox.selectedCount', { n: form.protocols.length })}`}
+                value={form.protocols}
+                onChange={(v) => setForm({ ...form, protocols: v })}
+                placeholder={t('op.fNpm')}
+                options={[
+                  ...form.protocols
+                    .filter((p) => !protocolOptions.includes(p))
+                    .map((p) => ({ value: p, label: p })),
+                  ...protocolOptions.map((pkg) => ({ value: pkg, label: pkg })),
+                ]}
+              />
               <input
                 className="input"
                 style={{ fontSize: 'var(--text-sm)', flex: 1, minWidth: 0 }}
@@ -3612,37 +3832,98 @@ export const ProvidersPage: React.FC = () => {
                 onKeyDown={(e) => {
                   if (e.key !== 'Enter') return;
                   e.preventDefault();
-                  const id = customProtocolDraft.trim();
-                  if (!id || form.protocols.includes(id)) return;
-                  setForm({ ...form, protocols: [...form.protocols, id] });
-                  setCustomProtocolDraft('');
+                  addCustomProtocol();
                 }}
               />
-              <button
-                type="button"
-                className="btn btn-sm"
-                title={t('op.fNpmCustom')}
-                onClick={() => {
-                  const id = customProtocolDraft.trim();
-                  if (!id || form.protocols.includes(id)) return;
-                  setForm({ ...form, protocols: [...form.protocols, id] });
-                  setCustomProtocolDraft('');
-                }}
-              >
+              <button type="button" className="btn btn-sm" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addCustomProtocol}>
                 +
               </button>
             </div>
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fNpmTip')}</span>
+            {/* Detection row — one line, and only for the URL currently in the field. */}
+            {detect && detect.url === form.baseURL.trim() && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                {detect.running ? (
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <RefreshCw size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                    {t('op.detectProbing')}
+                  </span>
+                ) : detection.present.length === 0 ? (
+                  // `absent` means the host answered and refused every endpoint;
+                  // `unknown` means nothing usable came back — different problems.
+                  <span>{detection.inconclusive ? t('op.detectUnknown') : t('op.detectNone')}</span>
+                ) : (
+                  <>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      {t('op.detectLabel')}
+                      <InfoTip text={t('op.detectTip')} />
+                    </span>
+                    {detection.present.map((protocol) => {
+                      const index = form.protocols.indexOf(protocol);
+                      if (index === 0) {
+                        return (
+                          <span key={protocol} style={{ ...detectChipStyle, color: 'var(--accent-emerald)', cursor: 'default' }}>
+                            <Check size={11} />
+                            {protocol}
+                          </span>
+                        );
+                      }
+                      const primary = index > 0;
+                      return (
+                        <button
+                          key={protocol}
+                          type="button"
+                          style={detectChipStyle}
+                          title={primary ? t('op.detectPromote', { protocol }) : t('op.detectAdd', { protocol })}
+                          onClick={() => (primary ? promoteDetectedProtocol(protocol) : appendDetectedProtocol(protocol))}
+                        >
+                          {protocol}
+                          {primary ? <ArrowUpToLine size={11} /> : <Plus size={11} />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+                {/* Re-check is offered whenever the field holds a finished verdict: the
+                    probe needs a key and a URL, both of which the operator may have
+                    changed upstream (a rotated key, a new header) without the row ever
+                    asking again. */}
+                {!detect.running && (
+                  /* `.btn-note`, never `.btn-sm`: this row is 11px text, and a bordered
+                     30px control beside chips that tall floats out of it as a box (the
+                     same reason EgressNote's action slot has no chrome). The verdict
+                     chips are the actions here; re-check is a quiet escape hatch. */
+                  <button
+                    type="button"
+                    className="btn-note"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none' }}
+                    title={t('op.detectRetry')}
+                    onClick={() => setDetectNonce((n) => n + 1)}
+                  >
+                    <RefreshCw size={10} />
+                    {t('op.detectRetry')}
+                  </button>
+                )}
+              </div>
+            )}
+          </FormField>
+          <FormField label={t('op.fPullPattern')} style={{ gridColumn: '1 / -1' }} hint={t('op.fPullPatternTip')}>
+            <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} placeholder={t('op.phPullPattern')} value={form.pullPattern} onChange={e => setForm({ ...form, pullPattern: e.target.value })} />
           </FormField>
           <FormField label={t('op.fHeaders')} style={{ gridColumn: '1 / -1' }}>
             <HeadersEditor rows={form.headerRows} onChange={headerRows => setForm({ ...form, headerRows })} />
           </FormField>
         </div>
-        <div style={{ maxWidth: 720, marginTop: 14 }}>
+        <div style={{ maxWidth: 720, marginTop: 14, display: 'flex', gap: 8 }}>
           <button className="btn btn-primary btn-sm" disabled={busy} onClick={handleCreateCustom}>
             <Plus size={12} />
             <span>{busy ? t('op.creating') : t('op.createBtn')}</span>
           </button>
+          {customFormDirty && (
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={resetCustomForm}>
+              <RotateCcw size={12} />
+              <span>{t('op.formReset')}</span>
+            </button>
+          )}
         </div>
         </>)}
 
@@ -4053,49 +4334,59 @@ export const ProvidersPage: React.FC = () => {
           </Dialog>
         )}
 
-        {/* Provider-def edit dialog — same fixed-overlay mount rule as the
-            reveal gate (a tab switch must not orphan it). zIndex 200, NOT
-            higher: Combobox panels ride at 220 (PANEL_Z), and this dialog
-            hosts the npm Combobox — the overlay must sit BELOW the dropdown
-            layer or the panel opens underneath it. */}
-        {editDef && createPortal(
-          <div
-            style={{ position: 'fixed', inset: 0, zIndex: 200, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
-            {...defBackdrop}
+        {/* Provider-def edit dialog — the shared Dialog shell owns the scrim,
+            the × button, Escape, the backdrop press+release guard and the body
+            scroll lock, and mounts into document.body so a tab switch cannot
+            orphan it. Its overlay rides at 210, BELOW the Combobox panel layer
+            (DROPDOWN_PANEL_Z 220): this dialog hosts the protocols Combobox, so
+            a higher overlay would open the panel underneath it. */}
+        {editDef && (
+          <Dialog
+            title={`${t('op.editDefTitle')} — ${editDef.id}`}
+            onClose={closeDefEdit}
+            closeLabel={t('common.close')}
+            closeDisabled={savingDef}
+            width={560}
+            footerRight={
+              <>
+                <button className="btn btn-sm" disabled={savingDef} onClick={closeDefEdit}>{t('op.cancelDefEdit')}</button>
+                <button className="btn btn-primary btn-sm" disabled={savingDef} onClick={saveDefEdit}>
+                  <Check size={12} />
+                  <span>{savingDef ? t('op.savingDef') : t('op.saveDef')}</span>
+                </button>
+              </>
+            }
           >
-            <div
-              className="card"
-              style={{ width: 'min(560px, 100%)', maxHeight: '90vh', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12 }}
-              onClick={e => e.stopPropagation()}
-            >
-              <div style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{t('op.editDefTitle')} — {editDef.id}</div>
-              <FormField label={t('op.fName')}>
-                <input className="input" style={{ fontSize: 'var(--text-sm)' }} value={editDef.name} onChange={e => setEditDef({ ...editDef, name: e.target.value })} />
-              </FormField>
-              <FormField label={t('op.fBaseUrl')}>
-                <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} value={editDef.baseURL} onChange={e => setEditDef({ ...editDef, baseURL: e.target.value })} />
-              </FormField>
-              <FormField label={t('op.fLogo')}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <ProviderLogo id={editDef.id} logo={editDef.logo} size={28} />
-                  <LogoPickLabel disabled={savingDef} onPick={(f) => void replaceDefLogo(f)}>
-                    <Upload size={12} />
-                    <span>{t(editDef.logo ? 'op.fLogoReplace' : 'op.fLogoPick')}</span>
-                  </LogoPickLabel>
-                  {opencodeApi.isProviderLogoPath(editDef.logo, editDef.id) && (
-                    <button type="button" className="btn btn-sm" disabled={savingDef} onClick={() => void removeDefLogo()}>
-                      <Trash2 size={12} />
-                      <span>{t('op.fLogoRemove')}</span>
-                    </button>
-                  )}
-                </div>
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fLogoTip')}</span>
-              </FormField>
-              <FormField label={t('op.fNpmLabel')}>
+            <FormField label={t('op.fName')}>
+              <input className="input" style={{ fontSize: 'var(--text-sm)' }} value={editDef.name} onChange={e => setEditDef({ ...editDef, name: e.target.value })} />
+            </FormField>
+            {/* Logo before Base URL: same order as the custom-provider form
+                (id, name, logo, base URL), so the two surfaces read alike. */}
+            <FormField label={t('op.fLogo')} hint={t('op.fLogoTip')}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <ProviderLogo id={editDef.id} logo={editDef.logo} size={28} />
+                <LogoPickLabel disabled={savingDef} onPick={(f) => void replaceDefLogo(f)}>
+                  <Upload size={12} />
+                  <span>{t(editDef.logo ? 'op.fLogoReplace' : 'op.fLogoPick')}</span>
+                </LogoPickLabel>
+                {opencodeApi.isProviderLogoPath(editDef.logo, editDef.id) && (
+                  <button type="button" className="btn btn-sm" disabled={savingDef} onClick={() => void removeDefLogo()}>
+                    <Trash2 size={12} />
+                    <span>{t('op.fLogoRemove')}</span>
+                  </button>
+                )}
+              </div>
+            </FormField>
+            <FormField label={t('op.fBaseUrl')}>
+              <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} value={editDef.baseURL} onChange={e => setEditDef({ ...editDef, baseURL: e.target.value })} />
+            </FormField>
+            <FormField label={t('op.fNpmLabel')} hint={t('op.fNpmTip')}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Combobox
                   multiple
                   clearable
-                  style={{ fontSize: 'var(--text-sm)' }}
+                  style={{ fontSize: 'var(--text-sm)', cursor: 'pointer', flex: 1, minWidth: 0 }}
+                  ariaLabel={`${t('op.fNpmLabel')} · ${t('combobox.selectedCount', { n: editDef.protocols.length })}`}
                   value={editDef.protocols}
                   onChange={(v) => setEditDef({ ...editDef, protocols: v })}
                   placeholder={t('op.fNpm')}
@@ -4106,57 +4397,31 @@ export const ProvidersPage: React.FC = () => {
                     ...protocolOptions.map((pkg) => ({ value: pkg, label: pkg })),
                   ]}
                 />
-                <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                  <input
-                    className="input"
-                    style={{ fontSize: 'var(--text-sm)', flex: 1, minWidth: 0 }}
-                    placeholder={t('op.fNpmCustom')}
-                    value={editCustomProtocolDraft}
-                    onChange={(e) => setEditCustomProtocolDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key !== 'Enter') return;
-                      e.preventDefault();
-                      const id = editCustomProtocolDraft.trim();
-                      if (!id || editDef.protocols.includes(id)) return;
-                      setEditDef({ ...editDef, protocols: [...editDef.protocols, id] });
-                      setEditCustomProtocolDraft('');
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title={t('op.fNpmCustom')}
-                    onClick={() => {
-                      const id = editCustomProtocolDraft.trim();
-                      if (!id || editDef.protocols.includes(id)) return;
-                      setEditDef({ ...editDef, protocols: [...editDef.protocols, id] });
-                      setEditCustomProtocolDraft('');
-                    }}
-                  >
-                    +
-                  </button>
-                </div>
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fNpmTip')}</span>
-              </FormField>
-              <FormField label={t('op.fPullPattern')}>
-                <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} placeholder={t('op.phPullPattern')} value={editDef.pullPattern} onChange={e => setEditDef({ ...editDef, pullPattern: e.target.value })} />
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fPullPatternTip')}</span>
-              </FormField>
-              <FormField label={t('op.fHeaders')}>
-                <HeadersEditor rows={editDef.headerRows} onChange={headerRows => setEditDef({ ...editDef, headerRows })} disabled={savingDef} />
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fHeadersTip')}</span>
-              </FormField>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button className="btn btn-sm" disabled={savingDef} onClick={() => { setEditDef(null); setEditCustomProtocolDraft(''); }}>{t('op.cancelDefEdit')}</button>
-                <button className="btn btn-primary btn-sm" disabled={savingDef} onClick={saveDefEdit}>
-                  <Check size={12} />
-                  <span>{savingDef ? t('op.savingDef') : t('op.saveDef')}</span>
+                <input
+                  className="input"
+                  style={{ fontSize: 'var(--text-sm)', flex: 1, minWidth: 0 }}
+                  placeholder={t('op.fNpmCustom')}
+                  value={editCustomProtocolDraft}
+                  onChange={(e) => setEditCustomProtocolDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault();
+                    addEditCustomProtocol();
+                  }}
+                />
+                <button type="button" className="btn btn-sm" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addEditCustomProtocol}>
+                  +
                 </button>
               </div>
-            </div>
-          </div>,
-          document.body
-        )}
+            </FormField>
+            <FormField label={t('op.fPullPattern')} hint={t('op.fPullPatternTip')}>
+              <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} placeholder={t('op.phPullPattern')} value={editDef.pullPattern} onChange={e => setEditDef({ ...editDef, pullPattern: e.target.value })} />
+            </FormField>
+            <FormField label={t('op.fHeaders')} hint={t('op.fHeadersTip')}>
+              <HeadersEditor rows={editDef.headerRows} onChange={headerRows => setEditDef({ ...editDef, headerRows })} disabled={savingDef} />
+            </FormField>
+        </Dialog>
+      )}
       </div>
     </div>
   );

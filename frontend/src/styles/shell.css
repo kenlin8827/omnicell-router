@@ -749,7 +749,43 @@ kbd {
 .active-filter { display: inline-flex; align-items: center; gap: 6px; max-width: min(420px, 100%); padding: 4px 8px; color: var(--accent); font-family: var(--font-mono); font-size: var(--text-xs); background: var(--accent-bg); border: 1px solid var(--accent-border); border-radius: 7px; }
 .active-filter button { display: inline-flex; padding: 3px; color: inherit; cursor: pointer; background: transparent; border: 0; border-radius: 4px; }
 .active-filter button:hover { background: var(--accent-bg); }
-.filter-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: -4px -4px 16px; padding: 4px 4px 16px; border-bottom: 1px solid var(--divider); }
+/* 12 above / 14 below the divider, both taken from the console's own bands:
+   `.installed-models-toolbar`, the mihomo card headings and the provider tab bars
+   (`ProvidersPage.tsx`) all close a wrapped control row with `padding-bottom: 12px`
+   and lead into the content with 14. 16/16 put twice the band's internal 8px rhythm
+   under the last row on BOTH sides of the line, so the divider read as a second
+   block instead of the floor of this one.
+   `align-items: stretch`, not `center`: every control in the band derives its own
+   height from padding + type metrics (a field is 37px, a chip 30px, the switch
+   30px), so centering them draws three different boxes on one line. Stretch hands
+   the line's tallest box to every item that has no fixed height — the same answer
+   `SegGroup` documents for sharing a row with `.input`/`.btn`, and it needs no
+   pinned number that would drift the next time a type metric moves.
+   12px between WRAPPED lines, 8px between controls: the row gap is vertical air
+   between two 36px box rows, the column gap separates like-for-like controls on one
+   line, so the two numbers are not one rhythm that drifted. 12 also matches the
+   `padding-bottom: 12px` floor under the last row. */
+.filter-toolbar { display: flex; align-items: stretch; flex-wrap: wrap; gap: 12px 8px; margin: -4px -4px 14px; padding: 4px 4px 12px; border-bottom: 1px solid var(--divider); }
+/* The search field's wrapper is only a positioning context for its icon; as a
+   stretched band item it must pass its height on, or the field lands 1px short of
+   every control beside it. (`.filter-toolbar > div:first-child` is the same handle
+   the narrow-viewport rule below uses.) */
+.filter-toolbar > div:first-child { display: flex; }
+.filter-toolbar > div:first-child .input { flex: 1; }
+/* A SECOND filter row inside .filter-toolbar. `flex: 1 0 100%` forces the break,
+   so an axis with many members (the model capability facets) never squeezes the
+   primary row's search input — and the row stays above the divider, because it
+   holds filters, not results. It takes the BAND gap pair (12px between wrapped lines,
+   8px between controls), and the chip group's pill pitch is the same 8px: a row that
+   spaces controls 8px and pills 6px reads as two rhythms on one line. */
+.filter-toolbar-row { display: flex; align-items: stretch; flex-wrap: wrap; gap: 12px 8px; flex: 1 0 100%; }
+.filter-toolbar-row .chip-row { gap: 8px; align-items: stretch; }
+/* A band caption is text, not a box: center it in the stretched line instead of
+   painting a field-height box whose glyphs sit at the top. */
+.filter-row-label { align-self: center; color: var(--text-dim); font-size: var(--text-xs); font-weight: var(--font-bold); text-transform: uppercase; letter-spacing: var(--tracking-wide); white-space: nowrap; }
+/* Right-aligned end of the row: the escape hatch reads as separate from the
+   facet group it clears, without a second border or a filled box. */
+.models-clear-filters { margin-left: auto; }
 .table-surface { padding-top: 20px; }
 .usage-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .usage-metric { min-width: 0; padding: 16px 18px; }
@@ -866,7 +902,7 @@ kbd {
   .page-intro { flex-direction: column; gap: 16px; }
   .page-intro-actions { width: 100%; padding-top: 0; }
   .metric-grid, .usage-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .filter-toolbar { align-items: stretch; }
+  /* `align-items` is already `stretch` at the base, so only the width changes here. */
   .filter-toolbar > div:first-child { flex-basis: 100%; }
   .filter-toolbar > .input { flex: 1 1 140px; width: auto !important; }
   .settings-header {

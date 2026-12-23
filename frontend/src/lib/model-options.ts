@@ -1,3 +1,64 @@
+import { createElement, type ReactNode } from 'react';
+import { Route } from 'lucide-react';
+import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
+import { logoPlateStyle } from './logo-plate';
+import { modelFamily } from './model-families';
+
+/** Fixed row mark size — the Combobox row metric, so one picker's gutter is
+ *  every picker's gutter. */
+const MODEL_MARK_SIZE = 16;
+
+/**
+ * Mark for a VIRTUAL address — `auto`, a tier name, a combo ref. These are
+ * routing stages the gateway resolves, not models: a slash-less id has no
+ * provider to show, and a monogram (`A`, `L`, `P`) reads as a brand letter for
+ * something that is not a brand. Same plate and same 16px gutter, so the row
+ * still lines up with the model marks around it.
+ */
+function routeMark(): ReactNode {
+  return createElement(
+    'span',
+    {
+      'aria-hidden': true,
+      style: { ...logoPlateStyle(MODEL_MARK_SIZE), background: 'transparent', color: 'var(--text-dim)' },
+    },
+    createElement(Route, { size: 13 })
+  );
+}
+
+/**
+ * Mark for ONE picker row: family glyph → the serving provider's mark → the
+ * identity's initial. It is ALWAYS returned (never omitted for an unmatched
+ * id) because the icon is also the row's left gutter: a mix of marked and
+ * unmarked rows in one panel reads as two lists. The provider is the id's
+ * leading segment (`providerId/modelId`), the only spelling pickers list.
+ *
+ * A slash-less id is not provider-addressed. It still keeps a family mark when
+ * its name names a full model (`Qwen3 32B` behind the handle `gmodel`), and is
+ * otherwise a virtual routing entry.
+ */
+function modelMark(id: string, name: string): ReactNode {
+  const providerId = id.includes('/') ? id.split('/')[0] : undefined;
+  // The MODEL segment decides the family. Many hosts are themselves family keywords
+  // (`cerebras`, `minimax`, `cohere`, `stepfun`), and `modelFamily` takes the EARLIEST
+  // match, so feeding it the whole address marks a nameless `cerebras/qwen-3-32b` row
+  // with the host's glyph — the exact "a claude row must not show the host's logo"
+  // mistake this chain exists to avoid.
+  const modelId = providerId ? id.slice(providerId.length + 1) : id;
+  const facts = { name: name || modelId, repo: modelId, filename: modelId };
+  if (!providerId) {
+    return modelFamily(facts)
+      ? createElement(ModelFamilyLogo, { ...facts, fallbackName: name || modelId, size: MODEL_MARK_SIZE })
+      : routeMark();
+  }
+  return createElement(ModelFamilyLogo, {
+    ...facts,
+    fallbackName: name || modelId,
+    providerId,
+    size: MODEL_MARK_SIZE,
+  });
+}
+
 /**
  * Shared ordering for model/picker Combobox option lists.
  *
@@ -30,6 +91,16 @@ export interface SortableOption {
   kind?: string;
 }
 
+/** One picker row: the display pairing plus its fixed-size mark. */
+export interface ModelOption {
+  value: string;
+  label: string;
+  sublabel?: string;
+  triggerLabel?: string;
+  tip?: string;
+  icon: ReactNode;
+}
+
 /**
  * Display for ONE addressable model row in a picker — the single rule every
  * model dropdown uses (never re-derived per page).
@@ -60,8 +131,9 @@ export function modelOption(
   id: string,
   name?: string,
   opts: { configBound?: boolean } = {},
-): { value: string; label: string; sublabel?: string; triggerLabel?: string; tip?: string } {
+): ModelOption {
   const n = (name ?? '').trim();
+  const icon = modelMark(id, n);
   // A name that only repeats the id — or the id's last path segment — says
   // nothing the id does not already say. Compared case-insensitively: catalog
   // pulls routinely title-case an id (`Deepseek-V4.1-Flash` for
@@ -72,12 +144,12 @@ export function modelOption(
   if (redundant) {
     // One line, the id. A config-bound picker also drops the hover tip: the id
     // is already the whole row, and a tooltip that restates it is noise.
-    return opts.configBound ? { value: id, label: id } : { value: id, label: id, tip: id };
+    return opts.configBound ? { value: id, label: id, icon } : { value: id, label: id, tip: id, icon };
   }
   if (opts.configBound) {
-    return { value: id, label: n, sublabel: id, triggerLabel: id };
+    return { value: id, label: n, sublabel: id, triggerLabel: id, icon };
   }
-  return { value: id, label: n, sublabel: id, tip: id };
+  return { value: id, label: n, sublabel: id, tip: id, icon };
 }
 
 export interface ModelSortOptions {

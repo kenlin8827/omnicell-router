@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { RefreshCw, Search, Brain, Wrench, Eye, EyeOff, AudioLines, Video, Thermometer, Pencil, Zap, Loader2, Lock, LockOpen, Copy, PowerOff } from 'lucide-react';
+import { RefreshCw, Search, Brain, Wrench, Eye, EyeOff, AudioLines, Video, Thermometer, Pencil, Zap, Loader2, Lock, LockOpen, Copy, PowerOff, LayoutGrid, List, X } from 'lucide-react';
 import { opencodeApi, type OpenCodeModelView } from '../lib/api';
-import { useModelTest } from '../lib/useModelTest';
+import { useModelTest, type ModelTestOutcome } from '../lib/useModelTest';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { ModelEditDialog } from '../components/ModelEditDialog';
 import { Combobox } from '../components/Combobox';
 import { Pagination } from '../components/Pagination';
 import { ScrollTable } from '../components/ScrollTable';
+import { SegGroup } from '../components/SegGroup';
 import { Chip } from '../components/Chip';
 import { EgressIcon } from '../components/EgressIcon';
+import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
 import { fmtLatency } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
 
@@ -20,15 +22,42 @@ type SortKey = 'default' | 'priceAsc' | 'priceDesc' | 'contextDesc' | 'name';
 const PAGE_SIZE = 50;
 const PAGE_SIZES = [10, 20, 50, 100, 200];
 
-/** 200000 → "200K", 1000000 → "1M" */
-const SOURCE_BADGE: Record<string, { color: string; bg: string; labelKey: string }> = {
-  opencode: { color: 'var(--accent)', bg: 'var(--accent-bg)', labelKey: 'models.srcOpencode' },
-  'models-dev': { color: 'var(--hue-blue)', bg: 'var(--hue-blue-soft)', labelKey: 'models.srcModelsDev' },
-  openrouter: { color: 'var(--hue-violet)', bg: 'var(--hue-violet-soft)', labelKey: 'models.srcOpenrouter' },
-  config: { color: 'var(--accent-amber)', bg: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)', labelKey: 'models.srcConfig' },
-  mapped: { color: '#c084fc', bg: 'rgba(192,132,252,0.12)', labelKey: 'models.srcMapped' },
-  'openai-compatible': { color: 'var(--text-dim)', bg: 'var(--chip-bg)', labelKey: 'models.srcOpenaiCompatible' },
-  service: { color: 'var(--text-dim)', bg: 'var(--chip-bg)', labelKey: 'models.srcService' },
+/** Last picked presentation for this page; table stays the default for an
+ *  install that never chose one (the dense comparison is the primary job). */
+const VIEW_STORAGE_KEY = 'models.view.v1';
+type ModelsView = 'table' | 'card';
+
+/** Mark sizes, one per density. The SHAPE is shared (`logoPlateStyle`'s fixed
+ *  corner ratio), the size follows the row: a single 32px value grew every
+ *  table row from 57px to 76px because the plate outgrew the two text lines it
+ *  sits beside, and a single 20px value read as a bullet in the card. The card
+ *  has room for a brand tile; the table keeps its dense scan. */
+const CARD_MARK_SIZE = 32;
+const TABLE_MARK_SIZE = 24;
+
+/** Bare icon button shared by every row/card action, so the card view cannot
+ *  drift from the table's metrics. */
+const iconBtn: React.CSSProperties = {
+  color: 'var(--text-dim)',
+  background: 'none',
+  border: 'none',
+  cursor: 'pointer',
+  padding: 0,
+  display: 'inline-flex',
+  flexShrink: 0,
+};
+
+/** Provenance badge per catalog source id. An id that is not listed is an OPERATOR row,
+ *  which renders through the `models.srcBuiltin` fallback: no retired baseline spelling
+ *  belongs here, because `applyRemote` lifts old payloads to the live id (the pre-rename
+ *  tag is not a value any consumer can observe). */
+const SOURCE_BADGE: Record<string, { color: string; labelKey: string }> = {
+  'models-dev': { color: 'var(--hue-blue)', labelKey: 'models.srcModelsDev' },
+  openrouter: { color: 'var(--hue-violet)', labelKey: 'models.srcOpenrouter' },
+  config: { color: 'var(--accent-amber)', labelKey: 'models.srcConfig' },
+  mapped: { color: '#c084fc', labelKey: 'models.srcMapped' },
+  'openai-compatible': { color: 'var(--text-dim)', labelKey: 'models.srcOpenaiCompatible' },
+  service: { color: 'var(--text-dim)', labelKey: 'models.srcService' },
 };
 
 const fmtContext = (n?: number): string => {
@@ -41,23 +70,82 @@ const fmtContext = (n?: number): string => {
 const fmtPrice = (v?: number): string =>
   typeof v === 'number' && v >= 0 ? `$${v.toFixed(2)}` : '—';
 
-/** Any capability that renders a badge — decides whether the "—" placeholder shows. */
-const hasCapability = (m: OpenCodeModelView): boolean =>
-  Boolean(
-    m.reasoning ||
-      m.tool_call ||
-      m.attachment ||
-      m.temperature ||
-      m.modalities?.input?.includes('image') ||
-      m.modalities?.input?.includes('audio') ||
-      m.modalities?.input?.includes('video')
-  );
+/** An operator-typed numeric bound: `128k` → 128000, `2m` → 2000000, `0.5` → 0.5.
+ *  Thousands separators are accepted. Anything else returns `null` rather than
+ *  `0` — an unparsable bound that read as zero would silently mean "free only". */
+const parseBound = (raw: string): number | null => {
+  const s = raw.trim().toLowerCase().replace(/,/g, '');
+  if (!s) return null;
+  const m = /^(\d+(?:\.\d+)?)([km]?)$/.exec(s);
+  if (!m) return null;
+  return Number(m[1]) * (m[2] === 'k' ? 1_000 : m[2] === 'm' ? 1_000_000 : 1);
+};
 
-// Outline badges: transparent fill, border derived from the text hue (the
-// bg param is legacy at call sites — kept for signature stability).
+/** Price and context-window bounds live in ONE state object: the URL writer,
+ *  `activeFilters` and `clearFilters` each touch every field, and four parallel
+ *  setters is where a reset starts forgetting one. */
+type RangeKey = 'priceMin' | 'priceMax' | 'ctxMin' | 'ctxMax';
+const EMPTY_RANGES: Record<RangeKey, string> = { priceMin: '', priceMax: '', ctxMin: '', ctxMax: '' };
+const rangesFromParams = (sp: URLSearchParams): Record<RangeKey, string> => ({
+  priceMin: sp.get('priceMin') || '',
+  priceMax: sp.get('priceMax') || '',
+  ctxMin: sp.get('ctxMin') || '',
+  ctxMax: sp.get('ctxMax') || '',
+});
+
+/** Input modality read as a THREE-state fact: an absent or empty list states
+ *  nothing, a non-empty one that lacks the value is a real "no". */
+const modalityIn = (m: OpenCodeModelView, want: string): boolean | undefined => {
+  const input = m.modalities?.input;
+  if (!input?.length) return undefined;
+  return input.includes(want);
+};
+
+/**
+ * The capability axes this page both BADGES and FILTERS, in badge order. One
+ * table for the two jobs, so a chip can never offer a fact the row does not
+ * show, and vision stays the merged test (`attachment` and an `image` modality
+ * are one fact carried two ways — AGENTS.md, model-service plugins).
+ *
+ * Tri-state on purpose: `undefined` means "not stated", never "no". Catalog
+ * refresh backfills these flags only when the same bare model id appears under
+ * another provider (repository step 3d), and the model editors deliberately
+ * avoid pinning an explicit `false` for a flag nobody touched. So a chip matches
+ * `=== true` ONLY, and the row carries a separate include-undeclared switch
+ * instead of silently emptying the list on thin catalog data.
+ */
+type CapAxis = {
+  id: 'reasoning' | 'tool_call' | 'vision' | 'audio' | 'video' | 'temperature';
+  labelKey: string;
+  color: string;
+  icon: React.ReactNode;
+  test: (m: OpenCodeModelView) => boolean | undefined;
+};
+
+const CAP_AXES: CapAxis[] = [
+  { id: 'reasoning', labelKey: 'models.badgeReasoning', color: 'var(--hue-violet)', icon: <Brain size={10} />, test: (m) => m.reasoning },
+  { id: 'tool_call', labelKey: 'models.badgeToolCall', color: 'var(--accent)', icon: <Wrench size={10} />, test: (m) => m.tool_call },
+  {
+    id: 'vision',
+    labelKey: 'models.badgeVision',
+    color: 'var(--hue-emerald)',
+    icon: <Eye size={10} />,
+    test: (m) => {
+      const image = modalityIn(m, 'image');
+      if (m.attachment === true || image === true) return true;
+      if (m.attachment === false || image === false) return false;
+      return undefined;
+    },
+  },
+  { id: 'audio', labelKey: 'models.badgeAudio', color: 'var(--hue-pink)', icon: <AudioLines size={10} />, test: (m) => modalityIn(m, 'audio') },
+  { id: 'video', labelKey: 'models.badgeVideo', color: 'var(--hue-blue)', icon: <Video size={10} />, test: (m) => modalityIn(m, 'video') },
+  { id: 'temperature', labelKey: 'models.badgeTemperature', color: 'var(--hue-orange)', icon: <Thermometer size={10} />, test: (m) => m.temperature },
+];
+
+// Outline badges: transparent fill, border derived from the text hue.
 // whiteSpace: nowrap — a pill never breaks mid-text (CJK allows a break
 // between any two characters); squeezed badges wrap as whole units instead.
-const badgeStyle = (color: string, _bg: string): React.CSSProperties => ({
+const badgeStyle = (color: string): React.CSSProperties => ({
   background: 'transparent',
   color,
   fontSize: 'var(--text-2xs)',
@@ -111,13 +199,37 @@ export const ModelsPage: React.FC = () => {
   // other and with the search / provider filters.
   const [onlyLocked, setOnlyLocked] = useState(false);
   const [onlyHidden, setOnlyHidden] = useState(false);
+  /** Required capabilities (AND, strict `=== true`), and the escape hatch for
+   *  rows whose flags the catalog never stated. Both live in the URL so a
+   *  filtered comparison survives a refresh and can be pasted as a link. */
+  const [caps, setCaps] = useState<string[]>(() => (searchParams.get('caps') || '').split(',').filter(Boolean));
+  const [includeUndeclared, setIncludeUndeclared] = useState(searchParams.get('capsUnknown') === '1');
   /** Model-type filter (ADR-0035 §3d). `''` = all; a value keeps rows whose
    *  `type` matches. `chat` also matches a row with no `type` (the documented
    *  default), so the common case is reachable without a second toggle. */
-  const [typeFilter, setTypeFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState(searchParams.get('type') || '');
+  /** Inclusive numeric bounds, kept as text so `128k` is legal input. Empty =
+   *  unbounded. In the URL like every other axis, so a comparison link carries
+   *  the window it was taken under. */
+  const [ranges, setRanges] = useState<Record<RangeKey, string>>(() => rangesFromParams(searchParams));
   const [sort, setSort] = useState<SortKey>('default');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(PAGE_SIZE);
+  const [view, setView] = useState<ModelsView>(() => {
+    try {
+      return localStorage.getItem(VIEW_STORAGE_KEY) === 'card' ? 'card' : 'table';
+    } catch {
+      return 'table';
+    }
+  });
+  const changeView = (next: ModelsView) => {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      /* storage disabled — the pick lasts for this session only */
+    }
+  };
 
   const load = async () => {
     setLoading(true);
@@ -187,9 +299,22 @@ export const ModelsPage: React.FC = () => {
     );
   }, [models]);
 
-  const filtered = useMemo(() => {
+  /** Parsed once per render: the memo filters on the numbers, `activeFilters`
+   *  counts them, and a filled field that does not parse is marked invalid —
+   *  a bound the operator believes is applied but is not is worse than an error. */
+  const boundOf = (k: RangeKey): number | null => parseBound(ranges[k]);
+  const priceLo = boundOf('priceMin');
+  const priceHi = boundOf('priceMax');
+  const ctxLo = boundOf('ctxMin');
+  const ctxHi = boundOf('ctxMax');
+  const invalidBound = (k: RangeKey): boolean => ranges[k].trim() !== '' && boundOf(k) === null;
+
+  const { filtered, capUndeclared } = useMemo(() => {
     const q = query.trim().toLowerCase();
-    let list = models.filter((m) => {
+    // Everything but the capability axis, kept separate so the undeclared count
+    // answers "what would include-undeclared reveal" under the SAME provider /
+    // search / kind selection, not "how many rows lack a flag".
+    const baseMatch = (m: OpenCodeModelView): boolean => {
       if (provider && m.providerId !== provider) return false;
       // flag filter composes with search/provider
       if (onlyLocked && !lockedIds.has(rowLockKey(m))) return false;
@@ -200,6 +325,20 @@ export const ModelsPage: React.FC = () => {
         const k = m.type ?? 'chat';
         if (k !== typeFilter) return false;
       }
+      // Numeric bounds are inclusive and require a declared value: a row whose
+      // price or window the catalog never stated cannot be shown to satisfy
+      // `≤ $2`, so it drops out. The field tooltips state this, unlike the
+      // capability axis, which has its own undeclared escape hatch.
+      if (priceLo !== null || priceHi !== null) {
+        const p = m.cost?.input;
+        if (typeof p !== 'number' || p < 0) return false;
+        if ((priceLo !== null && p < priceLo) || (priceHi !== null && p > priceHi)) return false;
+      }
+      if (ctxLo !== null || ctxHi !== null) {
+        const c = m.limit?.context;
+        if (typeof c !== 'number' || c <= 0) return false;
+        if ((ctxLo !== null && c < ctxLo) || (ctxHi !== null && c > ctxHi)) return false;
+      }
       if (!q) return true;
       return (
         m.id.toLowerCase().includes(q) ||
@@ -207,7 +346,18 @@ export const ModelsPage: React.FC = () => {
         m.providerId.toLowerCase().includes(q) ||
         (m.providerName || '').toLowerCase().includes(q)
       );
-    });
+    };
+    const selected = CAP_AXES.filter((a) => caps.includes(a.id));
+    const capMatch = (m: OpenCodeModelView, keepUndeclared: boolean): boolean =>
+      selected.every((a) => {
+        const v = a.test(m);
+        return v === true || (v === undefined && keepUndeclared);
+      });
+    let list = models.filter((m) => baseMatch(m) && capMatch(m, includeUndeclared));
+    const undeclared =
+      selected.length === 0
+        ? 0
+        : models.filter((m) => baseMatch(m) && capMatch(m, true) && !capMatch(m, false)).length;
     const price = (m: OpenCodeModelView) =>
       typeof m.cost?.input === 'number' && m.cost.input >= 0 ? m.cost.input : Infinity;
     switch (sort) {
@@ -224,8 +374,8 @@ export const ModelsPage: React.FC = () => {
         list = [...list].sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
         break;
     }
-    return list;
-  }, [models, query, provider, onlyLocked, onlyHidden, lockedIds, sort, typeFilter]);
+    return { filtered: list, capUndeclared: undeclared };
+  }, [models, query, provider, onlyLocked, onlyHidden, lockedIds, sort, typeFilter, caps, includeUndeclared, priceLo, priceHi, ctxLo, ctxHi]);
 
   /** Kinds actually present in the current list, with counts, in enum order. The
    *  filter only offers what exists (a stale enum value must not be a dead
@@ -248,13 +398,236 @@ export const ModelsPage: React.FC = () => {
   );
   const hiddenCount = useMemo(() => models.filter((m) => m.disabled === true).length, [models]);
 
+  /** Declared counts per axis over the whole maintained list — the same universe
+   *  `typeOptions` counts, so a facet number describes the axis, not the
+   *  intersection of every other control. An axis nobody declares is not
+   *  rendered (a chip whose every click empties the list is noise). */
+  const capCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const a of CAP_AXES) {
+      counts[a.id] = models.reduce((n, m) => n + (a.test(m) === true ? 1 : 0), 0);
+    }
+    return counts;
+  }, [models]);
+  const capAxes = useMemo(() => CAP_AXES.filter((a) => capCounts[a.id] > 0), [capCounts]);
+
+  /** The URL is the shareable copy of the filter axes. One writer, because
+   *  `setSearchParams` REPLACES the query: the old provider-only call wiped
+   *  whatever else was set. */
+  const patchParams = (patch: Record<string, string>) => {
+    const next = new URLSearchParams(searchParams);
+    for (const [k, v] of Object.entries(patch)) {
+      if (v) next.set(k, v);
+      else next.delete(k);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
   const selectProvider = (id: string) => {
     setProvider(id);
     setPage(1);
-    setSearchParams(id ? { provider: id } : {}, { replace: true });
+    patchParams({ provider: id });
+  };
+
+  const toggleCap = (id: string) => {
+    const on = caps.includes(id);
+    const next = on ? caps.filter((x) => x !== id) : [...caps, id];
+    setCaps(next);
+    setPage(1);
+    patchParams({ caps: next.join(',') });
+  };
+
+  const toggleUndeclared = () => {
+    const next = !includeUndeclared;
+    setIncludeUndeclared(next);
+    setPage(1);
+    patchParams({ capsUnknown: next ? '1' : '' });
+  };
+
+  const setRange = (key: RangeKey, raw: string) => {
+    setRanges((prev) => ({ ...prev, [key]: raw }));
+    setPage(1);
+    patchParams({ [key]: raw.trim() });
+  };
+
+  /** Every axis that narrows the list, so an operator with six controls set does
+   *  not have to hunt each one to get back to the full table. */
+  const activeFilters =
+    (query.trim() ? 1 : 0) +
+    (provider ? 1 : 0) +
+    (typeFilter ? 1 : 0) +
+    (onlyLocked ? 1 : 0) +
+    (onlyHidden ? 1 : 0) +
+    caps.length +
+    (includeUndeclared ? 1 : 0) +
+    (priceLo !== null ? 1 : 0) +
+    (priceHi !== null ? 1 : 0) +
+    (ctxLo !== null ? 1 : 0) +
+    (ctxHi !== null ? 1 : 0);
+
+  const clearFilters = () => {
+    setQuery('');
+    setProvider('');
+    setTypeFilter('');
+    setCaps([]);
+    setIncludeUndeclared(false);
+    setOnlyLocked(false);
+    setOnlyHidden(false);
+    setRanges(EMPTY_RANGES);
+    setPage(1);
+    patchParams({ provider: '', type: '', caps: '', capsUnknown: '', priceMin: '', priceMax: '', ctxMin: '', ctxMax: '' });
   };
 
   const pagedModels = filtered.slice((page - 1) * pageSize, page * pageSize);
+
+  const displayNameOf = (m: OpenCodeModelView): string => m.name || m.id.split('/').pop() || m.id;
+
+  const copyFullId = async (m: OpenCodeModelView) => {
+    const full = `${m.providerId}/${m.id}`;
+    (await copyToClipboard(full)) ? toast.success(full) : toast.error(t('common.failed'));
+  };
+
+  /** Second identity line: the gateway-visible `providerId/modelId` the client
+   *  must address, plus its copy button. One definition for table and card. */
+  const idLine = (m: OpenCodeModelView) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2, minWidth: 0 }}>
+      <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', wordBreak: 'break-all' }}>
+        {m.providerId}/{m.id}
+      </span>
+      <button style={iconBtn} title={t('models.copyFullId')} onClick={() => void copyFullId(m)}>
+        <Copy size={11} />
+      </button>
+    </div>
+  );
+
+  /** Last probe verdict for a row: latency on success, a red mark on failure. */
+  const testFlag = (res: ModelTestOutcome) => (
+    <span
+      style={{
+        fontFamily: FONT_MONO,
+        fontSize: 'var(--text-2xs)',
+        whiteSpace: 'nowrap',
+        color: res.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)',
+      }}
+      title={res.ok ? `${res.latencyMs} ms` : res.error}
+    >
+      {res.ok ? `✓${fmtLatency(res.latencyMs ?? NaN)}` : '✗'}
+    </span>
+  );
+
+  /** Probe / hide / edit / anchor — the same four actions in both views. */
+  const modelActions = (m: OpenCodeModelView, rowKey: string) => (
+    <>
+      <button
+        style={iconBtn}
+        title={testingIds.has(rowKey) ? t('op.testing') : t('op.testBtn')}
+        disabled={isBusy}
+        onClick={() => testOne({ key: rowKey, providerId: m.providerId, modelId: m.id })}
+      >
+        {testingIds.has(rowKey) ? <Loader2 size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={11} />}
+      </button>
+      <button
+        style={m.disabled === true ? { ...iconBtn, opacity: 0.6 } : iconBtn}
+        title={m.disabled === true ? t('models.showInCatalog') : t('models.hideFromCatalog')}
+        disabled={isBusy}
+        onClick={() => void toggleHidden(m)}
+      >
+        {m.disabled === true ? <EyeOff size={11} /> : <Eye size={11} />}
+      </button>
+      {/* editing needs a local def to patch — `m.custom` is a PROVIDER-level flag
+          and would offer the pencil on catalog-filled models, which then
+          fail with "model is not defined for provider". `source === 'config'`
+          is exactly "has a defs-file definition". */}
+      {m.source === 'config' && (
+        <button
+          style={{ ...iconBtn, color: 'var(--accent)' }}
+          title={t('op.pmEdit')}
+          onClick={() => setEditTarget({ providerId: m.providerId, modelId: m.id })}
+        >
+          <Pencil size={11} />
+        </button>
+      )}
+      {m.source === 'config' ? (
+        <button
+          title={lockedIds.has(rowLockKey(m)) ? t('models.unlockHint') : t('models.lockHint')}
+          onClick={() => void toggleLock(m)}
+          style={{ ...iconBtn, color: lockedIds.has(rowLockKey(m)) ? 'var(--accent-amber)' : 'var(--text-dim)' }}
+        >
+          {lockedIds.has(rowLockKey(m)) ? <Lock size={11} /> : <LockOpen size={11} />}
+        </button>
+      ) : (
+        <button
+          title={t('models.lockNeedLocal')}
+          onClick={() => toast.info(t('models.lockNeedLocal'))}
+          style={{ ...iconBtn, opacity: 0.55 }}
+        >
+          <LockOpen size={11} />
+        </button>
+      )}
+    </>
+  );
+
+  /* One row per fact from CAP_AXES — the same table the filter chips build, so a
+     badge can never advertise a capability the toolbar cannot select. */
+  const capabilityBadges = (m: OpenCodeModelView) => (
+    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+      {CAP_AXES.map((a) =>
+        a.test(m) === true ? (
+          <span key={a.id} style={badgeStyle(a.color)}>
+            {a.icon}
+            {t(a.labelKey)}
+          </span>
+        ) : null,
+      )}
+      {/* A non-chat `type` is the reason the row is OUT of the text routing
+          pool, so it must be visible (ADR-0035 §3d). It is an admission field,
+          not one of the CAP_AXES, so it never becomes a capability chip. */}
+      {m.type && m.type !== 'chat' && (
+        <span style={badgeStyle('var(--hue-pink)')} title={t('models.typeHint')}>
+          {t(`models.type_${m.type}`)}
+        </span>
+      )}
+      {!CAP_AXES.some((a) => a.test(m) === true) && <span style={{ color: 'var(--text-dim)' }}>—</span>}
+      {m.disabled === true && <span style={badgeStyle('var(--text-dim)')}>{t('models.hiddenBadge')}</span>}
+      {m.providerDisabled === true && (
+        <span style={badgeStyle('var(--accent-rose)')} title={t('op.providerDisabledBadge')}>
+          <PowerOff size={10} />
+          {t('op.providerDisabledBadge')}
+        </span>
+      )}
+    </div>
+  );
+
+  const sourceBadge = (m: OpenCodeModelView) => (
+    <span style={{ ...badgeStyle(SOURCE_BADGE[m.source]?.color ?? 'var(--text-dim)'), flexShrink: 0 }}>
+      {t(SOURCE_BADGE[m.source]?.labelKey ?? 'models.srcBuiltin')}
+    </span>
+  );
+
+  /** Shared empty/loading copy — the table needs a `<td>`, the card grid a
+   *  full-width cell, so only the wrapper differs. */
+  const emptyMessage = (
+    <>
+      {t('models.empty')}
+      {models.length > 0 && <div style={{ marginTop: 6, fontSize: 'var(--text-xs)' }}>{t('models.emptyFiltered')}</div>}
+      {/* An empty list after a capability chip is most often thin catalog data,
+          not a missing model — say so and hand over the switch that fixes it. */}
+      {caps.length > 0 && !includeUndeclared && capUndeclared > 0 && (
+        <div style={{ marginTop: 6, fontSize: 'var(--text-xs)' }}>{t('models.capNearMiss', { n: capUndeclared })}</div>
+      )}
+      {/* Empty defs plane: the page is maintained-only, so "no rows" means
+          nothing was pulled yet — send the operator to the page where pulling
+          happens instead of a dead end. */}
+      {models.length === 0 && (
+        <div style={{ marginTop: 10 }}>
+          <div style={{ fontSize: 'var(--text-xs)', marginBottom: 8 }}>{t('models.emptyMaintainHint')}</div>
+          <button className="btn btn-sm" onClick={() => navigate('/providers')}>
+            {t('models.emptyMaintainAction')}
+          </button>
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div className="page-stack">
@@ -312,7 +685,7 @@ export const ModelsPage: React.FC = () => {
             <Combobox
               style={{ fontSize: 'var(--text-sm)', width: 200, cursor: 'pointer' }}
               value={typeFilter}
-              onChange={(v) => { setTypeFilter(v); setPage(1); }}
+              onChange={(v) => { setTypeFilter(v); setPage(1); patchParams({ type: v }); }}
               clearable
               options={[
                 { value: '', label: t('models.filterAllTypes') },
@@ -337,6 +710,7 @@ export const ModelsPage: React.FC = () => {
             ]}
           />
           <Chip
+            size="lg"
             label={
               <>
                 <Lock size={10} />
@@ -349,6 +723,7 @@ export const ModelsPage: React.FC = () => {
             onToggle={() => { setOnlyLocked((v) => !v); setPage(1); }}
           />
           <Chip
+            size="lg"
             label={
               <>
                 <EyeOff size={10} />
@@ -359,16 +734,218 @@ export const ModelsPage: React.FC = () => {
             title={t('catalogPage.ocrOnlyHiddenHint')}
             onToggle={() => { setOnlyHidden((v) => !v); setPage(1); }}
           />
+          {/* A page-level toolbar switch: the DEFAULT `md`, not the form-row `sm`
+              (SegGroup's own size contract). Glyph only, like every other icon
+              control on this row — the two states are a binary the reader learns
+              in one click, and the wording is 8 locales long ("Tabellenansicht",
+              "Mode d'affichage"), which made a two-state switch the widest thing
+              on the toolbar. `SegGroup` drops the label-width floor for an
+              icon-only option and takes the tooltip as the accessible name. */}
+          <div className="models-view-switch" role="group" aria-label={t('models.viewLabel')}>
+            <SegGroup
+              size="lg"
+              value={view}
+              onChange={(v) => changeView(v as ModelsView)}
+              options={[
+                { value: 'table', icon: <List size={14} aria-hidden />, title: t('models.viewTable') },
+                { value: 'card', icon: <LayoutGrid size={14} aria-hidden />, title: t('models.viewCards') },
+              ]}
+            />
+          </div>
+          {/* Facets and bounds share one full-width row: the first line already
+              carries seven controls, and another batch of pills on it would crush
+              the search input. ONE filter set for both views — table and cards are
+              densities of one dataset, so an axis that existed only in the card
+              view would fork state per view. */}
+          <div className="filter-toolbar-row">
+            {/* No visible caption: each pill already names its own axis (reasoning /
+                tool calling / vision), and the group keeps the accessible one. The
+                numeric axes below DO carry a caption — a bare `$` field says
+                nothing.
+                The group renders for an ACTIVE filter too, not only for a populated
+                axis list: `caps` can arrive from the URL on a catalog where no model
+                declares any capability, and gating on `capAxes` alone would hide the
+                include-undeclared escape while that filter is what empties the list —
+                the empty state names the switch, and the switch would be off-screen. */}
+            {(capAxes.length > 0 || caps.length > 0) && (
+              <div className="chip-row" role="group" aria-label={t('models.thCapabilities')}>
+                {capAxes.map((a) => (
+                  <Chip
+                    key={a.id}
+                    size="lg"
+                    label={
+                      <>
+                        {a.icon}
+                        <span>{t(a.labelKey)}</span>
+                        <span className="chip-count" aria-hidden>{capCounts[a.id]}</span>
+                      </>
+                    }
+                    pressed={caps.includes(a.id)}
+                    title={t('models.capHint', { n: capCounts[a.id] })}
+                    onToggle={() => toggleCap(a.id)}
+                  />
+                ))}
+                {caps.length > 0 && (
+                  <Chip
+                    size="lg"
+                    label={
+                      <>
+                        <span>{t('models.capUndeclared')}</span>
+                        {capUndeclared > 0 && <span className="chip-count" aria-hidden>{capUndeclared}</span>}
+                      </>
+                    }
+                    pressed={includeUndeclared}
+                    title={t('models.capUndeclaredHint')}
+                    onToggle={toggleUndeclared}
+                  />
+                )}
+              </div>
+            )}
+            {/* Numeric bounds are fields, not pills: a `$2` typed into a chip row
+                reads as noise, so each axis is a caption with its two inclusive
+                ends. `inputMode` keeps a mobile keypad numeric while the value
+                stays text, because `128k` is legal input. */}
+            <div className="models-range-group" title={t('models.priceRangeHint')}>
+              <span className="filter-row-label">{t('models.thInput')}</span>
+              <input
+                className={`input models-range-field${invalidBound('priceMin') ? ' is-invalid' : ''}`}
+                aria-invalid={invalidBound('priceMin') || undefined}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                value={ranges.priceMin}
+                onChange={(e) => setRange('priceMin', e.target.value)}
+                placeholder={t('models.rangeMin')}
+                aria-label={`${t('models.thInput')} ${t('models.rangeMin')}`}
+              />
+              <span className="models-range-sep" aria-hidden>–</span>
+              <input
+                className={`input models-range-field${invalidBound('priceMax') ? ' is-invalid' : ''}`}
+                aria-invalid={invalidBound('priceMax') || undefined}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                value={ranges.priceMax}
+                onChange={(e) => setRange('priceMax', e.target.value)}
+                placeholder={t('models.rangeMax')}
+                aria-label={`${t('models.thInput')} ${t('models.rangeMax')}`}
+              />
+            </div>
+            <div className="models-range-group" title={t('models.contextRangeHint')}>
+              <span className="filter-row-label">{t('models.thContext')}</span>
+              <input
+                className={`input models-range-field${invalidBound('ctxMin') ? ' is-invalid' : ''}`}
+                aria-invalid={invalidBound('ctxMin') || undefined}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
+                value={ranges.ctxMin}
+                onChange={(e) => setRange('ctxMin', e.target.value)}
+                placeholder={t('models.rangeMin')}
+                aria-label={`${t('models.thContext')} ${t('models.rangeMin')}`}
+              />
+              <span className="models-range-sep" aria-hidden>–</span>
+              <input
+                className={`input models-range-field${invalidBound('ctxMax') ? ' is-invalid' : ''}`}
+                aria-invalid={invalidBound('ctxMax') || undefined}
+                type="text"
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
+                value={ranges.ctxMax}
+                onChange={(e) => setRange('ctxMax', e.target.value)}
+                placeholder={t('models.rangeMax')}
+                aria-label={`${t('models.thContext')} ${t('models.rangeMax')}`}
+              />
+            </div>
+            {/* An action, not a toggle: no `aria-pressed`. It wears the chip
+                tier so it reads as part of the group it clears, and the `lg`
+                size because that group is the toolbar tier. */}
+            {activeFilters > 0 && (
+              <button type="button" className="chip chip--lg models-clear-filters" onClick={clearFilters} title={t('models.clearFiltersHint')}>
+                <X size={10} />
+                <span>{t('models.clearFilters')}</span>
+                <span className="chip-count" aria-hidden>{activeFilters}</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* ---- Table ---- */}
-        {/* The head is its own row outside the scrolling body (ScrollTable), never sticky.
-            minWidth: every sibling column is nowrap, so without a floor the auto layout dumps ALL
-            shrinkage on the model column and its break-all name wraps one character per line on
-            narrow screens — scroll sideways instead of crushing the column.
-            Integer, multiple-of-4 header height: at Windows 125%/150% scaling fractional row
-            boundaries put some 1px hairlines on device-pixel edges (crisp) and some straddling
-            them (blurry). 4 CSS px x 1 / 1.25 / 1.5 are all integers, so every border snaps. */}
+        {/* ---- Results: one dataset, two densities. The card grid keeps the
+            same facts and actions as the table, just stacked for a narrower
+            screen or a browsing pass. */}
+        {view === 'card' ? (
+          <div className="models-card-grid">
+            {pagedModels.map((m) => {
+              const rowKey = `${m.providerId}/${m.id}`;
+              const res = testResults[rowKey];
+              return (
+                <article key={rowKey} className="model-card" style={m.disabled === true ? { opacity: 0.55 } : undefined}>
+                  <div className="model-card-head">
+                    {/* Family glyph first, the serving provider's mark second,
+                        the initial last — the same chain the installed-models
+                        rows use, extended for hosted catalogs. */}
+                    <ModelFamilyLogo
+                      name={m.name}
+                      repo={m.id}
+                      filename={m.id}
+                      fallbackName={displayNameOf(m)}
+                      providerId={m.providerId}
+                      providerLogo={m.logo}
+                      size={CARD_MARK_SIZE}
+                    />
+                    <div className="model-card-title">
+                      <span className="model-card-name">{displayNameOf(m)}</span>
+                      {res && testFlag(res)}
+                      {res && <EgressIcon egress={res.egress} proxy={res.egressProxy} unknown="none" />}
+                    </div>
+                    {sourceBadge(m)}
+                  </div>
+                  {idLine(m)}
+                  <div className="model-card-metrics">
+                    <div style={{ minWidth: 0 }}>
+                      <span className="model-card-metric-label">{t('models.thContext')}</span>
+                      <span className="model-card-metric-value">{fmtContext(m.limit?.context)}</span>
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <span className="model-card-metric-label">{t('models.thInput')}</span>
+                      <span
+                        className="model-card-metric-value"
+                        style={m.cost?.input !== undefined && m.cost.input < 1 ? { color: 'var(--accent-emerald)' } : undefined}
+                      >
+                        {fmtPrice(m.cost?.input)}
+                      </span>
+                    </div>
+                    <div style={{ minWidth: 0 }}>
+                      <span className="model-card-metric-label">{t('models.thOutput')}</span>
+                      <span className="model-card-metric-value">{fmtPrice(m.cost?.output)}</span>
+                    </div>
+                  </div>
+                  {capabilityBadges(m)}
+                  <div className="model-card-foot">
+                    <span className="model-card-provider">
+                      {m.providerId}
+                      {!m.connected && <span style={{ marginLeft: 6 }} title={t('models.notConnected')}>○</span>}
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>{modelActions(m, rowKey)}</div>
+                  </div>
+                </article>
+              );
+            })}
+            {pagedModels.length === 0 && !loading && <div className="models-card-empty">{emptyMessage}</div>}
+            {loading && <div className="models-card-empty">{t('common.loading')}</div>}
+          </div>
+        ) : (
+        /* The head is its own row outside the scrolling body (ScrollTable), never sticky.
+           minWidth: every sibling column is nowrap, so without a floor the auto layout dumps ALL
+           shrinkage on the model column and its break-all name wraps one character per line on
+           narrow screens — scroll sideways instead of crushing the column.
+           Integer, multiple-of-4 header height: at Windows 125%/150% scaling fractional row
+           boundaries put some 1px hairlines on device-pixel edges (crisp) and some straddling
+           them (blurry). 4 CSS px x 1 / 1.25 / 1.5 are all integers, so every border snaps. */
         <ScrollTable
           fill
           minWidth={820}
@@ -389,125 +966,42 @@ export const ModelsPage: React.FC = () => {
                 return (
                 <tr key={rowKey} style={m.disabled === true ? { opacity: 0.5, height: 56 } : { height: 56 }}>
                   <td style={tdStyle}>
-                    {(() => {
-                      const displayName = m.name || m.id.split('/').pop();
-                      // Two-line model cell, unconditionally: display name on the
-                      // primary line, the FULL gateway-visible id
-                      // (`providerId/modelId` — the registered modelRef) on the
-                      // monospace secondary line with its own copy button.
-                      // A def whose `name` happens to equal the id (e.g.
-                      // `glm-4.6`) is NOT treated as "nameless": branching on
-                      // that made row layout depend on cosmetic defs data, so
-                      // sibling rows flipped between one and two lines.
-                      const mono = FONT_MONO;
-                      const copyBtn = (
-                        <button
-                          style={{ color: 'var(--text-dim)', background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'inline-flex', flexShrink: 0 }}
-                          title={t('models.copyFullId')}
-                          onClick={async () => {
-                            const full = `${m.providerId}/${m.id}`;
-                            (await copyToClipboard(full)) ? toast.success(full) : toast.error(t('common.failed'));
-                          }}
-                        >
-                          <Copy size={11} />
-                        </button>
-                      );
-                      return (
-                        <>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                            <span style={{ fontWeight: 'var(--font-semibold)', wordBreak: 'break-all' }}>{displayName}</span>
-                            {res && (
-                              <span
-                                style={{
-                                  fontFamily: mono,
-                                  fontSize: 'var(--text-2xs)',
-                                  whiteSpace: 'nowrap',
-                                  color: res.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)',
-                                }}
-                                title={
-                                  res.ok
-                                    ? `${res.latencyMs} ms`
-                                    : res.error
-                                }
-                              >
-                                {res.ok ? `✓${fmtLatency(res.latencyMs ?? NaN)}` : '✗'}
-                              </span>
-                            )}
-                            {/* Egress is ALWAYS on screen, but as one glyph, not
-                                a raw endpoint: the whole point of a split is
-                                knowing which way a provider went, and the row
-                                only carries that one bit (endpoint in the tip).
-                                Unknown (plugin wire) renders nothing. */}
-                            {res && (
-                              <EgressIcon
-                                egress={res.egress}
-                                proxy={res.egressProxy}
-                                unknown="none"
-                                style={{ marginLeft: 4 }}
-                              />
-                            )}
-                            <button
-                              style={{ color: 'var(--text-dim)', background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'inline-flex', flexShrink: 0 }}
-                              title={testingIds.has(rowKey) ? t('op.testing') : t('op.testBtn')}
-                              disabled={isBusy}
-                              onClick={() => testOne({ key: rowKey, providerId: m.providerId, modelId: m.id })}
-                            >
-                              {testingIds.has(rowKey) ? <Loader2 size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={11} />}
-                            </button>
-                            <button
-                              style={{ color: 'var(--text-dim)', background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'inline-flex', flexShrink: 0, opacity: m.disabled === true ? 0.6 : 1 }}
-                              title={m.disabled === true ? t('models.showInCatalog') : t('models.hideFromCatalog')}
-                              disabled={isBusy}
-                              onClick={() => void toggleHidden(m)}
-                            >
-                              {m.disabled === true ? <EyeOff size={11} /> : <Eye size={11} />}
-                            </button>
-                            {/* editing needs a local def to patch — `m.custom` is a PROVIDER-level flag
-                                and would offer the pencil on catalog-filled models, which then
-                                fail with "model is not defined for provider". `source === 'config'`
-                                is exactly "has a defs-file definition". */}
-                            {m.source === 'config' && (
-                              <button
-                                style={{ color: 'var(--accent)', background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'inline-flex', flexShrink: 0 }}
-                                title={t('op.pmEdit')}
-                                onClick={() => setEditTarget({ providerId: m.providerId, modelId: m.id })}
-                              >
-                                <Pencil size={11} />
-                              </button>
-                            )}
-                            {m.source === 'config' ? (
-                              <button
-                                title={lockedIds.has(rowLockKey(m)) ? t('models.unlockHint') : t('models.lockHint')}
-                                onClick={() => void toggleLock(m)}
-                                style={{
-                                  color: lockedIds.has(rowLockKey(m)) ? 'var(--accent-amber)' : 'var(--text-dim)',
-                                  background: 'none',
-                                  border: 'none',
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                  display: 'inline-flex',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {lockedIds.has(rowLockKey(m)) ? <Lock size={11} /> : <LockOpen size={11} />}
-                              </button>
-                            ) : (
-                              <button
-                                title={t('models.lockNeedLocal')}
-                                onClick={() => toast.info(t('models.lockNeedLocal'))}
-                                style={{ color: 'var(--text-dim)', opacity: 0.55, background: 'none', border: 'none', cursor: 'pointer', padding: 0, display: 'inline-flex', flexShrink: 0 }}
-                              >
-                                <LockOpen size={11} />
-                              </button>
-                            )}
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 2, minWidth: 0 }}>
-                            <span style={{ fontFamily: mono, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', wordBreak: 'break-all' }}>{m.providerId}/{m.id}</span>
-                            {copyBtn}
-                          </div>
-                        </>
-                      );
-                    })()}
+                    {/* Mark + two text lines in ONE flex row, so the glyph is
+                        centered on the pair instead of hanging off the name
+                        line. The name is ONE line (ellipsis, full text in the
+                        title): a wrapping name made row heights a lottery —
+                        58 / 67 / 77 / 95px in one page — because its width
+                        also shares the line with the five row actions. */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                      <ModelFamilyLogo
+                        name={m.name}
+                        repo={m.id}
+                        filename={m.id}
+                        fallbackName={displayNameOf(m)}
+                        providerId={m.providerId}
+                        providerLogo={m.logo}
+                        size={TABLE_MARK_SIZE}
+                      />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                          <span
+                            title={displayNameOf(m)}
+                            style={{ fontWeight: 'var(--font-semibold)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}
+                          >
+                            {displayNameOf(m)}
+                          </span>
+                          {res && testFlag(res)}
+                          {/* Egress is ALWAYS on screen, but as one glyph, not a raw
+                              endpoint: the whole point of a split is knowing which
+                              way a provider went, and the row only carries that one
+                              bit (endpoint in the tip). Unknown (plugin wire)
+                              renders nothing. */}
+                          {res && <EgressIcon egress={res.egress} proxy={res.egressProxy} unknown="none" style={{ marginLeft: 4 }} />}
+                          {modelActions(m, rowKey)}
+                        </div>
+                        {idLine(m)}
+                      </div>
+                    </div>
                   </td>
                   <td style={{ ...tdStyle, fontFamily: FONT_MONO, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
                     {m.providerId}
@@ -520,35 +1014,9 @@ export const ModelsPage: React.FC = () => {
                     {fmtPrice(m.cost?.input)}
                   </td>
                   <td style={{ ...tdStyle, fontFamily: FONT_MONO, whiteSpace: 'nowrap' }}>{fmtPrice(m.cost?.output)}</td>
+                  <td style={tdStyle}>{capabilityBadges(m)}</td>
                   <td style={tdStyle}>
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                      {m.reasoning && <span style={badgeStyle('var(--hue-violet)', 'var(--hue-violet-soft)')}><Brain size={10} />{t('models.badgeReasoning')}</span>}
-                      {m.tool_call && <span style={badgeStyle('var(--accent)', 'var(--accent-bg)')}><Wrench size={10} />{t('models.badgeToolCall')}</span>}
-                      {(m.attachment || m.modalities?.input?.includes('image')) && <span style={badgeStyle('var(--hue-emerald)', 'var(--hue-emerald-soft)')}><Eye size={10} />{t('models.badgeVision')}</span>}
-                      {m.modalities?.input?.includes('audio') && <span style={badgeStyle('var(--hue-pink)', 'var(--hue-pink-soft)')}><AudioLines size={10} />{t('models.badgeAudio')}</span>}
-                      {m.modalities?.input?.includes('video') && <span style={badgeStyle('var(--hue-blue)', 'var(--hue-blue-soft)')}><Video size={10} />{t('models.badgeVideo')}</span>}
-                      {m.temperature && <span style={badgeStyle('var(--hue-orange)', 'var(--hue-orange-soft)')}><Thermometer size={10} />{t('models.badgeTemperature')}</span>}
-                      {/* A non-chat `type` is the reason the row is OUT of the text
-                          routing pool, so it must be visible (ADR-0035 §3d).
-                          Uses --hue-pink: the only defined hue not already taken
-                          by another badge in this row. */}
-                      {m.type && m.type !== 'chat' && (
-                        <span style={badgeStyle('var(--hue-pink)', 'var(--hue-pink-soft)')} title={t('models.typeHint')}>
-                          {t(`models.type_${m.type}`)}
-                        </span>
-                      )}
-                      {!hasCapability(m) && <span style={{ color: 'var(--text-dim)' }}>—</span>}
-                      {m.disabled === true && <span style={badgeStyle('var(--text-dim)', 'var(--chip-bg)')}>{t('models.hiddenBadge')}</span>}
-                      {m.providerDisabled === true && (
-                        <span style={badgeStyle('var(--accent-rose)', 'color-mix(in srgb, var(--accent-rose) 12%, transparent)')} title={t('op.providerDisabledBadge')}>
-                          <PowerOff size={10} />
-                          {t('op.providerDisabledBadge')}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td style={tdStyle}>
-                    <span style={badgeStyle(SOURCE_BADGE[m.source]?.color ?? 'var(--text-dim)', SOURCE_BADGE[m.source]?.bg ?? 'var(--chip-bg)')}>
+                    <span style={badgeStyle(SOURCE_BADGE[m.source]?.color ?? 'var(--text-dim)')}>
                       {t(SOURCE_BADGE[m.source]?.labelKey ?? 'models.srcBuiltin')}
                     </span>
                   </td>
@@ -558,19 +1026,7 @@ export const ModelsPage: React.FC = () => {
               {filtered.length === 0 && !loading && (
                 <tr>
                   <td colSpan={7} style={{ padding: 24, textAlign: 'center', color: 'var(--text-dim)' }}>
-                    {t('models.empty')}
-                    {models.length > 0 && <div style={{ marginTop: 6, fontSize: 'var(--text-xs)' }}>{t('models.emptyFiltered')}</div>}
-                    {/* Empty defs plane: the page is maintained-only, so "no rows"
-                        means nothing was pulled yet — send the operator to the
-                        page where pulling happens instead of a dead end. */}
-                    {models.length === 0 && (
-                      <div style={{ marginTop: 10 }}>
-                        <div style={{ fontSize: 'var(--text-xs)', marginBottom: 8 }}>{t('models.emptyMaintainHint')}</div>
-                        <button className="btn btn-sm" onClick={() => navigate('/providers')}>
-                          {t('models.emptyMaintainAction')}
-                        </button>
-                      </div>
-                    )}
+                    {emptyMessage}
                   </td>
                 </tr>
               )}
@@ -582,6 +1038,7 @@ export const ModelsPage: React.FC = () => {
                 </tr>
               )}
         </ScrollTable>
+        )}
 
         {/* ---- Footer: pagination (summary left, controls right, one row) ---- */}
         <Pagination

@@ -2621,6 +2621,16 @@ details.tool-call > summary::-webkit-details-marker {
   /* Same elevation language as .btn — chips are buttons too. */
   box-shadow: var(--card-shadow);
 }
+/* The toolbar tier: a chip that belongs beside a `.btn-sm` or a segmented
+   switch (both 30px), not inside a wrapped tag row (27px). The font follows the
+   tier — an 11px pill next to a 13px field reads as a caption, not a control.
+   Declared after `.chip` so its metrics win the cascade at equal specificity. */
+.chip--lg {
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  min-height: 30px;
+  padding: 5px 14px;
+}
 /* Use-case glyph inside a filter chip: inherits the chip's state colour
    (muted at rest, primary text when pressed) and never squeezes on a tight
    row. */
@@ -4356,4 +4366,145 @@ tbody tr.is-current,
 }
 .failure-tab svg {
   flex-shrink: 0;
+}
+
+/* Models page: the card density — same facts and actions as the table row,
+   stacked for a browsing pass or a narrow pane. Only the grid scrolls; the
+   toolbar and the pager stay put like they do above the table body. */
+.models-view-switch {
+  display: flex;
+  flex-shrink: 0;
+  /* 8px, the band gap: the divider then gets the same air on both sides. A 10px
+     pad on top of the toolbar's 8px gap made this the only control whose
+     left-hand spacing differed from every other gap on the line. */
+  padding-left: 8px;
+  border-left: 1px solid var(--divider);
+}
+/* Numeric bound group (input price / context window): a caption and its two
+   inclusive ends. The fields are ordinary `.input`s narrowed to a number, so the
+   row keeps the 36px field metric; this rule sits after `.input` so its width
+   wins, and the gap is the band's 8px — one rhythm per line, inside a group too. */
+.models-range-group {
+  display: inline-flex;
+  /* The fields stretch to the band height; the caption and the dash are text and
+     center inside it. */
+  align-items: stretch;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.models-range-field {
+  width: 92px;
+  flex: 0 0 auto;
+  /* The band's other fields (search, both combobox triggers) carry `--text-sm`:
+     `.input` derives its box height from padding + line-height, so a 13px field
+     would be the tallest item on its line and drag every pill beside it up 1px. */
+  font-size: var(--text-sm);
+}
+.models-range-sep {
+  align-self: center;
+  color: var(--text-dim);
+}
+.models-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
+  align-items: stretch;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 2px 2px 10px;
+}
+.model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--card-bg);
+  box-shadow: 0 2px 4px color-mix(in srgb, var(--text-main) 3%, transparent);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.model-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--card-border));
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--text-main) 8%, transparent);
+}
+.model-card-head {
+  display: flex;
+  /* Mark, name line and source pill share one centerline: the 32px plate is
+     taller than the 13px name, so top-alignment left the text floating high
+     beside the mark. */
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.model-card-title {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.model-card-name {
+  font-size: var(--text-md);
+  font-weight: var(--font-semibold);
+  line-height: var(--leading-title);
+  word-break: break-all;
+}
+.model-card-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--divider);
+  border-radius: 8px;
+  background: var(--bg-elev);
+}
+.model-card-metric-label {
+  display: block;
+  margin-bottom: 2px;
+  font-size: var(--text-2xs);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-wide);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.model-card-metric-value {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+}
+.model-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.model-card-provider {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+}
+.models-card-empty {
+  grid-column: 1 / -1;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+}
+@media (max-width: 620px) {
+  .models-view-switch { margin-left: auto; }
 }

@@ -795,14 +795,25 @@ export interface TranslationDict {
     customDesc: string;
     createBtn: string;
     creating: string;
+    formReset: string;
     fId: string;
     fName: string;
     fBaseUrl: string;
     fKey: string;
     fKeyTip: string;
+    fKeyOptionalTip: string;
+    fKeyBoundTip: string;
     fNpmLabel: string;
     /** Ordered outbound protocol set — prefer-native dial. */
     fNpmTip: string;
+    detectProbing: string;
+    detectLabel: string;
+    detectTip: string;
+    detectAdd: string;
+    detectPromote: string;
+    detectRetry: string;
+    detectNone: string;
+    detectUnknown: string;
     /** Operator-uploaded provider logo (provider-logos.ts). */
     fLogo: string;
     fLogoPick: string;
@@ -859,6 +870,7 @@ export interface TranslationDict {
     searchConnected: string;
     apiKeyPlaceholder: string;
     idAndUrlRequired: string;
+    keyRequired: string;
     emptyConnected: string;
     /** Connected tab empty state when a filter (status / origin / query) hides every connected provider; {n} = count hidden. */
     emptyFiltered: string;
@@ -1191,6 +1203,25 @@ hiddenBadge: string;
     badgeTemperature: string;
     /** Kind filter label ("All Kinds"). */
     filterAllTypes: string;
+    /** Capability facet: chip tooltip with the number of models declaring it. */
+    capHint: string;
+    /** Capability facet: the label of the switch that keeps undeclared rows. */
+    capUndeclared: string;
+    /** Why undeclared rows are a separate switch instead of a third chip state. */
+    capUndeclaredHint: string;
+    /** Empty-state line: models hidden only because their flags are unset. */
+    capNearMiss: string;
+    /** Placeholders of the two numeric bound fields (price / context window). */
+    rangeMin: string;
+    rangeMax: string;
+    /** Tooltip of the input-price bounds: unit, inclusivity, and what an
+     *  undeclared price does to the row. */
+    priceRangeHint: string;
+    /** Tooltip of the context-window bounds: `128k` / `1m` shorthand accepted. */
+    contextRangeHint: string;
+    /** Action pill that resets every filter axis on the page. */
+    clearFilters: string;
+    clearFiltersHint: string;
     /** Tooltip explaining that a non-chat kind never joins the text pool. */
     typeHint: string;
     type_chat: string;
@@ -1204,7 +1235,6 @@ hiddenBadge: string;
     type_realtime: string;
     type_extraction: string;
     type_audio: string;
-    srcOpencode: string;
     srcModelsDev: string;
     srcOpenrouter: string;
     srcConfig: string;
@@ -1231,6 +1261,9 @@ hiddenBadge: string;
     emptyFiltered: string;
     emptyMaintainHint: string;
     emptyMaintainAction: string;
+    viewTable: string;
+    viewCards: string;
+    viewLabel: string;
     refresh: string;
   };
   guardrails: {
@@ -4722,6 +4755,7 @@ hiddenBadge: string;
     dataLoading: string;
     syncIntervalLabel: string;
     syncIntervalHint: string;
+    nextSyncHint: string;
     syncIntervalSaved: string;
     iv30m: string;
     iv1h: string;

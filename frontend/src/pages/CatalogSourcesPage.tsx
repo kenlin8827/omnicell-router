@@ -12,6 +12,7 @@ import {
   type OcrCatalogProvider,
   type ProtocolVocabularyEntry,
 } from '../lib/api';
+import { DEFAULT_CATALOG_SYNC_INTERVAL_MS } from '../lib/defaults';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -106,8 +107,11 @@ const StatusBadge: React.FC<{ source: CatalogSourceView }> = ({ source }) => {
 
 /** Source-identity brand label (user-facing type column) — falls back to the technical type label. */
 const SOURCE_BRAND: Record<string, string> = {
-  opencode: 'Opencode',
-  'models-dev': 'Opencode',
+  // The key is the source ROW id and the value names who SERVES it. Only ids a row can
+  // RESOLVE to belong here: `resolveSources` repoints every retired baseline spelling
+  // (`builtin`, `opencode`) to `models-dev`, so the retired ids are never a view key, and
+  // an operator's own mirror row keeps its id and falls through to the technical type label.
+  'models-dev': 'Models.dev',
   openrouter: 'OpenRouter',
 };
 
@@ -1467,7 +1471,8 @@ export const CatalogSourcesPage: React.FC = () => {
   const [showAdd, setShowAdd] = useState(false);
   const [viewSource, setViewSource] = useState<CatalogSourceView | null>(null);
   const [tab, setTab] = useState<'sources' | 'catalog'>('sources');
-  const [syncIntervalMs, setSyncIntervalMs] = useState<number>(86_400_000);
+  const [syncIntervalMs, setSyncIntervalMs] = useState<number>(DEFAULT_CATALOG_SYNC_INTERVAL_MS);
+  const [nextSyncAt, setNextSyncAt] = useState<number>(0);
   const [sourceSort, setSourceSort] = useState<SourceSortKey>('priority');
 
   const load = useCallback(async () => {
@@ -1475,6 +1480,7 @@ export const CatalogSourcesPage: React.FC = () => {
       const res = await opencodeApi.catalogSources();
       setSources(res.sources);
       setSyncIntervalMs(res.syncIntervalMs);
+      setNextSyncAt(res.nextSyncAt);
     } catch (err: any) {
       toast.error(t('common.failed') + err.message);
       setSources([]);
@@ -1667,6 +1673,13 @@ export const CatalogSourcesPage: React.FC = () => {
           ]}
           style={{ width: '180px' }}
         />
+        {/* The ladder is per-pass (retry window after a degraded run), so the console
+            shows WHEN the next pass runs rather than deriving it from the period. */}
+        {nextSyncAt > 0 && (
+          <span style={{ color: 'var(--text-dim)', fontSize: 'var(--text-xs)', whiteSpace: 'nowrap' }}>
+            {t('catalogPage.nextSyncHint', { time: fmtTime(nextSyncAt) })}
+          </span>
+        )}
         <span style={{ color: 'var(--text-dim)' }}>{t('catalogPage.sortLabel')}</span>
         <Combobox
           value={sourceSort}

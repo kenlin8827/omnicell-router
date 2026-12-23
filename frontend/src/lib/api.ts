@@ -9565,6 +9565,10 @@ export interface ProtocolVocabularyEntry {
   wire: string;
   /** UI dropdown order (ascending). */
   order: number;
+  /** The wire routes with NO OCR credential (its plugin declares a login-less
+   *  method), so a provider on it takes no key. Optional: the offline fallback
+   *  mirror carries no plugin rows, and an absent flag means "a key is needed". */
+  credentialless?: boolean;
 }
 /** Process-lifetime cache — the vocabulary is boot-scoped backend data. */
 let protocolVocabularyCache: ProtocolVocabularyEntry[] | null = null;
@@ -9647,7 +9651,7 @@ export interface CatalogSourceView {
   url: string;
   enabled: boolean;
   priority: number;
-  /** mandatory baseline (models.opencode.ai) — locked against removal/disabling */
+  /** mandatory baseline (models.dev) — locked against removal/disabling */
   builtin: boolean;
   origin: 'network' | 'cache' | 'stale' | 'none';
   /** last successful sync (epoch ms) */
@@ -9806,6 +9810,18 @@ export interface TestProviderResult {
   credential?: CredentialMeta;
   provider?: string;
 }
+
+/** One protocol's answer from `POST /api/admin/opencode/protocol-detect`. Mirrors backend
+ *  `opencode/probe.ts`: the probe asks each protocol's OWN dial endpoint
+ *  (`/chat/completions`, `/responses`, `/v1/messages`, `/models/{m}:generateContent`,
+ *  `/systemone`) with an unexecutable body, so a refusal still identifies the host.
+ *  `present` — the mount answered as its own protocol; `absent` — route-level 404/405;
+ *  `unknown` — no evidence (timeout, redirect, 5xx, or a foreign error shape). Keys are
+ *  canonical OCR protocol ids (== wire ids, ADR-0033); plugin wires own their transport and
+ *  are never dialed, so they are absent from the map. Insertion order is the core-wire
+ *  declaration order, which `Object.keys` preserves. */
+export type ProtocolVerdict = 'present' | 'absent' | 'unknown';
+export type ProtocolPresenceMap = Record<string, ProtocolVerdict>;
 
 export interface OpenCodeModelView {
   providerId: string;
@@ -11078,7 +11094,13 @@ export const opencodeApi = {
     return ocJson(await fetch(`/api/admin/opencode/catalog?lang=${encodeURIComponent(lang)}${refresh ? '&refresh=1' : ''}`));
   },
 
-  async catalogSources(): Promise<{ status: string; syncIntervalMs: number; sources: CatalogSourceView[] }> {
+  async catalogSources(): Promise<{
+    status: string;
+    syncIntervalMs: number;
+    /** epoch ms of the next scheduled pass (retry window after a degraded pass); 0 = not started */
+    nextSyncAt: number;
+    sources: CatalogSourceView[];
+  }> {
     return ocJson(await fetch('/api/admin/catalog/sources'));
   },
 
@@ -11394,6 +11416,26 @@ export const opencodeApi = {
       providerReEnabled: json.providerReEnabled,
     };
   },
+  /**
+   * Ask which outbound wires an UNSAVED baseURL answers a model list on, for the
+   * create-form hint. The route writes nothing and never reads the credential store,
+   * so an inline key only travels to the URL typed beside it. `signal` cancels a probe
+   * the operator has already typed past.
+   */
+  async detectProviderProtocols(
+    payload: { baseURL: string; apiKey?: string; headers?: Record<string, string>; providerId?: string },
+    signal?: AbortSignal
+  ): Promise<{ status: string; success: boolean; protocols: ProtocolPresenceMap }> {
+    return ocJson(
+      await fetch('/api/admin/opencode/protocol-detect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal,
+      })
+    );
+  },
+
   async testProvider(
     id: string,
     payload?: { modelId?: string; apiKey?: string; baseURL?: string; credentialId?: string; protocol?: string }

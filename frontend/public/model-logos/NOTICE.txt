@@ -14,6 +14,12 @@ by scripts/fetch-model-logos.ts:
   kimi.svg      ← kimi-color.svg
   minimax.svg   ← minimax-color.svg
   gpt-oss.svg   ← openai.svg
+  gpt.svg       ← openai.svg
+  claude.svg    ← claude-color.svg
+  gemini.svg    ← gemini-color.svg
+  doubao.svg    ← doubao-color.svg
+  sakana.svg    ← sakana-color.svg
+  perplexity.svg ← perplexity-color.svg
   nemotron.svg  ← nvidia-color.svg
   granite.svg   ← ibm.svg
   liquid.svg    ← liquid.svg
