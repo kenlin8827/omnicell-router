@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { OS_PROXY_CMD_TIMEOUT_MS } from '../config/defaults.js';
 import { getRuntimeConfigRef } from '../config/runtime.js';
 import { caCertPath } from './ca.js';
 import { ingressProxyDataPath } from './data-dir.js';
@@ -423,7 +424,7 @@ export function parseWinProxyRead(stdout: string): WinSnapshot & { _server?: str
 async function winPs(op: 'read' | 'set' | 'clear' | 'restore', payload?: Record<string, unknown>): Promise<string> {
   return serializeWinOp(async () => {
     const inv = winProxyPsArgs(op, payload);
-    const { stdout } = await exec(inv.command, inv.args, { env: inv.env, windowsHide: true });
+    const { stdout } = await exec(inv.command, inv.args, { env: inv.env, windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
     return String(stdout);
   });
 }
@@ -465,7 +466,10 @@ export function sanitizeOsProxyDetail(err: unknown): string {
     .replace(/^(?:(?![\w.-]+:\/\/)[\w.-]+(?:\s+[\w.-]+)?\s*:\s*)+/, '')
     .trim() || first;
   // Registry values may carry a corporate PAC URL or `user:pass@` credentials.
-  const redacted = withoutDecoration.replace(/([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi, '$1<redacted>@');
+  // WinINET stores auth without a scheme, so the bare form is redacted too.
+  const redacted = withoutDecoration
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi, '$1<redacted>@')
+    .replace(/([^\s/:@]+):([^\s/@]+)@(?=[^\s/@])/g, '<redacted>@');
   return redacted.slice(0, 160).replace(/[\x00-\x1f\x7f]/g, ' ');
 }
 
@@ -556,7 +560,7 @@ export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanup
   if (process.platform !== 'win32') throw new Error('unsupported-platform');
   const result: MachineProxyCleanupResult = { cleared: [], skipped: [], failed: [] };
   try {
-    const { stdout } = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_ENV_CLEANUP_PS], { windowsHide: true });
+    const { stdout } = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_ENV_CLEANUP_PS], { windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
     const env = parseEnvProxyCleanup(String(stdout));
     result.cleared.push(...env.cleared);
     result.skipped.push(...env.skipped);
@@ -575,9 +579,9 @@ export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanup
   try {
     // `show proxy` localizes its "direct access" line, but any configured
     // proxy names a host:port — that ports regex is locale-independent.
-    const shown = await exec('netsh', ['winhttp', 'show', 'proxy'], { windowsHide: true });
+    const shown = await exec('netsh', ['winhttp', 'show', 'proxy'], { windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
     const configured = /:\d{2,5}\b/.test(String(shown.stdout));
-    await exec('netsh', ['winhttp', 'reset', 'proxy'], { windowsHide: true });
+    await exec('netsh', ['winhttp', 'reset', 'proxy'], { windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
     if (configured) result.cleared.push('WinHTTP');
   } catch {
     result.skipped.push('WinHTTP');
@@ -602,7 +606,7 @@ export type OsCommandExec = (command: string, args: string[]) => Promise<{ stdou
  */
 export async function runOsCommandsSequentially(
   commands: OsCommand[],
-  execImpl: OsCommandExec = (command, args) => exec(command, args),
+  execImpl: OsCommandExec = (command, args) => exec(command, args, { timeout: OS_PROXY_CMD_TIMEOUT_MS }),
 ): Promise<void> {
   for (const [command, args] of commands) await execImpl(command, args);
 }
@@ -631,7 +635,7 @@ export function invalidateMacReadCache(): void {
 }
 
 function macExec(command: string, args: string[]): Promise<{ stdout: string }> {
-  return (macExecImpl ?? ((c, a) => exec(c, a)))(command, args);
+  return (macExecImpl ?? ((c, a) => exec(c, a, { timeout: OS_PROXY_CMD_TIMEOUT_MS })))(command, args);
 }
 
 async function macServices(): Promise<string[]> {
@@ -719,7 +723,7 @@ export function macSetArgs(
 async function macRunWrites(commands: OsCommand[]): Promise<void> {
   invalidateMacReadCache();
   try {
-    await runOsCommandsSequentially(commands);
+    await runOsCommandsSequentially(commands, macExec);
   } finally {
     invalidateMacReadCache();
   }
@@ -974,7 +978,7 @@ export function parseGnomeIgnoreHosts(raw: string): string[] {
 async function gnomeRead(): Promise<GnomeSnapshot> {
   const env = gnomeExecEnv();
   const g = async (key: string): Promise<string> => {
-    const { stdout } = await exec('gsettings', ['get', 'org.gnome.system.proxy', key], { env });
+    const { stdout } = await exec('gsettings', ['get', 'org.gnome.system.proxy', key], { env, timeout: OS_PROXY_CMD_TIMEOUT_MS });
     return stdout.trim();
   };
   const parseHost = (v: string): string => (/^['"](.*)['"]$/.exec(v)?.[1] ?? v);
@@ -997,7 +1001,7 @@ async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: str
   const [host, port] = server.split(':');
   const env = gnomeExecEnv();
   const s = async (key: string, val: string): Promise<void> => {
-    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env });
+    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env, timeout: OS_PROXY_CMD_TIMEOUT_MS });
   };
   await s('mode', "'manual'");
   await s('http.host', `'${host}'`);
@@ -1015,7 +1019,7 @@ async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: str
 async function gnomeRestore(snap: GnomeSnapshot): Promise<void> {
   const env = gnomeExecEnv();
   const set = async (key: string, val: string): Promise<void> => {
-    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env });
+    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env, timeout: OS_PROXY_CMD_TIMEOUT_MS });
   };
   await set('mode', `'${snap.mode === 'manual' ? 'manual' : 'none'}'`);
   if (snap.mode === 'manual') {
@@ -1044,7 +1048,7 @@ export function gnomeClearArgs(): [string, string[]] {
 
 async function gnomeClear(): Promise<void> {
   const [cmd, args] = gnomeClearArgs();
-  await exec(cmd, args, { env: gnomeExecEnv() });
+  await exec(cmd, args, { env: gnomeExecEnv(), timeout: OS_PROXY_CMD_TIMEOUT_MS });
 }
 
 /* ── public surface ────────────────────────────────────────────────────── */
@@ -1284,16 +1288,25 @@ export async function commitGlobalProxyOwnership(
     await apply();
     actual = await readOwnership();
   } catch (err) {
-    const verdict = err instanceof Error ? err.message : String(err);
+    const verdict = `OS proxy ownership not confirmed after set: ${sanitizeOsProxyDetail(err)}`;
     await undoOrReport(verdict);
-    throw new Error(`OS proxy ownership not confirmed after set: ${sanitizeOsProxyDetail(err)}`);
+    throw new Error(verdict);
   }
 
   if (actual === targetServer) {
-    persistSnapshot();
+    try {
+      persistSnapshot();
+    } catch (err) {
+      // The OS now points at us but the capture record could not be written
+      // (disk full / permissions): leaving it captured with no snapshot would
+      // make status read `external` and turn disable into a no-op.
+      const verdict = `OS proxy ownership snapshot could not be saved: ${sanitizeOsProxyDetail(err)}`;
+      await undoOrReport(verdict);
+      throw new Error(verdict);
+    }
     return;
   }
-  const verdict = `OS proxy ownership not confirmed after set (expected ${targetServer}, got ${actual || 'none'})`;
+  const verdict = `OS proxy ownership not confirmed after set (expected ${targetServer}, got a different server)`;
   await undoOrReport(verdict);
   throw new Error(verdict);
 }
@@ -1339,8 +1352,8 @@ export async function enableGlobalProxy(
   // first `snapshot` reads the OS. A refresh still re-asserts the pointer (and
   // the SOCKS server) idempotently so a moved `ingressProxy.socksPort` lands.
   const original = plan === 'snapshot' ? undefined : snapshot;
-  let persistSnapshot!: () => void;
-  let rollBackOsProxy!: () => Promise<void>;
+  let persistSnapshot = (): void => {};
+  let rollBackOsProxy: () => Promise<void> = async () => {};
   await commitGlobalProxyOwnership(
     async () => {
       if (platform === 'win32') {
@@ -1356,12 +1369,11 @@ export async function enableGlobalProxy(
         // a service appearing mid-sweep cannot be written without a record.
         const services = snaps.map(s => s.service);
         persistSnapshot = () => writeSnapshot({ platform, setAt: Date.now(), targetServer, mac: snaps });
+        // Restore the pre-enable snapshot on BOTH a first attempt and a
+        // repoint: `snaps` IS the pre-OCR state in either case. Clearing would
+        // wipe a corporate proxy the snapshot exists to preserve.
         rollBackOsProxy = async () => {
-          if (original) {
-            for (const service of original.mac ?? []) await macRestore(service);
-          } else {
-            await macClear(services);
-          }
+          for (const service of snaps) await macRestore(service);
         };
         // Sequential: every write targets the same preferences file.
         await macRunWrites(macSetArgs(services, targetServer, overrideHosts, socksServer));

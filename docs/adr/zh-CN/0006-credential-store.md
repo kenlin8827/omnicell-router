@@ -205,6 +205,7 @@ defs 文件的 key 槽此前处于半死状态：控制台 CREATE 路由早已�
 
 - **写侧拒绝新字面量。** `buildV2ProviderNode` 不再有 opt-in 字段（`ProviderDefInput.apiKeyInline` 已删除）：把字面量 `apiKey` 交给 defs 写入器即被拒绝，绝不落盘。除凭据库外唯一被接受的形式是整串 `{env:VAR}` 值——它翻译成 `env:["VAR"]`（环境变量引用，文件不含任何密钥材料）。控制台路由按值分派（`isEnvVarKeyRef`）：字面量进 bound store，env 引用更新 def；旧客户端仍发送 `apiKeyInline` 标志时按同样的 store 路由处理（标志被忽略而非拒绝——已没有可拒绝进入的内联模式）。
 - **读侧容忍不变。** 文件里已存在的字面量在更新与客户端导入时继续经 options 透传携带——形状迁移绝不能弄丢可用配置——boot 也继续认它（Decision 1 的读侧不动）。没有任何表面能再产出新字面量，存量只会减少。
+- **请求的 `options` 只是设置，不是凭据通道。** 控制台 create 路由会剥掉请求体里的 `options.apiKey`；它唯一会携带的驻留字面量是既有节点上已有的那个，且仅在请求体对 key 什么都没说时（`apiKey` 为空、`env` 缺省）。这次携带在内部经 options 透传重新注入，因此请求既不能绕过废除注入新的内联字面量，也不能覆盖驻留值。update 提供新 key 时，被替换节点上的旧 `options.apiKey` 会被清除。
 - **控制台。** 表单的内联开关与其提示文案移除；key 字段写明新契约：字面量 → 凭据库，`{env:VAR}` → 环境变量引用。provider 卡片的「内联」徽标改为「文件内 Key」——表示 key 槽在 defs 文件而非凭据库。
 
 测试：`user-config-opencode-v2-write`（字面量拒绝、opt-in 已废、透传携带）、`user-config`（env 引用落地）、`credentials-console-routes`（create：字面量入 store 且忽略残留标志；`{env:VAR}` 落 env 引用且不写 store；update：key 入 store）。

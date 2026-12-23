@@ -2,6 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import * as gp from '../../src/ingress-proxy/global-proxy.js';
 
 const exec = promisify(execFile);
@@ -93,6 +96,11 @@ describe('sanitized OS proxy error details', () => {
     const withSecret = gp.sanitizeOsProxyDetail(new Error('Command failed: http://user:secret@corp.example/proxy.pac'));
     assert.equal(withSecret.includes('secret'), false, 'PAC URLs with credentials must not ride in the detail');
     assert.equal(withSecret.length <= 160, true);
+    // A bare `user:pass@host` (WinINET stores auth without a scheme) is just
+    // as sensitive as the URL form.
+    const withBareCredentials = gp.sanitizeOsProxyDetail(new Error('registry value rejected: user:secret@corp.example:8080'));
+    assert.equal(withBareCredentials.includes('secret'), false);
+    assert.equal(withBareCredentials.includes('user:'), false);
   });
 
   it('classifies unsupported platform by error type, never by message text', () => {
@@ -163,6 +171,24 @@ describe('global proxy ownership commit', () => {
     assert.deepEqual(order, ['apply', 'rollback']);
   });
 
+  it('never echoes the OS-reported server in the ownership verdict', async () => {
+    await assert.rejects(
+      call(
+        'commitGlobalProxyOwnership',
+        async () => {},
+        async () => 'user:secret@corp.example:8080',
+        () => { throw new Error('snapshot must not be written'); },
+        '127.0.0.1:4555',
+      ) as Promise<unknown>,
+      (err: Error) => {
+        assert.match(err.message, /ownership not confirmed/i);
+        assert.equal(err.message.includes('secret'), false);
+        assert.equal(err.message.includes('corp.example'), false);
+        return true;
+      },
+    );
+  });
+
   it('does not roll back when ownership is confirmed', async () => {
     let rolledBack = false;
     let snapshotted = false;
@@ -176,6 +202,66 @@ describe('global proxy ownership commit', () => {
     );
     assert.equal(rolledBack, false);
     assert.equal(snapshotted, true);
+  });
+
+  it('rolls back when the ownership snapshot cannot be persisted', async () => {
+    const order: string[] = [];
+    await assert.rejects(call(
+      'commitGlobalProxyOwnership',
+      async () => { order.push('apply'); },
+      async () => '127.0.0.1:4555',
+      () => { order.push('snapshot'); throw new Error('ENOSPC: no space left'); },
+      '127.0.0.1:4555',
+      async () => { order.push('rollback'); },
+    ) as Promise<unknown>, /snapshot could not be saved: no space left/);
+    assert.deepEqual(order, ['apply', 'snapshot', 'rollback']);
+  });
+});
+
+describe('macOS rollback restores the pre-enable snapshot', () => {
+  it('restores every service instead of wiping the machine when ownership cannot be confirmed', async () => {
+    const prevHome = process.env.OCR_HOME;
+    process.env.OCR_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-gp-rollback-'));
+    const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+    const recorded: string[][] = [];
+    const fakeExec = async (_cmd: string, args: string[]) => {
+      recorded.push(args);
+      switch (args[0]) {
+        case '-listallnetworkservices':
+          return { stdout: 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n' };
+        case '-getwebproxy':
+          return { stdout: 'Enabled: Yes\nServer: corp-proxy.local\nPort: 8080\n' };
+        case '-getsecurewebproxy':
+          return { stdout: 'Enabled: No\nServer: \nPort: 0\n' };
+        case '-getsocksfirewallproxy':
+          return { stdout: 'Enabled: No\nServer: \nPort: 0\n' };
+        case '-getproxybypassdomains':
+          return { stdout: '*.corp.local\n' };
+        default:
+          return { stdout: '' };
+      }
+    };
+    gp.resetMacReadCacheForTests();
+    gp.setMacExecForTests(fakeExec);
+    try {
+      await assert.rejects(gp.enableGlobalProxy(4555, []), /ownership not confirmed/i);
+      assert.ok(
+        recorded.some((a) => a[0] === '-setwebproxy' && a[2] === 'corp-proxy.local' && a[3] === '8080'),
+        'rollback must restore the pre-enable proxy instead of leaving the machine direct',
+      );
+      assert.equal(
+        recorded.some((a) => a[0] === '-setwebproxystate' && a[2] === 'off'),
+        false,
+        'rollback must not wipe the pre-enable proxy',
+      );
+    } finally {
+      gp.setMacExecForTests(undefined);
+      gp.resetMacReadCacheForTests();
+      Object.defineProperty(process, 'platform', prevPlatform);
+      if (prevHome === undefined) delete process.env.OCR_HOME;
+      else process.env.OCR_HOME = prevHome;
+    }
   });
 });
 

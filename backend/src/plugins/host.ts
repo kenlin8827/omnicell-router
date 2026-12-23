@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { UpstreamError } from '../resilience/error-classifier.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { DEFAULT_STREAM_TIMEOUT_MS, PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS, PLUGIN_ENVIRONMENT_TTL_MS } from '../config/defaults.js';
+import { DEFAULT_STREAM_TIMEOUT_MS, PLUGIN_ENVIRONMENT_PROBE_TIMEOUT_MS, PLUGIN_ENVIRONMENT_TTL_MS, UPSTREAM_FETCH_MAX_BYTES, UPSTREAM_FETCH_TIMEOUT_MS } from '../config/defaults.js';
 import { appendPluginActivity } from './activity-log.js';
 import {
   acknowledgeEnvironment,
@@ -540,7 +540,6 @@ export async function buildMultiPartHostSdk(
   };
 }
 
-const UPSTREAM_FETCH_TIMEOUT_MS = 30_000;
 const UPSTREAM_FETCH_TIMEOUT_CODE = 'OCR_FETCH_UPSTREAM_TIMEOUT';
 
 /**
@@ -568,6 +567,7 @@ async function fetchUpstreamBuffered(init: {
   const port = init.port ?? 443;
   const secure = init.secure !== false;
   const timeoutMs = init.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS;
+  const deadlineAt = Date.now() + timeoutMs;
   const deny = (status: number, error: string): UpstreamFetchResult => ({
     status,
     headers: {},
@@ -595,23 +595,27 @@ async function fetchUpstreamBuffered(init: {
   const collect = (dial: () => http.ClientRequest): Promise<UpstreamFetchResult> =>
     new Promise((resolve) => {
       let settled = false;
+      let upstream: http.ClientRequest | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       const done = (r: UpstreamFetchResult): void => {
         if (settled) return;
         settled = true;
+        clearTimeout(timer);
         resolve(r);
       };
-      let upstream: http.ClientRequest;
       try {
         upstream = dial();
       } catch (err) {
         done(deny(502, `upstream request setup failed (${(err as Error)?.message ?? err})`));
         return;
       }
-      upstream.setTimeout(timeoutMs, () => {
+      // TOTAL deadline across dial, headers and body: an idle timeout is reset
+      // by every chunk, so a trickling origin would hold the buffer forever.
+      timer = setTimeout(() => {
         const err = new Error('upstream timeout') as Error & { code?: string };
         err.code = UPSTREAM_FETCH_TIMEOUT_CODE;
-        upstream.destroy(err);
-      });
+        upstream?.destroy(err);
+      }, Math.max(1, deadlineAt - Date.now()));
       upstream.on('error', (err: Error & { code?: string }) => {
         done(
           err.code === UPSTREAM_FETCH_TIMEOUT_CODE
@@ -621,7 +625,18 @@ async function fetchUpstreamBuffered(init: {
       });
       upstream.on('response', (res: http.IncomingMessage) => {
         const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
+        let total = 0;
+        res.on('data', (c: Buffer) => {
+          if (settled) return;
+          total += c.length;
+          if (total > UPSTREAM_FETCH_MAX_BYTES) {
+            res.destroy();
+            upstream?.destroy();
+            done(deny(502, `upstream response exceeds ${UPSTREAM_FETCH_MAX_BYTES} bytes`));
+            return;
+          }
+          chunks.push(c);
+        });
         res.on('end', () =>
           done({ status: res.statusCode ?? 502, headers: res.headers, body: Buffer.concat(chunks) }),
         );
@@ -652,13 +667,15 @@ async function fetchUpstreamBuffered(init: {
       relay.once('error', () => resolve(deny(502, 'outbound proxy relay failed')));
       relay.listen(0, '127.0.0.1', () => {
         const relayPort = (relay.address() as net.AddressInfo).port;
+        const transport = secure ? https : http;
         void collect(() =>
-          https.request({
+          transport.request({
             host: '127.0.0.1',
             port: relayPort,
             method,
             path: init.path,
             headers,
+            agent: false,
             ...(secure ? { ...upstreamServernameOption(host), ...(upstreamTls || {}) } : {}),
           } as https.RequestOptions),
         ).then(resolve);
@@ -681,6 +698,7 @@ async function fetchUpstreamBuffered(init: {
       method,
       path: init.path,
       headers,
+      agent: false,
       ...(secure ? { ...upstreamServernameOption(host), ...(upstreamTls || {}) } : {}),
     } as https.RequestOptions),
   );

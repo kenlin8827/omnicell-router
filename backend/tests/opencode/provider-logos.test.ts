@@ -132,6 +132,14 @@ describe('saveProviderLogo', () => {
     expect(badId).toMatchObject({ ok: false, statusCode: 400 });
     expect(fs.existsSync(path.join(process.env.OCR_HOME!, 'provider-logos'))).toBe(false);
   });
+
+  it('refuses Windows-reserved device names and trailing-dot stems with 400', () => {
+    for (const id of ['con', 'prn', 'aux', 'nul', 'com1', 'lpt9', 'con.foo', 'aux.']) {
+      const res = saveProviderLogo(id, PNG_BYTES);
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.statusCode).toBe(400);
+    }
+  });
 });
 
 describe('deleteProviderLogo', () => {
@@ -223,6 +231,24 @@ describe('provider logo routes', () => {
     expect(up.json().success).toBe(true);
     expect(String(up.json().logo)).toMatch(/^\/api\/admin\/opencode\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
 
+    // A JSON body is not an image upload: refuse it as a media-type mismatch
+    // instead of letting it crash the byte sniffer.
+    const jsonBody = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers/my-relay/logo',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({ not: 'bytes' }),
+    });
+    expect(jsonBody.statusCode).toBe(415);
+    expect(String(jsonBody.headers.accept)).toContain('image/png');
+
+    // The route declares the logo cap itself, so the framework refuses an
+    // oversized upload through the admin envelope before the handler runs.
+    const oversized = await upload('my-relay', Buffer.concat([PNG_BYTES, Buffer.alloc(1024 * 1024)]));
+    expect(oversized.statusCode).toBe(413);
+    expect(typeof oversized.json().message).toBe('string');
+    expect(oversized.json().error).toBeUndefined();
+
     // Serve: bytes + lockdown headers (SVG can carry scripts) + ETag 304.
     const served = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/my-relay/logo' });
     expect(served.statusCode).toBe(200);
@@ -237,7 +263,7 @@ describe('provider logo routes', () => {
     });
     expect(notModified.statusCode).toBe(304);
 
-    // A payload that is none of the four formats is refused with the
+    // A payload that is none of the supported formats is refused with the
     // negotiation field its cause owns (§15.5.16).
     const bad = await upload('my-relay', Buffer.from('not an image'));
     expect(bad.statusCode).toBe(415);
@@ -268,6 +294,64 @@ describe('provider logo routes', () => {
     expect(del.statusCode).toBe(200);
     const logosDir = path.join(process.env.OCR_HOME!, 'provider-logos');
     expect(fs.existsSync(logosDir) ? fs.readdirSync(logosDir) : []).toEqual([]);
+  });
+
+  it('decodes a text/plain SVG as UTF-8 so non-ASCII glyphs survive', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'text-logo', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-text-logo' },
+    });
+    expect(created.statusCode).toBe(200);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>品牌</text></svg>';
+    const up = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers/text-logo/logo',
+      payload: svg,
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(up.statusCode).toBe(200);
+    const served = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/text-logo/logo' });
+    expect(served.statusCode).toBe(200);
+    expect(served.headers['content-type']).toContain('image/svg+xml');
+    expect(Buffer.from(served.rawPayload).toString('utf8')).toBe(svg);
+  });
+
+  it('keeps the previous logo when a replacement cannot be written', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'keep-logo', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-keep-logo' },
+    });
+    expect(created.statusCode).toBe(200);
+    saveProviderLogo('keep-logo', PNG_BYTES);
+    // A directory where the target SVG file must go makes the atomic write fail.
+    const dir = path.join(process.env.OCR_HOME!, 'provider-logos');
+    fs.mkdirSync(path.join(dir, 'keep-logo.svg'), { recursive: true });
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    // saveProviderLogo returns a 500 result on the failed write; the PNG must survive.
+    const result = saveProviderLogo('keep-logo', svg);
+    expect(result.ok).toBe(false);
+    // Drop the injected blocker so the lookup sees exactly what the failed
+    // write left behind: the previous PNG, untouched.
+    fs.rmSync(path.join(dir, 'keep-logo.svg'), { recursive: true, force: true });
+    const served = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/keep-logo/logo' });
+    expect(served.statusCode).toBe(200);
+    expect(served.headers['content-type']).toContain('image/png');
+    expect(Buffer.from(served.rawPayload).equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('sweeps the stored file and never leaves two format spellings behind', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'one-logo', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-one-logo' },
+    });
+    expect(created.statusCode).toBe(200);
+    saveProviderLogo('one-logo', PNG_BYTES);
+    saveProviderLogo('one-logo', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'));
+    const dir = path.join(process.env.OCR_HOME!, 'provider-logos');
+    expect(fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.startsWith('one-logo.')) : []).toEqual(['one-logo.svg']);
   });
 
   // LAST — it points the catalog at a local mock source, and the

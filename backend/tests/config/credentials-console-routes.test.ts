@@ -644,6 +644,94 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     expect(readOcrFile(p).providers.myprov[0].key).toBe('sk-updated-ocr');
     expect(fs.existsSync(p.authJsonPath)).toBe(false);
   });
+
+  it('update with a new key clears a pre-abolition inline literal so routing cannot keep the old key', async () => {
+    const p = credPaths();
+    writeJsonc(p, {
+      providers: {
+        myprov: {
+          package: '@opencode/ai/providers/openai-compatible',
+          settings: { baseURL: 'https://x.test/v1', apiKey: 'sk-legacy-inline' },
+        },
+      },
+    });
+    bindStore(p);
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/opencode/providers/myprov',
+      payload: { apiKey: 'sk-rotated-ocr' },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(readOcrFile(p).providers.myprov[0].key).toBe('sk-rotated-ocr');
+    const jsonc: { myprov?: { settings?: Record<string, unknown> } } = readJsoncProviders(p);
+    expect(jsonc.myprov?.settings?.apiKey).toBeUndefined();
+    expect(JSON.stringify(jsonc.myprov).includes('sk-legacy-inline')).toBe(false);
+  });
+
+  it('create re-POST onto a literal-key def preserves the resident key instead of refusing', async () => {
+    const p = credPaths();
+    writeJsonc(p, {
+      providers: {
+        legacyprov: {
+          package: '@opencode/ai/providers/openai-compatible',
+          settings: { baseURL: 'https://x.test/v1', apiKey: 'sk-resident' },
+        },
+      },
+    });
+    bindStore(p);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'legacyprov', baseURL: 'https://x.test/v2' },
+    });
+    expect(res.statusCode).toBe(200);
+    const jsonc: { legacyprov?: { settings?: Record<string, unknown> } } = readJsoncProviders(p);
+    expect(jsonc.legacyprov?.settings?.baseURL).toBe('https://x.test/v2');
+    expect(jsonc.legacyprov?.settings?.apiKey).toBe('sk-resident');
+  });
+
+  it('create never accepts a literal key smuggled through request options.apiKey', async () => {
+    const p = credPaths();
+    bindStore(p);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: {
+        id: 'optprov',
+        baseURL: 'https://x.test/v1',
+        apiKey: 'sk-store-only',
+        options: { apiKey: 'sk-smuggled', custom: true },
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    const jsonc: any = readJsoncProviders(p);
+    expect(jsonc.optprov.settings?.apiKey).toBeUndefined();
+    expect(jsonc.optprov.settings?.custom).toBe(true);
+    expect(JSON.stringify(jsonc.optprov)).not.toContain('sk-smuggled');
+    expect(readOcrFile(p).providers.optprov[0].key).toBe('sk-store-only');
+  });
+
+  it('a keyless re-POST keeps the resident literal even when request options inject apiKey', async () => {
+    const p = credPaths();
+    writeJsonc(p, {
+      providers: {
+        legacyprov: {
+          package: '@opencode/ai/providers/openai-compatible',
+          settings: { baseURL: 'https://x.test/v1', apiKey: 'sk-resident' },
+        },
+      },
+    });
+    bindStore(p);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'legacyprov', baseURL: 'https://x.test/v2', options: { apiKey: 'sk-injected' } },
+    });
+    expect(res.statusCode).toBe(200);
+    const jsonc: any = readJsoncProviders(p);
+    expect(jsonc.legacyprov.settings?.apiKey).toBe('sk-resident');
+    expect(JSON.stringify(jsonc.legacyprov)).not.toContain('sk-injected');
+  });
 });
 
 describe('DELETE /opencode/providers/:id?purgeAuth=1 — credential loop through the store', () => {

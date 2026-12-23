@@ -34,7 +34,7 @@ import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
 import { runChatJsonDecision, runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { buildRegroupPrompt, parseRegroupResponse, sanitizeRegroupModels } from '../combos/regroup.js';
-import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, PLUGIN_PACKAGE_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
+import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, PLUGIN_PACKAGE_MAX_BYTES, PROVIDER_LOGO_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
@@ -4077,12 +4077,18 @@ export function registerConsoleRoutes(
       // `upsertProviderDef` replaces the whole node, so an env-referenced provider saved
       // from the console without retyping anything would come back unroutable (`no_credential`)
       // — a silent break of a working provider, which the guard above exists to prevent.
-      // The carry is scoped to a body that says NOTHING about keys: `env: []` or an inline
-      // `options.apiKey` is an explicit statement and clears the axis, exactly as
-      // `protocols: []` clears the protocol axis. `buildV2ProviderNode` translates a
-      // `{env:X}` value back into `env:["X"]` and keeps a pre-abolition literal in settings.
-      const keyUnstated = rawKey === '' && body.env === undefined
-        && (body.options as Record<string, unknown> | undefined)?.apiKey === undefined;
+      // The carry is scoped to a body that says NOTHING about keys: `env: []` or a new
+      // `apiKey` is an explicit statement and clears the axis, exactly as
+      // `protocols: []` clears the protocol axis. A request's `options.apiKey` is NEVER
+      // a credential channel (it could smuggle a new inline literal past the
+      // abolition); only the literal already resident on the existing node is re-injected
+      // below via `options.apiKey`, never via `def.apiKey`, which means NEW key material
+      // and is refused as an inline write.
+      const bodyOptions = body.options && typeof body.options === 'object' && !Array.isArray(body.options)
+        ? { ...(body.options as Record<string, unknown>) }
+        : undefined;
+      if (bodyOptions) delete bodyOptions.apiKey;
+      const keyUnstated = rawKey === '' && body.env === undefined;
       const carriedKey = keyUnstated && typeof existingNode?.options?.apiKey === 'string'
         ? existingNode.options.apiKey
         : undefined;
@@ -4105,10 +4111,12 @@ export function registerConsoleRoutes(
         name: body.name,
         protocols: body.protocols,
         baseURL: body.baseURL,
-        apiKey: envRefKey ?? carriedKey,
+        apiKey: envRefKey,
         headers: body.headers,
         models: body.models,
-        options: body.options,
+        options: carriedKey
+          ? { ...(bodyOptions ?? {}), apiKey: carriedKey }
+          : bodyOptions,
         // opencode-v2-only passthrough slots (ignored on a legacy-resident node).
         env: body.env ?? (carriedKey ? existingNode?.env : undefined),
         canonical: body.canonical,
@@ -4200,12 +4208,15 @@ export function registerConsoleRoutes(
       // the bound store (no request field can point it at the file), a
       // full {env:VAR} value updates the def's env reference. A literal
       // already resident in the file keeps riding the options
-      // passthrough below — never lost, never newly written.
+      // passthrough below — never lost, never newly written — UNLESS this
+      // request supplied a key, which invalidates the resident literal.
       const store = await getCredentialStore();
       const { sanitizeExtraHeaders } = await import('../utils/http-headers.js');
       const rawKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
       const envRefKey = isEnvVarKeyRef(rawKey) ? rawKey : undefined;
       const keyToStore = rawKey !== '' && envRefKey === undefined;
+      const optionsForUpdate = existing.options ? { ...existing.options } : undefined;
+      if (rawKey !== '' && optionsForUpdate) delete optionsForUpdate.apiKey;
       let keyMeta: CredentialMeta | undefined;
       let providerReEnabled = false;
       if (keyToStore) {
@@ -4234,7 +4245,7 @@ export function registerConsoleRoutes(
         // existing def — an emptied editor clears every custom header.
         headers: body.headers === undefined ? existing.options?.headers : sanitizeExtraHeaders(body.headers),
         models: body.models ?? existing.models,
-        options: existing.options,
+        options: optionsForUpdate,
         // Single def generation (v2 shape). The v2-only slots ride the NORMALIZED
         // def so an update on an existing node preserves canonical/body/env instead
         // of silently dropping them.
@@ -5962,13 +5973,13 @@ export function registerConsoleRoutes(
       return reply.type(mime).send(body);
     });
 
-    app.post(`${prefix}/opencode/providers/:id/logo`, async (req, reply) => {
+    app.post(`${prefix}/opencode/providers/:id/logo`, { bodyLimit: PROVIDER_LOGO_MAX_BYTES }, async (req, reply) => {
       const { id } = req.params as { id: string };
       // console routes import their collaborators at call time (the
       // module-graph discipline of this file) — same pattern as every
       // handler above.
       const { isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById } = await import('../opencode/user-config.js');
-      const { saveProviderLogo, providerLogoApiPath } = await import('../opencode/provider-logos.js');
+      const { saveProviderLogo, providerLogoApiPath, SUPPORTED_LOGO_MIMES } = await import('../opencode/provider-logos.js');
       if (!isValidProviderId(id)) {
         return reply.status(400).send({ success: false, error: `Invalid provider id '${id}' - ${PROVIDER_ID_RULE}` });
       }
@@ -5983,15 +5994,26 @@ export function registerConsoleRoutes(
           return reply.status(404).send({ success: false, error: `Provider '${id}' is neither defined in the provider defs file nor covered by the catalog` });
         }
       }
-      const bytes = req.body as Buffer | string | undefined;
-      const payload = typeof bytes === 'string' ? Buffer.from(bytes, 'binary') : bytes;
-      const result = saveProviderLogo(id, payload ?? new Uint8Array());
+      const bytes = req.body as unknown;
+      // The JSON parser yields an object/array for `application/json`; only a
+      // raw body (Buffer) or a text content type is an upload. Fastify's text
+      // parser decodes UTF-8 into a JS string, so re-encode as UTF-8 (a
+      // 'latin1' conversion would corrupt every non-ASCII byte of an SVG).
+      const payload = Buffer.isBuffer(bytes)
+        ? bytes
+        : typeof bytes === 'string'
+          ? Buffer.from(bytes, 'utf8')
+          : undefined;
+      if (!payload) {
+        reply.header('Accept', SUPPORTED_LOGO_MIMES.join(', '));
+        return reply.status(415).send({ success: false, error: 'logo upload must be an image body (PNG, JPEG, WebP, ICO or SVG)' });
+      }
+      const result = saveProviderLogo(id, payload);
       if (!result.ok) {
         // Media-type refusal names what to send instead (§15.5.16: the
         // cause owns the Accept field); a size refusal carries no
         // negotiation field.
         if (result.statusCode === 415) {
-          const { SUPPORTED_LOGO_MIMES } = await import('../opencode/provider-logos.js');
           reply.header('Accept', SUPPORTED_LOGO_MIMES.join(', '));
         }
         return reply.status(result.statusCode).send({ success: false, error: result.error });

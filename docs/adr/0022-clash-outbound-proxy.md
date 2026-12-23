@@ -988,15 +988,20 @@ set — that shape predates `mode` and still asks for the core.
 > Internet Settings key or any ancestor/descendant of it. First-enable reads
 > the pre-OCR snapshot before any write and installs a rollback that restores
 > that snapshot (not a destructive clear) if the write or ownership read-back
-> fails; a read failure is included in the rollback path, so a transient
-> PowerShell/D-Bus error cannot strand the machine with OS state pointing at
-> OCR and no snapshot. `POST /api/admin/proxy/global/enable` maps an
+> fails, or if the snapshot itself cannot be persisted; a read failure is
+> included in the rollback path, so a transient PowerShell/D-Bus error cannot
+> strand the machine with OS state pointing at OCR and no snapshot. A repoint
+> restores the same pre-enable snapshot rather than clearing. Every OS helper
+> command carries `OS_PROXY_CMD_TIMEOUT_MS`, so a hung `powershell`,
+> `networksetup`, `gsettings` or `netsh` cannot pin the serialized queue.
+> `POST /api/admin/proxy/global/enable` maps an
 > unsupported platform to 409 `unsupported-platform` via a typed
 > `GlobalProxyUnsupportedError` and all other enable failures to 500
 > `system-proxy-enable-failed`; `/exit` maps teardown failures to 500
 > `exit-failed`. Both carry a single-line, sanitized `detail` (no raw
 > multiline PowerShell stderr, console codepage mojibake, or registry value
-> contents such as a PAC URL or proxy credentials). An OS settings read error
+> contents such as a PAC URL or proxy credentials, including WinINET's bare
+> `user:pass@host` form without a scheme). An OS settings read error
 > reports `state: 'unreadable'` with `readError`, never `'off'`, so an
 > ACL-restricted key or dropped session bus cannot hide a captured machine.
 > GNOME `ignore-hosts` parsing marks truncated or suffixed GVariant arrays

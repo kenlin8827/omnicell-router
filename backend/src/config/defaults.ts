@@ -555,6 +555,11 @@ export const BODY_LIMIT_MAX_BYTES = 512 * 1024 * 1024;
  * response headers arrive (blackholed-peer guard). */
 export const INGRESS_PROXY_HANG_TIMEOUT_MS = 60_000;
 
+/** Bound for every OS-proxy control command (`networksetup`, `gsettings`,
+ * PowerShell registry calls, cold cleanup). A hung OS helper must fail the
+ * operation instead of pinning the serialized proxy queue forever. */
+export const OS_PROXY_CMD_TIMEOUT_MS = 15_000;
+
 /**
  * INBOUND liveness bounds, declared once and SET EXPLICITLY on every listener the
  * gateway owns. Leaving them to the runtime is not a neutral choice: Node ships
@@ -695,12 +700,19 @@ export const CREDENTIAL_WEIGHT_MAX = 100;
  *  413 check both read this so they can never desync. */
 export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 
+/** `ClientGatewayHost.fetchUpstream`: one buffered plugin-initiated reply. The
+ * size cap bounds memory, and the timeout is a TOTAL deadline across dial,
+ * headers and body (an idle timer is defeated by a trickling origin). */
+export const UPSTREAM_FETCH_MAX_BYTES = 8 * 1024 * 1024;
+export const UPSTREAM_FETCH_TIMEOUT_MS = 30_000;
+
 /**
  * Operator-uploaded provider-logo cap (`<ocrHome>/provider-logos/`). A logo
  * is an icon — the same judgment as the catalog fetch cap — so 1 MiB covers
  * every real mark and refuses a wrong payload before it lands on disk.
- * Handler check only: the upload rides the admin plane's own admission cap,
- * so no route-level bodyLimit overrides the shaped 413 envelope.
+ * Declared as the upload route's own bodyLimit: the framework refuses an
+ * oversized payload before buffering it, and the guard's `Expect: 100-continue`
+ * answer reads that registration so it refuses from the headers alone.
  */
 export const PROVIDER_LOGO_MAX_BYTES = 1024 * 1024;
 

@@ -7,9 +7,9 @@ import { writeFileAtomic } from '../utils/atomic-write.js';
 /**
  * Operator-uploaded provider logos — console state beside the defs file.
  *
- * `<ocrHome>/provider-logos/<providerId>.<ext>` (svg | png | jpg | webp).
- * ONE file per provider id; a re-upload with a different format removes
- * the previous variant first, so lookups never race two spellings.
+ * `<ocrHome>/provider-logos/<providerId>.<ext>` (svg | png | jpg | webp | ico).
+ * ONE file per provider id; a re-upload with a different format writes the
+ * new variant, then sweeps the others, so lookups never race two spellings.
  *
  * Deliberately NOT a field in providers.json (ADR-0010): the defs file is
  * the CONNECTION truth and the sync materializer's verbatim source, so a
@@ -29,6 +29,15 @@ import { writeFileAtomic } from '../utils/atomic-write.js';
  *  authority — this stricter charclass only decides what may touch disk
  *  here; the routes validate ids before calling in. */
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
+
+/** Windows resolves device names case-insensitively and ignores a trailing
+ *  dot, so `con`, `aux.foo` and `name.` address reserved hosts or collide with
+ *  another stem — refuse them on every platform so a backup/copy stays valid. */
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+function isSafeLogoId(id: string): boolean {
+  return SAFE_ID_RE.test(id) && !id.endsWith('.') && !WINDOWS_RESERVED_RE.test(id);
+}
 
 const EXT_MIME: Record<string, string> = {
   svg: 'image/svg+xml',
@@ -89,7 +98,7 @@ export function providerLogosDir(): string {
  *  readdir per call — the directory holds at most one file per provider
  *  and never accumulates variants (the writer sweeps them). */
 export function providerLogoFile(id: string): string | undefined {
-  if (!SAFE_ID_RE.test(id)) return undefined;
+  if (!isSafeLogoId(id)) return undefined;
   let entries: string[];
   try {
     entries = fs.readdirSync(providerLogosDir());
@@ -137,21 +146,24 @@ export function saveProviderLogo(
   id: string,
   bytes: Uint8Array
 ): { ok: true; mime: string } | { ok: false; error: string; statusCode: number } {
-  if (!SAFE_ID_RE.test(id)) return { ok: false, error: `invalid provider id '${id}'`, statusCode: 400 };
+  if (!isSafeLogoId(id)) return { ok: false, error: `invalid provider id '${id}'`, statusCode: 400 };
   if (bytes.length === 0) return { ok: false, error: 'empty body', statusCode: 400 };
   if (bytes.length > PROVIDER_LOGO_MAX_BYTES) {
     return { ok: false, error: `logo exceeds ${Math.round(PROVIDER_LOGO_MAX_BYTES / 1024)} KiB`, statusCode: 413 };
   }
   const mime = sniffImageMime(bytes);
   if (!mime) {
-    return { ok: false, error: 'unsupported logo format — send PNG, JPEG, WebP or SVG', statusCode: 415 };
+    return { ok: false, error: 'unsupported logo format — send PNG, JPEG, WebP, ICO or SVG', statusCode: 415 };
   }
   const ext = MIME_EXT[mime];
   const dir = providerLogosDir();
   try {
     fs.mkdirSync(dir, { recursive: true });
-    // ONE file per id: clear the other formats before the rename so a
-    // png→svg replacement can never leave two live spellings behind.
+    // Write the new variant FIRST: a failed write must not destroy the only
+    // live logo by clearing the previous format before the replacement lands.
+    writeFileAtomic(path.join(dir, `${id}.${ext}`), bytes);
+    // ONE file per id: sweep the other formats so a png→svg replacement can
+    // never leave two live spellings behind.
     for (const known of Object.keys(EXT_MIME)) {
       if (known === ext) continue;
       try {
@@ -160,7 +172,6 @@ export function saveProviderLogo(
         // not present
       }
     }
-    writeFileAtomic(path.join(dir, `${id}.${ext}`), bytes);
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err), statusCode: 500 };
   }
@@ -169,7 +180,7 @@ export function saveProviderLogo(
 
 /** Remove every stored variant of `id` (clear action + def delete). */
 export function deleteProviderLogo(id: string): void {
-  if (!SAFE_ID_RE.test(id)) return;
+  if (!isSafeLogoId(id)) return;
   for (const ext of Object.keys(EXT_MIME)) {
     try {
       fs.unlinkSync(path.join(providerLogosDir(), `${id}.${ext}`));
