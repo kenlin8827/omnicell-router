@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { BUNDLED_PROVIDER_LOGOS, WORDMARK_PROVIDER_LOGOS } from '../lib/provider-logos';
 import { logoPlateStyle } from '../lib/logo-plate';
+import { opencodeApi } from '../lib/api';
 
 /**
  * Provider logo, resolved in strict precedence order:
@@ -31,6 +32,14 @@ import { logoPlateStyle } from '../lib/logo-plate';
 export function providerLogoSources(providerId: string, remote?: string): string[] {
   if (WORDMARK_PROVIDER_LOGOS[providerId]) return [];
   const sources: string[] = [];
+  // An operator-UPLOADED logo (backend provider-logos.ts) is the
+  // terminal mark: explicit operator intent outranks the bundled
+  // static glyph and any sourced mark, so it renders alone. A
+  // catalog-proxied path keeps the bundled-first rule above.
+  // The serving URL is spelled ONCE here (`opencodeApi.providerLogoUrl`).
+  if (remote !== undefined && opencodeApi.isProviderLogoPath(remote, providerId)) {
+    return [remote];
+  }
   if (BUNDLED_PROVIDER_LOGOS.has(providerId)) {
     sources.push(`${import.meta.env.BASE_URL}provider-logos/${encodeURIComponent(providerId)}.svg`);
   }

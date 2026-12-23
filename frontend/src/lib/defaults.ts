@@ -216,6 +216,11 @@ export const DEFAULT_ADMIN_MAX_BODY_BYTES = 8_388_608;
 export const BODY_LIMIT_MIN_BYTES = 65_536;
 export const BODY_LIMIT_MAX_BYTES = 536_870_912;
 
+/** Operator-uploaded provider-logo cap — mirrors `PROVIDER_LOGO_MAX_BYTES`
+ *  (backend/src/config/defaults.ts). The console pre-checks the picked
+ *  file so an oversized upload is refused before the POST. */
+export const PROVIDER_LOGO_MAX_BYTES = 1_048_576;
+
 /** Member rotation weight ceiling — mirrors backend `MAX_MEMBER_WEIGHT`
  *  (backend/src/providers/selection.ts). The backend clamps every weight on
  *  read; the console clamps its inputs to the same ceiling so a displayed

@@ -55,7 +55,7 @@ const exec = promisify(execFile);
 const SNAPSHOT_FILE = 'global-proxy.json';
 const LEGACY_SNAPSHOT_FILE = 'system-proxy.json';
 
-export type GlobalProxyState = 'off' | 'on' | 'external' | 'stale' | 'unsupported';
+export type GlobalProxyState = 'off' | 'on' | 'external' | 'stale' | 'unsupported' | 'unreadable';
 /** Capture mechanism: OS proxy settings or the TUN capture layer. */
 export type GlobalProxyMode = 'system-proxy' | 'tun';
 
@@ -81,6 +81,8 @@ export interface GlobalProxyStatus {
   state: GlobalProxyState;
   /** OS proxy server currently configured, when readable. */
   currentServer?: string;
+  /** Sanitized OS read failure when the proxy state could not be inspected. */
+  readError?: string;
   /** The server WE would set / have set. */
   targetServer?: string;
   /** Loopback SOCKS5 server written into the OS settings alongside HTTP(S). */
@@ -113,6 +115,9 @@ interface GnomeSnapshot {
   https: { host: string; port: number };
   socks?: { host: string; port: number };
   ignoreHosts: string[];
+  /** False when `ignore-hosts` could not be understood. A restore must then
+   *  leave the key alone instead of writing an empty list over it. */
+  ignoreHostsParsed?: boolean;
 }
 export interface GlobalProxySnapshot {
   platform: NodeJS.Platform;
@@ -168,12 +173,28 @@ export function hasOwnedSystemProxySnapshot(): boolean {
   return readSnapshot() !== undefined;
 }
 
+/** Loopback + the rule table's literal `direct` hosts, in the platform's own
+ *  bypass syntax. `<local>` is WinINET-only: macOS `networksetup` and GNOME
+ *  `ignore-hosts` ignore it, and both need explicit IPv6 loopback. GNOME also
+ *  gets the loopback CIDR in the spelling its own schema default uses
+ *  (`127.0.0.0/8`) — `127.0.0.1/8` only matches if the resolver masks the
+ *  address, which is not guaranteed. UI display and OS writes share this ONE
+ *  list so the shown override is never a lie. */
+export function buildPlatformBypassHosts(bypassList: string[], platform: NodeJS.Platform): string[] {
+  const hosts = platform === 'win32'
+    ? ['localhost', '127.0.0.1', '<local>']
+    : platform === 'darwin'
+      ? ['localhost', '127.0.0.1', '::1']
+      : ['localhost', '127.0.0.1', '127.0.0.0/8', '::1'];
+  for (const h of bypassList) {
+    if (h && h !== '<local>' && !hosts.includes(h)) hosts.push(h);
+  }
+  return hosts;
+}
+
 /** Loopback + the rule table's literal `direct` hosts, in the platform's override syntax. */
 export function buildOverride(bypassList: string[], platform: NodeJS.Platform): string {
-  const hosts = ['localhost', '127.0.0.1', '<local>'];
-  for (const h of bypassList) {
-    if (h) hosts.push(h);
-  }
+  const hosts = buildPlatformBypassHosts(bypassList, platform);
   return platform === 'win32' ? hosts.join(';') : JSON.stringify(hosts);
 }
 
@@ -198,7 +219,51 @@ export function planGlobalProxyAction(
 
 /* ── win32 ─────────────────────────────────────────────────────────────── */
 
-const WIN_KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+// Relative to [Microsoft.Win32.Registry]::CurrentUser (no `HKCU\` prefix).
+const WIN_KEY = 'Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+
+/**
+ * Test-only redirect of EVERY WinINET operation (read / set / clear / restore).
+ *
+ * Without it, a suite that drives the real `/api/admin/proxy/global/exit` route
+ * reaches `winClear()` against the operator's actual Internet Settings and
+ * deletes their `ProxyServer` / `ProxyOverride` / `AutoConfigURL` — a routine
+ * `bun test` would cut a machine off its corporate PAC. Production never sets
+ * this, and pointing it at the real key is refused so a test cannot "isolate"
+ * itself back onto the destructive path.
+ */
+let winKeyPathOverride: string | undefined;
+
+/** Canonical form of a .NET Registry CurrentUser relative key, matching the
+ *  way `[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey` resolves paths. */
+function normalizeWinRegKeyPath(keyPath: string): string {
+  return keyPath.trim()
+    .replace(/^(?:HKCU|HKEY_CURRENT_USER)\\+/i, '')
+    .replace(/[\\/]+$/, '')
+    .toLowerCase();
+}
+
+const WIN_KEY_CANONICAL = normalizeWinRegKeyPath(WIN_KEY);
+
+export function setWinProxyKeyPathForTests(keyPath: string | undefined): void {
+  if (keyPath !== undefined) {
+    const normalized = normalizeWinRegKeyPath(keyPath);
+    // Check the key itself and its ancestors/descendants: a trailing separator
+    // still opens the real Internet Settings key, and a parent or child could
+    // reach it through registry redirection or a shared subkey.
+    if (!normalized || normalized === WIN_KEY_CANONICAL
+      || normalized.startsWith(`${WIN_KEY_CANONICAL}\\`)
+      || WIN_KEY_CANONICAL.startsWith(`${normalized}\\`)) {
+      throw new Error('setWinProxyKeyPathForTests must not target the real Internet Settings key');
+    }
+  }
+  winKeyPathOverride = keyPath;
+}
+
+function activeWinKey(): string {
+  return winKeyPathOverride ?? WIN_KEY;
+}
+
 /**
  * Normalize the Windows Internet Settings into the single server the OS is
  * ACTUALLY using:
@@ -218,29 +283,157 @@ export function normalizeProxyServer(raw: string, enabled: number, pac: string):
   return (https || http || value.split(';')[0]).trim() || undefined;
 }
 
-async function winRead(): Promise<WinSnapshot & { _server?: string }> {
-  const { stdout } = await exec('reg', ['query', WIN_KEY]);
-  const get = (name: string): string => {
-    const m = new RegExp(`\\s${name}\\s+REG_(SZ|DWORD)\\s+(.*)`, 'i').exec(stdout);
-    return m ? m[2].trim() : '';
+/**
+ * WinINET access uses PowerShell's .NET `[Microsoft.Win32.Registry]` instead of
+ * spawning `reg.exe`:
+ *  - `reg.exe` is on this machine's security Program Blacklist, so spawning it
+ *    fails with `EPERM: operation not permitted, uv_spawn 'reg'` even when the
+ *    registry key itself is writable (observed in gateway.log);
+ *  - structured JSON removes the text-parsing hazard where a `\s+` regex
+ *    crossed lines on empty registry values and corrupted the pre-OCR snapshot;
+ *  - no empty command-line `/d ""` argument, no locale-dependent `reg.exe`
+ *    error strings, and it works identically in Node and Bun.
+ *  The same `powershell` executable is already used by
+ *  `cleanupMachineProxySettings()` on win32, so this adds no new runtime
+ *  dependency. macOS uses `networksetup`, Linux GNOME uses `gsettings`.
+ */
+const WIN_PROXY_PS = [
+  "$ErrorActionPreference='Stop'",
+  '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8',
+  // A read must not need write access: an ACL-restricted Internet Settings key
+  // would otherwise break status polling, where `readCurrentServer` swallows the
+  // failure and the state misreports `off`.
+  '$k=[Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($env:OCR_WIN_REG_KEY,($env:OCR_WIN_REG_WRITE -eq \'1\'))',
+  'if(-not $k){ throw "registry key not found: $env:OCR_WIN_REG_KEY" }',
+  'try {',
+  '  $op=$env:OCR_WIN_REG_OP',
+  "  if($op -eq 'read'){",
+  '    $o=[ordered]@{}',
+  "    foreach($n in @('ProxyEnable','ProxyServer','ProxyOverride','AutoConfigURL')){",
+  '      $v=$k.GetValue($n,$null)',
+  "      if($null -eq $v){ $o[$n]= if($n -eq 'ProxyEnable'){0}else{''} }",
+  "      else { $o[$n]= if($n -eq 'ProxyEnable'){ [int]$v }else{ [string]$v } }",
+  '    }',
+  '    $o | ConvertTo-Json -Compress',
+  "  } elseif($op -eq 'set' -or $op -eq 'clear' -or $op -eq 'restore'){",
+  "    if($op -eq 'set' -or $op -eq 'restore'){",
+  '      $p=$env:OCR_WIN_REG_JSON | ConvertFrom-Json',
+  // ConvertFrom-Json emits $null on empty/whitespace input without terminating:
+  // refuse it so a missing payload can never be mistaken for a clear.
+  "      if($null -eq $p -or $p -isnot [pscustomobject]){ throw 'invalid WinINET payload' }",
+  '    }',
+  "    if($op -eq 'set'){",
+  "      $k.SetValue('ProxyEnable',1,[Microsoft.Win32.RegistryValueKind]::DWord)",
+  "      $k.SetValue('ProxyServer',[string]$p.server,[Microsoft.Win32.RegistryValueKind]::String)",
+  "      $k.SetValue('ProxyOverride',[string]$p.override,[Microsoft.Win32.RegistryValueKind]::String)",
+  "      if($null -ne $k.GetValue('AutoConfigURL',$null)){ $k.DeleteValue('AutoConfigURL',$false) }",
+  "    } elseif($op -eq 'restore'){",
+  "      $k.SetValue('ProxyEnable',[int]$p.ProxyEnable,[Microsoft.Win32.RegistryValueKind]::DWord)",
+  // An empty value means the snapshot recorded none, so the value is REMOVED —
+  // leaving a PAC behind would keep routing traffic after a restore that never
+  // claimed one, exactly as a stale ProxyServer would.
+  "      foreach($n in @('ProxyServer','ProxyOverride','AutoConfigURL')){",
+  '        $v=[string]$p.$n',
+  "        if($v -ne ''){ $k.SetValue($n,$v,[Microsoft.Win32.RegistryValueKind]::String) }",
+  "        elseif($null -ne $k.GetValue($n,$null)){ $k.DeleteValue($n,$false) }",
+  '      }',
+  '    } else {',
+  "      $k.SetValue('ProxyEnable',0,[Microsoft.Win32.RegistryValueKind]::DWord)",
+  "      foreach($n in @('ProxyServer','ProxyOverride','AutoConfigURL')){",
+  '        if($null -ne $k.GetValue($n,$null)){ $k.DeleteValue($n,$false) }',
+  '      }',
+  '    }',
+  "    '{\"ok\":true}'",
+  '  } else { throw "unknown op: $op" }',
+  '} finally { $k.Close() }',
+].join('\n');
+
+export interface WinProxyInvocation {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+}
+
+/** Build the PowerShell invocation for a WinINET read/set/clear. `keyPath`
+ *  defaults to the ACTIVE key (production Internet Settings, or whatever
+ *  `setWinProxyKeyPathForTests` redirected to) and is overridable so a suite can
+ *  exercise the real .NET registry path against a throwaway HKCU key. */
+export function winProxyPsArgs(
+  op: 'read' | 'set' | 'clear' | 'restore',
+  payload?: Record<string, unknown>,
+  keyPath = activeWinKey(),
+): WinProxyInvocation {
+  const needsPayload = op === 'set' || op === 'restore';
+  if (needsPayload && (!payload || typeof payload !== 'object' || Array.isArray(payload))) {
+    throw new Error(`WinINET ${op} requires an object payload`);
+  }
+  // PowerShell needs only the OS runtime variables — never provider tokens or
+  // other gateway secrets from process.env.
+  const env: NodeJS.ProcessEnv = {
+    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
+    ...(process.env.SYSTEMROOT !== undefined ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
+    ...(process.env.TEMP !== undefined ? { TEMP: process.env.TEMP } : {}),
+    ...(process.env.TMP !== undefined ? { TMP: process.env.TMP } : {}),
+    ...(process.env.PATHEXT !== undefined ? { PATHEXT: process.env.PATHEXT } : {}),
+    OCR_WIN_REG_KEY: keyPath,
+    OCR_WIN_REG_OP: op,
+    OCR_WIN_REG_WRITE: op === 'read' ? '0' : '1',
   };
-  const hex = (v: string): number => (v.startsWith('0x') ? parseInt(v, 16) : parseInt(v, 10) || 0);
+  if (payload) env.OCR_WIN_REG_JSON = JSON.stringify(payload);
+  return { command: 'powershell', args: ['-NoProfile', '-NonInteractive', '-Command', WIN_PROXY_PS], env };
+}
+
+/** Serialize WinINET PowerShell operations: status polls every 5 s while an
+ *  enable/exit runs read -> write -> read-back -> snapshot, and interleaving
+ *  those processes can make ownership see another op's state. */
+let winOpQueue: Promise<unknown> = Promise.resolve();
+
+function serializeWinOp<T>(op: () => Promise<T>): Promise<T> {
+  const next = winOpQueue.then(op, op);
+  winOpQueue = next.catch(() => {});
+  return next;
+}
+
+/** Parse the JSON emitted by the PowerShell `read` op into a WinSnapshot. */
+export function parseWinProxyRead(stdout: string): WinSnapshot & { _server?: string } {
+  const text = String(stdout).trim();
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error(`WinINET read returned unusable output: ${text.slice(0, 200) || '<empty>'}`);
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`WinINET read returned unusable output: ${text.slice(0, 200) || '<empty>'}`);
+  }
+  const parsed = raw as Partial<WinSnapshot>;
+  const ProxyEnable = Number(parsed.ProxyEnable) || 0;
+  const ProxyServer = typeof parsed.ProxyServer === 'string' ? parsed.ProxyServer : '';
+  const ProxyOverride = typeof parsed.ProxyOverride === 'string' ? parsed.ProxyOverride : '';
+  const AutoConfigURL = typeof parsed.AutoConfigURL === 'string' ? parsed.AutoConfigURL : '';
   return {
-    ProxyEnable: hex(get('ProxyEnable')),
-    ProxyServer: get('ProxyServer'),
-    ProxyOverride: get('ProxyOverride'),
-    AutoConfigURL: get('AutoConfigURL'),
-    _server: normalizeProxyServer(get('ProxyServer'), hex(get('ProxyEnable')), get('AutoConfigURL')),
+    ProxyEnable,
+    ProxyServer,
+    ProxyOverride,
+    AutoConfigURL,
+    _server: normalizeProxyServer(ProxyServer, ProxyEnable, AutoConfigURL),
   };
 }
 
+async function winPs(op: 'read' | 'set' | 'clear' | 'restore', payload?: Record<string, unknown>): Promise<string> {
+  return serializeWinOp(async () => {
+    const inv = winProxyPsArgs(op, payload);
+    const { stdout } = await exec(inv.command, inv.args, { env: inv.env, windowsHide: true });
+    return String(stdout);
+  });
+}
+
+async function winRead(): Promise<WinSnapshot & { _server?: string }> {
+  return parseWinProxyRead(await winPs('read'));
+}
+
 async function winSet(server: string, override: string): Promise<void> {
-  const args = (v: string, t: string, d: string): string[] => ['add', WIN_KEY, '/v', v, '/t', t, '/d', d, '/f'];
-  await exec('reg', args('ProxyEnable', 'REG_DWORD', '1'));
-  await exec('reg', args('ProxyServer', 'REG_SZ', server));
-  await exec('reg', args('ProxyOverride', 'REG_SZ', override));
-  // A PAC URL wins over ProxyEnable/ProxyServer — park it while we own the proxy.
-  await exec('reg', ['delete', WIN_KEY, '/v', 'AutoConfigURL', '/f']).catch(() => {});
+  await winPs('set', { server, override });
 }
 
 /**
@@ -254,23 +447,49 @@ export function winProxyServerString(targetServer: string, socksServer?: string)
 }
 
 async function winRestore(s: WinSnapshot): Promise<void> {
-  const args = (v: string, t: string, d: string): string[] => ['add', WIN_KEY, '/v', v, '/t', t, '/d', d, '/f'];
-  await exec('reg', args('ProxyEnable', 'REG_DWORD', String(s.ProxyEnable)));
-  await exec('reg', args('ProxyServer', 'REG_SZ', s.ProxyServer));
-  await exec('reg', args('ProxyOverride', 'REG_SZ', s.ProxyOverride));
-  if (s.AutoConfigURL) await exec('reg', args('AutoConfigURL', 'REG_SZ', s.AutoConfigURL)).catch(() => {});
+  await winPs('restore', { ...s });
 }
 
-/** Wipe the OS proxy settings outright: proxy off, fields blanked, and any
- *  PAC the OS picked up while we owned the pointer removed with them. */
+/** One bounded diagnostic line for operator logs and console error details.
+ *  PowerShell stderr carries localized parser decoration (mojibake under a
+ *  non-UTF8 console codepage) and exec errors carry the entire multiline
+ *  script; registry values may contain a corporate PAC URL or credentials.
+ *  None of those belong in an HTTP response body. */
+export function sanitizeOsProxyDetail(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const stderr = err !== null && typeof err === 'object' && 'stderr' in err ? err.stderr : undefined;
+  const source = (stderr === undefined || stderr === null ? '' : String(stderr).trim()) || raw;
+  const first = source.split(/\r?\n/).map(l => l.trim()).find(Boolean) || 'OS proxy command failed';
+  // Drop PowerShell's "At line:... / CategoryInfo / FullyQualifiedErrorId" padding.
+  const withoutDecoration = first
+    .replace(/^(?:(?![\w.-]+:\/\/)[\w.-]+(?:\s+[\w.-]+)?\s*:\s*)+/, '')
+    .trim() || first;
+  // Registry values may carry a corporate PAC URL or `user:pass@` credentials.
+  const redacted = withoutDecoration.replace(/([a-z][a-z0-9+.-]*:\/\/)([^\s/:@]+):([^\s/@]+)@/gi, '$1<redacted>@');
+  return redacted.slice(0, 160).replace(/[\x00-\x1f\x7f]/g, ' ');
+}
+
+/** Wipe the OS proxy settings outright: proxy off, string values deleted, and
+ *  any PAC the OS picked up while we owned the pointer removed with them.
+ *  Verifies the resulting state so a partial clear never looks like a success. */
 async function winClear(): Promise<void> {
-  const args = (v: string, t: string, d: string): string[] => ['add', WIN_KEY, '/v', v, '/t', t, '/d', d, '/f'];
-  await exec('reg', args('ProxyEnable', 'REG_DWORD', '0'));
-  await exec('reg', args('ProxyServer', 'REG_SZ', ''));
-  await exec('reg', args('ProxyOverride', 'REG_SZ', ''));
-  // winSet parks AutoConfigURL for the same reason: a PAC surviving the clear
-  // would keep routing traffic after Global Proxy is gone.
-  await exec('reg', ['delete', WIN_KEY, '/v', 'AutoConfigURL', '/f']).catch(() => {});
+  try {
+    await winPs('clear');
+  } catch (err) {
+    throw new Error(`WinINET clear failed: ${sanitizeOsProxyDetail(err)}`);
+  }
+  const after = await winRead();
+  if (after.ProxyEnable !== 0 || after.ProxyServer.trim() || after.ProxyOverride.trim() || after.AutoConfigURL.trim()) {
+    // Report only WHICH values remain, never their contents: a PAC URL or
+    // proxy credentials can live in those registry fields.
+    const remaining = [
+      after.ProxyEnable !== 0 ? 'ProxyEnable' : '',
+      after.ProxyServer.trim() ? 'ProxyServer' : '',
+      after.ProxyOverride.trim() ? 'ProxyOverride' : '',
+      after.AutoConfigURL.trim() ? 'AutoConfigURL' : '',
+    ].filter(Boolean).join(', ');
+    throw new Error(`WinINET still has proxy settings after clear (${remaining})`);
+  }
 }
 
 /** Machine-level proxy leftovers a reset clears (both cases matter: Windows
@@ -368,8 +587,55 @@ export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanup
 
 /* ── darwin ────────────────────────────────────────────────────────────── */
 
+/** One OS command: executable plus argv. */
+export type OsCommand = [string, string[]];
+
+export type OsCommandExec = (command: string, args: string[]) => Promise<{ stdout: string }>;
+
+/**
+ * Run OS commands strictly one at a time, stopping at the first failure.
+ *
+ * `networksetup` rewrites ONE network-service preferences file, so two
+ * concurrent writes can race and silently drop an update. This is the single
+ * path every macOS write goes through — clear, enable and restore alike — so a
+ * newly added write cannot quietly reintroduce the race.
+ */
+export async function runOsCommandsSequentially(
+  commands: OsCommand[],
+  execImpl: OsCommandExec = (command, args) => exec(command, args),
+): Promise<void> {
+  for (const [command, args] of commands) await execImpl(command, args);
+}
+
+/* Reading every service costs 4 `networksetup` spawns EACH, and the console
+ * polls status every 5s while `readOsProxyEndpoint` runs per geo request. A
+ * short TTL bounds that to one sweep per window; every write invalidates, so an
+ * ownership read-back right after a write can never see a pre-write snapshot. */
+const MAC_READ_TTL_MS = 1_500;
+
+let macExecImpl: OsCommandExec | undefined;
+let macReadMemo: { at: number; snaps: MacServiceSnapshot[] } | undefined;
+
+/** Test-only executor swap — keeps the macOS contract verifiable on any host. */
+export function setMacExecForTests(fn: OsCommandExec | undefined): void {
+  macExecImpl = fn;
+}
+
+export function resetMacReadCacheForTests(): void {
+  macReadMemo = undefined;
+}
+
+/** Drop the cached service sweep. Called by every macOS write. */
+export function invalidateMacReadCache(): void {
+  macReadMemo = undefined;
+}
+
+function macExec(command: string, args: string[]): Promise<{ stdout: string }> {
+  return (macExecImpl ?? ((c, a) => exec(c, a)))(command, args);
+}
+
 async function macServices(): Promise<string[]> {
-  const { stdout } = await exec('networksetup', ['-listallnetworkservices']);
+  const { stdout } = await macExec('networksetup', ['-listallnetworkservices']);
   return stdout
     .split('\n')
     .slice(1) // first line is the legend
@@ -377,15 +643,31 @@ async function macServices(): Promise<string[]> {
     .filter(l => l && !l.includes('(disabled)'));
 }
 
+export interface MacActiveProxy {
+  server: string;
+  bypass: string[];
+}
+
+/** First active HTTP(S) proxy across macOS services. `enableGlobalProxy`
+ *  writes EVERY service, so ownership must not be judged from `macServices()[0]`
+ *  alone — on many Macs the first service is Thunderbolt Bridge or Bluetooth. */
+export function pickMacActiveProxy(snaps: MacServiceSnapshot[]): MacActiveProxy | undefined {
+  for (const s of snaps) {
+    const pick = s.secure.enabled && s.secure.host ? s.secure : s.web.enabled && s.web.host ? s.web : undefined;
+    if (pick) return { server: `${pick.host}:${pick.port}`, bypass: s.bypass };
+  }
+  return undefined;
+}
+
 async function macRead(service: string): Promise<MacServiceSnapshot> {
   const trip = async (kind: 'web' | 'secure' | 'socksfirewall'): Promise<{ enabled: boolean; host: string; port: number }> => {
-    const { stdout } = await exec('networksetup', [`-get${kind}proxy`, service]);
+    const { stdout } = await macExec('networksetup', [`-get${kind}proxy`, service]);
     const enabled = /Enabled: Yes/.test(stdout);
     const host = /Server: (.*)/.exec(stdout)?.[1]?.trim() ?? '';
     const port = parseInt(/Port: (\d+)/.exec(stdout)?.[1] ?? '0', 10) || 0;
     return { enabled, host, port };
   };
-  const { stdout } = await exec('networksetup', ['-getproxybypassdomains', service]);
+  const { stdout } = await macExec('networksetup', ['-getproxybypassdomains', service]);
   const bypass = stdout.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('There aren'));
   return {
     service,
@@ -396,83 +678,326 @@ async function macRead(service: string): Promise<MacServiceSnapshot> {
   };
 }
 
-async function macSet(service: string, server: string, overrideHosts: string[], socksServer?: string): Promise<void> {
-  const [host, port] = server.split(':');
-  await exec('networksetup', ['-setwebproxy', service, host, port]);
-  await exec('networksetup', ['-setsecurewebproxy', service, host, port]);
-  if (socksServer) {
-    const [socksHost, socksPort] = socksServer.split(':');
-    await exec('networksetup', ['-setsocksfirewallproxy', service, socksHost, socksPort]);
-  }
-  await exec('networksetup', ['-setproxybypassdomains', service, ...overrideHosts]);
+/** Snapshot every network service, memoized for `MAC_READ_TTL_MS`. Reads are
+ *  serialized too: they spawn `networksetup` and gain nothing from overlap. */
+export async function macReadAllServices(): Promise<MacServiceSnapshot[]> {
+  const now = Date.now();
+  if (macReadMemo && now - macReadMemo.at < MAC_READ_TTL_MS) return macReadMemo.snaps;
+  const snaps: MacServiceSnapshot[] = [];
+  for (const service of await macServices()) snaps.push(await macRead(service));
+  macReadMemo = { at: now, snaps };
+  return snaps;
 }
 
-async function macRestore(s: MacServiceSnapshot): Promise<void> {
+/** The ordered `networksetup` writes that point one or more services at the
+ *  ingress proxy. Pure, so the enable path's full command contract — and its
+ *  ordering — is assertable on any host. */
+export function macSetArgs(
+  services: string | string[],
+  server: string,
+  overrideHosts: string[],
+  socksServer?: string,
+): OsCommand[] {
+  const [host, port] = server.split(':');
+  const list = Array.isArray(services) ? services : [services];
+  return list.flatMap((service): OsCommand[] => {
+    const commands: OsCommand[] = [
+      ['networksetup', ['-setwebproxy', service, host!, port!]],
+      ['networksetup', ['-setsecurewebproxy', service, host!, port!]],
+    ];
+    if (socksServer) {
+      const [socksHost, socksPort] = socksServer.split(':');
+      commands.push(['networksetup', ['-setsocksfirewallproxy', service, socksHost!, socksPort!]]);
+    }
+    commands.push(['networksetup', ['-setproxybypassdomains', service, ...overrideHosts]]);
+    return commands;
+  });
+}
+
+/** Every macOS write funnels here: invalidate the read cache on both sides so a
+ *  read-back can never observe a pre-write state, then serialize the batch. */
+async function macRunWrites(commands: OsCommand[]): Promise<void> {
+  invalidateMacReadCache();
+  try {
+    await runOsCommandsSequentially(commands);
+  } finally {
+    invalidateMacReadCache();
+  }
+}
+
+function macRestoreArgs(s: MacServiceSnapshot): OsCommand[] {
   const svc = s.service;
+  const commands: OsCommand[] = [];
   if (s.web.enabled && s.web.host) {
-    await exec('networksetup', ['-setwebproxy', svc, s.web.host, String(s.web.port)]);
+    commands.push(['networksetup', ['-setwebproxy', svc, s.web.host, String(s.web.port)]]);
   } else {
-    await exec('networksetup', ['-setwebproxystate', svc, 'off']);
+    commands.push(['networksetup', ['-setwebproxystate', svc, 'off']]);
   }
   if (s.secure.enabled && s.secure.host) {
-    await exec('networksetup', ['-setsecurewebproxy', svc, s.secure.host, String(s.secure.port)]);
+    commands.push(['networksetup', ['-setsecurewebproxy', svc, s.secure.host, String(s.secure.port)]]);
   } else {
-    await exec('networksetup', ['-setsecurewebproxystate', svc, 'off']);
+    commands.push(['networksetup', ['-setsecurewebproxystate', svc, 'off']]);
   }
   // Older snapshots predate the SOCKS5 inlet (`socks` absent) — restore only
   // what was recorded, never invent a state for a field that did not exist.
   if (s.socks) {
     if (s.socks.enabled && s.socks.host) {
-      await exec('networksetup', ['-setsocksfirewallproxy', svc, s.socks.host, String(s.socks.port)]);
+      commands.push(['networksetup', ['-setsocksfirewallproxy', svc, s.socks.host, String(s.socks.port)]]);
     } else {
-      await exec('networksetup', ['-setsocksfirewallproxystate', svc, 'off']);
+      commands.push(['networksetup', ['-setsocksfirewallproxystate', svc, 'off']]);
     }
   }
   if (s.bypass.length) {
-    await exec('networksetup', ['-setproxybypassdomains', svc, ...s.bypass]);
+    commands.push(['networksetup', ['-setproxybypassdomains', svc, ...s.bypass]]);
   }
+  return commands;
+}
+
+async function macRestore(s: MacServiceSnapshot): Promise<void> {
+  await macRunWrites(macRestoreArgs(s));
 }
 
 /** Wipe the OS proxy settings outright on every service; the bypass list is
  *  left alone — it is inert once both proxies are off. */
+export function macClearArgs(services: string[]): OsCommand[] {
+  return services.flatMap(svc => [
+    ['networksetup', ['-setwebproxystate', svc, 'off']] as OsCommand,
+    ['networksetup', ['-setsecurewebproxystate', svc, 'off']] as OsCommand,
+    ['networksetup', ['-setsocksfirewallproxystate', svc, 'off']] as OsCommand,
+  ]);
+}
+
 async function macClear(services: string[]): Promise<void> {
-  await Promise.all(services.flatMap(svc => [
-    exec('networksetup', ['-setwebproxystate', svc, 'off']),
-    exec('networksetup', ['-setsecurewebproxystate', svc, 'off']),
-    exec('networksetup', ['-setsocksfirewallproxystate', svc, 'off']),
-  ]));
+  await macRunWrites(macClearArgs(services));
 }
 
 /* ── linux GNOME ───────────────────────────────────────────────────────── */
 
+const GNOME_DESKTOP_RE = /gnome|unity|cinnamon/i;
+/** Processes that carry the desktop session's D-Bus address in /proc/<pid>/environ. */
+const GNOME_SESSION_COMMS = new Set(['gnome-shell', 'gnome-session-b', 'gnome-session', 'cinnamon', 'unity']);
+
+export interface ProcSessionEntry {
+  uid: number;
+  /** NUL-delimited contents of /proc/<pid>/environ. */
+  environ: string;
+}
+
+/** Parse a NUL-delimited /proc/<pid>/environ blob into key/value pairs. */
+export function parseProcEnviron(raw: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const item of raw.split('\0')) {
+    const eq = item.indexOf('=');
+    if (eq > 0) env[item.slice(0, eq)] = item.slice(eq + 1);
+  }
+  return env;
+}
+
+/**
+ * Recover the GNOME session environment `gsettings` needs when OCR was started
+ * outside the graphical session (systemd service, root, SSH). A GNOME host
+ * started from its own desktop session already has both variables and needs no
+ * discovery; a service host otherwise reads `unsupported` or fails on D-Bus.
+ * `DBUS_SESSION_BUS_ADDRESS` wins over uid affinity: dconf writes through that
+ * bus as its owner, so a root-owned gateway can still set the desktop user's
+ * proxy. Same-uid sessions are preferred when both are readable.
+ *
+ * The desktop / bus / runtime-dir triple is adopted from ONE process. Deciding
+ * each variable independently against `base` could pair user A's desktop with
+ * user B's inherited bus, and `gsettings` would then write the wrong user's
+ * dconf.
+ */
+export function resolveGnomeSessionEnv(
+  base: NodeJS.ProcessEnv,
+  candidates: ProcSessionEntry[],
+  selfUid?: number,
+): NodeJS.ProcessEnv {
+  const isGnome = (v?: string): boolean => Boolean(v && GNOME_DESKTOP_RE.test(v));
+  // Already coherent — a graphical session that carries its own bus.
+  if (isGnome(base.XDG_CURRENT_DESKTOP) && base.DBUS_SESSION_BUS_ADDRESS) return base;
+  const usable = candidates
+    .map(c => ({ uid: c.uid, env: parseProcEnviron(c.environ) }))
+    .filter(({ env }) => isGnome(env.XDG_CURRENT_DESKTOP) && Boolean(env.DBUS_SESSION_BUS_ADDRESS));
+  if (!usable.length) return base;
+  if (selfUid !== undefined) {
+    usable.sort((a, b) => Number(a.uid !== selfUid) - Number(b.uid !== selfUid));
+  }
+  const found = usable[0]!.env;
+  return {
+    ...base,
+    XDG_CURRENT_DESKTOP: found.XDG_CURRENT_DESKTOP,
+    DBUS_SESSION_BUS_ADDRESS: found.DBUS_SESSION_BUS_ADDRESS,
+    ...(found.XDG_RUNTIME_DIR ? { XDG_RUNTIME_DIR: found.XDG_RUNTIME_DIR } : {}),
+  };
+}
+
+/** How long a FAILED discovery is trusted before /proc is walked again. */
+export const GNOME_DISCOVERY_RETRY_MS = 30_000;
+
+/**
+ * Should /proc be walked again? `platformSupported()` calls `gnomeExecEnv()` and
+ * the console polls status every 5s, so an un-memoized failure would re-read a
+ * thousand proc files synchronously on every poll. A success is sticky (the
+ * session bus does not move); a failure retries once the window lapses, which
+ * is what lets a service that booted before desktop login pick the session up.
+ */
+export function shouldRescanGnomeSession(
+  memo: { at: number; ok: boolean } | undefined,
+  now: number,
+  retryMs = GNOME_DISCOVERY_RETRY_MS,
+): boolean {
+  if (!memo) return true;
+  if (memo.ok) return false;
+  return now - memo.at >= retryMs;
+}
+
+export interface ProcReader {
+  readdir(dir: string): string[];
+  readFile(path: string): string;
+}
+
+const nodeProcReader: ProcReader = {
+  readdir: dir => fs.readdirSync(dir),
+  readFile: path => fs.readFileSync(path, 'utf8'),
+};
+
+/** Reading another process's environ is the expensive part; the `comm` probe is
+ *  cheap, so every pid is screened and only matches pay for the full read. */
+const PROC_ENVIRON_READ_CAP = 64;
+
+let gnomeSessionEnvMemo: { at: number; ok: boolean; env: NodeJS.ProcessEnv } | undefined;
+
+/**
+ * Collect the desktop-session environments visible in /proc.
+ *
+ * Every pid is screened — `readdirSync('/proc')` is unordered, so capping the
+ * pid list would silently drop the one process that carries the session bus
+ * address and make discovery fail for reasons that depend on process count.
+ */
+export function readProcDesktopSessions(reader: ProcReader = nodeProcReader): ProcSessionEntry[] {
+  const out: ProcSessionEntry[] = [];
+  let pids: string[];
+  try {
+    pids = reader.readdir('/proc').filter(p => /^\d+$/.test(p));
+  } catch {
+    return out;
+  }
+  let environReads = 0;
+  for (const pid of pids) {
+    try {
+      const comm = reader.readFile(`/proc/${pid}/comm`).trim();
+      if (!GNOME_SESSION_COMMS.has(comm)) continue;
+      const status = reader.readFile(`/proc/${pid}/status`);
+      const uid = Number(/^Uid:\s*(\d+)/m.exec(status)?.[1] ?? -1);
+      if (environReads >= PROC_ENVIRON_READ_CAP) break;
+      const environ = reader.readFile(`/proc/${pid}/environ`);
+      environReads += 1;
+      out.push({ uid, environ });
+    } catch {
+      // Process exited or is not readable — skip it.
+    }
+  }
+  return out;
+}
+
+/** Environment passed to every `gsettings` invocation. */
+export function gnomeExecEnv(): NodeJS.ProcessEnv {
+  if (process.platform !== 'linux') return process.env;
+  const now = Date.now();
+  if (gnomeSessionEnvMemo && !shouldRescanGnomeSession(gnomeSessionEnvMemo, now)) {
+    return gnomeSessionEnvMemo.env;
+  }
+  const resolved = resolveGnomeSessionEnv(
+    process.env,
+    readProcDesktopSessions(),
+    typeof process.getuid === 'function' ? process.getuid() : undefined,
+  );
+  gnomeSessionEnvMemo = { at: now, ok: Boolean(resolved.DBUS_SESSION_BUS_ADDRESS), env: resolved };
+  return resolved;
+}
+
+/** Test-only cache reset for env-dependent assertions. */
+export function resetGnomeSessionEnvCacheForTests(): void {
+  gnomeSessionEnvMemo = undefined;
+}
+
+export interface GnomeIgnoreHosts {
+  hosts: string[];
+  /** False when the value was never understood. A restore must then leave the
+   *  key alone rather than write an empty list over the operator's bypass. */
+  parsed: boolean;
+}
+
+/** Parse GVariant `as` text for `ignore-hosts`: gsettings prints single-quoted
+ *  strings (`@as ['localhost', '127.0.0.1']`), which JSON.parse rejects. */
+export function parseGnomeIgnoreHostsResult(raw: string): GnomeIgnoreHosts {
+  const body = String(raw).trim().replace(/^@as\s*/, '');
+  if (!body) return { hosts: [], parsed: false };
+  try {
+    const parsed = JSON.parse(body);
+    if (Array.isArray(parsed)) {
+      if (parsed.some(x => typeof x !== 'string')) return { hosts: [], parsed: false };
+      return { hosts: parsed as string[], parsed: true };
+    }
+  } catch {}
+  // A GVariant `as` value is a complete ['...', ...] array. A truncated or
+  // suffixed value must be marked unparsed so a restore never writes a
+  // partial bypass list over the operator's ignore-hosts.
+  if (!body.startsWith('[') || !body.endsWith(']')) return { hosts: [], parsed: false };
+  const inner = body.slice(1, -1);
+  const out: string[] = [];
+  const token = /'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"/g;
+  const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t', a: '\a', b: '\b', f: '\f', v: '\v' };
+  let position = 0;
+  let afterValue = false;
+  for (const m of inner.matchAll(token)) {
+    const parts = inner.slice(position, m.index).split(',');
+    if (parts.length > 2 || parts.some(part => !/^\s*$/.test(part))) return { hosts: [], parsed: false };
+    const hadComma = parts.length === 2;
+    if (hadComma !== afterValue) return { hosts: [], parsed: false };
+    position = m.index + m[0].length;
+    const literal = m[1] ?? m[2] ?? '';
+    out.push(literal.replace(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/g, (_, e: string) => {
+      if (e.startsWith('u') || e.startsWith('U')) return String.fromCodePoint(parseInt(e.slice(1), 16));
+      return escapes[e] ?? e;
+    }));
+    afterValue = true;
+  }
+  if (!/^\s*$/.test(inner.slice(position))) return { hosts: [], parsed: false };
+  return { hosts: out, parsed: true };
+}
+
+export function parseGnomeIgnoreHosts(raw: string): string[] {
+  return parseGnomeIgnoreHostsResult(raw).hosts;
+}
+
 async function gnomeRead(): Promise<GnomeSnapshot> {
+  const env = gnomeExecEnv();
   const g = async (key: string): Promise<string> => {
-    const { stdout } = await exec('gsettings', ['get', 'org.gnome.system.proxy', key]);
+    const { stdout } = await exec('gsettings', ['get', 'org.gnome.system.proxy', key], { env });
     return stdout.trim();
   };
-  const parseHost = (v: string): string => (/^'(.*)'$/.exec(v)?.[1] ?? v.replace(/^'/, '').replace(/'$/, ''));
+  const parseHost = (v: string): string => (/^['"](.*)['"]$/.exec(v)?.[1] ?? v);
   const trip = async (kind: 'http' | 'https' | 'socks'): Promise<GnomeSnapshot['http']> => ({
     host: parseHost(await g(`${kind}.host`)),
     port: parseInt(await g(`${kind}.port`), 10) || 0,
   });
-  const ignoreRaw = await g('ignore-hosts');
-  let ignoreHosts: string[] = [];
-  try {
-    ignoreHosts = JSON.parse(ignoreRaw.replace(/^@as /, '')) as string[];
-  } catch {}
+  const ignore = parseGnomeIgnoreHostsResult(await g('ignore-hosts'));
   return {
     mode: parseHost(await g('mode')),
     http: await trip('http'),
     https: await trip('https'),
     socks: await trip('socks'),
-    ignoreHosts,
+    ignoreHosts: ignore.hosts,
+    ignoreHostsParsed: ignore.parsed,
   };
 }
 
 async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: string): Promise<void> {
   const [host, port] = server.split(':');
+  const env = gnomeExecEnv();
   const s = async (key: string, val: string): Promise<void> => {
-    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val]);
+    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env });
   };
   await s('mode', "'manual'");
   await s('http.host', `'${host}'`);
@@ -488,8 +1013,9 @@ async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: str
 }
 
 async function gnomeRestore(snap: GnomeSnapshot): Promise<void> {
+  const env = gnomeExecEnv();
   const set = async (key: string, val: string): Promise<void> => {
-    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val]);
+    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env });
   };
   await set('mode', `'${snap.mode === 'manual' ? 'manual' : 'none'}'`);
   if (snap.mode === 'manual') {
@@ -501,40 +1027,43 @@ async function gnomeRestore(snap: GnomeSnapshot): Promise<void> {
       await set('socks.host', `'${snap.socks.host}'`);
       await set('socks.port', String(snap.socks.port));
     }
-    await set('ignore-hosts', JSON.stringify(snap.ignoreHosts));
+    // Only replay a bypass list we actually understood — writing `[]` over an
+    // unparseable read would silently wipe the operator's ignore-hosts.
+    if (snap.ignoreHostsParsed !== false) {
+      await set('ignore-hosts', JSON.stringify(snap.ignoreHosts));
+    }
   }
 }
 
 /** Wipe the OS proxy settings outright: mode none. Host/port values are left
  *  in place — gsettings has no wipe, and an inert `none` mode is the cleared
  *  state GNOME's own settings UI shows. */
+export function gnomeClearArgs(): [string, string[]] {
+  return ['gsettings', ['set', 'org.gnome.system.proxy', 'mode', "'none'"]];
+}
+
 async function gnomeClear(): Promise<void> {
-  await exec('gsettings', ['set', 'org.gnome.system.proxy', 'mode', "'none'"]);
+  const [cmd, args] = gnomeClearArgs();
+  await exec(cmd, args, { env: gnomeExecEnv() });
 }
 
 /* ── public surface ────────────────────────────────────────────────────── */
 
 function platformSupported(platform: NodeJS.Platform): boolean {
-  return platform === 'win32' || platform === 'darwin' || (platform === 'linux' && Boolean(process.env.XDG_CURRENT_DESKTOP && /gnome|unity|cinnamon/i.test(process.env.XDG_CURRENT_DESKTOP)));
+  if (platform === 'win32' || platform === 'darwin') return true;
+  if (platform !== 'linux') return false;
+  return Boolean(GNOME_DESKTOP_RE.test(gnomeExecEnv().XDG_CURRENT_DESKTOP ?? ''));
 }
 
-/** Current OS proxy server, for ownership comparison. */
+/** Current OS proxy server, for ownership comparison. A read failure is
+ *  distinct from "no proxy configured": callers must not mistake an
+ *  ACL/D-Bus failure for `off` and leave a captured machine unreported. */
 async function readCurrentServer(platform: NodeJS.Platform): Promise<string | undefined> {
-  try {
-    if (platform === 'win32') return (await winRead())._server || undefined;
-    if (platform === 'darwin') {
-      const svc = (await macServices())[0];
-      if (!svc) return undefined;
-      const s = await macRead(svc);
-      const pick = s.secure.enabled && s.secure.host ? s.secure : s.web.enabled && s.web.host ? s.web : undefined;
-      return pick ? `${pick.host}:${pick.port}` : undefined;
-    }
-    if (platform === 'linux') {
-      const g = await gnomeRead();
-      return g.mode === 'manual' && g.http.host ? `${g.http.host}:${g.http.port}` : undefined;
-    }
-  } catch {
-    return undefined;
+  if (platform === 'win32') return (await winRead())._server || undefined;
+  if (platform === 'darwin') return pickMacActiveProxy(await macReadAllServices())?.server;
+  if (platform === 'linux') {
+    const g = await gnomeRead();
+    return g.mode === 'manual' && g.http.host ? `${g.http.host}:${g.http.port}` : undefined;
   }
   return undefined;
 }
@@ -560,12 +1089,7 @@ export async function readOsProxyEndpoint(): Promise<OsProxyEndpoint | undefined
       return { server, bypass: s.ProxyOverride.split(';').map(v => v.trim()).filter(Boolean) };
     }
     if (platform === 'darwin') {
-      for (const svc of await macServices()) {
-        const s = await macRead(svc);
-        const pick = s.secure.enabled && s.secure.host ? s.secure : s.web.enabled && s.web.host ? s.web : undefined;
-        if (pick) return { server: `${pick.host}:${pick.port}`, bypass: s.bypass };
-      }
-      return undefined;
+      return pickMacActiveProxy(await macReadAllServices());
     }
     if (platform === 'linux') {
       const g = await gnomeRead();
@@ -702,7 +1226,18 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
   }
   if (!supported) return base;
   const snapshot = readSnapshot();
-  const currentServer = await readCurrentServer(platform);
+  let currentServer: string | undefined;
+  let readError: string | undefined;
+  try {
+    currentServer = await readCurrentServer(platform);
+  } catch (err) {
+    // An inaccessible ACL-restricted key or dropped D-Bus session is NOT "off":
+    // the machine may still be captured, so surface a distinct state.
+    readError = sanitizeOsProxyDetail(err);
+  }
+  if (readError) {
+    return { ...base, state: 'unreadable', currentServer, snapshot, readError };
+  }
   if (snapshot) {
     // Ownership is judged against OUR current target, not the snapshot's
     // original target: a snapshot written before the ingress port moved (or
@@ -713,6 +1248,74 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
   return { ...base, state: currentServer ? 'external' : 'off', currentServer };
 }
 
+/**
+ * Commit the OS proxy pointer only after reading it back as our target:
+ * GNOME/macOS perform several separate `gsettings` / `networksetup` writes,
+ * and a mid-way failure must not persist a snapshot while leaving the machine
+ * half-captured and OCR believing it owns nothing.
+ *
+ * `rollback` is what keeps an unconfirmed attempt from stranding the machine.
+ * By the time the read-back runs, the OS already points at OCR; without a
+ * snapshot the status reads `external` and `disableGlobalProxy` becomes a
+ * no-op, and macOS/Linux have no deep-cleanup escape hatch. So a failed
+ * verification — and a failed `apply` — put the OS back before throwing. A
+ * rollback failure is reported alongside the original error rather than
+ * replacing it, because the ownership verdict is the actionable part.
+ */
+export async function commitGlobalProxyOwnership(
+  apply: () => Promise<void>,
+  readOwnership: () => Promise<string | undefined>,
+  persistSnapshot: () => void,
+  targetServer: string,
+  rollback?: () => Promise<void>,
+): Promise<void> {
+  // A rollback failure must never mask the verdict that is actually actionable.
+  const undoOrReport = async (verdict: string): Promise<void> => {
+    if (!rollback) return;
+    try {
+      await rollback();
+    } catch (err) {
+      throw new Error(`${verdict}; rollback also failed: ${sanitizeOsProxyDetail(err)}`);
+    }
+  };
+
+  let actual: string | undefined;
+  try {
+    await apply();
+    actual = await readOwnership();
+  } catch (err) {
+    const verdict = err instanceof Error ? err.message : String(err);
+    await undoOrReport(verdict);
+    throw new Error(`OS proxy ownership not confirmed after set: ${sanitizeOsProxyDetail(err)}`);
+  }
+
+  if (actual === targetServer) {
+    persistSnapshot();
+    return;
+  }
+  const verdict = `OS proxy ownership not confirmed after set (expected ${targetServer}, got ${actual || 'none'})`;
+  await undoOrReport(verdict);
+  throw new Error(verdict);
+}
+
+/** Map an enable failure to a structured, localizable console error. */
+export class GlobalProxyUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GlobalProxyUnsupportedError';
+  }
+}
+
+export function globalProxyEnableError(err: unknown): { statusCode: number; code: string; detail: string } {
+  const detail = sanitizeOsProxyDetail(err);
+  const unsupported = err instanceof GlobalProxyUnsupportedError;
+  return {
+    statusCode: unsupported ? 409 : 500,
+    code: unsupported ? 'unsupported-platform' : 'system-proxy-enable-failed',
+    detail,
+  };
+}
+
 /** Point the OS proxy at the ingress proxy, snapshotting the pre-OCR state first. */
 export async function enableGlobalProxy(
   targetPort: number,
@@ -720,7 +1323,7 @@ export async function enableGlobalProxy(
   socksPort?: number,
 ): Promise<GlobalProxyStatus> {
   const platform = process.platform;
-  if (!platformSupported(platform)) throw new Error(`global proxy not supported on ${platform}`);
+  if (!platformSupported(platform)) throw new GlobalProxyUnsupportedError(`global proxy not supported on ${platform}`);
   const livePorts = liveIngressListenPorts({
     ...(getRuntimeConfigRef()?.ingressProxy ?? {}),
     port: targetPort,
@@ -731,31 +1334,59 @@ export async function enableGlobalProxy(
   const socksServer = `127.0.0.1:${effectiveSocksPort}`;
   const snapshot = readSnapshot();
   const plan = planGlobalProxyAction(snapshot, targetServer);
-  const overrideHosts = ['localhost', '127.0.0.1', '<local>', ...bypassList.filter(Boolean)];
+  const overrideHosts = buildPlatformBypassHosts(bypassList, platform);
   // `refresh` and `repoint` both keep the snapshot's PRE-OCR payload; only a
   // first `snapshot` reads the OS. A refresh still re-asserts the pointer (and
   // the SOCKS server) idempotently so a moved `ingressProxy.socksPort` lands.
   const original = plan === 'snapshot' ? undefined : snapshot;
-  if (platform === 'win32') {
-    const snap = original ? original.win! : await winRead();
-    await winSet(winProxyServerString(targetServer, socksServer), buildOverride(bypassList, platform));
-    writeSnapshot({ platform, setAt: Date.now(), targetServer, win: snap });
-  } else if (platform === 'darwin') {
-    const services = await macServices();
-    const snaps = original ? original.mac! : await Promise.all(services.map(macRead));
-    await Promise.all(services.map(svc => macSet(svc, targetServer, overrideHosts, socksServer)));
-    writeSnapshot({ platform, setAt: Date.now(), targetServer, mac: snaps });
-  } else {
-    const snap = original ? original.gnome! : await gnomeRead();
-    await gnomeSet(targetServer, overrideHosts, socksServer);
-    writeSnapshot({ platform, setAt: Date.now(), targetServer, gnome: snap });
-  }
+  let persistSnapshot!: () => void;
+  let rollBackOsProxy!: () => Promise<void>;
+  await commitGlobalProxyOwnership(
+    async () => {
+      if (platform === 'win32') {
+        const snap = original ? original.win! : await winRead();
+        persistSnapshot = () => writeSnapshot({ platform, setAt: Date.now(), targetServer, win: snap });
+        // Restore the pre-OCR payload (including any corporate PAC) on a failed
+        // first enable; only clear outright when there was no snapshot to keep.
+        rollBackOsProxy = () => snap ? winRestore(snap) : winClear();
+        await winSet(winProxyServerString(targetServer, socksServer), overrideHosts.join(';'));
+      } else if (platform === 'darwin') {
+        const snaps = original ? original.mac! : await macReadAllServices();
+        // Derive the target service list from the same snapshot we persist, so
+        // a service appearing mid-sweep cannot be written without a record.
+        const services = snaps.map(s => s.service);
+        persistSnapshot = () => writeSnapshot({ platform, setAt: Date.now(), targetServer, mac: snaps });
+        rollBackOsProxy = async () => {
+          if (original) {
+            for (const service of original.mac ?? []) await macRestore(service);
+          } else {
+            await macClear(services);
+          }
+        };
+        // Sequential: every write targets the same preferences file.
+        await macRunWrites(macSetArgs(services, targetServer, overrideHosts, socksServer));
+      } else {
+        const snap = original ? original.gnome! : await gnomeRead();
+        persistSnapshot = () => writeSnapshot({ platform, setAt: Date.now(), targetServer, gnome: snap });
+        rollBackOsProxy = () => snap ? gnomeRestore(snap) : gnomeClear();
+        await gnomeSet(targetServer, overrideHosts, socksServer);
+      }
+    },
+    () => readCurrentServer(platform),
+    () => persistSnapshot(),
+    targetServer,
+    // The OS already points at OCR by the time the read-back runs. If ownership
+    // cannot be confirmed, put the machine back rather than leave it captured
+    // with no snapshot — status would read `external` and exit would no-op.
+    async () => { await rollBackOsProxy(); },
+  );
   return getGlobalProxyStatus(targetPort, bypassList);
 }
 
 async function restoreSnapshotPayload(snapshot: GlobalProxySnapshot): Promise<void> {
   if (snapshot.win) await winRestore(snapshot.win);
-  if (snapshot.mac) await Promise.all(snapshot.mac.map(macRestore));
+  // Sequential for the same reason enable is: one shared preferences file.
+  for (const service of snapshot.mac ?? []) await macRestore(service);
   if (snapshot.gnome) await gnomeRestore(snapshot.gnome);
 }
 

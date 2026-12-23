@@ -674,7 +674,7 @@ export interface TranslationDict {
     desc: string;
     badgeCustom: string;
     badgeCustomTip: string;
-    badgeInline: string;
+    badgeFileKey: string;
     badgeOauth: string;
     modelsCount: string;
     updateKey: string;
@@ -799,10 +799,19 @@ export interface TranslationDict {
     fName: string;
     fBaseUrl: string;
     fKey: string;
-    fKeyInline: string;
+    fKeyTip: string;
     fNpmLabel: string;
     /** Ordered outbound protocol set — prefer-native dial. */
     fNpmTip: string;
+    /** Operator-uploaded provider logo (provider-logos.ts). */
+    fLogo: string;
+    fLogoPick: string;
+    fLogoReplace: string;
+    fLogoRemove: string;
+    fLogoTip: string;
+    logoSaved: string;
+    logoRemoved: string;
+    logoTooLarge: string;
     fHeaders: string;
     fHeadersTip: string;
     headerNamePh: string;
@@ -2834,9 +2843,20 @@ hiddenBadge: string;
     mappingAddRowPlaceholder: string;
     mappingCatalogEmpty: string;
     /** Chip on a client-model row the plugin shipped ready-made (a preset), not one the client reported. */
-    mappingPresetBadge: string;
-    mappingPresetTip: string;
     mappingApplyPresets: string;
+    mappingPresetsAllApplied: string;
+    mappingSmartLabel: string;
+    mappingSmartTip: string;
+    mappingSmartDialogTitle: string;
+    mappingSmartDialogDesc: string;
+    mappingSmartTargetLabel: string;
+    mappingSmartConfirm: string;
+    mappingSmartSources: string;
+    mappingSmartFilter: string;
+    mappingClearAll: string;
+    mappingClearAllTitle: string;
+    mappingClearAllDesc: string;
+    mappingClearAllConfirm: string;
     mappingPresetDialogTitle: string;
     mappingPresetDialogDesc: string;
     mappingPresetSelectAll: string;
@@ -3964,6 +3984,7 @@ hiddenBadge: string;
     sysStateExternal: string;
     sysStateStale: string;
     sysStateUnsupported: string;
+    sysStateUnreadable: string;
     sysStaleHint: string;
     /** Config-tab warning when the ingress proxy is off but the OS proxy still
      *  points at OCR (or a snapshot is pending): badge / hint / direct clear. */
@@ -3971,6 +3992,7 @@ hiddenBadge: string;
     sysClearBarHint: string;
     sysClearBarBtn: string;
     sysEnableBtn: string;
+    sysEnableFailed: string;
     sysClearBtn: string;
     sysOverrideLabel: string;
     sysUnsupportedNote: string;

@@ -10,6 +10,7 @@ import {
 } from 'jsonc-parser';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import { readProviderDefsFile, writeProviderDefs } from './provider-defs.js';
+import { providerLogoApiPath } from './provider-logos.js';
 import { currentPackageFor } from './provider-package.js';
 import { normalizeProtocols, primaryProtocol, DEFAULT_PROTOCOL } from '../providers/protocols-field.js';
 import { resolveDefaultPaths, resolveOpencodeConfigPath, type CredentialPaths } from './credentials/paths.js';
@@ -159,14 +160,16 @@ export interface ProviderDefInput {
   /** Ordered outbound protocol set. */
   protocols?: string[];
   baseURL?: string;
-  apiKey?: string;
   /**
-   * When true, the key is written inline into `settings.apiKey`. A `{env:VAR}`
-   * value is TRANSLATED to `env:["VAR"]` instead (opencode v2 has no inline
-   * template concept). Otherwise the bound credential store owns the secret and
-   * this writer refuses to put one in the file.
+   * Credential slot of the def write. A FULL `{env:VAR}` value becomes
+   * `env:["VAR"]` (an environment reference — no secret material in the
+   * file). A LITERAL key is REFUSED: the inline mode is abolished
+   * (ADR-0006 amendment), the bound credential store is the only home
+   * of key material. A literal already resident in the file rides the
+   * `options` passthrough and is carried verbatim (never lost, never
+   * newly written).
    */
-  apiKeyInline?: boolean;
+  apiKey?: string;
   headers?: Record<string, string>;
   /** Passthrough merged into `settings` (apiKey/headers extracted to their v2 slots first). */
   options?: Record<string, any>;
@@ -344,6 +347,15 @@ export const CLIENT_COMPATIBLE_PACKAGE = 'openai-chat';
 const ENV_TEMPLATE_FULL_RE = /^\{env:([A-Za-z0-9_]+)\}$/;
 const ENV_NAME_RE = /^[A-Za-z0-9_]+$/;
 
+/** True when the value is a FULL `{env:VAR}` environment reference —
+ *  the one credential form a def write accepts besides the bound store.
+ *  Exported for the console routes: they branch on it to keep a
+ *  template OUT of the credential store (storing '{env:X}' as key
+ *  material would send that string to the upstream verbatim). */
+export function isEnvVarKeyRef(value: unknown): value is string {
+  return typeof value === 'string' && ENV_TEMPLATE_FULL_RE.test(value);
+}
+
 function isPlainRecord(v: unknown): v is Record<string, any> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
@@ -459,23 +471,24 @@ export function buildV2ProviderNode(def: ProviderDefInput): { node?: Record<stri
   // touches auth.json (that write is dead on an opencode v2 install). Rules:
   //  - full `{env:X}` value → translate to env:["X"], drop the fake inline key
   //    (a literal '{env:X}' string in settings.apiKey is not an opencode v2 concept);
-  //  - literal secret → settings.apiKey ONLY when the caller explicitly asked
-  //    (apiKeyInline); without that opt-in the write is REFUSED — the console
-  //    pushes such keys through store.connectKey first and passes no apiKey;
+  //  - a NEW literal key (def.apiKey) is REFUSED outright — the inline
+  //    mode is abolished (ADR-0006 amendment); the console routes push
+  //    such keys through store.connectKey and pass no apiKey;
   //  - a literal already living in the file (options passthrough from an
-  //    update route) is carried over — shape migration must never LOSE working
-  //    inline config (Decision 1 keeps inline above the store for both shapes).
+  //    update route or a client import) is carried over — shape
+  //    migration must never LOSE working inline config, but no surface
+  //    can write a new one (the read side of Decision 1 is unchanged).
   const keyMaterial = def.apiKey ?? passthroughKey;
   const keyIsNew = def.apiKey !== undefined;
   if (keyMaterial !== undefined) {
     if (typeof keyMaterial !== 'string') return { error: 'apiKey must be a string' };
     const m = ENV_TEMPLATE_FULL_RE.exec(keyMaterial);
     if (m) envNames.add(m[1] as string);
-    else if (def.apiKeyInline || !keyIsNew) settings.apiKey = keyMaterial;
+    else if (!keyIsNew) settings.apiKey = keyMaterial;
     else
       return {
         error:
-          'opencode v2 provider defs never write credentials inline — connect the key through the bound credential store (the console routes do this) or set apiKeyInline explicitly',
+          'provider defs never carry key material (the inline mode is abolished) — connect the key through the bound credential store, or pass a full {env:VAR} environment reference',
       };
   }
 
@@ -586,6 +599,10 @@ export function listConfigProviders(): OpenCodeProviderView[] {
       protocols: normalizeProtocols(def?.protocols),
       baseURL: options.baseURL || undefined,
       models,
+      // Operator-uploaded console logo (provider-logos.ts), when one is
+      // stored. The catalog aggregate copies it at defs precedence, so
+      // it outranks the catalog's own guess in every consumer.
+      logo: providerLogoApiPath(id),
       auth: {
         connected: Boolean(inlineKey),
         keyMasked: inlineKey ? maskSecret(inlineKey) : undefined,
@@ -600,8 +617,10 @@ export function listConfigProviders(): OpenCodeProviderView[] {
  * node shape (`protocols`/`settings`/`headers`/`env`/`canonical`/`body`).
  *
  * This writer NEVER touches credential files: the bound credential store owns
- * secrets, so a non-inline key is pushed through store.connectKey once the def
- * has landed, and an inline key is an explicit apiKeyInline opt-in. Content the
+ * secrets, so a literal key is pushed through store.connectKey once the def
+ * has landed (the console routes do this) and a `{env:VAR}` value becomes
+ * the def's env reference. The inline mode is abolished — a literal key
+ * handed to this writer is a REFUSAL, never a file write. Content the
  * v2 shape forbids (a retired NODE shape) is REFUSED up front — cp-failfast: a
  * rejected write is recoverable, a provider that silently vanishes from the
  * routing pool is not. Model-level defs are passed through as written (see

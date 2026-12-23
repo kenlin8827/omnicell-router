@@ -1,6 +1,7 @@
 import { OpenCodeConnector } from '../connector.js';
 import { listConfigProviders, getProviderNodeById } from '../user-config.js';
 import { getProviderDefsPath } from '../provider-defs.js';
+import { providerLogosSignature, providerLogoApiPath } from '../provider-logos.js';
 import { BUILTIN_SOURCE_ID, type CatalogConfig, type CatalogSourceConfig, type SourceMapConfig } from '../../config/types.js';
 import { resolveSources, parseByType, isKnownSourceType, type RemoteSourceDef, type ParsedSource } from './sources/registry.js';
 import { modelsDevLogoUrl } from './sources/models-dev.js';
@@ -622,7 +623,9 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
     // so a key add/remove must drift the signature or the store serves the old
     // connected flags until restart.
     const defsMtime = mtime(getProviderDefsPath());
-    return `${defsMtime}:${mtime(getConfigPath())}:${srcs}:${fetched}:${locked}:${overridesMtime}:${mtime(ocrCredentialsFile())}`;
+    // The logo directory is IN: an upload/delete changes the logo the
+    // defs views carry, and the store must not serve the old set.
+    return `${defsMtime}:${providerLogosSignature()}:${mtime(getConfigPath())}:${srcs}:${fetched}:${locked}:${overridesMtime}:${mtime(ocrCredentialsFile())}`;
   }
 
   private ocrLoadOrigin = 'not-built';
@@ -688,6 +691,11 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
         name: v.name,
         protocols: v.protocols,
         baseURL: v.baseURL,
+        // Operator-uploaded logo (provider-logos.ts) — defs precedence:
+        // later catalog sources only fill blanks, so the upload wins
+        // over a sourced mark. `localLogoApiPath` (step 5) passes the
+        // local serving path through untouched.
+        ...(v.logo ? { logo: v.logo } : {}),
         // dynamic tag — final value derived at the step-5 mapping
         custom: false,
         connected: v.auth.connected,
@@ -887,9 +895,13 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
       // store unreadable / not bound yet — keep the auth.json + inline-derived flag
     }
 
-    // 5. serve logos through the local disk-cache proxy (offline-safe page loads)
+    // 5. serve logos through the local disk-cache proxy (offline-safe page loads).
+    //    An operator upload outranks every sourced mark for CATALOG-only
+    //    providers too — the route accepts uploads for catalog-covered ids
+    //    (the connect catalog renders those rows), same precedence as the
+    //    defs views above.
     return Array.from(unified.values())
-      .map((rec) => ({ ...rec, logo: localLogoApiPath(rec.logo), custom: isCustomProvider(rec) }))
+      .map((rec) => ({ ...rec, logo: localLogoApiPath(providerLogoApiPath(rec.id) ?? rec.logo), custom: isCustomProvider(rec) }))
       .sort(
         (a, b) =>
           Number(b.custom || b.connected) - Number(a.custom || a.connected) ||

@@ -1050,6 +1050,19 @@ export interface GatewayModelResolution {
   error?: string;
 }
 
+/** One collected reply from a plugin-initiated upstream request
+ * (`ClientGatewayHost.fetchUpstream`). `error` is set only when the
+ * dial itself failed — admission, egress, timeout, socket — never for
+ * an origin answer, however unsatisfying (a 401 IS a reply). */
+export interface UpstreamFetchResult {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+  error?: string;
+  /** How the request exited — the honest egress for one log line. */
+  via?: 'direct' | 'proxy';
+}
+
 export interface ClientGatewayHost {
   log(...args: unknown[]): void;
   /** The live OCR home directory (bookkeeping, CA material paths). */
@@ -1113,6 +1126,36 @@ export interface ClientGatewayHost {
       preface?: { chunks: Buffer[]; ended?: boolean };
     }
   ): Promise<{ wire: 'h1' | 'h2'; rejected?: true }>;
+  /**
+   * One buffered outbound request the plugin initiates ITSELF — the
+   * active-pull twin of `relayUpstream`. `relayUpstream` forwards an
+   * exchange a CLIENT opened; this opens one the plugin owns (a
+   * scheduled catalog refresh), over the SAME transport policy: the
+   * ADR-0018 admission gate, the host's rule-table egress
+   * (`direct` / `proxy` / `auto`, the upstream proxy included) and the
+   * ADR-0019 upstream TLS trust. The whole reply is collected, not
+   * streamed — a pull wants the body in one piece.
+   *
+   * A transport failure is a RESULT, never a throw: `status` carries
+   * the refusal class (403 admission, 502 dial, 504 hang) and `error`
+   * the note, so the caller logs one line instead of try/catching the
+   * dial. An HTTP error status (401/403/500 from the origin) is NOT a
+   * transport failure — the origin answered, and that is the caller's
+   * fact to interpret.
+   *
+   * Optional so a plugin stays loadable against a host that predates it.
+   */
+  fetchUpstream?(init: {
+    host: string;
+    port?: number;
+    path: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: Buffer;
+    secure?: boolean;
+    /** Overall dial + read bound (default 30s). */
+    timeoutMs?: number;
+  }): Promise<UpstreamFetchResult>;
 }
 
 /**

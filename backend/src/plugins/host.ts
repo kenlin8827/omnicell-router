@@ -39,6 +39,7 @@ import type {
   PluginManifest,
   PluginProviderPreset,
   PluginView,
+  UpstreamFetchResult,
 } from './types.js';
 import type { ClientAdapter } from '../cli/clients/base.js';
 import { ENGINES, engineById, registerEngine, unregisterEngine, installedEnginesFor } from '../local/engines.js';
@@ -77,11 +78,13 @@ import {
 } from './manifest.js';
 import { compareVersions } from '../utils/semver.js';
 import { seedBundledPlugins } from './seed.js';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import { forwardH2 } from '../ingress-proxy/h2-forward.js';
 import { forwardTo, proxyFail, RULE_REJECTED_MESSAGE, type ForwardTarget } from '../ingress-proxy/server.js';
-import { isEgressProxyEnabled } from '../ingress-proxy/egress.js';
+import { isEgressProxyEnabled, isRuleRejected, openViaProxy, resolveDialEgress, upstreamServernameOption } from '../ingress-proxy/egress.js';
 import { resolveUpstreamTls } from '../ingress-proxy/upstream-tls.js';
-import { isRuleRejected } from '../ingress-proxy/egress.js';
 import { claimPluginWires, isCoreWire, isPluginWire } from '../providers/plugin-wires.js';
 import { noteQuotaCoverageInputsChanged } from '../quota/coverage-generation.js';
 import { currentProtocol } from '../providers/protocol.js';
@@ -500,6 +503,7 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
       await forwardTo(req, res, target, upstreamTls);
       return { wire: 'h1' };
     },
+    fetchUpstream: (init) => fetchUpstreamBuffered(init),
   };
 }
 
@@ -534,6 +538,153 @@ export async function buildMultiPartHostSdk(
     pull,
     log: (...args: unknown[]) => console.log(`[OCR] plugin ${manifest.id}:`, ...args),
   };
+}
+
+const UPSTREAM_FETCH_TIMEOUT_MS = 30_000;
+const UPSTREAM_FETCH_TIMEOUT_CODE = 'OCR_FETCH_UPSTREAM_TIMEOUT';
+
+/**
+ * The implementation behind `ClientGatewayHost.fetchUpstream`: one
+ * buffered upstream request the plugin initiates itself, over the SAME
+ * transport policy a relayed exchange takes — the ADR-0018 admission
+ * gate (`isRuleRejected`), the host's rule-table egress
+ * (`resolveDialEgress`, the upstream proxy included) and the ADR-0019
+ * upstream TLS trust (`resolveUpstreamTls`). Minus the client stream,
+ * which does not exist here: the whole reply is collected into one
+ * Buffer. A transport failure is a RESULT (status 403/502/504 +
+ * `error`), never a throw — the caller logs one line.
+ */
+async function fetchUpstreamBuffered(init: {
+  host: string;
+  port?: number;
+  path: string;
+  method?: string;
+  headers?: Record<string, string>;
+  body?: Buffer;
+  secure?: boolean;
+  timeoutMs?: number;
+}): Promise<UpstreamFetchResult> {
+  const host = init.host;
+  const port = init.port ?? 443;
+  const secure = init.secure !== false;
+  const timeoutMs = init.timeoutMs ?? UPSTREAM_FETCH_TIMEOUT_MS;
+  const deny = (status: number, error: string): UpstreamFetchResult => ({
+    status,
+    headers: {},
+    body: Buffer.alloc(0),
+    error,
+  });
+  if (isRuleRejected(host)) return deny(403, 'rejected by rule');
+  const egress = resolveDialEgress(host);
+  if (egress.via === 'blocked') return deny(502, `egress unavailable (${egress.reason})`);
+  const proxyUrl = egress.via === 'proxy' ? egress.url : egress.via === 'direct' ? egress.bypassUrl : undefined;
+  const upstreamTls = resolveUpstreamTls().opts;
+  const method = init.method ?? 'GET';
+  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  if (init.body?.length) headers['content-length'] = String(init.body.length);
+  // The dial host is the origin identity. On the proxied path the
+  // request is written to a loopback relay, and https.request would
+  // otherwise compute `Host: 127.0.0.1` — an edge that routes on Host
+  // answers 404 (observed on api2.cursor.sh) even though SNI was
+  // correct. Always state the real host.
+  headers['host'] = host;
+
+  /** Collect one ClientRequest's reply into a Buffer. Transport
+   *  failures resolve with the refusal class; an origin answer
+   *  (any status) is the caller's fact to interpret. */
+  const collect = (dial: () => http.ClientRequest): Promise<UpstreamFetchResult> =>
+    new Promise((resolve) => {
+      let settled = false;
+      const done = (r: UpstreamFetchResult): void => {
+        if (settled) return;
+        settled = true;
+        resolve(r);
+      };
+      let upstream: http.ClientRequest;
+      try {
+        upstream = dial();
+      } catch (err) {
+        done(deny(502, `upstream request setup failed (${(err as Error)?.message ?? err})`));
+        return;
+      }
+      upstream.setTimeout(timeoutMs, () => {
+        const err = new Error('upstream timeout') as Error & { code?: string };
+        err.code = UPSTREAM_FETCH_TIMEOUT_CODE;
+        upstream.destroy(err);
+      });
+      upstream.on('error', (err: Error & { code?: string }) => {
+        done(
+          err.code === UPSTREAM_FETCH_TIMEOUT_CODE
+            ? deny(504, 'upstream timeout')
+            : deny(502, err?.message ?? 'upstream dial failed'),
+        );
+      });
+      upstream.on('response', (res: http.IncomingMessage) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () =>
+          done({ status: res.statusCode ?? 502, headers: res.headers, body: Buffer.concat(chunks) }),
+        );
+        res.on('error', (err) =>
+          done(deny(502, (err as Error)?.message ?? 'upstream reply failed')),
+        );
+      });
+      upstream.end(init.body?.length ? init.body : undefined);
+    });
+
+  if (proxyUrl) {
+    let pipeSock: net.Socket;
+    try {
+      pipeSock = await openViaProxy(proxyUrl, host, port);
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      return deny(502, `outbound proxy tunnel failed${code ? ` (${code})` : ''}`);
+    }
+    // The loopback relay — the SAME proven Bun pattern
+    // `forwardSecureViaProxy` uses: https.request talks to 127.0.0.1
+    // while SNI/cert identity stay the real host.
+    const relay = net.createServer((c) => {
+      c.on('error', () => c.destroy());
+      c.pipe(pipeSock);
+      pipeSock.pipe(c);
+    });
+    const result = await new Promise<UpstreamFetchResult>((resolve) => {
+      relay.once('error', () => resolve(deny(502, 'outbound proxy relay failed')));
+      relay.listen(0, '127.0.0.1', () => {
+        const relayPort = (relay.address() as net.AddressInfo).port;
+        void collect(() =>
+          https.request({
+            host: '127.0.0.1',
+            port: relayPort,
+            method,
+            path: init.path,
+            headers,
+            ...(secure ? { ...upstreamServernameOption(host), ...(upstreamTls || {}) } : {}),
+          } as https.RequestOptions),
+        ).then(resolve);
+      });
+    });
+    try {
+      relay.close();
+    } catch {}
+    try {
+      pipeSock.destroy();
+    } catch {}
+    return { ...result, via: 'proxy' };
+  }
+
+  const transport = secure ? https : http;
+  const result = await collect(() =>
+    transport.request({
+      host,
+      port,
+      method,
+      path: init.path,
+      headers,
+      ...(secure ? { ...upstreamServernameOption(host), ...(upstreamTls || {}) } : {}),
+    } as https.RequestOptions),
+  );
+  return { ...result, via: 'direct' };
 }
 
 /** Shape test for the three single-part return values. A package that fills one
@@ -2451,7 +2602,12 @@ async function removePluginRegistrations(id: string): Promise<string[]> {
       if (!ours) continue;
     }
     const result = deleteProviderDef(pid);
-    if (result.success) removed.push(pid);
+    if (result.success) {
+      removed.push(pid);
+      // A retired preset's uploaded logo has no def left to
+      // decorate — sweep it with the def.
+      (await import('../opencode/provider-logos.js')).deleteProviderLogo(pid);
+    }
   }
   delete ledger[id];
   writeRegistrations(ledger);

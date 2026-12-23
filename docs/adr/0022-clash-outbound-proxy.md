@@ -977,6 +977,31 @@ set — that shape predates `mode` and still asks for the core.
 > clear everywhere (`sysClearBtn` / `sysClearBar*` / `gpModeTunErrClear`), and
 > the TUN precondition error code is `system-proxy-clear-failed`.
 
+> **Amendment (2026-12) — WinINET backend and failure containment.** On
+> Windows, WinINET reads/writes use PowerShell's .NET
+> `[Microsoft.Win32.Registry]` (not `reg.exe`, which a security policy can block
+> with `EPERM`), passing values through `OCR_WIN_REG_*` env vars as compact
+> JSON and opening the key read-only for reads. Every WinINET operation is
+> serialized against status polling so an enable/exit read-back cannot observe
+> another operation's state. The test-only key redirect
+> (`setWinProxyKeyPathForTests`) canonicalizes the path and refuses the real
+> Internet Settings key or any ancestor/descendant of it. First-enable reads
+> the pre-OCR snapshot before any write and installs a rollback that restores
+> that snapshot (not a destructive clear) if the write or ownership read-back
+> fails; a read failure is included in the rollback path, so a transient
+> PowerShell/D-Bus error cannot strand the machine with OS state pointing at
+> OCR and no snapshot. `POST /api/admin/proxy/global/enable` maps an
+> unsupported platform to 409 `unsupported-platform` via a typed
+> `GlobalProxyUnsupportedError` and all other enable failures to 500
+> `system-proxy-enable-failed`; `/exit` maps teardown failures to 500
+> `exit-failed`. Both carry a single-line, sanitized `detail` (no raw
+> multiline PowerShell stderr, console codepage mojibake, or registry value
+> contents such as a PAC URL or proxy credentials). An OS settings read error
+> reports `state: 'unreadable'` with `readError`, never `'off'`, so an
+> ACL-restricted key or dropped session bus cannot hide a captured machine.
+> GNOME `ignore-hosts` parsing marks truncated or suffixed GVariant arrays
+> unparsed so a restore never overwrites the operator's bypass list.
+
 > **Amendment (2026-12) — ONE teardown path: `/api/admin/proxy/global/exit`.**
 > The separate `disable` and `reset` endpoints are folded into a single
 > `POST /api/admin/proxy/global/exit` taking `{ deep?: boolean }`. Plain exit

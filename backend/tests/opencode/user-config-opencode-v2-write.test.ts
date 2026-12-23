@@ -67,7 +67,6 @@ describe('upsertProviderDef — opencode v2 shape emission', () => {
       protocols: ['@ai-sdk/openai-compatible'],
       baseURL: 'https://acme.test/v1',
       apiKey: '{env:ACME_TOKEN}',
-      apiKeyInline: true,
       headers: { 'X-Tenant': 't' },
       options: { timeoutMs: 30000 },
       models: { 'm-1': { limit: { context: 128000 } } },
@@ -119,13 +118,12 @@ describe('upsertProviderDef — opencode v2 shape emission', () => {
     });
   });
 
-  it('refuses apiKey without apiKeyInline — no secret in jsonc, no auth.json write (task test b)', () => {
+  it('refuses a literal apiKey — no secret in the file, no auth.json write (task test b)', () => {
     const file = writeConfig('{}');
     const res = upsertProviderDef({
       id: 'acme',
       baseURL: 'https://acme.test/v1',
       apiKey: 'sk-live-secret-0001',
-      apiKeyInline: false,
     });
     expect(res.success).toBe(false);
     expect(res.error).toContain('credential store');
@@ -134,17 +132,16 @@ describe('upsertProviderDef — opencode v2 shape emission', () => {
     expect(fs.existsSync(resolveDefaultPaths().authJsonPath)).toBe(false);
   });
 
-  it('explicit apiKeyInline=true opts the literal INTO settings.apiKey (and nowhere else)', () => {
+  it('the inline opt-in is GONE — a literal apiKey is refused outright (inline mode abolished)', () => {
     const file = writeConfig('{}');
     const res = upsertProviderDef({
       id: 'acme',
       baseURL: 'https://acme.test/v1',
       apiKey: 'sk-explicit-inline-2',
-      apiKeyInline: true,
     });
-    expect(res.success).toBe(true);
-    const node = readRaw().providers.acme;
-    expect(node.settings.apiKey).toBe('sk-explicit-inline-2');
+    expect(res.success).toBe(false);
+    expect(res.error).toContain('inline mode is abolished');
+    expect(readRaw().providers.acme).toBeUndefined();
     expect(fs.existsSync(resolveDefaultPaths().authJsonPath)).toBe(false);
   });
 

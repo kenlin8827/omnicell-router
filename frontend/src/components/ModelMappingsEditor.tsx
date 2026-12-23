@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, X } from 'lucide-react';
+import { Plus, Wand2, X } from 'lucide-react';
 import { Combobox } from './Combobox';
 import { Dialog } from './Dialog';
 import { SuggestInput, type SuggestSuggestion } from './SuggestInput';
@@ -9,7 +9,7 @@ import { FONT_MONO } from '../lib/fonts';
 import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
 import { modelOption } from '../lib/model-options';
 import { modelRefBadge } from '../lib/modelRefBadge';
-import { type MappingRow } from '../lib/plugin-config';
+import { smartifyClientId, type MappingRow } from '../lib/plugin-config';
 import type { ClientModelOption } from '../lib/api';
 
 export interface ModelMappingsEditorProps {
@@ -85,23 +85,20 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
     return [...byId.values()];
   }, [clientModels]);
 
-  // Suggestions are ONLY what the client reports or the plugin ships as a
-  // preset. The field's own text is never one: it already IS the value, and
+  // Suggestions are ONLY the official ids the client reported. A preset row
+  // the plugin shipped is NOT a client model: it stays available through the
+  // "apply presets" dialog above, but never mixes into the picker. The
+  // field's own text is not a suggestion either: it already IS the value, and
   // listing it would make every typed id match itself and pop a panel over
   // the typing.
   const clientSuggestions = useMemo(
     () =>
-      normalizedClientModels.map((model) => {
+      normalizedClientModels.filter((model) => !model.preset).map((model) => {
         const suggestion: SuggestSuggestion = { value: model.id };
         if (model.label) suggestion.label = model.label;
-        // A row the plugin shipped — not one the client reported — says so on the row.
-        if (model.preset) {
-          suggestion.badge = t('clients.mappingPresetBadge');
-          suggestion.badgeTip = t('clients.mappingPresetTip');
-        }
         return suggestion;
       }),
-    [normalizedClientModels, t],
+    [normalizedClientModels],
   );
 
   const presetModels = useMemo(
@@ -191,6 +188,106 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
     }
   };
 
+  /**
+   * 智能添加行 — fold the client-reported official ids into
+   * FAMILY globs (`claude-opus-4-8` → `claude-opus-*`,
+   * `kimi-k3` → `kimi-k*`) so one row survives version bumps.
+   * The dialog lists the families MISSING from the table with
+   * how many observed ids each covers; the operator picks ONE
+   * OCR target and the checked families land as rows.
+   */
+  const [smartDialogOpen, setSmartDialogOpen] = useState(false);
+  const [smartPicked, setSmartPicked] = useState<Set<string>>(new Set());
+  const [smartTarget, setSmartTarget] = useState('');
+  const [smartEffort, setSmartEffort] = useState('');
+
+  const familyGlobs = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const suggestion of clientSuggestions) {
+      const glob = smartifyClientId(suggestion.value);
+      if (glob && !seen.has(glob)) {
+        seen.add(glob);
+        out.push(glob);
+      }
+    }
+    return out;
+  }, [clientSuggestions]);
+
+  const familySources = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const suggestion of clientSuggestions) {
+      const glob = smartifyClientId(suggestion.value);
+      counts.set(glob, (counts.get(glob) ?? 0) + 1);
+    }
+    return counts;
+  }, [clientSuggestions]);
+
+  const missingFamilies = useMemo(() => {
+    const present = new Set(rows.map((r) => r.clientId.trim()));
+    return familyGlobs.filter((glob) => !present.has(glob));
+  }, [familyGlobs, rows]);
+
+  /** The dialog's type-to-filter: narrows the VIEW only —
+   *  checked families stay checked even while hidden, and the
+   *  confirm button's count always shows the total. */
+  const [smartFilter, setSmartFilter] = useState('');
+  const visibleFamilies = useMemo(() => {
+    const q = smartFilter.trim().toLowerCase();
+    if (!q) return missingFamilies;
+    return missingFamilies.filter((glob) => glob.toLowerCase().includes(q));
+  }, [missingFamilies, smartFilter]);
+
+  const openSmartPicker = (): void => {
+    // Starts UNCHECKED, not all-checked: with a long family
+    // list the filter+check flow IS the selection — "check
+    // what you see" — and nothing a deliberate click added is
+    // ever silently dropped by a later filter edit. Scaffold
+    // everything with the 全选 button instead.
+    setSmartPicked(new Set());
+    setSmartFilter('');
+    setSmartDialogOpen(true);
+  };
+
+  const toggleSmartFamily = (glob: string): void => {
+    setSmartPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(glob)) next.delete(glob);
+      else next.add(glob);
+      return next;
+    });
+  };
+
+  const allFamiliesPicked =
+    visibleFamilies.length > 0 && visibleFamilies.every((glob) => smartPicked.has(glob));
+
+  const toggleAllFamilies = (): void => {
+    setSmartPicked((prev) => {
+      const next = new Set(prev);
+      // Select/deselect applies to the FILTERED view: families
+      // hidden by the filter keep their state.
+      for (const glob of visibleFamilies) next.delete(glob);
+      if (!allFamiliesPicked) for (const glob of visibleFamilies) next.add(glob);
+      return next;
+    });
+  };
+
+  const addSmartRows = (): void => {
+    const target = smartTarget.trim();
+    const picked = missingFamilies.filter((glob) => smartPicked.has(glob));
+    if (!target || picked.length === 0) return;
+    onChange([
+      ...rows,
+      ...picked.map((glob) => ({ clientId: glob, target, effort: smartEffort, label: '', enabled: true })),
+    ]);
+    setSmartDialogOpen(false);
+  };
+
+  /** 清空全部 — destructive, so it confirms first: the smart
+   *  add can scaffold twenty rows at once and a stray click
+   *  must not erase a hand-filled table. */
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+
   const clientPlaceholder = placeholderClientId ?? t('clients.mappingRowClientId');
   const allEnabled = rows.length > 0 && rows.every((row) => row.enabled);
 
@@ -205,6 +302,18 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
     ...rows.map((row) => ({ row, isAddRow: false })),
     { row: staging, isAddRow: true },
   ];
+
+  /** What the picker will show when `label` is left empty: the client's own
+   *  display name (or its id / a generic hint) plus the OCR target caption. */
+  const labelPlaceholder = (row: MappingRow): string => {
+    if (!row.target) return t('clients.mappingRowLabel');
+    const id = row.clientId.trim();
+    const original =
+      (id && normalizedClientModels.find((model) => model.id === id)?.label) ||
+      id ||
+      t('clients.mappingRowClientId');
+    return `${original} · OCR · ${row.target}${row.effort ? ` · ${row.effort}` : ''}`;
+  };
 
   /** The four editable cells of a row; the gutter (switch / `+`) and the
    *  trailing action cell differ between real rows and the add-row. */
@@ -259,11 +368,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
             value={row.label}
             disabled={disabled}
             onChange={(e) => patch({ label: e.target.value })}
-            placeholder={
-              row.target
-                ? 'OCR · ' + row.target + (row.effort ? ' · ' + row.effort : '')
-                : t('clients.mappingRowLabel')
-            }
+            placeholder={labelPlaceholder(row)}
           />
         </div>
       </>
@@ -272,17 +377,43 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-      {presetModels.length > 0 ? (
-        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+      {rows.length > 0 || presetModels.length > 0 || missingFamilies.length > 0 ? (
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+          {rows.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={disabled}
+              onClick={() => setClearConfirmOpen(true)}
+              title={t('clients.mappingClearAll')}
+            >
+              {t('clients.mappingClearAll')}
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn btn-sm"
-            disabled={disabled || missingPresets.length === 0}
-            onClick={openPresetPicker}
-            title={t('clients.mappingApplyPresets')}
+            disabled={disabled || missingFamilies.length === 0}
+            onClick={openSmartPicker}
+            title={t('clients.mappingSmartTip')}
           >
-            {t('clients.mappingApplyPresets')}
+            <Wand2 size={12} /> {t('clients.mappingSmartLabel')}
           </button>
+          {presetModels.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={disabled || missingPresets.length === 0}
+              onClick={openPresetPicker}
+              title={
+                missingPresets.length === 0
+                  ? t('clients.mappingPresetsAllApplied')
+                  : t('clients.mappingApplyPresets')
+              }
+            >
+              {t('clients.mappingApplyPresets')}
+            </button>
+          ) : null}
         </div>
       ) : null}
       <div style={{ ...ROW_GRID, color: 'var(--text-dim)' }}>
@@ -362,7 +493,10 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
           )}
         </div>
       ))}
-      {normalizedClientModels.length === 0 ? (
+      {clientSuggestions.length === 0 ? (
+        // Official ids are what the CLIENT reported — presets don't
+        // count, so a presets-only catalog (fresh client, reload, or a
+        // client yet to read its catalog) still shows this hint.
         <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
           {t('clients.mappingCatalogEmpty')}
         </span>
@@ -421,6 +555,117 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
               </label>
             ))}
           </div>
+        </Dialog>
+      ) : null}
+      {smartDialogOpen ? (
+        <Dialog
+          title={t('clients.mappingSmartDialogTitle')}
+          subtitle={t('clients.mappingSmartDialogDesc')}
+          onClose={() => setSmartDialogOpen(false)}
+          closeLabel={t('common.cancel')}
+          width={520}
+          footerLeft={
+            <button type="button" className="btn btn-sm" onClick={toggleAllFamilies}>
+              {allFamiliesPicked ? t('clients.mappingPresetDeselectAll') : t('clients.mappingPresetSelectAll')}
+            </button>
+          }
+          footerRight={
+            <>
+              <button type="button" className="btn" onClick={() => setSmartDialogOpen(false)}>
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!smartTarget.trim() || smartPicked.size === 0}
+                onClick={addSmartRows}
+              >
+                {t('clients.mappingSmartConfirm', { n: smartPicked.size })}
+              </button>
+            </>
+          }
+        >
+          <input
+            className="input"
+            value={smartFilter}
+            onChange={(e) => setSmartFilter(e.target.value)}
+            placeholder={t('clients.mappingSmartFilter')}
+            style={{ marginBottom: 8 }}
+          />
+          <div className="list-group" style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+            {visibleFamilies.map((glob) => (
+              <label
+                key={glob}
+                className="list-row"
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', fontSize: 'var(--text-sm)', cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={smartPicked.has(glob)}
+                  onChange={() => toggleSmartFamily(glob)}
+                />
+                <span style={{ fontFamily: FONT_MONO }}>{glob}</span>
+                <span style={{ marginLeft: 'auto', color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
+                  {t('clients.mappingSmartSources', { n: familySources.get(glob) ?? 0 })}
+                </span>
+              </label>
+            ))}
+          </div>
+          {/* The target/effort pair sits BELOW the list, next to
+              the confirm button: browse families first, decide
+              the destination last. */}
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            <div style={{ flex: 1.4, minWidth: 0 }}>
+              <Combobox
+                value={smartTarget}
+                onChange={(v) => setSmartTarget(v ?? '')}
+                options={ocrOptions}
+                ariaLabel={t('clients.mappingSmartTargetLabel')}
+                placeholder={t('clients.mappingSmartTargetLabel')}
+                panelMinWidth={320}
+              />
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <Combobox
+                value={smartEffort}
+                clearable
+                onChange={(v) => setSmartEffort(v ?? '')}
+                options={effortOptionList(t, EFFORT_LADDER)}
+                placeholder={t('clients.mappingRowLevel')}
+                panelMinWidth={200}
+              />
+            </div>
+          </div>
+        </Dialog>
+      ) : null}
+      {clearConfirmOpen ? (
+        <Dialog
+          title={t('clients.mappingClearAllTitle')}
+          onClose={() => setClearConfirmOpen(false)}
+          closeLabel={t('common.cancel')}
+          width={420}
+          footerRight={
+            <>
+              <button type="button" className="btn" onClick={() => setClearConfirmOpen(false)}>
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: 'var(--danger, #e5484d)', borderColor: 'var(--danger, #e5484d)' }}
+                onClick={() => {
+                  onChange([]);
+                  setClearConfirmOpen(false);
+                }}
+              >
+                {t('clients.mappingClearAllConfirm')}
+              </button>
+            </>
+          }
+        >
+          <span style={{ color: 'var(--text-dim)' }}>
+            {t('clients.mappingClearAllDesc', { n: rows.length })}
+          </span>
         </Dialog>
       ) : null}
     </div>

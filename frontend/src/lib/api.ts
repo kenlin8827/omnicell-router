@@ -820,8 +820,10 @@ export interface GlobalProxyStatus {
   mode: GlobalProxyMode;
   /** Modes this machine can activate (`tun` when TUN capture is available). */
   availableModes?: GlobalProxyMode[];
-  state: 'off' | 'on' | 'external' | 'stale' | 'unsupported';
+  state: 'off' | 'on' | 'external' | 'stale' | 'unsupported' | 'unreadable';
   currentServer?: string;
+  /** Sanitized OS read failure when the proxy state could not be inspected. */
+  readError?: string;
   targetServer?: string;
   /** Loopback SOCKS5 listener written into the OS settings alongside HTTP(S). */
   socksServer?: string;
@@ -5267,13 +5269,18 @@ export const api = {
     });
     if (!res.ok) {
       // The route answers a code body (e.g. `ingress-not-running`) — surface
-      // the code, not the transport status, so the console can localize it.
+      // the code, not the transport status, so the console can localize it. A
+      // `detail` (the OS error on enable failure) rides along.
       let code = `HTTP ${res.status}`;
+      let detail: string | undefined;
       try {
-        const body = (await res.json()) as { code?: string };
+        const body = (await res.json()) as { code?: string; detail?: string };
         if (body?.code) code = body.code;
+        if (typeof body?.detail === 'string' && body.detail.trim()) detail = body.detail.trim();
       } catch {}
-      throw new Error(code);
+      const err = new Error(code) as Error & { detail?: string };
+      if (detail) err.detail = detail;
+      throw err;
     }
     return res.json();
   },
@@ -5287,13 +5294,18 @@ export const api = {
     });
     if (!res.ok) {
       // The route answers a code body (e.g. `tun-stop-failed`) — surface the
-      // code, not the transport status, so the console can localize it.
+      // code, not the transport status, so the console can localize it. A
+      // `detail` (e.g. the OS command error on exit-failed) rides along.
       let code = `HTTP ${res.status}`;
+      let detail: string | undefined;
       try {
-        const body = (await res.json()) as { code?: string };
+        const body = (await res.json()) as { code?: string; detail?: string };
         if (body?.code) code = body.code;
+        if (typeof body?.detail === 'string' && body.detail.trim()) detail = body.detail.trim();
       } catch {}
-      throw new Error(code);
+      const err = new Error(code) as Error & { detail?: string };
+      if (detail) err.detail = detail;
+      throw err;
     }
     return res.json();
   },
@@ -9717,7 +9729,6 @@ export interface ProviderDefPayload {
   protocols?: string[];
   baseURL?: string;
   apiKey?: string;
-  apiKeyInline?: boolean;
   headers?: Record<string, string>;
   models?: Record<string, any>;
   options?: Record<string, any>;
@@ -11199,6 +11210,38 @@ export const opencodeApi = {
         body: JSON.stringify(payload),
       })
     );
+  },
+
+  /** The serving path of `id`'s uploaded logo — the ONE spelling of
+   *  the URL on this side (backend provider-logos.ts owns the truth).
+   *  The backend appends `?v=<mtime>-<size>` (a replace stores
+   *  different bytes under the same path; an unchanged src string is
+   *  never re-fetched), so recognition of an upload path is a PREFIX
+   *  match through `isProviderLogoPath`, never string equality. */
+  providerLogoUrl(id: string): string {
+    return `/api/admin/opencode/providers/${encodeURIComponent(id)}/logo`;
+  },
+
+  /** True when `v` is (a versioned form of) `id`'s upload URL. */
+  isProviderLogoPath(v: string | undefined, id: string): boolean {
+    return !!v && v.startsWith(this.providerLogoUrl(id));
+  },
+
+  /** Replace `id`'s uploaded logo: raw image bytes, format sniffed
+   *  server-side (the browser's guessed MIME never decides what is
+   *  stored). */
+  async uploadProviderLogo(id: string, blob: Blob): Promise<{ status: string; success: boolean; logo?: string }> {
+    return ocJson(
+      await fetch(this.providerLogoUrl(id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: blob,
+      })
+    );
+  },
+
+  async deleteProviderLogo(id: string): Promise<{ status: string; success: boolean }> {
+    return ocJson(await fetch(this.providerLogoUrl(id), { method: 'DELETE' }));
   },
 
   /**

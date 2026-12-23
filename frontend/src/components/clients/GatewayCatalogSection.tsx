@@ -298,8 +298,11 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                 }
                 return [...groups].map(([sectionId, sectionFields]) => {
                   const section = sections.find((entry) => entry.id === sectionId);
-                  const heading = pickLocaleText(section?.title, lang);
-                  const hint = pickLocaleText(section?.desc, lang);
+                  // The mappings editor renders its own title; a section heading
+                  // above it would read as a stray empty "模型" row.
+                  const onlyMappings = sectionFields.every((field) => field.control === 'mappings');
+                  const heading = onlyMappings ? undefined : pickLocaleText(section?.title, lang);
+                  const hint = onlyMappings ? undefined : pickLocaleText(section?.desc, lang);
                   return (
                     <React.Fragment key={sectionId || 'card'}>
                       {heading && (

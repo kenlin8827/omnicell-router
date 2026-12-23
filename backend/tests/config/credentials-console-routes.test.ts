@@ -586,7 +586,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     const res = await app.inject({
       method: 'POST',
       url: '/api/admin/opencode/providers',
-      payload: { id: 'myprov', name: 'My', baseURL: 'https://x.test/v1', apiKey: 'sk-created-key', apiKeyInline: false },
+      payload: { id: 'myprov', name: 'My', baseURL: 'https://x.test/v1', apiKey: 'sk-created-key' },
     });
     expect(res.statusCode).toBe(200);
     const jsonc: any = readJsoncProviders(p);
@@ -596,7 +596,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     expect(readOcrFile(p).providers.myprov[0].key).toBe('sk-created-key');
   });
 
-  it('create with apiKeyInline is refused — credentials stay in the bound store', async () => {
+  it('create with a full {env:VAR} value lands the env reference — the stale apiKeyInline flag is ignored (inline mode abolished)', async () => {
     const p = credPaths();
     bindStore(p);
     const res = await app.inject({
@@ -604,9 +604,31 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
       url: '/api/admin/opencode/providers',
       payload: { id: 'myprov', baseURL: 'https://x.test/v1', apiKey: '{env:MY_KEY}', apiKeyInline: true },
     });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().reasonCode).toBe('api_key_inline_forbidden');
-    expect(readJsoncProviders(p).myprov).toBeUndefined();
+    expect(res.statusCode).toBe(200);
+    const jsonc: any = readJsoncProviders(p);
+    // the template becomes the v2 env declaration — no material, no settings.apiKey
+    expect(jsonc.myprov.env).toEqual(['MY_KEY']);
+    expect(JSON.stringify(jsonc.myprov)).not.toContain('{env:');
+    expect(jsonc.myprov.settings?.apiKey).toBeUndefined();
+    // nothing was stored either — the reference IS the credential slot
+    // (no OCR file at all: no key material ever existed on this machine)
+    expect(readOcrFile(p)).toBeNull();
+    expect(fs.existsSync(p.authJsonPath)).toBe(false);
+  });
+
+  it('create with a literal key + stale apiKeyInline:true routes to the store — no file write path is left', async () => {
+    const p = credPaths();
+    bindStore(p);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/opencode/providers',
+      payload: { id: 'staleprov', baseURL: 'https://x.test/v1', apiKey: 'sk-stale-inline', apiKeyInline: true },
+    });
+    expect(res.statusCode).toBe(200);
+    const jsonc: any = readJsoncProviders(p);
+    expect(jsonc.staleprov).toBeDefined();
+    expect(jsonc.staleprov.settings?.apiKey).toBeUndefined();
+    expect(readOcrFile(p).providers.staleprov[0].key).toBe('sk-stale-inline');
   });
 
   it('update with key routes to the local store, auth.json stays absent', async () => {

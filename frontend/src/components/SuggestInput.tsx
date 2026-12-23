@@ -78,6 +78,9 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  /** Set when the panel opens: the first render must show the HEAD of the list,
+   *  not jump to the active row (see the scroll effect below). */
+  const justOpened = useRef(false);
   const listId = useId();
 
   const items = useMemo(() => suggestions.map(toSuggestion), [suggestions]);
@@ -95,10 +98,15 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
   }, [panelMinWidth]);
 
   const openPanel = useCallback(() => {
+    // Silence IS the empty state: a panel that opens to say "no
+    // matches" is noise, not affordance. The field's placeholder and
+    // (in the mapping editor) the catalog-empty line below carry the
+    // explanation, and the picker self-fills once the catalog lands.
     if (items.length === 0) return;
     position();
     setQuery(null);
     setActive(Math.max(0, items.findIndex((s) => s.value === value)));
+    justOpened.current = true;
     setOpen(true);
   }, [position, items, value]);
 
@@ -132,8 +140,18 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
     return () => document.removeEventListener('pointerdown', onDown);
   }, [open]);
 
-  // Keep the active option visible in the scrolling list.
+  // Keep the active option visible in the scrolling list. On the OPEN render
+  // we deliberately stay at the top: the current value can sit at the very end
+  // of a long list (e.g. shipped presets appended after hundreds of observed
+  // client ids), and scrolling it into view would hide the entire catalogue
+  // the operator just opened the panel to pick from.
   useEffect(() => {
+    if (!open) return;
+    if (justOpened.current) {
+      justOpened.current = false;
+      if (listRef.current) listRef.current.scrollTop = 0;
+      return;
+    }
     const el = listRef.current?.children[active] as HTMLElement | undefined;
     el?.scrollIntoView?.({ block: 'nearest' });
   }, [active, open]);

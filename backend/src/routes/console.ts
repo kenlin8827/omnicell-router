@@ -61,7 +61,7 @@ import { aggregateProxyHosts, type PluginTrafficExchange, type ProxyHostKind } f
 import { startHistoryDelete, historyDeleteStatus } from '../ingress-proxy/traffic-delete.js';
 import { PLUGIN_DAY_FILE_RE } from '../ingress-proxy/traffic-files.js';
 import { hideLiveEvents, liveHiddenProxyIds, liveHiddenPluginKeys, type LiveHiddenKey } from '../observability/traffic-live-hidden.js';
-import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings } from '../ingress-proxy/global-proxy.js';
+import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMachineProxySettings, globalProxyEnableError, sanitizeOsProxyDetail } from '../ingress-proxy/global-proxy.js';
 import { probeProxyPath } from '../ingress-proxy/path-probe.js';
 import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
@@ -1931,7 +1931,15 @@ export function registerConsoleRoutes(
       reply.code(code === 'tun-stop-failed' ? 409 : 500);
       return { status: 'error', code };
     }
-    await enableGlobalProxy(port, osBypassHosts(fp.rules), socksPort);
+    try {
+      await enableGlobalProxy(port, osBypassHosts(fp.rules), socksPort);
+    } catch (err) {
+      const mapped = globalProxyEnableError(err);
+      // Log the error itself so pino keeps the stack; `detail` is the message.
+      req.log.error({ err }, 'global proxy enable failed');
+      reply.code(mapped.statusCode);
+      return { status: 'error', code: mapped.code, detail: mapped.detail };
+    }
     return globalProxyPayload(req);
   });
 
@@ -1961,9 +1969,11 @@ export function registerConsoleRoutes(
       const cleanup = deep ? await cleanupMachineProxySettings() : undefined;
       await disableGlobalProxy(port, osBypassHosts(fp?.rules));
       return { ...(await globalProxyPayload(req)), ...(cleanup ? { cleanup } : {}) };
-    } catch {
+    } catch (err) {
+      const detail = sanitizeOsProxyDetail(err);
+      req.log.error({ err }, 'global proxy exit failed');
       reply.code(500);
-      return { status: 'error', code: 'exit-failed' };
+      return { status: 'error', code: 'exit-failed', detail };
     }
   });
 
@@ -3967,7 +3977,7 @@ export function registerConsoleRoutes(
       // namespace (the form normalizes input live; direct API callers get the
       // rule stated back). Also keeps the catalog-shadow guard below exact:
       // 'OpenAI' can no longer bypass a covered 'openai' id.
-      const { isValidProviderId, PROVIDER_ID_RULE, upsertProviderDef, getProviderNodeById, expandEnvTemplate } = await import('../opencode/user-config.js');
+      const { isValidProviderId, PROVIDER_ID_RULE, upsertProviderDef, getProviderNodeById, expandEnvTemplate, isEnvVarKeyRef } = await import('../opencode/user-config.js');
       if (!isValidProviderId(id)) {
         return reply.status(400).send({
           success: false,
@@ -3989,13 +3999,14 @@ export function registerConsoleRoutes(
         }
       }
       // ADR-0006: credentials live in the bound store, never inline in defs.
-      if (body.apiKeyInline) {
-        return reply.status(400).send({
-          success: false,
-          reasonCode: 'api_key_inline_forbidden',
-          error: 'apiKeyInline is disabled — connect the key through the bound credential store.',
-        });
-      }
+      // The inline mode is FULLY abolished: the request's apiKey value
+      // decides its home — a literal goes to the store, a full {env:VAR}
+      // value becomes the def's env reference. No request field opts a
+      // literal into the file anymore (a stale client sending the old
+      // apiKeyInline flag gets the same store routing; the flag is gone).
+      const rawKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+      const envRefKey = isEnvVarKeyRef(rawKey) ? rawKey : undefined;
+      const keyToStore = rawKey !== '' && envRefKey === undefined;
       // An id covered by the remote catalog (opencode / models-dev) may NOT be
       // redefined as a custom provider — it would shadow the catalog entry.
       // Connect it with credentials through the bound store instead, no definition needed.
@@ -4012,11 +4023,12 @@ export function registerConsoleRoutes(
       // Captured BEFORE the def write — decides whether a failed key push may roll
       // the node back (only a node this request created).
       const existedBefore = getProviderNodeById(id) !== undefined;
-      // A non-inline key is NEVER written into a file by
+      // A literal key is NEVER written into a file by
       // the def helper — it goes to the bound store, and upsertProviderDef is fed no
-      // apiKey at all. auth.json is not a sink on any binding.
-      const keyToStore = Boolean(body?.apiKey) && !Boolean(body.apiKeyInline);
-
+      // apiKey at all (an env reference value is the one exception: it
+      // becomes env:["VAR"], never material). auth.json is not a sink on
+      // any binding.
+      //
       // DEF FIRST, then the key. opencode v2 addresses a credential write by a
       // REGISTERED integration id, and a config-declared provider registers from
       // its def node only when the service LOADS config — at boot, or via the
@@ -4030,8 +4042,7 @@ export function registerConsoleRoutes(
         name: body.name,
         protocols: body.protocols,
         baseURL: body.baseURL,
-        apiKey: keyToStore ? undefined : body.apiKey,
-        apiKeyInline: Boolean(body.apiKeyInline),
+        apiKey: envRefKey,
         headers: body.headers,
         models: body.models,
         options: body.options,
@@ -4101,7 +4112,7 @@ export function registerConsoleRoutes(
     update: async (req: any, reply: any) => {
       const { id } = req.params as { id: string };
       const body = req.body as any;
-      const { upsertProviderDef, getProviderNodeById, expandEnvTemplate } = await import('../opencode/user-config.js');
+      const { upsertProviderDef, getProviderNodeById, expandEnvTemplate, isEnvVarKeyRef } = await import('../opencode/user-config.js');
       const { getCredentialStore } = await import('../opencode/credentials/index.js');
       const existing = getProviderNodeById(id);
       if (!existing) {
@@ -4121,19 +4132,17 @@ export function registerConsoleRoutes(
           });
         }
       }
-      if (body.apiKeyInline === true) {
-        return reply.status(400).send({
-          success: false,
-          reasonCode: 'api_key_inline_forbidden',
-          error: 'apiKeyInline is disabled — connect the key through the bound credential store.',
-        });
-      }
-      // B4: same implicit auth.json side-write as create (apiKey + !inline) —
-      // routed to the bound store when auth.json is not the sink (Decision 4).
+      // B4: same implicit store routing as create — the inline mode is
+      // FULLY abolished (ADR-0006): a newly provided key ALWAYS lands in
+      // the bound store (no request field can point it at the file), a
+      // full {env:VAR} value updates the def's env reference. A literal
+      // already resident in the file keeps riding the options
+      // passthrough below — never lost, never newly written.
       const store = await getCredentialStore();
       const { sanitizeExtraHeaders } = await import('../utils/http-headers.js');
-      const inline = body.apiKeyInline ?? Boolean(existing.options?.apiKey);
-      const keyToStore = Boolean(body?.apiKey) && !inline;
+      const rawKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+      const envRefKey = isEnvVarKeyRef(rawKey) ? rawKey : undefined;
+      const keyToStore = rawKey !== '' && envRefKey === undefined;
       let keyMeta: CredentialMeta | undefined;
       let providerReEnabled = false;
       if (keyToStore) {
@@ -4154,8 +4163,7 @@ export function registerConsoleRoutes(
         // upsertProviderDef falls back to the default set only for undefined.
         protocols: body.protocols ?? existing.protocols,
         baseURL: body.baseURL ?? existing.options?.baseURL,
-        apiKey: keyToStore ? undefined : body.apiKey,
-        apiKeyInline: inline,
+        apiKey: envRefKey,
         // Explicit `headers` (even {}) fully replaces; absent falls back to the
         // existing def — an emptied editor clears every custom header.
         headers: body.headers === undefined ? existing.options?.headers : sanitizeExtraHeaders(body.headers),
@@ -4938,6 +4946,9 @@ export function registerConsoleRoutes(
           // nor miss the standalone store's credentials.json (the B3 regression).
           const result = deleteProviderDef(id);
           if (!result.success) return reply.status(400).send(result);
+          // The def is gone — its uploaded logo is console state with
+          // no owner left. Same intent, swept in the same request.
+          (await import('../opencode/provider-logos.js')).deleteProviderLogo(id);
           // Delete is intent: without this, the next plugin reload/install sees
           // the preset's def missing and re-creates it (the row reappears on the
           // Connected surface). A surviving credential still re-creates a node
@@ -5778,6 +5789,84 @@ export function registerConsoleRoutes(
     app.post(`${prefix}/opencode/providers/:id/models/pull`, withPoolSync(registry, ocHandlers.modelsPull));
     app.post(`${prefix}/opencode/providers/:id/models/reorder`, withPoolSync(registry, ocHandlers.modelReorder));
     app.post(`${prefix}/opencode/providers/:id/models/clear`, withPoolSync(registry, ocHandlers.modelsClear));
+
+    /**
+     * Operator-uploaded provider logo (provider-logos.ts).
+     *
+     * Three verbs on one asset, keyed by the def id. The upload takes
+     * RAW image bytes (application/octet-stream — the instance parser is
+     * registered by the environments routes) and SNIFFS the format, so
+     * the browser's guessed Content-Type never decides what is stored.
+     * Serving locks the response down exactly like the plugin logo
+     * route (SVG can carry scripts on direct navigation), plus an ETag:
+     * a logo is stable for weeks and re-fetching it on every roster
+     * render is waste.
+     */
+    app.get(`${prefix}/opencode/providers/:id/logo`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { providerLogoFile, logoMimeForFile } = await import('../opencode/provider-logos.js');
+      const file = providerLogoFile(id);
+      if (!file) return reply.code(404).send({ success: false, error: 'no logo' });
+      const mime = logoMimeForFile(file);
+      if (!mime) return reply.code(415).send({ success: false, error: 'unsupported logo format' });
+      const body = await fs.promises.readFile(file);
+      const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
+      const inm = req.headers['if-none-match'];
+      if (inm && (Array.isArray(inm) ? inm : [inm]).join(',').split(',').some((tag) => {
+        const value = tag.trim();
+        return value === '*' || (value.startsWith('W/') ? value.slice(2) : value) === etag;
+      })) {
+        return reply.code(304).header('ETag', etag).send();
+      }
+      reply.header('X-Content-Type-Options', 'nosniff');
+      reply.header('Content-Security-Policy', "default-src 'none'");
+      reply.header('Cache-Control', 'no-cache').header('ETag', etag);
+      return reply.type(mime).send(body);
+    });
+
+    app.post(`${prefix}/opencode/providers/:id/logo`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      // console routes import their collaborators at call time (the
+      // module-graph discipline of this file) — same pattern as every
+      // handler above.
+      const { isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById } = await import('../opencode/user-config.js');
+      const { saveProviderLogo, providerLogoApiPath } = await import('../opencode/provider-logos.js');
+      if (!isValidProviderId(id)) {
+        return reply.status(400).send({ success: false, error: `Invalid provider id '${id}' - ${PROVIDER_ID_RULE}` });
+      }
+      // A logo decorates a provider the console RENDERS: a def node
+      // OR a catalog-covered id (the connect catalog lists those, and
+      // the aggregate applies the upload over the sourced mark). A
+      // typo'd id is covered by neither — no junk file.
+      if (!getProviderNodeById(id)) {
+        const { catalogRepository } = await import('../opencode/catalog/repository.js');
+        const covered = await catalogRepository.getProvider(id);
+        if (!covered) {
+          return reply.status(404).send({ success: false, error: `Provider '${id}' is neither defined in the provider defs file nor covered by the catalog` });
+        }
+      }
+      const bytes = req.body as Buffer | string | undefined;
+      const payload = typeof bytes === 'string' ? Buffer.from(bytes, 'binary') : bytes;
+      const result = saveProviderLogo(id, payload ?? new Uint8Array());
+      if (!result.ok) {
+        // Media-type refusal names what to send instead (§15.5.16: the
+        // cause owns the Accept field); a size refusal carries no
+        // negotiation field.
+        if (result.statusCode === 415) {
+          const { SUPPORTED_LOGO_MIMES } = await import('../opencode/provider-logos.js');
+          reply.header('Accept', SUPPORTED_LOGO_MIMES.join(', '));
+        }
+        return reply.status(result.statusCode).send({ success: false, error: result.error });
+      }
+      return { status: 'ok', success: true, logo: providerLogoApiPath(id) };
+    });
+
+    app.delete(`${prefix}/opencode/providers/:id/logo`, async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { deleteProviderLogo } = await import('../opencode/provider-logos.js');
+      deleteProviderLogo(id);
+      return { status: 'ok', success: true };
+    });
 
     // Plugin host: read-only views + hot reload of the plugin dir.
     app.get(`${prefix}/plugins`, async (req) => {

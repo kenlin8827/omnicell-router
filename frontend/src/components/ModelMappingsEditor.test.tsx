@@ -212,7 +212,7 @@ describe('ModelMappingsEditor', () => {
     expect(onChange).toHaveBeenLastCalledWith(expected);
   });
 
-  it('badges the rows the plugin shipped and lets a reported twin replace its preset entry', async () => {
+  it('keeps plugin presets out of the official-id picker, and a reported twin keeps its own label', async () => {
     const user = userEvent.setup();
     renderEditor({
       clientModels: [
@@ -226,13 +226,138 @@ describe('ModelMappingsEditor', () => {
     });
 
     await user.click(screen.getAllByRole('combobox')[0]);
-    // One option per id, and the twin kept the REPORTED entry.
+    // Only the two OFFICIAL (client-reported) ids are offered. A shipped
+    // preset is not a client model, so neither its id nor its preset chip
+    // appears in the picker; the twin keeps the reported label.
+    expect(screen.getAllByRole('option')).toHaveLength(2);
     expect(screen.getAllByText('preset-exact')).toHaveLength(1);
     expect(screen.getByText('Reported')).toBeTruthy();
     expect(screen.queryByText('Shipped label')).toBeNull();
+    expect(screen.queryByText('Gemini Neon')).toBeNull();
     expect(screen.getByText('Seen')).toBeTruthy();
-    // Exactly the shipped row the client did not report carries the preset
-    // chip; an entry the client reported never does.
-    expect(screen.getAllByText(/^preset$|^预设$/)).toHaveLength(1);
+    expect(screen.queryByText(/^preset$|^预设$/)).toBeNull();
+    // Presets are still reachable through their own dialog.
+    expect(screen.getByRole('button', { name: /Add preset rows|添加预设行/ })).toBeTruthy();
+  });
+
+  it('hints when only presets ship, and the preset button stays ready', async () => {
+    const user = userEvent.setup();
+    renderEditor({
+      clientModels: [
+        { id: 'gemini-*-neon', label: 'Gemini Neon', preset: true },
+        { id: 'gemini-*-carbon', label: 'Gemini Carbon', preset: true },
+      ],
+    });
+
+    // No OFFICIAL id has been reported (fresh client, or a client yet to
+    // read its catalog after a plugin reload): the empty-catalog hint
+    // shows even though shipped presets exist.
+    expect(screen.getByText(/No client models observed yet|还没观察到客户端的模型/)).toBeTruthy();
+
+    // The picker stays SILENT with zero candidates: the empty-catalog
+    // line above is the explanation, and a panel that opens to say
+    // "no matches" would be noise.
+    await user.click(screen.getAllByRole('combobox')[0]);
+    expect(screen.queryByRole('option')).toBeNull();
+    expect(document.querySelector('[data-suggest-panel]')).toBeNull();
+
+    // The preset dialog button is READY: none of the presets has a row.
+    const button = screen.getByRole('button', { name: /Add preset rows|添加预设行/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+  });
+
+  it('greys the preset button only when every preset already has a row', () => {    renderEditor({
+      initialRows: [
+        { clientId: 'gemini-*-neon', target: 'ultra', effort: '', label: '', enabled: true },
+        { clientId: 'gemini-*-carbon', target: 'pro', effort: '', label: '', enabled: true },
+      ],
+      clientModels: [
+        { id: 'gemini-*-neon', label: 'Gemini Neon', preset: true, target: 'ultra' },
+        { id: 'gemini-*-carbon', label: 'Gemini Carbon', preset: true, target: 'pro' },
+      ],
+    });
+
+    const button = screen.getByRole('button', { name: /Add preset rows|添加预设行/ }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    // The gray state explains itself on hover.
+    expect(button.title).toMatch(/All preset rows are already|所有预设行都已在映射表中/);
+  });
+
+  it('smart add scaffolds family globs under one target', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderEditor({
+      onChange,
+      initialRows: [{ clientId: 'claude-opus-*', target: 'auto', effort: '', label: '', enabled: true }],
+      clientModels: [
+        { id: 'claude-opus-4-8', label: 'Opus' },
+        { id: 'claude-opus-4-9', label: 'Opus 2' },
+        { id: 'kimi-k3', label: 'Kimi' },
+        { id: 'gpt-5.5', label: 'GPT' },
+      ],
+    });
+
+    await user.click(screen.getByRole('button', { name: /Smart add rows|智能添加行/ }));
+    // Two missing families, NONE checked: confirm is disabled
+    // until the operator picks. The filter narrows the view;
+    // the checks ACCUMULATE across filter edits.
+    const boxes = () => screen.getAllByRole('checkbox');
+    expect(boxes()).toHaveLength(2);
+    expect(boxes().every((box) => !(box as HTMLInputElement).checked)).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: /Add selected family rows \(0\)|添加所选家族行（0）/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    const filter = screen.getByPlaceholderText(/Filter families|过滤家族/);
+    await user.type(filter, 'kimi');
+    await user.click(boxes()[0]);
+    await user.clear(filter);
+    await user.click(boxes()[1]);
+
+    await user.click(screen.getByRole('combobox', { name: /Target model|目标模型/ }));
+    await user.click(screen.getByRole('option', { name: /^auto$/i }));
+    await user.click(screen.getByRole('button', { name: /Add selected family rows \(2\)|添加所选家族行（2）/ }));
+    expect(onChange).toHaveBeenLastCalledWith([
+      { clientId: 'claude-opus-*', target: 'auto', effort: '', label: '', enabled: true },
+      { clientId: 'kimi-k*', target: 'auto', effort: '', label: '', enabled: true },
+      { clientId: 'gpt-*', target: 'auto', effort: '', label: '', enabled: true },
+    ]);
+  });
+
+  it('clear all confirms, then empties the table', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    renderEditor({
+      onChange,
+      initialRows: [
+        { clientId: 'claude-opus-*', target: 'auto', effort: '', label: '', enabled: true },
+        { clientId: 'kimi-k*', target: 'auto', effort: '', label: '', enabled: true },
+      ],
+      clientModels: [],
+    });
+
+    await user.click(screen.getByRole('button', { name: /Clear all|清空全部/ }));
+    expect(screen.getByText(/deletes all 2|将删除全部 2 行/)).toBeTruthy();
+
+    await user.click(screen.getByRole('button', { name: /^Clear$|^清空$/ }));
+    expect(onChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it('without rows there is nothing to clear', () => {
+    renderEditor({ clientModels: [] });
+    expect(screen.queryByRole('button', { name: /Clear all|清空全部/ })).toBeNull();
+  });
+
+  it('no rows, no clear button — even when families exist', () => {
+    // The header shows for the smart-add button, but clear
+    // needs ROWS to clear: zero rows hide it.
+    renderEditor({
+      clientModels: [
+        { id: 'claude-opus-4-8', label: 'Opus' },
+        { id: 'kimi-k3', label: 'Kimi' },
+      ],
+    });
+    expect(screen.getByRole('button', { name: /Smart add rows|智能添加行/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Clear all|清空全部/ })).toBeNull();
   });
 });

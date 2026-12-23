@@ -222,6 +222,23 @@ describe('checkTunAvailability', () => {
       resolveBinary: okBin,
       privilegeCheck: () => true,
     })).toEqual({ available: true });
+    // macOS TUN relies on the built-in utun device (no separate driver probe),
+    // so only the core binary and root privilege gate availability.
+    expect(await checkTunAvailability({
+      platform: 'darwin',
+      resolveBinary: () => ({ path: null, source: 'missing' } as never),
+      privilegeCheck: () => true,
+    })).toEqual({ available: false, reason: 'binary-missing' });
+    expect(await checkTunAvailability({
+      platform: 'darwin',
+      resolveBinary: okBin,
+      privilegeCheck: () => false,
+    })).toEqual({ available: false, reason: 'privilege-required' });
+    expect(await checkTunAvailability({
+      platform: 'darwin',
+      resolveBinary: okBin,
+      privilegeCheck: () => true,
+    })).toEqual({ available: true });
   });
 });
 

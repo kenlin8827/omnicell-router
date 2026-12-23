@@ -70,10 +70,46 @@ describe('SuggestInput', () => {
     const input = screen.getByRole('combobox') as HTMLInputElement;
 
     await user.click(input);
+    // Silence IS the empty state — the placeholder and (in the mapping
+    // editor) the catalog-empty line carry the explanation. A panel
+    // that opens to say "no matches" would be noise.
     expect(screen.queryByRole('option')).toBeNull();
+    expect(document.querySelector('[data-suggest-panel]')).toBeNull();
     await user.type(input, 'anything');
     expect(input.value).toBe('anything');
     expect(screen.queryByRole('option')).toBeNull();
+  });
+
+  it('opens at the head of a long list even when the current value is at its end', async () => {
+    const user = userEvent.setup();
+    // A real client catalog: hundreds of observed ids lead, a few shipped
+    // presets are appended at the tail, and the current value is one of those
+    // tail presets. Jumping to the active row used to hide the whole catalog.
+    const observed = Array.from({ length: 293 }, (_, i) => `observed/${i}`);
+    const suggestions = [...observed, 'gemini-*-neon', 'gemini-*-carbon'];
+    const scrollIntoView = vi.fn(function (this: Element) {
+      const list = document.querySelector('[role="listbox"]') as HTMLElement;
+      const idx = [...list.children].indexOf(this);
+      if (idx >= 0) list.scrollTop = idx * 40;
+    });
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const Harness = () => {
+      const [value, setValue] = useState('gemini-*-neon');
+      return <SuggestInput value={value} onChange={setValue} suggestions={suggestions} />;
+    };
+    render(<Harness />);
+    const input = screen.getByRole('combobox') as HTMLInputElement;
+
+    await user.click(input);
+    const list = document.querySelector('[role="listbox"]') as HTMLElement;
+    expect(list.children.length).toBe(suggestions.length);
+    expect(list.scrollTop).toBe(0);
+    expect(list.children[0]!.textContent).toContain('observed/0');
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    // Keyboard navigation still scrolls the active row into view.
+    await user.keyboard('{ArrowDown}');
+    expect(scrollIntoView).toHaveBeenCalled();
   });
 
   it('renders a labelled suggestion as label over value, with its status chip', async () => {

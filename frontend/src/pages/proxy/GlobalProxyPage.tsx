@@ -48,6 +48,7 @@ const STATE_KEYS: Record<GlobalProxyStatus['state'], string> = {
   external: 'proxyLog.sysStateExternal',
   stale: 'proxyLog.sysStateStale',
   unsupported: 'proxyLog.sysStateUnsupported',
+  unreadable: 'proxyLog.sysStateUnreadable',
 };
 
 const MODE_CARD_DESC: React.CSSProperties = {
@@ -257,6 +258,25 @@ export const GlobalProxyPage: React.FC = () => {
     return t('proxyLog.sysForwardRestartPending');
   };
 
+  /** One error-to-toast mapping for enable and teardown. Backend `detail` is
+   *  a sanitized single-line diagnostic, bounded here so a transient toast
+   *  never pushes the localized action prefix off screen. */
+  const formatGlobalProxyError = (
+    code: string | undefined,
+    err: unknown,
+    keys: Record<string, string>,
+  ): string => {
+    const raw = err as { detail?: unknown } | undefined;
+    const detail = typeof raw?.detail === 'string' && raw.detail.trim()
+      ? `: ${raw.detail.trim().slice(0, 160)}`
+      : '';
+    if (code && keys[code]) {
+      const showDetail = code === 'system-proxy-enable-failed' || code === 'exit-failed' || code === 'unsupported-platform';
+      return t(keys[code]) + (showDetail ? detail : '');
+    }
+    return code || String(err);
+  };
+
   const apply = async (mode: GlobalProxyMode) => {
     setBusy('apply');
     try {
@@ -267,6 +287,8 @@ export const GlobalProxyPage: React.FC = () => {
       const code = err?.message;
       const errorKeys: Record<string, string> = {
         'platform-unsupported': 'proxyLog.gpModeTunReasonPlatform',
+        'unsupported-platform': 'proxyLog.sysUnsupportedNote',
+        'system-proxy-enable-failed': 'proxyLog.sysEnableFailed',
         'binary-missing': 'proxyLog.gpModeTunReasonBinary',
         'privilege-required': 'proxyLog.gpModeTunReasonPrivilege',
         'driver-missing': 'proxyLog.gpModeTunReasonDriver',
@@ -282,7 +304,7 @@ export const GlobalProxyPage: React.FC = () => {
       // off, or it IS on but the listener only starts with the next boot.
       const msg = code === 'ingress-not-running'
         ? ingressGateHint()
-        : errorKeys[code] ? t(errorKeys[code]) : code || String(err);
+        : formatGlobalProxyError(code, err, errorKeys);
       const action = mode === 'tun' ? t('proxyLog.gpModeTunEnableBtn') : t('proxyLog.sysEnableBtn');
       toast.error(action + ': ' + msg);
     } finally {
@@ -377,13 +399,11 @@ export const GlobalProxyPage: React.FC = () => {
       }
     } catch (err: any) {
       const code = err?.message;
-      const message = code === 'tun-stop-failed'
-        ? t('proxyLog.gpModeTunErrStop')
-        : code === 'unsupported-platform'
-          ? t('proxyLog.sysUnsupportedNote')
-          : code === 'exit-failed'
-            ? t('proxyLog.gpExitFailed')
-            : code || String(err);
+      const message = formatGlobalProxyError(code, err, {
+        'tun-stop-failed': 'proxyLog.gpModeTunErrStop',
+        'unsupported-platform': 'proxyLog.sysUnsupportedNote',
+        'exit-failed': 'proxyLog.gpExitFailed',
+      });
       const label = resetOnly ? t('proxyLog.gpCleanupBtn') : t('proxyLog.sysClearBtn');
       toast.error(label + ': ' + message);
     } finally {
@@ -419,7 +439,8 @@ export const GlobalProxyPage: React.FC = () => {
   const headerStateLabel = gp.mode === 'tun' && gp.state === 'stale'
     ? t('proxyLog.gpModeTunStaleBadge')
     : t(STATE_KEYS[gp.state]);
-  const headerTone: PillTone = gp.state === 'on' ? 'success' : gp.state === 'stale' || gp.state === 'external' ? 'warning' : 'muted';
+  const headerTone: PillTone = gp.state === 'on' ? 'success'
+    : gp.state === 'stale' || gp.state === 'external' || gp.state === 'unreadable' ? 'warning' : 'muted';
   const tunReasonKeys: Record<string, string> = {
     'platform-unsupported': 'proxyLog.gpModeTunReasonPlatform',
     'binary-missing': 'proxyLog.gpModeTunReasonBinary',
@@ -671,6 +692,7 @@ export const GlobalProxyPage: React.FC = () => {
                   <InfoTip text={t('ingressProxy.forwardHint')} />
                 </div>
                 {gp.currentServer && <MetaRow label={t('proxyLog.sysCurrentLabel')}>{gp.currentServer}</MetaRow>}
+                {gp.readError && <MetaRow label={t('proxyLog.sysEnableFailed')}>{gp.readError}</MetaRow>}
                 {gp.override && <MetaRow label={t('proxyLog.sysOverrideLabel')}>{gp.override}</MetaRow>}
                 {systemStale && (
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{t('proxyLog.sysStaleHint')}</div>

@@ -147,3 +147,12 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 兜底 wire 但 baseURL 是**其它**地址的 def 保持不动：那是运维有意把预设 id 指向兼容端点，仍属于 2026-11-23 规则的范畴。启动日志会点名原因（`client-compatible fallback read back by the importer`），修复后的节点与其它修复一样成为注册快照。
 
 全新安装、此前没有任何客户端配置的机器不会遇到这个回环：预设按作者声明的 wire 注册，之后的每次导入都是只增。
+
+## 修订案 —— provider 图标是控制台状态，不是 def 字段（2026-12-23）
+
+运维可以为任何已定义的 provider 附加图标。图标存放在 defs 书册之外：
+
+- **存储。** `<ocrHome>/provider-logos/<providerId>.<ext>`（svg | png | jpg | webp | ico），每个 def id 一个文件——换成不同格式的重新上传会先删除旧变体。刻意**不**写入 `providers.json`：该文件是连接真相、是同步物化器的逐字来源，控制台专属的展示字段会被带进客户端配置、并扩展被冻结的 v2 def 形状。展示状态拥有自己的根目录，与上文"运维下架账本"同类。
+- **上传与服务。** `POST /api/admin/opencode/providers/:id/logo` 接收原始图片字节（application/octet-stream）并**嗅探**格式——浏览器猜测的 Content-Type 永远决定不了存下什么；五种格式之外的载荷以 415 拒绝（`Accept` 字段写明可接受集合，§15.5.16），超限以 413 拒绝（上限 `PROVIDER_LOGO_MAX_BYTES`，1 MiB——图标就该是图标；ICO 即图标格式，按 `00 00 01 00` 头嗅探）。`GET .../logo` 的响应与插件 logo 路由同等锁定（`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`——SVG 直接导航可携带脚本），并带 ETag；`DELETE .../logo` 清除。服务路径带版本参数（`?v=<mtime>-<size>`）：更换是在同一路径下存入**不同**字节，`<img>` 的 src 字符串不变就永远不会重新请求——该参数属于 `providerLogoApiPath` 拼写的一部分，识别上传路径用前缀匹配。上传要求该 id 在某个视图出现：def 节点**或**目录覆盖（`abliteration` 不能自定义创建——影子守卫拒绝——但连接目录列出它，图标就挂在目录行上；聚合让上传压过来源标记）。两者皆无的拼错 id 不留垃圾文件。
+- **优先级。** `listConfigProviders` 把服务路径放进 `OpenCodeProviderView.logo`；目录聚合按 defs 优先级复制它（后续来源只补空），运维上传在每个消费方——roster、模型表格、梯队/配额视图——都压过来源标记。前端把上传渲染为**终结**标记：捆绑的静态 glyph 与目录猜测让位，明确的运维意图高于两者（目录代理路径仍保持 bundled-first 规则）。
+- **生命周期。** 与 def 一起删除——控制台删除路由与插件预设退役（`removePluginRegistrations`）在同一请求内清扫文件。手工编辑删除 def 后遗留的图标保持惰性：没有任何视图引用它，服务路由只在 id 仍匹配真实上传时才从文件应答。ocr-store 签名遍历图标目录的条目（文件名 + 文件 mtime + 大小——Windows 上目录 mtime 会滞后），上传/删除/更换都会重建聚合，而不是服务陈旧的图标集合。

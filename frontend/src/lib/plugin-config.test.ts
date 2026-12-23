@@ -21,6 +21,7 @@ import {
   parseMappingSpec,
   parseGatewayCfg,
   pickLocaleText,
+  smartifyClientId,
 } from './plugin-config';
 import type { PluginConfigFieldInfo } from './api';
 
@@ -355,5 +356,33 @@ describe('isCoreCaptureField', () => {
     expect(isCoreCaptureField({ key: 'captureTraffic', type: 'boolean' })).toBe(true);
     expect(isCoreCaptureField({ key: 'captureTraffic', type: 'string' })).toBe(false);
     expect(isCoreCaptureField({ key: 'logFrames', type: 'boolean' })).toBe(false);
+  });
+});
+
+describe('smartifyClientId', () => {
+  it('folds digit segments into a family glob', () => {
+    expect(smartifyClientId('claude-opus-4-8')).toBe('claude-opus-*');
+    expect(smartifyClientId('gpt-5.5')).toBe('gpt-*');
+    expect(smartifyClientId('composer-2.5')).toBe('composer-*');
+    expect(smartifyClientId('aws-bedrock-ergo-1-0')).toBe('aws-bedrock-ergo-*');
+    expect(smartifyClientId('claude-fable-5-1')).toBe('claude-fable-*');
+    expect(smartifyClientId('muse-3-0')).toBe('muse-*');
+  });
+
+  it('folds a mid-id digit segment in place, keeping name segments', () => {
+    expect(smartifyClientId('gemini-4-neon')).toBe('gemini-*-neon');
+  });
+
+  it('keeps the series letter of a trailing letter-led marker', () => {
+    expect(smartifyClientId('kimi-k3')).toBe('kimi-k*');
+    expect(smartifyClientId('deepseek-r1')).toBe('deepseek-r*');
+    expect(smartifyClientId('glm-v2')).toBe('glm-v*');
+  });
+
+  it('leaves ids without version segments alone', () => {
+    expect(smartifyClientId('kimi-k3-turbo')).toBe('kimi-k3-turbo');
+    expect(smartifyClientId('composer')).toBe('composer');
+    expect(smartifyClientId('claude-sonnet')).toBe('claude-sonnet');
+    expect(smartifyClientId('')).toBe('');
   });
 });

@@ -198,3 +198,13 @@ store 只接受这一个非密钥值（`connectKey`），其它空 key 仍被拒
 归属规则不变：名称在创建之后仍归操作者所有。同一份 key 已存在时（去重命中）保留该行现有名称——包括操作者主动清空后的「无名称」；「本机登录」行的固定名称永远不会成为候选，因为它的值是标记而不是登录令牌。插件给的值只是建议：core 会像改名路由一样 trim，并套用同样的 80 字符上限；读取账号资料失败也不会让授权失败，只是这一行保持未命名。
 
 `qoder-cli` 插件从厂商的 `/api/v1/userinfo` 读取名称：`name` 是显示名，缺失时退回 `email`；`id` / `username` 是机器标识，绝不当作名称使用。
+
+## 修订——内联 Key 写入面完全废除（2026-12-23）
+
+defs 文件的 key 槽此前处于半死状态：控制台 CREATE 路由早已拒绝显式 `apiKeyInline`（`api_key_inline_forbidden`），但表单仍展示该开关，UPDATE 路由仍沿用文件里已有的字面量（在这类 provider 上新填的 key 会被写进文件），客户端导入适配器也仍为字面量开绿灯。现在整条链路拆除：
+
+- **写侧拒绝新字面量。** `buildV2ProviderNode` 不再有 opt-in 字段（`ProviderDefInput.apiKeyInline` 已删除）：把字面量 `apiKey` 交给 defs 写入器即被拒绝，绝不落盘。除凭据库外唯一被接受的形式是整串 `{env:VAR}` 值——它翻译成 `env:["VAR"]`（环境变量引用，文件不含任何密钥材料）。控制台路由按值分派（`isEnvVarKeyRef`）：字面量进 bound store，env 引用更新 def；旧客户端仍发送 `apiKeyInline` 标志时按同样的 store 路由处理（标志被忽略而非拒绝——已没有可拒绝进入的内联模式）。
+- **读侧容忍不变。** 文件里已存在的字面量在更新与客户端导入时继续经 options 透传携带——形状迁移绝不能弄丢可用配置——boot 也继续认它（Decision 1 的读侧不动）。没有任何表面能再产出新字面量，存量只会减少。
+- **控制台。** 表单的内联开关与其提示文案移除；key 字段写明新契约：字面量 → 凭据库，`{env:VAR}` → 环境变量引用。provider 卡片的「内联」徽标改为「文件内 Key」——表示 key 槽在 defs 文件而非凭据库。
+
+测试：`user-config-opencode-v2-write`（字面量拒绝、opt-in 已废、透传携带）、`user-config`（env 引用落地）、`credentials-console-routes`（create：字面量入 store 且忽略残留标志；`{env:VAR}` 落 env 引用且不写 store；update：key 入 store）。

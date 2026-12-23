@@ -10,6 +10,13 @@
     "shell:allow-open",
     "dialog:allow-save",
     "fs:allow-write-file",
+    // Provider-logo upload: the remote console cannot reach the
+    // <input type=file> chooser at all, so the picker opens the
+    // NATIVE open dialog and reads the picked file through the fs
+    // plugin (the open dialog extends the fs scope to the picked
+    // path, same idiom as save + write above).
+    "dialog:allow-open",
+    "fs:allow-read-file",
     "core:path:allow-resolve-directory",
     "clipboard-manager:allow-write-text",
     "core:window:allow-minimize",

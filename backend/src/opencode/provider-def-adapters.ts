@@ -66,13 +66,12 @@ function convertClientNode(id: string, node: Record<string, any>): ProviderDefRe
   const protocols = normalizeProtocols(lifted.map((p) => currentPackageFor(p)));
   const def: ProviderDefInput = {
     id,
-    // An inline key is carried only because it is ALREADY in a file; a
-    // `{env:X}` value becomes env:["X"] instead (builder rules).
-    apiKeyInline: typeof bag.apiKey === 'string',
+    // A literal key rides the `options` passthrough ONLY: it is carried
+    // because it is ALREADY in a file (builder rules — never lost,
+    // never newly written). A `{env:X}` value becomes env:["X"] instead.
     ...(typeof node.name === 'string' ? { name: node.name } : {}),
     ...(protocols.length > 0 ? { protocols } : {}),
     ...(typeof bag.baseURL === 'string' ? { baseURL: bag.baseURL } : {}),
-    ...(typeof bag.apiKey === 'string' ? { apiKey: bag.apiKey } : {}),
     ...(isPlainRecord(node.headers) ? { headers: node.headers as Record<string, string> } : {}),
     options: bag,
     ...(isPlainRecord(node.models) ? { models: node.models } : {}),

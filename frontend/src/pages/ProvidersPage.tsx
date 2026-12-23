@@ -26,7 +26,9 @@ import {
   type ProtocolVocabularyEntry,
   type PluginAuthType,
 } from '../lib/api';
-import { CREDENTIAL_WEIGHT_MAX } from '../lib/defaults';
+import { CREDENTIAL_WEIGHT_MAX, PROVIDER_LOGO_MAX_BYTES } from '../lib/defaults';
+import { pickLogoFile } from '../lib/logo-pick';
+import { isDesktopShell } from '../lib/download';
 import { moveProviderToPriority, normalizeProviderPriority, readProviderPriority, writeProviderPriority } from '../lib/provider-priority';
 import {
   LimitsEditor,
@@ -213,6 +215,88 @@ const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ 
         onError={() => setStep((s) => s + 1)}
         style={{ objectFit: 'contain' }}
         loading="lazy"
+      />
+    </div>
+  );
+};
+
+/** Image-file picker for the logo fields: a LABEL wrapping a real
+ *  hidden `<input type=file>`. Clicking the label opens the chooser
+ *  natively — a detached input + programmatic `.click()` opens no
+ *  chooser at all inside the desktop WebView2 shell. The input
+ *  resets after each pick so selecting the SAME file again
+ *  re-fires change. */
+const LOGO_ACCEPT = 'image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon';
+const LogoPickLabel: React.FC<{
+  onPick: (file: File) => void;
+  disabled?: boolean;
+  title?: string;
+  style?: React.CSSProperties;
+  children: React.ReactNode;
+}> = ({ onPick, disabled, title, style, children }) => {
+  if (isDesktopShell()) {
+    // Remote console in the desktop shell: the engine swallows
+    // the <input type=file> chooser — pick through the native
+    // dialog (logo-pick.ts).
+    return (
+      <button
+        type="button"
+        className="btn btn-sm"
+        title={title}
+        disabled={disabled}
+        style={{ cursor: disabled ? 'default' : 'pointer', ...style }}
+        onClick={() => void pickLogoFile().then((f) => { if (f) onPick(f); })}
+      >
+        {children}
+      </button>
+    );
+  }
+  return (
+    <label
+      className="btn btn-sm"
+      title={title}
+      style={{ cursor: disabled ? 'default' : 'pointer', ...style }}
+    >
+      <input
+        type="file"
+        accept={LOGO_ACCEPT}
+        disabled={disabled}
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) onPick(file);
+        }}
+      />
+      {children}
+    </label>
+  );
+};
+
+/** Create-form logo preview: the picked file as an object URL (revoked
+ *  on change), or the empty letter chip when nothing is picked yet.
+ *  Once created, the def's real mark renders through `ProviderLogo`. */
+const LogoChipPreview: React.FC<{ file: File | null; size?: number }> = ({ file, size = 28 }) => {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file) {
+      setUrl(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  const chip = logoPlateStyle(size);
+  if (!url) return <div style={{ ...chip, background: 'var(--logo-letter-bg)' }} />;
+  return (
+    <div style={chip}>
+      <img
+        src={url}
+        alt=""
+        width={Math.round(size * 0.88)}
+        height={Math.round(size * 0.88)}
+        style={{ objectFit: 'contain' }}
       />
     </div>
   );
@@ -1545,11 +1629,17 @@ export const ProvidersPage: React.FC = () => {
   const [limitsBusy, setLimitsBusy] = useState(false);
 
   // Custom provider create form
-  const [form, setForm] = useState<{ id: string; name: string; baseURL: string; protocols: string[]; apiKey: string; inline: boolean; pullPattern: string; headerRows: HeaderRow[] }>({ id: '', name: '', baseURL: '', protocols: [], apiKey: '', inline: false, pullPattern: '', headerRows: [] });
+  const [form, setForm] = useState<{ id: string; name: string; baseURL: string; protocols: string[]; apiKey: string; pullPattern: string; headerRows: HeaderRow[] }>({ id: '', name: '', baseURL: '', protocols: [], apiKey: '', pullPattern: '', headerRows: [] });
+  // The picked logo rides OUTSIDE `form`: it is a file handle, not a
+  // def field, and it uploads only once the def exists.
+  const [formLogo, setFormLogo] = useState<File | null>(null);
   const [customProtocolDraft, setCustomProtocolDraft] = useState('');
   const [editCustomProtocolDraft, setEditCustomProtocolDraft] = useState('');
-  /** Provider-def edit dialog (connected card pencil): def-node providers only. */
-  const [editDef, setEditDef] = useState<{ id: string; name: string; baseURL: string; protocols: string[]; pullPattern: string; headerRows: HeaderRow[] } | null>(null);
+  /** Provider-def edit dialog (connected card pencil): def-node providers only.
+   *  `logo` mirrors the row's current mark: the upload path when an upload
+   *  exists, the sourced path otherwise (the Remove button only offers an
+   *  upload for removal). */
+  const [editDef, setEditDef] = useState<{ id: string; name: string; baseURL: string; protocols: string[]; pullPattern: string; headerRows: HeaderRow[]; logo?: string } | null>(null);
   const [savingDef, setSavingDef] = useState(false);
   // Backdrop closes only on a press+release that both land on the overlay
   // (shared guard: useBackdropDismiss).
@@ -1562,8 +1652,64 @@ export const ProvidersPage: React.FC = () => {
       protocols: p.protocols ?? [],
       pullPattern: p.autoPullPattern ?? '',
       headerRows: headersToRows(p.headers),
+      logo: p.logo,
     });
     setEditCustomProtocolDraft('');
+  };
+  /** Upload a logo for ANY rendered provider id — a def (edit dialog)
+   *  or a catalog-covered row (connect tab). The logo is console
+   *  state; it applies immediately, no def field involved. */
+  const uploadLogoFor = async (id: string, file: File) => {
+    if (file.size > PROVIDER_LOGO_MAX_BYTES) {
+      toast.error(t('op.logoTooLarge'));
+      return;
+    }
+    try {
+      await opencodeApi.uploadProviderLogo(id, file);
+      toast.success(t('op.logoSaved'));
+      await refreshAll();
+      await loadCatalog();
+    } catch (err) {
+      toast.error(reasonError(err));
+    }
+  };
+  /** Replace the def's uploaded logo. Applies immediately (the logo is
+   *  console state, not a def field — the dialog's Save is for def
+   *  fields), then mirrors the new serving path into the dialog. */
+  const replaceDefLogo = async (file: File) => {
+    if (!editDef) return;
+    if (file.size > PROVIDER_LOGO_MAX_BYTES) {
+      toast.error(t('op.logoTooLarge'));
+      return;
+    }
+    setSavingDef(true);
+    try {
+      const res = await opencodeApi.uploadProviderLogo(editDef.id, file);
+      setEditDef({ ...editDef, logo: res.logo });
+      toast.success(t('op.logoSaved'));
+      await refreshAll();
+    } catch (err) {
+      toast.error(reasonError(err));
+    } finally {
+      setSavingDef(false);
+    }
+  };
+  /** Clear the def's uploaded logo. Offered only when the current mark
+   *  IS the upload — a sourced (catalog/plugin) mark has no upload to
+   *  remove, and removing it here would lie about what was deleted. */
+  const removeDefLogo = async () => {
+    if (!editDef || !opencodeApi.isProviderLogoPath(editDef.logo, editDef.id)) return;
+    setSavingDef(true);
+    try {
+      await opencodeApi.deleteProviderLogo(editDef.id);
+      setEditDef({ ...editDef, logo: undefined });
+      toast.success(t('op.logoRemoved'));
+      await refreshAll();
+    } catch (err) {
+      toast.error(reasonError(err));
+    } finally {
+      setSavingDef(false);
+    }
   };
   const saveDefEdit = async () => {
     if (!editDef) return;
@@ -2569,6 +2715,10 @@ export const ProvidersPage: React.FC = () => {
       toast.error(t('op.idAndUrlRequired'));
       return;
     }
+    if (formLogo && formLogo.size > PROVIDER_LOGO_MAX_BYTES) {
+      toast.error(t('op.logoTooLarge'));
+      return;
+    }
     setBusy(true);
     try {
       await opencodeApi.createProvider({
@@ -2578,11 +2728,22 @@ export const ProvidersPage: React.FC = () => {
         protocols: form.protocols.length ? form.protocols : undefined,
         headers: rowsToHeaders(form.headerRows),
         apiKey: form.apiKey.trim() || undefined,
-        apiKeyInline: form.inline,
         pullPattern: form.pullPattern.trim() || undefined,
       });
+      // The logo decorates the NOW-EXISTING def — uploaded after the
+      // create. Best-effort: a failed upload keeps the def and the edit
+      // dialog offers a retry, so it never rolls back the provider.
+      if (formLogo) {
+        try {
+          await opencodeApi.uploadProviderLogo(form.id.trim(), formLogo);
+          showNotice(t('op.logoSaved'));
+        } catch (err) {
+          toast.error(reasonError(err));
+        }
+      }
       showNotice(t('op.customTitle') + ' ✓');
-      setForm({ id: '', name: '', baseURL: '', protocols: [], apiKey: '', inline: false, pullPattern: '', headerRows: [] });
+      setForm({ id: '', name: '', baseURL: '', protocols: [], apiKey: '', pullPattern: '', headerRows: [] });
+      setFormLogo(null);
       setCustomProtocolDraft('');
       await refreshAll();
     } catch (err: any) {
@@ -3021,7 +3182,7 @@ export const ProvidersPage: React.FC = () => {
                     {p.auth.inline && (
                       <span style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         <Key size={9} />
-                        {t('op.badgeInline')}
+                        {t('op.badgeFileKey')}
                       </span>
                     )}
                     {p.auth.type === 'oauth' && <span style={badgeStyle('var(--hue-violet)', 'var(--hue-violet-soft)')}>{t('op.badgeOauth')}</span>}
@@ -3257,6 +3418,13 @@ export const ProvidersPage: React.FC = () => {
               <div key={c.id} className="sub-card provider-card" style={cardFlex}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <ProviderLogo id={c.id} logo={c.logo} size={42} />
+                  <LogoPickLabel
+                    title={t('op.fLogoTip')}
+                    style={{ flexShrink: 0, padding: '2px 4px' }}
+                    onPick={(f) => void uploadLogoFor(c.id, f)}
+                  >
+                    <Upload size={11} />
+                  </LogoPickLabel>
                   <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
                     <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
                     {/* id + protocol share the secondary line so the display
@@ -3376,8 +3544,7 @@ export const ProvidersPage: React.FC = () => {
         <p style={{ color: 'var(--text-dim)', fontSize: 'var(--text-xs)', margin: '0 0 12px' }}>{t('op.customDesc')}</p>
         {/* Capped two-column form (was an uncapped 3-col grid that stretched every
             input to ~900px on wide screens). Base URL spans the row — it is the one
-            long value; the inline switch lives INSIDE the key cell so the pair reads
-            as one control. auto-fit collapses to a single column below ~580px. */}
+            long value. auto-fit collapses to a single column below ~580px. */}
         <div style={{ maxWidth: 720, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '12px 14px' }}>
           <FormField label={t('op.fId')} required>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phId')} value={form.id} onChange={e => setForm({ ...form, id: normalizeProviderIdInput(e.target.value) })} />
@@ -3386,17 +3553,33 @@ export const ProvidersPage: React.FC = () => {
           <FormField label={t('op.fName')}>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phName')} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
           </FormField>
+          <FormField label={t('op.fLogo')}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <LogoChipPreview file={formLogo} />
+              <LogoPickLabel onPick={setFormLogo}>
+                <Upload size={12} />
+                <span>{t(formLogo ? 'op.fLogoReplace' : 'op.fLogoPick')}</span>
+              </LogoPickLabel>
+              {formLogo && (
+                <button type="button" className="btn btn-sm" onClick={() => setFormLogo(null)}>
+                  <Trash2 size={12} />
+                  <span>{t('op.fLogoRemove')}</span>
+                </button>
+              )}
+            </div>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fLogoTip')}</span>
+          </FormField>
           <FormField label={t('op.fBaseUrl')} required style={{ gridColumn: '1 / -1' }}>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phBaseUrl')} value={form.baseURL} onChange={e => setForm({ ...form, baseURL: e.target.value })} />
           </FormField>
-          {/* Key cell spans the row: the inline-switch sentence needs the full
-              720px to stay on one line, and long sk- values want the width too. */}
+          {/* Key cell spans the row: long sk- values want the width.
+              The inline switch is GONE (ADR-0006): the value decides —
+              a literal key lands in the bound credential store, a
+              {env:VAR} value becomes the def's env reference. No
+              surface writes key material into providers.json. */}
           <FormField label={t('op.fKey', { sink: sinkLabel })} style={{ gridColumn: '1 / -1' }}>
             <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phKey')} value={form.apiKey} onChange={e => setForm({ ...form, apiKey: e.target.value })} />
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 2 }}>
-              <Switch size="sm" checked={form.inline} onChange={v => setForm({ ...form, inline: v })} />
-              <span>{t('op.fKeyInline')}</span>
-            </label>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 2 }}>{t('op.fKeyTip')}</span>
           </FormField>
           <FormField label={t('op.fPullPattern')} style={{ gridColumn: '1 / -1' }}>
             <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} placeholder={t('op.phPullPattern')} value={form.pullPattern} onChange={e => setForm({ ...form, pullPattern: e.target.value })} />
@@ -3891,6 +4074,22 @@ export const ProvidersPage: React.FC = () => {
               </FormField>
               <FormField label={t('op.fBaseUrl')}>
                 <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} value={editDef.baseURL} onChange={e => setEditDef({ ...editDef, baseURL: e.target.value })} />
+              </FormField>
+              <FormField label={t('op.fLogo')}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <ProviderLogo id={editDef.id} logo={editDef.logo} size={28} />
+                  <LogoPickLabel disabled={savingDef} onPick={(f) => void replaceDefLogo(f)}>
+                    <Upload size={12} />
+                    <span>{t(editDef.logo ? 'op.fLogoReplace' : 'op.fLogoPick')}</span>
+                  </LogoPickLabel>
+                  {opencodeApi.isProviderLogoPath(editDef.logo, editDef.id) && (
+                    <button type="button" className="btn btn-sm" disabled={savingDef} onClick={() => void removeDefLogo()}>
+                      <Trash2 size={12} />
+                      <span>{t('op.fLogoRemove')}</span>
+                    </button>
+                  )}
+                </div>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('op.fLogoTip')}</span>
               </FormField>
               <FormField label={t('op.fNpmLabel')}>
                 <Combobox

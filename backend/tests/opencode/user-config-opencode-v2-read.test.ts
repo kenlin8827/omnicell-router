@@ -172,8 +172,6 @@ describe('management view + write side', () => {
       id: 'newprov',
       protocols: ['openai-chat'],
       baseURL: 'https://new.test/v1',
-      apiKey: 'sk-x',
-      apiKeyInline: true,
     });
     expect(res.success).toBe(true);
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -181,7 +179,7 @@ describe('management view + write side', () => {
     expect(raw.providers.acmev2.package).toBeUndefined();
     expect(raw.providers.acmev2.npm).toBeUndefined();
     expect(raw.providers.newprov.protocols).toEqual(['openai-chat']);
-    expect(raw.providers.newprov.settings.apiKey).toBe('sk-x');
+    expect(raw.providers.newprov.settings.apiKey).toBeUndefined();
     expect(raw.providers.newprov.npm).toBeUndefined();
     expect(raw.providers.newprov.options).toBeUndefined();
     expect(raw.provider).toBeUndefined();

@@ -34,14 +34,17 @@ export function renameWithRetry(src: string, dest: string): void {
  * `renameWithRetry`. Creates the directory and removes the tmp when the rename
  * fails, so a failed persist leaves neither a stray tmp nor a truncated file.
  *
+ * Binary payloads (logo uploads) write verbatim — no encoding is applied.
+ *
  * `mode` is best-effort (Windows maps it to read-only); the tmp name carries
  * pid and time so two processes cannot collide on it.
  */
-export function writeFileAtomic(file: string, text: string, opts?: { mode?: number }): void {
+export function writeFileAtomic(file: string, text: string | Uint8Array, opts?: { mode?: number }): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}.${Date.now()}`;
   try {
-    fs.writeFileSync(tmp, text, { encoding: 'utf8', ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) });
+    if (typeof text === 'string') fs.writeFileSync(tmp, text, { encoding: 'utf8', ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) });
+    else fs.writeFileSync(tmp, text, opts?.mode !== undefined ? { mode: opts.mode } : undefined);
     renameWithRetry(tmp, file);
   } catch (error) {
     try {

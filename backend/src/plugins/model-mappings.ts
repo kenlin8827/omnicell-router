@@ -159,7 +159,17 @@ export function mappingFor(
   return best;
 }
 
-export function mappingCaption(mapping: ModelMapping): string {
+/**
+ * Caption for a relabeled client row. An explicit `#label` wins outright;
+ * otherwise the caller's original display name is kept before the OCR marker
+ * so a wildcard mapping does not collapse distinct native rows into one
+ * indistinguishable `OCR · <target>` caption.
+ */
+export function mappingCaption(mapping: ModelMapping, originalLabel?: string): string {
   if (mapping.label) return mapping.label;
-  return mapping.effort ? `OCR · ${mapping.target} · ${mapping.effort}` : `OCR · ${mapping.target}`;
+  const ocr = mapping.effort
+    ? `OCR · ${mapping.target} · ${mapping.effort}`
+    : `OCR · ${mapping.target}`;
+  const original = originalLabel?.trim();
+  return original ? `${original} · ${ocr}` : ocr;
 }

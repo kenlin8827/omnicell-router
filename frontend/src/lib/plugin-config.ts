@@ -253,6 +253,36 @@ export interface MappingRow {
   enabled: boolean;
 }
 
+/**
+ * Fold a concrete client id into its FAMILY glob for the mapping
+ * table, so the next version bump keeps the row. Three rules over
+ * the `-` segments:
+ *   1. a segment that STARTS with a digit is a version (`4`,
+ *      `5.5`, `120b`) and becomes `*` in place;
+ *   2. a trailing letter-led version marker (`k3`, `v2`, `r1`)
+ *      keeps its series letter and folds the digits (`k*`);
+ *   3. a trailing run of `*`s collapses to one.
+ * `claude-opus-4-8` → `claude-opus-*`, `gemini-4-neon` →
+ * `gemini-*-neon` (the shipped preset convention), `gpt-5.5` →
+ * `gpt-*`, `kimi-k3` → `kimi-k*`. The matcher (`mappingFor`) reads
+ * `*` as any run of characters, anchored, and an exact row always
+ * outranks a glob row — so folding never changes an exact match.
+ */
+export function smartifyClientId(id: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return trimmed;
+  const folded = trimmed.split('-').map((seg) => (/^\d/.test(seg) ? '*' : seg));
+  if (folded.length > 1) {
+    const last = folded[folded.length - 1];
+    const marker = /^([a-z]{1,3})(\d.*)$/i.exec(last);
+    if (marker) folded[folded.length - 1] = `${marker[1]}*`;
+  }
+  while (folded.length > 1 && folded[folded.length - 1] === '*' && folded[folded.length - 2] === '*') {
+    folded.pop();
+  }
+  return folded.join('-');
+}
+
 export function parseMappingSpec(spec: string): MappingRow | undefined {
   const trimmed = spec.trim();
   if (!trimmed) return undefined;

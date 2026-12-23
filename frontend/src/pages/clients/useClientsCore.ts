@@ -554,6 +554,26 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusedPluginId, focusedPluginLoaded, focusedPluginVersion]);
 
+  // The client-model suggestions are a LIVE list (the plugin captures
+  // the client's catalog request and re-pulls it on its own), so a card
+  // left open while the list fills must not stay stale. Poll ONLY the
+  // suggestion list — never the config the card edits — for a plugin
+  // that declares `modelMappings`.
+  useEffect(() => {
+    const pluginId = focusedPluginId;
+    if (!pluginId) return;
+    if (!(gatewaySchema[pluginId] ?? []).some((field) => field.key === PLUGIN_MODEL_MAPPINGS_KEY)) return;
+    const timer = setInterval(() => {
+      opencodeApi
+        .getPluginConfig(pluginId)
+        .then((cfg) => {
+          setGatewayClientModels((prev) => ({ ...prev, [pluginId]: cfg.clientModels ?? [] }));
+        })
+        .catch(() => {});
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [focusedPluginId, gatewaySchema]);
+
   // Follow mode on a gateway card is the same snapshot idea as the clients
   // above: the card's picked key is the single source, so its effective view
   // is loaded for the live preview; Save writes the snapshot into the plugin.

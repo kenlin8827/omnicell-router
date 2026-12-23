@@ -73,12 +73,18 @@ describe('modelMappings — glob resolution', () => {
     assert.equal(tie(['*-carbon-*=second', 'gemini-*-*=first']), 'second');
   });
 
-  it('builds the shared caption from label or target + effort', () => {
+  it('builds the shared caption from label, optional original name, or target + effort', () => {
     assert.equal(
-      mappingCaption(parseModelMapping('a=b@high#Custom')!),
+      mappingCaption(parseModelMapping('a=b@high#Custom')!, 'Gemini Neon High'),
       'Custom',
     );
     assert.equal(mappingCaption(parseModelMapping('a=b@high')!), 'OCR · b · high');
     assert.equal(mappingCaption(parseModelMapping('a=b')!), 'OCR · b');
+    assert.equal(
+      mappingCaption(parseModelMapping('a=b@high')!, 'Gemini Neon High'),
+      'Gemini Neon High · OCR · b · high',
+    );
+    assert.equal(mappingCaption(parseModelMapping('a=b')!, 'GPT-5'), 'GPT-5 · OCR · b');
+    assert.equal(mappingCaption(parseModelMapping('a=b')!, '  '), 'OCR · b');
   });
 });

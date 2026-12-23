@@ -696,6 +696,15 @@ export const CREDENTIAL_WEIGHT_MAX = 100;
 export const PLUGIN_PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
+ * Operator-uploaded provider-logo cap (`<ocrHome>/provider-logos/`). A logo
+ * is an icon — the same judgment as the catalog fetch cap — so 1 MiB covers
+ * every real mark and refuses a wrong payload before it lands on disk.
+ * Handler check only: the upload rides the admin plane's own admission cap,
+ * so no route-level bodyLimit overrides the shaped 413 envelope.
+ */
+export const PROVIDER_LOGO_MAX_BYTES = 1024 * 1024;
+
+/**
  * Environment-archive zip caps (ADR-0007 §6). The per-entry number is the
  * zip-bomb defense — checked against the central directory BEFORE inflation —
  * so it is never raised to fit a payload. Nothing else derives from it: the

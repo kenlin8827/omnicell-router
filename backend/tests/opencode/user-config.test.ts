@@ -57,7 +57,7 @@ describe('OpenCode user-config (provider defs file)', () => {
     }
   });
 
-  it('creates the native slot; a non-inline key is refused by the writer (the store owns it)', () => {
+  it('creates the native slot; a literal key is refused by the writer (the store owns it)', () => {
     // The route pushes such a key through store.connectKey first and passes no apiKey.
     const refused = upsertProviderDef({
       id: 'home-lab',
@@ -72,8 +72,6 @@ describe('OpenCode user-config (provider defs file)', () => {
       id: 'home-lab',
       name: 'Home Lab',
       baseURL: 'http://192.168.1.10:20180/v1',
-      apiKey: 'sk-test-1234567890',
-      apiKeyInline: true,
     });
     expect(result.success).toBe(true);
 
@@ -82,6 +80,7 @@ describe('OpenCode user-config (provider defs file)', () => {
     const parsed: any = readProviderDefsFile();
     expect(parsed.providers['home-lab'].protocols).toEqual(['openai-chat']);
     expect(parsed.providers['home-lab'].settings.baseURL).toBe('http://192.168.1.10:20180/v1');
+    expect(parsed.providers['home-lab'].settings.apiKey).toBeUndefined();
     expect(parsed.providers['home-lab'].npm).toBeUndefined();
     expect(parsed.providers['home-lab'].package).toBeUndefined();
     // auth.json is never a sink on any binding.
@@ -121,7 +120,6 @@ describe('OpenCode user-config (provider defs file)', () => {
       id: 'inline',
       baseURL: 'http://10.0.0.1/v1',
       apiKey: '{env:OCR_TEST_PROVIDER_KEY}',
-      apiKeyInline: true,
     });
     expect(result.success).toBe(true);
 
