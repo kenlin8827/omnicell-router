@@ -77,7 +77,7 @@ import { resolveComboHints } from '../opencode/catalog/combo-hints.js';
 import { catalogRepository, isCustomProvider } from '../opencode/catalog/repository.js';
 import type { CircuitBreakerManager } from '../resilience/index.js';
 import { CLASSIFIER_TAXONOMY } from '../resilience/index.js';
-import type { TraceTracker } from '../trace/tracker.js';
+import { isUsageGroupBy, USAGE_GROUP_BYS, type TraceTracker, type UsageFilters, type UsageGroupBy } from '../trace/tracker.js';
 import type { OpenCodeProviderView } from '../opencode/user-config.js';
 import { maskSecret, isValidProviderId, PROVIDER_ID_RULE, getProviderNodeById } from '../opencode/user-config.js';
 import { listOpenCodeAgentsLive } from '../opencode/agents.js';
@@ -2167,23 +2167,60 @@ export function registerConsoleRoutes(
     };
   });
 
-  // 3B. Token usage aggregation from the trace ring: windowed totals plus
-  // per-API-key rows (raw counts only — no cost accounting). Optional
-  // `?since=<epoch-ms>` narrows to traces with `timestamp >= since`;
-  // omitted covers the whole in-memory ring (bounded by trace retention).
-  // Optional `?bucketMs=<ms>` adds a zero-filled time-series (`buckets`,
-  // oldest first) over the same window — the console's sparkline source.
-  app.get('/api/admin/usage', async (req) => {
-    const query = req.query as { since?: string; bucketMs?: string };
-    const sinceRaw = query.since ? Number(query.since) : NaN;
+  // 3B. Token usage aggregation from the trace ring: windowed totals plus a
+  // grouped breakdown. Optional `?since=<epoch-ms>` narrows to traces with
+  // `timestamp >= since`; omitted covers the whole in-memory ring (bounded by
+  // trace retention). Optional `?bucketMs=<ms>` adds a zero-filled time-series
+  // (`buckets`, oldest first) over the same window — the console's sparkline
+  // source. `?groupBy=` picks the grouping axis (default `key`), and dimension
+  // filters (`key`, `model`, `provider`, `tier`, `effort`, `wire`, `client`,
+  // `egress`, `session`) narrow totals, rows and buckets before aggregation.
+  app.get('/api/admin/usage', async (req, reply) => {
+    const query = req.query as Record<string, unknown>;
+    const sinceRaw = typeof query.since === 'string' && query.since ? Number(query.since) : NaN;
     const sinceTs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
-    const bucketRaw = query.bucketMs ? Number(query.bucketMs) : NaN;
+    const bucketRaw = typeof query.bucketMs === 'string' && query.bucketMs ? Number(query.bucketMs) : NaN;
     const bucketMs = Number.isFinite(bucketRaw) && bucketRaw > 0 ? bucketRaw : undefined;
-    const { totals, keys, buckets } = orchestrator.getTraceTracker().getUsageStats({
+
+    const groupRaw = typeof query.groupBy === 'string' ? query.groupBy.trim() : '';
+    let groupBy: UsageGroupBy = 'key';
+    if (groupRaw) {
+      if (!isUsageGroupBy(groupRaw)) {
+        return reply.status(400).send({
+          success: false,
+          message: `groupBy must be one of ${USAGE_GROUP_BYS.join('|')}`,
+        });
+      }
+      groupBy = groupRaw;
+    }
+
+    const pick = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    };
+    const filters: UsageFilters = {};
+    for (const key of ['key', 'model', 'provider', 'tier', 'effort', 'wire', 'client', 'egress'] as const) {
+      const value = pick(query[key]);
+      if (value !== undefined) filters[key] = value;
+    }
+    const session = pick(query.session) ?? pick(query.sessionId);
+    if (session !== undefined) filters.session = session;
+
+    const { totals, rows, keys, buckets } = orchestrator.getTraceTracker().getUsageStats({
       ...(sinceTs !== undefined ? { sinceTs } : {}),
       ...(bucketMs !== undefined ? { bucketMs } : {}),
+      groupBy,
+      ...(Object.keys(filters).length > 0 ? { filters } : {}),
     });
-    return { status: 'ok', totals, keys, ...(buckets ? { buckets } : {}) };
+    return {
+      status: 'ok',
+      groupBy,
+      totals,
+      rows,
+      keys,
+      ...(buckets ? { buckets } : {}),
+    };
   });
 
   // 3C. Quota tracking surface: the coverage plan (which providers

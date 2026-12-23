@@ -2076,7 +2076,29 @@ export interface SessionRecord {
   clientRefs?: { kind: string; id: string }[];
 }
 
-// Mirrors backend UsageStatsSummary (backend/src/trace/tracker.ts getUsageStats)
+// Mirrors backend UsageStatsSummary / getUsageStats grouping vocabulary.
+export type UsageGroupBy =
+  | 'key'
+  | 'model'
+  | 'provider'
+  | 'tier'
+  | 'effort'
+  | 'wire'
+  | 'client'
+  | 'egress';
+
+export interface UsageFilters {
+  key?: string;
+  model?: string;
+  provider?: string;
+  tier?: string;
+  effort?: string;
+  wire?: string;
+  client?: string;
+  egress?: string;
+  session?: string;
+}
+
 export interface KeyUsageRow {
   id: string;
   name: string;
@@ -2092,7 +2114,12 @@ export interface KeyUsageRow {
   genOutputTokens: number;
   /** Summed decode window (ms) over the same turns — decode-TPS denominator. */
   genMsSum: number;
+  /** Turns of this row that needed resilience (fallback or failover). */
+  degradedRequests: number;
 }
+
+/** Generic group row returned under `rows` for every grouping axis. */
+export type UsageRow = KeyUsageRow;
 
 /** One time-bucket of the usage series (sparkline source); mirrors backend UsageBucketRow. */
 export interface UsageBucketRow {
@@ -2109,6 +2136,7 @@ export interface UsageBucketRow {
 
 export interface UsageStatsResponse {
   status: string;
+  groupBy: UsageGroupBy;
   totals: {
     requests: number;
     inputTokens: number;
@@ -2126,6 +2154,8 @@ export interface UsageStatsResponse {
     /** Windowed requests that needed resilience (fallback or failover fired). */
     degradedRequests: number;
   };
+  rows: UsageRow[];
+  /** Per-API-key rows (same filtered population, API-key axis). */
   keys: KeyUsageRow[];
   /** Time series, oldest first, when the request passed `bucketMs`; zero-filled. */
   buckets?: UsageBucketRow[];
@@ -5996,10 +6026,18 @@ export const api = {
    * `sinceMs` (inclusive lower bound on `trace.timestamp`, epoch ms) narrows
    * the window; `undefined` covers the whole in-memory trace ring.
    */
-  async getUsageStats(sinceMs?: number, bucketMs?: number): Promise<UsageStatsResponse> {
+  async getUsageStats(
+    sinceMs?: number,
+    bucketMs?: number,
+    options?: { groupBy?: UsageGroupBy; filters?: UsageFilters },
+  ): Promise<UsageStatsResponse> {
     const params: string[] = [];
     if (sinceMs !== undefined) params.push(`since=${Math.floor(sinceMs)}`);
     if (bucketMs !== undefined && bucketMs > 0) params.push(`bucketMs=${Math.floor(bucketMs)}`);
+    if (options?.groupBy) params.push(`groupBy=${encodeURIComponent(options.groupBy)}`);
+    for (const [key, value] of Object.entries(options?.filters ?? {})) {
+      if (value !== undefined && value !== '') params.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+    }
     const qs = params.length > 0 ? `?${params.join('&')}` : '';
     const res = await fetch(`/api/admin/usage${qs}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

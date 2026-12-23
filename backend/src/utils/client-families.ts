@@ -155,6 +155,15 @@ function familyOfFingerprint(fp: ClientFingerprint): { family: ClientFamily; raw
 }
 
 /**
+ * Resolve ONE request's client family without exposing the raw source string.
+ * Used by usage aggregation, which groups by family id and needs the same
+ * hint-first classification the session view uses.
+ */
+export function clientFamilyOfFingerprint(fp: ClientFingerprint): ClientFamily | undefined {
+  return familyOfFingerprint(fp)?.family;
+}
+
+/**
  * Distinct families across a session's per-request fingerprints, in write
  * order (first element = display anchor). Fingerprints of the same family
  * collapse to one entry that keeps every contributing value.

@@ -9,6 +9,7 @@ import type { StructuralSkip } from '../providers/dial-wire.js';
 import { openTraceStore, type TraceStore } from './persist.js';
 import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
+import { clientFamilyOfFingerprint, UNKNOWN_CLIENT_FAMILY_ID } from '../utils/client-families.js';
 import type { CompressionTrace } from '../compression/index.js';
 
 export interface DroppedToolDef {
@@ -445,7 +446,47 @@ export interface CredentialPairUsageRow {
   unpricedRequests: number;
 }
 
-/** Per-API-key token usage row (also used for the anonymous bucket). */
+/** Grouping axes supported by the usage aggregate. */
+export const USAGE_GROUP_BYS = [
+  'key',
+  'model',
+  'provider',
+  'tier',
+  'effort',
+  'wire',
+  'client',
+  'egress',
+] as const;
+
+export type UsageGroupBy = (typeof USAGE_GROUP_BYS)[number];
+
+/** True when a query-string value names a supported usage grouping axis. */
+export function isUsageGroupBy(value: unknown): value is UsageGroupBy {
+  return typeof value === 'string' && (USAGE_GROUP_BYS as readonly string[]).includes(value);
+}
+
+/** Query value that selects the unattributed (anonymous) API-key bucket. */
+export const USAGE_ANONYMOUS_FILTER = '__anonymous__';
+
+/**
+ * Optional filters applied BEFORE aggregation. Every returned field (totals,
+ * rows, keys, buckets) describes the same filtered population. Dimension
+ * filters match the dimension's group id (the id on a returned row); missing
+ * trace fields live in the explicit unknown group rather than being dropped.
+ */
+export interface UsageFilters {
+  key?: string;
+  model?: string;
+  provider?: string;
+  tier?: string;
+  effort?: string;
+  wire?: string;
+  client?: string;
+  egress?: string;
+  session?: string;
+}
+
+/** Per-group (or per-API-key) usage row. */
 export interface KeyUsageRow {
   id: string;
   name: string;
@@ -454,9 +495,9 @@ export interface KeyUsageRow {
   outputTokens: number;
   cachedTokens: number;
   latencyMsSum: number;
-  /** Sum of the per-request actual costs (USD) — data-only, not rendered yet. */
+  /** Sum of the per-request actual costs (USD). */
   costUsd: number;
-  /** Turns of this row whose model carried no price (excluded from `costUsd`). */
+  /** Turns of this row whose model carried no price (excluded from costUsd). */
   unpricedRequests: number;
   /**
    * Output tokens summed over STREAMED turns only (genMs present) — the
@@ -465,7 +506,12 @@ export interface KeyUsageRow {
   genOutputTokens: number;
   /** Summed decode window (ms) over the same streamed turns; 0 = no data. */
   genMsSum: number;
+  /** Turns of this row that needed resilience (fallback or failover). */
+  degradedRequests: number;
 }
+
+/** Generic group row returned under rows for every grouping axis. */
+export type UsageRow = KeyUsageRow;
 
 /** One time-bucket of the windowed usage series (sparkline source). */
 export interface UsageBucketRow {
@@ -488,10 +534,10 @@ export interface UsageStatsSummary {
     outputTokens: number;
     cachedTokens: number;
     avgLatencyMs: number;
-    /** Cost of the requests that could be priced; see {@link unpricedRequests}. */
+    /** Cost of the requests that could be priced; see unpricedRequests. */
     costUsd: number;
     /**
-     * Requests whose serving model carried no price, excluded from `costUsd`.
+     * Requests whose serving model carried no price, excluded from costUsd.
      * Non-zero means the total is a floor, not the window's real spend.
      */
     unpricedRequests: number;
@@ -506,10 +552,18 @@ export interface UsageStatsSummary {
      */
     degradedRequests: number;
   };
+  /** Grouping axis the rows array was produced for. */
+  groupBy: UsageGroupBy;
+  /** Rows for the selected grouping axis, sorted by inputTokens descending. */
+  rows: UsageRow[];
+  /**
+   * Per-API-key rows (same population, API-key axis). Always present so
+   * existing callers that read keys keep working regardless of groupBy.
+   */
   keys: KeyUsageRow[];
   /**
    * Time series over the same window, oldest first. Present only when the
-   * caller passed a positive `bucketMs`; empty buckets between the window
+   * caller passed a positive bucketMs; empty buckets between the window
    * start (or the oldest matching trace) and now are filled with zero rows so
    * a sparkline never shows a gap where traffic was merely absent.
    */
@@ -531,6 +585,162 @@ export interface SessionModelCostRow {
   costUsd: number;
   /** Requests on this model whose price was unknown — excluded from `costUsd`. */
   unpricedRequests: number;
+}
+
+interface UsageAccumulator {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  latencyMsSum: number;
+  costUsd: number;
+  unpricedRequests: number;
+  genOutputTokens: number;
+  genMsSum: number;
+  degradedRequests: number;
+}
+
+const UNKNOWN_USAGE_GROUP_ID = 'unknown';
+const UNKNOWN_USAGE_GROUP_NAME = 'Unknown';
+
+const createUsageAccumulator = (): UsageAccumulator => ({
+  requests: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  cachedTokens: 0,
+  latencyMsSum: 0,
+  costUsd: 0,
+  unpricedRequests: 0,
+  genOutputTokens: 0,
+  genMsSum: 0,
+  degradedRequests: 0,
+});
+
+/** Add one trace to any aggregate: totals, a group row, a key row or a bucket. */
+function addUsageTrace(acc: UsageAccumulator, t: ExecutionTrace): void {
+  const f = t.finops;
+  acc.requests++;
+  acc.inputTokens += f.inputTokens;
+  acc.outputTokens += f.outputTokens;
+  acc.cachedTokens += f.cachedTokens;
+  acc.latencyMsSum += t.execution.latencyMs;
+  // Skip unpriced requests rather than folding them in as 0: the sum then
+  // answers "cost of what we could price", which is the honest figure.
+  if (f.costUsd !== undefined) acc.costUsd += f.costUsd;
+  else acc.unpricedRequests++;
+  // Decode-TPS pairing: accumulate BOTH sides only when the turn streamed,
+  // so the quotient never mixes a streamed numerator into a full-window
+  // denominator (that would be the effective-rate confusion again).
+  if (typeof t.execution.genMs === 'number') {
+    acc.genOutputTokens += f.outputTokens;
+    acc.genMsSum += t.execution.genMs;
+  }
+  if (t.execution.fallbackOccurred === true || t.execution.failoverOccurred === true) {
+    acc.degradedRequests++;
+  }
+}
+
+function finalizeUsageTotals(acc: UsageAccumulator): UsageStatsSummary['totals'] {
+  return {
+    requests: acc.requests,
+    inputTokens: acc.inputTokens,
+    outputTokens: acc.outputTokens,
+    cachedTokens: acc.cachedTokens,
+    avgLatencyMs: acc.requests > 0 ? Math.round(acc.latencyMsSum / acc.requests) : 0,
+    costUsd: Number(acc.costUsd.toFixed(6)),
+    unpricedRequests: acc.unpricedRequests,
+    genOutputTokens: acc.genOutputTokens,
+    genMsSum: acc.genMsSum,
+    degradedRequests: acc.degradedRequests,
+  };
+}
+
+function finalizeUsageRow(acc: UsageAccumulator, id: string, name: string): UsageRow {
+  return {
+    id,
+    name,
+    requests: acc.requests,
+    inputTokens: acc.inputTokens,
+    outputTokens: acc.outputTokens,
+    cachedTokens: acc.cachedTokens,
+    latencyMsSum: acc.latencyMsSum,
+    costUsd: Number(acc.costUsd.toFixed(6)),
+    unpricedRequests: acc.unpricedRequests,
+    genOutputTokens: acc.genOutputTokens,
+    genMsSum: acc.genMsSum,
+    degradedRequests: acc.degradedRequests,
+  };
+}
+
+function finalizeUsageBucket(bucketStartMs: number, acc: UsageAccumulator): UsageBucketRow {
+  return {
+    bucketStartMs,
+    requests: acc.requests,
+    inputTokens: acc.inputTokens,
+    outputTokens: acc.outputTokens,
+    cachedTokens: acc.cachedTokens,
+    latencyMsSum: acc.latencyMsSum,
+    degraded: acc.degradedRequests,
+  };
+}
+
+const nonEmptyTraceValue = (value: string | undefined): string | undefined => {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
+/** Resolve one trace to its (id, display name) pair on the selected axis. */
+function usageGroupOf(t: ExecutionTrace, groupBy: UsageGroupBy): { id: string; name: string } {
+  if (groupBy === 'key') {
+    const id = t.apiKey?.id ?? '';
+    return { id, name: t.apiKey?.name ?? 'Anonymous' };
+  }
+  if (groupBy === 'client') {
+    const family = clientFamilyOfFingerprint({
+      hint: t.request?.clientHeaders?.clientHint,
+      userAgent: t.request?.clientHeaders?.userAgent,
+    });
+    if (!family || family.id === UNKNOWN_CLIENT_FAMILY_ID) {
+      return { id: UNKNOWN_USAGE_GROUP_ID, name: UNKNOWN_USAGE_GROUP_NAME };
+    }
+    return { id: family.id, name: family.label };
+  }
+  let raw: string | undefined;
+  if (groupBy === 'model') raw = t.execution.modelUsed;
+  else if (groupBy === 'provider') raw = t.execution.provider;
+  else if (groupBy === 'tier') raw = t.routing.targetTier;
+  else if (groupBy === 'effort') raw = t.execution.actualEffort ?? t.execution.requestedEffort;
+  else if (groupBy === 'wire') raw = t.request?.inboundWire;
+  else if (groupBy === 'egress') raw = t.execution.egress;
+  const id = nonEmptyTraceValue(raw) ?? UNKNOWN_USAGE_GROUP_ID;
+  return { id, name: id === UNKNOWN_USAGE_GROUP_ID ? UNKNOWN_USAGE_GROUP_NAME : id };
+}
+
+const USAGE_DIMENSION_FILTERS: readonly [keyof Omit<UsageFilters, 'key' | 'session'>, UsageGroupBy][] = [
+  ['model', 'model'],
+  ['provider', 'provider'],
+  ['tier', 'tier'],
+  ['effort', 'effort'],
+  ['wire', 'wire'],
+  ['client', 'client'],
+  ['egress', 'egress'],
+];
+
+/** One predicate for every filter, evaluated before any accumulation. */
+function usageTraceMatchesFilters(t: ExecutionTrace, filters: UsageFilters | undefined): boolean {
+  if (!filters) return true;
+  if (filters.session !== undefined && t.sessionId !== filters.session) return false;
+  if (filters.key !== undefined) {
+    const keyId = t.apiKey?.id ?? '';
+    const wanted = filters.key === USAGE_ANONYMOUS_FILTER ? '' : filters.key;
+    if (keyId !== wanted) return false;
+  }
+  for (const [param, dim] of USAGE_DIMENSION_FILTERS) {
+    const wanted = filters[param];
+    if (wanted === undefined || wanted === '') continue;
+    if (usageGroupOf(t, dim).id !== wanted) return false;
+  }
+  return true;
 }
 
 export class TraceTracker {
@@ -704,136 +914,88 @@ export class TraceTracker {
   }
 
   /**
-   * Aggregate raw token usage over the in-memory trace ring buffer, grouped
-   * by client API key (id + name; turns without key attribution share the
-   * anonymous bucket). `sinceTs` (epoch ms, inclusive lower bound on
-   * `trace.timestamp`) narrows the window; undefined covers the whole ring.
-   * Sums of recorded per-request values only — no derived metrics.
+   * Aggregate raw token usage over the in-memory trace ring buffer. The
+   * selected `groupBy` axis produces `rows`; `keys` carries the API-key axis
+   * regardless, and `totals` / `buckets` describe the same filtered population.
+   * `sinceTs` (epoch ms, inclusive lower bound on `trace.timestamp`) narrows the
+   * window; undefined covers the whole ring. Sums of recorded per-request values
+   * only — no derived metrics.
    */
-  public getUsageStats(options?: { sinceTs?: number; bucketMs?: number }): UsageStatsSummary {
+  public getUsageStats(options?: {
+    sinceTs?: number;
+    bucketMs?: number;
+    groupBy?: UsageGroupBy;
+    filters?: UsageFilters;
+  }): UsageStatsSummary {
     const sinceTs = typeof options?.sinceTs === 'number' ? options.sinceTs : undefined;
     const bucketMs = typeof options?.bucketMs === 'number' && options.bucketMs > 0
       ? Math.floor(options.bucketMs)
       : undefined;
-    const byKey = new Map<string, KeyUsageRow>();
-    let requests = 0;
-    let inputTokens = 0;
-    let outputTokens = 0;
-    let cachedTokens = 0;
-    let latencyMsSum = 0;
-    let costUsdSum = 0;
-    // Requests whose serving model carried no price. Reported alongside the
-    // sum so a smaller-than-expected total reads as "partly unpriceable"
-    // instead of silently looking like a bargain.
-    let unpricedRequests = 0;
-    let genOutputTokens = 0;
-    let genMsSum = 0;
-    let degradedRequests = 0;
+    const groupBy = options?.groupBy ?? 'key';
+    const filters = options?.filters;
 
-    // Bucket state — only allocated when the caller asked for a series.
+    const totalsAcc = createUsageAccumulator();
+    const byKey = new Map<string, { name: string; acc: UsageAccumulator }>();
+    const byGroup = new Map<string, { id: string; name: string; acc: UsageAccumulator }>();
     const byBucket = bucketMs !== undefined
-      ? new Map<number, UsageBucketRow>()
+      ? new Map<number, UsageAccumulator>()
       : undefined;
     // Oldest matching timestamp, so zero-filled rows can cover idle gaps.
     let oldestTs: number | undefined;
 
     for (const t of this.traces.values()) {
       if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
+      if (!usageTraceMatchesFilters(t, filters)) continue;
       if (bucketMs !== undefined && (oldestTs === undefined || t.timestamp < oldestTs)) {
         oldestTs = t.timestamp;
       }
-      const f = t.finops;
-      const degraded = t.execution.fallbackOccurred === true || t.execution.failoverOccurred === true;
-      if (degraded) degradedRequests++;
-      requests++;
-      inputTokens += f.inputTokens;
-      outputTokens += f.outputTokens;
-      cachedTokens += f.cachedTokens;
-      latencyMsSum += t.execution.latencyMs;
-      // Skip unpriced requests rather than folding them in as 0: the sum then
-      // answers "cost of what we could price", which is the honest figure.
-      if (f.costUsd !== undefined) costUsdSum += f.costUsd;
-      else unpricedRequests++;
-      // Decode-TPS pairing: accumulate BOTH sides only when the turn streamed,
-      // so the quotient never mixes a streamed numerator into a full-window
-      // denominator (that would be the effective-rate confusion again).
-      if (typeof t.execution.genMs === 'number') {
-        genOutputTokens += f.outputTokens;
-        genMsSum += t.execution.genMs;
-      }
+
+      addUsageTrace(totalsAcc, t);
 
       if (byBucket) {
         const start = Math.floor(t.timestamp / bucketMs!) * bucketMs!;
-        let row = byBucket.get(start);
-        if (!row) {
-          row = {
-            bucketStartMs: start,
-            requests: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            cachedTokens: 0,
-            latencyMsSum: 0,
-            degraded: 0,
-          };
-          byBucket.set(start, row);
+        let acc = byBucket.get(start);
+        if (!acc) {
+          acc = createUsageAccumulator();
+          byBucket.set(start, acc);
         }
-        row.requests++;
-        row.inputTokens += f.inputTokens;
-        row.outputTokens += f.outputTokens;
-        row.cachedTokens += f.cachedTokens;
-        row.latencyMsSum += t.execution.latencyMs;
-        if (degraded) row.degraded++;
+        addUsageTrace(acc, t);
       }
 
       const keyId = t.apiKey?.id ?? '';
-      let row = byKey.get(keyId);
-      if (!row) {
-        row = {
-          id: keyId,
-          name: t.apiKey?.name ?? 'Anonymous',
-          requests: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          cachedTokens: 0,
-          latencyMsSum: 0,
-          costUsd: 0,
-          unpricedRequests: 0,
-          genOutputTokens: 0,
-          genMsSum: 0,
-        };
-        byKey.set(keyId, row);
+      let keyEntry = byKey.get(keyId);
+      if (!keyEntry) {
+        keyEntry = { name: t.apiKey?.name ?? 'Anonymous', acc: createUsageAccumulator() };
+        byKey.set(keyId, keyEntry);
       }
-      row.requests++;
-      row.inputTokens += f.inputTokens;
-      row.outputTokens += f.outputTokens;
-      row.cachedTokens += f.cachedTokens;
-      row.latencyMsSum += t.execution.latencyMs;
-      if (f.costUsd !== undefined) row.costUsd += f.costUsd;
-      else row.unpricedRequests++;
-      if (typeof t.execution.genMs === 'number') {
-        row.genOutputTokens += f.outputTokens;
-        row.genMsSum += t.execution.genMs;
+      addUsageTrace(keyEntry.acc, t);
+
+      const group = usageGroupOf(t, groupBy);
+      let groupEntry = byGroup.get(group.id);
+      if (!groupEntry) {
+        groupEntry = { id: group.id, name: group.name, acc: createUsageAccumulator() };
+        byGroup.set(group.id, groupEntry);
       }
+      addUsageTrace(groupEntry.acc, t);
     }
 
     const buckets: UsageBucketRow[] | undefined = byBucket
       ? this.fillUsageBuckets(byBucket, bucketMs!, sinceTs, oldestTs)
       : undefined;
 
+    const keys = [...byKey.entries()]
+      .map(([id, entry]) => finalizeUsageRow(entry.acc, id, entry.name))
+      .sort((a, b) => b.inputTokens - a.inputTokens || a.id.localeCompare(b.id));
+
+    const rows = [...byGroup.values()]
+      .map((entry) => finalizeUsageRow(entry.acc, entry.id, entry.name))
+      .sort((a, b) => b.inputTokens - a.inputTokens || a.id.localeCompare(b.id));
+
     return {
-      totals: {
-        requests,
-        inputTokens,
-        outputTokens,
-        cachedTokens,
-        avgLatencyMs: requests > 0 ? Math.round(latencyMsSum / requests) : 0,
-        costUsd: Number(costUsdSum.toFixed(6)),
-        unpricedRequests,
-        genOutputTokens,
-        genMsSum,
-        degradedRequests,
-      },
-      keys: [...byKey.values()].sort((a, b) => b.inputTokens - a.inputTokens),
+      totals: finalizeUsageTotals(totalsAcc),
+      groupBy,
+      rows,
+      keys,
       ...(buckets ? { buckets } : {}),
     };
   }
@@ -850,7 +1012,7 @@ export class TraceTracker {
    * series, capped by the ring's own retention.
    */
   private fillUsageBuckets(
-    byBucket: Map<number, UsageBucketRow>,
+    byBucket: Map<number, UsageAccumulator>,
     bucketMs: number,
     sinceTs: number | undefined,
     oldestTs: number | undefined,
@@ -867,8 +1029,8 @@ export class TraceTracker {
 
     const out: UsageBucketRow[] = [];
     for (let startMs = start; startMs <= nowStart; startMs += bucketMs) {
-      const row = byBucket.get(startMs);
-      out.push(row ?? {
+      const acc = byBucket.get(startMs);
+      out.push(acc ? finalizeUsageBucket(startMs, acc) : {
         bucketStartMs: startMs,
         requests: 0,
         inputTokens: 0,

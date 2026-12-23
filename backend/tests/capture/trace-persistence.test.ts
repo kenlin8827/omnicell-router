@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
-import { TraceTracker, type ExecutionTrace } from '../../src/trace/tracker.js';
+import { TraceTracker, USAGE_ANONYMOUS_FILTER, type ExecutionTrace, type UsageGroupBy } from '../../src/trace/tracker.js';
 
 let seq = 0;
 const mkTrace = (over: { sessionId: string; timestamp: number } & Partial<ExecutionTrace>): ExecutionTrace => ({
@@ -364,6 +364,170 @@ describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggreg
     assert.equal(agg.ttftP95Ms, undefined);
     assert.equal(agg.genMsSum, 0);
     assert.equal(agg.genOutputTokens, 0);
+  });
+
+  it('aggregates every dimension, filters before totals, and keeps unknown buckets', () => {
+    const tracker = new TraceTracker(500);
+    const now = Date.now();
+    tracker.record(
+      mkTrace({
+        sessionId: 's1',
+        timestamp: now - 400,
+        apiKey: { id: 'k1', name: 'App One' },
+        request: {
+          model: 'auto',
+          userPromptSummary: 'hello',
+          messageCount: 1,
+          hasSystemPrompt: false,
+          hasToolsOrSchema: false,
+          inboundWire: 'anthropic-messages',
+          clientHeaders: { clientHint: 'claude-code/1.0' },
+        },
+        routing: {
+          decisionSource: 'default',
+          targetTier: 'pro',
+          confidence: 0.5,
+          reason: 'test',
+          sessionRatchetApplied: false,
+        },
+        execution: {
+          modelUsed: 'anthropic/claude-sonnet',
+          provider: 'anthropic',
+          tierUsed: 'pro',
+          actualEffort: 'medium',
+          requestedEffort: 'high',
+          egress: 'direct',
+          latencyMs: 20,
+          fallbackOccurred: true,
+        },
+        finops: { inputTokens: 100, outputTokens: 10, cachedTokens: 40, costUsd: 0.002 },
+      })
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 's2',
+        timestamp: now - 200,
+        apiKey: { id: 'k1', name: 'App One' },
+        request: {
+          model: 'auto',
+          userPromptSummary: 'hello',
+          messageCount: 1,
+          hasSystemPrompt: false,
+          hasToolsOrSchema: false,
+          inboundWire: 'openai-chat',
+          clientHeaders: { userAgent: 'opencode/1.2.3' },
+        },
+        routing: {
+          decisionSource: 'default',
+          targetTier: 'plus',
+          confidence: 0.5,
+          reason: 'test',
+          sessionRatchetApplied: false,
+        },
+        execution: {
+          modelUsed: 'anthropic/claude-sonnet',
+          provider: 'anthropic',
+          tierUsed: 'plus',
+          actualEffort: 'low',
+          requestedEffort: 'low',
+          egress: 'proxy',
+          latencyMs: 30,
+          fallbackOccurred: false,
+        },
+        finops: { inputTokens: 50, outputTokens: 5, cachedTokens: 0, costUsd: 0.001 },
+      })
+    );
+    // Every optional dimension is absent here: it must land in the unknown
+    // bucket, never disappear and never be inferred as a concrete value
+    // (egress in particular must not read as direct).
+    tracker.record(
+      mkTrace({
+        sessionId: 's2',
+        timestamp: now,
+        execution: {
+          modelUsed: 'openai/gpt-5',
+          provider: 'openai',
+          tierUsed: 'lite',
+          latencyMs: 10,
+          fallbackOccurred: false,
+          failoverOccurred: true,
+        },
+        finops: { inputTokens: 25, outputTokens: 2, cachedTokens: 0 },
+      })
+    );
+
+    const byModel = tracker.getUsageStats({ groupBy: 'model' });
+    const claude = byModel.rows.find((r) => r.id === 'anthropic/claude-sonnet');
+    assert.ok(claude);
+    assert.equal(claude.requests, 2);
+    assert.equal(claude.inputTokens, 150);
+    assert.equal(claude.degradedRequests, 1);
+    assert.equal(claude.costUsd, 0.003);
+    const unknownModel = byModel.rows.find((r) => r.id === 'unknown');
+    assert.equal(unknownModel, undefined, 'all three traces name a model');
+
+    assert.equal(tracker.getUsageStats({ groupBy: 'provider' }).rows.find((r) => r.id === 'openai')?.requests, 1);
+    assert.equal(tracker.getUsageStats({ groupBy: 'tier' }).rows.find((r) => r.id === 'pro')?.requests, 1);
+
+    const byEffort = tracker.getUsageStats({ groupBy: 'effort' });
+    assert.equal(byEffort.rows.find((r) => r.id === 'medium')?.requests, 1, 'actualEffort wins over requestedEffort');
+    assert.equal(byEffort.rows.find((r) => r.id === 'low')?.requests, 1);
+    const unknownEffort = byEffort.rows.find((r) => r.id === 'unknown');
+    assert.ok(unknownEffort, 'absent effort must land in the explicit unknown bucket');
+    assert.equal(unknownEffort.requests, 1);
+    assert.equal(unknownEffort.degradedRequests, 1);
+
+    const byWire = tracker.getUsageStats({ groupBy: 'wire' });
+    assert.equal(byWire.rows.find((r) => r.id === 'anthropic-messages')?.requests, 1);
+    assert.equal(byWire.rows.find((r) => r.id === 'openai-chat')?.requests, 1);
+    assert.equal(byWire.rows.find((r) => r.id === 'unknown')?.requests, 1);
+
+    const byClient = tracker.getUsageStats({ groupBy: 'client' });
+    assert.equal(byClient.rows.find((r) => r.id === 'claude-code')?.requests, 1, 'hint wins over UA');
+    assert.equal(byClient.rows.find((r) => r.id === 'opencode')?.requests, 1);
+    assert.equal(byClient.rows.find((r) => r.id === 'unknown')?.requests, 1);
+
+    const byEgress = tracker.getUsageStats({ groupBy: 'egress' });
+    assert.equal(byEgress.rows.find((r) => r.id === 'direct')?.requests, 1);
+    assert.equal(byEgress.rows.find((r) => r.id === 'proxy')?.requests, 1);
+    assert.equal(byEgress.rows.find((r) => r.id === 'unknown')?.requests, 1, 'absent egress is unknown, never direct');
+
+    // Filters narrow totals, rows and buckets before any aggregation.
+    const providerScoped = tracker.getUsageStats({
+      groupBy: 'model',
+      filters: { provider: 'anthropic' },
+      bucketMs: 60_000,
+    });
+    assert.equal(providerScoped.totals.requests, 2);
+    assert.equal(providerScoped.rows.length, 1);
+    assert.equal(providerScoped.rows[0].id, 'anthropic/claude-sonnet');
+    assert.equal(providerScoped.totals.degradedRequests, 1);
+
+    const sessionScoped = tracker.getUsageStats({ filters: { session: 's2' } });
+    assert.equal(sessionScoped.totals.requests, 2);
+    assert.equal(sessionScoped.totals.degradedRequests, 1);
+
+    const anonymousScoped = tracker.getUsageStats({ filters: { key: USAGE_ANONYMOUS_FILTER } });
+    assert.equal(anonymousScoped.totals.requests, 1);
+    assert.equal(anonymousScoped.rows[0].id, '');
+
+    const combined = tracker.getUsageStats({
+      groupBy: 'model',
+      filters: { provider: 'anthropic', model: 'anthropic/claude-sonnet', wire: 'openai-chat' },
+    });
+    assert.equal(combined.totals.requests, 1);
+
+    // Every grouping axis reconciles with the totals over the same population.
+    for (const groupBy of ['key', 'model', 'provider', 'tier', 'effort', 'wire', 'client', 'egress'] as UsageGroupBy[]) {
+      const stats = tracker.getUsageStats({ groupBy });
+      const sum = (pick: (r: (typeof stats.rows)[number]) => number) => stats.rows.reduce((s, r) => s + pick(r), 0);
+      assert.equal(sum((r) => r.requests), stats.totals.requests, groupBy + ' requests');
+      assert.equal(sum((r) => r.inputTokens), stats.totals.inputTokens, groupBy + ' input');
+      assert.equal(sum((r) => r.outputTokens), stats.totals.outputTokens, groupBy + ' output');
+      assert.equal(sum((r) => r.cachedTokens), stats.totals.cachedTokens, groupBy + ' cached');
+      assert.equal(sum((r) => r.degradedRequests), stats.totals.degradedRequests, groupBy + ' degraded');
+      assert.ok(Math.abs(sum((r) => r.costUsd) - stats.totals.costUsd) < 1e-5, groupBy + ' cost');
+    }
   });
 
   it('builds a zero-filled oldest-first bucket series and counts degraded requests', () => {
