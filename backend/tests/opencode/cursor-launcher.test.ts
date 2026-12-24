@@ -153,6 +153,7 @@ function quotedBinary(binary: string): RegExp {
 function assertLaunchShape(line: string, platform: NodeJS.Platform, binary: string): void {
   assert.match(line, quotedBinary(binary), `the binary must be quoted on the launch line: ${line}`);
   assert.match(line, /--proxy-server=http:\/\/127\.0\.0\.1:4555(?!\d)/, `the gateway must be the Chromium proxy: ${line}`);
+  assert.match(line, /--proxy-bypass-list="<-loopback>"/, `Chromium must bypass loopback: ${line}`);
   assert.match(line, platform === 'win32' ? / %\*$/ : / "\$@"(?: |$)/, `the forwarding suffix must end the launch line: ${line}`);
 }
 
@@ -315,6 +316,43 @@ d?.('Cursor adapter status', () => {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('flags a launcher whose embedded proxy port no longer matches the live ingress proxy', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-cursor-stale-port-'));
+    const binary = path.join(home, 'Cursor');
+    fs.writeFileSync(binary, '');
+    const previousBin = process.env.CURSOR_BIN;
+    process.env.CURSOR_BIN = binary;
+    try {
+      const { CursorProxyClientAdapter, buildCursorLaunchers, launcherPath, launcherPort } = src!;
+      const file = launcherPath(home);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const script = buildCursorLaunchers({
+        platform: process.platform,
+        binary,
+        port: 4555,
+      }).main;
+      fs.writeFileSync(file, script);
+      assert.equal(launcherPort(file), 4555);
+
+      const host = {
+        ...testAdapterHost(),
+        ocrHome: () => home,
+        ingressProxy: () => ({ url: 'http://127.0.0.1:4666', port: 4666, caPath: path.join(home, 'ca.pem') }),
+        ingressProxyStatus: () => ({ running: true, port: 4666 }),
+        caTrust: async () => ({ trusted: true as const }),
+        probeVersion: async () => '3.32.0',
+      };
+      const status = await new CursorProxyClientAdapter(host).getStatus();
+      assert.equal(status.exists, true);
+      assert.equal(status.hooked, false);
+      assert.match(status.details, /4555.*4666/);
+    } finally {
+      if (previousBin === undefined) delete process.env.CURSOR_BIN;
+      else process.env.CURSOR_BIN = previousBin;
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
