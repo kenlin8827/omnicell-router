@@ -491,3 +491,321 @@ export async function openFinOpsStore(dir: string): Promise<FinOpsStore | null> 
     },
   };
 }
+
+/**
+ * One hourly rollup delta/row keyed by `(hourTs, apiKeyId, model, provider,
+ * tier, effort, wire, clientId, egress)`. All dimension ids are non-null
+ * normalized strings (`''` for anonymous API key, `'unknown'` for absent
+ * dimensions), matching `TraceTracker`'s live grouping vocabulary.
+ */
+export interface UsageRollupRow {
+  hourTs: number;
+  apiKeyId: string;
+  apiKeyName: string;
+  model: string;
+  provider: string;
+  tier: string;
+  effort: string;
+  wire: string;
+  clientId: string;
+  clientName: string;
+  egress: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  costUsd: number;
+  unpricedRequests: number;
+  latencyMsSum: number;
+  genOutputTokens: number;
+  genMsSum: number;
+  degradedRequests: number;
+}
+
+/**
+ * Durable hourly usage rollup store on the shared `<dir>/traces.db` file with
+ * its own independent `bun:sqlite` handle (same fault-isolation contract as
+ * `openFinOpsStore`: only `CREATE TABLE IF NOT EXISTS`, never touches
+ * `PRAGMA user_version`, and every write fails open so observability never
+ * interrupts the inference hot path).
+ *
+ * Keeps compact hourly aggregates for up to a year so the calendar heatmap and
+ * historical stacked timelines survive both the in-memory ring eviction and
+ * the 30-day per-request trace sweep.
+ */
+export interface UsageRollupStore {
+  /** Accumulate one request's metrics into its UTC-hour bucket. */
+  record(delta: UsageRollupRow): void;
+  /**
+   * Query hourly rollup rows in `[sinceHourTs, untilHourTs)` (either bound
+   * optional; inclusive lower bound, exclusive upper bound).
+   */
+  queryRange(sinceHourTs?: number, untilHourTs?: number): UsageRollupRow[];
+  /** Drop hourly buckets older than `retentionMs`. */
+  sweep(retentionMs: number): void;
+  /** Clear every rollup row (used by tests / explicit operator reset). */
+  clearAll(): void;
+  close(): void;
+}
+
+const ROLLUP_UPSERT_SQL = `
+  INSERT INTO usage_hourly_rollup (
+    hour_ts, api_key_id, api_key_name, model, provider, tier, effort, wire,
+    client_id, client_name, egress,
+    requests, input_tokens, output_tokens, cached_tokens, cost_usd,
+    unpriced_requests, latency_ms_sum, gen_output_tokens, gen_ms_sum, degraded_requests
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  ON CONFLICT(hour_ts, api_key_id, model, provider, tier, effort, wire, client_id, egress)
+  DO UPDATE SET
+    api_key_name = CASE WHEN excluded.api_key_name <> '' THEN excluded.api_key_name ELSE usage_hourly_rollup.api_key_name END,
+    client_name = CASE WHEN excluded.client_name <> '' THEN excluded.client_name ELSE usage_hourly_rollup.client_name END,
+    requests = usage_hourly_rollup.requests + excluded.requests,
+    input_tokens = usage_hourly_rollup.input_tokens + excluded.input_tokens,
+    output_tokens = usage_hourly_rollup.output_tokens + excluded.output_tokens,
+    cached_tokens = usage_hourly_rollup.cached_tokens + excluded.cached_tokens,
+    cost_usd = usage_hourly_rollup.cost_usd + excluded.cost_usd,
+    unpriced_requests = usage_hourly_rollup.unpriced_requests + excluded.unpriced_requests,
+    latency_ms_sum = usage_hourly_rollup.latency_ms_sum + excluded.latency_ms_sum,
+    gen_output_tokens = usage_hourly_rollup.gen_output_tokens + excluded.gen_output_tokens,
+    gen_ms_sum = usage_hourly_rollup.gen_ms_sum + excluded.gen_ms_sum,
+    degraded_requests = usage_hourly_rollup.degraded_requests + excluded.degraded_requests
+`;
+
+function rollupRowParams(d: UsageRollupRow): (string | number)[] {
+  return [
+    d.hourTs,
+    d.apiKeyId,
+    d.apiKeyName,
+    d.model,
+    d.provider,
+    d.tier,
+    d.effort,
+    d.wire,
+    d.clientId,
+    d.clientName,
+    d.egress,
+    d.requests,
+    d.inputTokens,
+    d.outputTokens,
+    d.cachedTokens,
+    d.costUsd,
+    d.unpricedRequests,
+    d.latencyMsSum,
+    d.genOutputTokens,
+    d.genMsSum,
+    d.degradedRequests,
+  ];
+}
+
+async function tryOpenUsageRollupStore(
+  dir: string,
+  extractDelta: (trace: ExecutionTrace) => UsageRollupRow,
+): Promise<UsageRollupStore | null> {
+  let Database: typeof import('bun:sqlite').Database;
+  try {
+    ({ Database } = await import('bun:sqlite'));
+  } catch {
+    return null; // non-bun runtime — memory-only fallback
+  }
+
+  let db: import('bun:sqlite').Database;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    db = new Database(path.join(dir, 'traces.db'), { create: true });
+    db.run('PRAGMA journal_mode = WAL;');
+    db.run('PRAGMA busy_timeout = 5000;');
+    db.run('PRAGMA synchronous = NORMAL;');
+    db.run(`CREATE TABLE IF NOT EXISTS usage_hourly_rollup (
+      hour_ts INTEGER NOT NULL,
+      api_key_id TEXT NOT NULL,
+      api_key_name TEXT NOT NULL,
+      model TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      tier TEXT NOT NULL,
+      effort TEXT NOT NULL,
+      wire TEXT NOT NULL,
+      client_id TEXT NOT NULL,
+      client_name TEXT NOT NULL,
+      egress TEXT NOT NULL,
+      requests INTEGER NOT NULL DEFAULT 0,
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_tokens INTEGER NOT NULL DEFAULT 0,
+      cost_usd REAL NOT NULL DEFAULT 0,
+      unpriced_requests INTEGER NOT NULL DEFAULT 0,
+      latency_ms_sum REAL NOT NULL DEFAULT 0,
+      gen_output_tokens INTEGER NOT NULL DEFAULT 0,
+      gen_ms_sum REAL NOT NULL DEFAULT 0,
+      degraded_requests INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (hour_ts, api_key_id, model, provider, tier, effort, wire, client_id, egress)
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS idx_usage_rollup_hour ON usage_hourly_rollup(hour_ts)');
+    db.run(`CREATE TABLE IF NOT EXISTS usage_rollup_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    )`);
+
+    // One-shot backfill from existing `traces` rows on first upgrade so users
+    // immediately see their persisted trace history in the heatmap & timeline.
+    const backfilled = db
+      .query("SELECT value FROM usage_rollup_meta WHERE key = 'backfilled_v1'")
+      .get() as { value?: string } | null;
+    if (!backfilled) {
+      const hasTracesTable = db
+        .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'traces'")
+        .get() as { name?: string } | null;
+      const upsert = db.query(ROLLUP_UPSERT_SQL);
+      db.transaction(() => {
+        if (hasTracesTable) {
+          const rows = db.query('SELECT data FROM traces ORDER BY ts ASC').all() as { data: string }[];
+          for (const r of rows) {
+            try {
+              const trace = normalizeReplayedTrace(JSON.parse(r.data));
+              if (!trace) continue;
+              upsert.run(rollupRowParams(extractDelta(trace)));
+            } catch {
+              // skip corrupted trace payload
+            }
+          }
+        }
+        db.query('INSERT OR REPLACE INTO usage_rollup_meta (key, value) VALUES (?, ?)').run([
+          'backfilled_v1',
+          String(Date.now()),
+        ]);
+      })();
+    }
+  } catch (err) {
+    console.warn('[trace] usage rollup store open failed:', err);
+    return null;
+  }
+
+  let writeWarned = false;
+  const upsertStmt = db.query(ROLLUP_UPSERT_SQL);
+
+  return {
+    record(delta) {
+      try {
+        upsertStmt.run(rollupRowParams(delta));
+      } catch (err) {
+        if (!writeWarned) {
+          writeWarned = true;
+          console.warn('[trace] usage rollup write failed:', err);
+        }
+      }
+    },
+
+    queryRange(sinceHourTs, untilHourTs) {
+      try {
+        const clauses: string[] = [];
+        const params: number[] = [];
+        if (typeof sinceHourTs === 'number' && Number.isFinite(sinceHourTs)) {
+          clauses.push('hour_ts >= ?');
+          params.push(Math.floor(sinceHourTs));
+        }
+        if (typeof untilHourTs === 'number' && Number.isFinite(untilHourTs)) {
+          clauses.push('hour_ts < ?');
+          params.push(Math.floor(untilHourTs));
+        }
+        const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+        const rows = db
+          .query(
+            `SELECT
+              hour_ts, api_key_id, api_key_name, model, provider, tier, effort, wire,
+              client_id, client_name, egress,
+              requests, input_tokens, output_tokens, cached_tokens, cost_usd,
+              unpriced_requests, latency_ms_sum, gen_output_tokens, gen_ms_sum, degraded_requests
+             FROM usage_hourly_rollup
+             ${where}
+             ORDER BY hour_ts ASC`,
+          )
+          .all(params) as Array<{
+            hour_ts: number;
+            api_key_id: string;
+            api_key_name: string;
+            model: string;
+            provider: string;
+            tier: string;
+            effort: string;
+            wire: string;
+            client_id: string;
+            client_name: string;
+            egress: string;
+            requests: number;
+            input_tokens: number;
+            output_tokens: number;
+            cached_tokens: number;
+            cost_usd: number;
+            unpriced_requests: number;
+            latency_ms_sum: number;
+            gen_output_tokens: number;
+            gen_ms_sum: number;
+            degraded_requests: number;
+          }>;
+        return rows.map((r) => ({
+          hourTs: Number(r.hour_ts) || 0,
+          apiKeyId: r.api_key_id,
+          apiKeyName: r.api_key_name,
+          model: r.model,
+          provider: r.provider,
+          tier: r.tier,
+          effort: r.effort,
+          wire: r.wire,
+          clientId: r.client_id,
+          clientName: r.client_name,
+          egress: r.egress,
+          requests: Number(r.requests) || 0,
+          inputTokens: Number(r.input_tokens) || 0,
+          outputTokens: Number(r.output_tokens) || 0,
+          cachedTokens: Number(r.cached_tokens) || 0,
+          costUsd: Number(r.cost_usd) || 0,
+          unpricedRequests: Number(r.unpriced_requests) || 0,
+          latencyMsSum: Number(r.latency_ms_sum) || 0,
+          genOutputTokens: Number(r.gen_output_tokens) || 0,
+          genMsSum: Number(r.gen_ms_sum) || 0,
+          degradedRequests: Number(r.degraded_requests) || 0,
+        }));
+      } catch {
+        return [];
+      }
+    },
+
+    sweep(retentionMs) {
+      try {
+        const cutoff = Math.floor((Date.now() - retentionMs) / 3_600_000) * 3_600_000;
+        db.query('DELETE FROM usage_hourly_rollup WHERE hour_ts < ?').run([cutoff]);
+      } catch {
+        // ignore
+      }
+    },
+
+    clearAll() {
+      try {
+        db.query('DELETE FROM usage_hourly_rollup').run();
+      } catch {
+        // ignore
+      }
+    },
+
+    close() {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    },
+  };
+}
+
+/**
+ * Open the durable hourly usage rollup store, retrying once across hot-restart
+ * lock contention (matches `openTraceStore`).
+ */
+export async function openUsageRollupStore(
+  dir: string,
+  extractDelta: (trace: ExecutionTrace) => UsageRollupRow,
+): Promise<UsageRollupStore | null> {
+  const first = await tryOpenUsageRollupStore(dir, extractDelta);
+  if (first) return first;
+  await delay(1000);
+  return tryOpenUsageRollupStore(dir, extractDelta);
+}

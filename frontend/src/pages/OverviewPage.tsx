@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { useOutletContext, Link } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useOutletContext, Link, useNavigate } from 'react-router-dom';
 import {
   Activity,
   Zap,
@@ -9,21 +9,21 @@ import {
   Terminal,
   DatabaseZap,
   LifeBuoy,
+  BarChart3,
+  ArrowUpRight,
+  RefreshCw,
+  FolderCog,
 } from 'lucide-react';
-import { api, type ClientStatus, type GatewayStatusResponse, type UsageStatsResponse, type UsageBucketRow } from '../lib/api';
-import { decodeRate, formatRate, fmtLatency } from '../lib/format';
+import { api, type ClientStatus, type GatewayStatusResponse, type UsageStatsResponse, type UsageBucketRow, type UsageGroupBy } from '../lib/api';
+import { decodeRate, formatRate, fmtLatency, formatCompactTokens } from '../lib/format';
 import { BrandIcon } from '../components/BrandIcons';
-import { Combobox } from '../components/Combobox';
 import { StarReminder } from '../components/StarReminder';
 import { Sparkline } from '../components/Sparkline';
 import { SegmentedBar, type Segment } from '../components/SegmentedBar';
+import { UsageStackedBarChart } from '../components/UsageStackedBarChart';
 import { useI18n } from '../i18n/I18nContext';
 
-import { FONT_MONO } from '../lib/fonts';
 const REFRESH_INTERVAL_MS = 10_000;
-/** Roster body cap: about six client rows, then the card scrolls internally
- *  instead of stretching the page. */
-const CLIENTS_CARD_BODY_MAX_HEIGHT = 424;
 
 // Time-range presets for the Overview's usage cards. '0' = the backend's
 // default whole-trace-ring window (no `since` param sent). Users scan the
@@ -35,12 +35,18 @@ const RANGE_OPTIONS: { value: string; labelKey: string; hours: number }[] = [
   { value: '168', labelKey: 'overview.range.7d', hours: 168 },
 ];
 
-/** Sparkline resolution: ~12 points over the window (stat-tile contract's
- *  12-point trend). Derived from the range so the bucket width always spans
- *  the full picker window. */
-const SPARK_POINTS = 12;
-const bucketMsFor = (hours: number): number =>
-  Math.max(60_000, Math.floor((hours * 3_600_000) / SPARK_POINTS));
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const OVERVIEW_TIMELINE_DIMS: { value: UsageGroupBy; labelKey: string }[] = [
+  { value: 'model', labelKey: 'usage.dimModel' },
+  { value: 'provider', labelKey: 'usage.dimProvider' },
+  { value: 'client', labelKey: 'usage.dimClient' },
+];
+
+/** Bucket width for the overview's trend & stacked timeline: hourly for short
+ *  windows (5h / 24h) and daily for 7d, aligned to hour/local-day boundaries so
+ *  bars line up cleanly with `/usage`. */
+const bucketMsFor = (hours: number): number => (hours >= 168 ? DAY_MS : HOUR_MS);
 
 /** Token-mix palette: the console's accent tokens in the validated order
  *  (teal → amber → violet passes the CVD adjacency gates on both themes;
@@ -54,9 +60,15 @@ const tokenMixColor = {
 } as const;
 
 export const OverviewPage: React.FC = () => {
-  const { status, statusError } = useOutletContext<{ status: GatewayStatusResponse | null; statusError: boolean }>();
+  const { status, statusError, refreshStatus } = useOutletContext<{
+    status: GatewayStatusResponse | null;
+    statusError: boolean;
+    refreshStatus?: () => Promise<void>;
+  }>();
   const { t } = useI18n();
+  const navigate = useNavigate();
   const metrics = status?.metrics;
+  const tzOffsetMin = useMemo(() => new Date().getTimezoneOffset(), []);
   // Roster lives on its own endpoint now (GET /api/admin/clients) — the
   // 3s-polled status no longer carries it. Loaded once per mount; the card
   // is a directory view, not a live monitor.
@@ -75,19 +87,50 @@ export const OverviewPage: React.FC = () => {
   // not dollars. Until the first window fetch completes we fall back to the
   // cumulative FinOps token counters so the cards never look empty.
   const [rangeHours, setRangeHours] = useState<string>('24');
+  const [timelineDim, setTimelineDim] = useState<UsageGroupBy>('model');
   const [usage, setUsage] = useState<UsageStatsResponse | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const reqSeqRef = useRef(0);
 
   const loadWindow = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     const hours = Number(rangeHours);
-    const sinceMs = hours > 0 ? Date.now() - hours * 3_600_000 : undefined;
-    try {
-      // Same fetch carries totals and the ~12-bucket trend series; both the
-      // sparklines and the rate cards read one response.
-      setUsage(await api.getUsageStats(sinceMs, hours > 0 ? bucketMsFor(hours) : undefined));
-    } catch (err) {
-      console.error('[Overview] usage refresh failed:', err);
+    const bucketMs = bucketMsFor(hours);
+    const now = Date.now();
+    let sinceMs: number | undefined;
+    let untilMs: number | undefined;
+    if (hours >= 168) {
+      const todayStart = new Date(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate()).getTime();
+      sinceMs = todayStart - 6 * DAY_MS;
+      untilMs = todayStart + DAY_MS;
+    } else if (hours > 0) {
+      const nextHour = Math.floor(now / HOUR_MS) * HOUR_MS + HOUR_MS;
+      sinceMs = nextHour - hours * HOUR_MS;
+      untilMs = nextHour;
     }
-  }, [rangeHours]);
+    try {
+      // One fetch drives the KPI cards, sparklines, and the stacked timeline.
+      const next = await api.getUsageStats(sinceMs, bucketMs, {
+        untilMs,
+        seriesBy: timelineDim,
+        tzOffsetMin,
+      });
+      if (seq === reqSeqRef.current) setUsage(next);
+    } catch (err) {
+      if (seq === reqSeqRef.current) {
+        console.error('[Overview] usage refresh failed:', err);
+      }
+    }
+  }, [rangeHours, timelineDim, tzOffsetMin]);
+
+  const handleManualRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await Promise.all([loadWindow(), refreshStatus?.()]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [loadWindow, refreshStatus]);
 
   useEffect(() => {
     loadWindow();
@@ -130,6 +173,20 @@ export const OverviewPage: React.FC = () => {
   const sparkRequests = buckets.map(b => b.requests);
   const sparkIn = buckets.map(b => b.inputTokens);
   const sparkOut = buckets.map(b => b.outputTokens);
+  const activeBucketMs = bucketMsFor(Number(rangeHours));
+  const timelineTotalTokens = inputTokens + outputTokens;
+  const timelineAvgTokens = buckets.length > 0 ? timelineTotalTokens / buckets.length : 0;
+
+  const handleTimelineBarClick = (bucket: UsageBucketRow) => {
+    const d = new Date(bucket.bucketStartMs);
+    const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const dimParam = timelineDim === 'model' ? '' : `&groupBy=${encodeURIComponent(timelineDim)}`;
+    if (activeBucketMs >= DAY_MS) {
+      navigate(`/usage?day=${encodeURIComponent(ymd)}${dimParam}`);
+    } else {
+      navigate(`/usage?day=${encodeURIComponent(ymd)}&bucket=${bucket.bucketStartMs}${dimParam}`);
+    }
+  };
 
   // Token mix: where the window's tokens went — cache reads are a subset of
   // input, so the honest split is uncached-input / cache-read / output, each
@@ -146,15 +203,45 @@ export const OverviewPage: React.FC = () => {
   // backend registry order holds within each group. Proxy-access rows are the
   // same roster (`hookKind !== 'config'`) the Clients page's proxy tab shows.
   const roster = [...clients].sort((a, b) => Number(b.hooked) - Number(a.hooked));
+  const hookedCount = roster.reduce((n, c) => n + (c.hooked ? 1 : 0), 0);
+  const totalBreakers = status?.circuitBreakers?.total || 0;
+  const trippedBreakers = status?.circuitBreakers?.tripped || 0;
+
+  // Semantic tones and normalized meter percentages for the secondary health row.
+  // Mean latency and rates are mathematically undefined when the window has no
+  // requests, so all three show a muted empty state instead of a fabricated 0ms.
+  const hasLatencyData = requests > 0;
+  const latencyTone = !hasLatencyData
+    ? 'var(--text-dim)'
+    : latency >= 3000
+      ? 'var(--accent-rose)'
+      : latency >= 1000
+        ? 'var(--accent-amber)'
+        : 'var(--accent)';
+  // Logarithmic fill across [10ms, 10s] so both sub-second and multi-second latencies remain readable.
+  const latencyMeterPct = hasLatencyData
+    ? Math.min(100, Math.max(8, ((Math.log10(Math.max(10, latency)) - 1) / 3) * 100))
+    : 0;
+  const cacheTone = cacheRatePct !== null ? 'var(--accent-emerald)' : 'var(--text-dim)';
+  const cacheMeterPct = cacheRatePct !== null ? Math.min(100, Math.max(0, cacheRatePct)) : 0;
+  const degradedTone =
+    degradedPct === null
+      ? 'var(--text-dim)'
+      : degradedPct === 0
+        ? 'var(--accent-emerald)'
+        : degradedPct >= 10
+          ? 'var(--accent-rose)'
+          : 'var(--accent-amber)';
+  const degradedMeterPct = degradedPct !== null && degradedPct > 0 ? Math.min(100, Math.max(4, degradedPct)) : 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+    <div className="overview-page">
       {/* Gateway unreachable banner */}
       {statusError && !status && (
         <div
           style={{
             padding: '10px 16px',
-            borderRadius: '8px',
+            borderRadius: '10px',
             border: '1px solid var(--accent-rose)',
             background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)',
             color: 'var(--accent-rose)',
@@ -165,251 +252,463 @@ export const OverviewPage: React.FC = () => {
         </div>
       )}
 
-      <section className="page-intro">
-        <div className="page-intro-copy">
+      {/* Refined topbar: title + live gateway pills on the left, segmented range selector + refresh on the right. */}
+      <section className="overview-topbar">
+        <div className="overview-title-block">
           <h1>{t('nav.overview')}</h1>
+          <div className="overview-meta-strip">
+            {status && (
+              <Link
+                to="/environments"
+                className="overview-meta-pill is-mono"
+                title={status.env?.configPath}
+              >
+                <FolderCog size={12} style={{ color: 'var(--accent)' }} />
+                <span>{status.env?.name ?? 'default'}</span>
+                <strong>:{status.port}</strong>
+              </Link>
+            )}
+            {clients.length > 0 && (
+              <Link to="/clients/config" className="overview-meta-pill">
+                <Terminal size={12} style={{ color: hookedCount > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)' }} />
+                <span>{t('nav.clients')}</span>
+                <strong>{hookedCount}/{clients.length}</strong>
+              </Link>
+            )}
+            {totalBreakers > 0 && (
+              <Link
+                to="/guardrails"
+                className={`overview-meta-pill${trippedBreakers > 0 ? ' is-alert' : ''}`}
+                title={`${t('overview.totalBreakers')}: ${totalBreakers} · ${t('overview.openBreakers')}: ${trippedBreakers}`}
+              >
+                <ShieldCheck size={12} style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--accent-emerald)' }} />
+                <span>{t('nav.guardrails')}</span>
+                <strong>{trippedBreakers}/{totalBreakers}</strong>
+              </Link>
+            )}
+          </div>
         </div>
-        <div className="page-intro-actions">
-          <span className="page-control-label">{t('overview.rangeLabel')}</span>
-          <Combobox
-            value={rangeHours}
-            onChange={setRangeHours}
-            options={RANGE_OPTIONS.map(o => ({ value: o.value, label: t(o.labelKey) }))}
-            style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', width: '128px' }}
-          />
+        <div className="overview-controls">
+          <div className="overview-range-switch" role="group" aria-label={t('overview.rangeLabel')}>
+            {RANGE_OPTIONS.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                aria-pressed={rangeHours === o.value}
+                onClick={() => setRangeHours(o.value)}
+              >
+                {t(o.labelKey)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="app-icon-button overview-refresh-btn"
+            onClick={() => void handleManualRefresh()}
+            title={t('common.refresh')}
+            aria-label={t('common.refresh')}
+          >
+            <RefreshCw size={14} className={refreshing ? 'is-spinning' : undefined} />
+          </button>
         </div>
       </section>
+
       {/* One-shot GitHub star nudge: self-gated on lifetime traffic and a
           localStorage dismissal flag (see the component header). */}
       <StarReminder requestCount={metrics?.totalRequests ?? 0} />
-      <div className="metric-grid metric-grid--6">
-        <div className="card metric-card">
-          <div className="metric-card-top">
-            <span>{t('overview.requests')}</span>
-            <span className="metric-icon"><Activity size={16} /></span>
+
+      {/* Primary throughput trio: distinct semantic tones + smooth area sparklines. */}
+      <div className="overview-kpi-primary">
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
+          <div className="overview-kpi-head">
+            <span className="overview-kpi-label">{t('overview.requests')}</span>
+            <span className="overview-kpi-icon"><Activity size={16} /></span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 10 }}>
-            <div className="metric-value">{requests.toLocaleString()}</div>
+          <div className="overview-kpi-main">
+            <div className="overview-kpi-value" title={requests.toLocaleString()}>
+              {requests.toLocaleString()}
+            </div>
             {buckets.length > 0 && (
-              <Sparkline
-                values={sparkRequests}
-                color="var(--text-dim)"
-                dotColor="var(--accent)"
-                ariaLabel={t('overview.trendAria', { metric: t('overview.requests') })}
-              />
+              <div className="overview-kpi-spark">
+                <Sparkline
+                  values={sparkRequests}
+                  width={124}
+                  height={42}
+                  color="var(--accent)"
+                  dotColor="var(--accent)"
+                  fill
+                  smooth
+                  ariaLabel={t('overview.trendAria', { metric: t('overview.requests') })}
+                />
+              </div>
             )}
           </div>
-          <div className="metric-sub">{t('overview.requestsSub', { fallbacks: (metrics?.fallbackCount ?? 0).toLocaleString() })}</div>
-        </div>
-        <div className="card metric-card">
-          <div className="metric-card-top">
-            <span>{t('overview.tokensIn')}</span>
-            <span className="metric-icon"><Cpu size={16} /></span>
+          <div className="overview-kpi-foot">
+            <span className="overview-kpi-foot-text">
+              {t('overview.requestsSub', { fallbacks: (metrics?.fallbackCount ?? 0).toLocaleString() })}
+            </span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 10 }}>
-            <div className="metric-value">{inputTokens.toLocaleString()}</div>
+        </div>
+
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-blue)' } as React.CSSProperties}>
+          <div className="overview-kpi-head">
+            <span className="overview-kpi-label">{t('overview.tokensIn')}</span>
+            <span className="overview-kpi-icon"><Cpu size={16} /></span>
+          </div>
+          <div className="overview-kpi-main">
+            <div className="overview-kpi-value" title={inputTokens.toLocaleString()}>
+              {inputTokens.toLocaleString()}
+            </div>
             {buckets.length > 0 && (
-              <Sparkline
-                values={sparkIn}
-                color="var(--text-dim)"
-                dotColor="var(--accent)"
-                ariaLabel={t('overview.trendAria', { metric: t('overview.tokensIn') })}
-              />
+              <div className="overview-kpi-spark">
+                <Sparkline
+                  values={sparkIn}
+                  width={124}
+                  height={42}
+                  color="var(--accent-blue)"
+                  dotColor="var(--accent-blue)"
+                  fill
+                  smooth
+                  ariaLabel={t('overview.trendAria', { metric: t('overview.tokensIn') })}
+                />
+              </div>
             )}
           </div>
-          <div className="metric-sub">
-            {t('overview.tokensInSub', { cached: cachedTokens.toLocaleString() })}
-            {inputTokens > 0 && ` · ${t('sessions.cacheHitRate', { pct: ((cachedTokens / inputTokens) * 100).toFixed(1) })}`}
-          </div>
-        </div>
-        <div className="card metric-card">
-          <div className="metric-card-top">
-            <span>{t('overview.tokensOut')}</span>
-            <span className="metric-icon"><Zap size={16} /></span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 10 }}>
-            <div className="metric-value">{outputTokens.toLocaleString()}</div>
-            {buckets.length > 0 && (
-              <Sparkline
-                values={sparkOut}
-                color="var(--text-dim)"
-                dotColor="var(--accent)"
-                ariaLabel={t('overview.trendAria', { metric: t('overview.tokensOut') })}
-              />
+          <div className="overview-kpi-foot">
+            <span className="overview-kpi-foot-text" title={t('overview.tokensInSub', { cached: cachedTokens.toLocaleString() })}>
+              {t('overview.tokensInSub', { cached: cachedTokens.toLocaleString() })}
+            </span>
+            {inputTokens > 0 && (
+              <span className="overview-kpi-pill">
+                {t('sessions.cacheHitRate', { pct: ((cachedTokens / inputTokens) * 100).toFixed(1) })}
+              </span>
             )}
           </div>
-          <div className="metric-sub" title={t('usage.toksTip')}>
-            {t('overview.tokensOutSub')}{toksRate !== null ? ` ≈ ${formatRate(toksRate)} tok/s` : ''}
+        </div>
+
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-violet)' } as React.CSSProperties}>
+          <div className="overview-kpi-head">
+            <span className="overview-kpi-label">{t('overview.tokensOut')}</span>
+            <span className="overview-kpi-icon"><Zap size={16} /></span>
+          </div>
+          <div className="overview-kpi-main">
+            <div className="overview-kpi-value" title={outputTokens.toLocaleString()}>
+              {outputTokens.toLocaleString()}
+            </div>
+            {buckets.length > 0 && (
+              <div className="overview-kpi-spark">
+                <Sparkline
+                  values={sparkOut}
+                  width={124}
+                  height={42}
+                  color="var(--accent-violet)"
+                  dotColor="var(--accent-violet)"
+                  fill
+                  smooth
+                  ariaLabel={t('overview.trendAria', { metric: t('overview.tokensOut') })}
+                />
+              </div>
+            )}
+          </div>
+          <div className="overview-kpi-foot" title={t('usage.toksTip')}>
+            <span className="overview-kpi-foot-text">{t('overview.tokensOutSub')}</span>
+            {toksRate !== null && (
+              <span className="overview-kpi-pill">≈ {formatRate(toksRate)} tok/s</span>
+            )}
           </div>
         </div>
-        <div className="card metric-card">
-          <div className="metric-card-top"><span>{t('overview.avgLatency')}</span><span className="metric-icon"><Clock size={16} /></span></div>
-          <div className="metric-value" title={`${latency} ms`}>{fmtLatency(latency)}</div>
-          <div className="metric-sub">{t('overview.latencySub')}</div>
-        </div>
-        {/* Rate row — the two ratio figures the screenshot teaches: each is a
-            meter against its own whole, so a value + sub line is the honest
-            form (a meter against "100%" reads as filler). */}
-        <div className="card metric-card">
-          <div className="metric-card-top"><span>{t('overview.cacheRate')}</span><span className="metric-icon"><DatabaseZap size={16} /></span></div>
-          <div className="metric-value">{cacheRatePct !== null ? `${cacheRatePct.toFixed(1)}%` : '—'}</div>
-          <div className="metric-sub">
-            {cacheRatePct !== null
-              ? t('overview.cacheRateSub')
-              : t('overview.noData')}
+      </div>
+
+      {/* Secondary Bento row: three compact health/efficiency meters + Token Mix distribution. */}
+      <div className="overview-kpi-secondary">
+        <div
+          className={`card overview-kpi overview-kpi--compact${!hasLatencyData ? ' is-empty' : ''}`}
+          style={{ '--kpi-tone': latencyTone } as React.CSSProperties}
+        >
+          <div className="overview-kpi-head">
+            <span className="overview-kpi-label">{t('overview.avgLatency')}</span>
+            <span className="overview-kpi-icon"><Clock size={14} /></span>
           </div>
-        </div>
-        <div className="card metric-card">
-          <div className="metric-card-top"><span>{t('overview.degradedRate')}</span><span className="metric-icon"><LifeBuoy size={16} /></span></div>
           <div
-            className="metric-value"
-            style={degradedPct !== null && degradedPct > 0 ? { color: 'var(--accent-amber)' } : undefined}
+            className={`overview-kpi-value${!hasLatencyData ? ' is-empty' : ''}`}
+            title={hasLatencyData ? `${latency} ms` : undefined}
+          >
+            {hasLatencyData ? fmtLatency(latency) : '—'}
+          </div>
+          {hasLatencyData && (
+            <div className="overview-meter" aria-hidden="true">
+              <div className="overview-meter-fill" style={{ width: `${latencyMeterPct}%` }} />
+            </div>
+          )}
+          <div className="overview-kpi-sub" title={hasLatencyData ? t('overview.latencySub') : t('overview.noData')}>
+            {hasLatencyData ? t('overview.latencySub') : t('overview.noData')}
+          </div>
+        </div>
+
+        <div
+          className={`card overview-kpi overview-kpi--compact${cacheRatePct === null ? ' is-empty' : ''}`}
+          style={{ '--kpi-tone': cacheTone } as React.CSSProperties}
+        >
+          <div className="overview-kpi-head">
+            <span className="overview-kpi-label">{t('overview.cacheRate')}</span>
+            <span className="overview-kpi-icon"><DatabaseZap size={14} /></span>
+          </div>
+          <div className={`overview-kpi-value${cacheRatePct === null ? ' is-empty' : ''}`}>
+            {cacheRatePct !== null ? `${cacheRatePct.toFixed(1)}%` : '—'}
+          </div>
+          {cacheRatePct !== null && (
+            <div className="overview-meter" aria-hidden="true">
+              <div className="overview-meter-fill" style={{ width: `${cacheMeterPct}%` }} />
+            </div>
+          )}
+          <div className="overview-kpi-sub" title={cacheRatePct !== null ? t('overview.cacheRateSub') : t('overview.noData')}>
+            {cacheRatePct !== null ? t('overview.cacheRateSub') : t('overview.noData')}
+          </div>
+        </div>
+
+        <div
+          className={`card overview-kpi overview-kpi--compact${degradedPct === null ? ' is-empty' : ''}`}
+          style={{ '--kpi-tone': degradedTone } as React.CSSProperties}
+        >
+          <div className="overview-kpi-head">
+            <span className="overview-kpi-label">{t('overview.degradedRate')}</span>
+            <span className="overview-kpi-icon"><LifeBuoy size={14} /></span>
+          </div>
+          <div
+            className={`overview-kpi-value${degradedPct === null ? ' is-empty' : ''}`}
+            style={degradedPct !== null ? { color: degradedTone } : undefined}
           >
             {degradedPct !== null ? `${degradedPct.toFixed(1)}%` : '—'}
           </div>
-          <div className="metric-sub">
+          {degradedPct !== null && (
+            <div className="overview-meter" aria-hidden="true">
+              <div className="overview-meter-fill" style={{ width: `${degradedMeterPct}%` }} />
+            </div>
+          )}
+          <div
+            className="overview-kpi-sub"
+            title={degradedPct !== null ? t('overview.degradedRateSub', { n: degradedCount.toLocaleString() }) : t('overview.noData')}
+          >
             {degradedPct !== null
               ? t('overview.degradedRateSub', { n: degradedCount.toLocaleString() })
               : t('overview.noData')}
           </div>
         </div>
-      </div>
 
-      {/* Token mix — one thin segmented bar beside its figures (the thin
-          figure spec: the text beside the bar carries the numbers). */}
-      <div className="card" style={{ padding: 20 }}>
-        <div className="card-title" style={{ marginBottom: 2 }}>
-          <span>{t('overview.tokenMixTitle')}</span>
-        </div>
-        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: 12 }}>
-          {t('overview.tokenMixDesc')}
-        </div>
-        {tokenMixTotal > 0 ? (
-          <>
-            <SegmentedBar
-              segments={tokenMixSegments}
-              titleFor={(seg, pct) => t('overview.tokenMixSegmentTip', { label: seg.label, pct: pct.toFixed(1) })}
-            />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 18px', marginTop: 10 }}>
-              {tokenMixSegments.map(seg => (
-                <span key={seg.key} style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>
-                  <span style={{ width: 9, height: 9, borderRadius: 2, background: seg.color, flexShrink: 0 }} />
-                  {seg.label}
-                  <span style={{ color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-                    {tokenMixTotal > 0 ? `${((seg.value / tokenMixTotal) * 100).toFixed(1)}%` : '—'}
-                  </span>
-                </span>
-              ))}
+        <div className={`card overview-kpi overview-kpi--compact overview-token-mix${tokenMixTotal === 0 ? ' is-empty' : ''}`}>
+          <div className="overview-token-mix-head">
+            <div className="overview-token-mix-title">
+              <strong>{t('overview.tokenMixTitle')}</strong>
+              <span>{t('overview.tokenMixDesc')}</span>
             </div>
-          </>
-        ) : (
-          <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>{t('overview.tokenMixEmpty')}</div>
-        )}
-      </div>
-
-      {/* Two Column Section: Client Interception & Circuit Breakers */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px' }}>
-        {/* Clients Hub Card */}
-        <div className="card">
-          <div className="card-header">
-            <div className="card-title">
-              <Terminal size={16} />
-              <span>{t('overview.clientsCardTitle')}</span>
-            </div>
-            <Link to="/clients/config" className="btn btn-sm">{t('overview.manage')}</Link>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: `${CLIENTS_CARD_BODY_MAX_HEIGHT}px`, overflowY: 'auto', paddingRight: '2px' }}>
-            {roster.map(c => (
-              <div
-                key={c.name}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  padding: '10px 14px',
-                  borderRadius: '8px',
-                  background: 'var(--well-bg)',
-                  border: '1px solid var(--card-border)',
-                  flexShrink: 0,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                  <BrandIcon name={c.icon ?? c.name} size={18} />
-                  <div style={{ minWidth: 0 }}>
-                    {/* One flat list, so the two OpenCode rows (config hook vs proxy
-                        mode) need the qualifier here — /clients keeps it implicit in
-                        the tab and shows the hook's `shortName`. */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                      <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {c.displayName}
-                      </div>
-                      {/* Proxy rows are the same roster the Clients page's proxy tab
-                          lists; the tag states the access mode so this flat card
-                          never hides that half. */}
-                      {c.hookKind !== 'config' && (
-                        <span
-                          style={{
-                            flexShrink: 0,
-                            fontSize: 'var(--text-xs)',
-                            lineHeight: '16px',
-                            padding: '0 6px',
-                            borderRadius: '999px',
-                            border: '1px solid color-mix(in srgb, var(--accent) 35%, transparent)',
-                            background: 'color-mix(in srgb, var(--accent) 8%, transparent)',
-                            color: 'var(--accent)',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {t('clients.tabProxy')}
-                        </span>
-                      )}
-                    </div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {c.configPath}
-                    </div>
-                  </div>
-                </div>
-                <div style={{ flexShrink: 0 }}>
-                  {c.hooked ? (
-                    <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
-                  ) : (
-                    <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-                      {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-            {clients.length === 0 && (
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>...</div>
+            {tokenMixTotal > 0 && (
+              <span className="overview-token-mix-total" title={tokenMixTotal.toLocaleString()}>
+                {formatCompactTokens(tokenMixTotal)}
+              </span>
             )}
           </div>
+          {tokenMixTotal > 0 ? (
+            <>
+              <div className="overview-token-mix-bar">
+                <SegmentedBar
+                  segments={tokenMixSegments}
+                  height={9}
+                  radius={5}
+                  titleFor={(seg, pct) => t('overview.tokenMixSegmentTip', { label: seg.label, pct: pct.toFixed(1) })}
+                />
+              </div>
+              <div className="overview-mix-legend">
+                {tokenMixSegments.map((seg) => (
+                  <div key={seg.key} className="overview-mix-item" title={`${seg.label}: ${seg.value.toLocaleString()}`}>
+                    <span className="overview-mix-item-head">
+                      <span className="overview-mix-swatch" style={{ background: seg.color }} />
+                      <span>{seg.label}</span>
+                    </span>
+                    <span className="overview-mix-item-val">
+                      <strong>{((seg.value / tokenMixTotal) * 100).toFixed(1)}%</strong>
+                      <span>{formatCompactTokens(seg.value)}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="overview-kpi-sub">{t('overview.tokenMixEmpty')}</div>
+          )}
         </div>
+      </div>
 
-        {/* Circuit Breakers Card */}
-        <div className="card">
-          <div className="card-header">
-            <div className="card-title">
-              <ShieldCheck size={16} />
-              <span>{t('overview.breakersCardTitle')}</span>
-            </div>
-            <Link to="/guardrails" className="btn btn-sm">{t('overview.viewAll')}</Link>
+      {/* Compact stacked usage timeline with direct jump to /usage heatmap */}
+      <div className="card usage-chart-card usage-overview-card">
+        <div className="usage-chart-header usage-chart-header--center">
+          <div className="card-title" style={{ marginBottom: 0 }}>
+            <BarChart3 size={16} />
+            <span>{t('overview.timelineTitle')}</span>
           </div>
-          <div style={{ display: 'flex', gap: '16px', marginBottom: '14px' }}>
-            <div style={{ flex: 1, padding: '12px', background: 'var(--bg-elev)', borderRadius: '8px' }}>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('overview.totalBreakers')}</div>
-              <div style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--font-bold)' }}>{status?.circuitBreakers?.total || 0}</div>
+          <div className="usage-chart-header-right">
+            <div className="usage-chart-headline">
+              <span className="usage-chart-stat" title={timelineTotalTokens.toLocaleString()}>
+                <strong>{formatCompactTokens(timelineTotalTokens)}</strong> {t('usage.chartTotalLabel')}
+              </span>
+              <span className="usage-chart-stat-sep" aria-hidden="true" />
+              <span className="usage-chart-stat" title={Math.round(timelineAvgTokens).toLocaleString()}>
+                <strong>{formatCompactTokens(timelineAvgTokens)}</strong>{' '}
+                {activeBucketMs >= DAY_MS ? t('usage.chartDailyAvg') : t('usage.chartHourlyAvg')}
+              </span>
             </div>
-            <div style={{ flex: 1, padding: '12px', background: 'var(--bg-elev)', borderRadius: '8px' }}>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('overview.openBreakers')}</div>
-              <div style={{ fontSize: 'var(--text-3xl)', fontWeight: 'var(--font-bold)', color: status?.circuitBreakers?.tripped ? 'var(--accent-rose)' : 'var(--accent-emerald)' }}>
-                {status?.circuitBreakers?.tripped || 0}
+            <div className="usage-metric-toggle" role="group" aria-label={t('usage.dimensionBarLabel')}>
+              {OVERVIEW_TIMELINE_DIMS.map((d) => (
+                <button
+                  key={d.value}
+                  type="button"
+                  aria-pressed={timelineDim === d.value}
+                  onClick={() => setTimelineDim(d.value)}
+                >
+                  {t(d.labelKey)}
+                </button>
+              ))}
+            </div>
+            <Link
+              to={`/usage?range=${encodeURIComponent(rangeHours)}${timelineDim === 'model' ? '' : `&groupBy=${encodeURIComponent(timelineDim)}`}`}
+              className="btn btn-sm"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+            >
+              <span>{t('overview.openFullUsage')}</span>
+              <ArrowUpRight size={14} />
+            </Link>
+          </div>
+        </div>
+        <div className="usage-overview-body">
+          {buckets.length > 0 && timelineTotalTokens > 0 ? (
+            <UsageStackedBarChart
+              buckets={buckets}
+              series={usage?.series}
+              bucketMs={activeBucketMs}
+              metric="tokens"
+              onSelectBucket={handleTimelineBarClick}
+              height={176}
+            />
+          ) : (
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', padding: '6px 0' }}>
+              {t('overview.tokenMixEmpty')}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Compact gateway readiness footer: multi-column client roster with the
+          circuit-breaker health pill folded into its header so the overview
+          keeps live connection status without a half-empty second card.
+          `flex: '0 0 auto'` opts out of shell.css's `:only-child > .card:last-child`
+          shrink rule so the card expands to contain the full grid on a scrolling page. */}
+      <div className="card" style={{ flex: '0 0 auto' }}>
+        <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
+          <div className="card-title">
+            <Terminal size={16} />
+            <span>{t('overview.clientsCardTitle')}</span>
+            {clients.length > 0 && (
+              <span
+                style={{
+                  fontSize: 'var(--text-xs)',
+                  fontWeight: 'var(--font-medium)',
+                  color: 'var(--text-dim)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {hookedCount}/{clients.length}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <Link
+              to="/guardrails"
+              title={`${t('overview.totalBreakers')}: ${totalBreakers} · ${t('overview.openBreakers')}: ${trippedBreakers} — ${t('overview.breakersDesc')}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '4px 10px',
+                borderRadius: '999px',
+                fontSize: 'var(--text-xs)',
+                fontVariantNumeric: 'tabular-nums',
+                textDecoration: 'none',
+                border: `1px solid ${trippedBreakers > 0 ? 'color-mix(in srgb, var(--accent-rose) 40%, transparent)' : 'var(--card-border)'}`,
+                background: trippedBreakers > 0 ? 'color-mix(in srgb, var(--accent-rose) 10%, transparent)' : 'var(--well-bg)',
+                color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--text-muted)',
+              }}
+            >
+              <ShieldCheck size={13} style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--accent-emerald)', flexShrink: 0 }} />
+              <span>{t('nav.guardrails')}</span>
+              <strong style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--text-main)' }}>
+                {trippedBreakers}/{totalBreakers}
+              </strong>
+            </Link>
+            <Link to="/clients/config" className="btn btn-sm">{t('overview.manage')}</Link>
+          </div>
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))',
+            gap: '8px',
+          }}
+        >
+          {roster.map(c => (
+            <div
+              key={c.name}
+              title={c.configPath || undefined}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '8px',
+                padding: '8px 11px',
+                borderRadius: '8px',
+                background: 'var(--well-bg)',
+                border: '1px solid var(--card-border)',
+                minWidth: 0,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <BrandIcon name={c.icon ?? c.name} size={16} />
+                {/* One flat list, so the two OpenCode rows (config hook vs proxy
+                    mode) keep the access-mode qualifier inline; the full config
+                    path stays available on hover. */}
+                <span style={{ fontWeight: 'var(--font-medium)', fontSize: 'var(--text-sm)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {c.displayName}
+                </span>
+                {c.hookKind !== 'config' && (
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      fontSize: 'var(--text-xs)',
+                      lineHeight: '16px',
+                      padding: '0 6px',
+                      borderRadius: '999px',
+                      border: '1px solid color-mix(in srgb, var(--accent) 35%, transparent)',
+                      background: 'color-mix(in srgb, var(--accent) 8%, transparent)',
+                      color: 'var(--accent)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {t('clients.tabProxy')}
+                  </span>
+                )}
+              </div>
+              <div style={{ flexShrink: 0 }}>
+                {c.hooked ? (
+                  <span className="badge badge-success">{t(c.hookKind === 'launcher' ? 'clients.launcherHookedBadge' : 'overview.hooked')}</span>
+                ) : (
+                  <span className="badge" style={{ background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
+                    {t(c.hookKind === 'launcher' ? 'clients.launcherNotHookedBadge' : 'overview.notHooked')}
+                  </span>
+                )}
               </div>
             </div>
-          </div>
-          <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)' }}>
-            {t('overview.breakersDesc')}
-          </div>
+          ))}
+          {clients.length === 0 && (
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>...</div>
+          )}
         </div>
       </div>
     </div>

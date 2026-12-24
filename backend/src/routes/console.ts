@@ -2167,20 +2167,30 @@ export function registerConsoleRoutes(
     };
   });
 
-  // 3B. Token usage aggregation from the trace ring: windowed totals plus a
-  // grouped breakdown. Optional `?since=<epoch-ms>` narrows to traces with
-  // `timestamp >= since`; omitted covers the whole in-memory ring (bounded by
-  // trace retention). Optional `?bucketMs=<ms>` adds a zero-filled time-series
-  // (`buckets`, oldest first) over the same window — the console's sparkline
-  // source. `?groupBy=` picks the grouping axis (default `key`), and dimension
-  // filters (`key`, `model`, `provider`, `tier`, `effort`, `wire`, `client`,
-  // `egress`, `session`) narrow totals, rows and buckets before aggregation.
+  // 3B. Token usage aggregation from the trace ring / durable hourly rollup:
+  // windowed totals plus a grouped breakdown. Optional `?since=<epoch-ms>`
+  // (inclusive) and `?until=<epoch-ms>` (exclusive) narrow the window.
+  // Optional `?bucketMs=<ms>` adds a zero-filled time-series (`buckets`,
+  // oldest first), `?seriesBy=<dim>` splits each bucket by that dimension for
+  // stacked bar charts, and `?tzOffsetMin=<min>` aligns day/hour buckets to
+  // the browser's local calendar.
   app.get('/api/admin/usage', async (req, reply) => {
     const query = req.query as Record<string, unknown>;
     const sinceRaw = typeof query.since === 'string' && query.since ? Number(query.since) : NaN;
     const sinceTs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
+    const untilRaw = typeof query.until === 'string' && query.until ? Number(query.until) : NaN;
+    const untilTs = Number.isFinite(untilRaw) && untilRaw > 0 ? untilRaw : undefined;
     const bucketRaw = typeof query.bucketMs === 'string' && query.bucketMs ? Number(query.bucketMs) : NaN;
     const bucketMs = Number.isFinite(bucketRaw) && bucketRaw > 0 ? bucketRaw : undefined;
+    const tzRaw = typeof query.tzOffsetMin === 'string' && query.tzOffsetMin !== '' ? Number(query.tzOffsetMin) : NaN;
+    const tzOffsetMin = Number.isFinite(tzRaw) ? tzRaw : undefined;
+
+    if (sinceTs !== undefined && untilTs !== undefined && untilTs <= sinceTs) {
+      return reply.status(400).send({
+        success: false,
+        message: 'until must be greater than since',
+      });
+    }
 
     const groupRaw = typeof query.groupBy === 'string' ? query.groupBy.trim() : '';
     let groupBy: UsageGroupBy = 'key';
@@ -2192,6 +2202,18 @@ export function registerConsoleRoutes(
         });
       }
       groupBy = groupRaw;
+    }
+
+    const seriesRaw = typeof query.seriesBy === 'string' ? query.seriesBy.trim() : '';
+    let seriesBy: UsageGroupBy | undefined;
+    if (seriesRaw) {
+      if (!isUsageGroupBy(seriesRaw)) {
+        return reply.status(400).send({
+          success: false,
+          message: `seriesBy must be one of ${USAGE_GROUP_BYS.join('|')}`,
+        });
+      }
+      seriesBy = seriesRaw;
     }
 
     const pick = (value: unknown): string | undefined => {
@@ -2207,10 +2229,13 @@ export function registerConsoleRoutes(
     const session = pick(query.session) ?? pick(query.sessionId);
     if (session !== undefined) filters.session = session;
 
-    const { totals, rows, keys, buckets } = orchestrator.getTraceTracker().getUsageStats({
+    const { totals, rows, keys, buckets, series, dimensionCounts } = orchestrator.getTraceTracker().getUsageStats({
       ...(sinceTs !== undefined ? { sinceTs } : {}),
+      ...(untilTs !== undefined ? { untilTs } : {}),
       ...(bucketMs !== undefined ? { bucketMs } : {}),
       groupBy,
+      ...(seriesBy !== undefined ? { seriesBy } : {}),
+      ...(tzOffsetMin !== undefined ? { tzOffsetMin } : {}),
       ...(Object.keys(filters).length > 0 ? { filters } : {}),
     });
     return {
@@ -2219,7 +2244,41 @@ export function registerConsoleRoutes(
       totals,
       rows,
       keys,
+      dimensionCounts,
       ...(buckets ? { buckets } : {}),
+      ...(seriesBy !== undefined ? { seriesBy, series: series ?? [] } : {}),
+    };
+  });
+
+  // 3B-2. Calendar activity heatmap (daily totals across `days`, default 180,
+  // aligned to the caller's local timezone via `tzOffsetMin`). Independent of
+  // the active date-range picker so the operator can jump to any day.
+  app.get('/api/admin/usage/heatmap', async (req) => {
+    const query = req.query as Record<string, unknown>;
+    const daysRaw = typeof query.days === 'string' && query.days ? Number(query.days) : NaN;
+    const days = Number.isFinite(daysRaw) && daysRaw > 0 ? daysRaw : undefined;
+    const tzRaw = typeof query.tzOffsetMin === 'string' && query.tzOffsetMin !== '' ? Number(query.tzOffsetMin) : NaN;
+    const tzOffsetMin = Number.isFinite(tzRaw) ? tzRaw : undefined;
+
+    const pick = (value: unknown): string | undefined => {
+      if (typeof value !== 'string') return undefined;
+      const trimmed = value.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    };
+    const filters: UsageFilters = {};
+    for (const key of ['key', 'model', 'provider', 'tier', 'effort', 'wire', 'client', 'egress'] as const) {
+      const value = pick(query[key]);
+      if (value !== undefined) filters[key] = value;
+    }
+
+    const heatmap = orchestrator.getTraceTracker().getUsageHeatmap({
+      ...(days !== undefined ? { days } : {}),
+      ...(tzOffsetMin !== undefined ? { tzOffsetMin } : {}),
+      ...(Object.keys(filters).length > 0 ? { filters } : {}),
+    });
+    return {
+      status: 'ok',
+      ...heatmap,
     };
   });
 

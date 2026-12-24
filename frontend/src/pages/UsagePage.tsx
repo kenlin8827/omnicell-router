@@ -1,45 +1,77 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate, useNavigationType } from 'react-router-dom';
-import { X, ArrowLeft } from 'lucide-react';
+import {
+  X,
+  ArrowLeft,
+  Download,
+  Search,
+  Calendar,
+  ChevronDown,
+  Check,
+  Cpu,
+  Plug,
+  MonitorSmartphone,
+  KeyRound,
+  Layers,
+  Gauge,
+  Cable,
+  Send,
+} from 'lucide-react';
 import {
   api,
   type UsageStatsResponse,
+  type UsageHeatmapResponse,
+  type UsageHeatmapDay,
+  type UsageBucketRow,
   type UsageGroupBy,
   type UsageFilters,
   type UsageRow,
   type TraceRecord,
 } from '../lib/api';
-import { formatCost, shortId, decodeRate, formatRate, fmtLatency } from '../lib/format';
+import { formatCost, formatCostCompact, formatCompactTokens, formatTzLabel, shortId, decodeRate, formatRate, fmtLatency } from '../lib/format';
 import { Combobox } from '../components/Combobox';
+import { UsageStackedBarChart, type StackedChartMetric } from '../components/UsageStackedBarChart';
+import { ActivityHeatmap } from '../components/ActivityHeatmap';
+import { DimensionMatrixHeatmap } from '../components/DimensionMatrixHeatmap';
 import { useI18n } from '../i18n/I18nContext';
-
 import { FONT_MONO } from '../lib/fonts';
 
 const REFRESH_INTERVAL_MS = 30_000;
 const MODEL_TRACE_LIMIT = 500;
 const USAGE_ANONYMOUS_FILTER = '__anonymous__';
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const HEATMAP_SPAN_DAYS = 150;
 
-const TIME_RANGE_OPTIONS: { value: string; labelKey: string; hours: number }[] = [
-  { value: '5', labelKey: 'overview.range.5h', hours: 5 },
-  { value: '24', labelKey: 'overview.range.24h', hours: 24 },
-  { value: '168', labelKey: 'overview.range.7d', hours: 168 },
+type RangePreset = '5' | '24' | 'today' | '168' | '720';
+type HeatmapMode = 'calendar' | 'matrix';
+type DetailTab = 'summary' | 'timeline';
+
+const TIME_RANGE_OPTIONS: { value: RangePreset; labelKey: string; shortKey: string }[] = [
+  { value: '5', labelKey: 'overview.range.5h', shortKey: 'usage.rangeShort5h' },
+  { value: '24', labelKey: 'overview.range.24h', shortKey: 'usage.rangeShort24h' },
+  { value: 'today', labelKey: 'usage.rangeToday', shortKey: 'usage.rangeToday' },
+  { value: '168', labelKey: 'overview.range.7d', shortKey: 'usage.rangeShort7d' },
+  { value: '720', labelKey: 'usage.range30d', shortKey: 'usage.rangeShort30d' },
 ];
 
-const DIMENSIONS: { value: UsageGroupBy; labelKey: string; mono: boolean }[] = [
-  { value: 'key', labelKey: 'usage.dimKey', mono: false },
-  { value: 'model', labelKey: 'usage.dimModel', mono: true },
-  { value: 'provider', labelKey: 'usage.dimProvider', mono: true },
-  { value: 'tier', labelKey: 'usage.dimTier', mono: true },
-  { value: 'effort', labelKey: 'usage.dimEffort', mono: true },
-  { value: 'wire', labelKey: 'usage.dimWire', mono: true },
-  { value: 'client', labelKey: 'usage.dimClient', mono: false },
-  { value: 'egress', labelKey: 'usage.dimEgress', mono: false },
+const DIMENSIONS: { value: UsageGroupBy; labelKey: string; mono: boolean; icon: React.ReactNode }[] = [
+  { value: 'model', labelKey: 'usage.dimModel', mono: true, icon: <Cpu size={14} /> },
+  { value: 'provider', labelKey: 'usage.dimProvider', mono: true, icon: <Plug size={14} /> },
+  { value: 'client', labelKey: 'usage.dimClient', mono: false, icon: <MonitorSmartphone size={14} /> },
+  { value: 'key', labelKey: 'usage.dimKey', mono: false, icon: <KeyRound size={14} /> },
+  { value: 'tier', labelKey: 'usage.dimTier', mono: true, icon: <Layers size={14} /> },
+  { value: 'effort', labelKey: 'usage.dimEffort', mono: true, icon: <Gauge size={14} /> },
+  { value: 'wire', labelKey: 'usage.dimWire', mono: true, icon: <Cable size={14} /> },
+  { value: 'egress', labelKey: 'usage.dimEgress', mono: false, icon: <Send size={14} /> },
 ];
-const DIMENSION_BY_ID = Object.fromEntries(DIMENSIONS.map(d => [d.value, d])) as Record<
+const PRIMARY_DIMS = DIMENSIONS.slice(0, 4);
+const EXTRA_DIMS = DIMENSIONS.slice(4);
+const DIMENSION_BY_ID = Object.fromEntries(DIMENSIONS.map((d) => [d.value, d])) as Record<
   UsageGroupBy,
-  { value: UsageGroupBy; labelKey: string; mono: boolean }
+  { value: UsageGroupBy; labelKey: string; mono: boolean; icon: React.ReactNode }
 >;
-const FILTER_DIMS = DIMENSIONS.map(d => d.value);
+const FILTER_DIMS = DIMENSIONS.map((d) => d.value);
 
 const SCOPED_GRID = '64px 64px 30px minmax(90px, 1fr) 56px 56px 60px 86px 52px 44px';
 const TH_STYLE: React.CSSProperties = { padding: '10px 14px' };
@@ -48,6 +80,9 @@ const NUM_TD: React.CSSProperties = { padding: '10px 14px', fontFamily: FONT_MON
 
 const isUsageGroupBy = (value: string): value is UsageGroupBy =>
   (FILTER_DIMS as string[]).includes(value);
+
+const isRangePreset = (value: string): value is RangePreset =>
+  value === '5' || value === '24' || value === 'today' || value === '168' || value === '720';
 
 const readFilters = (sp: URLSearchParams): UsageFilters => {
   const filters: UsageFilters = {};
@@ -61,100 +96,361 @@ const readFilters = (sp: URLSearchParams): UsageFilters => {
 const rowFilterValue = (dim: UsageGroupBy, id: string): string =>
   dim === 'key' && id === '' ? USAGE_ANONYMOUS_FILTER : id;
 
+/** Local calendar midnight epoch-ms for a YYYY-MM-DD date string. */
+function parseLocalDayBounds(dateStr: string): { sinceMs: number; untilMs: number } | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const start = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+  if (!Number.isFinite(start)) return null;
+  return { sinceMs: start, untilMs: start + DAY_MS };
+}
+
+function formatLocalYmd(ms: number): string {
+  const d = new Date(ms);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatBucketSelection(startMs: number, bucketMs: number): string {
+  const s = new Date(startMs);
+  const ymd = formatLocalYmd(startMs);
+  if (bucketMs >= DAY_MS) return ymd;
+  const e = new Date(startMs + bucketMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${ymd} ${pad(s.getHours())}:${pad(s.getMinutes())} ~ ${pad(e.getHours())}:${pad(e.getMinutes())}`;
+}
+
+/** Resolve the active chart window `[sinceMs, untilMs)` and bucket granularity. */
+function computeWindowBounds(
+  preset: RangePreset,
+  selectedDay: string | null,
+): { sinceMs: number; untilMs: number; bucketMs: number } {
+  if (selectedDay) {
+    const dayBounds = parseLocalDayBounds(selectedDay);
+    if (dayBounds) return { ...dayBounds, bucketMs: HOUR_MS };
+  }
+  const now = Date.now();
+  const nextHour = Math.floor(now / HOUR_MS) * HOUR_MS + HOUR_MS;
+  const todayStart = new Date(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate()).getTime();
+  if (preset === '5') {
+    return { sinceMs: nextHour - 5 * HOUR_MS, untilMs: nextHour, bucketMs: HOUR_MS };
+  }
+  if (preset === '24') {
+    return { sinceMs: nextHour - 24 * HOUR_MS, untilMs: nextHour, bucketMs: HOUR_MS };
+  }
+  if (preset === 'today') {
+    return { sinceMs: todayStart, untilMs: todayStart + DAY_MS, bucketMs: HOUR_MS };
+  }
+  if (preset === '168') {
+    return { sinceMs: todayStart - 6 * DAY_MS, untilMs: todayStart + DAY_MS, bucketMs: DAY_MS };
+  }
+  return { sinceMs: todayStart - 29 * DAY_MS, untilMs: todayStart + DAY_MS, bucketMs: DAY_MS };
+}
+
+function escapeCsvCell(value: string | number): string {
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) return `"${str.replace(/"/g, '""')}"`;
+  return str;
+}
+
+interface TimelineDetailRow {
+  bucketStartMs: number;
+  slotLabel: string;
+  id: string;
+  name: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+}
+
 export const UsagePage: React.FC = () => {
   const { t } = useI18n();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const searchKey = searchParams.toString();
+
   const groupByRaw = searchParams.get('groupBy') || '';
-  const groupBy: UsageGroupBy = isUsageGroupBy(groupByRaw) ? groupByRaw : 'key';
+  const groupBy: UsageGroupBy = isUsageGroupBy(groupByRaw) ? groupByRaw : 'model';
   const filters = readFilters(searchParams);
   const sessionFilter = searchParams.get('session') || '';
   const modelFilter = searchParams.get('modelId') || '';
-  const [rangeHours, setRangeHours] = useState('24');
-  const [data, setData] = useState<UsageStatsResponse | null>(null);
+  const selectedDay = searchParams.get('day') || null;
+  const rangeParam = searchParams.get('range') || '';
+  const [rangePreset, setRangePreset] = useState<RangePreset>(isRangePreset(rangeParam) ? rangeParam : '24');
+
+  // Optional bucket drill-down (clicking a bar or matrix cell narrows the KPI
+  // cards and details to `[selectedBucketMs, selectedBucketMs + bucketMs)`).
+  const bucketParamRaw = searchParams.get('bucket');
+  const initialBucketMs = bucketParamRaw && Number.isFinite(Number(bucketParamRaw)) ? Number(bucketParamRaw) : null;
+  const [selectedBucketMs, setSelectedBucketMs] = useState<number | null>(initialBucketMs);
+  const [chartMetric, setChartMetric] = useState<StackedChartMetric>('tokens');
+  const [heatmapMode, setHeatmapMode] = useState<HeatmapMode>('calendar');
+  const [detailTab, setDetailTab] = useState<DetailTab>('summary');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [moreMenuOpen]);
+
+  // Sync bucket/range when URL deep-links arrive (e.g. clicking a bar on Overview).
+  useEffect(() => {
+    const sp = new URLSearchParams(searchKey);
+    const bRaw = sp.get('bucket');
+    if (bRaw && Number.isFinite(Number(bRaw))) {
+      setSelectedBucketMs(Number(bRaw));
+    }
+    const r = sp.get('range') || '';
+    if (isRangePreset(r)) setRangePreset(r);
+  }, [searchKey]);
+
+  const [chartData, setChartData] = useState<UsageStatsResponse | null>(null);
+  const [detailData, setDetailData] = useState<UsageStatsResponse | null>(null);
+  const [heatmap, setHeatmap] = useState<UsageHeatmapResponse | null>(null);
+  const [heatmapLoading, setHeatmapLoading] = useState(true);
   const [loading, setLoading] = useState(true);
-  // Scoped view (entered from /sessions or a ?modelId= deep link): per-request
-  // rows straight from the trace store. The aggregate cards still come from
-  // /api/admin/usage with the same filter, so a 500-row page never truncates
-  // the totals.
   const [scopedTraces, setScopedTraces] = useState<TraceRecord[]>([]);
 
+  const scoped = Boolean(sessionFilter || modelFilter);
+  const tzOffsetMin = useMemo(() => new Date().getTimezoneOffset(), []);
+
+  // Unified dimension drives all three elements: stacked bar chart, dimension
+  // matrix heatmap, and details tables.
+  const seriesBy: UsageGroupBy = groupBy;
+
+  const windowBounds = useMemo(
+    () => computeWindowBounds(rangePreset, selectedDay),
+    [rangePreset, selectedDay],
+  );
+
+  // Scoped per-request traces (session or model deep link).
   useEffect(() => {
     if (!sessionFilter && !modelFilter) {
       setScopedTraces([]);
       return;
     }
     let alive = true;
-    const hours = Number(rangeHours);
-    // A session detail view covers the whole session (matching its own trace
-    // endpoint); a model deep link respects the selected time range.
-    const sinceMs = sessionFilter
-      ? undefined
-      : hours > 0 ? Date.now() - hours * 3_600_000 : undefined;
+    const sinceMs = sessionFilter ? undefined : windowBounds.sinceMs;
     const fetcher = sessionFilter
       ? api.getSessionTraces(sessionFilter)
       : api.getTracesByModel(modelFilter, sinceMs, MODEL_TRACE_LIMIT);
     fetcher
-      .then(tr => {
+      .then((tr) => {
         if (!alive) return;
-        setScopedTraces(sinceMs === undefined ? tr : tr.filter(row => row.timestamp >= sinceMs));
+        setScopedTraces(sinceMs === undefined ? tr : tr.filter((row) => row.timestamp >= sinceMs));
       })
-      .catch(err => console.error('[Usage] scoped traces failed:', err));
+      .catch((err) => console.error('[Usage] scoped traces failed:', err));
     return () => {
       alive = false;
     };
-  }, [sessionFilter, modelFilter, rangeHours]);
+  }, [sessionFilter, modelFilter, windowBounds.sinceMs]);
 
-  const load = useCallback(async () => {
+  // Main window fetch (feeds the stacked bar chart, matrix heatmap, timeline
+  // detail rows, and — when no single bar is selected — the KPI cards & summary table).
+  const loadChartWindow = useCallback(async () => {
     const sp = new URLSearchParams(searchKey);
     const activeGroupRaw = sp.get('groupBy') || '';
-    const activeGroupBy: UsageGroupBy = isUsageGroupBy(activeGroupRaw) ? activeGroupRaw : 'key';
+    const activeGroupBy: UsageGroupBy = isUsageGroupBy(activeGroupRaw) ? activeGroupRaw : 'model';
     const activeFilters = readFilters(sp);
     const sessionId = sp.get('session') || '';
     const modelId = sp.get('modelId') || '';
     if (sessionId) activeFilters.session = sessionId;
     if (modelId) activeFilters.model = modelId;
+    const activeDay = sp.get('day') || null;
+    const bounds = computeWindowBounds(rangePreset, activeDay);
 
-    const hours = Number(rangeHours);
-    // Session detail is windowless; every other view honors the range picker.
-    const sinceMs = sessionId
-      ? undefined
-      : hours > 0 ? Date.now() - hours * 3_600_000 : undefined;
     try {
-      setData(await api.getUsageStats(sinceMs, undefined, {
-        groupBy: activeGroupBy,
-        filters: activeFilters,
-      }));
+      const res = await api.getUsageStats(
+        sessionId ? undefined : bounds.sinceMs,
+        sessionId ? undefined : bounds.bucketMs,
+        {
+          untilMs: sessionId ? undefined : bounds.untilMs,
+          groupBy: activeGroupBy,
+          seriesBy: sessionId ? undefined : activeGroupBy,
+          tzOffsetMin,
+          filters: activeFilters,
+        },
+      );
+      setChartData(res);
     } catch (err) {
       console.error('[Usage] refresh failed:', err);
     } finally {
       setLoading(false);
     }
-  }, [rangeHours, searchKey]);
+  }, [rangePreset, searchKey, tzOffsetMin]);
+
+  // Narrowed detail fetch when a specific bar/slot is selected.
+  const loadBucketDetail = useCallback(async () => {
+    if (selectedBucketMs === null || scoped) {
+      setDetailData(null);
+      return;
+    }
+    const sp = new URLSearchParams(searchKey);
+    const activeGroupRaw = sp.get('groupBy') || '';
+    const activeGroupBy: UsageGroupBy = isUsageGroupBy(activeGroupRaw) ? activeGroupRaw : 'model';
+    const activeFilters = readFilters(sp);
+    const activeDay = sp.get('day') || null;
+    const bounds = computeWindowBounds(rangePreset, activeDay);
+    try {
+      const res = await api.getUsageStats(selectedBucketMs, undefined, {
+        untilMs: selectedBucketMs + bounds.bucketMs,
+        groupBy: activeGroupBy,
+        tzOffsetMin,
+        filters: activeFilters,
+      });
+      setDetailData(res);
+    } catch (err) {
+      console.error('[Usage] bucket detail failed:', err);
+    }
+  }, [selectedBucketMs, scoped, searchKey, rangePreset, tzOffsetMin]);
+
+  // Independent calendar heatmap fetch (ignores date range, respects all dimension filters).
+  const loadHeatmap = useCallback(async () => {
+    if (scoped) return;
+    const sp = new URLSearchParams(searchKey);
+    const activeFilters = readFilters(sp);
+    try {
+      const res = await api.getUsageHeatmap({
+        days: HEATMAP_SPAN_DAYS,
+        tzOffsetMin,
+        filters: activeFilters,
+      });
+      setHeatmap(res);
+    } catch (err) {
+      console.error('[Usage] heatmap refresh failed:', err);
+    } finally {
+      setHeatmapLoading(false);
+    }
+  }, [scoped, searchKey, tzOffsetMin]);
 
   useEffect(() => {
-    load();
-    const timer = setInterval(load, REFRESH_INTERVAL_MS);
+    loadChartWindow();
+    const timer = setInterval(loadChartWindow, REFRESH_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [loadChartWindow]);
 
-  const rows = data?.rows ?? [];
-  const totals = data?.totals;
-  const scoped = Boolean(sessionFilter || modelFilter);
+  useEffect(() => {
+    loadBucketDetail();
+  }, [loadBucketDetail]);
 
-  const rowName = (dim: UsageGroupBy, row: UsageRow): string => {
-    if (dim === 'key') return row.id ? row.name : t('usage.anonymous');
-    if (dim === 'client') {
-      return row.id === 'unknown' ? t('sessions.clientOther') : row.name;
+  useEffect(() => {
+    loadHeatmap();
+    const timer = setInterval(loadHeatmap, REFRESH_INTERVAL_MS * 2);
+    return () => clearInterval(timer);
+  }, [loadHeatmap]);
+
+  // Effective detail dataset: selected slot when active, otherwise the full window.
+  const activeData = selectedBucketMs !== null && detailData ? detailData : chartData;
+  const rawRows = activeData?.rows ?? [];
+  const totals = activeData?.totals;
+  const chartBuckets = chartData?.buckets ?? [];
+  const chartSeries = chartData?.series ?? [];
+
+  const chartWindowTotal = useMemo(() => {
+    if (!chartData) return 0;
+    return chartMetric === 'requests'
+      ? chartData.totals.requests
+      : chartData.totals.inputTokens + chartData.totals.outputTokens;
+  }, [chartData, chartMetric]);
+  const chartAvg = chartBuckets.length > 0 ? chartWindowTotal / chartBuckets.length : 0;
+
+  const latestActiveDay = useMemo(() => {
+    const days = heatmap?.days ?? [];
+    for (let i = days.length - 1; i >= 0; i--) {
+      if (days[i].totalTokens > 0 || days[i].requests > 0) return days[i];
     }
-    if (dim === 'egress') {
-      if (row.id === 'direct') return t('usage.egressDirect');
-      if (row.id === 'proxy') return t('usage.egressProxy');
-      if (row.id === 'unknown') return t('usage.unknown');
+    return null;
+  }, [heatmap]);
+
+  const formatDimName = useCallback(
+    (dim: UsageGroupBy, id: string, name: string): string => {
+      if (dim === 'key') return id ? name : t('usage.anonymous');
+      if (dim === 'client') {
+        return id === 'unknown' ? t('sessions.clientOther') : name;
+      }
+      if (dim === 'egress') {
+        if (id === 'direct') return t('usage.egressDirect');
+        if (id === 'proxy') return t('usage.egressProxy');
+        if (id === 'unknown') return t('usage.unknown');
+      }
+      return id === 'unknown' ? t('usage.unknown') : name;
+    },
+    [t],
+  );
+
+  const labelForActiveDim = useCallback(
+    (id: string, name: string) => formatDimName(groupBy, id, name),
+    [formatDimName, groupBy],
+  );
+
+  const rowName = useCallback(
+    (dim: UsageGroupBy, row: UsageRow): string => formatDimName(dim, row.id, row.name),
+    [formatDimName],
+  );
+
+  const rows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return rawRows;
+    return rawRows.filter((r) => {
+      const name = rowName(groupBy, r).toLowerCase();
+      return name.includes(q) || r.id.toLowerCase().includes(q);
+    });
+  }, [rawRows, searchQuery, groupBy, rowName]);
+
+  // Per-time-slot x dimension breakdown rows (reuses `chartBuckets` with zero extra fetch).
+  const timelineRows = useMemo<TimelineDetailRow[]>(() => {
+    const sourceBuckets =
+      selectedBucketMs !== null
+        ? chartBuckets.filter((b) => b.bucketStartMs === selectedBucketMs)
+        : [...chartBuckets].reverse();
+    const q = searchQuery.trim().toLowerCase();
+    const out: TimelineDetailRow[] = [];
+    for (const b of sourceBuckets) {
+      if (!b.breakdown || b.breakdown.length === 0) continue;
+      const slotLabel = formatBucketSelection(b.bucketStartMs, windowBounds.bucketMs);
+      for (const seg of b.breakdown) {
+        if (seg.requests <= 0 && seg.inputTokens <= 0 && seg.outputTokens <= 0) continue;
+        const display = formatDimName(groupBy, seg.id, seg.name);
+        if (
+          q &&
+          !display.toLowerCase().includes(q) &&
+          !seg.id.toLowerCase().includes(q) &&
+          !slotLabel.toLowerCase().includes(q)
+        ) {
+          continue;
+        }
+        out.push({
+          bucketStartMs: b.bucketStartMs,
+          slotLabel,
+          id: seg.id,
+          name: display,
+          requests: seg.requests,
+          inputTokens: seg.inputTokens,
+          outputTokens: seg.outputTokens,
+          cachedTokens: seg.cachedTokens,
+        });
+      }
     }
-    return row.id === 'unknown' ? t('usage.unknown') : row.name;
-  };
+    return out;
+  }, [chartBuckets, selectedBucketMs, windowBounds.bucketMs, groupBy, formatDimName, searchQuery]);
 
   const rowSub = (dim: UsageGroupBy, row: UsageRow): string | undefined => {
     if (dim === 'key') return row.id ? shortId(row.id) : undefined;
@@ -168,10 +464,10 @@ export const UsagePage: React.FC = () => {
   const filterLabel = (dim: UsageGroupBy, value: string): string => {
     if (dim === 'key' && value === USAGE_ANONYMOUS_FILTER) return t('usage.anonymous');
     if (dim === 'key') {
-      const keyRow = data?.keys.find(r => r.id === value);
+      const keyRow = activeData?.keys.find((r) => r.id === value);
       if (keyRow) return keyRow.id ? keyRow.name : t('usage.anonymous');
     }
-    const row = data?.rows.find(r => r.id === value);
+    const row = activeData?.rows.find((r) => r.id === value);
     if (row) return rowName(dim, row);
     if (value === 'unknown') return t('usage.unknown');
     if (dim === 'egress' && value === 'direct') return t('usage.egressDirect');
@@ -181,8 +477,84 @@ export const UsagePage: React.FC = () => {
 
   const setGroupBy = (value: string) => {
     const next = new URLSearchParams(searchParams);
-    if (value === 'key') next.delete('groupBy');
+    if (value === 'model') next.delete('groupBy');
     else next.set('groupBy', value);
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleRangeChange = (value: string) => {
+    if (!isRangePreset(value)) return;
+    setRangePreset(value);
+    setSelectedBucketMs(null);
+    const next = new URLSearchParams(searchParams);
+    next.delete('day');
+    next.delete('bucket');
+    next.set('range', value);
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleSelectHeatmapDay = (day: UsageHeatmapDay) => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('bucket');
+    setSelectedBucketMs(null);
+    if (selectedDay === day.date) {
+      next.delete('day');
+    } else {
+      next.set('day', day.date);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleSelectBar = (bucket: UsageBucketRow) => {
+    const next = new URLSearchParams(searchParams);
+    if (selectedBucketMs === bucket.bucketStartMs) {
+      setSelectedBucketMs(null);
+      next.delete('bucket');
+    } else {
+      setSelectedBucketMs(bucket.bucketStartMs);
+      next.set('bucket', String(bucket.bucketStartMs));
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleSelectMatrixCell = (bucket: UsageBucketRow, itemId: string) => {
+    const next = new URLSearchParams(searchParams);
+    const value = rowFilterValue(groupBy, itemId);
+    const sameBucket = selectedBucketMs === bucket.bucketStartMs;
+    const sameItem = next.get(groupBy) === value;
+    if (sameBucket && sameItem) {
+      setSelectedBucketMs(null);
+      next.delete('bucket');
+      next.delete(groupBy);
+    } else {
+      setSelectedBucketMs(bucket.bucketStartMs);
+      next.set('bucket', String(bucket.bucketStartMs));
+      next.set(groupBy, value);
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  const handleDrillIntoDayHours = (dayStartMs: number) => {
+    const ymd = formatLocalYmd(dayStartMs);
+    const next = new URLSearchParams(searchParams);
+    next.set('day', ymd);
+    next.delete('bucket');
+    setSelectedBucketMs(null);
+    setSearchParams(next, { replace: true });
+  };
+
+  const clearTimeSelection = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('bucket');
+    setSelectedBucketMs(null);
+    setSearchParams(next, { replace: true });
+  };
+
+  const clearDaySelection = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('day');
+    next.delete('bucket');
+    setSelectedBucketMs(null);
     setSearchParams(next, { replace: true });
   };
 
@@ -208,10 +580,97 @@ export const UsagePage: React.FC = () => {
     setSearchParams(next, { replace: true });
   };
 
+  const handleExportCsv = () => {
+    const lines: string[] = [];
+    if (detailTab === 'timeline') {
+      const header = [
+        t('usage.colTimeSlot'),
+        t(DIMENSION_BY_ID[groupBy].labelKey),
+        'ID',
+        t('usage.thRequests'),
+        t('sessions.thTokensIn'),
+        t('sessions.thTokensOut'),
+        t('sessions.thTokensCached'),
+        `${t('usage.colCacheHitRate')} (%)`,
+      ];
+      lines.push(header.map(escapeCsvCell).join(','));
+      for (const r of timelineRows) {
+        const hitPct = r.inputTokens > 0 ? ((r.cachedTokens / r.inputTokens) * 100).toFixed(1) : '0.0';
+        lines.push(
+          [
+            r.slotLabel,
+            r.name,
+            r.id,
+            r.requests,
+            r.inputTokens,
+            r.outputTokens,
+            r.cachedTokens,
+            hitPct,
+          ]
+            .map(escapeCsvCell)
+            .join(','),
+        );
+      }
+    } else {
+      const header = [
+        t(DIMENSION_BY_ID[groupBy].labelKey),
+        'ID',
+        t('usage.thRequests'),
+        t('sessions.thTokensIn'),
+        t('sessions.thTokensOut'),
+        t('sessions.thTokensCached'),
+        `${t('overview.cacheRate')} (%)`,
+        t('sessions.thCost'),
+        `${t('usage.thAvgMs')} (ms)`,
+        t('usage.thToks'),
+        t('usage.thDegraded'),
+      ];
+      lines.push(header.map(escapeCsvCell).join(','));
+      for (const r of rows) {
+        const hitPct = r.inputTokens > 0 ? ((r.cachedTokens / r.inputTokens) * 100).toFixed(1) : '0.0';
+        const avgMs = r.requests > 0 ? Math.round(r.latencyMsSum / r.requests) : 0;
+        const tps = decodeRate(r.genOutputTokens, r.genMsSum);
+        lines.push(
+          [
+            rowName(groupBy, r),
+            r.id,
+            r.requests,
+            r.inputTokens,
+            r.outputTokens,
+            r.cachedTokens,
+            hitPct,
+            r.costUsd.toFixed(6),
+            avgMs,
+            tps !== null ? tps.toFixed(1) : '',
+            r.degradedRequests,
+          ]
+            .map(escapeCsvCell)
+            .join(','),
+        );
+      }
+    }
+    const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const tag = selectedDay ?? `${rangePreset}h`;
+    a.download = `ocr-usage-${groupBy}-${detailTab}-${tag}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const toksRate = decodeRate(totals?.genOutputTokens ?? 0, totals?.genMsSum ?? 0);
-  const activeFilters = DIMENSIONS.filter(d => typeof filters[d.value] === 'string' && filters[d.value] !== '');
+  const activeFilters = DIMENSIONS.filter((d) => typeof filters[d.value] === 'string' && filters[d.value] !== '');
   const hasFilter = Boolean(sessionFilter || modelFilter || activeFilters.length > 0);
   const chipCount = (sessionFilter ? 1 : 0) + (modelFilter ? 1 : 0) + activeFilters.length;
+  const activeDimFilterId = filters[groupBy]
+    ? filters[groupBy] === USAGE_ANONYMOUS_FILTER
+      ? ''
+      : filters[groupBy]!
+    : null;
+  const activeDimLabel = t(DIMENSION_BY_ID[groupBy].labelKey);
+  const dimCounts = activeData?.dimensionCounts ?? chartData?.dimensionCounts;
+  const activeExtraDim = EXTRA_DIMS.find((d) => d.value === groupBy) ?? null;
 
   const cards: { label: string; value: string; color: string; tip?: string; sub?: string }[] = totals
     ? [
@@ -219,15 +678,20 @@ export const UsagePage: React.FC = () => {
           label: t('usage.thRequests'),
           value: totals.requests.toLocaleString(),
           color: 'var(--accent-emerald)',
-          sub: hasFilter ? t('usage.filteredCard') : t('usage.windowTotalCard'),
+          sub: selectedBucketMs !== null
+            ? t('usage.selectedSlotCard')
+            : hasFilter
+              ? t('usage.filteredCard')
+              : t('usage.windowTotalCard'),
         },
         {
           label: t('sessions.thTokensIn'),
           value: totals.inputTokens.toLocaleString(),
           color: 'var(--text-main)',
-          sub: totals.inputTokens > 0
-            ? t('sessions.cacheHitRate', { pct: ((totals.cachedTokens / totals.inputTokens) * 100).toFixed(1) })
-            : undefined,
+          sub:
+            totals.inputTokens > 0
+              ? t('sessions.cacheHitRate', { pct: ((totals.cachedTokens / totals.inputTokens) * 100).toFixed(1) })
+              : undefined,
         },
         {
           label: t('sessions.thTokensOut'),
@@ -237,9 +701,9 @@ export const UsagePage: React.FC = () => {
         },
         {
           label: t('sessions.thCost'),
-          value: totals.unpricedRequests > 0 ? `≥ ${formatCost(totals.costUsd)}` : formatCost(totals.costUsd),
+          value: totals.unpricedRequests > 0 ? `≥ ${formatCostCompact(totals.costUsd)}` : formatCostCompact(totals.costUsd),
           color: totals.unpricedRequests > 0 ? 'var(--text-dim)' : 'var(--accent-amber)',
-          tip: totals.unpricedRequests > 0 ? t('sessions.costUnknownTip') : t('usage.costHint'),
+          tip: `${formatCost(totals.costUsd)} · ${totals.unpricedRequests > 0 ? t('sessions.costUnknownTip') : t('usage.costHint')}`,
           sub: t('usage.costHint'),
         },
         {
@@ -259,64 +723,422 @@ export const UsagePage: React.FC = () => {
 
   const navigationType = useNavigationType();
   const canGoBack = hasFilter && (navigationType === 'PUSH' || window.history.length > 1);
+  const isHourlyChart = windowBounds.bucketMs < DAY_MS;
+  const exportCount = detailTab === 'timeline' ? timelineRows.length : rows.length;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+    <div className="usage-page" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <section className="page-intro">
         <div className="page-intro-copy">
           <div className="page-title-row">
-            {canGoBack && <button type="button" className="app-icon-button" onClick={() => navigate(-1)} title={t('usage.back')} aria-label={t('usage.back')}><ArrowLeft size={17} /></button>}
+            {canGoBack && (
+              <button
+                type="button"
+                className="app-icon-button"
+                onClick={() => navigate(-1)}
+                title={t('usage.back')}
+                aria-label={t('usage.back')}
+              >
+                <ArrowLeft size={17} />
+              </button>
+            )}
             <h1>{sessionFilter ? t('usage.sessionTitle') : modelFilter ? t('usage.modelTitle') : t('nav.usage')}</h1>
+            {selectedDay && !sessionFilter && (
+              <span className="active-filter">
+                <Calendar size={12} style={{ color: 'var(--accent)' }} />
+                {selectedDay}
+                <button
+                  type="button"
+                  aria-label={t('usage.clearDay')}
+                  title={t('usage.clearDay')}
+                  onClick={clearDaySelection}
+                >
+                  <X size={12} />
+                </button>
+              </span>
+            )}
             {hasFilter && (
               <>
                 {sessionFilter && (
                   <span className="active-filter">
                     {shortId(sessionFilter)}
-                    <button type="button" aria-label={t('usage.clearFilter')} title={t('usage.clearFilter')} onClick={() => removeParam('session')}><X size={12} /></button>
+                    <button
+                      type="button"
+                      aria-label={t('usage.clearFilter')}
+                      title={t('usage.clearFilter')}
+                      onClick={() => removeParam('session')}
+                    >
+                      <X size={12} />
+                    </button>
                   </span>
                 )}
                 {modelFilter && (
                   <span className="active-filter">
                     {modelFilter}
-                    <button type="button" aria-label={t('usage.clearFilter')} title={t('usage.clearFilter')} onClick={() => removeParam('modelId')}><X size={12} /></button>
+                    <button
+                      type="button"
+                      aria-label={t('usage.clearFilter')}
+                      title={t('usage.clearFilter')}
+                      onClick={() => removeParam('modelId')}
+                    >
+                      <X size={12} />
+                    </button>
                   </span>
                 )}
-                {activeFilters.map(d => (
+                {activeFilters.map((d) => (
                   <span key={d.value} className="active-filter">
                     <span style={{ color: 'var(--text-dim)' }}>{t(d.labelKey)}</span>
                     {filterLabel(d.value, filters[d.value] ?? '')}
-                    <button type="button" aria-label={t('usage.clearFilter')} title={t('usage.clearFilter')} onClick={() => removeParam(d.value)}><X size={12} /></button>
+                    <button
+                      type="button"
+                      aria-label={t('usage.clearFilter')}
+                      title={t('usage.clearFilter')}
+                      onClick={() => removeParam(d.value)}
+                    >
+                      <X size={12} />
+                    </button>
                   </span>
                 ))}
                 {chipCount > 1 && (
-                  <button type="button" className="app-icon-button" onClick={clearFilter} title={t('usage.clearFilter')} aria-label={t('usage.clearFilter')}><X size={14} /></button>
+                  <button
+                    type="button"
+                    className="app-icon-button"
+                    onClick={clearFilter}
+                    title={t('usage.clearFilter')}
+                    aria-label={t('usage.clearFilter')}
+                  >
+                    <X size={14} />
+                  </button>
                 )}
               </>
             )}
           </div>
           <p>{t('usage.windowHint')}</p>
         </div>
-        {!sessionFilter && (
+        {scoped && !sessionFilter && (
           <div className="page-intro-actions">
             <span className="page-control-label">{t('overview.rangeLabel')}</span>
-            <Combobox value={rangeHours} onChange={setRangeHours} options={TIME_RANGE_OPTIONS.map(o => ({ value: o.value, label: t(o.labelKey) }))}
-              style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', width: '128px' }} />
+            <Combobox
+              value={rangePreset}
+              onChange={handleRangeChange}
+              options={TIME_RANGE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+              style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', width: '140px' }}
+            />
           </div>
         )}
       </section>
 
+      {/* Unified toolbar: 4 core dimension tabs + More dropdown (left) + quick time range (right) */}
+      {!scoped && (
+        <div className="usage-toolbar">
+          <div
+            className="usage-dim-tabs"
+            role="tablist"
+            aria-label={t('usage.dimensionBarLabel')}
+            onKeyDown={(e) => {
+              const idx = PRIMARY_DIMS.findIndex((d) => d.value === groupBy);
+              if (idx < 0) return;
+              let nextIdx = -1;
+              if (e.key === 'ArrowRight') nextIdx = (idx + 1) % PRIMARY_DIMS.length;
+              else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + PRIMARY_DIMS.length) % PRIMARY_DIMS.length;
+              else if (e.key === 'Home') nextIdx = 0;
+              else if (e.key === 'End') nextIdx = PRIMARY_DIMS.length - 1;
+              if (nextIdx >= 0) {
+                e.preventDefault();
+                const nextDim = PRIMARY_DIMS[nextIdx].value;
+                setGroupBy(nextDim);
+                e.currentTarget.querySelector<HTMLButtonElement>(`[data-dim="${nextDim}"]`)?.focus();
+              }
+            }}
+          >
+            {PRIMARY_DIMS.map((d) => {
+              const active = groupBy === d.value;
+              const count = dimCounts?.[d.value];
+              return (
+                <button
+                  key={d.value}
+                  type="button"
+                  role="tab"
+                  data-dim={d.value}
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  className="usage-dim-tab"
+                  onClick={() => {
+                    setMoreMenuOpen(false);
+                    setGroupBy(d.value);
+                  }}
+                >
+                  {d.icon}
+                  <span>{t(d.labelKey)}</span>
+                  {typeof count === 'number' && count > 0 && (
+                    <span className="usage-dim-count">{count}</span>
+                  )}
+                </button>
+              );
+            })}
+
+            <div className="usage-more-wrap" ref={moreMenuRef}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={Boolean(activeExtraDim)}
+                aria-haspopup="menu"
+                aria-expanded={moreMenuOpen}
+                className="usage-dim-tab"
+                onClick={() => setMoreMenuOpen((open) => !open)}
+              >
+                {activeExtraDim ? activeExtraDim.icon : null}
+                <span>{activeExtraDim ? t(activeExtraDim.labelKey) : t('usage.moreDimensions')}</span>
+                {activeExtraDim && typeof dimCounts?.[activeExtraDim.value] === 'number' && dimCounts[activeExtraDim.value] > 0 && (
+                  <span className="usage-dim-count">{dimCounts[activeExtraDim.value]}</span>
+                )}
+                <ChevronDown
+                  size={14}
+                  style={{
+                    transition: 'transform 0.14s ease',
+                    transform: moreMenuOpen ? 'rotate(180deg)' : undefined,
+                  }}
+                />
+              </button>
+
+              {moreMenuOpen && (
+                <div className="usage-more-menu" role="menu" aria-label={t('usage.moreDimensions')}>
+                  {EXTRA_DIMS.map((d) => {
+                    const selected = groupBy === d.value;
+                    const count = dimCounts?.[d.value];
+                    return (
+                      <button
+                        key={d.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        className={`usage-more-item${selected ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setGroupBy(d.value);
+                          setMoreMenuOpen(false);
+                        }}
+                      >
+                        <span className="usage-more-item-main">
+                          {d.icon}
+                          <span>{t(d.labelKey)}</span>
+                        </span>
+                        <span className="usage-more-item-meta">
+                          {typeof count === 'number' && count > 0 && (
+                            <span className="usage-dim-count">{count}</span>
+                          )}
+                          {selected && <Check size={14} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="usage-toolbar-range">
+            <div className="usage-metric-toggle" role="group" aria-label={t('overview.rangeLabel')}>
+              {TIME_RANGE_OPTIONS.map((o) => {
+                const active = !selectedDay && rangePreset === o.value;
+                return (
+                  <button
+                    key={o.value}
+                    type="button"
+                    aria-pressed={active}
+                    title={t(o.labelKey)}
+                    onClick={() => handleRangeChange(o.value)}
+                  >
+                    {t(o.shortKey)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Top unified analytics card: stacked bar chart (left) | vertical divider | heatmap (right) */}
+      {!scoped && (
+        <div className="card usage-analytics-panel">
+          <div className="usage-analytics-pane">
+            <div className="usage-chart-header">
+              <div>
+                <div className="card-title" style={{ marginBottom: 2 }}>
+                  <span>
+                    {isHourlyChart ? t('usage.hourlyTitle') : t('usage.dailyTitle')}
+                    {selectedDay ? ` · ${selectedDay}` : ''}
+                  </span>
+                </div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  {t('usage.chartStackedBy', { dim: t(DIMENSION_BY_ID[seriesBy].labelKey) })}
+                  {' · '}
+                  {formatTzLabel(tzOffsetMin)}
+                  {' · '}
+                  {t('usage.chartClickHint')}
+                </div>
+              </div>
+              <div className="usage-chart-header-right">
+                <div className="usage-chart-headline">
+                  <span className="usage-chart-stat" title={chartWindowTotal.toLocaleString()}>
+                    <strong>{formatCompactTokens(chartWindowTotal)}</strong>{' '}
+                    {t('usage.chartTotalLabel')}
+                  </span>
+                  <span className="usage-chart-stat-sep" aria-hidden="true" />
+                  <span className="usage-chart-stat" title={Math.round(chartAvg).toLocaleString()}>
+                    <strong>{formatCompactTokens(chartAvg)}</strong>{' '}
+                    {isHourlyChart ? t('usage.chartHourlyAvg') : t('usage.chartDailyAvg')}
+                  </span>
+                </div>
+                <div className="usage-chart-controls">
+                  <div className="usage-metric-toggle" role="group" aria-label={t('usage.chartMetricLabel')}>
+                    <button
+                      type="button"
+                      aria-pressed={chartMetric === 'tokens'}
+                      onClick={() => setChartMetric('tokens')}
+                    >
+                      {t('usage.metricTokens')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={chartMetric === 'requests'}
+                      onClick={() => setChartMetric('requests')}
+                    >
+                      {t('usage.thRequests')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {loading && chartBuckets.length === 0 ? (
+              <div style={{ padding: '48px 0', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-sm)' }}>
+                {t('common.loading')}
+              </div>
+            ) : (
+              <UsageStackedBarChart
+                buckets={chartBuckets}
+                series={chartSeries}
+                bucketMs={windowBounds.bucketMs}
+                metric={chartMetric}
+                selectedBucketMs={selectedBucketMs}
+                onSelectBucket={handleSelectBar}
+                labelFor={labelForActiveDim}
+                activeSeriesId={activeDimFilterId}
+                onSelectSeriesItem={(id) => toggleFilter(groupBy, id)}
+                height={208}
+                footerHint={null}
+                emptyOverlay={
+                  <>
+                    <span>{t('usage.chartEmptyRange')}</span>
+                    {latestActiveDay && latestActiveDay.date !== selectedDay && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => handleSelectHeatmapDay(latestActiveDay)}
+                      >
+                        {t('usage.jumpLatestActiveDay', { date: latestActiveDay.date })}
+                      </button>
+                    )}
+                  </>
+                }
+              />
+            )}
+          </div>
+
+          <div className="usage-analytics-pane usage-analytics-pane--side">
+            <div className="usage-heatmap-head">
+              <div>
+                <div className="card-title" style={{ marginBottom: 2 }}>
+                  <span>{t('usage.heatmapTitle')}</span>
+                </div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                  {heatmapMode === 'calendar'
+                    ? t('usage.heatmapDesc')
+                    : t('usage.matrixDesc', { dim: activeDimLabel })}
+                </div>
+              </div>
+              <div className="usage-metric-toggle" role="group" aria-label={t('usage.heatmapTitle')}>
+                <button
+                  type="button"
+                  aria-pressed={heatmapMode === 'calendar'}
+                  onClick={() => setHeatmapMode('calendar')}
+                >
+                  {t('usage.heatmapModeCalendar')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={heatmapMode === 'matrix'}
+                  onClick={() => setHeatmapMode('matrix')}
+                >
+                  {t('usage.heatmapModeMatrix', { dim: activeDimLabel })}
+                </button>
+              </div>
+            </div>
+
+            {heatmapMode === 'calendar' ? (
+              <ActivityHeatmap
+                heatmap={heatmap}
+                loading={heatmapLoading}
+                selectedDate={selectedDay}
+                onSelectDay={handleSelectHeatmapDay}
+                hideHeader
+              />
+            ) : (
+              <DimensionMatrixHeatmap
+                buckets={chartBuckets}
+                series={chartSeries}
+                bucketMs={windowBounds.bucketMs}
+                metric={chartMetric}
+                labelFor={labelForActiveDim}
+                selectedBucketMs={selectedBucketMs}
+                activeItemId={activeDimFilterId}
+                onSelectCell={handleSelectMatrixCell}
+                onSelectItem={(id) => toggleFilter(groupBy, id)}
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Active bar/cell-selection banner linking chart & heatmap <-> details */}
+      {!scoped && selectedBucketMs !== null && (
+        <div className="usage-selection-banner" role="status">
+          <span>
+            {t('usage.showingSlot', {
+              slot: formatBucketSelection(selectedBucketMs, windowBounds.bucketMs),
+            })}
+          </span>
+          <div className="usage-selection-actions">
+            {!isHourlyChart && (
+              <button
+                type="button"
+                className="usage-link-btn"
+                onClick={() => handleDrillIntoDayHours(selectedBucketMs)}
+              >
+                {t('usage.inspectHourly')}
+              </button>
+            )}
+            <button type="button" className="usage-link-btn" onClick={clearTimeSelection}>
+              {t('usage.useWindowRange')}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="usage-metric-grid">
-        {cards.map(c => (
+        {cards.map((c) => (
           <div key={c.label} className="card usage-metric" title={c.tip}>
             <div className="usage-metric-label">{c.label}</div>
-            <div className="usage-metric-value" style={{ color: c.color }}>{c.value}</div>
+            <div className="usage-metric-value" style={{ color: c.color }}>
+              {c.value}
+            </div>
             {c.sub && <div className="usage-metric-sub">{c.sub}</div>}
           </div>
         ))}
       </div>
 
       {scoped ? (
-        <div className="card" style={{ padding: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+        <div className="card usage-details-card" style={{ padding: 0, display: 'flex', flexDirection: 'column' }}>
           {modelFilter && scopedTraces.length >= MODEL_TRACE_LIMIT && (
             <div style={{ padding: '10px 20px', borderBottom: '1px solid var(--divider)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
               {t('usage.scopedTruncated', { n: MODEL_TRACE_LIMIT })}
@@ -368,7 +1190,7 @@ export const UsagePage: React.FC = () => {
                     fontFamily: FONT_MONO,
                   }}
                 >
-                  {scopedTraces.map(tr => (
+                  {scopedTraces.map((tr) => (
                     <React.Fragment key={tr.requestId}>
                       <span style={{ color: 'var(--text-dim)' }}>{new Date(tr.timestamp).toLocaleTimeString()}</span>
                       <span style={{ color: 'var(--text-dim)' }}>
@@ -380,7 +1202,7 @@ export const UsagePage: React.FC = () => {
                         tabIndex={sessionFilter ? 0 : undefined}
                         onKeyDown={
                           sessionFilter
-                            ? e => {
+                            ? (e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
                                   navigate(`/usage?modelId=${encodeURIComponent(tr.execution.modelUsed)}`);
@@ -400,7 +1222,9 @@ export const UsagePage: React.FC = () => {
                             ? navigate(`/usage?modelId=${encodeURIComponent(tr.execution.modelUsed)}`)
                             : undefined
                         }
-                      >{tr.execution.modelUsed}</span>
+                      >
+                        {tr.execution.modelUsed}
+                      </span>
                       <span>{tr.finops.inputTokens.toLocaleString()}</span>
                       <span>{tr.finops.outputTokens.toLocaleString()}</span>
                       <span style={{ color: tr.finops.cachedTokens > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)' }}>
@@ -417,46 +1241,145 @@ export const UsagePage: React.FC = () => {
           )}
         </div>
       ) : (
-        <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
+        <div className="card usage-details-card" style={{ padding: 0 }}>
           <div className="usage-panel-head">
-            <div role="group" aria-label={t('usage.groupByLabel')} style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-              {DIMENSIONS.map(d => {
-                const active = groupBy === d.value;
-                return (
-                  <button
-                    key={d.value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setGroupBy(d.value)}
-                    style={{
-                      padding: '5px 10px',
-                      borderRadius: '7px',
-                      border: active ? '1px solid color-mix(in srgb, var(--accent) 35%, transparent)' : '1px solid transparent',
-                      background: active ? 'var(--accent-bg)' : 'transparent',
-                      color: active ? 'var(--accent)' : 'var(--text-dim)',
-                      fontWeight: active ? 'var(--font-semibold)' : 'var(--font-regular)',
-                      fontSize: 'var(--text-sm)',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {t(d.labelKey)}
-                  </button>
-                );
-              })}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <div className="usage-metric-toggle" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === 'summary'}
+                  aria-pressed={detailTab === 'summary'}
+                  onClick={() => setDetailTab('summary')}
+                >
+                  {t('usage.detailTabSummary', { dim: activeDimLabel })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === 'timeline'}
+                  aria-pressed={detailTab === 'timeline'}
+                  onClick={() => setDetailTab('timeline')}
+                >
+                  {t('usage.detailTabTimeline')}
+                </button>
+              </div>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                {activeFilters.length === 0 ? t('usage.filterHint') : t('usage.filteredHint')}
+              </span>
             </div>
-            <div className="usage-filter-wrap">
-              {activeFilters.length === 0 ? (
-                <span style={{ color: 'var(--text-muted)' }}>{t('usage.filterHint')}</span>
-              ) : (
-                <span style={{ color: 'var(--text-muted)' }}>{t('usage.filteredHint')}</span>
-              )}
+            <div className="usage-table-tools">
+              <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+                <Search
+                  size={13}
+                  style={{ position: 'absolute', left: 9, color: 'var(--text-dim)', pointerEvents: 'none' }}
+                />
+                <input
+                  type="text"
+                  className="input"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder={t('usage.searchPlaceholder')}
+                  aria-label={t('usage.searchPlaceholder')}
+                  style={{
+                    padding: '5px 10px 5px 28px',
+                    fontSize: 'var(--text-xs)',
+                    width: '180px',
+                    height: '30px',
+                  }}
+                />
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={handleExportCsv}
+                disabled={exportCount === 0}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '30px' }}
+              >
+                <Download size={13} />
+                <span>{t('usage.exportCsv')}</span>
+              </button>
             </div>
           </div>
+
           {loading ? (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-muted)' }}>{t('common.loading')}</div>
+          ) : detailTab === 'timeline' ? (
+            timelineRows.length === 0 ? (
+              <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-md)' }}>
+                {t('usage.empty')}
+              </div>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
+                  <thead>
+                    <tr
+                      style={{
+                        background: 'var(--bg-elev)',
+                        borderBottom: '1px solid var(--divider)',
+                        fontSize: 'var(--text-xs)',
+                        fontWeight: 'var(--font-bold)',
+                        color: 'var(--text-dim)',
+                        textTransform: 'uppercase',
+                        letterSpacing: 'var(--tracking-wide)',
+                      }}
+                    >
+                      <th style={TH_STYLE}>{t('usage.colTimeSlot')}</th>
+                      <th style={TH_STYLE}>{activeDimLabel}</th>
+                      <th style={NUM_TH}>{t('usage.thRequests')}</th>
+                      <th style={NUM_TH}>{t('sessions.thTokensIn')}</th>
+                      <th style={NUM_TH}>{t('sessions.thTokensOut')}</th>
+                      <th style={NUM_TH}>{t('sessions.thTokensCached')}</th>
+                      <th style={NUM_TH}>{t('usage.colCacheHitRate')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {timelineRows.map((r) => {
+                      const selected = filters[groupBy] === rowFilterValue(groupBy, r.id);
+                      const hitPct = r.inputTokens > 0 ? `${((r.cachedTokens / r.inputTokens) * 100).toFixed(1)}%` : '—';
+                      const mono = DIMENSION_BY_ID[groupBy].mono;
+                      return (
+                        <tr
+                          key={`${r.bucketStartMs}-${r.id || 'anonymous'}`}
+                          style={{
+                            borderBottom: '1px solid var(--divider)',
+                            background: selected ? 'var(--accent-bg)' : undefined,
+                          }}
+                        >
+                          <td style={{ padding: '10px 14px', fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                            {r.slotLabel}
+                          </td>
+                          <td style={{ padding: '10px 14px' }}>
+                            <button
+                              type="button"
+                              className="usage-row-button"
+                              aria-pressed={selected}
+                              onClick={() => toggleFilter(groupBy, r.id)}
+                            >
+                              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <span style={{ fontWeight: 'var(--font-semibold)', fontFamily: mono ? FONT_MONO : undefined, wordBreak: 'break-all' }}>
+                                  {r.name}
+                                </span>
+                                <span aria-hidden="true" className="usage-row-chev">›</span>
+                              </span>
+                            </button>
+                          </td>
+                          <td style={NUM_TD}>{r.requests.toLocaleString()}</td>
+                          <td style={NUM_TD}>{r.inputTokens.toLocaleString()}</td>
+                          <td style={NUM_TD}>{r.outputTokens.toLocaleString()}</td>
+                          <td style={{ ...NUM_TD, color: 'var(--accent-emerald)' }}>{r.cachedTokens.toLocaleString()}</td>
+                          <td style={{ ...NUM_TD, color: 'var(--text-muted)' }}>{hitPct}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )
           ) : rows.length === 0 ? (
-            <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-md)' }}>{t('usage.empty')}</div>
+            <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 'var(--text-md)' }}>
+              {t('usage.empty')}
+            </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
@@ -472,7 +1395,7 @@ export const UsagePage: React.FC = () => {
                       letterSpacing: 'var(--tracking-wide)',
                     }}
                   >
-                    <th style={TH_STYLE}>{t(DIMENSION_BY_ID[groupBy].labelKey)}</th>
+                    <th style={TH_STYLE}>{activeDimLabel}</th>
                     <th style={NUM_TH}>{t('usage.thRequests')}</th>
                     <th style={NUM_TH}>{t('sessions.thTokensIn')}</th>
                     <th style={NUM_TH}>{t('sessions.thTokensOut')}</th>
@@ -484,7 +1407,7 @@ export const UsagePage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map(r => {
+                  {rows.map((r) => {
                     const selected = filters[groupBy] === rowFilterValue(groupBy, r.id);
                     const sub = rowSub(groupBy, r);
                     const avgLatency = r.requests > 0 ? r.latencyMsSum / r.requests : 0;

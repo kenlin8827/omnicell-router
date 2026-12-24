@@ -203,3 +203,41 @@ export const humanizeKey = (key: string): string => {
   const spaced = words.join(' ').toLowerCase();
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
+
+/**
+ * Compact token/count label for chart axes and summary headlines:
+ *   0..999         -> "820"
+ *   1,000..999,999 -> "11.4K" (or "230K" when >= 100K)
+ *   1M..999M       -> "274.14M" (or "1.25B" at >= 1B)
+ * Uses fixed en-US decimals so chart axes never shift width across locales.
+ */
+export const formatCompactTokens = (value: number): string => {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) {
+    const v = abs / 1_000_000_000;
+    return `${sign}${v >= 100 ? v.toFixed(0) : v.toFixed(2)}B`;
+  }
+  if (abs >= 1_000_000) {
+    const v = abs / 1_000_000;
+    return `${sign}${v >= 100 ? v.toFixed(1) : v.toFixed(2)}M`;
+  }
+  if (abs >= 1_000) {
+    const v = abs / 1_000;
+    return `${sign}${v >= 100 ? v.toFixed(0) : v.toFixed(1)}K`;
+  }
+  return `${sign}${Math.round(abs).toLocaleString('en-US')}`;
+};
+
+/**
+ * Format a JS `Date.getTimezoneOffset()` value (UTC - local, in minutes) as a
+ * standard label like `UTC+8`, `UTC-5`, `UTC+5:30`, or `UTC+0`.
+ */
+export const formatTzLabel = (tzOffsetMin: number): string => {
+  const totalMin = -Math.trunc(tzOffsetMin);
+  const sign = totalMin >= 0 ? '+' : '-';
+  const abs = Math.abs(totalMin);
+  const h = Math.floor(abs / 60);
+  const m = abs % 60;
+  return m === 0 ? `UTC${sign}${h}` : `UTC${sign}${h}:${String(m).padStart(2, '0')}`;
+};

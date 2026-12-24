@@ -237,6 +237,8 @@ export const DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB = 300;
  *  cover the 30-day retention window without evicting a busy day. Boot replay
  *  loads this many newest persisted traces. */
 export const TRACE_RING_CAPACITY = 20_000;
+/** Durable hourly usage rollup retention (calendar heatmap & long-range usage). */
+export const DEFAULT_USAGE_ROLLUP_RETENTION_DAYS = 366;
 /** Day-file retention clamp bounds (config input is clamped into this range). */
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MIN = 1;
 export const PROXY_ACCESS_LOG_PERSIST_DAYS_MAX = 365;

@@ -55,8 +55,10 @@ interface NavGroupDef {
 }
 
 const NAV_GROUP_DEFS: NavGroupDef[] = [
-  { id: 'grp-overview', headingKey: 'nav.grpOverview', shortKey: 'nav.shortOverview', icon: Activity,
-    items: [{ to: '/', labelKey: 'nav.overview', icon: LayoutGrid, end: true }] },
+  { id: 'grp-overview', headingKey: 'nav.grpOverview', shortKey: 'nav.shortOverview', icon: Activity, items: [
+    { to: '/', labelKey: 'nav.overview', icon: LayoutGrid, end: true },
+    { to: '/usage', labelKey: 'nav.usage', icon: BarChart3 },
+  ] },
   { id: 'grp-access', headingKey: 'nav.grpAccess', shortKey: 'nav.shortAccess', icon: Cable, items: [
     { to: '/api-keys', labelKey: 'nav.apiKeys', icon: KeyRound },
     { to: '/playground', labelKey: 'nav.playground', icon: MessagesSquare },
@@ -134,7 +136,6 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   { id: 'grp-observability', headingKey: 'nav.grpObservability', shortKey: 'nav.shortObservability', icon: Waves, items: [
     { to: '/sessions', labelKey: 'nav.sessions', icon: Users },
     { to: '/failures', labelKey: 'nav.failures', icon: AlertOctagon },
-    { to: '/usage', labelKey: 'nav.usage', icon: BarChart3 },
     { to: '/quota', labelKey: 'nav.quota', icon: Wallet },
     { to: '/rate-limit', labelKey: 'nav.rateLimit', icon: Gauge },
     { to: '/captures', labelKey: 'nav.captures', icon: Archive },
@@ -162,6 +163,7 @@ const NAV_REGISTRY_PATHS = NAV_GROUP_DEFS.flatMap((group) => group.items.map((it
 
 const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = {
   '/': { groupKey: 'nav.grpOverview', titleKey: 'nav.overview' },
+  '/usage': { groupKey: 'nav.grpOverview', titleKey: 'nav.usage' },
   '/tiers': { groupKey: 'nav.grpTraffic', titleKey: 'nav.tiers' },
   '/route-entries': { groupKey: 'nav.grpTraffic', titleKey: 'nav.routeEntries' },
   '/auto': { groupKey: 'nav.grpTraffic', titleKey: 'nav.auto' },
@@ -235,7 +237,6 @@ const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = 
   '/guardrails': { groupKey: 'nav.grpSafety', titleKey: 'nav.guardrails' },
   '/breaker-rules': { groupKey: 'nav.grpSafety', titleKey: 'nav.breakerRules' },
   '/sessions': { groupKey: 'nav.grpObservability', titleKey: 'nav.sessions' },
-  '/usage': { groupKey: 'nav.grpObservability', titleKey: 'nav.usage' },
   '/rate-limit': { groupKey: 'nav.grpObservability', titleKey: 'nav.rateLimit' },
   '/failures': { groupKey: 'nav.grpObservability', titleKey: 'nav.failures' },
   '/quota': { groupKey: 'nav.grpObservability', titleKey: 'nav.quota' },

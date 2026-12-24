@@ -6,8 +6,13 @@ import type { ClientConversationRef } from '../session/session-manager.js';
 import { mintRequestId } from '../observability/request-identity.js';
 import type { TurnDecision } from '../capture/turn-boundary.js';
 import type { StructuralSkip } from '../providers/dial-wire.js';
-import { openTraceStore, type TraceStore } from './persist.js';
-import { DEFAULT_RETENTION_DAYS, DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB, TRACE_RING_CAPACITY } from '../config/defaults.js';
+import { openTraceStore, openUsageRollupStore, type TraceStore, type UsageRollupRow, type UsageRollupStore } from './persist.js';
+import {
+  DEFAULT_RETENTION_DAYS,
+  DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
+  DEFAULT_USAGE_ROLLUP_RETENTION_DAYS,
+  TRACE_RING_CAPACITY,
+} from '../config/defaults.js';
 import { percentile } from '../utils/percentile.js';
 import { clientFamilyOfFingerprint, UNKNOWN_CLIENT_FAMILY_ID } from '../utils/client-families.js';
 import type { CompressionTrace } from '../compression/index.js';
@@ -513,9 +518,29 @@ export interface KeyUsageRow {
 /** Generic group row returned under rows for every grouping axis. */
 export type UsageRow = KeyUsageRow;
 
-/** One time-bucket of the windowed usage series (sparkline source). */
+/** Per-series slice inside one time bucket (for stacked bar charts). */
+export interface UsageBucketSegment {
+  id: string;
+  name: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+}
+
+/** One series item in the window legend (for stacked bar charts). */
+export interface UsageSeriesItem {
+  id: string;
+  name: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+}
+
+/** One time-bucket of the windowed usage series (sparkline & stacked chart source). */
 export interface UsageBucketRow {
-  /** Epoch-ms start of the bucket; aligned to `floor(t / bucketMs) * bucketMs`. */
+  /** Epoch-ms start of the bucket, aligned to bucketMs (and tzOffsetMin when provided). */
   bucketStartMs: number;
   requests: number;
   inputTokens: number;
@@ -525,6 +550,40 @@ export interface UsageBucketRow {
   latencyMsSum: number;
   /** Requests that needed resilience: fallbackOccurred or failoverOccurred. */
   degraded: number;
+  /** Optional per-series split when `seriesBy` was requested, sorted by total tokens desc. */
+  breakdown?: UsageBucketSegment[];
+}
+
+export interface UsageHeatmapDay {
+  /** Local calendar date `YYYY-MM-DD` under the requested timezone offset. */
+  date: string;
+  /** Local midnight start (epoch ms, inclusive). */
+  startMs: number;
+  /** Next local midnight (epoch ms, exclusive). */
+  endMs: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  /** `inputTokens + outputTokens` (cachedTokens is a subset of inputTokens). */
+  totalTokens: number;
+  costUsd: number;
+}
+
+export interface UsageHeatmapSummary {
+  spanDays: number;
+  tzOffsetMin: number;
+  startDate: string;
+  endDate: string;
+  totalTokens: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCachedTokens: number;
+  totalRequests: number;
+  dailyPeakTokens: number;
+  dailyPeakDate: string | null;
+  activeDays: number;
+  days: UsageHeatmapDay[];
 }
 
 export interface UsageStatsSummary {
@@ -564,10 +623,15 @@ export interface UsageStatsSummary {
   /**
    * Time series over the same window, oldest first. Present only when the
    * caller passed a positive bucketMs; empty buckets between the window
-   * start (or the oldest matching trace) and now are filled with zero rows so
-   * a sparkline never shows a gap where traffic was merely absent.
+   * start (or the oldest matching trace) and the window end are filled with
+   * zero rows so charts never collapse idle periods.
    */
   buckets?: UsageBucketRow[];
+  /** Present when `seriesBy` was requested: legend items sorted by total tokens desc. */
+  seriesBy?: UsageGroupBy;
+  series?: UsageSeriesItem[];
+  /** Distinct active group count per dimension over the same filtered window. */
+  dimensionCounts: Record<UsageGroupBy, number>;
 }
 
 /**
@@ -672,7 +736,11 @@ function finalizeUsageRow(acc: UsageAccumulator, id: string, name: string): Usag
   };
 }
 
-function finalizeUsageBucket(bucketStartMs: number, acc: UsageAccumulator): UsageBucketRow {
+function finalizeUsageBucket(
+  bucketStartMs: number,
+  acc: UsageAccumulator,
+  breakdown?: UsageBucketSegment[],
+): UsageBucketRow {
   return {
     bucketStartMs,
     requests: acc.requests,
@@ -681,7 +749,46 @@ function finalizeUsageBucket(bucketStartMs: number, acc: UsageAccumulator): Usag
     cachedTokens: acc.cachedTokens,
     latencyMsSum: acc.latencyMsSum,
     degraded: acc.degradedRequests,
+    ...(breakdown !== undefined ? { breakdown } : {}),
   };
+}
+
+function addUsageRollupRow(acc: UsageAccumulator, row: UsageRollupRow): void {
+  acc.requests += row.requests;
+  acc.inputTokens += row.inputTokens;
+  acc.outputTokens += row.outputTokens;
+  acc.cachedTokens += row.cachedTokens;
+  acc.latencyMsSum += row.latencyMsSum;
+  acc.costUsd += row.costUsd;
+  acc.unpricedRequests += row.unpricedRequests;
+  acc.genOutputTokens += row.genOutputTokens;
+  acc.genMsSum += row.genMsSum;
+  acc.degradedRequests += row.degradedRequests;
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+const MAX_USAGE_BUCKETS = 4000;
+
+/** Clamp `tzOffsetMin` (JS `Date.getTimezoneOffset()` semantics: UTC - local). */
+function normalizeTzOffsetMin(raw: number | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return Math.max(-840, Math.min(840, Math.trunc(raw)));
+}
+
+/** Floor `ts` into its bucket aligned to local midnight/hour when `tzOffsetMin` is set. */
+function alignBucketStart(ts: number, bucketMs: number, tzOffsetMin: number): number {
+  const offsetMs = tzOffsetMin * 60_000;
+  return Math.floor((ts - offsetMs) / bucketMs) * bucketMs + offsetMs;
+}
+
+/** Format an epoch ms as `YYYY-MM-DD` in the timezone defined by `tzOffsetMin`. */
+function formatLocalDate(ts: number, tzOffsetMin: number): string {
+  const shifted = new Date(ts - tzOffsetMin * 60_000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 const nonEmptyTraceValue = (value: string | undefined): string | undefined => {
@@ -743,6 +850,70 @@ function usageTraceMatchesFilters(t: ExecutionTrace, filters: UsageFilters | und
   return true;
 }
 
+/** Convert one ExecutionTrace into its normalized hourly rollup delta. */
+function traceToRollupRow(t: ExecutionTrace): UsageRollupRow {
+  const key = usageGroupOf(t, 'key');
+  const client = usageGroupOf(t, 'client');
+  const streamed = typeof t.execution.genMs === 'number';
+  const degraded = t.execution.fallbackOccurred === true || t.execution.failoverOccurred === true;
+  return {
+    hourTs: Math.floor(t.timestamp / HOUR_MS) * HOUR_MS,
+    apiKeyId: key.id,
+    apiKeyName: key.name,
+    model: usageGroupOf(t, 'model').id,
+    provider: usageGroupOf(t, 'provider').id,
+    tier: usageGroupOf(t, 'tier').id,
+    effort: usageGroupOf(t, 'effort').id,
+    wire: usageGroupOf(t, 'wire').id,
+    clientId: client.id,
+    clientName: client.name,
+    egress: usageGroupOf(t, 'egress').id,
+    requests: 1,
+    inputTokens: t.finops.inputTokens,
+    outputTokens: t.finops.outputTokens,
+    cachedTokens: t.finops.cachedTokens,
+    costUsd: t.finops.costUsd ?? 0,
+    unpricedRequests: t.finops.costUsd === undefined ? 1 : 0,
+    latencyMsSum: t.execution.latencyMs,
+    genOutputTokens: streamed ? t.finops.outputTokens : 0,
+    genMsSum: streamed ? t.execution.genMs! : 0,
+    degradedRequests: degraded ? 1 : 0,
+  };
+}
+
+function rollupGroupOf(row: UsageRollupRow, groupBy: UsageGroupBy): { id: string; name: string } {
+  if (groupBy === 'key') return { id: row.apiKeyId, name: row.apiKeyName || 'Anonymous' };
+  if (groupBy === 'client') {
+    return {
+      id: row.clientId,
+      name: row.clientId === UNKNOWN_USAGE_GROUP_ID ? UNKNOWN_USAGE_GROUP_NAME : (row.clientName || row.clientId),
+    };
+  }
+  const id =
+    groupBy === 'model' ? row.model
+    : groupBy === 'provider' ? row.provider
+    : groupBy === 'tier' ? row.tier
+    : groupBy === 'effort' ? row.effort
+    : groupBy === 'wire' ? row.wire
+    : row.egress;
+  return { id, name: id === UNKNOWN_USAGE_GROUP_ID ? UNKNOWN_USAGE_GROUP_NAME : id };
+}
+
+function rollupRowMatchesFilters(row: UsageRollupRow, filters: UsageFilters | undefined): boolean {
+  if (!filters) return true;
+  if (filters.session !== undefined) return false;
+  if (filters.key !== undefined) {
+    const wanted = filters.key === USAGE_ANONYMOUS_FILTER ? '' : filters.key;
+    if (row.apiKeyId !== wanted) return false;
+  }
+  for (const [param, dim] of USAGE_DIMENSION_FILTERS) {
+    const wanted = filters[param];
+    if (wanted === undefined || wanted === '') continue;
+    if (rollupGroupOf(row, dim).id !== wanted) return false;
+  }
+  return true;
+}
+
 export class TraceTracker {
   private traces = new Map<string, ExecutionTrace>(); // requestId -> trace
   /** sessionId -> requestId[] — one entry per RECORD. */
@@ -751,8 +922,10 @@ export class TraceTracker {
   private readonly maxTraces: number;
   // Durable layer (optional): write-through SQLite + boot replay + aged sweep.
   private store?: TraceStore;
+  private rollupStore?: UsageRollupStore;
   private storeWanted = false;
   private retentionDays = DEFAULT_RETENTION_DAYS;
+  private rollupRetentionDays = DEFAULT_USAGE_ROLLUP_RETENTION_DAYS;
   private maxTotalBytes = DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB * 1024 * 1024;
   private pending: ExecutionTrace[] = []; // recorded before the store finished opening
   private sweepTimer?: ReturnType<typeof setInterval>;
@@ -775,7 +948,14 @@ export class TraceTracker {
     this.store = store;
     // Boot replay: newest-last so the LRU ring keeps the most recent window.
     for (const t of store.loadRecent(this.maxTraces)) this.insertMemory(t);
-    for (const t of this.pending.splice(0)) store.insert(t);
+    // Open the durable hourly rollup BEFORE flushing `pending` so the one-shot
+    // backfill from `traces` never double-counts requests recorded during boot.
+    const rollupStore = await openUsageRollupStore(dir, traceToRollupRow);
+    if (rollupStore) this.rollupStore = rollupStore;
+    for (const t of this.pending.splice(0)) {
+      store.insert(t);
+      this.rollupStore?.record(traceToRollupRow(t));
+    }
     this.sweep();
     this.sweepTimer = setInterval(() => this.sweep(), 3_600_000);
     this.sweepTimer.unref?.();
@@ -797,6 +977,7 @@ export class TraceTracker {
     this.insertMemory(trace);
     if (this.store) {
       this.store.insert(trace);
+      this.rollupStore?.record(traceToRollupRow(trace));
     } else if (this.storeWanted) {
       // Store still opening — buffer and flush on ready (bounded like the ring).
       this.pending.push(trace);
@@ -914,25 +1095,37 @@ export class TraceTracker {
   }
 
   /**
-   * Aggregate raw token usage over the in-memory trace ring buffer. The
-   * selected `groupBy` axis produces `rows`; `keys` carries the API-key axis
-   * regardless, and `totals` / `buckets` describe the same filtered population.
-   * `sinceTs` (epoch ms, inclusive lower bound on `trace.timestamp`) narrows the
-   * window; undefined covers the whole ring. Sums of recorded per-request values
-   * only — no derived metrics.
+   * Aggregate raw token usage over the trace ring (or the durable hourly
+   * rollup when querying hour-aligned windows without a session filter).
+   * `sinceTs` (inclusive) and `untilTs` (exclusive) narrow the window;
+   * `bucketMs` adds a zero-filled time-series; `seriesBy` adds per-bucket
+   * breakdowns and a sorted window legend for stacked bar charts.
    */
   public getUsageStats(options?: {
     sinceTs?: number;
+    untilTs?: number;
     bucketMs?: number;
     groupBy?: UsageGroupBy;
+    seriesBy?: UsageGroupBy;
+    tzOffsetMin?: number;
     filters?: UsageFilters;
   }): UsageStatsSummary {
     const sinceTs = typeof options?.sinceTs === 'number' ? options.sinceTs : undefined;
+    const untilTs = typeof options?.untilTs === 'number' ? options.untilTs : undefined;
     const bucketMs = typeof options?.bucketMs === 'number' && options.bucketMs > 0
       ? Math.floor(options.bucketMs)
       : undefined;
     const groupBy = options?.groupBy ?? 'key';
+    const seriesBy = options?.seriesBy;
+    const tzOffsetMin = normalizeTzOffsetMin(options?.tzOffsetMin);
     const filters = options?.filters;
+
+    const useRollup =
+      Boolean(this.rollupStore) &&
+      !filters?.session &&
+      (sinceTs === undefined || sinceTs % HOUR_MS === 0) &&
+      (untilTs === undefined || untilTs % HOUR_MS === 0) &&
+      (bucketMs === undefined || (bucketMs >= HOUR_MS && bucketMs % HOUR_MS === 0));
 
     const totalsAcc = createUsageAccumulator();
     const byKey = new Map<string, { name: string; acc: UsageAccumulator }>();
@@ -940,47 +1133,126 @@ export class TraceTracker {
     const byBucket = bucketMs !== undefined
       ? new Map<number, UsageAccumulator>()
       : undefined;
+    const byBucketSeries = bucketMs !== undefined && seriesBy !== undefined
+      ? new Map<number, Map<string, { id: string; name: string; acc: UsageAccumulator }>>()
+      : undefined;
+    const bySeriesTotal = seriesBy !== undefined
+      ? new Map<string, { id: string; name: string; acc: UsageAccumulator }>()
+      : undefined;
+    const dimSets: Record<UsageGroupBy, Set<string>> = {
+      key: new Set(),
+      model: new Set(),
+      provider: new Set(),
+      tier: new Set(),
+      effort: new Set(),
+      wire: new Set(),
+      client: new Set(),
+      egress: new Set(),
+    };
+
     // Oldest matching timestamp, so zero-filled rows can cover idle gaps.
     let oldestTs: number | undefined;
 
-    for (const t of this.traces.values()) {
-      if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
-      if (!usageTraceMatchesFilters(t, filters)) continue;
-      if (bucketMs !== undefined && (oldestTs === undefined || t.timestamp < oldestTs)) {
-        oldestTs = t.timestamp;
+    const accumulateRecord = (
+      ts: number,
+      key: { id: string; name: string },
+      group: { id: string; name: string },
+      series: { id: string; name: string } | undefined,
+      addTo: (acc: UsageAccumulator) => void,
+    ) => {
+      if (bucketMs !== undefined && (oldestTs === undefined || ts < oldestTs)) {
+        oldestTs = ts;
       }
-
-      addUsageTrace(totalsAcc, t);
+      addTo(totalsAcc);
 
       if (byBucket) {
-        const start = Math.floor(t.timestamp / bucketMs!) * bucketMs!;
+        const start = alignBucketStart(ts, bucketMs!, tzOffsetMin);
         let acc = byBucket.get(start);
         if (!acc) {
           acc = createUsageAccumulator();
           byBucket.set(start, acc);
         }
-        addUsageTrace(acc, t);
+        addTo(acc);
+
+        if (byBucketSeries && series) {
+          let segMap = byBucketSeries.get(start);
+          if (!segMap) {
+            segMap = new Map();
+            byBucketSeries.set(start, segMap);
+          }
+          let segEntry = segMap.get(series.id);
+          if (!segEntry) {
+            segEntry = { id: series.id, name: series.name, acc: createUsageAccumulator() };
+            segMap.set(series.id, segEntry);
+          }
+          addTo(segEntry.acc);
+        }
       }
 
-      const keyId = t.apiKey?.id ?? '';
-      let keyEntry = byKey.get(keyId);
+      if (bySeriesTotal && series) {
+        let sEntry = bySeriesTotal.get(series.id);
+        if (!sEntry) {
+          sEntry = { id: series.id, name: series.name, acc: createUsageAccumulator() };
+          bySeriesTotal.set(series.id, sEntry);
+        }
+        addTo(sEntry.acc);
+      }
+
+      let keyEntry = byKey.get(key.id);
       if (!keyEntry) {
-        keyEntry = { name: t.apiKey?.name ?? 'Anonymous', acc: createUsageAccumulator() };
-        byKey.set(keyId, keyEntry);
+        keyEntry = { name: key.name, acc: createUsageAccumulator() };
+        byKey.set(key.id, keyEntry);
       }
-      addUsageTrace(keyEntry.acc, t);
+      addTo(keyEntry.acc);
 
-      const group = usageGroupOf(t, groupBy);
       let groupEntry = byGroup.get(group.id);
       if (!groupEntry) {
         groupEntry = { id: group.id, name: group.name, acc: createUsageAccumulator() };
         byGroup.set(group.id, groupEntry);
       }
-      addUsageTrace(groupEntry.acc, t);
+      addTo(groupEntry.acc);
+    };
+
+    if (useRollup && this.rollupStore) {
+      const rollupRows = this.rollupStore.queryRange(sinceTs, untilTs);
+      for (const row of rollupRows) {
+        if (!rollupRowMatchesFilters(row, filters)) continue;
+        dimSets.key.add(row.apiKeyId);
+        dimSets.model.add(row.model);
+        dimSets.provider.add(row.provider);
+        dimSets.tier.add(row.tier);
+        dimSets.effort.add(row.effort);
+        dimSets.wire.add(row.wire);
+        dimSets.client.add(row.clientId);
+        dimSets.egress.add(row.egress);
+        accumulateRecord(
+          row.hourTs,
+          rollupGroupOf(row, 'key'),
+          rollupGroupOf(row, groupBy),
+          seriesBy ? rollupGroupOf(row, seriesBy) : undefined,
+          (acc) => addUsageRollupRow(acc, row),
+        );
+      }
+    } else {
+      for (const t of this.traces.values()) {
+        if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
+        if (untilTs !== undefined && t.timestamp >= untilTs) continue;
+        if (!usageTraceMatchesFilters(t, filters)) continue;
+        for (const dim of USAGE_GROUP_BYS) {
+          dimSets[dim].add(usageGroupOf(t, dim).id);
+        }
+        accumulateRecord(
+          t.timestamp,
+          usageGroupOf(t, 'key'),
+          usageGroupOf(t, groupBy),
+          seriesBy ? usageGroupOf(t, seriesBy) : undefined,
+          (acc) => addUsageTrace(acc, t),
+        );
+      }
     }
 
     const buckets: UsageBucketRow[] | undefined = byBucket
-      ? this.fillUsageBuckets(byBucket, bucketMs!, sinceTs, oldestTs)
+      ? this.fillUsageBuckets(byBucket, byBucketSeries, bucketMs!, sinceTs, untilTs, oldestTs, tzOffsetMin)
       : undefined;
 
     const keys = [...byKey.entries()]
@@ -991,54 +1263,252 @@ export class TraceTracker {
       .map((entry) => finalizeUsageRow(entry.acc, entry.id, entry.name))
       .sort((a, b) => b.inputTokens - a.inputTokens || a.id.localeCompare(b.id));
 
+    const series: UsageSeriesItem[] | undefined = bySeriesTotal
+      ? [...bySeriesTotal.values()]
+          .map((entry) => ({
+            id: entry.id,
+            name: entry.name,
+            requests: entry.acc.requests,
+            inputTokens: entry.acc.inputTokens,
+            outputTokens: entry.acc.outputTokens,
+            cachedTokens: entry.acc.cachedTokens,
+          }))
+          .sort(
+            (a, b) =>
+              b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens) ||
+              b.requests - a.requests ||
+              a.id.localeCompare(b.id),
+          )
+      : undefined;
+
+    const dimensionCounts: Record<UsageGroupBy, number> = {
+      key: dimSets.key.size,
+      model: dimSets.model.size,
+      provider: dimSets.provider.size,
+      tier: dimSets.tier.size,
+      effort: dimSets.effort.size,
+      wire: dimSets.wire.size,
+      client: dimSets.client.size,
+      egress: dimSets.egress.size,
+    };
+
     return {
       totals: finalizeUsageTotals(totalsAcc),
       groupBy,
       rows,
       keys,
+      dimensionCounts,
       ...(buckets ? { buckets } : {}),
+      ...(seriesBy ? { seriesBy, series: series ?? [] } : {}),
+    };
+  }
+
+  /**
+   * Build the calendar activity heatmap (daily totals across `spanDays`,
+   * aligned to the caller's local timezone via `tzOffsetMin`). Reads the
+   * durable hourly rollup when persistence is active so the heatmap spans up
+   * to a full year, and falls back to the in-memory trace ring otherwise.
+   */
+  public getUsageHeatmap(options?: {
+    days?: number;
+    tzOffsetMin?: number;
+    filters?: UsageFilters;
+    nowMs?: number;
+  }): UsageHeatmapSummary {
+    const rawDays = typeof options?.days === 'number' && Number.isFinite(options.days)
+      ? Math.trunc(options.days)
+      : 180;
+    const spanDays = Math.max(7, Math.min(366, rawDays));
+    const tzOffsetMin = normalizeTzOffsetMin(options?.tzOffsetMin);
+    const filters = options?.filters;
+    const nowMs = typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+
+    const todayStartMs = alignBucketStart(nowMs, DAY_MS, tzOffsetMin);
+    const rangeStartMs = todayStartMs - (spanDays - 1) * DAY_MS;
+    const rangeEndMs = todayStartMs + DAY_MS;
+
+    const byDay = new Map<
+      number,
+      { requests: number; inputTokens: number; outputTokens: number; cachedTokens: number; costUsd: number }
+    >();
+
+    const bumpDay = (
+      ts: number,
+      requests: number,
+      inputTokens: number,
+      outputTokens: number,
+      cachedTokens: number,
+      costUsd: number,
+    ) => {
+      if (ts < rangeStartMs || ts >= rangeEndMs) return;
+      const dayStart = alignBucketStart(ts, DAY_MS, tzOffsetMin);
+      let entry = byDay.get(dayStart);
+      if (!entry) {
+        entry = { requests: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, costUsd: 0 };
+        byDay.set(dayStart, entry);
+      }
+      entry.requests += requests;
+      entry.inputTokens += inputTokens;
+      entry.outputTokens += outputTokens;
+      entry.cachedTokens += cachedTokens;
+      entry.costUsd += costUsd;
+    };
+
+    if (this.rollupStore && !filters?.session) {
+      const sinceHour = Math.floor(rangeStartMs / HOUR_MS) * HOUR_MS;
+      const untilHour = Math.ceil(rangeEndMs / HOUR_MS) * HOUR_MS;
+      for (const row of this.rollupStore.queryRange(sinceHour, untilHour)) {
+        if (!rollupRowMatchesFilters(row, filters)) continue;
+        bumpDay(row.hourTs, row.requests, row.inputTokens, row.outputTokens, row.cachedTokens, row.costUsd);
+      }
+    } else {
+      for (const t of this.traces.values()) {
+        if (t.timestamp < rangeStartMs || t.timestamp >= rangeEndMs) continue;
+        if (!usageTraceMatchesFilters(t, filters)) continue;
+        bumpDay(
+          t.timestamp,
+          1,
+          t.finops.inputTokens,
+          t.finops.outputTokens,
+          t.finops.cachedTokens,
+          t.finops.costUsd ?? 0,
+        );
+      }
+    }
+
+    const days: UsageHeatmapDay[] = [];
+    let totalTokens = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalCachedTokens = 0;
+    let totalRequests = 0;
+    let dailyPeakTokens = 0;
+    let dailyPeakDate: string | null = null;
+    let activeDays = 0;
+
+    for (let dayStart = rangeStartMs; dayStart < rangeEndMs; dayStart += DAY_MS) {
+      const entry = byDay.get(dayStart);
+      const requests = entry?.requests ?? 0;
+      const inputTokens = entry?.inputTokens ?? 0;
+      const outputTokens = entry?.outputTokens ?? 0;
+      const cachedTokens = entry?.cachedTokens ?? 0;
+      const dayTotalTokens = inputTokens + outputTokens;
+      const date = formatLocalDate(dayStart, tzOffsetMin);
+
+      if (requests > 0 || dayTotalTokens > 0) {
+        activeDays++;
+      }
+      if (dayTotalTokens > dailyPeakTokens) {
+        dailyPeakTokens = dayTotalTokens;
+        dailyPeakDate = date;
+      }
+      totalTokens += dayTotalTokens;
+      totalInputTokens += inputTokens;
+      totalOutputTokens += outputTokens;
+      totalCachedTokens += cachedTokens;
+      totalRequests += requests;
+
+      days.push({
+        date,
+        startMs: dayStart,
+        endMs: dayStart + DAY_MS,
+        requests,
+        inputTokens,
+        outputTokens,
+        cachedTokens,
+        totalTokens: dayTotalTokens,
+        costUsd: Number((entry?.costUsd ?? 0).toFixed(6)),
+      });
+    }
+
+    return {
+      spanDays,
+      tzOffsetMin,
+      startDate: days[0]?.date ?? formatLocalDate(rangeStartMs, tzOffsetMin),
+      endDate: days[days.length - 1]?.date ?? formatLocalDate(todayStartMs, tzOffsetMin),
+      totalTokens,
+      totalInputTokens,
+      totalOutputTokens,
+      totalCachedTokens,
+      totalRequests,
+      dailyPeakTokens,
+      dailyPeakDate,
+      activeDays,
+      days,
     };
   }
 
   /**
    * Materialize the bucket series oldest-first with ZERO-FILLED rows between
    * consecutive occupied buckets, so idle periods stay visible instead of
-   * reading as missing data. The series runs from the window's aligned start
-   * (`sinceTs` floored into its bucket, when given; otherwise the oldest
-   * matching trace's bucket) through the bucket containing "now" — an empty
-   * ring still yields one row for the current bucket, so a chart never gets
-   * a zero-length series. Bounded by the number of buckets the span implies;
-   * a caller that sends an absurdly small `bucketMs` simply gets a long
-   * series, capped by the ring's own retention.
+   * reading as missing data. When `untilTs` (exclusive upper bound) is given,
+   * the series ends at the bucket containing `untilTs - 1`; otherwise it runs
+   * through the bucket containing "now".
    */
   private fillUsageBuckets(
     byBucket: Map<number, UsageAccumulator>,
+    byBucketSeries: Map<number, Map<string, { id: string; name: string; acc: UsageAccumulator }>> | undefined,
     bucketMs: number,
     sinceTs: number | undefined,
+    untilTs: number | undefined,
     oldestTs: number | undefined,
+    tzOffsetMin: number,
   ): UsageBucketRow[] {
-    const nowStart = Math.floor(Date.now() / bucketMs) * bucketMs;
-    // Start anchor: the window edge when windowed (a sparkline must show the
-    // full requested span, not start at first traffic), else first traffic.
+    const endAnchor = untilTs !== undefined ? untilTs - 1 : Date.now();
+    const endStart = alignBucketStart(endAnchor, bucketMs, tzOffsetMin);
+    // Start anchor: the window edge when windowed (charts must show the full
+    // requested span, not start at first traffic), else first traffic.
     const anchorRaw = sinceTs !== undefined && oldestTs !== undefined
       ? Math.min(sinceTs, oldestTs)
       : (sinceTs ?? oldestTs);
-    const start = anchorRaw !== undefined
-      ? Math.floor(anchorRaw / bucketMs) * bucketMs
-      : nowStart;
+    let start = anchorRaw !== undefined
+      ? alignBucketStart(anchorRaw, bucketMs, tzOffsetMin)
+      : endStart;
+    if (start > endStart) start = endStart;
+
+    const maxStart = endStart - (MAX_USAGE_BUCKETS - 1) * bucketMs;
+    if (start < maxStart) start = maxStart;
 
     const out: UsageBucketRow[] = [];
-    for (let startMs = start; startMs <= nowStart; startMs += bucketMs) {
+    for (let startMs = start; startMs <= endStart; startMs += bucketMs) {
       const acc = byBucket.get(startMs);
-      out.push(acc ? finalizeUsageBucket(startMs, acc) : {
-        bucketStartMs: startMs,
-        requests: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        cachedTokens: 0,
-        latencyMsSum: 0,
-        degraded: 0,
-      });
+      let breakdown: UsageBucketSegment[] | undefined;
+      if (byBucketSeries) {
+        const segMap = byBucketSeries.get(startMs);
+        breakdown = segMap
+          ? [...segMap.values()]
+              .map((entry) => ({
+                id: entry.id,
+                name: entry.name,
+                requests: entry.acc.requests,
+                inputTokens: entry.acc.inputTokens,
+                outputTokens: entry.acc.outputTokens,
+                cachedTokens: entry.acc.cachedTokens,
+              }))
+              .sort(
+                (a, b) =>
+                  b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens) ||
+                  b.requests - a.requests ||
+                  a.id.localeCompare(b.id),
+              )
+          : [];
+      }
+      out.push(
+        acc
+          ? finalizeUsageBucket(startMs, acc, breakdown)
+          : {
+              bucketStartMs: startMs,
+              requests: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              cachedTokens: 0,
+              latencyMsSum: 0,
+              degraded: 0,
+              ...(breakdown !== undefined ? { breakdown } : {}),
+            },
+      );
     }
     return out;
   }
@@ -1496,6 +1966,7 @@ export class TraceTracker {
   /** Aged retention sweep: delete-by-age first, then oldest-first size trim. */
   private sweep(): void {
     this.store?.sweep(this.retentionDays * 86_400_000, this.maxTotalBytes);
+    this.rollupStore?.sweep(this.rollupRetentionDays * 86_400_000);
   }
 
   public close(): void {
@@ -1505,6 +1976,8 @@ export class TraceTracker {
     }
     this.store?.close();
     this.store = undefined;
+    this.rollupStore?.close();
+    this.rollupStore = undefined;
   }
 
   /**

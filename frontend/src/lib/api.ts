@@ -2121,9 +2121,29 @@ export interface KeyUsageRow {
 /** Generic group row returned under `rows` for every grouping axis. */
 export type UsageRow = KeyUsageRow;
 
-/** One time-bucket of the usage series (sparkline source); mirrors backend UsageBucketRow. */
+/** Per-series slice inside one time bucket (for stacked bar charts). */
+export interface UsageBucketSegment {
+  id: string;
+  name: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+}
+
+/** One series item in the window legend (sorted by total tokens descending). */
+export interface UsageSeriesItem {
+  id: string;
+  name: string;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+}
+
+/** One time-bucket of the usage series (sparkline & stacked chart source); mirrors backend UsageBucketRow. */
 export interface UsageBucketRow {
-  /** Epoch-ms start of the bucket, aligned to `floor(t / bucketMs) * bucketMs`. */
+  /** Epoch-ms start of the bucket. */
   bucketStartMs: number;
   requests: number;
   inputTokens: number;
@@ -2132,6 +2152,37 @@ export interface UsageBucketRow {
   latencyMsSum: number;
   /** Requests that needed resilience: fallback or failover fired. */
   degraded: number;
+  /** Per-series slices when the request passed `seriesBy`. */
+  breakdown?: UsageBucketSegment[];
+}
+
+export interface UsageHeatmapDay {
+  date: string;
+  startMs: number;
+  endMs: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costUsd: number;
+}
+
+export interface UsageHeatmapResponse {
+  status: string;
+  spanDays: number;
+  tzOffsetMin: number;
+  startDate: string;
+  endDate: string;
+  totalTokens: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCachedTokens: number;
+  totalRequests: number;
+  dailyPeakTokens: number;
+  dailyPeakDate: string | null;
+  activeDays: number;
+  days: UsageHeatmapDay[];
 }
 
 export interface UsageStatsResponse {
@@ -2159,6 +2210,11 @@ export interface UsageStatsResponse {
   keys: KeyUsageRow[];
   /** Time series, oldest first, when the request passed `bucketMs`; zero-filled. */
   buckets?: UsageBucketRow[];
+  /** Legend series when the request passed `seriesBy`, sorted by total tokens desc. */
+  seriesBy?: UsageGroupBy;
+  series?: UsageSeriesItem[];
+  /** Distinct active group count per dimension over the same filtered window. */
+  dimensionCounts?: Record<UsageGroupBy, number>;
 }
 
 export interface TierPoolModel {
@@ -6029,17 +6085,44 @@ export const api = {
   async getUsageStats(
     sinceMs?: number,
     bucketMs?: number,
-    options?: { groupBy?: UsageGroupBy; filters?: UsageFilters },
+    options?: {
+      untilMs?: number;
+      groupBy?: UsageGroupBy;
+      seriesBy?: UsageGroupBy;
+      tzOffsetMin?: number;
+      filters?: UsageFilters;
+    },
   ): Promise<UsageStatsResponse> {
     const params: string[] = [];
     if (sinceMs !== undefined) params.push(`since=${Math.floor(sinceMs)}`);
+    if (options?.untilMs !== undefined) params.push(`until=${Math.floor(options.untilMs)}`);
     if (bucketMs !== undefined && bucketMs > 0) params.push(`bucketMs=${Math.floor(bucketMs)}`);
     if (options?.groupBy) params.push(`groupBy=${encodeURIComponent(options.groupBy)}`);
+    if (options?.seriesBy) params.push(`seriesBy=${encodeURIComponent(options.seriesBy)}`);
+    if (options?.tzOffsetMin !== undefined) params.push(`tzOffsetMin=${Math.trunc(options.tzOffsetMin)}`);
     for (const [key, value] of Object.entries(options?.filters ?? {})) {
       if (value !== undefined && value !== '') params.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
     }
     const qs = params.length > 0 ? `?${params.join('&')}` : '';
     const res = await fetch(`/api/admin/usage${qs}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  async getUsageHeatmap(options?: {
+    days?: number;
+    tzOffsetMin?: number;
+    filters?: UsageFilters;
+  }): Promise<UsageHeatmapResponse> {
+    const params: string[] = [];
+    if (options?.days !== undefined) params.push(`days=${Math.trunc(options.days)}`);
+    const tz = options?.tzOffsetMin ?? new Date().getTimezoneOffset();
+    params.push(`tzOffsetMin=${Math.trunc(tz)}`);
+    for (const [key, value] of Object.entries(options?.filters ?? {})) {
+      if (value !== undefined && value !== '') params.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+    }
+    const qs = params.length > 0 ? `?${params.join('&')}` : '';
+    const res = await fetch(`/api/admin/usage/heatmap${qs}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },
