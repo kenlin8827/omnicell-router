@@ -15,6 +15,10 @@ export const CLI_LOGIN_PAIR_PREFIX = 'cli-login';
 /** `requestCapture.maxBodyBytes` backend default (16 MB per body). */
 export const DEFAULT_MAX_BODY_BYTES = 16_777_216;
 
+/** UTF-8 bytes per token for prompt-size estimates. Mirrors backend
+ *  `PROMPT_BYTES_PER_TOKEN` (backend/src/config/defaults.ts). */
+export const PROMPT_BYTES_PER_TOKEN = 3.6;
+
 /** `ingressProxy.port` backend default. */
 export const DEFAULT_INGRESS_PROXY_PORT = 4555;
 /** Mirrors backend `DEFAULT_INGRESS_PROXY_SOCKS_PORT` (backend/src/config/defaults.ts). */

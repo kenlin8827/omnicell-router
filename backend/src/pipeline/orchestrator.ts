@@ -3613,7 +3613,13 @@ export class PipelineOrchestrator {
       // Context-budget compaction runs after the gateway pass and reuses its
       // rtk/headroom results instead of compressing a second time.
       if (!this.registry.isMockMode && usesGatewayContextBudget(candidateReq, dialWire)) {
-        const contextBudget = crossProtocolContextBudget(candidateReq, candidate);
+        // Non-Responses wires stripped `contextManagement` above so the control
+        // never leaks onto their wire, but the client's `compact_threshold`
+        // still governs the gateway's cross-protocol budget.
+        const budgetRequest = request.contextManagement && !candidateReq.contextManagement
+          ? { ...candidateReq, contextManagement: request.contextManagement }
+          : candidateReq;
+        const contextBudget = crossProtocolContextBudget(budgetRequest, candidate);
         try {
           candidateReq = await compactCrossProtocolContext(
             candidateReq, contextBudget, this.config.compression, candidate.upstreamModel, dialWire,

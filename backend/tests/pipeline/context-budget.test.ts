@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { compactCrossProtocolContext, crossProtocolContextBudget, protectedTailStart } from '../../src/compression/cross-protocol.js';
+import { PROMPT_BYTES_PER_TOKEN } from '../../src/config/defaults.js';
 import { clampMaxOutputTokens } from '../../src/ir/generation-limit.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 
@@ -34,6 +35,25 @@ describe('gateway context budget', () => {
     const clamped = clampMaxOutputTokens(raw, 131_072).request;
     expect(crossProtocolContextBudget(raw, model)).toBe(737_856);
     expect(crossProtocolContextBudget(clamped, model)).toBe(800_000);
+  });
+
+  it('estimates prompt tokens at the shared bytes-per-token ratio', async () => {
+    const request: CanonicalRequest = {
+      model: 'm', stream: false,
+      input: [user('token estimate '.repeat(800)), user('recent'), user('latest')],
+    };
+    const bytes = Buffer.byteLength(JSON.stringify([
+      request.instructions, request.tools, request.toolChoice, request.text, request.input,
+    ]), 'utf8');
+    const shared = Math.ceil(bytes / PROMPT_BYTES_PER_TOKEN);
+    const doubled = Math.ceil(bytes / 2);
+    expect(shared).toBeLessThan(doubled);
+    // A budget between the two estimates is admitted only by the shared ratio.
+    // The old divisor of 2 refused this prompt even though it still fits.
+    expect(await compactCrossProtocolContext(request, shared, undefined, 'up', 'openai-chat')).toBe(request);
+    await expect(compactCrossProtocolContext(
+      request, shared - 1, undefined, 'up', 'openai-chat', undefined, { skipInternalCompression: true },
+    )).rejects.toThrow(/exceeds/);
   });
 
   it('does not count inline image bytes as text tokens', async () => {

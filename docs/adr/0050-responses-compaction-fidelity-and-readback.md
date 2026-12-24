@@ -30,6 +30,18 @@ core upstream's context window and any client compaction threshold. The
 converted System One path uses the same check. If the catalog omits a window,
 the default estimated input budget is 16,384 tokens unless the client
 specified a threshold. Native Responses compaction bypasses this local check. It estimates input size and reserves output space.
+
+**Amendment (2026-12-24) — the estimate uses 3.6 UTF-8 bytes per token.** The
+input estimate is `ceil(utf8Bytes / PROMPT_BYTES_PER_TOKEN)` of the canonical
+prompt JSON, plus the bounded media reserve. `PROMPT_BYTES_PER_TOKEN` is 3.6,
+the same measured ratio the console prefix advisory uses
+(`docs/design/prefix-overhead.md`). The previous divisor of 2 counted a prompt
+at nearly twice the tokens the upstream billed, so a 1M-token window refused a
+conversation the model had just served. Output reservation stays: the input
+budget is the smaller of 80% of the declared window and the window minus the
+clamped `maxOutputTokens`, because the window counts input and output together.
+The estimate still does not replace a provider tokenizer.
+
 Below budget it sends the unchanged readable history. Above budget, it applies
 configured RTK tool-output compression and then configured Headroom as needed
 to older text. The gateway retains the last two user turns, system and developer

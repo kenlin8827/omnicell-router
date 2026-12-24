@@ -15,6 +15,16 @@ import type {
  */
 
 /**
+ * UTF-8 bytes per token for prompt-size estimates. The gateway has no
+ * tokenizer. 3.6 is the ratio measured on production agent traffic
+ * (`docs/design/prefix-overhead.md`): ASCII JSON and English prose land near
+ * 3.5–4 bytes/token. The context-budget gate and the console prefix advisory
+ * share this figure. Dividing by 2 counted the same prompt at nearly twice
+ * the upstream bill and refused requests the model had just served.
+ */
+export const PROMPT_BYTES_PER_TOKEN = 3.6;
+
+/**
  * Gateway listen port when neither the `PORT` env lever nor a config.yaml
  * `port:` names one. Matches the packaged/desktop sidecar default
  * (`OCR_DEFAULT_PORT`, the Rust shell's `PORT`) so a bare CLI boot, the

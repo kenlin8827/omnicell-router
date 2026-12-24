@@ -1,4 +1,5 @@
 import type { CompressionTrace, DroppedToolDef, NativeChainTraceResult, SessionRecord } from '../../../lib/api';
+import { PROMPT_BYTES_PER_TOKEN } from '../../../lib/defaults';
 import type { Translate } from '../../../lib/reason';
 import { NO_VALUE } from '../constants';
 
@@ -6,11 +7,10 @@ import { NO_VALUE } from '../constants';
  * Bytes per token used to estimate a prompt's token cost from measured BYTES.
  *
  * The gateway never sees the model's tokenizer, so this is an estimate and the
- * UI says so (`≈`). 3.6 is the ratio measured on the production traffic this
- * note was written from — `docs/design/prefix-overhead.md` states the figure and
- * its derivation; change it there first, then here.
+ * UI says so (`≈`). The ratio is `PROMPT_BYTES_PER_TOKEN`, shared with the
+ * context-budget gate; `docs/design/prefix-overhead.md` states its derivation.
  */
-const PREFIX_BYTES_PER_TOKEN = 3.6;
+const PREFIX_BYTES_PER_TOKEN = PROMPT_BYTES_PER_TOKEN;
 
 /**
  * Share of a session's prompt that its FIXED prefix consumes before the

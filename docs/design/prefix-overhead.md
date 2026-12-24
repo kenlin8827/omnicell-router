@@ -25,12 +25,14 @@ the CLIENT's configuration, not of the conversion.
   prefix bytes (`fixedPrefixBytes`) and input tokens (`fixedPrefixInputTokens`).
   The console uses this same set of traces for both sides of the ratio. It hides
   the advisory when the set is empty or reports no input tokens.
-- Tokens are estimated at **3.6 UTF-8 bytes per token** (`PREFIX_BYTES_PER_TOKEN` in
-  `frontend/src/pages/SessionsPage.tsx`). Tool schemas are ASCII JSON and instructions are
-  English prose, which tokenize at ~3.5–4 bytes/token; CJK text is ~3 bytes per character
-  and ~0.6–1 token per character, so the estimate stays within a few percent. It is
-  labelled `≈` in the console for exactly this reason. The gateway holds no tokenizer and
-  must not pretend to.
+- Tokens are estimated at **3.6 UTF-8 bytes per token** (`PROMPT_BYTES_PER_TOKEN` in
+  `backend/src/config/defaults.ts`, mirrored in `frontend/src/lib/defaults.ts`). The
+  context-budget gate and the console prefix advisory share that constant. Tool schemas
+  are ASCII JSON and instructions are English prose, which tokenize at ~3.5–4 bytes/token;
+  CJK text is ~3 bytes per character and ~0.6–1 token per character, so the estimate stays
+  within a few percent. It is labelled `≈` in the console for exactly this reason. The
+  gateway holds no tokenizer and must not pretend to. Change the constant in the backend
+  default first, then the frontend mirror.
 
 The advisory appears only when the estimated prefix exceeds **25 %** of the session's mean
 prompt (`PREFIX_ADVISORY_SHARE`). Below that the row would be noise on every session.

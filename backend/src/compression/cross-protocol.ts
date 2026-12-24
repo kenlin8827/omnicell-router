@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PROMPT_BYTES_PER_TOKEN } from '../config/defaults.js';
 import type { CompressionConfig, ModelRegistration } from '../config/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { CanonicalRequest, InputItem, TextPart } from '../ir/types.js';
@@ -105,7 +106,7 @@ function estimateInputTokens(request: CanonicalRequest): number {
     }) };
   });
   const prompt = JSON.stringify([request.instructions, request.tools, request.toolChoice, request.text, input]);
-  return Math.ceil(Buffer.byteLength(prompt, 'utf8') / 2) + mediaReserve;
+  return Math.ceil(Buffer.byteLength(prompt, 'utf8') / PROMPT_BYTES_PER_TOKEN) + mediaReserve;
 }
 
 export function protectedTailStart(input: readonly InputItem[]): number {
