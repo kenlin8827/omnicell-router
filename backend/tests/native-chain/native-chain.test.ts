@@ -16,6 +16,8 @@ import {
 import { nativeChainEnabled, nativeChainScopeOf } from '../../src/native-chain/scope.js';
 import type { NativeChainNode, NativeChainSnapshot } from '../../src/native-chain/types.js';
 import type { InputItem, MessageItem, OutputItem, ReasoningItem, ToolCallItem } from '../../src/ir/types.js';
+import type { ModelRegistration } from '../../src/config/types.js';
+import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
 
 const user = (text: string): MessageItem => ({
   type: 'message',
@@ -361,6 +363,62 @@ describe('native-chain attach and alignment', () => {
     expect(reasoning?.type === 'reasoning' ? reasoning.text : undefined).toBeUndefined();
   });
 
+  it('restores encrypted Responses reasoning when chat replay reminted tool call ids', () => {
+    const output: OutputItem[] = [
+      {
+        type: 'reasoning',
+        id: 'rs_1',
+        status: 'completed',
+        text: 'call the tool',
+        encrypted: 'enc-deepseek',
+        issuer: 'openai',
+      },
+      {
+        type: 'tool_call',
+        id: 'fc_1',
+        callId: 'call_00_upstream',
+        name: 'run_command',
+        arguments: '{"cmd":"ls"}',
+      },
+    ];
+    const responseDraft = draftFromResponse(output, 'openai-chat', 2, 'openai-responses')!;
+    const snapshot = snapshotOf([
+      nodeOf(1, [user('hello') as unknown as InputItem], [user('hello') as unknown as InputItem]),
+      materializeNode(responseDraft, 2, 2),
+    ]);
+    const reminted = '5db4eb87-d00a-4926-a7f9-3d82e4660f97';
+    const client: InputItem[] = [
+      user('hello'),
+      { type: 'reasoning', text: 'call the tool' },
+      { type: 'tool_call', id: reminted, callId: reminted, name: 'run_command', arguments: '{"cmd":"ls"}' },
+      { type: 'tool_result', callId: reminted, content: [{ type: 'text', text: 'ok' }] },
+    ];
+    const result = attachNativeChain({
+      inboundWire: 'openai-chat',
+      targetProtocol: 'openai-responses',
+      clientInput: client,
+      candidateInput: structuredClone(client),
+      snapshot,
+      now: 3,
+    });
+    expect(result.outcome).toBe('attached');
+    const reasoning = result.input.find((item) => item.type === 'reasoning');
+    expect(reasoning?.type === 'reasoning' ? reasoning.encrypted : undefined).toBe('enc-deepseek');
+    const call = result.input.find((item) => item.type === 'tool_call');
+    expect(call?.type === 'tool_call' ? call.callId : undefined).toBe(reminted);
+    const toolResult = result.input.find((item) => item.type === 'tool_result');
+    expect(toolResult?.type === 'tool_result' ? toolResult.callId : undefined).toBe(reminted);
+
+    const payload = canonicalToResponsesPayload(
+      { model: 'p/m', stream: false, input: result.input },
+      { id: 'p/m', upstreamModel: 'm', provider: 'p' } as unknown as ModelRegistration,
+      false,
+    );
+    const encoded = (payload.input as Array<Record<string, unknown>>).find((item) => item.type === 'reasoning');
+    expect(encoded?.encrypted_content).toBe('enc-deepseek');
+    expect(encoded?.content).toEqual([{ type: 'reasoning_text', text: 'call the tool' }]);
+  });
+
   it('drops stale native reasoning signatures when the candidate reasoning was rewritten', () => {
     const unsignedReasoning: ReasoningItem = {
       type: 'reasoning',
@@ -691,6 +749,48 @@ describe('native-chain reasoning tolerance and structural links', () => {
         arguments: '{"path":"a.ts"}',
       },
     )).toBe(true);
+    expect(visibleItemEqual(
+      {
+        type: 'tool_call',
+        id: 'call_00_upstream',
+        callId: 'call_00_upstream',
+        name: 'run_command',
+        arguments: '{"cmd":"ls"}',
+      },
+      {
+        type: 'tool_call',
+        id: '5db4eb87-d00a-4926-a7f9-3d82e4660f97',
+        callId: '5db4eb87-d00a-4926-a7f9-3d82e4660f97',
+        name: 'run_command',
+        arguments: '{"cmd":"ls"}',
+      },
+    )).toBe(true);
+    expect(visibleItemEqual(
+      {
+        type: 'tool_result',
+        callId: 'call_00_upstream',
+        content: [{ type: 'text', text: 'ok' }],
+      },
+      {
+        type: 'tool_result',
+        callId: '5db4eb87-d00a-4926-a7f9-3d82e4660f97',
+        content: [{ type: 'text', text: 'ok' }],
+      },
+    )).toBe(false);
+    expect(visibleChainsMatch(
+      [
+        { type: 'tool_call', callId: 'call_a', name: 'Read', arguments: '{"path":"a.ts"}' },
+        { type: 'tool_call', callId: 'call_b', name: 'Read', arguments: '{"path":"b.ts"}' },
+        { type: 'tool_result', callId: 'call_a', content: [{ type: 'text', text: 'ok' }] },
+        { type: 'tool_result', callId: 'call_b', content: [{ type: 'text', text: 'ok' }] },
+      ],
+      [
+        { type: 'tool_call', callId: 'uuid-a', name: 'Read', arguments: '{"path":"a.ts"}' },
+        { type: 'tool_call', callId: 'uuid-b', name: 'Read', arguments: '{"path":"b.ts"}' },
+        { type: 'tool_result', callId: 'uuid-b', content: [{ type: 'text', text: 'ok' }] },
+        { type: 'tool_result', callId: 'uuid-a', content: [{ type: 'text', text: 'ok' }] },
+      ],
+    )).toBe(false);
   });
 
   it('links tool calls by call id, name and canonical arguments', () => {

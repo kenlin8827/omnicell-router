@@ -7,7 +7,7 @@ import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
-import { upstreamToolCallId } from '../tool-identity.js';
+import { upstreamToolCallId, projectCarrierCallId } from '../tool-identity.js';
 import { CLEAR_AT_NEXT_USER_MESSAGE, planSystemPlacement, systemItemCache, systemPlacementFor } from '../system-placement.js';
 import type {
   CacheBreakpoint,
@@ -493,7 +493,7 @@ export function canonicalToAnthropicPayload(
     }
     if (item.type === 'tool_call') {
       appendMessage(messages, 'assistant', [{
-        type: 'tool_use', id: item.callId ?? item.id, name: item.name, input: parseObject(item.arguments),
+        type: 'tool_use', id: projectCarrierCallId(item.callId ?? item.id, 64), name: item.name, input: parseObject(item.arguments),
         ...(cacheToWire(item.cache) ? { cache_control: cacheToWire(item.cache) } : {}),
       }]);
       continue;
@@ -501,7 +501,7 @@ export function canonicalToAnthropicPayload(
     if (item.type === 'tool_result') {
       const content = item.content.map((part) => partToWire(part));
       appendMessage(messages, 'user', [{
-        type: 'tool_result', tool_use_id: item.callId,
+        type: 'tool_result', tool_use_id: projectCarrierCallId(item.callId, 64),
         content: content.every((part) => part.type === 'text')
           ? content.map((part) => part.text).join('\n')
           : content,
@@ -634,6 +634,165 @@ export function canonicalToAnthropicPayload(
   };
 }
 
+/**
+ * Dial-boundary guard for Anthropic Messages requests:
+ * 1. Every historical `thinking` block in `messages` must carry a non-empty
+ *    official signature (Anthropic hard-400s on missing or empty signatures).
+ *    Fold unsigned `thinking` text into an ordinary `text` block (preserving
+ *    any `cache_control`), drop empty unsigned blocks (forwarding any
+ *    `cache_control` to the adjacent surviving block so breakpoints are never
+ *    dropped), and merge adjacent same-role non-system messages if an
+ *    assistant turn became empty.
+ * 2. When `thinking` is enabled (`enabled` / `adaptive`, anything other than
+ *    `disabled`), Anthropic also hard-400s if the trailing active tool-use
+ *    assistant turn (followed by `tool_result` user messages, including those
+ *    carrying inline `<system-reminder>` text alongside `tool_result`) does
+ *    not start with a signed `thinking` or `redacted_thinking` block — a
+ *    guaranteed failure after switching from another vendor/deployment
+ *    mid-tool-loop. Omit `thinking` for that continuation turn only so the
+ *    tool loop completes; the next user turn enables thinking normally.
+ *
+ * Applied ONLY at the provider executor (the real dial), never in the shared
+ * request encoder, which native-chain loopback projection relies on to stay
+ * permissive.
+ */
+export function foldUnsignedThinkingBlocks(payload: Wire): Wire {
+  const toBlocks = (content: unknown): Wire[] | null => {
+    if (Array.isArray(content)) return content as Wire[];
+    if (typeof content === 'string') return [{ type: 'text', text: content }];
+    return null;
+  };
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  let changed = false;
+  const rewritten: Wire[] = [];
+  for (const message of messages) {
+    if (!Array.isArray(message?.content)) {
+      const prev = rewritten[rewritten.length - 1];
+      if (
+        changed &&
+        prev &&
+        prev.role === message?.role &&
+        (message.role === 'user' || message.role === 'assistant')
+      ) {
+        const prevBlocks = toBlocks(prev.content);
+        const nextBlocks = toBlocks(message.content);
+        if (prevBlocks && nextBlocks) {
+          rewritten[rewritten.length - 1] = { ...prev, content: [...prevBlocks, ...nextBlocks] };
+          continue;
+        }
+      }
+      rewritten.push(message);
+      continue;
+    }
+    const blocks: Wire[] = [];
+    let messageChanged = false;
+    let pendingCache: unknown;
+    for (const block of message.content as Wire[]) {
+      if (block?.type === 'thinking' && !(typeof block.signature === 'string' && block.signature.length > 0)) {
+        messageChanged = true;
+        changed = true;
+        const text = typeof block.thinking === 'string' ? block.thinking : '';
+        const cache = block.cache_control ?? pendingCache;
+        pendingCache = undefined;
+        if (text) {
+          blocks.push({
+            type: 'text',
+            text,
+            ...(cache ? { cache_control: cache } : {}),
+          });
+        } else if (cache) {
+          if (blocks.length > 0 && !blocks[blocks.length - 1]!.cache_control) {
+            blocks[blocks.length - 1] = { ...blocks[blocks.length - 1]!, cache_control: cache };
+          } else {
+            // Preserve the breakpoint onto the next surviving block of this
+            // message (or the previous message if this turn turns empty).
+            pendingCache = cache;
+          }
+        }
+        continue;
+      }
+      if (pendingCache !== undefined && !block?.cache_control) {
+        messageChanged = true;
+        blocks.push({ ...block, cache_control: pendingCache });
+        pendingCache = undefined;
+      } else {
+        if (block?.cache_control) pendingCache = undefined;
+        blocks.push(block);
+      }
+    }
+    if (!blocks.length) {
+      changed = true;
+      if (pendingCache !== undefined && rewritten.length > 0) {
+        const prev = rewritten[rewritten.length - 1]!;
+        const prevBlocks = toBlocks(prev.content);
+        if (prevBlocks && prevBlocks.length > 0 && !prevBlocks[prevBlocks.length - 1]!.cache_control) {
+          const updated = [...prevBlocks];
+          updated[updated.length - 1] = { ...updated[updated.length - 1]!, cache_control: pendingCache };
+          rewritten[rewritten.length - 1] = { ...prev, content: updated };
+        }
+      }
+      continue;
+    }
+    const nextMsg = messageChanged ? { ...message, content: blocks } : message;
+    const prev = rewritten[rewritten.length - 1];
+    if (
+      changed &&
+      prev &&
+      prev.role === nextMsg.role &&
+      (nextMsg.role === 'user' || nextMsg.role === 'assistant')
+    ) {
+      const prevBlocks = toBlocks(prev.content);
+      const nextBlocks = toBlocks(nextMsg.content);
+      if (prevBlocks && nextBlocks) {
+        rewritten[rewritten.length - 1] = { ...prev, content: [...prevBlocks, ...nextBlocks] };
+        continue;
+      }
+    }
+    rewritten.push(nextMsg);
+  }
+
+  let dropThinking = false;
+  if (payload.thinking && payload.thinking.type !== 'disabled') {
+    let lastAssistantIndex = -1;
+    for (let i = rewritten.length - 1; i >= 0; i--) {
+      if (rewritten[i]?.role === 'assistant') {
+        lastAssistantIndex = i;
+        break;
+      }
+    }
+    if (lastAssistantIndex >= 0) {
+      const assistantMsg = rewritten[lastAssistantIndex]!;
+      const assistantBlocks = Array.isArray(assistantMsg.content) ? (assistantMsg.content as Wire[]) : [];
+      const hasToolUse = assistantBlocks.some((b) => b?.type === 'tool_use');
+      const trailing = rewritten.slice(lastAssistantIndex + 1);
+      // Agent loops frequently attach `<system-reminder>` text blocks in the
+      // same user message as `tool_result`; Anthropic still treats that turn
+      // as a tool continuation and requires a signed thinking lead on the
+      // assistant turn that issued the tool_use.
+      const isToolContinuation = hasToolUse && trailing.length > 0 && trailing.every((m) =>
+        m?.role === 'user' &&
+        Array.isArray(m.content) &&
+        m.content.length > 0 &&
+        (m.content as Wire[]).some((b) => b?.type === 'tool_result'),
+      );
+      if (isToolContinuation) {
+        const first = assistantBlocks[0];
+        const validThinkingLead =
+          (first?.type === 'thinking' && typeof first.signature === 'string' && first.signature.length > 0) ||
+          first?.type === 'redacted_thinking';
+        if (!validThinkingLead) dropThinking = true;
+      }
+    }
+  }
+
+  if (!changed && !dropThinking) return payload;
+  if (dropThinking) {
+    const { thinking: _dropped, ...rest } = payload;
+    return { ...rest, messages: rewritten };
+  }
+  return { ...payload, messages: rewritten };
+}
+
 function usageFromWire(raw: unknown): Usage | undefined {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const usage = record(raw);
@@ -762,7 +921,7 @@ export function canonicalToAnthropicResponse(response: CanonicalResponse, model:
     } else if (item.type === 'tool_call') {
       content.push({
         type: 'tool_use',
-        id: item.callId ?? item.id,
+        id: projectCarrierCallId(item.callId ?? item.id, 64),
         name: item.name,
         input: toolArgumentsToWire(item.arguments),
       });
@@ -840,7 +999,7 @@ export class AnthropicMessagesEventEncoder {
       if (event.item.type === 'tool_call') {
         this.sawToolCall = true;
         const block = this.blockFor(`item:${event.index}`, {
-          type: 'tool_use', id: event.item.callId ?? event.item.id, name: event.item.name, input: {},
+          type: 'tool_use', id: projectCarrierCallId(event.item.callId ?? event.item.id, 64), name: event.item.name, input: {},
         });
         opening.push(block);
       } else if (event.item.type === 'reasoning') {

@@ -9,7 +9,7 @@ import type { ChatCompletionChunk } from '../../types/openai.js';
 import type { CanonicalResponse, OutputItem, StreamEvent, Usage } from '../types.js';
 import { extractChatReasoningText, usageToIR } from './openai-chat.js';
 import { IrUnsupportedError } from '../errors.js';
-import { upstreamToolCallId } from '../tool-identity.js';
+import { projectCarrierCallId, upstreamToolCallId } from '../tool-identity.js';
 import { assertCanonicalResponseSupported, assertCanonicalStreamEventSupported } from '../validate.js';
 
 type ToolFragment = {
@@ -332,7 +332,7 @@ export class ChatEventEncoder {
         return {
           ...this.base(modelOverride), choices: [{
             index: candidateIndex, finish_reason: null, delta: {
-              tool_calls: [{ index: position, id: event.item.callId ?? event.item.id, type: 'function', function: { name: event.item.name, arguments: '' } }] as any,
+              tool_calls: [{ index: position, id: projectCarrierCallId(event.item.callId ?? event.item.id, 40), type: 'function', function: { name: event.item.name, arguments: '' } }] as any,
             }
           }]
         };

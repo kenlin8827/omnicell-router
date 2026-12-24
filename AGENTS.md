@@ -107,6 +107,25 @@ server-side state-mapping rules and the per-gate regression surface live in
 [`docs/design/protocol-conversion-gates.md`](docs/design/protocol-conversion-gates.md).
 A conversion that regresses any gate is a bug even when the request succeeds.
 
+## Complete coverage — a review or fix covers the whole contract
+
+A failure names one contract. Review and repair cover that whole contract:
+
+- every inbound carrier that can produce the lost fact, starting from the
+  client wire of the incident
+- every outbound wire that must replay it, on the buffered encoder and the
+  streaming encoder
+- every hop that can drop it: opaque-state strip, native-chain restore,
+  tool-id pairing, compression
+- tests that begin on the incident's inbound wire, not only on canonical IR
+- comments, the governing ADR, the ADR index, and the regression list in
+  [`docs/design/protocol-conversion-gates.md`](docs/design/protocol-conversion-gates.md)
+- the built artifact the running process executes (`backend/dist`)
+
+Self-proof binds the claim to that matrix. A green typecheck is necessary
+evidence and does not close the review. Restoring one upstream by dropping a
+fact another upstream requires leaves the repair unfinished.
+
 **Admission integrity** — what the gateway accepts, and what a refusal says, is ONE
 policy on both transports. Like the two gates above, a breach is silent: the client
 simply gets a confusing error.

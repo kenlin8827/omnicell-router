@@ -127,11 +127,11 @@ function projectResponseOutput(
         folded, 'anthropic-messages', { dropOpaqueReasoning: true },
       ).response;
       const wire = canonicalToAnthropicResponse(stripped, 'proj') as Record<string, unknown>;
-      return normalizeThroughSurface(anthropicRequestToIR({
+      return withoutSystemItems(anthropicRequestToIR({
         model: 'proj',
         max_tokens: 1,
         messages: [{ role: 'assistant', content: wire.content }],
-      }).input, 'anthropic-messages');
+      }).input);
     }
     if (inboundWire === 'openai-responses') {
       const stripped = stripForeignSignatureResponse(base, 'openai-responses').response;
@@ -141,7 +141,7 @@ function projectResponseOutput(
         'proj',
         false,
       ) as Record<string, unknown>;
-      return normalizeThroughSurface(responsesInputToIR(wire.output), 'openai-responses');
+      return withoutSystemItems(responsesInputToIR(wire.output));
     }
     const folded = foldReasoningSummaryResponse(base).response;
     const stripped = stripForeignSignatureResponse(
@@ -226,9 +226,12 @@ function comparableVisibleItem(item: InputItem): InputItem {
     const { id: _id, status: _status, ...rest } = value;
     value = rest as InputItem;
   } else if (value.type === 'tool_call') {
-    const { id, callId, status: _status, ...rest } = value;
-    const effectiveCallId = callId ?? id;
-    value = { ...rest, ...(effectiveCallId ? { callId: effectiveCallId } : {}) } as InputItem;
+    // Call ids are carrier metadata. Chat projection, plugin replay and
+    // uniquifyToolCallIds can remint them without changing the invocation.
+    // Result pairing still keys on callId, so a reminted call keeps its
+    // result's own id and a swapped result still fails closed.
+    const { id: _id, callId: _callId, status: _status, ...rest } = value;
+    value = rest as InputItem;
   }
   if (value.type === 'reasoning' && Array.isArray(value.summary) && value.summary.length === 0) {
     const { summary: _summary, ...rest } = value;

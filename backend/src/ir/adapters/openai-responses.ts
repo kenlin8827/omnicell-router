@@ -21,7 +21,7 @@ import type {
   VendorBag,
 } from '../types.js';
 import { assertCanonicalRequestSupported } from '../validate.js';
-import { CALL_ID_PREFIX, upstreamToolCallId } from '../tool-identity.js';
+import { CALL_ID_PREFIX, upstreamToolCallId, idDigest, isLegalCarrierId } from '../tool-identity.js';
 
 const PROTOCOL = 'openai-responses' as const;
 
@@ -314,12 +314,7 @@ function idShape(maxLen: number): RegExp {
  * long for its field (visible, and our own gate rewrites it), which is honest in a way
  * a silent 64-char digest would not be.
  */
-export function idDigest(id: string, maxLen: number): string {
-  return crypto.createHash('sha256').update(id).digest('hex').slice(0, Math.max(maxLen, 1));
-}
-
-/** Charset + length budget for `call_id` (see RESPONSES_CALL_ID_MAX_LEN). */
-const CALL_ID_SHAPE = idShape(RESPONSES_CALL_ID_MAX_LEN);
+export { idDigest } from '../tool-identity.js';
 
 /**
  * Whether an id is ALREADY a legal `call_id`, so any projector can keep it byte-identical.
@@ -329,7 +324,7 @@ const CALL_ID_SHAPE = idShape(RESPONSES_CALL_ID_MAX_LEN);
  * lossy, so it can alias two responses onto one correlation id). One charset, one predicate.
  */
 export function isCanonicalResponsesCallId(id: string): boolean {
-  return CALL_ID_SHAPE.test(id);
+  return isLegalCarrierId(id, RESPONSES_CALL_ID_MAX_LEN);
 }
 
 /**
@@ -453,12 +448,22 @@ function itemToWire(
   if (item.type === 'reasoning') {
     if (item.signature) throw new IrUnsupportedError('reasoning_signature', 'Responses cannot replay a foreign reasoning signature.', PROTOCOL);
     if (hasForeignSignature(item, PROTOCOL)) throw new IrUnsupportedError('reasoning_signature', foreignSignatureMessage(item, PROTOCOL), PROTOCOL);
+    // DeepSeek thinking+tools rejects a continuation whose previous
+    // reasoning_text was omitted. Chat/Anthropic/Gemini history carries that
+    // text without encrypted_content, so the visible reasoning MUST still go
+    // out. encrypted_content rides along when native-chain restore kept it.
+    // A foreign item id (chat/anthropic never mint rs_ ids) is omitted unless
+    // the native blob is present: OpenAI rejects an id it did not issue.
+    const hasText = Boolean(item.text);
+    const hasSummary = Boolean(item.summary?.length);
+    if (!hasText && !hasSummary && !item.encrypted) return null;
+    const emitId = typeof item.id === 'string' && (Boolean(item.encrypted) || item.id.startsWith('rs_'));
     return {
       type: 'reasoning',
-      ...(item.id ? { id: item.id } : {}),
+      ...(emitId ? { id: item.id } : {}),
       ...(item.status ? { status: item.status } : {}),
       summary: item.summary?.map((text) => ({ type: 'summary_text', text })) ?? [],
-      ...(item.text ? { content: [{ type: 'reasoning_text', text: item.text }] } : {}),
+      ...(hasText ? { content: [{ type: 'reasoning_text', text: item.text }] } : {}),
       ...(item.encrypted ? { encrypted_content: item.encrypted } : {}),
     };
   }

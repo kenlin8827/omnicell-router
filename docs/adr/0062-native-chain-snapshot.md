@@ -2,6 +2,7 @@
 
 - Status: Accepted (implemented)
 - Date: 2026-12-22
+- Amended: 2026-12-24 — visible alignment, loopback and overlay ignore a reminted tool-call id when the name and canonical arguments still match, so plugin replay can restore Responses `encrypted_content`
 - Extends: ADR-0033 (vendor-neutral canonical IR)
 
 ## Context
@@ -69,12 +70,15 @@ Each snapshot node stores:
 Upward playback aligns the retained snapshot prefix against the normalized
 client-visible chain, preserving system/developer items separately (instructions
 are re-sent by the client every call and never carry conversation-native opaque
-state). Matching is structural by item kind, role, tool call id/name/arguments
-and order. Optional reasoning may be omitted on either side; a reasoning unit
-present on both sides with different content is an edit and fails closed.
-Gemini calls that omit wire ids are correlated deterministically from name,
-canonical arguments and ordinal, so their visible and projected chains still
-align.
+state). Matching is structural by item kind, role, tool name/arguments and order.
+A tool-call id is carrier metadata: Chat projection, plugin replay and
+`uniquifyToolCallIds` may remint it without changing the invocation, so visible
+alignment, loopback and overlay ignore a reminted call id when the name and
+canonical arguments still match. A tool-result still pairs by its own call id,
+so a swapped result fails closed. Optional reasoning may be omitted on either
+side; a reasoning unit present on both sides with different content is an edit
+and fails closed. Gemini calls that omit wire ids are correlated from name,
+canonical arguments and ordinal.
 
 When native nodes are drafted for the target protocol, opaque state issued by
 another carrier is stripped (`stripForeignOpaqueState`); only target-valid

@@ -3,7 +3,8 @@ import { loadConfig } from '../../src/config/index.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
-import { UNANSWERED_TOOL_CONTENT, repairToolCallPairing } from '../../src/pipeline/tool-pairing.js';
+import { UNANSWERED_TOOL_CONTENT, repairToolCallPairing, uniquifyToolCallIds } from '../../src/pipeline/tool-pairing.js';
+import { canonicalToResponsesPayload, responsesRequestToIR } from '../../src/ir/adapters/openai-responses.js';
 import type { LLMProvider } from '../../src/providers/base.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 import type { ModelRegistration, RouterConfig } from '../../src/config/types.js';
@@ -128,6 +129,127 @@ describe('tool-pairing: repairToolCallPairing', () => {
   });
 });
 
+describe('tool-pairing: uniquifyToolCallIds', () => {
+  const focus = (args: string): InputItem => ({
+    type: 'tool_call', id: 'call_0_update_focus', callId: 'call_0_update_focus',
+    name: 'update_focus', arguments: args,
+  });
+
+  it('keeps both real calls when a later turn reused an answered id', () => {
+    const history: InputItem[] = [
+      user('go'),
+      focus('{"n":1}'),
+      reply('first', 'call_0_update_focus'),
+      focus('{"n":2}'),
+      reply('second', 'call_0_update_focus'),
+    ];
+    // Pairing alone still sees a legal chain: each call is answered in place.
+    expect(repairToolCallPairing(history).input).toBe(history);
+
+    const uniqued = uniquifyToolCallIds(history);
+    expect(uniqued.reminted).toBe(1);
+    const calls = uniqued.input.filter((item) => item.type === 'tool_call');
+    const results = uniqued.input.filter((item) => item.type === 'tool_result');
+    expect(calls).toHaveLength(2);
+    expect(results).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ callId: 'call_0_update_focus', arguments: '{"n":1}' });
+    expect(results[0]).toMatchObject({ callId: 'call_0_update_focus' });
+    expect(calls[1]?.type === 'tool_call' ? calls[1].callId : '').not.toBe('call_0_update_focus');
+    expect(results[1]).toMatchObject({ callId: calls[1]?.type === 'tool_call' ? calls[1].callId : '' });
+    expect(calls[1]).toMatchObject({ arguments: '{"n":2}' });
+    expect(textOf(results[1])).toBe('second');
+
+    const again = uniquifyToolCallIds(history);
+    expect(again.input).toEqual(uniqued.input);
+    expect(uniquifyToolCallIds(uniqued.input).input).toBe(uniqued.input);
+
+    const payload = canonicalToResponsesPayload(
+      { model: 'deepseek-v4-pro', input: uniqued.input },
+      {
+        id: 'deepseek/deepseek-v4-pro', provider: 'deepseek', upstreamModel: 'deepseek-v4-pro',
+        tier: 'ultra', isDefaultInTier: true, pricing: { input: 1, output: 2, cacheRead: 0.1 },
+      },
+    );
+    const wireIds = (payload.input as { type?: string; call_id?: string }[])
+      .filter((item) => item.type === 'function_call')
+      .map((item) => item.call_id)
+      .filter((id): id is string => typeof id === 'string');
+    expect(new Set(wireIds).size).toBe(wireIds.length);
+  });
+
+  it('renames the later parallel call and the result that pairs with it', () => {
+    const uniqued = uniquifyToolCallIds([
+      user('go'),
+      ...assistantCalls(['call_0_update_focus', 'call_0_update_focus']),
+      reply('A', 'call_0_update_focus'),
+      reply('B', 'call_0_update_focus'),
+    ]);
+    const calls = uniqued.input.filter((item) => item.type === 'tool_call');
+    const results = uniqued.input.filter((item) => item.type === 'tool_result');
+    expect(uniqued.reminted).toBe(1);
+    expect(results[0]).toMatchObject({ callId: calls[0]?.type === 'tool_call' ? calls[0].callId : '' });
+    expect(results[1]).toMatchObject({ callId: calls[1]?.type === 'tool_call' ? calls[1].callId : '' });
+    expect(textOf(results[0])).toBe('A');
+    expect(textOf(results[1])).toBe('B');
+  });
+
+  it('leaves an already-unique history as the same array', () => {
+    const clean = [user('go'), ...assistantCalls(['call_1']), reply('A', 'call_1')];
+    const uniqued = uniquifyToolCallIds(clean);
+    expect(uniqued.input).toBe(clean);
+    expect(uniqued.reminted).toBe(0);
+  });
+
+  it('closes pending calls at a compaction barrier so a reused id after the barrier pairs with its own call', () => {
+    const history: InputItem[] = [
+      user('before'),
+      focus('{"n":1}'),
+      { type: 'compaction', id: 'cmp_1', encrypted_content: 'opaque' },
+      focus('{"n":2}'),
+      reply('after', 'call_0_update_focus'),
+    ];
+    const uniqued = uniquifyToolCallIds(history);
+    expect(uniqued.reminted).toBe(1);
+    const calls = uniqued.input.filter((item) => item.type === 'tool_call');
+    const results = uniqued.input.filter((item) => item.type === 'tool_result');
+    expect(calls).toHaveLength(2);
+    expect(results).toHaveLength(1);
+    expect(calls[0]?.type === 'tool_call' ? calls[0].callId : '').toBe('call_0_update_focus');
+    const secondCallId = calls[1]?.type === 'tool_call' ? calls[1].callId : '';
+    expect(secondCallId).not.toBe('call_0_update_focus');
+    expect(results[0]?.type === 'tool_result' ? results[0].callId : '').toBe(secondCallId);
+  });
+
+  it('remints duplicate Responses function_call item ids alongside duplicate call_ids', () => {
+    const ir = responsesRequestToIR({
+      model: 'deepseek-v4-pro',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+        { type: 'function_call', id: 'fc_0', call_id: 'call_0', name: 'update_focus', arguments: '{"n":1}' },
+        { type: 'function_call_output', call_id: 'call_0', output: 'first' },
+        { type: 'function_call', id: 'fc_0', call_id: 'call_0', name: 'update_focus', arguments: '{"n":2}' },
+        { type: 'function_call_output', call_id: 'call_0', output: 'second' },
+      ],
+    });
+    const uniqued = uniquifyToolCallIds(ir.input);
+    expect(uniqued.reminted).toBe(1);
+    const payload = canonicalToResponsesPayload(
+      { ...ir, input: uniqued.input },
+      {
+        id: 'deepseek/deepseek-v4-pro', provider: 'deepseek', upstreamModel: 'deepseek-v4-pro',
+        tier: 'ultra', isDefaultInTier: true, pricing: { input: 1, output: 2, cacheRead: 0.1 },
+      },
+    );
+    const wireCalls = (payload.input as { type?: string; id?: string; call_id?: string }[])
+      .filter((item) => item.type === 'function_call');
+    const wireOutputs = (payload.input as { type?: string; call_id?: string }[])
+      .filter((item) => item.type === 'function_call_output');
+    expect(new Set(wireCalls.map((c) => c.id)).size).toBe(2);
+    expect(new Set(wireCalls.map((c) => c.call_id)).size).toBe(2);
+    expect(wireOutputs.map((o) => o.call_id)).toEqual(wireCalls.map((c) => c.call_id));
+  });
+});
+
 describe('tool-pairing: the orchestrator repairs the forwarded payload', () => {
   const model: ModelRegistration = {
     id: 'p1/alpha',
@@ -180,6 +302,31 @@ describe('tool-pairing: the orchestrator repairs the forwarded payload', () => {
     // The caller's own array is never mutated: capture and the session chain
     // index the items the client actually sent.
     expect(target.input).toHaveLength(3);
+  });
+
+  it('forwards a later turn that reused an answered call id under a fresh id', async () => {
+    const { orchestrator, seen } = fixture();
+    await orchestrator.process({
+      model: 'p1/alpha',
+      input: [
+        user('go'),
+        { type: 'tool_call', id: 'call_0_update_focus', callId: 'call_0_update_focus', name: 'update_focus', arguments: '{"n":1}' },
+        reply('first', 'call_0_update_focus'),
+        { type: 'tool_call', id: 'call_0_update_focus', callId: 'call_0_update_focus', name: 'update_focus', arguments: '{"n":2}' },
+        reply('second', 'call_0_update_focus'),
+      ],
+    });
+
+    expect(seen).toHaveLength(1);
+    const calls = seen[0]!.input.filter((item) => item.type === 'tool_call');
+    const results = seen[0]!.input.filter((item) => item.type === 'tool_result');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ callId: 'call_0_update_focus' });
+    expect(calls[1]?.type === 'tool_call' ? calls[1].callId : '').not.toBe('call_0_update_focus');
+    expect(results.map((item) => item.type === 'tool_result' ? item.callId : '')).toEqual([
+      calls[0]?.type === 'tool_call' ? calls[0].callId : '',
+      calls[1]?.type === 'tool_call' ? calls[1].callId : '',
+    ]);
   });
 
   it('forwards an already-valid chain byte-for-byte', async () => {

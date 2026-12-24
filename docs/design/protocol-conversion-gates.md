@@ -55,6 +55,10 @@ Every reasoning carrier (`thinking` blocks, reasoning items, reasoning summaries
 `reasoning_content`, signatures / encrypted content) maps across surfaces and
 round-trips. An item with no faithful target is refused, never silently dropped,
 and signed reasoning replay keeps its refusal rule on the request direction.
+Plain reasoning text with no encrypted blob is a faithful Responses
+`reasoning_text` item and is replayed on both the buffered and streaming
+encoders; dropping it is the DeepSeek thinking-mode continuation 400.
+`encrypted_content` rides along when native-chain restore kept it.
 
 ## 4. Tool chain is not lost and converts
 
@@ -165,16 +169,19 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`cache-dropped.test.ts`](../../backend/tests/ir/cache-dropped.test.ts),
   [`responses-cache.test.ts`](../../backend/tests/ir/responses-cache.test.ts)
 - **Compression**:
-  [`compression-integrity.test.ts`](../../backend/tests/ir/compression-integrity.test.ts)
- - **Reasoning**:
+  [`compression-integrity.test.ts`](../../backend/tests/ir/compression-integrity.test.ts),
+  [`context-budget.test.ts`](../../backend/tests/pipeline/context-budget.test.ts)
+- **Reasoning**:
   [`signature-issuer.test.ts`](../../backend/tests/ir/signature-issuer.test.ts),
   [`native-chain.test.ts`](../../backend/tests/native-chain/native-chain.test.ts),
   [`native-chain-store.test.ts`](../../backend/tests/native-chain/native-chain-store.test.ts),
   [`native-chain-e2e.test.ts`](../../backend/tests/pipeline/native-chain-e2e.test.ts),
-  [`ir-gates.test.ts`](../../backend/tests/ir/ir-gates.test.ts)
+  [`ir-gates.test.ts`](../../backend/tests/ir/ir-gates.test.ts),
+  [`model-switch-hardening.test.ts`](../../backend/tests/ir/model-switch-hardening.test.ts)
 - **Tool chain**:
   [`provider-tools.test.ts`](../../backend/tests/providers/provider-tools.test.ts),
   [`tool-identity.test.ts`](../../backend/tests/ir/tool-identity.test.ts),
+  [`tool-pairing.test.ts`](../../backend/tests/pipeline/tool-pairing.test.ts),
   [`ir-conformance.test.ts`](../../backend/tests/ir/ir-conformance.test.ts)
 - **Streaming**:
   [`streaming-end-to-end.test.ts`](../../backend/tests/surfaces/streaming-end-to-end.test.ts),

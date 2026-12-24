@@ -14,6 +14,7 @@ import type { CanonicalRequest, CanonicalResponse } from '../ir/types.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { withDialContext } from '../ir/validate.js';
 import { clampMaxOutputTokens } from '../ir/generation-limit.js';
+import { uniquifyToolCallIds } from '../pipeline/tool-pairing.js';
 import { createEventAccumulator } from '../ir/stream.js';
 import { createToolMarkupScanner, detectToolMarkupLeak, type ToolMarkupLeak } from './compat/tool-markup-leak.js';
 import { createToolMarkupStreamRecovery, recoverToolMarkupInResponse, toolMarkupRecoveryFor } from './compat/tool-markup-recovery.js';
@@ -1415,6 +1416,13 @@ export class ProviderRegistry {
     // through here, and running it before the SystemOne compaction budget
     // keeps the reserve derived from the clamped ask.
     request = clampMaxOutputTokens(request, model.maxOutputTokens).request;
+    // After native-chain attach (orchestrator) and before any wire encode:
+    // a later turn that reused an answered call id still pairs, but a strict
+    // upstream rejects the duplicate. First occurrence keeps its id.
+    const uniqued = uniquifyToolCallIds(request.input ?? []);
+    if (uniqued.reminted > 0) {
+      request = { ...request, input: uniqued.input };
+    }
     if (this.mockMode) {
       relay?.onTransport?.('buffered');
       return this.mockExecute(request, model);

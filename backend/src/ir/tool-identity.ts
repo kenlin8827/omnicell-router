@@ -43,6 +43,36 @@ export function upstreamToolCallId(id: string | undefined | null): string {
 }
 
 /**
+ * sha256 hex, shortened only as far as the destination field requires — callers
+ * subtract their own prefix (and any suffix they append) from the budget first.
+ */
+export function idDigest(id: string, maxLen: number): string {
+  return crypto.createHash('sha256').update(id).digest('hex').slice(0, Math.max(maxLen, 1));
+}
+
+const LEGAL_CARRIER_ID_RE = /^[A-Za-z0-9_-]+$/;
+
+/** Charset + length budget shared by carrier correlation-id fields (`[A-Za-z0-9_-]`). */
+export function isLegalCarrierId(id: string, maxLen: number): boolean {
+  return id.length >= 1 && id.length <= maxLen && LEGAL_CARRIER_ID_RE.test(id);
+}
+
+/**
+ * Deterministic, injective, idempotent outbound projection of a canonical tool
+ * correlation id into a carrier's charset and byte budget. An id already inside
+ * the field stays BYTE-IDENTICAL; an over-budget or illegal-charset id becomes
+ * `call_` + sha256 digest truncated to the remaining room. Never truncates the
+ * original string directly (that would silently merge two distinct calls).
+ */
+export function projectCarrierCallId(callId: string | undefined, maxLen: number, fallback?: string): string {
+  const id = callId || fallback || '';
+  if (!id) return '';
+  if (isLegalCarrierId(id, maxLen)) return id;
+  if (maxLen <= CALL_ID_PREFIX.length) return idDigest(id, maxLen);
+  return CALL_ID_PREFIX + idDigest(id, maxLen - CALL_ID_PREFIX.length);
+}
+
+/**
  * Canonical JSON encoding of a tool call's arguments, so a client that
  * re-compacts whitespace or object key order still matches the same call.
  * Shared by session anchoring and the native-chain snapshot alignment: two spellings

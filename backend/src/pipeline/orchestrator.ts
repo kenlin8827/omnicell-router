@@ -3448,6 +3448,17 @@ export class PipelineOrchestrator {
       this.config.circuitBreaker?.credentialAffinity?.cacheTtlMs ?? DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS;
     const compressionConfigFingerprint = sha256Hex(nativeChainCanonicalJson(this.config.compression ?? null));
 
+    // Serving-deployment fingerprint of the previous turn in this session.
+    // Opaque signatures / encrypted blobs are only replayable to the EXACT
+    // deployment that minted them; a same-protocol model/provider/endpoint switch
+    // must strip them rather than relay bytes the new backend cannot verify.
+    let lastServedDeployment: string | undefined;
+    if (opts.sessionId) {
+      const sess = this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId);
+      lastServedDeployment = typeof sess?.lastServedDeployment === 'string' ? sess.lastServedDeployment : undefined;
+    }
+    let firstCandidateDeployment: string | undefined;
+
     for (let ci = 0; ci < candidateList.length; ci++) {
       const { model: candidate, accessTier: candidateAccessTier, effortMap: candidateEffortMap } = candidateList[ci];
 
@@ -3590,6 +3601,11 @@ export class PipelineOrchestrator {
         credentialFingerprint: this.registry.compactionCredentialFingerprint(candidate.provider, limitPrefix),
         credentialPrefix: limitPrefix,
       });
+      firstCandidateDeployment ??= nativeScope.scopeId;
+      const deploymentChanged = Boolean(
+        (lastServedDeployment && lastServedDeployment !== nativeScope.scopeId) ||
+        ((failoverAttempts > 0 || structuralSkips.length > 0) && firstCandidateDeployment !== nativeScope.scopeId),
+      );
       // Headroom memo identity is a hash over stable, tenant-scoped inputs —
       // never the raw session id and never anything credential-bearing.
       const headroomSessionKey = sha256Hex(nativeChainCanonicalJson({
@@ -3637,8 +3653,8 @@ export class PipelineOrchestrator {
       // Cross-protocol / failover boundary: strip opaque fields the target
       // wire cannot verify. Target-native opaque state is restored from the
       // native snapshot after the structural check below.
-      if (crossProtocol || failoverAttempts > 0 || structuralSkips.length > 0) {
-        const strippedInput = stripForeignOpaqueState(candidateReq.input, targetProtocol);
+      if (crossProtocol || failoverAttempts > 0 || structuralSkips.length > 0 || deploymentChanged) {
+        const strippedInput = stripForeignOpaqueState(candidateReq.input, targetProtocol, { deploymentChanged });
         if (strippedInput !== candidateReq.input) {
           candidateReq = { ...candidateReq, input: strippedInput };
         }
@@ -4111,6 +4127,10 @@ export class PipelineOrchestrator {
       }
 
       if (candidateSucceeded && candidateResponse) {
+        if (opts.sessionId) {
+          const sess = this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId);
+          if (sess) sess.lastServedDeployment = nativeScope.scopeId;
+        }
         // Decision 7 persistence point — the affinity mutation is written ONLY
         // after the chosen credential actually served (a speculative bind/rebind
         // would strand the session on an credential that never answered):

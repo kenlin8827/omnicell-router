@@ -99,6 +99,9 @@ function sanitizeGeminiSchema(raw: unknown): Wire {
       delete out.type;
       out.nullable = true;
     }
+    if (Array.isArray(source.oneOf) && out.anyOf === undefined) {
+      out.anyOf = source.oneOf;
+    }
     if (Array.isArray(out.anyOf)) {
       const nonNullBranches = out.anyOf.filter((b: unknown) => !isNullSchema(b)).map((b: unknown) => visit(b, seenRefs));
       const hadNull = nonNullBranches.length < out.anyOf.length;

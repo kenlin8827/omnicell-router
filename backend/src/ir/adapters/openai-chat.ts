@@ -9,7 +9,7 @@ import { TOOL_RESULT_ERROR_MARKER, toolResultOmittedMarker } from './tool-error.
 import { IrUnsupportedError } from '../errors.js';
 import { DATA_URL_RE } from '../media.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
-import { upstreamToolCallId } from '../tool-identity.js';
+import { upstreamToolCallId, projectCarrierCallId } from '../tool-identity.js';
 import { planSystemPlacement, systemItemCache, systemItemText, systemPlacementFor } from '../system-placement.js';
 import {
   assertCanonicalRequestSupported,
@@ -471,7 +471,7 @@ export function irToChatRequest(
       msg.tool_calls = [
         ...(msg.tool_calls ?? []),
         {
-          id: item.callId ?? item.id,
+          id: projectCarrierCallId(item.callId ?? item.id, 40),
           type: 'function',
           function: { name: item.name, arguments: item.arguments },
         },
@@ -501,7 +501,7 @@ export function irToChatRequest(
         // re-encodes the status into the rendered text (tool-error.ts).
         content: (item.isError ? TOOL_RESULT_ERROR_MARKER : '') +
           item.content.map((p) => (p.type === 'text' ? p.text : toolResultOmittedMarker(p))).join('\n\n'),
-        tool_call_id: item.callId,
+        tool_call_id: projectCarrierCallId(item.callId, 40),
         ...(options.carrierExtensions !== false && toolCache ? { cache_control: cacheControlOf(toolCache) } : {}),
       });
       continue;
@@ -728,7 +728,7 @@ function candidateToChatChoice(
       message.tool_calls = [
         ...(message.tool_calls ?? []),
         {
-          id: item.callId ?? item.id,
+          id: projectCarrierCallId(item.callId ?? item.id, 40),
           type: 'function',
           function: { name: item.name, arguments: item.arguments },
         },

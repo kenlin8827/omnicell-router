@@ -185,7 +185,7 @@ function structuralExpectedMatch(candidate: InputItem, visible: InputItem): bool
     return candidate.callId === visible.callId;
   }
   if (candidate.type === 'tool_call' && visible.type === 'tool_call') {
-    return candidate.callId === visible.callId && sameToolInvocation(candidate, visible);
+    return sameToolInvocation(candidate, visible);
   }
   if (candidate.type === 'message' && visible.type === 'message') {
     return candidate.role === visible.role;
@@ -238,10 +238,12 @@ function mergeNativeOverlay(native: InputItem, candidate: InputItem): InputItem 
     return copyInputItems([native])[0]!;
   }
   if (native.type === 'tool_call' && candidate.type === 'tool_call') {
-    if (native.callId !== candidate.callId || !sameToolInvocation(candidate, native)) {
+    if (!sameToolInvocation(candidate, native)) {
       const { signature: _signature, issuer: _issuer, ...nativeVisible } = native;
       return { ...nativeVisible, ...candidate } as InputItem;
     }
+    // Reminted correlation ids stay on the candidate so paired results still
+    // match; native signature/issuer survive because the invocation is the same.
     return merged;
   }
   if (native.type !== 'message' || candidate.type !== 'message') return merged;

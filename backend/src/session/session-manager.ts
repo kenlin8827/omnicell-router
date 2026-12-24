@@ -84,6 +84,8 @@ export interface ConversationSession {
   boundAt?: number;
   /** Recent canonical content-epoch prefix hashes (FIFO cap RECENT_PREFIX_CAP, in-memory only). */
   recentPrefixes?: string[];
+  /** Native-chain scopeId of the deployment that served the last completed turn. */
+  lastServedDeployment?: string;
 }
 
 export interface SessionResolveResult {

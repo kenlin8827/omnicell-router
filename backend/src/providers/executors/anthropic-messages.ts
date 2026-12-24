@@ -1,7 +1,7 @@
 import type { LLMProvider, UpstreamEventContext, CallCredential } from '../base.js';
 import type { ModelRegistration, ProviderConfig } from '../../config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../ir/types.js';
-import { anthropicResponseToIR, canonicalToAnthropicPayload, requiredBetaTokens } from '../../ir/adapters/anthropic-messages.js';
+import { anthropicResponseToIR, canonicalToAnthropicPayload, foldUnsignedThinkingBlocks, requiredBetaTokens } from '../../ir/adapters/anthropic-messages.js';
 import { AnthropicMessagesStreamDecoder } from '../../ir/adapters/anthropic-messages-stream.js';
 import { degradePortableChatRequest } from '../../ir/portable-chat-compat.js';
 import {
@@ -58,10 +58,11 @@ export class AnthropicMessagesProvider implements LLMProvider {
       model,
       model.compatibility ?? this.config.compatibility,
     );
+    const dialPayload = foldUnsignedThinkingBlocks(payload);
     const data = await postProviderJson({
       url: anthropicMessagesUrl(this.config.baseUrl),
-      headers: this.headers(credential, requiredBetaTokens(payload)),
-      payload,
+      headers: this.headers(credential, requiredBetaTokens(dialPayload)),
+      payload: dialPayload,
       model,
       provider: this.name,
       label: 'anthropic',
@@ -85,10 +86,11 @@ export class AnthropicMessagesProvider implements LLMProvider {
       model,
       model.compatibility ?? this.config.compatibility,
     );
+    const dialPayload = foldUnsignedThinkingBlocks(payload);
     return postProviderStream({
       url: anthropicMessagesUrl(this.config.baseUrl),
-      headers: this.headers(credential, requiredBetaTokens(payload)),
-      payload: { ...payload, stream: true },
+      headers: this.headers(credential, requiredBetaTokens(dialPayload)),
+      payload: { ...dialPayload, stream: true },
       model,
       provider: this.name,
       label: 'anthropic',
