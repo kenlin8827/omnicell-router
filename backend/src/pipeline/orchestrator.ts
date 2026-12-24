@@ -560,7 +560,17 @@ export class PipelineOrchestrator {
     // incremental, semantic transcript written for conversation MOVES, not a
     // byte-faithful debug log.
     this.snapshotStore = new SessionSnapshotStore(config.sessionSnapshots);
-    this.nativeChainStore = new NativeChainStore();
+    const nc = config.nativeChain;
+    this.nativeChainStore = new NativeChainStore({
+      ...(nc?.ttlDays !== undefined ? { ttlMs: nc.ttlDays * 24 * 60 * 60 * 1000 } : {}),
+      ...(nc?.maxTotalMB !== undefined ? { maxTotalBytes: nc.maxTotalMB * 1024 * 1024 } : {}),
+      ...(nc?.maxMemoryMB !== undefined ? { maxMemoryBytes: nc.maxMemoryMB * 1024 * 1024 } : {}),
+      ...(nc?.memorySessions !== undefined ? { memorySessions: nc.memorySessions } : {}),
+      ...(nc?.maxDiskSessions !== undefined ? { maxDiskSessions: nc.maxDiskSessions } : {}),
+      ...(nc?.maxSessionMB !== undefined ? { maxSessionBytes: nc.maxSessionMB * 1024 * 1024 } : {}),
+      ...(nc?.maxScopeMB !== undefined ? { maxScopeBytes: nc.maxScopeMB * 1024 * 1024 } : {}),
+      ...(nc?.maxScopeNodes !== undefined ? { maxScopeNodes: nc.maxScopeNodes } : {}),
+    });
 
     if (config.circuitBreaker?.activeProbing?.enabled) {
       this.healthProber = new ActiveHealthProber(

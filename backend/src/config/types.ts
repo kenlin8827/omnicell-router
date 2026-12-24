@@ -1339,6 +1339,45 @@ export interface SessionSnapshotConfig {
 }
 
 /**
+ * Responses `previous_response_id` conversation-tree budgets (`ops.responsesChain`,
+ * ADR-0062 §10). Persistence is always active when the request allows storage;
+ * defaults are sized for 100–256+ concurrent sessions.
+ */
+export interface ResponsesChainConfig {
+  /** Idle session retention in days, measured from the session's latest activity (default 7). */
+  retentionDays?: number;
+  /** Soft disk budget for `responses-chain.jsonl` in MiB (default 4096; 1.5× hard cap). */
+  maxTotalMB?: number;
+  /** Resident node memory budget in MiB (default 256); LRU-unpins cold chains when exceeded. */
+  maxMemoryMB?: number;
+  /** Concurrent resolved chains kept pinned in memory (default 256). */
+  maxPinnedChains?: number;
+}
+
+/**
+ * Protocol-native upstream chain snapshot budgets (`ops.nativeChain`, ADR-0062 §8).
+ * Sized for 100–256+ concurrent cross-protocol sessions.
+ */
+export interface NativeChainConfig {
+  /** Session idle TTL in days, measured from the session's latest activity (default 7). */
+  ttlDays?: number;
+  /** Total directory disk budget in MiB across all sessions (default 4096). */
+  maxTotalMB?: number;
+  /** Resident loaded-node memory budget in MiB (default 512); unloads cold payloads first. */
+  maxMemoryMB?: number;
+  /** Session headers + CAS revision states kept resident in memory (default 512). */
+  memorySessions?: number;
+  /** Maximum session directories retained on disk (default 4096). */
+  maxDiskSessions?: number;
+  /** Per-session snapshot ceiling across same-protocol deployment scopes in MiB (default 64). */
+  maxSessionMB?: number;
+  /** Per-scope chain ceiling in MiB before prefix trimming (default 32). */
+  maxScopeMB?: number;
+  /** Per-scope node count ceiling before prefix trimming (default 2048). */
+  maxScopeNodes?: number;
+}
+
+/**
  * Daemon-process log rotation (size-based). Only applies when the gateway is
  * started via `ocr start` — a manual `bun backend/src/index.ts` logs to its
  * own console and bypasses rotation entirely.
@@ -1540,6 +1579,10 @@ export interface RouterConfig {
   tracePersist?: TracePersistConfig;
   /** Session-snapshot handoff store (ADR-0038). */
   sessionSnapshots?: SessionSnapshotConfig;
+  /** Responses `previous_response_id` conversation-tree budgets (ADR-0062 §10). */
+  responsesChain?: ResponsesChainConfig;
+  /** Cross-protocol native-chain snapshot budgets (ADR-0062 §8). */
+  nativeChain?: NativeChainConfig;
   logging?: LoggingConfig;
   catalog?: CatalogConfig;
   tiers?: TiersConfig;

@@ -4,12 +4,15 @@ import type { ModelRegistration } from '../../src/config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../src/ir/types.js';
 import type { ExecutionResult } from '../../src/types/router.js';
 import type { ChatSurface, TransportContext } from '../../src/surfaces/types.js';
-import { chatResponseToIR, irToChatRequest } from '../../src/ir/adapters/openai-chat.js';
-import { canonicalToResponsesPayload, responsesResponseToIR } from '../../src/ir/adapters/openai-responses.js';
-import { anthropicResponseToIR, canonicalToAnthropicPayload } from '../../src/ir/adapters/anthropic-messages.js';
+import { chatRequestToIR, chatResponseToIR, irToChatRequest } from '../../src/ir/adapters/openai-chat.js';
+import { canonicalToResponsesPayload, responsesRequestToIR, responsesResponseToIR } from '../../src/ir/adapters/openai-responses.js';
+import { anthropicRequestToIR, anthropicResponseToIR, canonicalToAnthropicPayload } from '../../src/ir/adapters/anthropic-messages.js';
 import { canonicalToGooglePayload, googleResponseToIR } from '../../src/ir/adapters/google-gemini.js';
+import { googleRequestToIR } from '../../src/ir/adapters/google-gemini-compat.js';
+import { degradePortableChatRequest } from '../../src/ir/portable-chat-compat.js';
+import { createPluginProvider } from '../../src/providers/executors/plugin-adapter.js';
 import { runSystemoneDecision } from '../../src/protocols/systemone/decide.js';
-import { UpstreamError } from '../../src/resilience/error-classifier.js';
+import { ClientAbortedError, UpstreamError } from '../../src/resilience/error-classifier.js';
 import { ChatStreamDecoder } from '../../src/ir/adapters/openai-chat-stream.js';
 import { OpenAIResponsesStreamDecoder } from '../../src/ir/adapters/openai-responses-stream.js';
 import { AnthropicMessagesStreamDecoder } from '../../src/ir/adapters/anthropic-messages-stream.js';
@@ -890,5 +893,357 @@ describe('System One southbound conversion across all 4 chat-family protocols', 
     assert.equal(seen[2]!.generation?.maxOutputTokens, undefined, 'max_output_tokens rejection should omit maxOutputTokens');
     assert.equal(seen[3]!.text, undefined, 'responseMimeType rejection should omit text.format');
     assert.equal((decision.response.answers.team as any).choice, 'billing');
+  });
+});
+
+describe('Round 1 adversarial red-team regression suite', () => {
+  it('Gemini pre-commit failover resets encoder dedup sets so Candidate B tool_call and thoughtSignature are never swallowed', async () => {
+    const input = PARSE_INPUTS.gemini(true);
+    const { t, sseChunks, loggedErrors } = makeFakeTransport(input.path!);
+    const orchestrator: Parameters<typeof runChatSurface>[2] = {
+      async process(_req, _ctx, relay) {
+        assert.ok(relay);
+        // Candidate A emits zero-byte lifecycle events that populate emittedItemKeys / emittedSignatureKeys, then fails.
+        relay.stageRouting({ modelUsed: 'cand/a' });
+        await relay.onChunk({ type: 'response.created', id: 'g_a', model: 'cand-a', createdAt: 1 });
+        await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', text: '' } });
+        await relay.onChunk({ type: 'response.output_item.done', index: 0, item: { type: 'reasoning', text: '' } });
+        await relay.onChunk({ type: 'response.content_part.done', index: 0, partIndex: 0, part: { type: 'text', text: '' } });
+        assert.equal(relay.committed, false);
+
+        // Failover to Candidate B which emits a tool_call at index 0 and a signed text part at 0:0:0.
+        relay.stageRouting({ modelUsed: 'cand/b' });
+        await relay.onChunk({ type: 'response.created', id: 'g_b', model: 'cand-b', createdAt: 2 });
+        await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'tool_call', id: 'c1', callId: 'c1', name: 'read', arguments: '' } });
+        await relay.onChunk({ type: 'response.output_item.done', index: 0, item: { type: 'tool_call', id: 'c1', callId: 'c1', name: 'read', arguments: '{"path":"x.ts"}', signature: 'sig-b', issuer: 'google' } });
+        assert.equal(relay.committed, true);
+        return makeExecutionResult({
+          id: 'g_b',
+          model: 'cand-b',
+          status: 'completed',
+          reason: 'tool_calls',
+          output: [{ type: 'tool_call', id: 'c1', callId: 'c1', name: 'read', arguments: '{"path":"x.ts"}', signature: 'sig-b', issuer: 'google' }],
+        });
+      },
+    };
+
+    await runChatSurface(t, geminiSurface, orchestrator, input.body);
+    assert.equal(loggedErrors.length, 0);
+    const raw = sseChunks.join('');
+    assert.ok(raw.includes('"functionCall":{"name":"read"'), 'Candidate B tool_call must not be swallowed by Candidate A emittedItemKeys');
+    assert.ok(raw.includes('sig-b'), 'Candidate B thoughtSignature must survive');
+  });
+
+  it('Anthropic ignores empty reasoning delta on stripped opaque reasoning without emitting an empty thinking block', async () => {
+    const input = PARSE_INPUTS.anthropic(true);
+    const { t, sseChunks, loggedErrors } = makeFakeTransport(anthropicSurface.routePath);
+    const orchestrator: Parameters<typeof runChatSurface>[2] = {
+      async process(_req, _ctx, relay) {
+        assert.ok(relay);
+        await relay.onChunk({ type: 'response.created', id: 'r1', model: 'm1', createdAt: 1 });
+        await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', encrypted: 'enc', issuer: 'openai' } });
+        await relay.onChunk({ type: 'response.reasoning.delta', index: 0, text: '' });
+        await relay.onChunk({ type: 'response.output_item.done', index: 0, item: { type: 'reasoning', encrypted: 'enc', issuer: 'openai' } });
+        await relay.onChunk({ type: 'response.output_item.added', index: 1, item: { type: 'message', role: 'assistant', content: [] } });
+        await relay.onChunk({ type: 'response.content_part.added', index: 1, partIndex: 0, part: { type: 'text', text: '' } });
+        await relay.onChunk({ type: 'response.output_text.delta', index: 1, partIndex: 0, text: 'ok' });
+        await relay.onChunk({ type: 'response.content_part.done', index: 1, partIndex: 0, part: { type: 'text', text: 'ok' } });
+        await relay.onChunk({ type: 'response.output_item.done', index: 1, item: { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] } });
+        return makeExecutionResult({
+          id: 'r1',
+          model: 'm1',
+          status: 'completed',
+          reason: 'stop',
+          output: [
+            { type: 'reasoning', encrypted: 'enc', issuer: 'openai' },
+            { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+          ],
+        });
+      },
+    };
+
+    await runChatSurface(t, anthropicSurface, orchestrator, input.body);
+    assert.equal(loggedErrors.length, 0);
+    const raw = sseChunks.join('');
+    assert.equal(raw.includes('"type":"thinking"'), false, 'empty delta on stripped opaque reasoning must not open an empty thinking block');
+    assert.ok(raw.includes('"text":"ok"'));
+  });
+
+  it('Responses post-commit streamError emits monotonically sequenced error event and ClientAbortedError emits no error frame', async () => {
+    __resetResponsesSurfaceForTests();
+    const input = PARSE_INPUTS.responses(true);
+    const { t, sseChunks, ops } = makeFakeTransport(responsesSurface.routePath);
+    const orchestrator: Parameters<typeof runChatSurface>[2] = {
+      async process(_req, _ctx, relay) {
+        assert.ok(relay);
+        await relay.onChunk({ type: 'response.created', id: 'r1', model: 'm1', createdAt: 1 });
+        assert.equal(relay.committed, true);
+        throw new UpstreamError({ provider: 'p', status: 502, message: 'upstream dropped mid-stream' });
+      },
+    };
+
+    await runChatSurface(t, responsesSurface, orchestrator, input.body);
+    assert.equal(ops.at(-1), 'endSse');
+    const payloads = sseDataPayloads(sseChunks);
+    const errPayload = payloads.find((p) => p.type === 'error');
+    assert.ok(errPayload, 'Responses post-commit failure must emit an error event');
+    assert.equal(errPayload.sequence_number, 2, 'error event must continue sequence_number after created(0) and in_progress(1)');
+    assert.equal(errPayload.message, 'upstream dropped mid-stream');
+
+    // ClientAbortedError must NOT write an error frame even if isClientGone() has not flipped yet.
+    __resetResponsesSurfaceForTests();
+    const { t: t2, sseChunks: chunks2, ops: ops2, loggedErrors: errs2 } = makeFakeTransport(responsesSurface.routePath);
+    const abortOrch: Parameters<typeof runChatSurface>[2] = {
+      async process(_req, _ctx, relay) {
+        assert.ok(relay);
+        await relay.onChunk({ type: 'response.created', id: 'r2', model: 'm1', createdAt: 1 });
+        throw new ClientAbortedError();
+      },
+    };
+    await runChatSurface(t2, responsesSurface, abortOrch, input.body);
+    assert.equal(errs2.length, 0);
+    assert.equal(ops2.at(-1), 'endSse');
+    assert.equal(sseDataPayloads(chunks2).some((p) => p.type === 'error'), false, 'client abort must not emit an SSE error frame');
+  });
+
+  it('multi-part reasoning_text + multi-part summary maintains exact byte parity across native SSE, buffered SSE and JSON on all 4 surfaces', async () => {
+    const frames = [
+      { type: 'response.created', response: { id: 'resp_p9', model: 'ds', created_at: 1 } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_0', status: 'in_progress', content: [], summary: [] } },
+      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'reasoning_text', text: '' } },
+      { type: 'response.reasoning_text.delta', output_index: 0, content_index: 0, delta: 'R1' },
+      { type: 'response.reasoning_text.done', output_index: 0, content_index: 0, text: 'R1' },
+      { type: 'response.content_part.done', output_index: 0, content_index: 0, part: { type: 'reasoning_text', text: 'R1' } },
+      { type: 'response.content_part.added', output_index: 0, content_index: 1, part: { type: 'reasoning_text', text: '' } },
+      { type: 'response.reasoning_text.delta', output_index: 0, content_index: 1, delta: 'R2' },
+      { type: 'response.reasoning_text.done', output_index: 0, content_index: 1, text: 'R2' },
+      { type: 'response.content_part.done', output_index: 0, content_index: 1, part: { type: 'reasoning_text', text: 'R2' } },
+      { type: 'response.reasoning_summary_part.added', output_index: 0, summary_index: 0, part: { type: 'summary_text', text: '' } },
+      { type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: 0, delta: 'S1' },
+      { type: 'response.reasoning_summary_text.done', output_index: 0, summary_index: 0, text: 'S1' },
+      { type: 'response.reasoning_summary_part.done', output_index: 0, summary_index: 0, part: { type: 'summary_text', text: 'S1' } },
+      { type: 'response.reasoning_summary_part.added', output_index: 0, summary_index: 1, part: { type: 'summary_text', text: '' } },
+      { type: 'response.reasoning_summary_text.delta', output_index: 0, summary_index: 1, delta: 'S2' },
+      { type: 'response.reasoning_summary_text.done', output_index: 0, summary_index: 1, text: 'S2' },
+      { type: 'response.reasoning_summary_part.done', output_index: 0, summary_index: 1, part: { type: 'summary_text', text: 'S2' } },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'rs_0', status: 'completed', content: [{ type: 'reasoning_text', text: 'R1' }, { type: 'reasoning_text', text: 'R2' }], summary: [{ type: 'summary_text', text: 'S1' }, { type: 'summary_text', text: 'S2' }] } },
+      { type: 'response.completed', response: { id: 'resp_p9', status: 'completed', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
+    ];
+    const dec = new OpenAIResponsesStreamDecoder();
+    const events = [...frames.flatMap((f) => dec.push(f)), ...dec.finish()];
+    const acc = createEventAccumulator();
+    for (const ev of events) acc.push(ev);
+    const finalResp = acc.finish();
+
+    for (const client of ['chat', 'responses', 'anthropic', 'gemini'] as const) {
+      __resetResponsesSurfaceForTests();
+      const surface = SURFACES[client];
+      const sseInput = PARSE_INPUTS[client](true);
+      const nat = makeFakeTransport(sseInput.path ?? surface.routePath);
+      await runChatSurface(nat.t, surface, {
+        async process(_r, _c, relay) {
+          relay?.stageRouting({ modelUsed: 'provider/model' });
+          for (const ev of events) if (relay) await relay.onChunk(ev);
+          return makeExecutionResult(finalResp);
+        },
+      }, sseInput.body);
+
+      __resetResponsesSurfaceForTests();
+      const buf = makeFakeTransport(sseInput.path ?? surface.routePath);
+      await runChatSurface(buf.t, surface, {
+        async process() {
+          return makeExecutionResult(finalResp);
+        },
+      }, sseInput.body);
+
+      __resetResponsesSurfaceForTests();
+      const jsonInput = PARSE_INPUTS[client](false);
+      const j = makeFakeTransport(jsonInput.path ?? surface.routePath);
+      await runChatSurface(j.t, surface, {
+        async process() {
+          return makeExecutionResult(finalResp);
+        },
+      }, jsonInput.body);
+
+      const natReasoning = extractSseSemantic(client, nat.sseChunks).reasoning;
+      const bufReasoning = extractSseSemantic(client, buf.sseChunks).reasoning;
+      const jsonReasoning = extractJsonSemantic(client, j.getJson()!.body).reasoning;
+      assert.equal(natReasoning, bufReasoning, `${client}: native SSE vs buffered SSE reasoning mismatch`);
+      assert.equal(natReasoning, jsonReasoning, `${client}: native SSE vs JSON reasoning mismatch`);
+      if (client !== 'responses') {
+        assert.equal(natReasoning, 'R1\nR2\nS1\nS2', `${client}: folded reasoning separator mismatch`);
+      }
+    }
+  });
+
+  it('Responses content_part.added carrying initial non-empty reasoning_text is not lost on native SSE', async () => {
+    const frames = [
+      { type: 'response.created', response: { id: 'resp_init_think', model: 'ds', created_at: 1 } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_0', status: 'in_progress', content: [], summary: [] } },
+      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'reasoning_text', text: 'InitThink' } },
+      { type: 'response.content_part.done', output_index: 0, content_index: 0, part: { type: 'reasoning_text', text: 'InitThink' } },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'rs_0', status: 'completed', content: [{ type: 'reasoning_text', text: 'InitThink' }], summary: [] } },
+      { type: 'response.completed', response: { id: 'resp_init_think', status: 'completed', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } },
+    ];
+    const dec = new OpenAIResponsesStreamDecoder();
+    const events = [...frames.flatMap((f) => dec.push(f)), ...dec.finish()];
+    const acc = createEventAccumulator();
+    for (const ev of events) acc.push(ev);
+    const finalResp = acc.finish();
+
+    for (const client of ['chat', 'responses', 'anthropic', 'gemini'] as const) {
+      __resetResponsesSurfaceForTests();
+      const surface = SURFACES[client];
+      const input = PARSE_INPUTS[client](true);
+      const { t, sseChunks, loggedErrors } = makeFakeTransport(input.path ?? surface.routePath);
+      await runChatSurface(t, surface, {
+        async process(_r, _c, relay) {
+          relay?.stageRouting({ modelUsed: 'provider/model' });
+          for (const ev of events) if (relay) await relay.onChunk(ev);
+          return makeExecutionResult(finalResp);
+        },
+      }, input.body);
+      assert.equal(loggedErrors.length, 0);
+      assert.equal(extractSseSemantic(client, sseChunks).reasoning, 'InitThink', `${client}: lost initial reasoning_text`);
+    }
+  });
+
+  it('Responses content_part.added carrying initial non-empty output_text is preserved on native SSE without double-appending', async () => {
+    const dec = new OpenAIResponsesStreamDecoder();
+    const frames = [
+      { type: 'response.created', response: { id: 'resp_pre_out', model: 'm', created_at: 1 } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'm1', role: 'assistant', status: 'in_progress', content: [] } },
+      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'PreText' } },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '-More' },
+      { type: 'response.content_part.done', output_index: 0, content_index: 0, part: { type: 'output_text', text: 'PreText-More' } },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'm1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'PreText-More' }] } },
+      { type: 'response.completed', response: { id: 'resp_pre_out', status: 'completed', usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 } } },
+    ];
+    const events = [...frames.flatMap((f) => dec.push(f)), ...dec.finish()];
+    const acc = createEventAccumulator();
+    for (const ev of events) acc.push(ev);
+    const finalResp = acc.finish();
+
+    for (const client of ['chat', 'responses', 'anthropic', 'gemini'] as const) {
+      __resetResponsesSurfaceForTests();
+      const surface = SURFACES[client];
+      const input = PARSE_INPUTS[client](true);
+      const { t, sseChunks, loggedErrors } = makeFakeTransport(input.path ?? surface.routePath);
+      await runChatSurface(t, surface, {
+        async process(_r, _c, relay) {
+          relay?.stageRouting({ modelUsed: 'provider/model' });
+          for (const ev of events) if (relay) await relay.onChunk(ev);
+          return makeExecutionResult(finalResp);
+        },
+      }, input.body);
+      assert.equal(loggedErrors.length, 0);
+      assert.equal(extractSseSemantic(client, sseChunks).text, 'PreText-More', `${client}: pre-populated output_text mismatch`);
+    }
+  });
+
+  it('Gemini stream accepts trailing empty-candidate usageMetadata chunk after finishReason while still rejecting real post-finish content', () => {
+    const dec = new GoogleGeminiStreamDecoder();
+    const events = [
+      ...dec.push({ responseId: 'g1', modelVersion: 'gemini', candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'hello' }] }, finishReason: 'STOP' }] }),
+      ...dec.push({ responseId: 'g1', modelVersion: 'gemini', candidates: [{ index: 0, content: { role: 'model', parts: [] } }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3, totalTokenCount: 13, cachedContentTokenCount: 4 } }),
+      ...dec.finish(),
+    ];
+    assert.ok(events.some((e) => e.type === 'response.usage' && e.usage.cachedInputTokens === 4));
+
+    const dec2 = new GoogleGeminiStreamDecoder();
+    dec2.push({ responseId: 'g2', modelVersion: 'gemini', candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'hello' }] }, finishReason: 'STOP' }] });
+    assert.throws(
+      () => dec2.push({ responseId: 'g2', modelVersion: 'gemini', candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'illegal-more' }] } }] }),
+      /continued after finishReason/,
+    );
+  });
+
+  it('Rich request feature matrix (4 inbound x 5 outbound incl. plugin-chat) preserves prompt/cache/tool/reasoning/expiry invariants', async () => {
+    const regModel: ModelRegistration = { id: 'p/m', provider: 'p', upstreamModel: 'm', tier: 'plus', maxOutputTokens: 8192 };
+    const inbound: Record<string, CanonicalRequest> = {
+      chat: chatRequestToIR({
+        model: 'p/m', stream: true, temperature: 0.2, max_tokens: 1024, reasoning_effort: 'medium',
+        messages: [
+          { role: 'system', content: 'Lead' },
+          { role: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }] },
+          { role: 'system', content: 'Mid rule' },
+          { role: 'assistant', reasoning_content: 'Thought', content: '', tool_calls: [{ id: 'call_long:with/special_12345678901234567890123456789012345678901234567890', type: 'function', function: { name: 'search', arguments: '{"q":"a"}' } }] },
+          { role: 'tool', tool_call_id: 'call_long:with/special_12345678901234567890123456789012345678901234567890', content: 'ok' },
+        ],
+        tools: [{ type: 'function', function: { name: 'search', parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } } }],
+      } as any),
+      responses: responsesRequestToIR({
+        model: 'p/m', stream: true, instructions: 'Lead', max_output_tokens: 1024,
+        reasoning: { effort: 'medium', summary: 'auto' }, include: ['reasoning.encrypted_content'], text: { verbosity: 'low' },
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Look' }] },
+          { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'Sum' }] },
+          { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'search', arguments: '{"q":"a"}' },
+          { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+        ],
+        tools: [
+          { type: 'function', name: 'search', parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } },
+          { type: 'web_search_preview' },
+          { type: 'custom', name: 'apply_patch' },
+        ],
+      }),
+      anthropic: anthropicRequestToIR({
+        model: 'p/m', stream: true, max_tokens: 4096, temperature: 0.2, thinking: { type: 'enabled', budget_tokens: 1500 },
+        system: [{ type: 'text', text: 'Lead', cache_control: { type: 'ephemeral' } }],
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'Hi', cache_control: { type: 'ephemeral' } }] },
+          { role: 'system', clear_at: 'next_user_message', content: [{ type: 'text', text: 'ExpiredRule' }] },
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'search', input: { q: 'a' } }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: true, content: [{ type: 'text', text: 'err' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } }] }] },
+          { role: 'system', clear_at: 'next_user_message', content: [{ type: 'text', text: 'ActiveMidRule' }] },
+        ],
+        tools: [{ name: 'search', input_schema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] }, cache_control: { type: 'ephemeral' } }],
+      }),
+      gemini: googleRequestToIR({
+        systemInstruction: { parts: [{ text: 'Lead' }] },
+        generationConfig: { temperature: 0.2, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 1500, includeThoughts: true } },
+        contents: [
+          { role: 'user', parts: [{ text: 'Hi' }] },
+          { role: 'model', parts: [{ text: 'Plan', thought: true }, { functionCall: { id: 'gc_1', name: 'search', args: { q: 'a' } } }] },
+          { role: 'user', parts: [{ functionResponse: { id: 'gc_1', name: 'search', response: { error: 'err' } } }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: 'search', parameters: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] } }] }],
+      }, { model: 'p/m', stream: true }),
+    };
+
+    const pluginProvider = createPluginProvider({
+      id: 'fake-models',
+      wires: ['fake'],
+      createProvider: () => ({
+        name: 'fake',
+        async createCompletion() {
+          return { id: 'c1', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }] };
+        },
+      }),
+    } as any, { name: 'fake', type: 'fake', baseUrl: 'http://127.0.0.1' } as any);
+
+    for (const [inName, ir] of Object.entries(inbound)) {
+      const chatOut = irToChatRequest(degradePortableChatRequest(ir).request, 'm', { carrierExtensions: false });
+      const respOut = canonicalToResponsesPayload(ir, regModel, true);
+      const anthOut = canonicalToAnthropicPayload(degradePortableChatRequest(ir).request, regModel);
+      const gemOut = canonicalToGooglePayload(degradePortableChatRequest(ir).request, regModel);
+      const pluginRes = await pluginProvider.createCompletion(ir, regModel);
+      assert.equal(pluginRes.status, 'completed');
+
+      for (const [outName, out] of [['chat', chatOut], ['responses', respOut], ['anthropic', anthOut], ['gemini', gemOut]] as const) {
+        const s = JSON.stringify(out);
+        if (inName === 'anthropic') {
+          assert.equal(s.includes('ExpiredRule'), false, `${inName}->${outName}: expired rule leaked`);
+          assert.ok(s.includes('ActiveMidRule'), `${inName}->${outName}: active mid rule lost`);
+        }
+        if (outName === 'chat') {
+          assert.equal(s.includes('cache_control'), false, `${inName}->chat: foreign cache_control leaked`);
+        }
+        if (outName === 'anthropic' && (out as any).thinking) {
+          assert.equal((out as any).temperature, undefined, `${inName}->anthropic: temperature must be omitted when thinking enabled`);
+          assert.ok((out as any).max_tokens > (out as any).thinking.budget_tokens, `${inName}->anthropic: max_tokens must exceed thinking budget`);
+        }
+      }
+    }
   });
 });

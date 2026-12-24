@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
@@ -57,6 +57,18 @@ import {
   DEFAULT_MIHOMO_DNS_NAMESERVERS,
   DEFAULT_RETENTION_DAYS,
   DEFAULT_TRACE_PERSIST_MAX_TOTAL_MB,
+  DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS,
+  DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB,
+  DEFAULT_RESPONSES_CHAIN_MAX_MEMORY_MB,
+  DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS,
+  DEFAULT_NATIVE_CHAIN_TTL_DAYS,
+  DEFAULT_NATIVE_CHAIN_MAX_TOTAL_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_MEMORY_MB,
+  DEFAULT_NATIVE_CHAIN_MEMORY_SESSIONS,
+  DEFAULT_NATIVE_CHAIN_MAX_DISK_SESSIONS,
+  DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES,
   MIHOMO_LAN_DIRECT_RULES,
 } from './defaults.js';
 import { getRateLimiter } from '../ratelimit/rate-limiter.js';
@@ -265,6 +277,22 @@ const DEFAULT_CONFIG: RouterConfig = {
     retentionDays: 30,
     maxTotalMB: 1024,
     maxTurnMB: 8,
+  },
+  responsesChain: {
+    retentionDays: DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS,
+    maxTotalMB: DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB,
+    maxMemoryMB: DEFAULT_RESPONSES_CHAIN_MAX_MEMORY_MB,
+    maxPinnedChains: DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS,
+  },
+  nativeChain: {
+    ttlDays: DEFAULT_NATIVE_CHAIN_TTL_DAYS,
+    maxTotalMB: DEFAULT_NATIVE_CHAIN_MAX_TOTAL_MB,
+    maxMemoryMB: DEFAULT_NATIVE_CHAIN_MAX_MEMORY_MB,
+    memorySessions: DEFAULT_NATIVE_CHAIN_MEMORY_SESSIONS,
+    maxDiskSessions: DEFAULT_NATIVE_CHAIN_MAX_DISK_SESSIONS,
+    maxSessionMB: DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB,
+    maxScopeMB: DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB,
+    maxScopeNodes: DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES,
   },
   circuitBreaker: {
     // Global knobs mirror the runtime default exactly once (single source:
@@ -537,6 +565,53 @@ function resolveTracePersistConfig(parsed: any): TracePersistConfig {
     dir: (raw.dir ?? base.dir) as string | undefined,
     retentionDays: pickPos('retentionDays'),
     maxTotalMB: pickPos('maxTotalMB'),
+  };
+}
+
+/**
+ * Resolve the `responsesChain:` tree (ADR-0062 §10). Positive-integer clamp on
+ * every cap so a negative/zero hand-edit cannot wipe live `previous_response_id`
+ * conversations or collapse the resident chain budget to zero.
+ */
+function resolveResponsesChainConfig(parsed: any): ResponsesChainConfig {
+  const base = DEFAULT_CONFIG.responsesChain as Required<ResponsesChainConfig>;
+  const raw = (parsed?.responsesChain && typeof parsed.responsesChain === 'object'
+    ? parsed.responsesChain
+    : {}) as Record<string, unknown>;
+  const pickPos = (key: keyof Required<ResponsesChainConfig>): number => {
+    const v = Number(raw[key] ?? base[key]);
+    return Number.isFinite(v) ? Math.max(1, Math.round(v)) : base[key];
+  };
+  return {
+    retentionDays: pickPos('retentionDays'),
+    maxTotalMB: pickPos('maxTotalMB'),
+    maxMemoryMB: pickPos('maxMemoryMB'),
+    maxPinnedChains: pickPos('maxPinnedChains'),
+  };
+}
+
+/**
+ * Resolve the `nativeChain:` tree (ADR-0062 §8). Same positive-integer clamp as
+ * `responsesChain` / `sessionSnapshots`.
+ */
+function resolveNativeChainConfig(parsed: any): NativeChainConfig {
+  const base = DEFAULT_CONFIG.nativeChain as Required<NativeChainConfig>;
+  const raw = (parsed?.nativeChain && typeof parsed.nativeChain === 'object'
+    ? parsed.nativeChain
+    : {}) as Record<string, unknown>;
+  const pickPos = (key: keyof Required<NativeChainConfig>): number => {
+    const v = Number(raw[key] ?? base[key]);
+    return Number.isFinite(v) ? Math.max(1, Math.round(v)) : base[key];
+  };
+  return {
+    ttlDays: pickPos('ttlDays'),
+    maxTotalMB: pickPos('maxTotalMB'),
+    maxMemoryMB: pickPos('maxMemoryMB'),
+    memorySessions: pickPos('memorySessions'),
+    maxDiskSessions: pickPos('maxDiskSessions'),
+    maxSessionMB: pickPos('maxSessionMB'),
+    maxScopeMB: pickPos('maxScopeMB'),
+    maxScopeNodes: pickPos('maxScopeNodes'),
   };
 }
 
@@ -1437,6 +1512,8 @@ export function loadConfig(configPath?: string): RouterConfig {
         // store, irreversibly. The console's number inputs admit negatives.
         tracePersist: resolveTracePersistConfig(flat),
         sessionSnapshots: resolveSessionSnapshots(flat),
+        responsesChain: resolveResponsesChainConfig(flat),
+        nativeChain: resolveNativeChainConfig(flat),
         circuitBreaker: resolveCircuitBreaker(flat),
         rateLimit: resolveRateLimit(flat),
         bodyLimits: resolveBodyLimits(flat),

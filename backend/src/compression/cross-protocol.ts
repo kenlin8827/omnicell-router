@@ -32,10 +32,22 @@ const MAX_OUTPUT_RESERVE_DENOMINATOR = 2;
  *  reject even an empty prompt with a nonsensical "0-token" refusal. */
 const MIN_CONTEXT_BUDGET = 1;
 const RECENT_USER_TURNS = 2;
-const MAX_MEMO_BYTES = 4 * 1024 * 1024;
-const MAX_MEMO_ENTRIES = 4096;
+// Sized for 100–256+ concurrent sessions: evicting an active session's older
+// compressed segments forces re-compression on the next turn, drifting the
+// prefix bytes and busting the upstream prompt cache (Gate 1 / Gate 2).
+const MAX_MEMO_BYTES = 64 * 1024 * 1024;
+const MAX_MEMO_ENTRIES = 65_536;
 const memo = new Map<string, { text: string; bytes: number }>();
 let memoBytes = 0;
+
+function lookupMemo(key: string): { text: string; bytes: number } | undefined {
+  const cached = memo.get(key);
+  if (!cached) return undefined;
+  // Refresh insertion order so active concurrent sessions evict LRU, not FIFO.
+  memo.delete(key);
+  memo.set(key, cached);
+  return cached;
+}
 
 function rememberText(key: string, text: string): void {
   const bytes = Buffer.byteLength(text);
@@ -207,7 +219,7 @@ export async function compactCrossProtocolContext(
       const key = sessionScope ? createHash('sha256').update(JSON.stringify(
         [sessionScope, model, wire, headroom.url, index, part.text],
       )).digest('hex') : undefined;
-      const cached = key ? memo.get(key) : undefined;
+      const cached = key ? lookupMemo(key) : undefined;
       if (cached) {
         replacements.set(part, cached.text);
         return [];

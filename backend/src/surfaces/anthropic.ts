@@ -5,7 +5,7 @@ import {
   canonicalToAnthropicResponse,
 } from '../ir/adapters/anthropic-messages.js';
 import { canonicalResponseToEvents } from '../ir/stream.js';
-import { foldReasoningSummaryEvent, foldReasoningSummaryResponse } from '../ir/portable-chat-compat.js';
+import { createReasoningSummaryFoldState, foldReasoningSummaryEvent, foldReasoningSummaryResponse, type ReasoningSummaryFoldState } from '../ir/portable-chat-compat.js';
 import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { StreamEvent } from '../ir/types.js';
@@ -14,6 +14,7 @@ import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.
 
 interface AnthropicSurfaceState {
   encoder: AnthropicMessagesEventEncoder;
+  summaryFold: ReasoningSummaryFoldState;
 }
 
 function sse(event: Record<string, unknown>): string {
@@ -30,7 +31,7 @@ export const anthropicSurface: ChatSurface = {
 
   parse(body: unknown): SurfaceParseResult {
     try {
-      return { request: anthropicRequestToIR(body ?? {}), state: { encoder: new AnthropicMessagesEventEncoder() } };
+      return { request: anthropicRequestToIR(body ?? {}), state: { encoder: new AnthropicMessagesEventEncoder(), summaryFold: createReasoningSummaryFoldState() } };
     } catch (err) {
       return {
         error: (err as Error | undefined)?.message || 'Invalid request.',
@@ -73,7 +74,7 @@ export const anthropicSurface: ChatSurface = {
   encodeChunk(event: StreamEvent, ctx: ChatChunkContext): string | null {
     const state = ctx.state as AnthropicSurfaceState | undefined;
     if (!state) return null;
-    const folded = foldReasoningSummaryEvent(event);
+    const folded = foldReasoningSummaryEvent(event, state.summaryFold);
     if (folded === null) return null;
     const safe = stripForeignSignatureEvent(folded, 'anthropic-messages', { dropOpaqueReasoning: true });
     if (safe === null) return null;
@@ -108,6 +109,13 @@ export const anthropicSurface: ChatSurface = {
     // The comment follows the protocol terminator (message_stop or error).
     frames.push(buildChatOcrSummaryFrame(result));
     return frames;
+  },
+
+  resetStreamState(state: unknown): void {
+    const s = state as AnthropicSurfaceState | undefined;
+    if (!s) return;
+    s.encoder = new AnthropicMessagesEventEncoder();
+    s.summaryFold = createReasoningSummaryFoldState();
   },
 
   streamError(err: unknown): string | null {

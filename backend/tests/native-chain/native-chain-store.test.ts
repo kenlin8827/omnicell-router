@@ -561,4 +561,95 @@ describe('native-chain store failure tolerance and housekeeping', () => {
     expect(fs.existsSync(newerDir)).toBe(true);
     await store.close();
   });
+
+  it('scales to 256 concurrent sessions, unloads cold node payloads at maxMemoryBytes while keeping CAS revisions, and sweeps maxTotalBytes', async () => {
+    const root = makeRoot();
+    let now = 50_000;
+    const principalHash = sha256Hex('principal:scale');
+    const scope = scopeFor('anthropic-messages');
+
+    // 1) 256 concurrent sessions fit comfortably under the default budgets with zero unloads.
+    const fullStore = makeStore(root, { now: () => now });
+    for (let i = 0; i < 256; i++) {
+      now += 1;
+      const res = fullStore.commit({
+        principalHash,
+        sessionId: `concurrent-${i}`,
+        scope,
+        baseRevision: 0,
+        baseNodes: [baseNode(1, `u-${i}`)],
+        responseDraft: responseDraft(`a-${i}`),
+      });
+      expect(res.committed).toBe(true);
+    }
+    expect(fullStore.stats().sessionsInMemory).toBe(256);
+    expect(fullStore.stats().memoryUnloads).toBe(0);
+    fullStore.clear();
+    await fullStore.close();
+
+    // 2) Tight maxMemoryBytes unloads cold node arrays without losing SessionState CAS revisions.
+    const memRoot = makeRoot();
+    const tightStore = makeStore(memRoot, {
+      now: () => now,
+      memorySessions: 512,
+      maxMemoryBytes: 64 * 1024, // 64 KiB payload cap
+    });
+    const bigText = 'x'.repeat(12 * 1024);
+    for (let i = 0; i < 10; i++) {
+      now += 10;
+      const c1 = tightStore.commit({
+        principalHash,
+        sessionId: `heavy-${i}`,
+        scope,
+        baseRevision: 0,
+        baseNodes: [baseNode(1, `${i}-${bigText}`)],
+        responseDraft: responseDraft(`${i}-${bigText}`),
+      });
+      expect(c1.committed).toBe(true);
+    }
+    const midStats = tightStore.stats();
+    expect(midStats.sessionsInMemory).toBe(10); // all 10 headers stay resident
+    expect(midStats.memoryUnloads).toBeGreaterThan(0);
+    expect(midStats.loadedBytesInMemory).toBeLessThanOrEqual(64 * 1024);
+
+    // Cold session 0 reloads transparently from disk AND preserves revision === 1!
+    const reloaded = tightStore.read({ principalHash, sessionId: 'heavy-0', scopeId: scope.scopeId });
+    expect(reloaded.revision).toBe(1);
+    expect(reloaded.snapshot?.nodes).toHaveLength(2);
+    const staleTry = tightStore.commit({
+      principalHash,
+      sessionId: 'heavy-0',
+      scope,
+      baseRevision: 0,
+      baseNodes: reloaded.snapshot!.nodes,
+      responseDraft: responseDraft('stale'),
+    });
+    expect(staleTry).toMatchObject({ committed: false, reason: 'stale' });
+    now += 10;
+    const nextCommit = tightStore.commit({
+      principalHash,
+      sessionId: 'heavy-0',
+      scope,
+      baseRevision: reloaded.revision,
+      baseNodes: reloaded.snapshot!.nodes,
+      responseDraft: responseDraft('turn-2'),
+    });
+    expect(nextCommit.committed).toBe(true);
+    expect(nextCommit.snapshot?.nodes).toHaveLength(3);
+    await tightStore.flush();
+    await tightStore.close();
+
+    // 3) Total disk byte budget sweeps oldest session directories even below maxDiskSessions.
+    const capStore = makeStore(memRoot, {
+      now: () => now,
+      maxDiskSessions: 500,
+      maxTotalBytes: 60 * 1024,
+    });
+    capStore.sweep();
+    expect(capStore.stats().diskEvictedSessions).toBeGreaterThan(0);
+    // heavy-0 was just updated at `now`, so it survives while early heavy-1.. are swept.
+    expect(fs.existsSync(path.join(memRoot, principalHash, sha256Hex('session:heavy-0')))).toBe(true);
+    expect(fs.existsSync(path.join(memRoot, principalHash, sha256Hex('session:heavy-1')))).toBe(false);
+    await capStore.close();
+  });
 });

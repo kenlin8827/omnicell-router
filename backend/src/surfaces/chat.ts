@@ -5,13 +5,14 @@ import { chatRequestToIR, irToChatResponse } from '../ir/adapters/openai-chat.js
 import { canonicalResponseToEvents } from '../ir/stream.js';
 import { ChatEventEncoder } from '../ir/adapters/openai-chat-stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { foldReasoningSummaryEvent, foldReasoningSummaryResponse, stripSignedEventForChat, stripSignedResponseForChat } from '../ir/portable-chat-compat.js';
+import { createReasoningSummaryFoldState, foldReasoningSummaryEvent, foldReasoningSummaryResponse, stripSignedEventForChat, stripSignedResponseForChat, type ReasoningSummaryFoldState } from '../ir/portable-chat-compat.js';
 import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfaceParseResult } from './types.js';
 
 interface ChatSurfaceState {
   encoder: ChatEventEncoder;
+  summaryFold: ReasoningSummaryFoldState;
 }
 
 /** OpenAI Chat Completions is a protocol boundary, never the execution IR. */
@@ -29,7 +30,7 @@ export const chatSurface: ChatSurface = {
     }
     try {
       const wire = normalizeLegacyChatRequest(body as ChatCompletionRequest);
-      return { request: chatRequestToIR(wire), state: { encoder: new ChatEventEncoder({ deferUsage: true }) } };
+      return { request: chatRequestToIR(wire), state: { encoder: new ChatEventEncoder({ deferUsage: true }), summaryFold: createReasoningSummaryFoldState() } };
     } catch (err) {
       return {
         error: (err as Error | undefined)?.message || 'Invalid request.',
@@ -51,9 +52,14 @@ export const chatSurface: ChatSurface = {
   },
 
   encodeStream(result: ExecutionResult): string[] {
-    const state: ChatSurfaceState = { encoder: new ChatEventEncoder({ deferUsage: true }) };
+    const state: ChatSurfaceState = { encoder: new ChatEventEncoder({ deferUsage: true }), summaryFold: createReasoningSummaryFoldState() };
     const frames: string[] = [];
-    for (const event of canonicalResponseToEvents(result.response!)) {
+    // Mirror encodeJson / anthropicSurface / geminiSurface: fold reasoning
+    // summaries and strip signed items BEFORE expanding canonical events so
+    // buffered SSE keeps the exact `[text, ...summary].join('\n')` order.
+    const folded = foldReasoningSummaryResponse(result.response!).response;
+    const response = stripSignedResponseForChat(folded).response;
+    for (const event of canonicalResponseToEvents(response)) {
       const frame = chatSurface.encodeChunk!(event, {
         model: result.modelUsed,
         includeUsage: true,
@@ -88,7 +94,7 @@ export const chatSurface: ChatSurface = {
     if (event.type === 'response.usage' && !ctx.includeUsage) return null;
     const state = ctx.state as ChatSurfaceState | undefined;
     const encoder = state?.encoder ?? new ChatEventEncoder();
-    const folded = foldReasoningSummaryEvent(event);
+    const folded = foldReasoningSummaryEvent(event, state?.summaryFold);
     if (folded === null) return null;
     const safe = stripSignedEventForChat(folded);
     if (safe === null) return null;
@@ -109,6 +115,13 @@ export const chatSurface: ChatSurface = {
    * Answer in-band for every chat-side rejection; anything else keeps the bare
    * close.
    */
+  resetStreamState(state: unknown): void {
+    const s = state as ChatSurfaceState | undefined;
+    if (!s) return;
+    s.encoder = new ChatEventEncoder({ deferUsage: true });
+    s.summaryFold = createReasoningSummaryFoldState();
+  },
+
   streamError(err): string | null {
     if (!(err instanceof IrUnsupportedError) || err.protocol !== 'openai-chat') return null;
     return `data: ${JSON.stringify(chatErrorBody(err.statusCode, err.message, 'unsupported_parameter'))}\n\n`;

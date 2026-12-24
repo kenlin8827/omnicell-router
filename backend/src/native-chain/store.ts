@@ -1,6 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getEnvPaths } from '../config/env.js';
+import {
+  DEFAULT_NATIVE_CHAIN_MAX_DISK_SESSIONS,
+  DEFAULT_NATIVE_CHAIN_MAX_MEMORY_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_NODE_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES,
+  DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB,
+  DEFAULT_NATIVE_CHAIN_MAX_TOTAL_MB,
+  DEFAULT_NATIVE_CHAIN_MEMORY_SESSIONS,
+  DEFAULT_NATIVE_CHAIN_TTL_DAYS,
+} from '../config/defaults.js';
 import { writeFileAtomic } from '../utils/atomic-write.js';
 import {
   materializeNode,
@@ -18,26 +29,32 @@ import type {
 
 const MANIFEST_VERSION = 1 as const;
 const INDEX_VERSION = 1 as const;
+/** Yield to the event loop every N sessions during background persistence bursts. */
+const PERSIST_BATCH_SESSIONS = 8;
+/** Minimum interval before a read-only hit rewrites `manifest.json` on disk. */
+const READ_TOUCH_PERSIST_MS = 60 * 60 * 1000;
 
-const NATIVE_CHAIN_DEFAULTS = {
-  ttlMs: 7 * 24 * 60 * 60 * 1000,
-  maxDiskSessions: 2000,
-  // Gateway-scale defaults. A trimmed snapshot is discarded and rebased from the
-  // client chain (chain.ts alignSnapshot), so the caps decide how many turns of
-  // opaque state a long agent session keeps before that rebase: 2048 nodes /
-  // 32 MB per scope fits a multi-thousand-call tool loop, and the per-session
-  // cap bounds the several deployment scopes of one conversation.
-  memorySessions: 128,
-  maxSessionBytes: 64 * 1024 * 1024,
-  maxScopeBytes: 32 * 1024 * 1024,
-  maxNodeBytes: 4 * 1024 * 1024,
-  maxScopeNodes: 2048,
+export const NATIVE_CHAIN_DEFAULTS = {
+  ttlMs: DEFAULT_NATIVE_CHAIN_TTL_DAYS * 24 * 60 * 60 * 1000,
+  maxTotalBytes: DEFAULT_NATIVE_CHAIN_MAX_TOTAL_MB * 1024 * 1024,
+  maxMemoryBytes: DEFAULT_NATIVE_CHAIN_MAX_MEMORY_MB * 1024 * 1024,
+  maxDiskSessions: DEFAULT_NATIVE_CHAIN_MAX_DISK_SESSIONS,
+  // Sized for 100–256+ concurrent sessions (plus subagent trees): session headers
+  // stay resident while cold scope node payloads unload once `maxMemoryBytes` is
+  // exceeded, avoiding both hot-path cache thrashing and heap blow-ups.
+  memorySessions: DEFAULT_NATIVE_CHAIN_MEMORY_SESSIONS,
+  maxSessionBytes: DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB * 1024 * 1024,
+  maxScopeBytes: DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB * 1024 * 1024,
+  maxNodeBytes: DEFAULT_NATIVE_CHAIN_MAX_NODE_MB * 1024 * 1024,
+  maxScopeNodes: DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES,
 } as const;
 
 export interface NativeChainStoreOptions {
   rootDir?: string;
   now?: () => number;
   ttlMs?: number;
+  maxTotalBytes?: number;
+  maxMemoryBytes?: number;
   maxDiskSessions?: number;
   memorySessions?: number;
   maxSessionBytes?: number;
@@ -97,6 +114,10 @@ interface ScopeState {
   updatedAt: number;
   nodeCount: number;
   loaded: boolean;
+  /** Verified on-disk node filenames (`<seq>-<digest16>.json`) for O(1) commits. */
+  persistedFiles?: Set<string>;
+  /** Verified newline-terminated `index.jsonl` lines for O(1) tail appends. */
+  persistedIndex?: IndexLine[];
 }
 
 interface SessionState {
@@ -107,6 +128,9 @@ interface SessionState {
   revision: number;
   scopes: Map<string, ScopeState>;
   updatedAt: number;
+  persistedUpdatedAt: number;
+  /** Known scope subdirectories on disk so ordinary commits skip `readdirSync`. */
+  persistedScopeIds?: Set<string>;
   dirty: boolean;
 }
 
@@ -144,6 +168,8 @@ export class NativeChainStore {
   private readonly rootDir: string;
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly maxTotalBytes: number;
+  private readonly maxMemoryBytes: number;
   private readonly maxDiskSessions: number;
   private readonly memorySessions: number;
   private readonly maxSessionBytes: number;
@@ -156,25 +182,65 @@ export class NativeChainStore {
   private persistPromise?: Promise<void>;
   private sweepTimer?: ReturnType<typeof setInterval>;
   private closed = false;
-  private readonly counters = { commits: 0, trimmedCommits: 0, protocolSwitchCleanups: 0, sizeEvictedScopes: 0 };
+  private readonly counters = {
+    commits: 0,
+    trimmedCommits: 0,
+    protocolSwitchCleanups: 0,
+    sizeEvictedScopes: 0,
+    memoryUnloads: 0,
+    diskEvictedSessions: 0,
+  };
+
+  private memoryUsage(): { loadedScopes: number; loadedBytes: number } {
+    let loadedScopes = 0;
+    let loadedBytes = 0;
+    for (const state of this.sessions.values()) {
+      for (const scope of state.scopes.values()) {
+        if (scope.loaded && scope.nodes !== undefined) {
+          loadedScopes += 1;
+          loadedBytes += scope.bytes;
+        }
+      }
+    }
+    return { loadedScopes, loadedBytes };
+  }
 
   /** Process-lifetime counters and live sizes for the operator (admin chain-state view). */
   public stats(): {
     sessionsInMemory: number;
+    loadedScopesInMemory: number;
+    loadedBytesInMemory: number;
     commits: number;
     trimmedCommits: number;
     protocolSwitchCleanups: number;
     sizeEvictedScopes: number;
-    limits: { maxScopeNodes: number; maxScopeBytes: number; maxSessionBytes: number; maxDiskSessions: number; ttlMs: number };
+    memoryUnloads: number;
+    diskEvictedSessions: number;
+    limits: {
+      maxScopeNodes: number;
+      maxScopeBytes: number;
+      maxSessionBytes: number;
+      maxMemoryBytes: number;
+      memorySessions: number;
+      maxDiskSessions: number;
+      maxTotalBytes: number;
+      ttlMs: number;
+    };
   } {
+    const mem = this.memoryUsage();
     return {
       sessionsInMemory: this.sessions.size,
+      loadedScopesInMemory: mem.loadedScopes,
+      loadedBytesInMemory: mem.loadedBytes,
       ...this.counters,
       limits: {
         maxScopeNodes: this.maxScopeNodes,
         maxScopeBytes: this.maxScopeBytes,
         maxSessionBytes: this.maxSessionBytes,
+        maxMemoryBytes: this.maxMemoryBytes,
+        memorySessions: this.memorySessions,
         maxDiskSessions: this.maxDiskSessions,
+        maxTotalBytes: this.maxTotalBytes,
         ttlMs: this.ttlMs,
       },
     };
@@ -183,6 +249,8 @@ export class NativeChainStore {
     this.rootDir = options.rootDir ?? path.join(getEnvPaths().dataDir, 'native-chain');
     this.now = options.now ?? Date.now;
     this.ttlMs = options.ttlMs ?? NATIVE_CHAIN_DEFAULTS.ttlMs;
+    this.maxTotalBytes = options.maxTotalBytes ?? NATIVE_CHAIN_DEFAULTS.maxTotalBytes;
+    this.maxMemoryBytes = options.maxMemoryBytes ?? NATIVE_CHAIN_DEFAULTS.maxMemoryBytes;
     this.maxDiskSessions = options.maxDiskSessions ?? NATIVE_CHAIN_DEFAULTS.maxDiskSessions;
     this.memorySessions = options.memorySessions ?? NATIVE_CHAIN_DEFAULTS.memorySessions;
     this.maxSessionBytes = options.maxSessionBytes ?? NATIVE_CHAIN_DEFAULTS.maxSessionBytes;
@@ -227,6 +295,14 @@ export class NativeChainStore {
       if (nodes.length === 0 && !scopeState.trimmed) {
         return { snapshot: null, revision: state.revision, incarnation: state.incarnation };
       }
+      const now = this.now();
+      if (now > state.updatedAt) {
+        state.updatedAt = now;
+        if (state.persistedUpdatedAt > 0 && now - state.persistedUpdatedAt >= READ_TOUCH_PERSIST_MS) {
+          this.markDirty(state);
+        }
+      }
+      this.enforceMemoryLimit(state.key);
       return {
         snapshot: {
           v: 1,
@@ -337,6 +413,7 @@ export class NativeChainStore {
       if (trimmed) this.counters.trimmedCommits += 1;
       this.counters.protocolSwitchCleanups += switchCleanups;
       this.counters.sizeEvictedScopes += removedScopeIds.size - switchCleanups;
+      const prevScope = state.scopes.get(input.scope.scopeId);
       state.scopes.set(input.scope.scopeId, {
         scope: { ...input.scope },
         nodes,
@@ -345,10 +422,13 @@ export class NativeChainStore {
         updatedAt: now,
         nodeCount: nodes.length,
         loaded: true,
+        persistedFiles: prevScope?.persistedFiles,
+        persistedIndex: prevScope?.persistedIndex,
       });
       state.revision += 1;
       state.updatedAt = now;
       this.touchSession(state);
+      this.enforceMemoryLimit(state.key);
       this.markDirty(state);
       return {
         committed: true,
@@ -462,7 +542,8 @@ export class NativeChainStore {
 
   private sweepDisk(cutoff: number): void {
     if (!fs.existsSync(this.rootDir)) return;
-    const entries: { dir: string; updatedAt: number }[] = [];
+    const entries: { key: string; dir: string; updatedAt: number; bytes: number }[] = [];
+    let totalBytes = 0;
     for (const principal of fs.readdirSync(this.rootDir, { withFileTypes: true })) {
       if (!principal.isDirectory()) continue;
       if (!isSafeHashSegment(principal.name)) continue;
@@ -470,10 +551,17 @@ export class NativeChainStore {
       for (const session of fs.readdirSync(principalPath, { withFileTypes: true })) {
         if (!session.isDirectory() || !isSafeHashSegment(session.name)) continue;
         const dir = path.join(principalPath, session.name);
+        const key = `${principal.name}/${session.name}`;
         let updatedAt = 0;
+        let bytes = 0;
         try {
           const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')) as Partial<ManifestFile>;
           updatedAt = typeof manifest.updatedAt === 'number' ? manifest.updatedAt : fs.statSync(dir).mtimeMs;
+          if (Array.isArray(manifest.scopes)) {
+            for (const s of manifest.scopes) {
+              if (s && typeof s.bytes === 'number' && s.bytes > 0) bytes += s.bytes;
+            }
+          }
         } catch {
           try {
             updatedAt = fs.statSync(dir).mtimeMs;
@@ -481,6 +569,8 @@ export class NativeChainStore {
             updatedAt = 0;
           }
         }
+        const live = this.sessions.get(key);
+        if (live && live.updatedAt > updatedAt) updatedAt = live.updatedAt;
         if (updatedAt < cutoff) {
           try {
             fs.rmSync(dir, { recursive: true, force: true });
@@ -489,18 +579,29 @@ export class NativeChainStore {
           }
           continue;
         }
-        entries.push({ dir, updatedAt });
+        totalBytes += bytes;
+        entries.push({ key, dir, updatedAt, bytes });
       }
     }
-    if (entries.length <= this.maxDiskSessions) return;
+    if (entries.length <= this.maxDiskSessions && totalBytes <= this.maxTotalBytes) return;
     entries.sort((a, b) => a.updatedAt - b.updatedAt || (a.dir < b.dir ? -1 : a.dir > b.dir ? 1 : 0));
-    const excess = entries.length - this.maxDiskSessions;
-    for (let i = 0; i < excess; i++) {
+    let remaining = entries.length;
+    for (const entry of entries) {
+      if (remaining <= this.maxDiskSessions && (totalBytes <= this.maxTotalBytes || remaining <= 1)) break;
+      const live = this.sessions.get(entry.key);
+      if (live) {
+        this.sessions.delete(entry.key);
+        this.dirtyStates.delete(live);
+        live.dirty = false;
+      }
       try {
-        fs.rmSync(entries[i]!.dir, { recursive: true, force: true });
+        fs.rmSync(entry.dir, { recursive: true, force: true });
+        this.counters.diskEvictedSessions += 1;
       } catch {
         // fail-open
       }
+      totalBytes = Math.max(0, totalBytes - entry.bytes);
+      remaining -= 1;
     }
   }
 
@@ -511,9 +612,10 @@ export class NativeChainStore {
     const existing = this.sessions.get(key);
     if (existing) {
       this.touchSession(existing);
-      this.enforceMemoryLimit();
+      this.enforceMemoryLimit(key);
       return existing;
     }
+    const now = this.now();
     const state: SessionState = {
       key,
       principalHash: safePrincipal,
@@ -521,12 +623,13 @@ export class NativeChainStore {
       incarnation: this.nextIncarnation++,
       revision: 0,
       scopes: new Map(),
-      updatedAt: this.now(),
+      updatedAt: now,
+      persistedUpdatedAt: 0,
       dirty: false,
     };
     this.loadManifest(state);
     this.sessions.set(key, state);
-    this.enforceMemoryLimit();
+    this.enforceMemoryLimit(key);
     return state;
   }
 
@@ -535,10 +638,10 @@ export class NativeChainStore {
     this.sessions.set(state.key, state);
   }
 
-  private enforceMemoryLimit(): void {
-    while (this.sessions.size > this.memorySessions) {
-      const oldestKey = this.sessions.keys().next().value;
-      if (oldestKey === undefined) break;
+  private enforceMemoryLimit(protectedKey?: string): void {
+    for (const oldestKey of [...this.sessions.keys()]) {
+      if (this.sessions.size <= this.memorySessions) break;
+      if (oldestKey === protectedKey) continue;
       const state = this.sessions.get(oldestKey);
       if (state?.dirty) {
         try {
@@ -547,10 +650,46 @@ export class NativeChainStore {
           this.dirtyStates.delete(state);
         } catch {
           // keep dirty in memory rather than dropping it
-          break;
+          continue;
         }
       }
       this.sessions.delete(oldestKey);
+    }
+
+    let { loadedBytes } = this.memoryUsage();
+    if (loadedBytes <= this.maxMemoryBytes) return;
+    // Unload cold scope node payloads while keeping lightweight SessionState
+    // headers (`revision`, `incarnation`, manifest summary) resident so CAS
+    // ordering across 256+ concurrent sessions is preserved without heap bloat.
+    for (const [key, state] of this.sessions) {
+      if (loadedBytes <= this.maxMemoryBytes) break;
+      if (key === protectedKey) continue;
+      let hasLoaded = false;
+      for (const scope of state.scopes.values()) {
+        if (scope.loaded && scope.nodes !== undefined) {
+          hasLoaded = true;
+          break;
+        }
+      }
+      if (!hasLoaded) continue;
+      if (state.dirty) {
+        try {
+          this.persistSessionState(state);
+          state.dirty = false;
+          this.dirtyStates.delete(state);
+        } catch {
+          continue;
+        }
+      }
+      for (const scope of state.scopes.values()) {
+        if (!scope.loaded || scope.nodes === undefined) continue;
+        loadedBytes = Math.max(0, loadedBytes - scope.bytes);
+        scope.nodes = undefined;
+        scope.loaded = false;
+        scope.persistedFiles = undefined;
+        scope.persistedIndex = undefined;
+        this.counters.memoryUnloads += 1;
+      }
     }
   }
 
@@ -585,10 +724,13 @@ export class NativeChainStore {
         return;
       }
       state.updatedAt = typeof manifest.updatedAt === 'number' ? manifest.updatedAt : state.updatedAt;
+      state.persistedUpdatedAt = state.updatedAt;
+      const persistedScopes = new Set<string>();
       for (const entry of manifest.scopes) {
         if (!entry || typeof entry !== 'object') continue;
         const scope = entry.scope as NativeChainScope | undefined;
         if (!scope || typeof scope.scopeId !== 'string' || !isSafeHashSegment(scope.scopeId)) continue;
+        persistedScopes.add(scope.scopeId);
         state.scopes.set(scope.scopeId, {
           scope: { ...scope },
           nodes: undefined,
@@ -599,6 +741,7 @@ export class NativeChainStore {
           loaded: false,
         });
       }
+      state.persistedScopeIds = persistedScopes;
     } catch {
       // corrupt manifest = miss; sweep will eventually age it out
     }
@@ -624,6 +767,8 @@ export class NativeChainStore {
     const nodes: NativeChainNode[] = [];
     let validBytes = 0;
     const validLines: string[] = [];
+    const verifiedIndex: IndexLine[] = [];
+    const verifiedFiles = new Set<string>();
     let truncated = false;
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
@@ -643,7 +788,8 @@ export class NativeChainStore {
         truncated = true;
         break;
       }
-      const nodeFile = path.join(dir, this.nodeFileName(descriptor.seq, descriptor.digest));
+      const fileName = this.nodeFileName(descriptor.seq, descriptor.digest);
+      const nodeFile = path.join(dir, fileName);
       let node: NativeChainNode;
       try {
         node = JSON.parse(fs.readFileSync(nodeFile, 'utf8')) as NativeChainNode;
@@ -662,18 +808,28 @@ export class NativeChainStore {
       }
       nodes.push(node);
       validBytes += nodeBytesOf(node);
-      validLines.push(JSON.stringify(indexLineOf(node)));
+      const idxLine = indexLineOf(node);
+      validLines.push(JSON.stringify(idxLine));
+      verifiedIndex.push(idxLine);
+      verifiedFiles.add(fileName);
     }
+    let cleanNewlineTerminated = text.length === 0 || text.endsWith('\n');
     if (truncated) {
       try {
         writeFileAtomic(indexFile, validLines.length ? `${validLines.join('\n')}\n` : '');
+        cleanNewlineTerminated = true;
       } catch (error) {
         this.warn('truncateIndex', error);
+        cleanNewlineTerminated = false;
       }
     }
     scopeState.nodes = nodes;
     scopeState.nodeCount = nodes.length;
     scopeState.bytes = validBytes;
+    if (!truncated) {
+      scopeState.persistedFiles = verifiedFiles;
+    }
+    scopeState.persistedIndex = cleanNewlineTerminated ? verifiedIndex : undefined;
     return scopeState;
   }
 
@@ -689,21 +845,27 @@ export class NativeChainStore {
 
   private schedulePersist(): void {
     if (this.closed || this.persistPromise) return;
-    this.persistPromise = Promise.resolve()
-      .then(() => {
-        this.drainDirty();
-      })
-      .finally(() => {
-        this.persistPromise = undefined;
-        if (this.dirtyStates.size > 0 && !this.closed) this.schedulePersist();
-      });
+    this.persistPromise = (async () => {
+      while (this.dirtyStates.size > 0 && !this.closed) {
+        this.drainDirty(PERSIST_BATCH_SESSIONS);
+        if (this.dirtyStates.size > 0 && !this.closed) {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+      }
+    })().finally(() => {
+      this.persistPromise = undefined;
+      if (this.dirtyStates.size > 0 && !this.closed) this.schedulePersist();
+    });
   }
 
-  private drainDirty(): void {
+  private drainDirty(limit = Infinity): void {
+    let processed = 0;
     for (const state of [...this.dirtyStates]) {
+      if (processed >= limit) break;
       this.dirtyStates.delete(state);
       state.dirty = false;
       if (this.sessions.get(state.key) !== state) continue;
+      processed += 1;
       try {
         this.persistSessionState(state);
       } catch (error) {
@@ -733,29 +895,30 @@ export class NativeChainStore {
       const nodes = scopeState.nodes ?? [];
       fs.mkdirSync(dir, { recursive: true });
       const indexFile = path.join(dir, 'index.jsonl');
-      let existingText: string | null = null;
-      try {
-        existingText = fs.readFileSync(indexFile, 'utf8');
-      } catch {
-        existingText = null;
-      }
-      let existingLines: IndexLine[] | null = null;
-      if (existingText !== null) {
+      const desiredLines = nodes.map(indexLineOf);
+
+      // Fast O(1) path when the on-disk index view is already verified in memory;
+      // fall back to probing disk on the first write of an unverified directory
+      // (e.g. recovering over an orphan directory whose manifest was corrupt).
+      let usableLines: IndexLine[] | null = scopeState.persistedIndex ?? null;
+      if (usableLines === null) {
+        let existingText: string | null = null;
         try {
-          existingLines = existingText
-            .split(/\r?\n/)
-            .filter((line) => line.trim())
-            .map((line) => JSON.parse(line) as IndexLine);
+          existingText = fs.readFileSync(indexFile, 'utf8');
         } catch {
-          existingLines = null;
+          existingText = null;
+        }
+        if (existingText !== null && (existingText.length === 0 || existingText.endsWith('\n'))) {
+          try {
+            usableLines = existingText
+              .split(/\r?\n/)
+              .filter((line) => line.trim())
+              .map((line) => JSON.parse(line) as IndexLine);
+          } catch {
+            usableLines = null;
+          }
         }
       }
-      const desiredLines = nodes.map(indexLineOf);
-      const existingEndsWithNewline = existingText !== null
-        && (existingText.length === 0 || existingText.endsWith('\n'));
-      const usableLines = existingLines !== null && existingEndsWithNewline
-        ? existingLines
-        : null;
       const existingPrefixMatches =
         usableLines !== null &&
         usableLines.length <= desiredLines.length &&
@@ -763,13 +926,18 @@ export class NativeChainStore {
           line.v === INDEX_VERSION &&
           line.seq === desiredLines[index]?.seq &&
           line.digest === desiredLines[index]?.digest);
+
+      const knownFiles = scopeState.persistedFiles;
+      const keepFiles = new Set<string>();
       for (const node of nodes) {
-        const nodeFile = path.join(dir, this.nodeFileName(node.seq, node.digest));
-        if (!fs.existsSync(nodeFile)) {
-          writeFileAtomic(nodeFile, JSON.stringify(node));
-        }
+        const fileName = this.nodeFileName(node.seq, node.digest);
+        keepFiles.add(fileName);
+        if (knownFiles?.has(fileName)) continue;
+        const nodeFile = path.join(dir, fileName);
+        if (!knownFiles && fs.existsSync(nodeFile)) continue;
+        writeFileAtomic(nodeFile, JSON.stringify(node));
       }
-      const serialized = desiredLines.map((line) => `${JSON.stringify(line)}\n`).join('');
+
       if (existingPrefixMatches && usableLines!.length === desiredLines.length) {
         // index is already exact
       } else if (existingPrefixMatches && usableLines) {
@@ -777,23 +945,40 @@ export class NativeChainStore {
           .map((line) => `${JSON.stringify(line)}\n`).join('');
         fs.appendFileSync(indexFile, appended, 'utf8');
       } else {
+        const serialized = desiredLines.map((line) => `${JSON.stringify(line)}\n`).join('');
         writeFileAtomic(indexFile, serialized);
       }
-      // Remove node files that are no longer part of this scope (trim/rebind).
-      const keepFiles = new Set(nodes.map((node) => this.nodeFileName(node.seq, node.digest)));
-      try {
-        for (const entry of fs.readdirSync(dir)) {
-          if (entry === 'index.jsonl' || keepFiles.has(entry)) continue;
-          if (!entry.endsWith('.json')) continue;
+
+      // Remove node files that are no longer part of this scope (trim/rebase).
+      // When `knownFiles` is tracked, unlink dropped files directly in O(dropped)
+      // instead of scanning thousands of files with `readdirSync` every turn.
+      if (knownFiles) {
+        for (const oldFile of knownFiles) {
+          if (keepFiles.has(oldFile)) continue;
           try {
-            fs.unlinkSync(path.join(dir, entry));
+            fs.unlinkSync(path.join(dir, oldFile));
           } catch {
             // best-effort GC
           }
         }
-      } catch {
-        // best-effort GC
+      } else {
+        try {
+          for (const entry of fs.readdirSync(dir)) {
+            if (entry === 'index.jsonl' || keepFiles.has(entry)) continue;
+            if (!entry.endsWith('.json')) continue;
+            try {
+              fs.unlinkSync(path.join(dir, entry));
+            } catch {
+              // best-effort GC
+            }
+          }
+        } catch {
+          // best-effort GC
+        }
       }
+      scopeState.persistedFiles = keepFiles;
+      scopeState.persistedIndex = desiredLines;
+
       manifestScopes.push({
         scope: { ...scopeState.scope },
         bytes: scopeState.bytes,
@@ -803,19 +988,31 @@ export class NativeChainStore {
       });
     }
     // Remove scope directories deleted from the manifest (protocol switch or cap).
-    try {
-      for (const entry of fs.readdirSync(sessionDir, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        if (keepScopeIds.has(entry.name)) continue;
+    if (state.persistedScopeIds) {
+      for (const oldScopeId of state.persistedScopeIds) {
+        if (keepScopeIds.has(oldScopeId)) continue;
         try {
-          fs.rmSync(path.join(sessionDir, entry.name), { recursive: true, force: true });
+          fs.rmSync(path.join(sessionDir, oldScopeId), { recursive: true, force: true });
         } catch {
           // best-effort cleanup
         }
       }
-    } catch {
-      // fail-open
+    } else {
+      try {
+        for (const entry of fs.readdirSync(sessionDir, { withFileTypes: true })) {
+          if (!entry.isDirectory()) continue;
+          if (keepScopeIds.has(entry.name)) continue;
+          try {
+            fs.rmSync(path.join(sessionDir, entry.name), { recursive: true, force: true });
+          } catch {
+            // best-effort cleanup
+          }
+        }
+      } catch {
+        // fail-open
+      }
     }
+    state.persistedScopeIds = keepScopeIds;
     const manifest: ManifestFile = {
       v: MANIFEST_VERSION,
       principalHash: state.principalHash,
@@ -824,6 +1021,7 @@ export class NativeChainStore {
       scopes: manifestScopes,
     };
     writeFileAtomic(this.manifestPath(state.principalHash, state.sessionHash), JSON.stringify(manifest));
+    state.persistedUpdatedAt = state.updatedAt;
   }
 
   private warn(operation: string, error: unknown): void {

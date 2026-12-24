@@ -861,3 +861,32 @@ export const GITHUB_RATE_LIMIT_DEMOTE_MS = 60_000;
 export const GITHUB_CLONE_CAPABILITY_TTL_MS = 10 * 60_000;
 export const GITHUB_CLONE_CAPABILITY_STALE_MS = 30 * 60_000;
 export const GITHUB_CLONE_PROBE_TIMEOUT_MS = 8_000;
+
+/**
+ * Chain-state stores (`ops.responsesChain` + `ops.nativeChain`), sized for a
+ * gateway carrying 100–256+ concurrent agent sessions (ADR-0062 §8, §10):
+ *
+ * - `responsesChain`: authoritative `previous_response_id` tree. Losing a node
+ *   is a hard 404 (`previous_response_not_found`), so all 256 active chains stay
+ *   pinned in memory (bounded by `maxMemoryMB`), and the 4 GiB disk log evicts
+ *   whole idle sessions only (24 h active-session protection, 1.5× hard cap).
+ * - `nativeChain`: authoritative cross-protocol opaque-state snapshot for
+ *   stateless clients. 512 session headers stay resident while loaded node
+ *   payloads are bounded by `maxMemoryMB` (cold scopes unload their node arrays
+ *   without dropping session CAS revisions), and the disk directory is bounded
+ *   by both `maxDiskSessions` and `maxTotalMB`.
+ */
+export const DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS = 7;
+export const DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB = 4096;
+export const DEFAULT_RESPONSES_CHAIN_MAX_MEMORY_MB = 256;
+export const DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS = 256;
+
+export const DEFAULT_NATIVE_CHAIN_TTL_DAYS = 7;
+export const DEFAULT_NATIVE_CHAIN_MAX_TOTAL_MB = 4096;
+export const DEFAULT_NATIVE_CHAIN_MAX_MEMORY_MB = 512;
+export const DEFAULT_NATIVE_CHAIN_MEMORY_SESSIONS = 512;
+export const DEFAULT_NATIVE_CHAIN_MAX_DISK_SESSIONS = 4096;
+export const DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB = 64;
+export const DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB = 32;
+export const DEFAULT_NATIVE_CHAIN_MAX_NODE_MB = 4;
+export const DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES = 2048;

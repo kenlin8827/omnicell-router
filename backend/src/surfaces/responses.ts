@@ -14,6 +14,7 @@ import { canonicalResponseToEvents } from '../ir/stream.js';
 import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { getEnvPaths } from '../config/env.js';
+import { loadConfig } from '../config/index.js';
 import { RespStore, compactionFingerprint, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
@@ -28,8 +29,13 @@ export function ensureResponsesStoreConfigured(): void {
   if (storeConfigured) return;
   storeConfigured = true;
   try {
+    const chainCfg = loadConfig().responsesChain;
     const stats = respStore.enablePersistence({
       filePath: path.join(getEnvPaths().dataDir, 'responses-chain.jsonl'),
+      retentionDays: chainCfg?.retentionDays,
+      maxTotalMB: chainCfg?.maxTotalMB,
+      maxMemoryMB: chainCfg?.maxMemoryMB,
+      maxPinnedChains: chainCfg?.maxPinnedChains,
     });
     retentionTimer = setInterval(() => respStore.purgeExpired(), RESPONSE_CHAIN_SWEEP_MS);
     retentionTimer.unref?.();
@@ -95,6 +101,7 @@ interface ResponsesState {
   messageId: string;
   store: boolean;
   echo: ResponsesEcho;
+  seq: import('../ir/adapters/openai-responses-output.js').ResponsesStreamSequence;
   encoder: OpenAIResponsesEventEncoder;
 }
 
@@ -227,7 +234,7 @@ export const responsesSurface: ChatSurface = {
       request,
       state: {
         delta, sessionIdBind, parent: parsed.previousResponseId ?? null,
-        respId, messageId, store, echo,
+        respId, messageId, store, echo, seq,
         encoder: new OpenAIResponsesEventEncoder(respId, messageId, seq, store, echo),
       } satisfies ResponsesState,
     };
@@ -307,10 +314,19 @@ export const responsesSurface: ChatSurface = {
     ];
   },
 
-  streamError(err: unknown): string | null {
+  resetStreamState(state: unknown): void {
+    const s = state as ResponsesState | undefined;
+    if (!s) return;
+    s.seq = newResponseStreamSequence();
+    s.encoder = new OpenAIResponsesEventEncoder(s.respId, s.messageId, s.seq, s.store, s.echo);
+  },
+
+  streamError(err: unknown, state?: unknown): string | null {
+    const s = state as ResponsesState | undefined;
     const mapped = responsesSurface.executionError(err);
     const body = mapped.body as { error?: { message?: string; code?: string } } | undefined;
     return responsesEventFrame({
+      ...(s ? { sequence_number: s.seq.value++ } : {}),
       type: 'error',
       code: body?.error?.code ?? 'upstream_error',
       message: body?.error?.message ?? 'Upstream execution failed.',

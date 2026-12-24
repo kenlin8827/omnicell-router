@@ -876,16 +876,21 @@ export class AnthropicMessagesEventEncoder {
       }];
     }
     if (event.type === 'response.reasoning.delta') {
-      const opening = this.start();
       const key = `item:${event.index}`;
       // Cross-protocol reasoning items (e.g. OpenAI/DeepSeek Responses with
       // `encrypted_content` and empty initial text) have their opaque opening
       // stripped at the surface boundary when `dropOpaqueReasoning` is set, so
-      // open the Anthropic thinking block lazily on the first visible delta.
+      // open the Anthropic thinking block lazily on the first non-empty delta.
       if (!this.blocks.has(key)) {
+        if (!event.text) return [];
+        const opening = this.start();
         opening.push(this.blockFor(key, { type: 'thinking', thinking: '' }));
+        return [...opening, {
+          type: 'content_block_delta', index: this.blockIndex(key),
+          delta: { type: 'thinking_delta', thinking: event.text },
+        }];
       }
-      return [...opening, {
+      return [...this.start(), {
         type: 'content_block_delta', index: this.blockIndex(key),
         delta: { type: 'thinking_delta', thinking: event.text },
       }];

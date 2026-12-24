@@ -191,18 +191,35 @@ persistence is ordered off the request path:
   response without a snapshot; snapshot failures never turn a served answer into
   an error.
 
-Defaults: TTL 7 days (measured from the session's last commit), 2,000 disk
-sessions, 128 in-memory sessions, 64 MiB per session, 32 MiB per scope, 4 MiB per
-node, 2,048 nodes per scope. Scope trimming drops the oldest prefix and marks the
-scope `trimmed`; a `trimmed` snapshot is never replayed (alignment starts at the
-client chain's first item), so the next request rebases from the client chain and
-the restored opaque history is gone. The caps therefore decide how long a tool
-loop keeps its opaque state, which is why they are sized for gateway use rather
-than one interactive session. A fresh rebase clears the flag. Deleting a session
-or clearing the store cascades to memory and disk.
+Defaults (`ops.nativeChain`, sized for 100–256+ concurrent sessions): TTL 7 days
+(refreshed on reads and commits), 4 GiB total disk budget across up to 4,096
+disk sessions, 512 in-memory session headers with a 512 MiB loaded-node memory
+cap (cold scopes unload their node arrays to disk while keeping lightweight
+`SessionState` CAS revisions resident), 64 MiB per session, 32 MiB per scope,
+4 MiB per node, 2,048 nodes per scope. Commits track verified on-disk node files
+and newline-terminated `index.jsonl` prefixes in memory so ordinary turns
+persist in O(1) filesystem calls without re-scanning directories, yielding to
+the event loop in small batches during persistence bursts. Scope trimming drops
+the oldest prefix and marks the scope `trimmed`; a `trimmed` snapshot is never
+replayed (alignment starts at the client chain's first item), so the next
+request rebases from the client chain and the restored opaque history is gone. A
+fresh rebase clears the flag. Deleting a session or clearing the store cascades
+to memory and disk.
 
 Suffix alignment (matching a trimmed snapshot against the middle of the client
 chain) is a known follow-up, not part of this decision.
+
+### 9. Terminal ordering
+
+The streaming relay suppresses protocol terminal events while relaying chunks.
+The served candidate's native-chain commit happens synchronously in the
+orchestrator's `process` call: for buffered responses it runs before any
+response bytes are emitted, while for a relayed stream it runs after the
+non-terminal chunks already relayed during the turn and before `process`
+returns. The surface then invokes `afterResult` and emits `streamEnd` (terminal event +
+summary frame, plus `[DONE]` on wires that emit it; Gemini emits its own
+terminal chunk and trailing `ocr-summary` comment with no `[DONE]`). Buffered
+responses invoke `afterResult` and encode after `process` returns.
 
 ### 10. Relationship to the Responses conversation tree
 
@@ -223,29 +240,22 @@ route keeps each carrier's own state without a second mechanism
 (`backend/tests/session/resp-store-cross-protocol.test.ts`). Two authorities for
 one request would have to be reconciled; one per client shape never does.
 
-Because the tree's failure is a hard error, its retention is stricter than the
-snapshot's:
+Because the tree's failure is a hard error, its retention and concurrency bounds
+(`ops.responsesChain`) are stricter than the snapshot's:
 
-- retention is measured from the session's most recent node, never per node, so
-  extending a live chain cannot expire its own ancestors;
-- the recovery-log budget (default 2 GiB) evicts whole sessions, least recently
-  active first; a session active within 24 hours is protected, the budget being
-  soft up to 1.5× and only then evicting (with a warning);
+- retention (default 7 days) is measured from the session's most recent activity,
+  never per node, so extending or reading a live chain cannot expire its own
+  ancestors;
+- up to 256 concurrent active chains stay pinned in memory (extending a chain
+  replaces its previous tail slot in place, bounded by a 256 MiB resident-node
+  budget that LRU-unpins older chains under oversized tool outputs), and cold
+  chain rebuilds share one file descriptor across all ancestors;
+- the recovery-log disk budget (default 4 GiB) evicts whole sessions, least
+  recently active first; a session active within 24 hours is protected, the
+  budget being soft up to 1.5× (6 GiB) and only then evicting (with a warning);
 - nodes behind the most recent compaction barrier are the only part of a live
   chain that is dropped, because a rebuild stops AT the barrier;
 - boot and compaction stream the log, so memory does not grow with its size.
-
-### 9. Terminal ordering
-
-The streaming relay suppresses protocol terminal events while relaying chunks.
-The served candidate's native-chain commit happens synchronously in the
-orchestrator's `process` call: for buffered responses it runs before any
-response bytes are emitted, while for a relayed stream it runs after the
-non-terminal chunks already relayed during the turn and before `process`
-returns. The surface then invokes `afterResult` and emits `streamEnd` (terminal event +
-summary frame, plus `[DONE]` on wires that emit it; Gemini emits its own
-terminal chunk and trailing `ocr-summary` comment with no `[DONE]`). Buffered
-responses invoke `afterResult` and encode after `process` returns.
 
 ## Observability
 

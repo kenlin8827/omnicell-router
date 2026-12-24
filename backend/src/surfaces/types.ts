@@ -215,6 +215,14 @@ export interface ChatSurface {
   streamStart?(state: unknown, ctx: ChatChunkContext): string[];
   streamEnd?(result: ExecutionResult, state: unknown, ctx: ChatChunkContext): string[];
   /**
+   * Optional per-attempt encoder reset invoked before a new candidate starts
+   * streaming (only while the stream has NOT yet committed any wire bytes).
+   * Prevents zero-byte events from a failed earlier candidate from leaking
+   * state (sequence numbers, emitted item/signature keys, response ids,
+   * deferred usage) into the next failover candidate.
+   */
+  resetStreamState?(state: unknown): void;
+  /**
    * Optional in-band failure frame for an ALREADY COMMITTED SSE response
    * (headers and at least one chunk are on the wire, so no second HTTP
    * response and no retry is legal — ADR-0008 §1).
@@ -224,7 +232,7 @@ export interface ChatSurface {
    * cannot express. A throw is caught and logged, and `endSse` still runs
    * exactly once — a surface must never close the turn itself.
    */
-  streamError?(err: unknown): string | null;
+  streamError?(err: unknown, state?: unknown): string | null;
   errorBody(status: number, message: string, code?: string): unknown;
   executionError(err: unknown): { status: number; body: unknown };
 }

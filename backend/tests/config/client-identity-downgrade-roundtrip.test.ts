@@ -112,9 +112,9 @@ describe('client identity survives a downgrade → upgrade round trip', () => {
   it('the shipped defaults survive a one-step downgrade', () => {
     bootCurrentBuild();
     expect(section()).toEqual(SHIPPED);
-    // v19 can express the section, so the projection keeps it and drops nothing.
+    // Predecessor can express the section, so the projection keeps it.
     const projected = projectDiskToPreviousVersion(readDisk());
-    expect(projected?.dropped).toEqual([]);
+    expect(projected?.dropped).not.toContain('upstream.clientIdentity');
     expect((projected?.disk.upstream as Record<string, unknown> | undefined)?.clientIdentity).toEqual(SHIPPED);
 
     simulateOldBuildBoot();

@@ -5,7 +5,7 @@ import {
   canonicalToGoogleResponseObject,
 } from '../ir/adapters/google-gemini-compat.js';
 import { canonicalResponseToEvents } from '../ir/stream.js';
-import { foldReasoningSummaryEvent, foldReasoningSummaryResponse } from '../ir/portable-chat-compat.js';
+import { createReasoningSummaryFoldState, foldReasoningSummaryEvent, foldReasoningSummaryResponse, type ReasoningSummaryFoldState } from '../ir/portable-chat-compat.js';
 import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import type { StreamEvent } from '../ir/types.js';
@@ -14,6 +14,7 @@ import type { ChatSurface, ChatChunkContext, SurfaceParseResult, SurfacePathCont
 
 interface GeminiSurfaceState {
   encoder: GoogleGeminiEventEncoder;
+  summaryFold: ReasoningSummaryFoldState;
 }
 
 const GEMINI_PATH = /\/v1beta\/models\/([^/:]+):([^/]+)$/i;
@@ -109,7 +110,7 @@ export const geminiSurface: ChatSurface = {
         || (typeof raw.model === 'string' && raw.model.trim())
         || 'auto';
       const request = googleRequestToIR(body ?? {}, { model: parsedModel, stream });
-      return { request, state: { encoder: new GoogleGeminiEventEncoder() } };
+      return { request, state: { encoder: new GoogleGeminiEventEncoder(), summaryFold: createReasoningSummaryFoldState() } };
     } catch (err) {
       return {
         error: (err as Error | undefined)?.message || 'Invalid request.',
@@ -147,7 +148,7 @@ export const geminiSurface: ChatSurface = {
   encodeChunk(event: StreamEvent, ctx: ChatChunkContext): string | null {
     const state = ctx.state as GeminiSurfaceState | undefined;
     if (!state) return null;
-    const folded = foldReasoningSummaryEvent(event);
+    const folded = foldReasoningSummaryEvent(event, state.summaryFold);
     if (folded === null) return null;
     const safe = stripForeignSignatureEvent(folded, 'google-gemini', { dropOpaqueReasoning: true });
     if (safe === null) return null;
@@ -169,6 +170,13 @@ export const geminiSurface: ChatSurface = {
     }
     frames.push(buildChatOcrSummaryFrame(result));
     return frames;
+  },
+
+  resetStreamState(state: unknown): void {
+    const s = state as GeminiSurfaceState | undefined;
+    if (!s) return;
+    s.encoder = new GoogleGeminiEventEncoder();
+    s.summaryFold = createReasoningSummaryFoldState();
   },
 
   streamError(err: unknown): string | null {

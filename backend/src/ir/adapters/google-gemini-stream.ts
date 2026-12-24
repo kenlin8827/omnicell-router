@@ -69,9 +69,18 @@ export class GoogleGeminiStreamDecoder {
       const candidate = record(rawCandidate);
       const candidateIndex = typeof candidate.index === 'number' ? candidate.index : position;
       const state = this.state(candidateIndex);
-      if (state.finishReason !== undefined) invalid(`candidate ${candidateIndex} continued after finishReason.`);
-      const seenKinds = new Set<string>();
       const parts = Array.isArray(record(candidate.content).parts) ? record(candidate.content).parts : [];
+      if (state.finishReason !== undefined) {
+        // Gemini / Vertex streams may attach a trailing empty candidate shell
+        // alongside the final usageMetadata chunk; reject only real post-finish
+        // content or conflicting finishReason values.
+        if (parts.length > 0) invalid(`candidate ${candidateIndex} continued after finishReason.`);
+        if (typeof candidate.finishReason === 'string' && candidate.finishReason !== state.finishReason) {
+          invalid(`candidate ${candidateIndex} changed finishReason after termination.`);
+        }
+        return;
+      }
+      const seenKinds = new Set<string>();
       for (const rawPart of parts) {
         const part = record(rawPart);
         if (typeof part.text === 'string') {

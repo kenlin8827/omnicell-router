@@ -124,10 +124,12 @@ Current homes are:
 The first and third homes never overlap for one request: a `previous_response_id`
 request is carried by the Responses tree (which stores raw, issuer-tagged upstream
 output), every other cross-protocol request by the native-chain snapshot
-(ADR-0062 §10). The tree's failure is a hard `previous_response_not_found`, so
-its retention is session-scoped (never per node), evicts whole sessions
-least-recently-active first, and protects sessions active within 24 h; the
-snapshot's failure only rebases. `GET /api/admin/chain-state` exposes both.
+(ADR-0062 §10). Both ship tuned for 100–256+ concurrent sessions (`ops.responsesChain`
+and `ops.nativeChain`, 4 GiB disk budgets with bounded resident-memory caps). The
+tree's failure is a hard `previous_response_not_found`, so its retention is
+session-scoped (never per node), pins up to 256 active chains in memory, evicts
+whole sessions least-recently-active first, and protects sessions active within
+24 h; the snapshot's failure only rebases. `GET /api/admin/chain-state` exposes both.
 
 Small durable ledgers follow the KV layers of
 [ADR-0061](../adr/0061-kv-state-store-layers.md) (`utils/atomic-write.ts`

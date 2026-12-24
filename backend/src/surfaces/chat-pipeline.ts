@@ -113,6 +113,10 @@ export async function runChatSurface(
     relay = {
       stageRouting(facts) {
         stagedFacts = facts;
+        // Pre-commit failover: reset per-attempt encoder state before a new
+        // candidate emits so zero-byte events from a failed earlier attempt can
+        // never leak ids, sequence numbers, usage or dedup keys into this turn.
+        if (!streamed) surface.resetStreamState?.(parsed.state);
       },
       onChunk(chunk) {
         // Encode BEFORE committing HTTP 200 SSE headers:
@@ -236,8 +240,8 @@ export async function runChatSurface(
         t.logError(err, 'Streamed chat execution failed after the first byte');
       }
       try {
-        if (surface.streamError && !t.isClientGone()) {
-          const frame = surface.streamError(err);
+        if (!(err instanceof ClientAbortedError) && surface.streamError && !t.isClientGone()) {
+          const frame = surface.streamError(err, parsed.state);
           if (frame !== null) await t.writeSseChunk(frame);
         }
       } catch (writeErr) {

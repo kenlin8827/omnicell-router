@@ -130,9 +130,8 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(asRecord(projected?.disk.client)?.port).toBe(4001);
     expect(asRecord(projected?.disk.routing)?.strategy).toBe('cost');
-    // v20 adds no layout row (the DNS block rides inside upstream.proxy), so
-    // the immediate predecessor can express every path and nothing is dropped.
-    expect(projected?.dropped).toEqual([]);
+    // v21 adds ops.responsesChain and ops.nativeChain, which v20 cannot express.
+    expect(projected?.dropped).toEqual(['ops.responsesChain', 'ops.nativeChain']);
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 

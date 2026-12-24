@@ -530,3 +530,103 @@ describe('RespStore active-session protection and barrier pruning', () => {
     assert.equal(s.persistenceStats()?.prunedBehindBarrier, 0);
   });
 });
+
+describe('RespStore 256-concurrent-session scale architecture', () => {
+  it('keeps 256 concurrent multi-turn chains resident in memory with zero cold reads and 1 slot per linear chain', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath: file });
+
+    const tails = new Map<number, string>();
+    // Round 0: 256 concurrent conversations start simultaneously.
+    for (let s = 0; s < 256; s++) {
+      const id = `s${s}_t0`;
+      store.append(node(id, null, `hello-${s}`, Date.now(), `sess_${s}`));
+      tails.set(s, id);
+    }
+    await store.flushPersistence();
+
+    const mutableFs = fs as unknown as { openSync: (...args: any[]) => number };
+    const origOpen = mutableFs.openSync;
+    let coldOpens = 0;
+    mutableFs.openSync = (...args: any[]) => {
+      coldOpens += 1;
+      return origOpen(...args);
+    };
+    try {
+      // Rounds 1..4: all 256 sessions interleave continuations.
+      for (let turn = 1; turn <= 4; turn++) {
+        for (let s = 0; s < 256; s++) {
+          const prev = tails.get(s)!;
+          const built = store.buildInput(prev);
+          assert.ok(built);
+          assert.equal(built.input.length, turn * 2);
+          const next = `s${s}_t${turn}`;
+          store.append(node(next, prev, `turn-${turn}`, Date.now(), `sess_${s}`));
+          tails.set(s, next);
+        }
+      }
+      assert.equal(coldOpens, 0, 'all 256 concurrent chains stay resident with zero disk cold opens');
+      const stats = store.persistenceStats()!;
+      // Linear extension supersedes the previous tail in place: 256 sessions = 256 slots, not 256 * 4.
+      assert.equal(stats.pinnedChains, 256);
+    } finally {
+      mutableFs.openSync = origOpen;
+    }
+    await store.flushPersistence();
+  });
+
+  it('reuses a single file descriptor across an entire cold chain rebuild', () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const depth = 180;
+    const lines = Array.from({ length: depth }, (_, i) =>
+      JSON.stringify(node(`c${i}`, i === 0 ? null : `c${i - 1}`, `step-${i}`, Date.now() + i, 'sess_cold')),
+    );
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+
+    const store = new RespStore();
+    store.enablePersistence({ filePath: file }); // warms latest 100; 80 ancestors stay cold
+
+    const mutableFs = fs as unknown as { openSync: (...args: any[]) => number };
+    const origOpen = mutableFs.openSync;
+    let opens = 0;
+    mutableFs.openSync = (...args: any[]) => {
+      opens += 1;
+      return origOpen(...args);
+    };
+    try {
+      const rebuilt = store.buildInput(`c${depth - 1}`);
+      assert.ok(rebuilt);
+      assert.equal(rebuilt.input.length, depth * 2);
+      assert.equal(opens, 1, '80 cold ancestors share one openSync handle instead of 80');
+    } finally {
+      mutableFs.openSync = origOpen;
+    }
+  });
+
+  it('enforces maxMemoryMB by LRU-unpinning older chains while still serving them from disk', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath: file, maxMemoryMB: 1, maxPinnedChains: 256 });
+
+    const bigPayload = 'p'.repeat(120 * 1024); // ~120 KiB per node -> ~240 KiB per node(input+output)
+    const tails: string[] = [];
+    for (let s = 0; s < 12; s++) {
+      const r1 = `m${s}_1`;
+      const r2 = `m${s}_2`;
+      store.append(node(r1, null, `${s}-${bigPayload}`, Date.now(), `mem_${s}`));
+      store.append(node(r2, r1, `${s}-${bigPayload}`, Date.now() + 1, `mem_${s}`));
+      assert.ok(store.buildInput(r2));
+      tails.push(r2);
+    }
+    await store.flushPersistence();
+
+    const stats = store.persistenceStats()!;
+    assert.ok(stats.residentBytes <= 1024 * 1024, `residentBytes (${stats.residentBytes}) must honor 1 MiB cap`);
+    assert.ok(stats.pinnedChains < 12, 'older chains were unpinned to fit memory budget');
+    // Unpinned cold chain still rebuilds cleanly from disk on demand.
+    const oldest = store.buildInput(tails[0]!);
+    assert.ok(oldest);
+    assert.equal(oldest.input.length, 4);
+  });
+});

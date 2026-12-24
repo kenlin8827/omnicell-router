@@ -99,15 +99,46 @@ export class OpenAIResponsesStreamDecoder {
       // never wrap them as opaque `openai-responses` extension parts, which breaks
       // cross-protocol streams (Chat, Anthropic, Gemini) and diverges from
       // `canonicalResponseToEvents` / `StreamAccumulator`.
-      if (rawPart.type === 'reasoning_text' || rawPart.type === 'summary_text') {
-        return [];
+      if (rawPart.type === 'reasoning_text') {
+        if (type === 'response.content_part.done') return [];
+        const events: StreamEvent[] = [];
+        // Mirror buffered `content.join('\n')` between multi-part reasoning_text segments.
+        if (partIndex > 0) events.push({ type: 'response.reasoning.delta', index, text: '\n' });
+        if (typeof rawPart.text === 'string' && rawPart.text.length > 0) {
+          events.push({ type: 'response.reasoning.delta', index, text: rawPart.text });
+        }
+        return events;
+      }
+      if (rawPart.type === 'summary_text') {
+        if (type === 'response.content_part.done') return [];
+        const events: StreamEvent[] = [{ type: 'response.reasoning_summary_part.added', index, summaryIndex: partIndex }];
+        if (typeof rawPart.text === 'string' && rawPart.text.length > 0) {
+          events.push({ type: 'response.reasoning_summary.delta', index, summaryIndex: partIndex, text: rawPart.text });
+        }
+        return events;
       }
       const part = responsesPartFromWire(frame.part);
       if (part.type === 'text' && part.annotations) this.annotations.set(this.key(index, partIndex), part.annotations);
-      return [{
-        type: type === 'response.content_part.added' ? 'response.content_part.added' : 'response.content_part.done',
-        index, partIndex, part,
-      }];
+      if (type === 'response.content_part.added') {
+        // Mirror AnthropicMessagesStreamDecoder and canonicalResponseToEvents:
+        // open text/refusal parts with empty text and emit any pre-populated text
+        // as an explicit delta so native SSE encoders never silently drop it and
+        // StreamAccumulator never double-appends it.
+        if (part.type === 'text' && part.text.length > 0) {
+          return [
+            { type: 'response.content_part.added', index, partIndex, part: { ...part, text: '' } },
+            { type: 'response.output_text.delta', index, partIndex, text: part.text },
+          ];
+        }
+        if (part.type === 'refusal' && part.text.length > 0) {
+          return [
+            { type: 'response.content_part.added', index, partIndex, part: { ...part, text: '' } },
+            { type: 'response.refusal.delta', index, partIndex, text: part.text },
+          ];
+        }
+        return [{ type: 'response.content_part.added', index, partIndex, part }];
+      }
+      return [{ type: 'response.content_part.done', index, partIndex, part }];
     }
     if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
       if (type.endsWith('.delta')) {

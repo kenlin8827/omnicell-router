@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WarnThrottle } from '../observability/warn-throttle.js';
+import {
+  DEFAULT_RESPONSES_CHAIN_MAX_MEMORY_MB,
+  DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS,
+  DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB,
+  DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS,
+} from '../config/defaults.js';
 import type { CompactionItem, InputItem, OutputItem, ResponsesCompactionOrigin } from '../ir/types.js';
 import type { ChatCompletionResponse, ChatMessage } from '../types/openai.js';
 import { chatRequestToIR, chatResponseToIR } from '../ir/adapters/openai-chat.js';
@@ -10,18 +16,22 @@ import { chatRequestToIR, chatResponseToIR } from '../ir/adapters/openai-chat.js
  * Gateway-owned Responses conversation tree. Every node stores canonical input
  * and output items, so continuation works across providers without reducing
  * reasoning, multimodal tool output or item ids to Chat Completions messages.
+ *
+ * Sized for 100–256+ concurrent sessions:
+ * - `BOOT_WARM_NODES` keeps cold boot instant by warming only the tail window;
+ * - `HOT_NODES` holds unpinned first-turn tails across hundreds of concurrent
+ *   conversations until their first continuation pins the chain;
+ * - `DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS` (256) + `maxMemoryBytes` (256 MiB)
+ *   keep every active concurrent chain resident in memory with zero cold disk
+ *   reads while capping heap growth under oversized tool outputs.
  */
-const MAX_NODES = 20_000;
-const HOT_NODES = 100;
-/**
- * Resolved chains stay resident. Rebuilding one from the log walks newest to
- * oldest, so evicting by insertion order re-reads the whole chain on every
- * continuation; pinning the chains that were actually resolved keeps a live
- * conversation in memory while only idle history pays a cold read.
- */
-const PINNED_CHAIN_LIMIT = 8;
-const PINNED_NODE_BUDGET = 4_000;
-const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_NODES = 65_536;
+const BOOT_WARM_NODES = 100;
+const HOT_NODES = 512;
+const PINNED_CHAIN_LIMIT = DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS;
+const PINNED_NODE_BUDGET = 65_536;
+const DEFAULT_MAX_MEMORY_BYTES = DEFAULT_RESPONSES_CHAIN_MAX_MEMORY_MB * 1024 * 1024;
+const MAX_AGE_MS = DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 /**
  * Warn-only per-node size threshold (ADR-0050 §5). A node above it is still
  * persisted: the node is already in memory, and dropping it from the recovery
@@ -31,12 +41,10 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  */
 const DEFAULT_MAX_NODE_BYTES = 1024 * 1024;
 /**
- * Disk budget of the recovery log. A gateway serves hundreds of sessions, so the
- * budget is GB-scale like the other durable planes (capture 2 GB, snapshots 1 GB);
- * a few-MB budget evicts live chains and turns `previous_response_id` into a hard
- * 404 for the client.
+ * Disk budget of the recovery log (4 GiB soft, 6 GiB hard), sized for hundreds
+ * of concurrent sessions across a 7-day rolling window.
  */
-const DEFAULT_MAX_TOTAL_MB = 2048;
+const DEFAULT_MAX_TOTAL_MB = DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB;
 const COMPACT_EVERY_APPENDS = 1000;
 /**
  * A session active within this window is never evicted for budget reasons. The
@@ -70,8 +78,12 @@ export interface RespStorePersistenceOptions {
   /** Warn threshold, not a persistence cutoff — oversized nodes are still written. */
   maxNodeBytes?: number;
   maxTotalMB?: number;
-  /** Idle retention in days, measured from the session's most recent node (default 7). */
+  /** Idle retention in days, measured from the session's most recent activity (default 7). */
   retentionDays?: number;
+  /** Resident node memory budget in MiB (default 256); LRU-unpins cold chains when exceeded. */
+  maxMemoryMB?: number;
+  /** Concurrent chains kept pinned in memory (default 256). */
+  maxPinnedChains?: number;
 }
 
 export interface RespStoreReplayStats {
@@ -297,27 +309,100 @@ function nodeFromJson(raw: unknown): RespNode | null {
   }
 }
 
+function estimateItemBytes(item: InputItem | OutputItem): number {
+  let bytes = 96;
+  if (item.type === 'message' || item.type === 'tool_result') {
+    for (const part of item.content) {
+      if ('text' in part && typeof part.text === 'string') bytes += Buffer.byteLength(part.text);
+      else if ('data' in part && typeof part.data === 'string') bytes += part.data.length;
+      else if ('url' in part && typeof part.url === 'string') bytes += part.url.length;
+      else bytes += 64;
+    }
+    return bytes;
+  }
+  if (item.type === 'reasoning') {
+    if (item.text) bytes += Buffer.byteLength(item.text);
+    if (item.signature) bytes += item.signature.length;
+    if (item.encrypted) bytes += item.encrypted.length;
+    if (item.summary) for (const s of item.summary) bytes += Buffer.byteLength(s);
+    return bytes;
+  }
+  if (item.type === 'tool_call') {
+    bytes += item.name.length + Buffer.byteLength(item.arguments);
+    if (item.signature) bytes += item.signature.length;
+    return bytes;
+  }
+  if (item.type === 'compaction' && item.encrypted_content) {
+    return bytes + item.encrypted_content.length;
+  }
+  return bytes + 128;
+}
+
+function estimateNodeBytes(node: RespNode): number {
+  let bytes = 160 + node.id.length + node.sessionId.length + node.model.length;
+  for (const item of node.input) bytes += estimateItemBytes(item);
+  for (const item of node.output) bytes += estimateItemBytes(item);
+  return bytes;
+}
+
 export class RespStore {
   private nodes = new Map<string, RespNode>();
+  private nodeBytes = new Map<string, number>();
+  private residentBytes = 0;
   private compactionOrigins = new Map<string, { id: string; createdAt: number; origin: ResponsesCompactionOrigin }>();
   private pinnedChains = new Map<string, { ids: string[]; sessionId: string }>();
   private pinnedRefs = new Map<string, number>();
   private pinnedTotal = 0;
+  private maxPinnedChains = PINNED_CHAIN_LIMIT;
+  private maxMemoryBytes = DEFAULT_MAX_MEMORY_BYTES;
   private holdEviction = false;
   private persist?: PersistState;
   private readonly warns = new WarnThrottle();
   private retentionMs = MAX_AGE_MS;
   /**
-   * Most recent node time per session. Retention is measured from here, not
-   * from each node's own `createdAt`: a chain is only usable while EVERY
-   * ancestor resolves, so a live conversation must never lose its early nodes
-   * to a per-node clock while its tail is still being extended.
+   * Most recent activity time per session. Retention and eviction order are
+   * measured from here, not from each node's own `createdAt`: a chain is only
+   * usable while EVERY ancestor resolves, so a live conversation must never
+   * lose its early nodes to a per-node clock while it is still active.
    */
   private sessionActive = new Map<string, number>();
 
-  private noteActivity(sessionId: string, createdAt: number): void {
+  private putResidentNode(node: RespNode, knownBytes?: number): void {
+    const prevBytes = this.nodeBytes.get(node.id);
+    if (prevBytes !== undefined) {
+      this.residentBytes -= prevBytes;
+      this.nodes.delete(node.id);
+    }
+    const bytes = knownBytes ?? estimateNodeBytes(node);
+    this.nodes.set(node.id, node);
+    this.nodeBytes.set(node.id, bytes);
+    this.residentBytes += bytes;
+  }
+
+  private updateResidentNodeBytes(id: string, exactBytes: number): void {
+    const prev = this.nodeBytes.get(id);
+    if (prev === undefined) return;
+    this.residentBytes += exactBytes - prev;
+    this.nodeBytes.set(id, exactBytes);
+  }
+
+  private deleteResidentNode(id: string): boolean {
+    if (!this.nodes.delete(id)) return false;
+    const bytes = this.nodeBytes.get(id) ?? 0;
+    this.nodeBytes.delete(id);
+    this.residentBytes = Math.max(0, this.residentBytes - bytes);
+    return true;
+  }
+
+  private clearResidentNodes(): void {
+    this.nodes.clear();
+    this.nodeBytes.clear();
+    this.residentBytes = 0;
+  }
+
+  private noteActivity(sessionId: string, ts: number): void {
     if (!sessionId) return;
-    if (createdAt > (this.sessionActive.get(sessionId) ?? 0)) this.sessionActive.set(sessionId, createdAt);
+    if (ts > (this.sessionActive.get(sessionId) ?? 0)) this.sessionActive.set(sessionId, ts);
   }
 
   private isExpired(sessionId: string, createdAt: number, now = Date.now()): boolean {
@@ -327,10 +412,18 @@ export class RespStore {
 
   public append(node: RespNode): void {
     this.noteActivity(node.sessionId, node.createdAt);
-    this.nodes.set(node.id, node);
+    this.putResidentNode(node);
     this.indexCompaction(node);
-    this.sweep();
+    // Advance an already-pinned live chain in place so 256 concurrent appends
+    // cannot evict a peer conversation's freshly minted tail before its next turn.
+    if (this.persist && node.parent) {
+      const parentPin = this.pinnedChains.get(node.parent);
+      if (parentPin && parentPin.sessionId === node.sessionId) {
+        this.pinChain(node.id, [...parentPin.ids, node.id], node.sessionId);
+      }
+    }
     this.persistAppend(node);
+    this.sweep(node.id);
   }
 
   private indexCompaction(node: RespNode): void {
@@ -361,41 +454,61 @@ export class RespStore {
   }
 
   public get(id: string): RespNode | undefined {
+    return this.readNode(id);
+  }
+
+  private readNode(id: string, sharedFd?: { fd: number | undefined }): RespNode | undefined {
     const node = this.nodes.get(id);
     const p = this.persist;
     const hot = node ?? p?.pending.get(id);
+    const now = Date.now();
     if (hot) {
-      if (this.isExpired(hot.sessionId, hot.createdAt)) return undefined;
+      if (this.isExpired(hot.sessionId, hot.createdAt, now)) return undefined;
+      this.noteActivity(hot.sessionId, now);
       if (node) {
         // Hit order is the eviction order: a node that keeps being read must
         // not be evicted while newer idle nodes stay put.
+        const bytes = this.nodeBytes.get(id);
         this.nodes.delete(id);
         this.nodes.set(id, node);
+        if (bytes !== undefined) {
+          this.nodeBytes.delete(id);
+          this.nodeBytes.set(id, bytes);
+        }
+      } else {
+        // Re-admit a pending node into the resident map so a subsequent pinChain
+        // accounts for its byte weight.
+        this.putResidentNode(hot);
       }
       return hot;
     }
     const entry = p?.index.get(id);
-    if (!p || !entry || this.isExpired(entry.sessionId, entry.createdAt)) return undefined;
+    if (!p || !entry || this.isExpired(entry.sessionId, entry.createdAt, now)) return undefined;
+    let ownFd: number | undefined;
     try {
-      const fd = fs.openSync(p.filePath, 'r');
-      try {
-        const data = Buffer.allocUnsafe(entry.bytes);
-        if (fs.readSync(fd, data, 0, data.length, entry.offset) !== data.length) {
-          this.warns.warn('resp-store-short-read',
-            `[resp-store] recovery log ended inside node ${id}'s record — treating it as missing.`);
-          return undefined;
-        }
-        const restored = nodeFromJson(JSON.parse(data.toString('utf8')));
-        if (restored?.id !== id) return undefined;
-        this.nodes.set(id, restored);
-        this.sweep();
-        return restored;
-      } finally {
-        fs.closeSync(fd);
+      let fd = sharedFd?.fd;
+      if (fd === undefined) {
+        fd = fs.openSync(p.filePath, 'r');
+        if (sharedFd) sharedFd.fd = fd;
+        else ownFd = fd;
       }
+      const data = Buffer.allocUnsafe(entry.bytes);
+      if (fs.readSync(fd, data, 0, data.length, entry.offset) !== data.length) {
+        this.warns.warn('resp-store-short-read',
+          `[resp-store] recovery log ended inside node ${id}'s record — treating it as missing.`);
+        return undefined;
+      }
+      const restored = nodeFromJson(JSON.parse(data.toString('utf8')));
+      if (restored?.id !== id) return undefined;
+      this.noteActivity(restored.sessionId, now);
+      this.putResidentNode(restored, entry.bytes);
+      this.sweep(id);
+      return restored;
     } catch (err) {
       this.warns.warn('resp-store-read-failed', `[resp-store] cannot read a recovery node: ${(err as Error).message}`);
       return undefined;
+    } finally {
+      if (ownFd !== undefined) fs.closeSync(ownFd);
     }
   }
 
@@ -412,9 +525,10 @@ export class RespStore {
   public buildInput(parentId: string): { sessionId: string; input: InputItem[]; compactionOrigin?: ResponsesCompactionOrigin } | null {
     const seen = new Set<string>();
     let sessionId: string | undefined;
+    const sharedFd: { fd: number | undefined } = { fd: undefined };
     this.holdEviction = true;
     try {
-      const parent = this.get(parentId);
+      const parent = this.readNode(parentId, sharedFd);
       if (!parent) return null;
       sessionId = parent.sessionId;
       const segments: InputItem[][] = [];
@@ -431,7 +545,7 @@ export class RespStore {
           break;
         }
         if (!cur.parent) break;
-        const previous = this.get(cur.parent);
+        const previous = this.readNode(cur.parent, sharedFd);
         if (!previous) return null;
         cur = previous;
       }
@@ -440,6 +554,13 @@ export class RespStore {
         ...(compactionOrigin ? { compactionOrigin } : {}),
       };
     } finally {
+      if (sharedFd.fd !== undefined) {
+        try {
+          fs.closeSync(sharedFd.fd);
+        } catch {
+          // ignore close errors on a read-only handle
+        }
+      }
       this.holdEviction = false;
       if (this.persist && sessionId !== undefined) this.pinChain(parentId, [...seen], sessionId);
       this.sweep();
@@ -448,18 +569,33 @@ export class RespStore {
 
   /**
    * The newest resolved chain always stays resident; older chains are dropped
-   * LRU once the pinned count passes its limits. Ids shared with a newer chain
-   * are not duplicated in memory — nodes live in one map.
+   * LRU once the pinned count, node budget or resident byte budget passes its
+   * limits. Extending an already-pinned chain supersedes the ancestor tail in
+   * place so one session never occupies O(turns) slots; sibling branches from
+   * an earlier fork stay independently pinned.
    */
   private pinChain(tailId: string, ids: string[], sessionId: string): void {
     this.unpinChain(tailId);
+    const idSet = new Set(ids);
+    for (const [existingTail, entry] of [...this.pinnedChains]) {
+      if (existingTail !== tailId && entry.sessionId === sessionId && idSet.has(existingTail)) {
+        this.unpinChain(existingTail);
+      }
+    }
     for (const id of ids) this.pinnedRefs.set(id, (this.pinnedRefs.get(id) ?? 0) + 1);
     this.pinnedTotal += ids.length;
     this.pinnedChains.set(tailId, { ids, sessionId });
-    for (const key of this.pinnedChains.keys()) {
+    for (const key of [...this.pinnedChains.keys()]) {
       if (key === tailId) break;
-      if (this.pinnedChains.size <= PINNED_CHAIN_LIMIT && this.pinnedTotal <= PINNED_NODE_BUDGET) break;
+      if (
+        this.pinnedChains.size <= this.maxPinnedChains &&
+        this.pinnedTotal <= PINNED_NODE_BUDGET &&
+        this.residentBytes <= this.maxMemoryBytes
+      ) {
+        break;
+      }
       this.unpinChain(key);
+      this.evictUnpinned();
     }
   }
 
@@ -486,7 +622,7 @@ export class RespStore {
     let removed = false;
     for (const [id, node] of this.nodes) {
       if (this.isExpired(node.sessionId, node.createdAt, now)) {
-        this.nodes.delete(id);
+        this.deleteResidentNode(id);
         removed = true;
       }
     }
@@ -506,20 +642,37 @@ export class RespStore {
     }
   }
 
-  private sweep(): void {
+  private sweep(protectId?: string): void {
     if (this.holdEviction) return;
+    this.evictUnpinned(protectId);
+  }
+
+  private evictUnpinned(protectId?: string): void {
     const cap = this.persist ? HOT_NODES : MAX_NODES;
-    if (this.nodes.size <= cap) return;
-    for (const id of this.nodes.keys()) {
-      if (this.nodes.size <= cap) break;
-      if (this.pinnedRefs.has(id)) continue;
-      this.nodes.delete(id);
+    if (this.nodes.size <= cap && this.residentBytes <= this.maxMemoryBytes) return;
+    for (const id of [...this.nodes.keys()]) {
+      if (this.nodes.size <= cap && this.residentBytes <= this.maxMemoryBytes) break;
+      if (id === protectId || this.pinnedRefs.has(id)) continue;
+      this.deleteResidentNode(id);
+    }
+    // If unpinned eviction alone could not bring resident memory under budget,
+    // LRU-unpin the oldest chains (keeping at least one chain resident).
+    while (this.residentBytes > this.maxMemoryBytes && this.pinnedChains.size > 1) {
+      const oldestTail = this.pinnedChains.keys().next().value;
+      if (oldestTail === undefined) break;
+      const entry = this.pinnedChains.get(oldestTail)!;
+      this.unpinChain(oldestTail);
+      for (const id of entry.ids) {
+        if (id === protectId || this.pinnedRefs.has(id)) continue;
+        this.deleteResidentNode(id);
+      }
     }
   }
 
   public clear(): void {
-    this.nodes.clear();
+    this.clearResidentNodes();
     this.compactionOrigins.clear();
+    this.sessionActive.clear();
     this.pinnedChains.clear();
     this.pinnedRefs.clear();
     this.pinnedTotal = 0;
@@ -544,10 +697,11 @@ export class RespStore {
    */
   public deleteBySession(sessionId: string): number {
     this.unpinSession(sessionId);
+    this.sessionActive.delete(sessionId);
     const removed = new Set<string>();
     for (const [id, node] of this.nodes) {
       if (node.sessionId !== sessionId) continue;
-      this.nodes.delete(id);
+      this.deleteResidentNode(id);
       removed.add(id);
     }
     if (this.persist) {
@@ -587,6 +741,8 @@ export class RespStore {
     }
     const p = this.persist;
     if (opts.retentionDays !== undefined) this.retentionMs = Math.max(1, opts.retentionDays) * 24 * 60 * 60 * 1000;
+    if (opts.maxMemoryMB !== undefined) this.maxMemoryBytes = Math.max(1, opts.maxMemoryMB) * 1024 * 1024;
+    if (opts.maxPinnedChains !== undefined) this.maxPinnedChains = Math.max(1, Math.round(opts.maxPinnedChains));
     let fd: number;
     let size: number;
     try {
@@ -615,7 +771,7 @@ export class RespStore {
       return stats;
     }
     let unterminatedTail = false;
-    const hot: RespNode[] = [];
+    const hot: { node: RespNode; bytes: number }[] = [];
     try {
       // Streamed scan: boot memory is one chunk plus one record, so a multi-GB
       // log indexes without ever being resident.
@@ -649,12 +805,12 @@ export class RespStore {
         p.index.delete(id);
         stats.expired++;
       }
-      const recent = [...p.index.entries()].sort(([, a], [, b]) => a.createdAt - b.createdAt).slice(-HOT_NODES);
+      const recent = [...p.index.entries()].sort(([, a], [, b]) => a.createdAt - b.createdAt).slice(-BOOT_WARM_NODES);
       for (const [, entry] of recent) {
         const buf = Buffer.allocUnsafe(entry.bytes);
         if (fs.readSync(fd, buf, 0, buf.length, entry.offset) !== buf.length) continue;
         const node = nodeFromJson(JSON.parse(buf.toString('utf8')));
-        if (node) hot.push(node);
+        if (node) hot.push({ node, bytes: entry.bytes });
       }
     } catch (err) {
       // A read failing mid-scan leaves the index blind to the rest of the log,
@@ -668,7 +824,7 @@ export class RespStore {
     } finally {
       fs.closeSync(fd);
     }
-    for (const node of hot) this.nodes.set(node.id, node);
+    for (const { node, bytes } of hot) this.putResidentNode(node, bytes);
     stats.loaded = p.index.size;
     this.sweep();
     if (stats.expired || stats.malformed || unterminatedTail
@@ -687,6 +843,7 @@ export class RespStore {
       return;
     }
     const bytes = Buffer.byteLength(line);
+    this.updateResidentNodeBytes(node.id, bytes);
     p.pending.set(node.id, node);
     if (bytes > p.maxNodeBytes) {
       // Warn-only: the node is chain-critical (ADR-0050 §5). Persisting it
@@ -780,7 +937,8 @@ export class RespStore {
                 let group = groups.get(key);
                 if (!group) groups.set(key, group = { entries: [], active: 0, bytes: 0 });
                 group.entries.push(item);
-                group.active = Math.max(group.active, entry.createdAt);
+                const sessionTouch = entry.sessionId ? (this.sessionActive.get(entry.sessionId) ?? 0) : 0;
+                group.active = Math.max(group.active, entry.createdAt, sessionTouch);
                 group.bytes += entry.bytes;
               }
               const hardBytes = Math.floor(p.maxTotalBytes * HARD_CAP_FACTOR);
@@ -868,6 +1026,11 @@ export class RespStore {
   /** Operator-facing view of the recovery log; undefined when running memory-only. */
   public persistenceStats(): {
     indexedNodes: number;
+    residentNodes: number;
+    residentBytes: number;
+    maxMemoryBytes: number;
+    pinnedChains: number;
+    maxPinnedChains: number;
     fileBytes: number;
     maxTotalBytes: number;
     evictedSessions: number;
@@ -877,6 +1040,11 @@ export class RespStore {
     if (!p) return undefined;
     return {
       indexedNodes: p.index.size,
+      residentNodes: this.nodes.size,
+      residentBytes: this.residentBytes,
+      maxMemoryBytes: this.maxMemoryBytes,
+      pinnedChains: this.pinnedChains.size,
+      maxPinnedChains: this.maxPinnedChains,
       fileBytes: p.fileBytes,
       maxTotalBytes: p.maxTotalBytes,
       evictedSessions: p.evictedSessions,

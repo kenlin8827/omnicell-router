@@ -206,6 +206,15 @@ function foldReasoningOutputItems(items: readonly OutputItem[]): { items: Output
   return out ? { items: out, folded } : { items: items as OutputItem[], folded: 0 };
 }
 
+export interface ReasoningSummaryFoldState {
+  /** Output indices that have already emitted non-empty reasoning text or summary deltas. */
+  readonly emittedReasoningItems: Set<string>;
+}
+
+export function createReasoningSummaryFoldState(): ReasoningSummaryFoldState {
+  return { emittedReasoningItems: new Set() };
+}
+
 /**
  * Event-level half of {@link foldReasoningSummaryResponse}: summary part
  * lifecycle events are withheld, a summary text delta becomes an ordinary
@@ -213,20 +222,29 @@ function foldReasoningOutputItems(items: readonly OutputItem[]): { items: Output
  * carries a summary is re-emitted folded. Returns `null` when the event must
  * not reach the encoder. The canonical event objects are never mutated.
  */
-export function foldReasoningSummaryEvent(event: StreamEvent): StreamEvent | null {
+export function foldReasoningSummaryEvent(
+  event: StreamEvent,
+  state?: ReasoningSummaryFoldState,
+): StreamEvent | null {
+  const itemKey = 'index' in event ? `${event.candidateIndex ?? 0}:${event.index}` : '';
   switch (event.type) {
+    case 'response.reasoning.delta':
+      if (event.text) state?.emittedReasoningItems.add(itemKey);
+      return event;
     case 'response.reasoning_summary.delta':
+      if (event.text) state?.emittedReasoningItems.add(itemKey);
       return {
         type: 'response.reasoning.delta',
         index: event.index,
         text: event.text,
         ...(event.candidateIndex !== undefined ? { candidateIndex: event.candidateIndex } : {}),
       };
-    case 'response.reasoning_summary_part.added':
-      // A second summary part starts a new paragraph: the buffered fold joins
-      // parts with REASONING_PART_JOIN, so the streamed fold mirrors it with a
-      // separator delta instead of silently concatenating the text.
-      return event.summaryIndex > 0
+    case 'response.reasoning_summary_part.added': {
+      // Mirror buffered `[item.text, ...item.summary].join('\n')`: emit a newline
+      // separator before a summary part whenever a second summary starts OR the
+      // same reasoning item has already streamed reasoning text before summary[0].
+      const needsSeparator = event.summaryIndex > 0 || (state?.emittedReasoningItems.has(itemKey) ?? false);
+      return needsSeparator
         ? {
             type: 'response.reasoning.delta',
             index: event.index,
@@ -234,6 +252,7 @@ export function foldReasoningSummaryEvent(event: StreamEvent): StreamEvent | nul
             ...(event.candidateIndex !== undefined ? { candidateIndex: event.candidateIndex } : {}),
           }
         : null;
+    }
     case 'response.reasoning_summary.done':
       return null;
     case 'response.output_item.added':
