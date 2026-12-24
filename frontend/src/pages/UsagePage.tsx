@@ -74,7 +74,7 @@ const DIMENSION_BY_ID = Object.fromEntries(DIMENSIONS.map((d) => [d.value, d])) 
 const FILTER_DIMS = DIMENSIONS.map((d) => d.value);
 
 const SCOPED_GRID = '64px 64px 30px minmax(90px, 1fr) 56px 56px 60px 86px 52px 44px';
-const TH_STYLE: React.CSSProperties = { padding: '10px 14px' };
+const TH_STYLE: React.CSSProperties = { padding: '10px 14px', whiteSpace: 'nowrap' };
 const NUM_TH: React.CSSProperties = { ...TH_STYLE, textAlign: 'right' };
 const NUM_TD: React.CSSProperties = { padding: '10px 14px', fontFamily: FONT_MONO, textAlign: 'right' };
 
@@ -708,9 +708,9 @@ export const UsagePage: React.FC = () => {
         },
         {
           label: t('overview.avgLatency'),
-          value: fmtLatency(totals.avgLatencyMs),
-          tip: `${totals.avgLatencyMs} ms`,
-          color: 'var(--text-main)',
+          value: totals.requests > 0 ? fmtLatency(totals.avgLatencyMs) : '—',
+          tip: totals.requests > 0 ? `${totals.avgLatencyMs} ms` : undefined,
+          color: totals.requests > 0 ? 'var(--text-main)' : 'var(--text-dim)',
         },
         {
           label: t('usage.thToks'),
@@ -1311,7 +1311,7 @@ export const UsagePage: React.FC = () => {
               </div>
             ) : (
               <div style={{ overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
+                <table style={{ width: '100%', minWidth: '720px', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
                   <thead>
                     <tr
                       style={{
@@ -1382,7 +1382,7 @@ export const UsagePage: React.FC = () => {
             </div>
           ) : (
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
+              <table style={{ width: '100%', minWidth: '840px', borderCollapse: 'collapse', textAlign: 'left', fontSize: 'var(--text-md)' }}>
                 <thead>
                   <tr
                     style={{
@@ -1422,7 +1422,7 @@ export const UsagePage: React.FC = () => {
                           background: selected ? 'var(--accent-bg)' : undefined,
                         }}
                       >
-                        <td style={{ padding: '10px 14px' }}>
+                        <td style={{ padding: '10px 14px', minWidth: '180px' }}>
                           <button
                             type="button"
                             className="usage-row-button"
@@ -1430,44 +1430,44 @@ export const UsagePage: React.FC = () => {
                             onClick={() => toggleFilter(groupBy, r.id)}
                           >
                             <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <span style={{ fontWeight: 'var(--font-semibold)', fontFamily: mono ? FONT_MONO : undefined, wordBreak: 'break-all' }}>
+                              <span style={{ fontWeight: 'var(--font-semibold)', fontFamily: mono ? FONT_MONO : undefined, whiteSpace: 'nowrap' }}>
                                 {rowName(groupBy, r)}
                               </span>
                               <span aria-hidden="true" className="usage-row-chev">›</span>
                             </span>
                             {sub && (
-                              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}>
+                              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, whiteSpace: 'nowrap' }}>
                                 {sub}
                               </span>
                             )}
                           </button>
                         </td>
-                        <td style={NUM_TD}>{r.requests.toLocaleString()}</td>
-                        <td style={NUM_TD}>{r.inputTokens.toLocaleString()}</td>
-                        <td style={NUM_TD}>{r.outputTokens.toLocaleString()}</td>
-                        <td style={{ ...NUM_TD, color: 'var(--accent-emerald)' }}>
+                        <td style={{ ...NUM_TD, whiteSpace: 'nowrap' }}>{r.requests.toLocaleString()}</td>
+                        <td style={{ ...NUM_TD, whiteSpace: 'nowrap' }}>{r.inputTokens.toLocaleString()}</td>
+                        <td style={{ ...NUM_TD, whiteSpace: 'nowrap' }}>{r.outputTokens.toLocaleString()}</td>
+                        <td style={{ ...NUM_TD, color: 'var(--accent-emerald)', whiteSpace: 'nowrap' }}>
                           {r.cachedTokens.toLocaleString()}
                           {r.inputTokens > 0 && (
-                            <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-regular)' }}>
+                            <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-regular)', whiteSpace: 'nowrap' }}>
                               {t('sessions.cacheHitRate', { pct: ((r.cachedTokens / r.inputTokens) * 100).toFixed(1) })}
                             </div>
                           )}
                         </td>
                         <td
-                          style={{ ...NUM_TD, color: r.unpricedRequests > 0 ? 'var(--text-dim)' : 'var(--accent-amber)' }}
+                          style={{ ...NUM_TD, color: r.unpricedRequests > 0 ? 'var(--text-dim)' : 'var(--accent-amber)', whiteSpace: 'nowrap' }}
                           title={r.unpricedRequests > 0 ? t('sessions.costUnknownTip') : undefined}
                         >
                           {r.unpricedRequests > 0 ? `≥ ${formatCost(r.costUsd)}` : formatCost(r.costUsd)}
                         </td>
-                        <td style={NUM_TD} title={`${Math.round(avgLatency)} ms`}>
+                        <td style={{ ...NUM_TD, whiteSpace: 'nowrap' }} title={`${Math.round(avgLatency)} ms`}>
                           {fmtLatency(avgLatency)}
                         </td>
-                        <td style={{ ...NUM_TD, color: 'var(--text-dim)' }}>
+                        <td style={{ ...NUM_TD, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>
                           {formatRate(decodeRate(r.genOutputTokens, r.genMsSum))}
                         </td>
-                        <td style={{ ...NUM_TD, color: degColor }} title={t('usage.degradedTip')}>
+                        <td style={{ ...NUM_TD, color: degColor, whiteSpace: 'nowrap' }} title={t('usage.degradedTip')}>
                           {r.degradedRequests.toLocaleString()}
-                          <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-regular)' }}>
+                          <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-regular)', whiteSpace: 'nowrap' }}>
                             {degPct.toFixed(1)}%
                           </div>
                         </td>

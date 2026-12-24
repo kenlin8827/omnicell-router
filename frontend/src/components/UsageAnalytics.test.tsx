@@ -63,6 +63,79 @@ describe('UsageStackedBarChart', () => {
     fireEvent.click(barButtons[0]);
     expect(onSelect).toHaveBeenCalledWith(buckets[0]);
   });
+
+  it('positions the hover tooltip beside the active column instead of centered over it', () => {
+    const start = Date.UTC(2026, 11, 22, 6, 0, 0);
+    const buckets: UsageBucketRow[] = Array.from({ length: 6 }, (_, i) => ({
+      bucketStartMs: start + i * HOUR_MS,
+      requests: 10 + i,
+      inputTokens: 50_000,
+      outputTokens: 10_000,
+      cachedTokens: 20_000,
+      latencyMsSum: 200,
+      degraded: 0,
+      breakdown: [],
+    }));
+
+    const { getAllByRole, getByRole } = render(
+      <I18nProvider>
+        <UsageStackedBarChart
+          buckets={buckets}
+          bucketMs={HOUR_MS}
+          onSelectBucket={() => {}}
+        />
+      </I18nProvider>,
+    );
+
+    const bars = getAllByRole('button');
+    // Hovering the leftmost bar places the tooltip to its right (`left` set, `right` unset).
+    fireEvent.mouseEnter(bars[0]);
+    const leftTip = getByRole('status');
+    expect(leftTip.style.left).toMatch(/px$/);
+    expect(leftTip.style.right).toBe('');
+
+    // Hovering the rightmost bar flips the tooltip to its left (`right` set, `left` unset).
+    fireEvent.mouseEnter(bars[5]);
+    const rightTip = getByRole('status');
+    expect(rightTip.style.right).toMatch(/px$/);
+    expect(rightTip.style.left).toBe('');
+  });
+
+  it('keeps tiny non-zero slices visible with a 2px floor while conserving total bar height', () => {
+    const start = Date.UTC(2026, 11, 22, 6, 0, 0);
+    const buckets: UsageBucketRow[] = [
+      {
+        bucketStartMs: start,
+        requests: 100,
+        inputTokens: 999_900,
+        outputTokens: 100,
+        cachedTokens: 0,
+        latencyMsSum: 1000,
+        degraded: 0,
+        breakdown: [
+          { id: 'big', name: 'Big Model', requests: 99, inputTokens: 999_800, outputTokens: 0, cachedTokens: 0 },
+          { id: 'tiny', name: 'Tiny Model', requests: 1, inputTokens: 100, outputTokens: 100, cachedTokens: 0 },
+        ],
+      },
+    ];
+    const series: UsageSeriesItem[] = [
+      { id: 'big', name: 'Big Model', requests: 99, inputTokens: 999_800, outputTokens: 0, cachedTokens: 0 },
+      { id: 'tiny', name: 'Tiny Model', requests: 1, inputTokens: 100, outputTokens: 100, cachedTokens: 0 },
+    ];
+
+    const { container } = render(
+      <I18nProvider>
+        <UsageStackedBarChart buckets={buckets} series={series} bucketMs={HOUR_MS} height={200} />
+      </I18nProvider>,
+    );
+
+    const segs = Array.from(container.querySelectorAll<SVGRectElement>('rect.usage-bar-seg'));
+    expect(segs.length).toBe(2);
+    const heights = segs.map((el) => Number(el.getAttribute('height')));
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(2);
+    // Total bar height stays faithful to plot height (200 - 10 - 26 = 164px).
+    expect(heights[0] + heights[1]).toBe(164);
+  });
 });
 
 describe('ActivityHeatmap', () => {

@@ -5,19 +5,19 @@ import { FONT_MONO } from '../lib/fonts';
 import { useI18n } from '../i18n/I18nContext';
 
 /**
- * Palette for stacked series — built from the console's semantic accent tokens
- * plus two distinct hues so up to 8 series stay legible on both dark and light
- * themes. Series beyond the cap fold into "Other" (`var(--text-dim)`).
+ * Palette for stacked series — consumes theme-tuned data-viz fill tokens
+ * (`--chart-1`..`--chart-8`) ordered for maximum neighbor hue separation on
+ * both dark and light schemes. Overflow folds into "Other" (`var(--text-dim)`).
  */
 const SERIES_COLORS = [
-  'var(--accent-blue)',
-  'var(--accent)',
-  'var(--accent-violet)',
-  'var(--accent-amber)',
-  'var(--accent-emerald)',
-  'var(--accent-rose)',
-  '#06b6d4',
-  '#f97316',
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--chart-6)',
+  'var(--chart-7)',
+  'var(--chart-8)',
 ] as const;
 
 const OTHER_KEY = '__other__';
@@ -62,6 +62,35 @@ const segmentMetricValue = (
   s: { requests: number; inputTokens: number; outputTokens: number },
   metric: StackedChartMetric,
 ): number => (metric === 'requests' ? s.requests : s.inputTokens + s.outputTokens);
+
+/**
+ * Allocate integer pixel heights for stacked bar segments while:
+ * 1) Giving every non-zero slice at least `minSegH` px so tiny shares remain visible.
+ * 2) Conserving the bar's true total height by taking the tiny floor delta from
+ *    larger slices instead of inflating the column past its Y-axis tick.
+ */
+function layoutStackedHeights(values: number[], totalBarH: number, minSegH: number): number[] {
+  const count = values.length;
+  if (count === 0) return [];
+  const targetTotal = Math.max(count * minSegH, Math.round(totalBarH));
+  const sum = values.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return values.map(() => minSegH);
+
+  // Give every slice its minimum floor first, then distribute the remaining budget proportionally.
+  const remaining = targetTotal - count * minSegH;
+  const rawExtras = values.map((v) => (v / sum) * remaining);
+  const heights = rawExtras.map((e) => minSegH + Math.floor(e));
+  let leftover = targetTotal - heights.reduce((a, b) => a + b, 0);
+  if (leftover > 0) {
+    const order = rawExtras
+      .map((e, i) => ({ i, frac: e - Math.floor(e) }))
+      .sort((a, b) => b.frac - a.frac);
+    for (let k = 0; k < leftover && k < order.length; k += 1) {
+      heights[order[k].i] += 1;
+    }
+  }
+  return heights;
+}
 
 /** Compute a clean human-readable ceiling and 4-5 grid ticks. */
 function niceAxisScale(maxVal: number): { max: number; ticks: number[] } {
@@ -131,6 +160,9 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [containerW, setContainerW] = useState(640);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
+  // Hysteresis latch for tooltip side so hovering near the flip threshold never
+  // ping-pongs left and right as the pointer moves between adjacent bars.
+  const tooltipSideRef = useRef<'right' | 'left'>('right');
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -191,10 +223,52 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
   const labelEvery = n <= maxLabels ? 1 : Math.ceil(n / maxLabels);
 
   const hoveredBucket = hoveredIndex !== null ? buckets[hoveredIndex] : null;
-  const hoveredLeftPct =
-    hoveredIndex !== null && n > 0
-      ? ((PAD_L + (hoveredIndex + 0.5) * slotW) / VB_W) * 100
-      : 50;
+  // Keep the tooltip consistently on the RIGHT of the hovered column while
+  // there is room, and only flip to the LEFT near the right wall (with
+  // hysteresis) so sweeping across bars never flickers left/right at mid-chart.
+  const tooltipStyle = useMemo<React.CSSProperties | undefined>(() => {
+    if (hoveredIndex === null || n === 0) {
+      tooltipSideRef.current = 'right';
+      return undefined;
+    }
+    const gap = 12;
+    const minSideSpace = 176;
+    const flipToLeftBelow = 248;
+    const flipToRightAbove = 308;
+    const slotLeft = PAD_L + hoveredIndex * slotW;
+    const slotRight = slotLeft + slotW;
+    const rightSpace = VB_W - (slotRight + gap);
+    const leftSpace = slotLeft - gap;
+
+    if (rightSpace < minSideSpace && leftSpace < minSideSpace) {
+      return {
+        left: '50%',
+        bottom: 'calc(100% + 8px)',
+        transform: 'translateX(-50%)',
+      };
+    }
+
+    let side = tooltipSideRef.current;
+    if (side === 'right' && rightSpace < flipToLeftBelow && leftSpace > rightSpace) {
+      side = 'left';
+    } else if (side === 'left' && (rightSpace >= flipToRightAbove || leftSpace < minSideSpace)) {
+      side = 'right';
+    }
+    tooltipSideRef.current = side;
+
+    if (side === 'right') {
+      return {
+        left: `${Math.round(slotRight + gap)}px`,
+        bottom: `${PAD_B}px`,
+        maxWidth: `${Math.min(280, Math.max(200, Math.floor(rightSpace - 8)))}px`,
+      };
+    }
+    return {
+      right: `${Math.round(VB_W - (slotLeft - gap))}px`,
+      bottom: `${PAD_B}px`,
+      maxWidth: `${Math.min(280, Math.max(200, Math.floor(leftSpace - 8)))}px`,
+    };
+  }, [hoveredIndex, n, PAD_L, PAD_B, slotW, VB_W]);
 
   const tzLabel = formatTzLabel(new Date().getTimezoneOffset());
 
@@ -325,11 +399,23 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
                 slices.push({ key: OTHER_KEY, value: otherSum, color: OTHER_COLOR });
               }
             } else if (total > 0) {
-              slices.push({ key: 'total', value: total, color: 'var(--accent-blue)' });
+              slices.push({ key: 'total', value: total, color: 'var(--chart-1)' });
             }
 
-            let yCursor = PAD_T + PLOT_H;
-            const totalBarH = !isEmpty && total > 0 ? Math.max(2, (total / axisMax) * PLOT_H) : 0;
+            const baseY = Math.round(PAD_T + PLOT_H);
+            const minSegH = slices.length <= 4 ? 2 : 1;
+            const totalBarH = !isEmpty && total > 0 ? Math.max(3, (total / axisMax) * PLOT_H) : 0;
+            const segHeights =
+              slices.length > 0 && totalBarH > 0
+                ? layoutStackedHeights(
+                    slices.map((s) => s.value),
+                    totalBarH,
+                    minSegH,
+                  )
+                : [];
+            const hoverDimmed = hoveredIndex !== null && !isHovered && !isSelected;
+            const barOpacity = isDimmed ? 0.35 : hoverDimmed ? 0.56 : 1;
+            let curBotY = baseY;
 
             return (
               <g
@@ -368,21 +454,23 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
                   rx={3}
                 />
 
-                {/* Stacked segments (bottom to top) */}
+                {/* Stacked segments (bottom to top): crisp integer-snapped flat
+                    rectangles with conserved minimum slice height so tiny shares
+                    stay visible without distorting the column's Y-axis total. */}
                 {slices.map((slice, sIdx) => {
-                  const segH = Math.max(1, (slice.value / total) * totalBarH);
-                  yCursor -= segH;
-                  const isTop = sIdx === slices.length - 1;
+                  const drawnH = segHeights[sIdx] ?? 1;
+                  const topY = curBotY - drawnH;
+                  curBotY = topY;
                   return (
                     <rect
                       key={slice.key}
+                      className="usage-bar-seg"
                       x={barX}
-                      y={yCursor}
+                      y={topY}
                       width={barW}
-                      height={segH}
-                      rx={isTop ? 2.5 : 0}
+                      height={drawnH}
                       fill={slice.color}
-                      opacity={isDimmed ? 0.35 : 1}
+                      opacity={barOpacity}
                     />
                   );
                 })}
@@ -391,10 +479,10 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
                 {isSelected && totalBarH > 0 && (
                   <rect
                     x={barX - 1.5}
-                    y={PAD_T + PLOT_H - totalBarH - 1.5}
+                    y={curBotY - 1.5}
                     width={barW + 3}
-                    height={totalBarH + 3}
-                    rx={3.5}
+                    height={baseY - curBotY + 3}
+                    rx={1.5}
                     fill="none"
                     stroke="var(--accent)"
                     strokeWidth={1.5}
@@ -430,10 +518,8 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
         {/* Floating hover tooltip */}
         {!isEmpty && hoveredBucket && (
           <div
-            className="usage-chart-tooltip"
-            style={{
-              left: `${Math.min(82, Math.max(18, hoveredLeftPct))}%`,
-            }}
+            className="usage-chart-tooltip usage-bar-tooltip"
+            style={tooltipStyle}
             role="status"
           >
             <div className="usage-chart-tooltip-title">

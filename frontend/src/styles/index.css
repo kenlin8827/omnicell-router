@@ -160,6 +160,41 @@
   --hue-orange: #c2410c;
 }
 
+/* Data-visualization fill tokens — tuned for area/bar fills rather than small
+   text contrast. Dark uses luminous 400-level shades on slate cards; light uses
+   clean 500-level shades so large bars and segmented meters stay crisp instead
+   of muddy 700-level text inks. Heatmap ramp follows the brand teal axis. */
+:root {
+  --chart-1: #38bdf8;
+  --chart-2: #2dd4bf;
+  --chart-3: #a78bfa;
+  --chart-4: #fbbf24;
+  --chart-5: #fb7185;
+  --chart-6: #4ade80;
+  --chart-7: #e879f9;
+  --chart-8: #fb923c;
+  --heat-0: rgba(148, 163, 184, 0.11);
+  --heat-1: #155e59;
+  --heat-2: #0d9488;
+  --heat-3: #2dd4bf;
+  --heat-4: #7ef3e2;
+}
+[data-theme="light"] {
+  --chart-1: #3b82f6;
+  --chart-2: #14b8a6;
+  --chart-3: #8b5cf6;
+  --chart-4: #f59e0b;
+  --chart-5: #f43f5e;
+  --chart-6: #22c55e;
+  --chart-7: #d946ef;
+  --chart-8: #f97316;
+  --heat-0: #ebeff2;
+  --heat-1: #7ce6d5;
+  --heat-2: #2dd4bf;
+  --heat-3: #0d9488;
+  --heat-4: #115e59;
+}
+
 * {
   box-sizing: border-box;
   margin: 0;

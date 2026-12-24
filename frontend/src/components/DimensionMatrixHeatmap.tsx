@@ -291,11 +291,16 @@ export const DimensionMatrixHeatmap: React.FC<DimensionMatrixHeatmapProps> = ({
           </svg>
         </div>
 
-        {hovered && (
+        {hovered && (() => {
+          // Continuous horizontal alignment: left-aligned at 0%, centered at
+          // 50%, right-aligned at 100% — zero jump points and never overflows.
+          const pct = Math.min(100, Math.max(0, ((LABEL_W + (hovered.colIdx + 0.5) * stepX) / Math.max(1, svgW)) * 100));
+          return (
           <div
             className="usage-chart-tooltip usage-heatmap-tooltip"
             style={{
-              left: `${Math.min(78, Math.max(22, ((LABEL_W + (hovered.colIdx + 0.5) * stepX) / svgW) * 100))}%`,
+              left: `${pct}%`,
+              transform: `translate(${-pct}%, -100%)`,
             }}
             role="status"
           >
@@ -314,7 +319,8 @@ export const DimensionMatrixHeatmap: React.FC<DimensionMatrixHeatmapProps> = ({
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
 
       <div className="usage-heatmap-legend">

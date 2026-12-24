@@ -48,15 +48,13 @@ const OVERVIEW_TIMELINE_DIMS: { value: UsageGroupBy; labelKey: string }[] = [
  *  bars line up cleanly with `/usage`. */
 const bucketMsFor = (hours: number): number => (hours >= 168 ? DAY_MS : HOUR_MS);
 
-/** Token-mix palette: the console's accent tokens in the validated order
- *  (teal → amber → violet passes the CVD adjacency gates on both themes;
- *  rose stays out of a three-slot mix). Color follows the entity: input is
- *  the base, cache the saving, output the product — never re-assigned by
- *  rank. */
+/** Token-mix palette: theme-tuned data-viz fills in the validated CVD-safe
+ *  order (teal → amber → violet; rose stays out of a three-slot mix). Color
+ *  follows the entity: input is the base, cache the saving, output the product. */
 const tokenMixColor = {
-  input: 'var(--accent)',
-  cached: 'var(--accent-amber)',
-  output: 'var(--accent-violet)',
+  input: 'var(--chart-2)',
+  cached: 'var(--chart-4)',
+  output: 'var(--chart-3)',
 } as const;
 
 export const OverviewPage: React.FC = () => {
@@ -334,8 +332,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkRequests}
                   width={124}
                   height={42}
-                  color="var(--accent)"
-                  dotColor="var(--accent)"
+                  color="var(--chart-2)"
+                  dotColor="var(--chart-2)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.requests') })}
@@ -365,8 +363,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkIn}
                   width={124}
                   height={42}
-                  color="var(--accent-blue)"
-                  dotColor="var(--accent-blue)"
+                  color="var(--chart-1)"
+                  dotColor="var(--chart-1)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.tokensIn') })}
@@ -401,8 +399,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkOut}
                   width={124}
                   height={42}
-                  color="var(--accent-violet)"
-                  dotColor="var(--accent-violet)"
+                  color="var(--chart-3)"
+                  dotColor="var(--chart-3)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.tokensOut') })}

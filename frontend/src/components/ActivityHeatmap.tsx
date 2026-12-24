@@ -82,6 +82,7 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
 }) => {
   const { t, lang } = useI18n();
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const [containerW, setContainerW] = useState(440);
   const [hoveredDay, setHoveredDay] = useState<{ day: UsageHeatmapDay; colIdx: number } | null>(null);
 
@@ -194,6 +195,23 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
   const svgW = LABEL_W + numCols * STEP - GAP;
   const svgH = HEADER_H + 7 * STEP - GAP;
 
+  // Auto-scroll to the most recent edge (or the selected date's column) when the
+  // calendar overflows horizontally so active recent weeks are visible immediately.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || columns.length === 0) return;
+    if (selectedDate) {
+      const colIdx = columns.findIndex((col) => col.some((d) => d?.date === selectedDate));
+      if (colIdx >= 0) {
+        const colCenter = LABEL_W + colIdx * STEP + CELL / 2;
+        const target = Math.max(0, colCenter - el.clientWidth * 0.7);
+        el.scrollLeft = target;
+        return;
+      }
+    }
+    el.scrollLeft = el.scrollWidth;
+  }, [columns, selectedDate, STEP, CELL]);
+
   return (
     <div className="usage-heatmap-panel">
       {!hideHeader && (
@@ -225,7 +243,7 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
             className="usage-heatmap-grid-wrap"
             onMouseLeave={() => setHoveredDay(null)}
           >
-            <div className="usage-heatmap-scroll">
+            <div ref={scrollRef} className="usage-heatmap-scroll">
               <svg
                 width={svgW}
                 height={svgH}
@@ -297,11 +315,16 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
               </svg>
             </div>
 
-            {hoveredDay && (
+            {hoveredDay && (() => {
+              // Continuous horizontal alignment: left-aligned at 0%, centered at
+              // 50%, right-aligned at 100% — zero jump points and never overflows.
+              const pct = Math.min(100, Math.max(0, ((hoveredDay.colIdx + 0.5) / Math.max(1, columns.length)) * 100));
+              return (
               <div
                 className="usage-chart-tooltip usage-heatmap-tooltip"
                 style={{
-                  left: `${Math.min(78, Math.max(22, ((hoveredDay.colIdx + 1) / Math.max(1, columns.length)) * 100))}%`,
+                  left: `${pct}%`,
+                  transform: `translate(${-pct}%, -100%)`,
                 }}
                 role="status"
               >
@@ -320,7 +343,8 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
                   )}
                 </div>
               </div>
-            )}
+              );
+            })()}
           </div>
 
           <div className="usage-heatmap-legend-row">
