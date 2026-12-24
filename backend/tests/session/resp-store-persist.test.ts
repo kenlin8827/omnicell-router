@@ -629,4 +629,32 @@ describe('RespStore 256-concurrent-session scale architecture', () => {
     assert.ok(oldest);
     assert.equal(oldest.input.length, 4);
   });
+
+  it('reconciles resident nodes and pinned chains when compaction or expiry drops records', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    const store = new RespStore();
+    store.enablePersistence({ filePath: file });
+
+    // Barrier chain: pre-barrier nodes b1, b2 are pinned on buildInput, then
+    // compaction prunes them from disk AND from resident RAM / pin refs.
+    const b1 = node('b1', null, 'pre-1', now - 3000, 'sess_bar');
+    const b2 = node('b2', 'b1', 'pre-2', now - 2000, 'sess_bar');
+    assert.ok(store.append(b1) === undefined);
+    store.append(b2);
+    assert.ok(store.buildInput('b2'));
+
+    const b3 = node('b3', 'b2', 'barrier', now - 1000, 'sess_bar');
+    b3.output = [{ type: 'compaction', encrypted_content: 'blob' } as RespNode['output'][number]];
+    const b4 = node('b4', 'b3', 'post', now - 500, 'sess_bar');
+    store.append(b3);
+    store.append(b4);
+    await store.flushPersistence();
+    await store.compact();
+
+    assert.equal(store.get('b1'), undefined, 'pruned pre-barrier ancestor is dropped from RAM too');
+    assert.equal(store.get('b2'), undefined);
+    assert.ok(store.buildInput('b4'));
+    assert.equal(store.persistenceStats()?.residentNodes, 2);
+  });
 });

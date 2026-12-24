@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WarnThrottle } from '../observability/warn-throttle.js';
+import { renameWithRetry } from '../utils/atomic-write.js';
 import {
   DEFAULT_RESPONSES_CHAIN_MAX_MEMORY_MB,
   DEFAULT_RESPONSES_CHAIN_MAX_PINNED_CHAINS,
@@ -612,33 +613,81 @@ export class RespStore {
   }
 
   private unpinSession(sessionId: string): void {
-    for (const [tailId, entry] of this.pinnedChains) {
+    for (const [tailId, entry] of [...this.pinnedChains]) {
       if (entry.sessionId === sessionId) this.unpinChain(tailId);
+    }
+  }
+
+  /**
+   * Reconcile in-memory resident nodes, pinned chains and session activity after
+   * expiry or log compaction drops records: evicted sessions release their pin
+   * slots, and unreachable pre-barrier ancestors are trimmed from pinned chains
+   * so long-lived compacted sessions do not accumulate dead ancestors in RAM.
+   */
+  private pruneDroppedNodes(droppedIds: ReadonlySet<string>): void {
+    if (droppedIds.size === 0) return;
+    for (const id of droppedIds) this.deleteResidentNode(id);
+    for (const [tailId, entry] of [...this.pinnedChains]) {
+      if (droppedIds.has(tailId)) {
+        this.unpinChain(tailId);
+        continue;
+      }
+      let removedCount = 0;
+      const surviving: string[] = [];
+      for (const id of entry.ids) {
+        if (droppedIds.has(id)) {
+          removedCount += 1;
+          const refs = (this.pinnedRefs.get(id) ?? 1) - 1;
+          if (refs > 0) this.pinnedRefs.set(id, refs);
+          else this.pinnedRefs.delete(id);
+        } else {
+          surviving.push(id);
+        }
+      }
+      if (removedCount > 0) {
+        this.pinnedTotal = Math.max(0, this.pinnedTotal - removedCount);
+        if (surviving.length === 0) this.pinnedChains.delete(tailId);
+        else entry.ids = surviving;
+      }
+    }
+    if (this.sessionActive.size > 0) {
+      const liveSessions = new Set<string>();
+      for (const node of this.nodes.values()) if (node.sessionId) liveSessions.add(node.sessionId);
+      if (this.persist) {
+        for (const entry of this.persist.index.values()) if (entry.sessionId) liveSessions.add(entry.sessionId);
+        for (const node of this.persist.pending.values()) if (node.sessionId) liveSessions.add(node.sessionId);
+      }
+      for (const sid of [...this.sessionActive.keys()]) {
+        if (!liveSessions.has(sid)) this.sessionActive.delete(sid);
+      }
     }
   }
 
   public purgeExpired(): void {
     const now = Date.now();
-    let removed = false;
-    for (const [id, node] of this.nodes) {
+    const dropped = new Set<string>();
+    for (const [id, node] of [...this.nodes]) {
       if (this.isExpired(node.sessionId, node.createdAt, now)) {
-        this.deleteResidentNode(id);
-        removed = true;
+        dropped.add(id);
       }
     }
     for (const [key, source] of this.compactionOrigins) {
       if (now - source.createdAt > this.retentionMs) this.compactionOrigins.delete(key);
     }
     if (this.persist) {
-      for (const [id, entry] of this.persist.index) {
+      for (const [id, entry] of [...this.persist.index]) {
         if (!this.isExpired(entry.sessionId, entry.createdAt, now)) continue;
         this.persist.index.delete(id);
-        removed = true;
+        dropped.add(id);
       }
-      if (removed) void this.compact();
+      if (dropped.size > 0) void this.compact();
     }
-    for (const [sessionId, active] of this.sessionActive) {
-      if (now - active > this.retentionMs) this.sessionActive.delete(sessionId);
+    this.pruneDroppedNodes(dropped);
+    for (const [sessionId, active] of [...this.sessionActive]) {
+      if (now - active > this.retentionMs) {
+        this.unpinSession(sessionId);
+        this.sessionActive.delete(sessionId);
+      }
     }
   }
 
@@ -1001,14 +1050,26 @@ export class RespStore {
                 await source?.close();
                 await sink.close();
               }
-              // Publish bytes and offsets together. A delete during the write
-              // has already scheduled another pass and must stay invisible.
-              fs.renameSync(tmp, p.filePath);
+              // Publish bytes and offsets together in one synchronous turn using
+              // the house Windows retry policy so concurrent readers never see
+              // new file bytes paired with old offsets.
+              const oldIndex = p.index;
+              renameWithRetry(tmp, p.filePath);
               p.index = index;
               p.fileBytes = written;
               p.appendsSinceCompact = 0;
+              const dropped = new Set<string>();
+              for (const oldId of oldIndex.keys()) {
+                if (!index.has(oldId) && !p.pending.has(oldId)) dropped.add(oldId);
+              }
+              this.pruneDroppedNodes(dropped);
             })
             .catch((err) => {
+              try {
+                fs.unlinkSync(`${p.filePath}.tmp`);
+              } catch {
+                // tmp may not exist or may already have been renamed
+              }
               this.warns.warn('resp-store-compaction-failed',
                 `[resp-store] recovery log compaction failed (${(err as Error).message}) — the old log file stays in effect.`);
             });

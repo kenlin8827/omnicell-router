@@ -88,6 +88,11 @@ export function purgeResponseChainForSession(sessionId: string): number {
   return respStore.deleteBySession(sessionId);
 }
 
+export function clearResponseChains(): void {
+  ensureResponsesStoreConfigured();
+  respStore.clear();
+}
+
 /** Recovery-log view for the admin chain-state endpoint; undefined while memory-only. */
 export function responsesChainStats(): ReturnType<RespStore['persistenceStats']> {
   return respStore.persistenceStats();

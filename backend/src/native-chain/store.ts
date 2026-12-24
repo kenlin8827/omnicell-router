@@ -519,15 +519,6 @@ export class NativeChainStore {
     const cutoff = now - this.ttlMs;
     for (const [key, state] of [...this.sessions]) {
       if (state.updatedAt >= cutoff) continue;
-      if (state.dirty) {
-        // A persist failure must not abort the whole sweep (starving sweepDisk's
-        // TTL/capacity cleanup); fail-open like the rmSync below.
-        try {
-          this.persistSessionState(state);
-        } catch (error) {
-          this.warn('sweep-persist', error);
-        }
-      }
       this.sessions.delete(key);
       this.dirtyStates.delete(state);
       state.dirty = false;
@@ -605,17 +596,37 @@ export class NativeChainStore {
     }
   }
 
+  private expireSessionState(state: SessionState, now: number, bumpRevision: boolean): void {
+    state.scopes.clear();
+    state.persistedScopeIds = undefined;
+    state.persistedUpdatedAt = 0;
+    state.dirty = false;
+    this.dirtyStates.delete(state);
+    state.updatedAt = now;
+    if (bumpRevision) state.revision += 1;
+    try {
+      fs.rmSync(this.sessionDir(state.principalHash, state.sessionHash), { recursive: true, force: true });
+    } catch {
+      // fail-open: sweep will clean leftovers
+    }
+  }
+
   private ensureSession(principalHash: string, sessionId: string): SessionState {
     const safePrincipal = isSafeHashSegment(principalHash) ? principalHash : sha256Hex(`principal:${principalHash}`);
     const sessionHash = sha256Hex(`session:${sessionId}`);
     const key = `${safePrincipal}/${sessionHash}`;
+    const now = this.now();
+    const cutoff = now - this.ttlMs;
     const existing = this.sessions.get(key);
     if (existing) {
+      if (existing.updatedAt < cutoff && (existing.scopes.size > 0 || existing.persistedUpdatedAt > 0)) {
+        // Lazy TTL expiry between hourly sweeps: never resurrect stale snapshots on read.
+        this.expireSessionState(existing, now, true);
+      }
       this.touchSession(existing);
       this.enforceMemoryLimit(key);
       return existing;
     }
-    const now = this.now();
     const state: SessionState = {
       key,
       principalHash: safePrincipal,
@@ -628,6 +639,9 @@ export class NativeChainStore {
       dirty: false,
     };
     this.loadManifest(state);
+    if (state.updatedAt < cutoff && (state.scopes.size > 0 || state.persistedUpdatedAt > 0)) {
+      this.expireSessionState(state, now, false);
+    }
     this.sessions.set(key, state);
     this.enforceMemoryLimit(key);
     return state;

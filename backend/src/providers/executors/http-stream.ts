@@ -186,12 +186,13 @@ export async function postProviderStream(options: {
     proxy: resolveProxyUrl(url, { provider, model: model.id }),
   });
   const controller = new AbortController();
+  const onAbort = (): void => controller.abort();
   // The client's abort cancels the stream the same way a timeout does: closing
   // the upstream connection is the API-level cancel that stops provider-side
   // token generation (the whole point of threading this signal down).
   if (options.signal) {
     if (options.signal.aborted) controller.abort();
-    else options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    else options.signal.addEventListener('abort', onAbort, { once: true });
   }
   let totalTripped = false;
   let idleTripped = false;
@@ -314,6 +315,7 @@ export async function postProviderStream(options: {
   } catch (err) {
     clearTimeout(totalTimer);
     disarmTtft();
+    options.signal?.removeEventListener('abort', onAbort);
     if (ttftTripped) throw new Error(ttftMessage(), { cause: err });
     throw err;
   }
@@ -431,7 +433,9 @@ export async function postProviderStream(options: {
           } catch {
             throw new Error(`Upstream ${provider} answered a non-SSE body that is not valid JSON.`);
           }
-          yield* canonicalResponseToEvents(options.parseBuffered(completion));
+          for (const ev of canonicalResponseToEvents(options.parseBuffered(completion))) {
+            yield sanitizeStreamEvent(ev);
+          }
           finished = true;
           return;
         }
@@ -456,16 +460,30 @@ export async function postProviderStream(options: {
           }
         }
         if (!sawDone) {
-          appendRaw(bytes.decode());
-          for (const frame of parser.finish()) {
-            const stop = yield* decodeFrame(frame.data);
-            if (stop) sawDone = true;
+          const tail = bytes.decode();
+          if (tail) {
+            appendRaw(tail);
+            for (const frame of parser.push(tail)) {
+              const stop = yield* decodeFrame(frame.data);
+              if (stop) {
+                sawDone = true;
+                break;
+              }
+            }
+          }
+          if (!sawDone) {
+            for (const frame of parser.finish()) {
+              const stop = yield* decodeFrame(frame.data);
+              if (stop) sawDone = true;
+            }
           }
         }
         if (!sawDone && !decoder.terminated) {
           throw new Error(`Upstream ${provider} stream ended before completion.`);
         }
-        if (!finished) yield* decoder.finish();
+        if (!finished) {
+          for (const ev of decoder.finish()) yield sanitizeStreamEvent(ev);
+        }
         finished = true;
       } catch (err: any) {
         if (ttftTripped) {
@@ -489,6 +507,7 @@ export async function postProviderStream(options: {
       } finally {
         clearTimeout(totalTimer);
         disarmTtft();
+        options.signal?.removeEventListener('abort', onAbort);
         if (!finished) {
           controller.abort();
         }

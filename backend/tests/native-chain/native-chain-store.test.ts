@@ -652,4 +652,34 @@ describe('native-chain store failure tolerance and housekeeping', () => {
     expect(fs.existsSync(path.join(memRoot, principalHash, sha256Hex('session:heavy-1')))).toBe(false);
     await capStore.close();
   });
+
+  it('lazily expires stale snapshots on read between hourly sweeps instead of resurrecting them', async () => {
+    const root = makeRoot();
+    let now = 10_000;
+    const principalHash = sha256Hex('principal:lazy-ttl');
+    const scope = scopeFor('anthropic-messages');
+    const store = makeStore(root, { now: () => now, ttlMs: 5_000 });
+
+    expect(store.commit({
+      principalHash,
+      sessionId: 'lazy-1',
+      scope,
+      baseRevision: 0,
+      baseNodes: [baseNode(1, 'hi')],
+      responseDraft: responseDraft('ok'),
+    }).committed).toBe(true);
+    await store.flush();
+
+    // Active read before TTL extends lifetime.
+    now = 13_000;
+    expect(store.read({ principalHash, sessionId: 'lazy-1', scopeId: scope.scopeId }).snapshot).not.toBeNull();
+    now = 17_000; // 4s after last read (< 5s TTL), 7s after initial commit
+    expect(store.read({ principalHash, sessionId: 'lazy-1', scopeId: scope.scopeId }).snapshot).not.toBeNull();
+
+    // Past TTL without running sweep(): read must treat it as expired, never resurrect it.
+    now = 25_000;
+    const expiredRead = store.read({ principalHash, sessionId: 'lazy-1', scopeId: scope.scopeId });
+    expect(expiredRead.snapshot).toBeNull();
+    await store.close();
+  });
 });

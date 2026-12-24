@@ -28,7 +28,7 @@ import { applyConfig as applyDecisionCaptureConfig, archiveDataset, datasetStats
 import { applyRouteEntriesConfig, getRouteEntryStore, routeEntriesGate } from '../router/route-entries.js';
 import { applyDirectivesConfig } from '../pipeline/directive-gate.js';
 import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
-import { flushResponsesRecoveryLog, responsesChainStats } from '../surfaces/responses.js';
+import { clearResponseChains, flushResponsesRecoveryLog, responsesChainStats } from '../surfaces/responses.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
@@ -7625,6 +7625,7 @@ export function registerConsoleRoutes(
     const sessionMgr = orchestrator.getSessionManager();
     const sessionsCleared = sessionMgr?.getAllSessions().length ?? 0;
     sessionMgr?.clear();
+    clearResponseChains();
     orchestrator.getNativeChainStore().clear();
     const { traces } = orchestrator.getTraceTracker().clearAll();
     return {
