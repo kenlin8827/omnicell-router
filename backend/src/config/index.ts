@@ -1997,6 +1997,8 @@ function syncRuntimeAuthView(fresh: RouterConfig): void {
     // EVERY upstream dial, so a save that skipped this line would keep shaping
     // headers with the boot rules until the next restart.
     live.clientIdentity = fresh.clientIdentity;
+    live.responsesChain = fresh.responsesChain;
+    live.nativeChain = fresh.nativeChain;
   }
   // Anonymous GitHub mirrors are read per call through the module snapshot, so
   // a save (visual or raw) must refresh it with the other hot knobs.
@@ -2100,6 +2102,12 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // as a table rather than passthrough). Mirrors the load-path
     // `sanitizeCombos` (per member) and drops any stale combo-level table.
     merged.combos = sanitizeCombos(merged.combos);
+    if (bodyRest.responsesChain !== undefined) {
+      merged.responsesChain = resolveResponsesChainConfig(merged);
+    }
+    if (bodyRest.nativeChain !== undefined) {
+      merged.nativeChain = resolveNativeChainConfig(merged);
+    }
     // One-step undo for EVERY save, not just the raw-page editor: a sanitizer
     // regression once dropped a whole section and the console save persisted
     // the loss with no previous file to restore. Best effort — an absent file

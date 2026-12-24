@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ModelRegistration } from '../../src/config/types.js';
+import http from 'node:http';
+import { gzipSync } from 'node:zlib';
+import type { ModelRegistration, ProviderConfig } from '../../src/config/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../src/ir/types.js';
 import type { ExecutionResult } from '../../src/types/router.js';
 import type { ChatSurface, TransportContext } from '../../src/surfaces/types.js';
@@ -24,6 +26,14 @@ import { responsesSurface, __resetResponsesSurfaceForTests } from '../../src/sur
 import { anthropicSurface } from '../../src/surfaces/anthropic.js';
 import { geminiSurface } from '../../src/surfaces/gemini.js';
 import { runChatSurface } from '../../src/surfaces/chat-pipeline.js';
+import { stripResponsesControlsForNonResponses } from '../../src/ir/responses-controls.js';
+import { OpenAIChatProvider } from '../../src/providers/executors/openai-chat.js';
+import { OpenAIResponsesProvider } from '../../src/providers/executors/openai-responses.js';
+import { AnthropicMessagesProvider } from '../../src/providers/executors/anthropic-messages.js';
+import { GoogleGeminiProvider } from '../../src/providers/executors/google-gemini.js';
+import { postProviderStream } from '../../src/providers/executors/http-stream.js';
+import { postProviderJson } from '../../src/providers/executors/http-json.js';
+import { UpstreamEventContext } from '../../src/observability/upstream-events.js';
 
 type Northbound = 'chat' | 'responses' | 'anthropic' | 'gemini';
 type Southbound = 'chat' | 'responses' | 'anthropic' | 'google';
@@ -1244,6 +1254,385 @@ describe('Round 1 adversarial red-team regression suite', () => {
           assert.ok((out as any).max_tokens > (out as any).thinking.budget_tokens, `${inName}->anthropic: max_tokens must exceed thinking budget`);
         }
       }
+    }
+  });
+});
+
+describe('real-HTTP transport 4x4 matrix & stream hardening', () => {
+  it('survives 7-byte UTF-8 splitting, gzip, JSON fallback, truncation, EOF tail flush, signal cleanup, and redaction', async () => {
+    const expectedText = '你好世界🚀测试跨协议流式UTF8分片！';
+    const expectedReasoning = '思考过程🧠第一步：检查参数';
+    const expectedTool = 'lookup_weather';
+    const expectedArgs = '{"city":"北京"}';
+
+    const chatSse = [
+      { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1700000000, model: 'm-chat', choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: expectedReasoning }, finish_reason: null }] },
+      { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1700000000, model: 'm-chat', choices: [{ index: 0, delta: { content: '你好世界🚀' }, finish_reason: null }] },
+      { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1700000000, model: 'm-chat', choices: [{ index: 0, delta: { content: '测试跨协议流式UTF8分片！' }, finish_reason: null }] },
+      { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1700000000, model: 'm-chat', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: expectedTool, arguments: expectedArgs } }] }, finish_reason: 'tool_calls' }] },
+      { id: 'chatcmpl-1', object: 'chat.completion.chunk', created: 1700000000, model: 'm-chat', choices: [], usage: { prompt_tokens: 15, completion_tokens: 25, total_tokens: 40, prompt_tokens_details: { cached_tokens: 5 } } },
+    ].map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') + 'data: [DONE]\n\n';
+
+    const chatJson = {
+      id: 'chatcmpl-json', object: 'chat.completion', created: 1700000000, model: 'm-chat',
+      choices: [{ index: 0, message: { role: 'assistant', reasoning_content: expectedReasoning, content: expectedText, tool_calls: [{ id: 'call_1', type: 'function', function: { name: expectedTool, arguments: expectedArgs } }] }, finish_reason: 'tool_calls' }],
+      usage: { prompt_tokens: 15, completion_tokens: 25, total_tokens: 40, prompt_tokens_details: { cached_tokens: 5 } },
+    };
+
+    const responsesSse = [
+      { type: 'response.created', response: { id: 'resp_1', model: 'm-resp', status: 'in_progress' } },
+      { type: 'response.output_item.added', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } },
+      { type: 'response.content_part.added', item_id: 'rs_1', output_index: 0, content_index: 0, part: { type: 'reasoning_text', text: '' } },
+      { type: 'response.reasoning_text.delta', item_id: 'rs_1', output_index: 0, content_index: 0, delta: expectedReasoning },
+      { type: 'response.output_item.done', output_index: 0, item: { id: 'rs_1', type: 'reasoning', content: [{ type: 'reasoning_text', text: expectedReasoning }], summary: [] } },
+      { type: 'response.output_item.added', output_index: 1, item: { id: 'msg_1', type: 'message', role: 'assistant', content: [] } },
+      { type: 'response.content_part.added', item_id: 'msg_1', output_index: 1, content_index: 0, part: { type: 'output_text', text: '' } },
+      { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 1, content_index: 0, delta: expectedText },
+      { type: 'response.output_item.done', output_index: 1, item: { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expectedText }] } },
+      { type: 'response.output_item.added', output_index: 2, item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: expectedTool, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', item_id: 'fc_1', output_index: 2, delta: expectedArgs },
+      { type: 'response.output_item.done', output_index: 2, item: { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: expectedTool, arguments: expectedArgs } },
+      { type: 'response.completed', response: { id: 'resp_1', model: 'm-resp', status: 'completed', usage: { input_tokens: 15, output_tokens: 25, total_tokens: 40, input_tokens_details: { cached_tokens: 5 } } } },
+    ].map((f) => `event: ${f.type}\ndata: ${JSON.stringify(f)}\n\n`).join('');
+
+    const responsesJson = {
+      id: 'resp_json', object: 'response', status: 'completed', model: 'm-resp',
+      output: [
+        { id: 'rs_1', type: 'reasoning', content: [{ type: 'reasoning_text', text: expectedReasoning }], summary: [] },
+        { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expectedText }] },
+        { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: expectedTool, arguments: expectedArgs },
+      ],
+      usage: { input_tokens: 15, output_tokens: 25, total_tokens: 40, input_tokens_details: { cached_tokens: 5 } },
+    };
+
+    const anthropicSse = [
+      { type: 'message_start', message: { id: 'msg_a1', type: 'message', role: 'assistant', model: 'm-anth', content: [], usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 0 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: expectedReasoning } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_anth_123' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: expectedText } },
+      { type: 'content_block_stop', index: 1 },
+      { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'call_1', name: expectedTool, input: {} } },
+      { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: expectedArgs } },
+      { type: 'content_block_stop', index: 2 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 25 } },
+      { type: 'message_stop' },
+    ].map((f) => `event: ${f.type}\ndata: ${JSON.stringify(f)}\n\n`).join('');
+
+    const anthropicJson = {
+      id: 'msg_ajson', type: 'message', role: 'assistant', model: 'm-anth',
+      content: [
+        { type: 'thinking', thinking: expectedReasoning, signature: 'sig_anth_123' },
+        { type: 'text', text: expectedText },
+        { type: 'tool_use', id: 'call_1', name: expectedTool, input: JSON.parse(expectedArgs) },
+      ],
+      stop_reason: 'tool_use',
+      usage: { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 25 },
+    };
+
+    const geminiSse = [
+      { responseId: 'gem_1', modelVersion: 'm-gem', candidates: [{ index: 0, content: { role: 'model', parts: [{ thought: true, text: expectedReasoning, thoughtSignature: 'sig_gem_abc' }] } }] },
+      { responseId: 'gem_1', modelVersion: 'm-gem', candidates: [{ index: 0, content: { role: 'model', parts: [{ text: expectedText }] } }] },
+      { responseId: 'gem_1', modelVersion: 'm-gem', candidates: [{ index: 0, content: { role: 'model', parts: [{ functionCall: { id: 'call_1', name: expectedTool, args: JSON.parse(expectedArgs) } }] }, finishReason: 'STOP' }] },
+      { responseId: 'gem_1', modelVersion: 'm-gem', candidates: [{ index: 0, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 25, totalTokenCount: 40, cachedContentTokenCount: 5 } },
+    ].map((f) => `data: ${JSON.stringify(f)}\n\n`).join('');
+
+    const geminiJson = {
+      responseId: 'gem_json', modelVersion: 'm-gem',
+      candidates: [{ index: 0, content: { role: 'model', parts: [{ thought: true, text: expectedReasoning, thoughtSignature: 'sig_gem_abc' }, { text: expectedText }, { functionCall: { id: 'call_1', name: expectedTool, args: JSON.parse(expectedArgs) } }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 15, candidatesTokenCount: 25, totalTokenCount: 40, cachedContentTokenCount: 5 },
+    };
+
+    let mode: 'split7' | 'gzip' | 'json-fallback' | 'truncated' = 'split7';
+
+    const writeChunked = (res: http.ServerResponse, buf: Buffer, step: number): void => {
+      for (let i = 0; i < buf.length; i += step) {
+        res.write(buf.subarray(i, Math.min(i + step, buf.length)));
+      }
+      res.end();
+    };
+
+    const server = http.createServer((req, res) => {
+      const path = (req.url ?? '/').split('?')[0];
+      req.resume();
+      req.on('end', () => {
+        if (path === '/eof-incomplete-utf8') {
+          const head = Buffer.from(
+            'data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n: tail ',
+            'utf8',
+          );
+          const buf = Buffer.concat([head, Buffer.from([0xe4])]);
+          res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+          writeChunked(res, buf, 11);
+          return;
+        }
+        if (path === '/json-ok') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (path === '/json-401') {
+          res.writeHead(401, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unauthorized' }));
+          return;
+        }
+
+        let sse = '';
+        let jsonBody: unknown = null;
+        if (path.includes('/chat/completions')) {
+          sse = chatSse;
+          jsonBody = chatJson;
+        } else if (path.includes('/responses')) {
+          sse = responsesSse;
+          jsonBody = responsesJson;
+        } else if (path.includes('/messages')) {
+          sse = anthropicSse;
+          jsonBody = anthropicJson;
+        } else if (path.includes(':streamGenerateContent') || path.includes(':generateContent')) {
+          sse = geminiSse;
+          jsonBody = geminiJson;
+        } else {
+          res.writeHead(404);
+          res.end('not found');
+          return;
+        }
+
+        if (mode === 'json-fallback') {
+          res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(jsonBody));
+          return;
+        }
+        if (mode === 'gzip') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' });
+          res.end(gzipSync(Buffer.from(sse, 'utf8')));
+          return;
+        }
+        if (mode === 'truncated') {
+          const cut = sse.slice(0, Math.floor(sse.length * 0.45));
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          writeChunked(res, Buffer.from(cut, 'utf8'), 11);
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+        writeChunked(res, Buffer.from(sse, 'utf8'), 7);
+      });
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const mkCfg = (name: string): ProviderConfig => ({
+        name,
+        baseUrl,
+        apiKey: 'sk-test-secret-key',
+        timeoutMs: 10000,
+        streamTimeoutMs: 10000,
+        streamIdleTimeoutMs: 5000,
+      } as unknown as ProviderConfig);
+
+      const mkModel = (id: string, provider: string, wire: string): ModelRegistration => ({
+        id,
+        upstreamModel: id,
+        provider,
+        protocols: [wire],
+        wire,
+      } as unknown as ModelRegistration);
+
+      const providers = {
+        chat: { inst: new OpenAIChatProvider(mkCfg('openai')), model: mkModel('m-chat', 'openai', 'openai-chat') },
+        responses: { inst: new OpenAIResponsesProvider(mkCfg('openai')), model: mkModel('m-resp', 'openai', 'openai-responses') },
+        anthropic: { inst: new AnthropicMessagesProvider(mkCfg('anthropic')), model: mkModel('m-anth', 'anthropic', 'anthropic-messages') },
+        gemini: { inst: new GoogleGeminiProvider(mkCfg('google')), model: mkModel('m-gem', 'google', 'google-gemini') },
+      } as const;
+
+      const surfaceInputs = {
+        chat: {
+          surface: chatSurface,
+          body: {
+            model: 'auto', stream: true, stream_options: { include_usage: true },
+            messages: [{ role: 'system', content: 'Be helpful.' }, { role: 'user', content: 'Weather?' }],
+            tools: [{ type: 'function', function: { name: expectedTool, description: 'Lookup', parameters: { type: 'object', properties: { city: { type: 'string' } } } } }],
+          },
+        },
+        responses: {
+          surface: responsesSurface,
+          body: {
+            model: 'auto', stream: true, store: false, instructions: 'Be helpful.',
+            input: [{ role: 'user', content: 'Weather?' }],
+            tools: [{ type: 'function', name: expectedTool, description: 'Lookup', parameters: { type: 'object', properties: { city: { type: 'string' } } } }],
+          },
+        },
+        anthropic: {
+          surface: anthropicSurface,
+          body: {
+            model: 'auto', max_tokens: 1024, stream: true, system: 'Be helpful.',
+            messages: [{ role: 'user', content: 'Weather?' }],
+            tools: [{ name: expectedTool, description: 'Lookup', input_schema: { type: 'object', properties: { city: { type: 'string' } } } }],
+          },
+        },
+        gemini: {
+          surface: geminiSurface,
+          body: {
+            systemInstruction: { parts: [{ text: 'Be helpful.' }] },
+            contents: [{ role: 'user', parts: [{ text: 'Weather?' }] }],
+            tools: [{ functionDeclarations: [{ name: expectedTool, description: 'Lookup', parameters: { type: 'object', properties: { city: { type: 'string' } } } }] }],
+          },
+          pathCtx: { path: '/v1beta/models/auto:streamGenerateContent', query: 'alt=sse' },
+        },
+      } as const;
+
+      for (const m of ['split7', 'gzip', 'json-fallback', 'truncated'] as const) {
+        mode = m;
+        for (const [inName, inCfg] of Object.entries(surfaceInputs)) {
+          for (const [upName, upCfg] of Object.entries(providers)) {
+            const parsed = inCfg.surface.parse(inCfg.body, (inCfg as any).pathCtx);
+            assert.ok(parsed.request, `[${m}] ${inName}->${upName}: parse failed: ${parsed.error}`);
+            const effectiveReq = upName === 'responses'
+              ? parsed.request
+              : stripResponsesControlsForNonResponses(parsed.request);
+
+            if (m === 'truncated') {
+              await assert.rejects(async () => {
+                const stream = await upCfg.inst.createStream(effectiveReq, upCfg.model);
+                for await (const _ of stream) { /* consume */ }
+              }, /ended before completion|malformed JSON/, `[truncated] ${inName}->${upName} must reject abrupt EOF`);
+              continue;
+            }
+
+            const stream = await upCfg.inst.createStream(effectiveReq, upCfg.model);
+            const ctx = { model: upCfg.model.id, includeUsage: true, state: parsed.state };
+            const acc = createEventAccumulator();
+            let wireOut = '';
+            let committed = false;
+            for await (const ev of stream) {
+              acc.push(ev);
+              const chunk = inCfg.surface.encodeChunk?.(ev, ctx);
+              if (chunk) {
+                if (!committed) {
+                  committed = true;
+                  for (const startFrame of inCfg.surface.streamStart?.(parsed.state, ctx) ?? []) {
+                    wireOut += startFrame;
+                  }
+                }
+                wireOut += chunk;
+              }
+            }
+            const finalResp = acc.finish();
+            const execResult = { response: finalResp, model: upCfg.model, provider: upCfg.inst.name } as unknown as ExecutionResult;
+            if (!committed) {
+              for (const startFrame of inCfg.surface.streamStart?.(parsed.state, ctx) ?? []) {
+                wireOut += startFrame;
+              }
+            }
+            for (const endFrame of inCfg.surface.streamEnd?.(execResult, parsed.state, ctx) ?? []) {
+              wireOut += endFrame;
+            }
+            assert.ok(wireOut.includes('你好世界🚀'), `[${m}] ${inName}->${upName}: missing UTF-8 text/emoji`);
+            assert.ok(wireOut.includes(expectedTool) && wireOut.includes('北京'), `[${m}] ${inName}->${upName}: missing tool call`);
+            assert.ok(wireOut.includes('思考过程') && wireOut.includes('🧠'), `[${m}] ${inName}->${upName}: missing reasoning`);
+          }
+        }
+      }
+
+      // Incomplete UTF-8 lead byte at EOF must flush U+FFFD into raw capture cleanly
+      const capturedBodies: string[] = [];
+      const uCtx = new UpstreamEventContext({
+        sessionId: 'sess-eof-tail',
+        requestId: 'req-eof-tail',
+        model: 'm-chat',
+        recorder: {
+          isEnabled: () => true,
+          recordEvent(e: any) {
+            const b = e?.wire?.responseBody;
+            if (typeof b === 'string' && b.length > 0) capturedBodies.push(b);
+          },
+        } as any,
+      });
+      const tailStream = await postProviderStream({
+        url: `${baseUrl}/eof-incomplete-utf8`,
+        headers: { 'content-type': 'application/json' },
+        payload: {},
+        model: providers.chat.model,
+        provider: 'openai',
+        label: 'eof-incomplete-utf8',
+        timeoutMs: 5000,
+        idleTimeoutMs: 5000,
+        upstreamEventContext: uCtx,
+        createDecoder: () => {
+          let terminated = false;
+          return {
+            get terminated() { return terminated; },
+            push(p: any): StreamEvent[] {
+              terminated = true;
+              return [{ type: 'response.output_text.delta', itemId: 'm1', outputIndex: 0, contentIndex: 0, delta: p?.choices?.[0]?.delta?.content ?? '' }];
+            },
+            finish(): StreamEvent[] {
+              return [{ type: 'response.completed', response: { id: 'c1', model: 'm', status: 'completed', output: [] } }];
+            },
+          };
+        },
+        parseBuffered: () => { throw new Error('unexpected buffered'); },
+      });
+      for await (const _ of tailStream) { /* drain */ }
+      assert.ok(capturedBodies.some((b) => b.includes('\uFFFD')), 'raw capture must include bytes.decode() EOF tail');
+
+      // AbortSignal listener cleanup across repeated JSON & stream calls (success + 401 failure)
+      const ac = new AbortController();
+      let activeAbortListeners = 0;
+      const origAdd = ac.signal.addEventListener.bind(ac.signal);
+      const origRem = ac.signal.removeEventListener.bind(ac.signal);
+      ac.signal.addEventListener = ((type: any, fn: any, opts: any) => {
+        if (type === 'abort') activeAbortListeners++;
+        return origAdd(type, fn, opts);
+      }) as any;
+      ac.signal.removeEventListener = ((type: any, fn: any, opts: any) => {
+        if (type === 'abort') activeAbortListeners--;
+        return origRem(type, fn, opts);
+      }) as any;
+
+      for (let i = 0; i < 3; i++) {
+        await postProviderJson({ url: `${baseUrl}/json-ok`, headers: {}, payload: {}, model: providers.chat.model, provider: 'openai', label: 'ok', timeoutMs: 5000, signal: ac.signal });
+        await postProviderJson({ url: `${baseUrl}/json-401`, headers: {}, payload: {}, model: providers.chat.model, provider: 'openai', label: 'err', timeoutMs: 5000, signal: ac.signal }).catch(() => {});
+        mode = 'split7';
+        const s = await providers.chat.inst.createStream({ model: 'm-chat', input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }] }, providers.chat.model, undefined, undefined, undefined, ac.signal);
+        for await (const _ of s) { /* drain */ }
+        await postProviderStream({
+          url: `${baseUrl}/json-401`, headers: {}, payload: {}, model: providers.chat.model, provider: 'openai', label: 'err-s', timeoutMs: 5000, idleTimeoutMs: 5000, signal: ac.signal,
+          createDecoder: () => ({ terminated: true, push: () => [], finish: () => [] }),
+          parseBuffered: () => ({ id: 'x', model: 'm', status: 'completed', output: [] }),
+        }).catch(() => {});
+      }
+      assert.equal(activeAbortListeners, 0, 'abort listeners must be removed after every JSON/stream call');
+
+      // Secret redaction on non-SSE fallback error events
+      const secret = 'sk-super-secret-token-xyz987';
+      const redactedStream = await postProviderStream({
+        url: `${baseUrl}/json-ok`,
+        headers: { authorization: `Bearer ${secret}` },
+        payload: {},
+        model: providers.chat.model,
+        provider: 'openai',
+        label: 'fallback-redact',
+        timeoutMs: 5000,
+        idleTimeoutMs: 5000,
+        createDecoder: () => ({ terminated: true, push: () => [], finish: () => [] }),
+        parseBuffered: () => ({ id: 'fail-1', model: 'm', status: 'failed', error: { message: `Upstream rejected ${secret}` }, output: [] }),
+      });
+      let sawFailed = false;
+      for await (const ev of redactedStream) {
+        if (ev.type === 'response.failed') {
+          sawFailed = true;
+          assert.equal((ev.error?.message ?? '').includes(secret), false, 'secret must be redacted from fallback response.failed');
+        }
+      }
+      assert.ok(sawFailed, 'expected response.failed event on fallback path');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

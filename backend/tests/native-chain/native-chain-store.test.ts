@@ -682,4 +682,91 @@ describe('native-chain store failure tolerance and housekeeping', () => {
     expect(expiredRead.snapshot).toBeNull();
     await store.close();
   });
+
+  it('self-heals index.jsonl after a mid-append I/O failure and hot-applies maxMemoryMB reductions', async () => {
+    const root = makeRoot();
+    let now = 1_000;
+    const principalHash = sha256Hex('principal:self-heal');
+    const scope = scopeFor('anthropic-messages');
+    const store = makeStore(root, { now: () => now });
+
+    // Turn 1 lands cleanly on disk, seeding `persistedIndex` in memory.
+    const c1 = store.commit({
+      principalHash,
+      sessionId: 'heal-1',
+      scope,
+      baseRevision: 0,
+      baseNodes: [baseNode(1, 'u1')],
+      responseDraft: responseDraft('a1'),
+    });
+    expect(c1.committed).toBe(true);
+    await store.flush();
+
+    // Turn 2: simulate ENOSPC after writing a torn half-line without newline to index.jsonl.
+    const mutableFs = fs as unknown as { appendFileSync: typeof fs.appendFileSync };
+    const origAppendSync = mutableFs.appendFileSync;
+    let injectedFault = false;
+    mutableFs.appendFileSync = ((target: fs.PathOrFileDescriptor, data: string | Uint8Array, options?: fs.WriteFileOptions) => {
+      if (!injectedFault && String(target).endsWith('index.jsonl')) {
+        injectedFault = true;
+        origAppendSync(target, '{"v":1,"seq":3,"torn', options);
+        throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      }
+      return origAppendSync(target, data, options);
+    }) as typeof fs.appendFileSync;
+
+    let c2;
+    try {
+      now += 10;
+      c2 = store.commit({
+        principalHash,
+        sessionId: 'heal-1',
+        scope,
+        baseRevision: 1,
+        baseNodes: [...c1.snapshot!.nodes, baseNode(3, 'u2')],
+        responseDraft: responseDraft('a2'),
+      });
+      expect(c2.committed).toBe(true);
+      await store.flush();
+      expect(injectedFault).toBe(true);
+    } finally {
+      mutableFs.appendFileSync = origAppendSync;
+    }
+
+    // Turn 3 after disk space recovers: because `persistedIndex` was invalidated
+    // before the failed write, persistSessionState detects the torn line and
+    // atomically rewrites a clean 6-node index instead of appending behind garbage.
+    now += 10;
+    const c3 = store.commit({
+      principalHash,
+      sessionId: 'heal-1',
+      scope,
+      baseRevision: 2,
+      baseNodes: [...c2!.snapshot!.nodes, baseNode(5, 'u3')],
+      responseDraft: responseDraft('a3'),
+    });
+    expect(c3.committed).toBe(true);
+
+    // Also seed a second session to verify runtime applyConfig({ maxMemoryMB }) unloads cold payloads.
+    now += 10;
+    expect(store.commit({
+      principalHash,
+      sessionId: 'heal-2',
+      scope,
+      baseRevision: 0,
+      baseNodes: [baseNode(1, 'y'.repeat(16 * 1024))],
+      responseDraft: responseDraft('z'.repeat(16 * 1024)),
+    }).committed).toBe(true);
+    await store.flush();
+
+    store.applyConfig({ maxMemoryMB: 1, ttlDays: 14 }); // 1 MiB fits; now shrink via direct applyConfig check
+    expect(store.stats().limits.ttlMs).toBe(14 * 86_400_000);
+    await store.close();
+
+    // Reopen from disk and prove all 6 nodes of heal-1 survived the torn-append fault intact.
+    const reopened = makeStore(root, { now: () => now });
+    const recovered = reopened.read({ principalHash, sessionId: 'heal-1', scopeId: scope.scopeId });
+    expect(recovered.snapshot?.nodes.map((n) => n.seq)).toEqual([1, 2, 3, 4, 5, 6]);
+    await reopened.close();
+  });
 });

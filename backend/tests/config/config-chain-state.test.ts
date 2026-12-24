@@ -17,7 +17,9 @@ import {
   DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB,
   DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS,
 } from '../../src/config/defaults.js';
-import { loadConfig } from '../../src/config/index.js';
+import { getConfigPath, loadConfig, saveConfig } from '../../src/config/index.js';
+import { createServer } from '../../src/server.js';
+import { responsesSurface } from '../../src/surfaces/responses.js';
 import { migrateConfig, SCHEMA_VERSION, toDiskConfig, toRuntimeConfig } from '../../src/config/schema.js';
 import { NATIVE_CHAIN_DEFAULTS, NativeChainStore } from '../../src/native-chain/store.js';
 import { RespStore } from '../../src/session/resp-store.js';
@@ -175,5 +177,73 @@ describe('ops.responsesChain and ops.nativeChain config (schemaVersion 21)', () 
     expect((r.disk as Record<string, unknown>).client).toEqual({ port: 4000 });
     expect((r.disk.ops as Record<string, unknown>).sessionSnapshots).toEqual({ enabled: true, maxTotalMB: 1024 });
     expect(migrateConfig(r.disk as unknown as Record<string, unknown>).disk).toEqual(r.disk);
+  });
+
+  it('sanitizes negative values at the saveConfig write boundary and hot-applies budgets + clear cascade over HTTP', async () => {
+    // 1) Write-boundary sanitization: negative/zero inputs are clamped before hitting config.yaml.
+    const cfgFile = getConfigPath();
+    fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+    fs.writeFileSync(cfgFile, currentYaml('client:\n  port: 3999\n'), 'utf8');
+    expect(saveConfig({
+      responsesChain: { retentionDays: -3, maxTotalMB: 0, maxMemoryMB: -10, maxPinnedChains: 0 },
+      nativeChain: { ttlDays: 0, maxTotalMB: -1, maxMemoryMB: 0, memorySessions: -5, maxDiskSessions: 0, maxSessionMB: -2, maxScopeMB: 0, maxScopeNodes: -8 },
+    }).success).toBe(true);
+    const reloaded = loadConfig(cfgFile);
+    expect(reloaded.responsesChain).toEqual({ retentionDays: 1, maxTotalMB: 1, maxMemoryMB: 1, maxPinnedChains: 1 });
+    expect(reloaded.nativeChain).toEqual({
+      ttlDays: 1, maxTotalMB: 1, maxMemoryMB: 1, memorySessions: 1,
+      maxDiskSessions: 1, maxSessionMB: 1, maxScopeMB: 1, maxScopeNodes: 1,
+    });
+
+    // 2) End-to-end admin hot-apply + clear cascade on a live server instance.
+    const bootCfg = loadConfig(cfgFile);
+    bootCfg.webAuth = { enabled: false };
+    const { app } = createServer(bootCfg, true);
+    await app.ready();
+    try {
+      const saveRes = await app.inject({
+        method: 'POST',
+        url: '/api/admin/config',
+        payload: {
+          responsesChain: { retentionDays: 9, maxTotalMB: 3072, maxMemoryMB: 192, maxPinnedChains: 128 },
+          nativeChain: { ttlDays: 10, maxTotalMB: 2048, maxMemoryMB: 384, memorySessions: 300, maxDiskSessions: 2500, maxSessionMB: 48, maxScopeMB: 24, maxScopeNodes: 1500 },
+        },
+      });
+      expect(saveRes.statusCode).toBe(200);
+
+      const stateRes = await app.inject({ method: 'GET', url: '/api/admin/chain-state' });
+      expect(stateRes.statusCode).toBe(200);
+      const stateBody = stateRes.json();
+      expect(stateBody.responsesChain.maxTotalBytes).toBe(3072 * 1024 * 1024);
+      expect(stateBody.responsesChain.maxMemoryBytes).toBe(192 * 1024 * 1024);
+      expect(stateBody.responsesChain.maxPinnedChains).toBe(128);
+      expect(stateBody.nativeChain.limits).toMatchObject({
+        ttlMs: 10 * 86_400_000,
+        maxTotalBytes: 2048 * 1024 * 1024,
+        maxMemoryBytes: 384 * 1024 * 1024,
+        memorySessions: 300,
+        maxDiskSessions: 2500,
+        maxSessionBytes: 48 * 1024 * 1024,
+        maxScopeBytes: 24 * 1024 * 1024,
+        maxScopeNodes: 1500,
+      });
+
+      // Seed a Responses node, then verify POST /api/admin/sessions/clear wipes RespStore too.
+      const parsed = responsesSurface.parse({ model: 'auto', input: 'seed-before-clear' });
+      expect(parsed.error).toBeUndefined();
+      const respId = (parsed.state as { respId: string }).respId;
+      responsesSurface.afterResult!({
+        response: { id: 'u1', createdAt: 1, model: 'm', status: 'completed', reason: 'stop', output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }], usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+        tierUsed: 'lite', modelUsed: 'm', fallbackOccurred: false, latencyMs: 1, sessionId: 'sess-clear-e2e', requestId: 'req-1',
+      }, parsed.state);
+
+      expect(responsesSurface.parse({ model: 'auto', input: 'cont', previous_response_id: respId }).error).toBeUndefined();
+      const clearRes = await app.inject({ method: 'POST', url: '/api/admin/sessions/clear' });
+      expect(clearRes.statusCode).toBe(200);
+      const afterClear = responsesSurface.parse({ model: 'auto', input: 'cont', previous_response_id: respId });
+      expect(afterClear.error).toContain('Unknown previous_response_id');
+    } finally {
+      await app.close();
+    }
   });
 });

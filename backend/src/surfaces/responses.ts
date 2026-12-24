@@ -15,6 +15,7 @@ import { stripForeignSignatureEvent, stripForeignSignatureResponse } from '../ir
 import { IrUnsupportedError } from '../ir/errors.js';
 import { getEnvPaths } from '../config/env.js';
 import { loadConfig } from '../config/index.js';
+import type { ResponsesChainConfig } from '../config/types.js';
 import { RespStore, compactionFingerprint, isCompactionBarrier, isCompactionTrigger, newResponseId, truncateAtMostRecentBarrier, type RespNode } from '../session/resp-store.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, ChatChunkContext, SurfaceParseResult } from './types.js';
@@ -93,8 +94,15 @@ export function clearResponseChains(): void {
   respStore.clear();
 }
 
+/** Hot-apply `ops.responsesChain` changes after a config save. */
+export function applyResponsesChainConfig(cfg?: ResponsesChainConfig): void {
+  ensureResponsesStoreConfigured();
+  respStore.applyConfig(cfg);
+}
+
 /** Recovery-log view for the admin chain-state endpoint; undefined while memory-only. */
 export function responsesChainStats(): ReturnType<RespStore['persistenceStats']> {
+  ensureResponsesStoreConfigured();
   return respStore.persistenceStats();
 }
 
@@ -433,7 +441,7 @@ export const responsesCompactSurface: ChatSurface = {
       return fingerprint ? [fingerprint] : [];
     });
     if (compactionKeys.length) respStore.append({
-      v: 3, id: newResponseId(), parent: null, sessionId: '', model: result.modelUsed,
+      v: 3, id: newResponseId(), parent: null, sessionId: result.sessionId || '', model: result.modelUsed,
       input: [], output: [], createdAt: Date.now(), compactionKeys, compactionOrigin: result.responsesCompactionOrigin,
     });
   },

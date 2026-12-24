@@ -28,7 +28,7 @@ import { applyConfig as applyDecisionCaptureConfig, archiveDataset, datasetStats
 import { applyRouteEntriesConfig, getRouteEntryStore, routeEntriesGate } from '../router/route-entries.js';
 import { applyDirectivesConfig } from '../pipeline/directive-gate.js';
 import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
-import { clearResponseChains, flushResponsesRecoveryLog, responsesChainStats } from '../surfaces/responses.js';
+import { applyResponsesChainConfig, clearResponseChains, flushResponsesRecoveryLog, responsesChainStats } from '../surfaces/responses.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
@@ -2999,6 +2999,8 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture);
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots);
+    applyResponsesChainConfig(loadConfig().responsesChain);
+    orchestrator.getNativeChainStore().applyConfig(loadConfig().nativeChain);
     applyDecisionCaptureConfig(loadConfig().judge); // judge dataset sampling: single-key gate judge.collectEnabled, hot too
     applyRouteEntriesConfig(loadConfig().routeEntries); // experience-table gate: hot-applies lookup/writes
     applyDirectivesConfig(loadConfig().directives); // directive gate: hot-applies the reserved namespace + kill switch
@@ -3041,6 +3043,8 @@ export function registerConsoleRoutes(
     });
     orchestrator.getCaptureRecorder().applyConfig(loadConfig().requestCapture); // hot-apply capture too
     orchestrator.getSnapshotStore().applyConfig(loadConfig().sessionSnapshots); // hot-apply the handoff store too
+    applyResponsesChainConfig(loadConfig().responsesChain); // hot-apply Responses chain budgets too
+    orchestrator.getNativeChainStore().applyConfig(loadConfig().nativeChain); // hot-apply native-chain budgets too
     applyDecisionCaptureConfig(loadConfig().judge); // hot-apply the judge dataset-sampling gate too (judge.collectEnabled)
     applyRouteEntriesConfig(loadConfig().routeEntries); // hot-apply the experience-table gate too
     applyDirectivesConfig(loadConfig().directives); // hot-apply the directive namespace too
@@ -7149,7 +7153,20 @@ export function registerConsoleRoutes(
           message: 'Could not spawn a replacement process — gateway keeps running. Restart it manually when convenient.',
         };
       }
-      setTimeout(() => { void flushResponsesRecoveryLog().finally(() => process.exit(0)); }, 500);
+      setTimeout(() => {
+        let guard: ReturnType<typeof setTimeout> | undefined;
+        void Promise.race([
+          Promise.allSettled([
+            flushResponsesRecoveryLog(),
+            orchestrator.getNativeChainStore().close(),
+            orchestrator.getSnapshotStore().flush(),
+          ]),
+          new Promise<void>((resolve) => { guard = setTimeout(resolve, 2_000); }),
+        ]).finally(() => {
+          if (guard) clearTimeout(guard);
+          process.exit(0);
+        });
+      }, 500);
       return { status: 'restarting', message: 'Gateway restart signal acknowledged — the detached supervisor is booting the replacement' };
     } catch (err) {
       // Un-stick the guard: a thrown spawn/config error must not make every

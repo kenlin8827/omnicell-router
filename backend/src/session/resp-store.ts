@@ -9,6 +9,7 @@ import {
   DEFAULT_RESPONSES_CHAIN_MAX_TOTAL_MB,
   DEFAULT_RESPONSES_CHAIN_RETENTION_DAYS,
 } from '../config/defaults.js';
+import type { ResponsesChainConfig } from '../config/types.js';
 import type { CompactionItem, InputItem, OutputItem, ResponsesCompactionOrigin } from '../ir/types.js';
 import type { ChatCompletionResponse, ChatMessage } from '../types/openai.js';
 import { chatRequestToIR, chatResponseToIR } from '../ir/adapters/openai-chat.js';
@@ -697,23 +698,31 @@ export class RespStore {
   }
 
   private evictUnpinned(protectId?: string): void {
-    const cap = this.persist ? HOT_NODES : MAX_NODES;
+    const p = this.persist;
+    const cap = p ? HOT_NODES : MAX_NODES;
     if (this.nodes.size <= cap && this.residentBytes <= this.maxMemoryBytes) return;
+    // In persistent mode, only unload a node from RAM once its record is backed
+    // by `p.index` on disk (unless pure-memory runaway exceeds `MAX_NODES`), so
+    // an in-flight or failed disk write never loses its only live copy.
+    const canUnload = (id: string): boolean =>
+      !p || p.index.has(id) || this.nodes.size > MAX_NODES;
     for (const id of [...this.nodes.keys()]) {
       if (this.nodes.size <= cap && this.residentBytes <= this.maxMemoryBytes) break;
-      if (id === protectId || this.pinnedRefs.has(id)) continue;
+      if (id === protectId || this.pinnedRefs.has(id) || !canUnload(id)) continue;
       this.deleteResidentNode(id);
     }
     // If unpinned eviction alone could not bring resident memory under budget,
-    // LRU-unpin the oldest chains (keeping at least one chain resident).
-    while (this.residentBytes > this.maxMemoryBytes && this.pinnedChains.size > 1) {
-      const oldestTail = this.pinnedChains.keys().next().value;
-      if (oldestTail === undefined) break;
-      const entry = this.pinnedChains.get(oldestTail)!;
-      this.unpinChain(oldestTail);
-      for (const id of entry.ids) {
-        if (id === protectId || this.pinnedRefs.has(id)) continue;
-        this.deleteResidentNode(id);
+    // LRU-unpin the oldest disk-backed chains (keeping at least one chain resident).
+    if (this.residentBytes > this.maxMemoryBytes && this.pinnedChains.size > 1) {
+      for (const oldestTail of [...this.pinnedChains.keys()]) {
+        if (this.residentBytes <= this.maxMemoryBytes || this.pinnedChains.size <= 1) break;
+        const entry = this.pinnedChains.get(oldestTail);
+        if (!entry || entry.ids.some((id) => !canUnload(id))) continue;
+        this.unpinChain(oldestTail);
+        for (const id of entry.ids) {
+          if (id === protectId || this.pinnedRefs.has(id) || !canUnload(id)) continue;
+          this.deleteResidentNode(id);
+        }
       }
     }
   }
@@ -930,6 +939,7 @@ export class RespStore {
       })
       .finally(() => {
         if (p.pending.get(node.id) === node) p.pending.delete(node.id);
+        if (p.index.has(node.id)) this.sweep();
       });
     if (p.appendsSinceCompact >= COMPACT_EVERY_APPENDS && !p.compactPromise) {
       p.appendsSinceCompact = 0;
@@ -1082,6 +1092,33 @@ export class RespStore {
     })();
     p.compactPromise = run;
     await run;
+  }
+
+  /** Hot-apply updated `ops.responsesChain` budgets without restarting. */
+  public applyConfig(cfg?: ResponsesChainConfig): void {
+    if (!cfg) return;
+    if (cfg.retentionDays !== undefined && Number.isFinite(cfg.retentionDays)) {
+      this.retentionMs = Math.max(1, Math.round(cfg.retentionDays)) * 24 * 60 * 60 * 1000;
+    }
+    if (cfg.maxMemoryMB !== undefined && Number.isFinite(cfg.maxMemoryMB)) {
+      this.maxMemoryBytes = Math.max(1, Math.round(cfg.maxMemoryMB)) * 1024 * 1024;
+    }
+    if (cfg.maxPinnedChains !== undefined && Number.isFinite(cfg.maxPinnedChains)) {
+      this.maxPinnedChains = Math.max(1, Math.round(cfg.maxPinnedChains));
+    }
+    while (this.pinnedChains.size > this.maxPinnedChains && this.pinnedChains.size > 1) {
+      const oldestTail = this.pinnedChains.keys().next().value;
+      if (oldestTail === undefined) break;
+      this.unpinChain(oldestTail);
+    }
+    this.sweep();
+    const p = this.persist;
+    if (p && cfg.maxTotalMB !== undefined && Number.isFinite(cfg.maxTotalMB)) {
+      p.maxTotalBytes = Math.max(1, Math.round(cfg.maxTotalMB)) * 1024 * 1024;
+      if (p.fileBytes > p.maxTotalBytes && p.index.size > 1 && !p.compactPromise) {
+        void this.compact();
+      }
+    }
   }
 
   /** Operator-facing view of the recovery log; undefined when running memory-only. */

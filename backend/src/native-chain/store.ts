@@ -12,6 +12,7 @@ import {
   DEFAULT_NATIVE_CHAIN_MEMORY_SESSIONS,
   DEFAULT_NATIVE_CHAIN_TTL_DAYS,
 } from '../config/defaults.js';
+import type { NativeChainConfig } from '../config/types.js';
 import { writeFileAtomic } from '../utils/atomic-write.js';
 import {
   materializeNode,
@@ -167,15 +168,15 @@ function isSafeHashSegment(value: string): boolean {
 export class NativeChainStore {
   private readonly rootDir: string;
   private readonly now: () => number;
-  private readonly ttlMs: number;
-  private readonly maxTotalBytes: number;
-  private readonly maxMemoryBytes: number;
-  private readonly maxDiskSessions: number;
-  private readonly memorySessions: number;
-  private readonly maxSessionBytes: number;
-  private readonly maxScopeBytes: number;
+  private ttlMs: number;
+  private maxTotalBytes: number;
+  private maxMemoryBytes: number;
+  private maxDiskSessions: number;
+  private memorySessions: number;
+  private maxSessionBytes: number;
+  private maxScopeBytes: number;
   private readonly maxNodeBytes: number;
-  private readonly maxScopeNodes: number;
+  private maxScopeNodes: number;
   private readonly sessions = new Map<string, SessionState>();
   private readonly dirtyStates = new Set<SessionState>();
   private nextIncarnation = 1;
@@ -273,6 +274,30 @@ export class NativeChainStore {
       }, interval);
       this.sweepTimer.unref?.();
     }
+  }
+
+  /** Hot-apply updated `ops.nativeChain` budgets without restarting. */
+  public applyConfig(cfg?: NativeChainConfig): void {
+    if (!cfg) return;
+    const pos = (v: number | undefined): number | undefined =>
+      v !== undefined && Number.isFinite(v) ? Math.max(1, Math.round(v)) : undefined;
+    const ttlDays = pos(cfg.ttlDays);
+    if (ttlDays !== undefined) this.ttlMs = ttlDays * 24 * 60 * 60 * 1000;
+    const maxTotalMB = pos(cfg.maxTotalMB);
+    if (maxTotalMB !== undefined) this.maxTotalBytes = maxTotalMB * 1024 * 1024;
+    const maxMemoryMB = pos(cfg.maxMemoryMB);
+    if (maxMemoryMB !== undefined) this.maxMemoryBytes = maxMemoryMB * 1024 * 1024;
+    const memorySessions = pos(cfg.memorySessions);
+    if (memorySessions !== undefined) this.memorySessions = memorySessions;
+    const maxDiskSessions = pos(cfg.maxDiskSessions);
+    if (maxDiskSessions !== undefined) this.maxDiskSessions = maxDiskSessions;
+    const maxSessionMB = pos(cfg.maxSessionMB);
+    if (maxSessionMB !== undefined) this.maxSessionBytes = maxSessionMB * 1024 * 1024;
+    const maxScopeMB = pos(cfg.maxScopeMB);
+    if (maxScopeMB !== undefined) this.maxScopeBytes = maxScopeMB * 1024 * 1024;
+    const maxScopeNodes = pos(cfg.maxScopeNodes);
+    if (maxScopeNodes !== undefined) this.maxScopeNodes = maxScopeNodes;
+    this.enforceMemoryLimit();
   }
 
   /**
@@ -942,6 +967,12 @@ export class NativeChainStore {
           line.digest === desiredLines[index]?.digest);
 
       const knownFiles = scopeState.persistedFiles;
+      // Invalidate the cached on-disk mirror BEFORE mutating disk: if an I/O
+      // error (e.g. ENOSPC mid-append) interrupts the write, the next turn must
+      // re-probe and atomically rewrite `index.jsonl` instead of appending
+      // behind a partial line.
+      scopeState.persistedFiles = undefined;
+      scopeState.persistedIndex = undefined;
       const keepFiles = new Set<string>();
       for (const node of nodes) {
         const fileName = this.nodeFileName(node.seq, node.digest);
@@ -1002,8 +1033,10 @@ export class NativeChainStore {
       });
     }
     // Remove scope directories deleted from the manifest (protocol switch or cap).
-    if (state.persistedScopeIds) {
-      for (const oldScopeId of state.persistedScopeIds) {
+    const knownScopes = state.persistedScopeIds;
+    state.persistedScopeIds = undefined;
+    if (knownScopes) {
+      for (const oldScopeId of knownScopes) {
         if (keepScopeIds.has(oldScopeId)) continue;
         try {
           fs.rmSync(path.join(sessionDir, oldScopeId), { recursive: true, force: true });

@@ -452,8 +452,8 @@ export async function postProviderStream(options: {
           for (const frame of parser.push(decoded)) {
             // A native terminal need not be the last byte: usage/message_stop
             // can follow it, so only EOF or [DONE] ends the IO loop.
-            yield* decodeFrame(frame.data);
-            if (frame.data.trim() === '[DONE]') {
+            const stop = yield* decodeFrame(frame.data);
+            if (stop) {
               sawDone = true;
               break;
             }
@@ -474,7 +474,10 @@ export async function postProviderStream(options: {
           if (!sawDone) {
             for (const frame of parser.finish()) {
               const stop = yield* decodeFrame(frame.data);
-              if (stop) sawDone = true;
+              if (stop) {
+                sawDone = true;
+                break;
+              }
             }
           }
         }

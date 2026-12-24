@@ -657,4 +657,44 @@ describe('RespStore 256-concurrent-session scale architecture', () => {
     assert.ok(store.buildInput('b4'));
     assert.equal(store.persistenceStats()?.residentNodes, 2);
   });
+
+  it('protects in-flight pending appends from premature RAM eviction on transient write failure and hot-applies budget reductions', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const store = new RespStore();
+    store.enablePersistence({ filePath: file, maxMemoryMB: 1, maxPinnedChains: 16 });
+
+    const promisesFs = fs.promises as unknown as { appendFile: (...args: any[]) => Promise<void> };
+    const origAppend = promisesFs.appendFile;
+    let failWrites = true;
+    promisesFs.appendFile = async (...args: any[]) => {
+      if (failWrites) {
+        await new Promise((r) => setTimeout(r, 15));
+        throw new Error('ENOSPC simulated');
+      }
+      return origAppend(...args);
+    };
+    try {
+      const big = 'z'.repeat(200 * 1024);
+      // Enqueue 4 big nodes (~1.6 MiB > 1 MiB cap) while async writes are failing in flight.
+      store.append(node('p1', null, big, Date.now(), 's_pend1'));
+      store.append(node('p2', 'p1', big, Date.now() + 1, 's_pend1'));
+      store.append(node('p3', null, big, Date.now() + 2, 's_pend2'));
+      store.append(node('p4', 'p3', big, Date.now() + 3, 's_pend2'));
+      await store.flushPersistence();
+      // Even though disk writes failed and total exceeded 1 MiB during in-flight pending,
+      // pending protection kept p1..p4 in memory so neither chain broke!
+      assert.ok(store.buildInput('p2'), 'first chain survives write failure in memory');
+      assert.ok(store.buildInput('p4'), 'second chain survives write failure in memory');
+    } finally {
+      failWrites = false;
+      promisesFs.appendFile = origAppend;
+    }
+
+    // Hot-apply smaller maxPinnedChains & maxTotalMB on the live store.
+    store.applyConfig({ maxPinnedChains: 1, maxMemoryMB: 1, maxTotalMB: 2 });
+    const stats = store.persistenceStats()!;
+    assert.equal(stats.maxPinnedChains, 1);
+    assert.equal(stats.pinnedChains, 1);
+    assert.equal(stats.maxTotalBytes, 2 * 1024 * 1024);
+  });
 });
