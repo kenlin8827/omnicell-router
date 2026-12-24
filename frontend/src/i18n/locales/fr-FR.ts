@@ -434,6 +434,7 @@ export const frFR: TranslationDict = {
     logs: 'Logs de la passerelle',
     rateLimit: 'Limites de débit',
     failures: 'Échecs',
+    failuresUnread: '{count} échecs non lus',
     quota: 'Quota',
     captures: 'Capture de requêtes',
     settings: 'Configuration',

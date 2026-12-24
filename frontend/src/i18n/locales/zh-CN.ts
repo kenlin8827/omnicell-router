@@ -422,6 +422,7 @@ export const zhCN: TranslationDict = {
     logs: '网关日志',
     rateLimit: '限流观测',
     failures: '失败观测',
+    failuresUnread: '{count} 条未读失败',
     quota: '额度跟踪',
     captures: '请求捕捉',
     settings: '配置中心',

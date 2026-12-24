@@ -434,6 +434,7 @@ export const ptBR: TranslationDict = {
     logs: 'Logs do gateway',
     rateLimit: 'Limites de taxa',
     failures: 'Falhas',
+    failuresUnread: '{count} falhas não lidas',
     quota: 'Cota',
     captures: 'Captura de requisições',
     settings: 'Configuração',

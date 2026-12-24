@@ -434,6 +434,7 @@ export const jaJP: TranslationDict = {
     logs: 'ゲートウェイログ',
     rateLimit: 'レート制限',
     failures: '失敗',
+    failuresUnread: '未読の失敗 {count} 件',
     quota: 'クォータ',
     captures: 'リクエスト記録',
     settings: '設定',

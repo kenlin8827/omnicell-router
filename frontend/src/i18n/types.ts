@@ -394,6 +394,8 @@ export interface TranslationDict {
     logs: string;
     rateLimit: string;
     failures: string;
+    /** Nav / rail tooltip: unread failure rows since the operator last opened Failures. */
+    failuresUnread: string;
     quota: string;
     captures: string;
     settings: string;

@@ -26,6 +26,7 @@ import { WindowControls } from './WindowControls';
 import { DownloadCenter } from './DownloadCenter';
 import { copyToClipboard } from '../lib/clipboard';
 import { useSwr } from '../lib/swr-store';
+import { useFailureUnread } from '../lib/useFailureUnread';
 import { GITHUB_REPO_URL } from '../lib/links';
 import { PlaygroundPage } from '../pages/PlaygroundPage';
 import { STAR_REMINDER_CHANGED_EVENT, isStarNudgeDone } from '../lib/starReminder';
@@ -457,10 +458,21 @@ export const Layout: React.FC = () => {
   });
   const pluginUpdates = updateFeed.data?.updates?.length ?? 0;
 
+  /** Unread failure rows. Opening `/failures` is the read receipt, so the
+   *  badge stays off while that page is showing and returns only for a new
+   *  id or a coalesced row whose `lastTs` moved after the read. */
+  const failuresUnread = useFailureUnread(
+    status?.env?.name,
+    location.pathname === '/failures' || location.pathname.startsWith('/failures/'),
+  );
+
   /** Nav rows with the upgrade count folded in — the badge is a RENDER input,
    *  never a second copy of the count stored in the nav table. */
-  const navItemBadge = (to: string): string | undefined =>
-    to === '/plugins/installed' && pluginUpdates > 0 ? String(pluginUpdates) : undefined;
+  const navItemBadge = (to: string): string | undefined => {
+    if (to === '/plugins/installed' && pluginUpdates > 0) return String(pluginUpdates);
+    if (to === '/failures') return failuresUnread.badge;
+    return undefined;
+  };
 
   const currentRouteMeta = ROUTE_META_KEYS[location.pathname] ??
     Object.keys(ROUTE_META_KEYS)
@@ -595,10 +607,15 @@ export const Layout: React.FC = () => {
     const Icon = item.icon;
     return (
       <NavLink key={item.to} to={item.to} end={item.end}
-        className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}>
+        className={({ isActive }) => `nav-item${isActive ? ' is-active' : ''}`}
+        title={item.to === '/failures' && failuresUnread.unreadCount > 0
+          ? t('nav.failuresUnread', { count: failuresUnread.unreadCount })
+          : undefined}>
         <Icon size={18} /><span className="nav-item-label">{t(item.labelKey)}</span>
         {item.badge && <span className="nav-item-badge">{item.badge}</span>}
-        {!item.badge && navItemBadge(item.to) ? <span className="nav-item-badge">{navItemBadge(item.to)}</span> : null}
+        {!item.badge && navItemBadge(item.to) ? (
+          <span className={`nav-item-badge${item.to === '/failures' ? ' is-alert' : ''}`}>{navItemBadge(item.to)}</span>
+        ) : null}
       </NavLink>
     );
   };
@@ -630,14 +647,19 @@ export const Layout: React.FC = () => {
             {listedGroups.map((group) => {
               const GroupIcon = group.icon;
               const isActive = group.id === activeGroupDef.id;
+              const groupBadge = group.id === 'grp-observability' ? failuresUnread.badge : undefined;
+              const groupTitle = groupBadge
+                ? `${t(group.headingKey)} · ${t('nav.failuresUnread', { count: failuresUnread.unreadCount })}`
+                : t(group.headingKey);
               return (
                 <button type="button" key={group.id}
                   className={`rail-btn${isActive ? ' is-active' : ''}${railLabels ? ' has-caption' : ''}`}
-                  onClick={() => selectGroup(group.id)} title={t(group.headingKey)}
-                  aria-label={t(group.headingKey)} aria-controls={showPanel ? 'nav-panel' : undefined}
+                  onClick={() => selectGroup(group.id)} title={groupTitle}
+                  aria-label={groupTitle} aria-controls={showPanel ? 'nav-panel' : undefined}
                   aria-current={isActive ? 'true' : undefined}>
                   <GroupIcon size={24} />
                   {railLabels && <span className="rail-btn-label">{t(group.shortKey)}</span>}
+                  {groupBadge ? <span className="rail-btn-badge">{groupBadge}</span> : null}
                 </button>
               );
             })}

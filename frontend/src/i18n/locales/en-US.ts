@@ -432,6 +432,7 @@ export const enUS: TranslationDict = {
     logs: 'Gateway Logs',
     rateLimit: 'Rate Limits',
     failures: 'Failures',
+    failuresUnread: '{count} unread failures',
     quota: 'Quota',
     captures: 'Request Capture',
     settings: 'Configuration',

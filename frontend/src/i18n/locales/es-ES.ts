@@ -432,6 +432,7 @@ export const esES: TranslationDict = {
     logs: 'Logs de la pasarela',
     rateLimit: 'Límites de frecuencia',
     failures: 'Fallos',
+    failuresUnread: '{count} fallos no leídos',
     quota: 'Cuota',
     captures: 'Captura de peticiones',
     settings: 'Configuración',

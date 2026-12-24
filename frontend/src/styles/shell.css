@@ -367,6 +367,24 @@ kbd {
   background: var(--chip-bg);
   border-radius: 999px;
 }
+.nav-item-badge.is-alert {
+  color: var(--accent-rose);
+  background: color-mix(in srgb, var(--accent-rose) 16%, transparent);
+}
+.rail-btn-badge {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  min-width: 16px;
+  padding: 0 4px;
+  color: var(--accent-rose);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  line-height: var(--leading-16);
+  text-align: center;
+  background: color-mix(in srgb, var(--accent-rose) 18%, var(--chip-bg));
+  border-radius: 999px;
+}
 
 .sidebar-footer {
   display: flex;

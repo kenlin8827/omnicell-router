@@ -434,6 +434,7 @@ export const deDE: TranslationDict = {
     logs: 'Gateway-Logs',
     rateLimit: 'Ratenlimits',
     failures: 'Fehler',
+    failuresUnread: '{count} ungelesene Fehler',
     quota: 'Kontingent',
     captures: 'Request-Erfassung',
     settings: 'Konfiguration',

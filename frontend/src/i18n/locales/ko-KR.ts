@@ -434,6 +434,7 @@ export const koKR: TranslationDict = {
     logs: '게이트웨이 로그',
     rateLimit: '요청 제한',
     failures: '실패',
+    failuresUnread: '읽지 않은 실패 {count}건',
     quota: '쿼터',
     captures: '요청 기록',
     settings: '설정',
