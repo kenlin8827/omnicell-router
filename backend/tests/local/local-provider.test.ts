@@ -104,7 +104,9 @@ describe('localModelRegistrations', () => {
     expect(registration.provider).toBe(LOCAL_PROVIDER_ID);
     expect(registration.upstreamModel).toBe('tiny-llama');
     // Membership is opt-in: a local model never auto-enters a tier pool.
+    // The stamp lets a manual list claim the id; auto admission still excludes `local`.
     expect(registration.tier).toBeUndefined();
+    expect(registration.autoTier).toBe(true);
     // Declared zero, not derived zero (ADR-0044 §2 / ADR-0035).
     expect(registration.pricing).toEqual({ input: 0, output: 0, cacheRead: 0 });
     expect(registration.wire).toBe('openai-chat');

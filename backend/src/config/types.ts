@@ -347,13 +347,26 @@ export interface TierMemberRule {
   exact?: boolean;
 }
 
+export type TierMembershipMode = 'auto' | 'manual';
+
 export interface TierPolicy {
-  /** explicit member list — routing's ONLY pool-membership source. */
+  /**
+   * This rung's membership MODE (ADR-0003). `manual` = `members` is the only
+   * routing source. `auto` = the declared policy projects this rung and does
+   * NOT rewrite `members`. Absent is resolved at load.
+   */
+  membershipMode?: TierMembershipMode;
+  /** Manual-mode member list. Auto membership ignores this and does not rewrite it. */
   members?: TierMemberRule[];
   selection?: 'priority' | 'weighted_round_robin' | 'round_robin'; // primary-pick strategy (see ProviderRegistry.pickPrimary)
 }
 
 export interface TiersConfig {
+  /**
+   * Leftover global mode from the unreleased v22 draft. Load folds it onto
+   * every rung that has no mode of its own, then drops the key.
+   */
+  membershipMode?: TierMembershipMode;
   /**
    * GLOBAL denylist (sibling of the tiers; edited on the raw-YAML page). A
    * model matching any pattern joins NO candidate pool — unconditionally, i.e.

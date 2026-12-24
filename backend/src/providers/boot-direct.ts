@@ -7,6 +7,13 @@ import { CATALOG_MODEL_TYPES, isTextModelType } from '../opencode/catalog/types.
 import { TierLevel, EFFORT_LADDER, EFFORT_TO_BUDGET, type ReasoningEffort } from '../types/router.js';
 import { loadConfig } from '../config/index.js';
 import { resolveTierMembers, claimModel, comboRefLookupFromConfig, expandComboRefs, markExactFullIds } from './member-match.js';
+import {
+  hasAnyAutoTier,
+  isAutoTier,
+  overlayMembershipRules,
+  withResolvedMembershipMode,
+} from './tier-membership-mode.js';
+import { autoMembersToRules, catalogFactsFromRecords, computeAutoTierMembership, lookupCatalogFacts } from './tier-auto-policy.js';
 import { pricingFromCost } from './virtual-meta.js';
 import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
 import { catalogRepository } from '../opencode/catalog/repository.js';
@@ -682,31 +689,32 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     models.push(...localModels);
   }
 
-  // ─── membership: explicit member lists are the ONLY source ──────
-  // No runtime seeding and no shipped member defaults: DEFAULT_CONFIG.tiers
-  // is four EMPTY tier shells (defaultConfigYaml() writes them into every
-  // brand-new config.yaml; loadConfig() falls back to them when a file has
-  // no `tiers:` section). Every install starts pool-less — the all-empty
-  // warning below fires until the operator adds members on the console
-  // /tiers page; every model stays directly callable by id.
+  // ─── membership: each rung is manual lists OR the auto policy ──
+  // DEFAULT_CONFIG.tiers starts every rung in auto over an empty member
+  // shell. Auto projects that rung from the live universe and does not
+  // write members. Manual keeps `tiers.<t>.members` as the only source.
   // Membership itself is a per-tier projection computed live at every pool
   // build (registry.buildTierPoolEntries) — a model may join several tiers.
   // What is written here is the DERIVED HOME view for single-tier consumers
   // (first claim in tier order lite→plus→pro→ultra: tier, chain priority,
-  // list-leader flag, home effortMap). Members are edited on the console
-  // /tiers page (hot-applied by the registry; no restart, no persistence).
-  const cfgTiers = loadConfig().tiers;
+  // list-leader flag, home effortMap).
+  const cfgTiers = withResolvedMembershipMode(loadConfig().tiers);
   const registeredIds = new Set(models.map((m) => m.id));
   const registeredLower = new Set(models.map((m) => m.id.toLowerCase()));
   const lookup = comboRefLookupFromConfig(loadConfig().combos, (id) => registeredIds.has(id));
+  const catalogFacts = catalogFactsFromRecords(catalog);
   const expanded = expandComboRefs(resolveTierMembers(cfgTiers).tiers, lookup);
   // Hand-written FULL ids pin exactly like combo-expanded members (the console's
   // "full id = exact match" contract): `deepseek/v4-flash` must not claim the
   // longer sibling `deepseek/v4-flash-vision-exp`. Partial patterns stay
-  // substring patterns.
+  // substring patterns. Auto rules are already exact ids.
+  const manualTiers = markExactFullIds(expanded.tiers, (id) => registeredLower.has(id.toLowerCase()));
+  const autoTiers = hasAnyAutoTier(cfgTiers)
+    ? autoMembersToRules(computeAutoTierMembership(models, (m) => lookupCatalogFacts(catalogFacts, m), cfgTiers.exclude))
+    : manualTiers;
   const resolved = {
-    dead: expanded.dead,
-    tiers: markExactFullIds(expanded.tiers, (id) => registeredLower.has(id.toLowerCase())),
+    dead: expanded.dead.filter((d) => !isAutoTier(cfgTiers, d.tier)),
+    tiers: overlayMembershipRules(cfgTiers, manualTiers, autoTiers),
   };
   for (const d of resolved.dead) {
     console.warn(
@@ -741,9 +749,13 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
   // not "add tier members", and the server already logs the empty registry.
   if (claimed === 0 && models.length > 0) {
     console.warn(
-      '[OCR] No model matches any tier member rule — all four routing pools (lite/plus/pro/ultra) are EMPTY and `auto` cannot route. ' +
-        'Add members on the console /tiers page (or in config.yaml under `tiers: <tier>: members:`). ' +
-        'Every other model remains directly callable by full id; nothing was seeded or written.'
+      hasAnyAutoTier(cfgTiers)
+        ? '[OCR] Auto tier policy admitted no models — all four routing pools (lite/plus/pro/ultra) are EMPTY and `auto` cannot route. ' +
+            'Connect a cloud chat model, or switch an auto rung to manual membership on the console /tiers page. ' +
+            'Every other model remains directly callable by full id; nothing was seeded or written.'
+        : '[OCR] No model matches any tier member rule — all four routing pools (lite/plus/pro/ultra) are EMPTY and `auto` cannot route. ' +
+            'Add members on the console /tiers page (or in config.yaml under `tiers: <tier>: members:`). ' +
+            'Every other model remains directly callable by full id; nothing was seeded or written.',
     );
   }
 
@@ -768,8 +780,18 @@ export function providerForInstance(inst: DirectBootResult['instances'][number])
  * live registry without a gateway restart. Fail-open at the caller: a rebuild
  * error must never take routing down; the existing registry keeps serving.
  */
-export async function refreshDirectPool(registry: ProviderRegistry): Promise<DirectBootResult> {
+/** Serialize rebuilds so two overlapping refreshes cannot interleave registry writes. */
+let refreshTail: Promise<void> = Promise.resolve();
+
+export function refreshDirectPool(registry: ProviderRegistry): Promise<DirectBootResult> {
+  const run = refreshTail.then(() => refreshDirectPoolNow(registry));
+  refreshTail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+async function refreshDirectPoolNow(registry: ProviderRegistry): Promise<DirectBootResult> {
   const boot = await buildDirectPool();
+  registry.setCatalogFactsFromProviders(await catalogRepository.list());
   registry.applyDirectPool(
     boot.instances.map((inst) => ({
       name: inst.name,

@@ -2227,6 +2227,7 @@ export interface TierPoolModel {
   outputPrice?: number;
   healthy: boolean;
   weight: number;
+  reason?: { admitted: boolean; excludeReason?: string; notes: string[]; tiers: string[] };
 }
 
 export interface TierPoolInfo {
@@ -2237,6 +2238,8 @@ export interface TierPoolInfo {
 export interface TierPoolsResponse {
   status: string;
   pools: Record<string, TierPoolInfo>;
+  membershipModes?: Record<string, 'auto' | 'manual'>;
+  autoVerdicts?: { id: string; admitted: boolean; excludeReason?: string; tiers: string[]; notes: string[] }[];
   /** resolved member lists (post-sanitize) — the routing source of truth */
   members?: Record<string, TierMemberRule[]>;
 }
@@ -6002,6 +6005,22 @@ export const api = {
   /** Live (committed) pool snapshot — the registry's committed member projection after the last applyTierConfigNow. */
   async getLiveTierPools(): Promise<TierPoolsResponse> {
     const res = await fetch('/api/admin/tier-pools/live');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  async setTierMembershipMode(tier: string, mode: 'auto' | 'manual'): Promise<{ status: string; tier: string; membershipMode: 'auto' | 'manual'; membershipModes?: Record<string, 'auto' | 'manual'>; tiers?: unknown }> {
+    const res = await fetch('/api/admin/tiers/membership-mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tier, mode }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
+  async recomputeTierPools(): Promise<{ status: string; membershipModes?: Record<string, 'auto' | 'manual'> }> {
+    const res = await fetch('/api/admin/tiers/recompute', { method: 'POST' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return res.json();
   },

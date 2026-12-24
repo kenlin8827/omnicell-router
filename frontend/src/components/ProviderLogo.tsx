@@ -67,7 +67,7 @@ export const ProviderLogo: React.FC<{ providerId: string; logoMap: Record<string
       <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>
         <span
           style={{
-            fontSize: Math.round(size * 0.55),
+            fontSize: Math.max(11, Math.round(size * 0.55)),
             fontWeight: 'var(--font-bold)',
             color: 'var(--logo-letter-ink)',
             textTransform: 'uppercase',

@@ -20,9 +20,9 @@
 
 词汇事实：已解析的物理记录是 `ModelRegistration`（id + provider + wire + 派生归属梯队 + pricing…，`config/types.ts:56-190`）；`ComboModelRef {id, weight?, effortMap?}` 是未解析的配置句柄（`:192`）；`modelRef` **措辞**命名网关可见 id 命名空间 = auto 别名 ∪ combo id ∪ 注册 id ∪ 变体兄弟 id（`:131-148`）——即控制台目录为每行打的五种标签（`kind: 'auto'|'tier'|'combo'|'model'|'variant'`，`/api/admin/gateway-models`——同一词汇也驱动按 key 的有效模型视图 `/api/admin/api-keys/:id/models`，后者每行额外携带 `allowed` 策略判定与 `virtual` 标记；每行还携带 `tiers`——该模型的**完整**成员集合，不上报任何单一固定梯队）。注册行还额外携带 `name`：def 的人类可读名，读自 `providers.json`（ADR-0010 的唯一 def 真相），**原样**上报，连 id 派生的兜底值一并如实交出——判断某个 name 是否说出了 id 没说的事，只属于控制台那**一条**展示规则（`frontend/src/lib/model-options.ts` 的 `modelOption`），绝不交给任何读取路径。`name` 纯属展示元数据：它不可寻址、不被请求的 `model` 字段匹配，也没有任何路由决策读它。历史语料的 `ModelRef`/`ModelIdentity` **类型名从未落地代码**——不得复活；`AGENTS.md` 已改指本篇。
 
-### 2. 梯队成员制——已提交的成员列表是唯一来源，按梯队投影
+### 2. 梯队成员制——手动成员表或公开自动策略，按梯队投影
 
-`tiers.<tier>.members` 决定候选池（`config/types.ts:261-265`）。确定性胜过零维护：策展池、无隐藏启发式；新模型**不**自动入池是特性不是缺陷。已经不存在任何分类器：曾用于预标注模型的价格档/名称通配/能力标志分类器已删除（它早已不再参与路由，其 `tierMatch` 输出也没有任何读者——见下方 home tier 条目）。
+`tiers.<tier>.membershipMode` 选择**该梯队**的候选池来源（`config/types.ts`）。**手动**保持原契约：`tiers.<tier>.members` 是该梯队的唯一来源，确定性胜过零维护，新模型在规则认领前**不**入池。**自动**（出厂默认）在路由时忽略该梯队列表，把 `providers/tier-auto-policy.ts` 投影到当前模型宇宙；磁盘上的 `members` 休眠且不会被自动改写。某个梯队从自动切到手动时，把**该梯队**当前实时快照冻成精确 id 的 `members`。其他梯队保持各自模式。已删除的隐藏价格档/名称通配/能力标志分类器不会复活——自动模式是可见、可预览的规则表，不是 `tierMatch` 的静默回归。
 
 - `TierMemberRule = {pattern, weight?≥1, effortMap?}`；pattern 语义：`*`/`?` 大小写不敏感 glob，**无通配符 = 子串匹配**，全量 id = 精确钉。这个钉由**投影**施加（`markExactFullIds`，`providers/member-match.ts`）：pattern 命中**已注册**模型 id 的规则在每个提交/预览/boot 读取点都被标记 `exact: true`，因此 `deepseek/v4-flash` 绝不会以子串方式认领更长的兄弟 `deepseek/v4-flash-vision-exp`。部分 pattern（`deepseek/v4`、`flash`）与未注册 id 保持子串语义——未注册且无通配符的 pattern 若是一个已注册 id 的子串，仍会认领它；只有什么都匹配不到时才作为孤立项上报。磁盘配置本身从不被重写。
 - **成员资格是按梯队的投影**（`claimInTier`，`member-match.ts`）：梯队 T 列表里的每条规则各自独立认领它匹配到的东西，因此一个模型——或 combo 展开后的成员——**可以**同时加入多个梯队（规则重叠按契约合法，保存时**不**告警）。每个梯队的链序（权重降序、再该梯队的规则序号）、权重与内联 `effortMap` 都来自**该梯队自己**的认领规则，所以同一个模型在不同池里可以有不同的排名——以及不同的 effort 翻译。`matchingTiers` 返回完整成员集合（目录的 `tiers` 数组、按梯队展开的 model-access 检查）。
@@ -38,7 +38,8 @@
 - **轮转游标以成员 id 与其声明权重为键。** 组成变化**或**权重变化（同 id、新份额）都会开启新的
   信用向量，池缩到单成员时同样重置，恢复后的池不会沿用变化前累积的信用。权重在每个边界都归一化到
   有限上限（`MAX_MEMBER_WEIGHT`）——YAML `.inf` / `1e309` 的 `Infinity` 被钳制而非毒化累加器。
-- **运行时无自动种子、出厂无内置成员**（历史种子路径已删除）：`DEFAULT_CONFIG.tiers` 为四个空梯队壳——全新 config.yaml 出厂即无池，`auto` 在操作者于 /tiers 页添加成员前无法路由；显式 `tiers: {}` 被尊重为"无池"；任何梯队都无 `members` 键的配置保持空池 + 启动告警（`member-match.ts:36-45`；YAML 字段注释的中文原文"运行时不再自动生成种子"只存在于 `config/index.ts`）。
+- **出厂默认是自动成员，不是空池。** `DEFAULT_CONFIG.tiers` 在四个空成员壳上各自带 `membershipMode: auto`。全新安装在注册到合格的云端聊天模型后即可路由 `auto`。显式 `tiers: {}` 仍尊重为"无池"（手动）。schema v22 给已有文件的每个梯队写入 `membershipMode`：任一非空成员表让所有未声明模式的梯队保持 `manual`（空的兄弟梯队不会悄悄变成自动）；仍全空的池变为 `auto`。手动模式仍不内置成员、不自动播种。梯队可以自动与手动混用。
+- **自动策略（公开、事件驱动）。** 准入：已注册云端聊天模型，排除 `tiers.exclude`、`local`、明确 `tool_call === false`、`status === deprecated`、`systemone`。defs 文件显式 `configTier` 仍是操作员钉扎，只进入该声明梯队。梯队可重叠：lite = 全部准入云端聊天模型；plus = 窗口未声明或 `>= 128K`；pro = 已知窗口 `>= 400K` 且（有推理或未声明无工具）；ultra = 已知窗口 `>= 1M` 且有推理梯子。lite 链序为价格再 id（未知价格排最后，绝不把缺失当成 `$0`）。plus/pro/ultra 链序为已声明窗口从大到小（未声明排最后），然后是推理梯子，再以价格和 id 作稳定决胜——这些梯队已经过能力门槛，再按价格排会把智能/质量路由变成“最便宜的合格模型”（ADR-0001 把价格序留在成本模式的选取投影里）。pro/ultra 为空合法。自动在 boot、池重建、目录事实漂移、exclude/模式保存时重算——不新增成员定时器。目录事实只按带供应商前缀的 id 查找，绝不借用其他供应商同名上游模型的事实。事实漂移在定时目录同步（默认周期 24 小时）和手动刷新目录时发现；签名只在池重建成功后推进，重建本身串行。立即重算会重建直连池，使注册价格和目录事实一起更新。未知的 `membershipMode` 加载时按 manual 处理，保存时拒绝。控制台若只写部分梯队，未点名的梯队保持当前文件里的状态；若用自动默认去填这些缺口，会重建操作员没有编辑的池，甚至把显式 `tiers: {}` 变成自动。本地模型注册带 `autoTier` 戳，手动成员表才能认领并重放 `local/<id>`；自动准入仍然排除供应商 `local`。指纹不变即空操作（不重置游标）。自动梯队的 `selection` 仍可编辑；成员资格本身保持只读。
 - `unclassified` 是第四态**标记位**，不是梯队加宽（`types/router.ts:26`）：不被任何梯队认领、不进任何池、不得成为梯队代表，控制台以"未入池"视图呈现并可一键加入。它作为 `PoolMembership` 取值存在——即一个**认领结果**（`claimModel` / `resolveTierPool` 的返回值），而绝不是存在注册对象上的字段：没有归属梯队的注册对象就是 `tier: undefined`。
 - 双轴活性：BOOT 快照拥有模型宇宙（provider/凭证/wire）；成员资格+链优先序+effortMap 是**文件派生的活投影**——控制台两条保存路径即时提交 `applyTierConfigNow`（+ `applyCombos`），另有 2 秒懒惰重放兜手改 YAML（`registry.ts` `maybeRefreshMembers`，`routes/console.ts` `handleSaveConfig`/`handleSaveRawYaml`）。懒惰重放同样重放 **combos**——绕过控制台保存路径的组合写入（手改 YAML、api-keys 路由等直调 `saveConfig` 的调用方）此前要等到下一次保存事件或重启才对路由可见。重放带指纹守卫：内容未变即空操作（不重建表、不清轮询游标、不重复告警）。
 - 手工配置的模型（无 `autoTier` 戳记）永不重分类——其显式梯队是永久的，也正是它入池的依据（成员规则不动它；该梯队里一条匹配的规则仍可提供权重）。`tiersOf` 暴露的恰是它的显式梯队。戳记 `autoTier?: true` 只是来源凭证，**不携带任何载荷**：成员资格在每次提交时从成员表重新推导，价格、名称通配与能力标志都不再参与。
@@ -66,7 +67,7 @@
 
 ## 后果
 
-- 成员资格、顺序、思考翻译 100% 显式、单处可审；目录动荡经由未入池/孤儿视图与保存期的孤儿 + `deadCombo` 告警变得可见，不再被静默吸收。**跨梯队重叠按设计合法且静默**——/tiers 上每个梯队的卡片展示它自己的规则产生的投影。Combo 引用可两级审阅——config.yaml 里的引用本身、每个池预览 / 保存检查里的展开结果；请求路径内不做任何展开。
+- 成员资格、顺序、思考翻译 100% 显式、单处可审；目录动荡经由未入池/孤儿视图与保存期的孤儿 + `deadCombo` 告警变得可见，不再被静默吸收。**跨梯队重叠按设计合法且静默**——/tiers 上每个梯队的卡片展示它自己的规则产生的投影。/tiers 控制台是四档总览：每张卡片预览该档实况池（完整链留在池详情对话框）。成员对照抽屉把每个已注册模型列到四个梯队上，重叠与未入池第四态不必靠对读四份名单；页面保留入口并带上未入池数量；相邻两档池子不同时，卡片上的差额会打开该抽屉并只列出进入或离开的模型。自动规则与未准入名单在同一个弹框里打开；页头一行保留这两个入口，未准入入口继续带上数量。未入池行可一键写入**手动**梯队的精确 id 规则。自动梯队仍然不能手写成员。Combo 引用可两级审阅——config.yaml 里的引用本身、每个池预览 / 保存检查里的展开结果；请求路径内不做任何展开。
 - 命名诚实：没有任何类型顶着代码从未落地的 `Identity`/`Ref` 契约；本篇的阶梯就是解析契约。
 - 客户端挂接遵守同一套判定：控制台 clients 页的跟随模式按 key 作用域有效视图原样快照——具体行进 extras 列表，虚拟行经适配器的 `virtualModels` 载荷注入（`allowed` 判定决定 `auto`/档位别名注入哪些）。custom 模式经显式表单草稿范围化同一载荷（未改动的草稿 = 载荷缺省 = 适配器默认档位块：opencode/dsh/pi/omp 全量，grok 无），并存入控制台表单记忆。客户端切换器因此绝不宣传会被 key 策略 403 的条目，虚拟档位块也绝不同一词条出现第二个来源。
 - 测试：`tier-membership`、`tier-combo-members`、`tier-pools*`、`combos`、`variants`、`model-access`、`boot-direct-autotier`，以及 `cli.test.ts` 中的 `virtualModels` 范围化测试（opencode/dsh/pi/grok）。

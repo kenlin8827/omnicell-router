@@ -86,8 +86,13 @@ section — so the layout gains its row and becomes
 `migrations/v18-to-v19.ts`. Schema v20 (ADR-0022) materialises the leak-safe
 `proxy.mihomo.dns` defaults when the `dns` key is absent (existing or partial
 operator blocks are untouched; nested keys ride the existing `upstream.proxy`
-row, so the layout is unchanged); the current layout is
-`migrations/v19-to-v20.ts`.
+row, so the layout is unchanged). Schema v21 (ADR-0062) adds
+`ops.responsesChain` and `ops.nativeChain`. Schema v22 (ADR-0003) adds
+`routing.tiers.<tier>.membershipMode` (`auto` | `manual`) on each rung:
+curated member lists keep every omitted rung manual, still-empty pools become
+auto, and an explicit `routing.tiers: {}` stays a manual empty-pool choice;
+nested keys ride the existing `routing.tiers` row, so the layout is unchanged.
+The current layout is `migrations/v21-to-v22.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping

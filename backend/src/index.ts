@@ -1,5 +1,5 @@
 import { loadConfig, ensureDefaultConfigFile, upgradeConfigFile, getRuntimeConfigRef } from './config/index.js';
-import { setPoolRefreshHook } from './providers/pool-refresh.js';
+import { requestPoolRefresh, setPoolRefreshHook } from './providers/pool-refresh.js';
 import { setFollowCatalogSyncRegistry } from './cli/clients/follow-catalog-sync.js';
 import { createServer } from './server.js';
 import { ProviderRegistry } from './providers/registry.js';
@@ -357,6 +357,8 @@ async function main() {
     // connect a provider — mock tier models are a TEST surface (e2e-capture,
     // createServer(mockMode)), never a production fallback.
     registry = new ProviderRegistry(config, false);
+    registry.setCatalogFactsFromProviders(await catalogRepository.list());
+    registry.applyTierConfigNow();
     for (const inst of boot.instances) {
       // the credential chain rides straight into the
       // registry (raw keys stay in-process; no console/API serialization).
@@ -373,6 +375,9 @@ async function main() {
     // Background producers (catalog auto-pull) resync the pool through this
     // hook — same builder, same fail-open contract, no import cycles.
     setPoolRefreshHook(() => refreshDirectPool(registry));
+    // A catalog auto-pull that finished before the hook existed could not
+    // resync. One refresh after install closes that boot window.
+    requestPoolRefresh();
     setFollowCatalogSyncRegistry(registry);
     const providerLevel = boot.excluded.filter((e) => !e.model);
     const modelLevel = boot.excluded.filter((e) => e.model);
@@ -383,6 +388,7 @@ async function main() {
     console.warn(`[OCR] Direct pool build failed, booting an EMPTY registry (no chat providers): ${err.message}`);
     registry = new ProviderRegistry(config, false);
     setPoolRefreshHook(() => refreshDirectPool(registry));
+    requestPoolRefresh();
     setFollowCatalogSyncRegistry(registry);
   }
 

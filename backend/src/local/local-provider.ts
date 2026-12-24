@@ -438,8 +438,11 @@ async function* wrapStream(
 /**
  * The registrations the pooled builder injects, one per installed model.
  *
- * `tier: undefined` is load-bearing: a local model joins NO pool unless a tier
- * member list claims `local/<id>` explicitly. Never auto-entering `auto` is the
+ * `tier: undefined` is load-bearing: a local model joins NO pool unless a
+ * MANUAL tier member list claims `local/<id>` explicitly. `autoTier` is
+ * stamped so that claim is replayed like every other direct-pool model; the
+ * auto policy still excludes provider `local`, so the stamp never puts a
+ * local model into an auto rung. Never auto-entering `auto` is the
  * difference between "I run this deliberately" and "the router quietly decided
  * to burn my GPU".
  *
@@ -491,6 +494,9 @@ function registrationFor(model: InstalledModel): ModelRegistration {
     provider: LOCAL_PROVIDER_ID,
     upstreamModel: servedNameFor(model),
     // No home tier: see the note above — membership is opt-in.
+    // The stamp lets a manual member list claim and replay this id; auto
+    // admission still refuses provider `local`.
+    autoTier: true,
     tier: undefined,
     pricing: { input: 0, output: 0, cacheRead: 0 },
     wire: 'openai-chat',

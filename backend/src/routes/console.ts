@@ -7,6 +7,12 @@ import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { MEMBER_TIER_ORDER } from '../providers/member-match.js';
+import {
+  isAutoTier,
+  materializeTiersForMutation,
+  membershipModesOf,
+  withResolvedMembershipMode,
+} from '../providers/tier-membership-mode.js';
 import { normalizeSelectionStrategy } from '../providers/selection.js';
 import { refreshDirectPool } from '../providers/boot-direct.js';
 import { TIER_PURPOSE, VIRTUAL_CONTEXT_WINDOWS, findMemberCatalogRecords } from '../providers/virtual-meta.js';
@@ -3147,13 +3153,25 @@ export function registerConsoleRoutes(
   });
 
   // 6b. Tier member lists — candidate pool snapshots (console preview).
-  // membership is a PURE projection of (model id × tiers.members);
+  // Manual membership is a PURE projection of (model id × tiers.members);
+  // auto membership is a PURE projection of the declared auto policy.
   // PREVIEW never mutates live pools — real membership is committed ONLY by
   // the save events below (applyTierConfigNow), so editing takes effect
   // without a restart.
+  const autoReasonById = (policies: any) => {
+    const decision = registry.previewAutoDecision(policies);
+    const map = new Map<string, { admitted: boolean; excludeReason?: string; notes: string[]; tiers: string[] }>();
+    if (!decision) return map;
+    for (const row of decision.verdicts) {
+      map.set(row.id, { admitted: row.admitted, excludeReason: row.excludeReason, notes: row.notes, tiers: row.tiers });
+    }
+    return map;
+  };
+
   const projectTierPools = async (policies: any) => {
     const pools: Record<string, unknown> = {};
-    const shape = (pool: { model: any; weight: number }[]) =>
+    const reasons = autoReasonById(policies);
+    const shape = (tier: (typeof MEMBER_TIER_ORDER)[number], pool: { model: any; weight: number }[]) =>
       pool.map(({ model, weight }) => ({
         id: model.id,
         provider: model.provider,
@@ -3167,10 +3185,11 @@ export function registerConsoleRoutes(
         // does to the pool builders.
         healthy: registry.modelAvailable(model).available,
         weight,
+        reason: isAutoTier(policies, tier) ? reasons.get(model.id) : undefined,
       }));
     for (const tier of MEMBER_TIER_ORDER) {
       const { pool, excluded } = registry.resolveTierPool(tier, policies);
-      pools[tier] = { pool: shape(pool), excluded };
+      pools[tier] = { pool: shape(tier, pool), excluded };
     }
     return pools;
   };
@@ -3185,14 +3204,19 @@ export function registerConsoleRoutes(
       const { pool } = registry.resolveTierPool(tier, tiers);
       if (pool.length === 0) {
         const deadRef = resolved.dead.some((d) => d.tier === tier);
-        const cause = deadRef
+        const auto = isAutoTier(tiers, tier);
+        const cause = auto
+          ? 'the auto policy admitted no model for this rung'
+          : deadRef
           ? 'its combo reference(s) contribute no members'
           : resolved.tiers[tier].length === 0
             ? 'the member list is empty'
             : 'no rule matches a registered model';
         console.warn(
           `[Console] Tier '${tier}' has an EMPTY candidate pool (${cause}) — its requests will degrade to another tier. ` +
-          `Add models to tiers.${tier}.members on the /tiers page.`,
+          (auto
+            ? 'Connect a qualifying cloud chat model, or switch this rung to manual membership on the /tiers page.'
+            : `Add models to tiers.${tier}.members on the /tiers page.`),
         );
       }
     }
@@ -3204,8 +3228,10 @@ export function registerConsoleRoutes(
     const freshTiers = loadConfig().tiers;
     return {
       status: 'ok',
+      membershipModes: membershipModesOf(freshTiers),
       pools: await projectTierPools(freshTiers),
       members: registry.expandedMemberRules(freshTiers).tiers,
+      autoVerdicts: registry.previewAutoDecision(freshTiers)?.verdicts ?? [],
     };
   };
   app.get('/api/admin/tier-pools', handleTierPools);
@@ -3225,6 +3251,7 @@ export function registerConsoleRoutes(
     const pools: Record<string, unknown> = {};
     for (const tier of MEMBER_TIER_ORDER) {
       const { pool, excluded } = registry.resolveTierPool(tier, policies);
+      const reasons = autoReasonById(policies);
       pools[tier] = {
         pool: pool.map(({ model, weight }) => ({
           id: model.id,
@@ -3239,11 +3266,18 @@ export function registerConsoleRoutes(
           // does to the pool builders.
           healthy: registry.modelAvailable(model).available,
           weight,
+          reason: isAutoTier(policies, tier) ? reasons.get(model.id) : undefined,
         })),
         excluded,
       };
     }
-    return { status: 'ok', live: true, pools };
+    return {
+      status: 'ok',
+      live: true,
+      membershipModes: membershipModesOf(policies),
+      pools,
+      autoVerdicts: registry.previewAutoDecision(policies)?.verdicts ?? [],
+    };
   };
   app.get('/api/admin/tier-pools/live', handleTierPoolsLive);
 
@@ -3251,12 +3285,14 @@ export function registerConsoleRoutes(
   // the console shows what the pools WOULD be, without touching routing.
   const handleTierPoolsPreview = async (req: any) => {
     const body = req.body as { tiers?: unknown };
-    const tiers = body?.tiers ?? loadConfig().tiers ?? {};
+    const tiers = withResolvedMembershipMode((body?.tiers ?? loadConfig().tiers ?? {}) as any);
     return {
       status: 'ok',
       preview: true,
+      membershipModes: membershipModesOf(tiers),
       pools: await projectTierPools(tiers),
       members: registry.expandedMemberRules(tiers as any).tiers,
+      autoVerdicts: registry.previewAutoDecision(tiers)?.verdicts ?? [],
     };
   };
   app.post('/api/admin/tier-pools/preview', handleTierPoolsPreview);
@@ -3275,7 +3311,7 @@ export function registerConsoleRoutes(
   // model (or combo ref) joining several tiers is legal by contract.
   const handleTiersCheck = async (req: any) => {
     const body = req.body as { tiers?: unknown };
-    const tiers = (body?.tiers ?? loadConfig().tiers ?? {}) as any;
+    const tiers = withResolvedMembershipMode((body?.tiers ?? loadConfig().tiers ?? {}) as any);
     const expanded = registry.expandedMemberRules(tiers);
     const members = expanded.tiers;
     const modelIds = registry
@@ -3328,6 +3364,62 @@ export function registerConsoleRoutes(
     };
   };
   app.post('/api/admin/tiers/check', handleTiersCheck);
+
+  // Switch ONE rung's membership mode. auto → manual freezes THAT rung's
+  // CURRENT live pool snapshot into exact-id members; manual → auto leaves
+  // disk members dormant. Other rungs keep their own mode. Neither path
+  // invents combo refs.
+  app.post('/api/admin/tiers/membership-mode', async (req: any, reply: any) => {
+    const body = req.body as { tier?: unknown; mode?: unknown };
+    const tier = body?.tier;
+    const mode = body?.mode;
+    if (tier !== 'lite' && tier !== 'plus' && tier !== 'pro' && tier !== 'ultra') {
+      return reply.status(400).send({ success: false, message: 'tier must be lite, plus, pro, or ultra' });
+    }
+    if (mode !== 'auto' && mode !== 'manual') {
+      return reply.status(400).send({ success: false, message: 'mode must be auto or manual' });
+    }
+    const current = materializeTiersForMutation(loadConfig().tiers);
+    const next = { ...current };
+    const policy = { ...(current[tier] ?? {}) };
+    if (mode === 'manual') {
+      const { pool } = registry.resolveTierPool(tier);
+      next[tier] = {
+        ...policy,
+        membershipMode: 'manual',
+        members: pool.map(({ model, weight }) => ({ pattern: model.id, weight })),
+      };
+    } else {
+      next[tier] = { ...policy, membershipMode: 'auto' };
+    }
+    const result = saveConfig({ tiers: next });
+    if (!result.success) return reply.status(400).send(result);
+    registry.applyCombos(loadConfig().combos);
+    registry.applyTierConfigNow();
+    warnOnEmptyTierPools();
+    return {
+      status: 'ok',
+      tier,
+      membershipMode: mode,
+      membershipModes: membershipModesOf(loadConfig().tiers),
+      tiers: loadConfig().tiers,
+    };
+  });
+
+  // Recompute auto pools by rebuilding the direct pool: catalog facts AND
+  // registration pricing both come from that rebuild. Never writes members.
+  app.post('/api/admin/tiers/recompute', async (_req: any, reply: any) => {
+    try {
+      await refreshDirectPool(registry);
+      return {
+        status: 'ok',
+        membershipModes: membershipModesOf(registry.getTierPolicies()),
+        autoVerdicts: registry.getAutoDecision()?.verdicts ?? [],
+      };
+    } catch (err: any) {
+      return reply.status(500).send({ success: false, message: err?.message || 'recompute failed' });
+    }
+  });
 
   // End-to-end tier test — one REAL minimal completion pinned to the tier via
   // the bare tier alias: the same force_tier path a client's

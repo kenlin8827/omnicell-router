@@ -20,8 +20,9 @@ import type { TierLevel } from '../../src/types/router.js';
  *     registered full id is marked exact so it never claims a longer sibling)
  *   - effortMap translation (`effortMap[requested] ?? requested`)
  * No seed generator and no shipped member defaults: DEFAULT_CONFIG.tiers is
- * four empty tier shells (pinned in config-tiers-template.test.ts; end-to-end
- * claiming in boot-direct-template-members.test.ts).
+ * auto membership over four empty tier shells (pinned in
+ * config-tiers-template.test.ts; auto claiming in tier-auto-membership.test.ts).
+ * Manual mode still claims only what a member list names.
  */
 
 const tiers = (

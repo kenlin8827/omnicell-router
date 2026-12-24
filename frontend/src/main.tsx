@@ -23,6 +23,7 @@ import './styles/typography.css';
 import './styles/index.css';
 import './styles/shell.css';
 import './styles/clients.css';
+import './styles/tiers.css';
 
 // Apply the persisted theme before first paint: the auth gate renders
 // LoginPage without mounting Layout (which owns the theme picker), so

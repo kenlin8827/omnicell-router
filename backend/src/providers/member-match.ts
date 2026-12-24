@@ -6,8 +6,9 @@ import type { ComboConfig, TiersConfig, TierMemberRule } from '../config/types.j
 /**
  * member-list membership + inline effort translation.
  *
- * Tier membership has exactly ONE config source: the explicit `tiers[t].members`
- * rule list. Membership is a PER-TIER projection: each tier's list independently
+ * MANUAL tier membership has exactly ONE config source: the explicit
+ * `tiers[t].members` rule list. AUTO membership on that rung ignores its
+ * list and projects `tier-auto-policy.ts` instead (ADR-0003). Membership is a PER-TIER projection: each tier's list independently
  * claims every model its rules match — a model (or a combo's expanded members)
  * MAY join several tiers at once, and each tier's chain order / weight /
  * effortMap come from THAT tier's own rules (`claimInTier`). For consumers that
@@ -22,9 +23,9 @@ import type { ComboConfig, TiersConfig, TierMemberRule } from '../config/types.j
  * path never resolves refs, and later combo edits follow into the tier at the
  * next commit. A combo may be referenced by any number of tiers.
  *
- * These lists are the ONE membership source: nothing classifies a model by
- * price band, name glob or capability flag any more, and nothing seeds the
- * pools (DEFAULT_CONFIG.tiers ships four EMPTY pools).
+ * A MANUAL rung's list is the ONE membership source for that rung: nothing
+ * seeds it. An AUTO rung uses the declared policy in `tier-auto-policy.ts`;
+ * the retired hidden classifier stays deleted. Rungs may mix modes.
  */
 
 export const MEMBER_TIER_ORDER: TierLevel[] = ['lite', 'plus', 'pro', 'ultra'];

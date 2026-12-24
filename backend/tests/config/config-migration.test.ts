@@ -119,9 +119,16 @@ describe('config schema evolution (ADR-0016)', () => {
     // The legacy master key is RENAMED and survives under client.adminKey;
     // every other unmapped key never re-persists. `upstream` is the one
     // section a migration MATERIALISES (v18→v19 writes the shipped
-    // clientIdentity defaults, because the runtime has no fallback).
-    assert.deepEqual(Object.keys(disk).sort(), ['client', 'schemaVersion', 'upstream']);
+    // clientIdentity defaults, because the runtime has no fallback), and
+    // v21→v22 materialises the auto membership shells under routing.tiers.
+    assert.deepEqual(Object.keys(disk).sort(), ['client', 'routing', 'schemaVersion', 'upstream']);
     assert.equal((disk as Record<string, Record<string, string>>).client.adminKey, 'x');
+    assert.deepEqual((disk as Record<string, Record<string, unknown>>).routing.tiers, {
+      lite: { membershipMode: 'auto' },
+      plus: { membershipMode: 'auto' },
+      pro: { membershipMode: 'auto' },
+      ultra: { membershipMode: 'auto' },
+    });
     const upstream = (disk as Record<string, Record<string, unknown>>).upstream;
     assert.deepEqual(upstream.clientIdentity, { stripRequestHeaders: ['x-anthropic-*'], appendRequestHeaders: [] });
   });
@@ -273,8 +280,8 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(flat.tiers?.plus?.selection, 'weighted_round_robin');
     assert.equal(flat.combos?.[0].selection, 'weighted_round_robin');
 
-    // Unknown spellings are left to loadConfig's cleaners, never rewritten,
-    // and an absent routing tree is never created by the step.
+    // Unknown spellings are left to loadConfig's cleaners, never rewritten;
+    // an input without routing still gains the v22 auto membership shells.
     const weird = migrateConfig({
       schemaVersion: 6,
       routing: { tiers: { plus: { selection: 'weird' } } },
@@ -282,7 +289,12 @@ describe('config schema evolution (ADR-0016)', () => {
     const weirdTiers = (weird.routing as Record<string, unknown>).tiers as Record<string, Record<string, unknown>>;
     assert.equal(weirdTiers.plus.selection, 'weird');
     const empty = migrateConfig({ schemaVersion: 6, client: { port: 4700 } }).disk as Record<string, unknown>;
-    assert.equal('routing' in empty, false);
+    assert.deepEqual((empty.routing as Record<string, unknown>).tiers, {
+      lite: { membershipMode: 'auto' },
+      plus: { membershipMode: 'auto' },
+      pro: { membershipMode: 'auto' },
+      ultra: { membershipMode: 'auto' },
+    });
   });
 
   it('v7 → v8: a combo member `effortMap` round-trips untouched (identity step), nothing else moves', () => {
@@ -302,7 +314,10 @@ describe('config schema evolution (ADR-0016)', () => {
     // (identity, never a rewrite).
     assert.deepEqual(routing.combos, combos);
     assert.equal('effortMap' in (routing.combos as Array<Record<string, unknown>>)[1], false);
-    assert.deepEqual((routing.tiers as Record<string, unknown>).lite, { members: ['p/a'] });
+    assert.deepEqual((routing.tiers as Record<string, unknown>).lite, {
+      members: ['p/a'],
+      membershipMode: 'manual',
+    });
     assert.ok(warnings.some((w) => w.includes('routing.combos[].models[].effortMap')));
 
     // Runtime view carries it through, so the registry/console read it.
@@ -312,10 +327,15 @@ describe('config schema evolution (ADR-0016)', () => {
     assert.equal(typeof flat.combos?.[1].models[0], 'string');
   });
 
-  it('v7 → v8 is idempotent and never creates a routing tree', () => {
+  it('v7 → v8 is idempotent and materialises the v22 auto membership shells once', () => {
     const raw = { schemaVersion: 7, client: { port: 4700 } };
     const once = migrateConfig(structuredClone(raw)).disk as Record<string, unknown>;
-    assert.equal('routing' in once, false);
+    assert.deepEqual((once.routing as Record<string, unknown>).tiers, {
+      lite: { membershipMode: 'auto' },
+      plus: { membershipMode: 'auto' },
+      pro: { membershipMode: 'auto' },
+      ultra: { membershipMode: 'auto' },
+    });
     const twice = migrateConfig(structuredClone(once)).disk as Record<string, unknown>;
     assert.deepEqual(twice, once);
   });

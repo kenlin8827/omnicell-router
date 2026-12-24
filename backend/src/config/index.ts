@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TracePersistConfig, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TiersConfig, TracePersistConfig, WebAuthConfig } from './types.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
@@ -11,6 +11,7 @@ import { EFFORT_LADDER, normalizeEffortFallback } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
+import { completeTiersForWrite, invalidMembershipModeError, withResolvedMembershipMode } from '../providers/tier-membership-mode.js';
 import { missingNodeCredential, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import { sanitizeMihomoDnsNameservers } from '../egress-proxy/mihomo-dns.js';
 import { ensureEnvScaffold, getEnvPaths, resolveEnvName } from './env.js';
@@ -157,17 +158,17 @@ const DEFAULT_CONFIG: RouterConfig = {
   port: parseInt(process.env.PORT || String(DEFAULT_GATEWAY_PORT), 10),
   host: process.env.HOST || '127.0.0.1',
   adminKey: process.env.OCR_ADMIN_KEY || process.env.ROUTER_API_KEY || undefined,
-  // First-boot tier defaults are EMPTY pools: defaultConfigYaml() writes the
-  // four tier shells into every brand-new config.yaml and the loadConfig()
-  // fallback below re-applies them when a file has no `tiers:` section at all.
-  // No member glob ships — the operator curates pools on the console /tiers
-  // page (or by hand); until members exist every pool is empty, `auto` cannot
-  // route, and boot-direct warns. Models stay directly callable by full id.
+  // First-boot tier defaults: each rung starts in auto membership over an
+  // empty member shell. defaultConfigYaml() writes this into every brand-new
+  // config.yaml and the loadConfig() fallback re-applies it when a file has
+  // no `tiers:` section. Auto mode projects that rung from the live universe
+  // and does not write members; switching a rung to manual freezes its
+  // current snapshot. Models stay directly callable by full id.
   tiers: {
-    lite: {},
-    plus: {},
-    pro: {},
-    ultra: {},
+    lite: { membershipMode: 'auto' },
+    plus: { membershipMode: 'auto' },
+    pro: { membershipMode: 'auto' },
+    ultra: { membershipMode: 'auto' },
   },
   routing: {
     mode: 'smart',
@@ -1482,12 +1483,12 @@ export function loadConfig(configPath?: string): RouterConfig {
         // don't get re-persisted on the next config save.
         apiKeys: (flat.apiKeys || DEFAULT_CONFIG.apiKeys).map(({ role: _role, ...k }: { role?: unknown; [k: string]: unknown }) => k),
         webAuth: sanitizeWebAuthInput(flat.webAuth),
-        // Absent `tiers:` section → the DEFAULT_CONFIG empty tier shells; an
-        // explicit `tiers: {}` stays `{}` (truthy). Both leave every pool
-        // empty by design (defaults ship no members) — the boot-direct
-        // warning points at the /tiers page. Cloned so a future in-place
-        // edit cannot poison the module template.
-        tiers: flat.tiers || structuredClone(DEFAULT_CONFIG.tiers),
+        // Absent `tiers:` section → DEFAULT_CONFIG (each rung auto, four
+        // empty member shells). An explicit `tiers: {}` stays `{}` (truthy)
+        // and is resolved as manual empty pools. Otherwise each rung's
+        // membershipMode is filled in when omitted. Cloned so a future
+        // in-place edit cannot poison the module template.
+        tiers: withResolvedMembershipMode(flat.tiers || structuredClone(DEFAULT_CONFIG.tiers)),
         routing: sanitizeRoutingInput(flat.routing),
         fallback: { ...DEFAULT_CONFIG.fallback, ...flat.fallback },
         // Retired judge vendor keys (`provider` / `baseUrl` / `apiKey` — the
@@ -1904,6 +1905,11 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // be written back verbatim (migrateConfig is a no-op for a current-version
     // file). A change forces the canonical regroup write below.
     const canonicalizedSelection = canonicalizeSelectionValues(disk.routing);
+    const rawTiers = (disk.routing as { tiers?: unknown } | undefined)?.tiers;
+    const modeError = invalidMembershipModeError(
+      rawTiers && typeof rawTiers === 'object' && !Array.isArray(rawTiers) ? rawTiers as TiersConfig : undefined,
+    );
+    if (modeError) return { success: false, error: modeError };
     const parsedGitHub = parseGitHubMirrors(
       (disk.github as { mirrors?: unknown } | undefined)?.mirrors,
     );
@@ -2078,7 +2084,15 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // freeze it into the file. Strip it here, next to the other write-boundary
     // sanitizers.
     if (merged.tiers) {
-      const nextTiers = { ...merged.tiers };
+      const modeError = invalidMembershipModeError(bodyRest.tiers ?? merged.tiers);
+      if (modeError) return { success: false, error: modeError };
+      // A tiers write that names only some rungs keeps the others. Filling
+      // the gaps from the auto default would silently rebuild pools the
+      // operator did not edit — including turning explicit `{}` into auto.
+      const incoming = bodyRest.tiers ?? merged.tiers;
+      const nextTiers = bodyRest.tiers
+        ? completeTiersForWrite(incoming, current.tiers)
+        : withResolvedMembershipMode({ ...merged.tiers });
       for (const tier of MEMBER_TIER_ORDER) {
         const policy = nextTiers[tier];
         if (policy && Array.isArray(policy.members)) {

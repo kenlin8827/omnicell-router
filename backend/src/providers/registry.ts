@@ -28,6 +28,21 @@ import { loadConfig } from '../config/index.js';
 import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
 import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
+import {
+  hasAnyAutoTier,
+  isAutoTier,
+  overlayMembershipRules,
+  withResolvedMembershipMode,
+} from './tier-membership-mode.js';
+import {
+  autoMembersToRules,
+  catalogFactsFromRecords,
+  computeAutoTierMembership,
+  lookupCatalogFacts,
+  type AutoCatalogFacts,
+  type AutoTierDecision,
+} from './tier-auto-policy.js';
+import type { CatalogProviderRecord } from '../opencode/catalog/types.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
 import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
 
@@ -109,6 +124,12 @@ export class ProviderRegistry {
    * so what routing sees is always exactly what was last committed.
    */
   private committedMembers: Record<TierLevel, TierMemberRule[]> = { lite: [], plus: [], pro: [], ultra: [] };
+  /** Catalog facts used by auto membership (window / tools / status / reasoning). */
+  private catalogFacts = new Map<string, AutoCatalogFacts>();
+  /** Last auto-policy projection, including per-model reasons for the console. */
+  private lastAutoDecision: AutoTierDecision | null = null;
+  /** Fingerprint of the last committed membership view — skip no-op recommits. */
+  private membersFingerprint = '';
   /** Smooth weighted round-robin cursors — one per tier pool. */
   private tierRr = new WeightedRoundRobin();
   private combos = new Map<string, ComboConfig>();
@@ -148,7 +169,7 @@ export class ProviderRegistry {
   constructor(config: RouterConfig, mockMode = false, providerConfigs: ProviderConfig[] = []) {
     this.mockMode = mockMode;
     this.config = config;
-    this.tierPolicies = config.tiers || {};
+    this.tierPolicies = withResolvedMembershipMode(config.tiers || {});
     // The breaker rules resolver borrows trip.rateLimit.hardTripAboveMs's
     // default from retry.inplace.maxRateLimitWaitMs (spec: the breaker-side
     // copy never rewrites the retry-side in-place-retry decision).
@@ -216,8 +237,12 @@ export class ProviderRegistry {
 
     // Initial committed member view (boot config; re-expanded so pools exist
     // before the first save-commit). All models are registered by now, so
-    // combo-ref expansion sees the full universe.
-    this.committedMembers = this.expandedMemberRules(this.tierPolicies).tiers;
+    // combo-ref expansion / auto policy sees the full universe.
+    if (this.mockMode) {
+      this.committedMembers = this.expandedMemberRules(this.tierPolicies).tiers;
+    } else {
+      this.commitTierPolicies(this.tierPolicies);
+    }
 
     // In mock testing mode, if no models provided, populate mock tier models
     if (this.mockMode && this.models.size === 0) {
@@ -688,9 +713,7 @@ export class ProviderRegistry {
       // the combo map. Mock mode excepted: hermetic registries never couple
       // to disk. applyCombos self-skips on an unchanged section.
       if (!this.mockMode) this.applyCombos(fresh.combos);
-      const tiers = fresh.tiers || {};
-      this.tierPolicies = tiers; // the global denylist lives here too
-      this.reclassifyTiers(this.expandedMemberRules(tiers).tiers);
+      this.commitTierPolicies(fresh.tiers || {});
     } catch {
       // transient config/IO error — keep the current membership
     }
@@ -736,10 +759,66 @@ export class ProviderRegistry {
    * write: the stored `tiers` keeps the operator's plain pattern.
    */
   public expandedMemberRules(policies: TiersConfig | undefined): ExpandedMembers {
-    const expanded = expandComboRefs(resolveTierMembers(policies).tiers, (id) => this.comboMemberRefs(id));
+    const resolved = withResolvedMembershipMode(policies);
+    const expanded = expandComboRefs(resolveTierMembers(resolved).tiers, (id) => this.comboMemberRefs(id));
     const registered = new Set<string>();
     for (const id of this.models.keys()) registered.add(id.toLowerCase());
-    return { dead: expanded.dead, tiers: markExactFullIds(expanded.tiers, (id) => registered.has(id.toLowerCase())) };
+    const manual = {
+      dead: expanded.dead.filter((d) => !isAutoTier(resolved, d.tier)),
+      tiers: markExactFullIds(expanded.tiers, (id) => registered.has(id.toLowerCase())),
+    };
+    if (!hasAnyAutoTier(resolved)) return manual;
+    const auto = autoMembersToRules(
+      computeAutoTierMembership(
+        this.models.values(),
+        (model) => lookupCatalogFacts(this.catalogFacts, model),
+        resolved.exclude,
+      ),
+    );
+    return { dead: manual.dead, tiers: overlayMembershipRules(resolved, manual.tiers, auto) };
+  }
+
+  /** Replace the catalog-facts cache auto membership reads. */
+  public setCatalogFactsFromProviders(providers: CatalogProviderRecord[]): void {
+    this.catalogFacts = catalogFactsFromRecords(providers);
+  }
+
+  public getAutoDecision(): AutoTierDecision | null {
+    return this.lastAutoDecision;
+  }
+
+  /** Ephemeral auto projection for console preview — never commits. */
+  public previewAutoDecision(policies: TiersConfig | undefined): AutoTierDecision | null {
+    if (!hasAnyAutoTier(policies)) return null;
+    return computeAutoTierMembership(
+      this.models.values(),
+      (model) => lookupCatalogFacts(this.catalogFacts, model),
+      policies?.exclude,
+    );
+  }
+
+  /**
+   * Commit `tiers` into the live pool view. Unchanged membership is a no-op
+   * so a catalog tick that did not move any fact cannot reset rotation
+   * cursors or rewrite home tiers.
+   */
+  private commitTierPolicies(tiers: TiersConfig | undefined): void {
+    const policies = withResolvedMembershipMode(tiers);
+    this.tierPolicies = policies;
+    const expanded = this.expandedMemberRules(policies);
+    this.lastAutoDecision = hasAnyAutoTier(policies)
+      ? computeAutoTierMembership(
+          this.models.values(),
+          (model) => lookupCatalogFacts(this.catalogFacts, model),
+          policies.exclude,
+        )
+      : null;
+    const fingerprint = MEMBER_TIER_ORDER.map((tier) =>
+      `${tier}:${policies[tier]?.membershipMode ?? ''}:${expanded.tiers[tier].map((r) => `${r.pattern}:${r.weight ?? 1}`).join(',')}`,
+    ).join('|') + `|ex:${(policies.exclude ?? []).join(',')}|models:${[...this.models.keys()].sort().join(',')}|auto:${this.lastAutoDecision?.fingerprint ?? ''}`;
+    if (fingerprint === this.membersFingerprint) return;
+    this.membersFingerprint = fingerprint;
+    this.reclassifyTiers(expanded.tiers);
   }
 
   /**
@@ -751,9 +830,8 @@ export class ProviderRegistry {
   public applyTierConfigNow(): void {
     if (this.mockMode) return;
     const tiers = loadConfig().tiers || {};
-    this.tierPolicies = tiers;
     this.lastMembersRefreshAt = Date.now(); // the file was just read — skip the TTL replay
-    this.reclassifyTiers(this.expandedMemberRules(tiers).tiers);
+    this.commitTierPolicies(tiers);
   }
 
   /** Replays the member lists over every stamped model and stores

@@ -13,7 +13,7 @@
  *
  * FROZEN after release: later schema versions MUST NOT edit this file — the
  * chain only appends. `schema.ts` binds `SECTION_MOVES_V21` as the CURRENT
- * layout (see LATEST_LAYOUT there) — bump that pointer when v22 ships.
+ * layout (see LATEST_LAYOUT there). v22 is the next append.
  */
 import { SECTION_MOVES_V20, type DiskConfigV20 } from './v19-to-v20.js';
 import type { NativeChainConfig, ResponsesChainConfig } from '../types.js';

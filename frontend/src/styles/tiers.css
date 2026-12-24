@@ -1,0 +1,330 @@
+/* /tiers overview: four rungs stay comparable. Skip the 3-column wrap that
+   drops Ultra below the fold on a 1920-wide console; 4-up only when each
+   card can keep a readable model-id column. */
+
+/* Keep the console type scale. Only the 9/10px floor lifts, and only while
+   this page is mounted — dialogs and flyouts portal to <body>. Raising sm/md
+   as well made this page's buttons and titles jump away from every other
+   console surface. */
+body:has(.tiers-page) {
+  --text-3xs: 11px;
+  --text-2xs: 11px;
+}
+
+.tiers-page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+}
+.tiers-page > .card {
+  padding: 12px 16px;
+}
+.tiers-page > .card > .card-header {
+  margin-bottom: 0;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+.tiers-page > .card > .card-header > .card-title {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.tiers-head-notes {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.tiers-head-note {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+  line-height: var(--leading-snug);
+}
+.tiers-head-note:hover {
+  color: var(--text);
+}
+.tiers-head-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+}
+.tiers-auto-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.tiers-auto-notes-rules {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  line-height: var(--leading-snug);
+}
+.tiers-auto-excluded {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tiers-auto-excluded-title {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+}
+.tiers-auto-excluded-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tiers-auto-excluded-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+}
+.tiers-auto-excluded-id {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-sm);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tiers-auto-excluded-reason {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+.tiers-board {
+  container-type: inline-size;
+  container-name: tiers-board;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 4px 12px;
+}
+.tiers-board-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  align-content: start;
+}
+.tier-policy-card { min-width: 0; overflow: hidden; }
+.tier-member-preview { max-height: calc(5 * 36px + 4 * 6px); }
+/* A 900-tall console cannot keep two card rows and a 5-row preview on
+   screen; drop one preview row there. Taller consoles keep the extra row
+   now that the membership map lives in a drawer. */
+@media (max-height: 960px) {
+  .tier-member-preview { max-height: calc(4 * 36px + 3 * 6px); }
+}
+@container tiers-board (min-width: 980px) {
+  .tiers-board-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@container tiers-board (min-width: 1960px) {
+  .tiers-board-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@supports not (container-type: inline-size) {
+  @media (min-width: 1280px) {
+    .tiers-board-grid { grid-template-columns: 1fr 1fr; }
+  }
+  @media (min-width: 2280px) {
+    .tiers-board-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+}
+
+.tier-strategy-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.tier-strategy-line strong {
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+  color: var(--text-main);
+}
+.tier-diff-jump {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  cursor: pointer;
+  text-align: right;
+}
+.tier-diff-jump:hover,
+.tier-diff-jump:focus-visible {
+  color: var(--accent);
+  outline: none;
+}
+.tier-diff-same {
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  text-align: right;
+}
+
+.tiers-matrix {
+  background: var(--card-bg);
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  padding: 14px 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  scroll-margin-top: 8px;
+}
+.tiers-matrix-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tiers-matrix-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.tiers-matrix-title strong {
+  font-size: var(--text-md);
+  font-weight: var(--font-bold);
+  color: var(--text-main);
+}
+.tiers-matrix-title span {
+  font-size: var(--text-xs);
+  color: var(--text-dim);
+  line-height: var(--leading-snug);
+}
+.tiers-matrix-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tiers-matrix-filters {
+  display: flex;
+  gap: 4px;
+}
+.tiers-matrix-search {
+  position: relative;
+  min-width: 200px;
+}
+.tiers-matrix-search input {
+  padding-left: 30px;
+  font-size: var(--text-sm);
+  width: 220px;
+}
+.tiers-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.tiers-matrix-table th,
+.tiers-matrix-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--divider);
+  text-align: left;
+  vertical-align: middle;
+}
+.tiers-matrix-table th {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.tiers-matrix-table td.tiers-matrix-rank {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  text-align: center;
+  width: 72px;
+}
+.tiers-matrix-id {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 420px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-sm);
+  font-weight: var(--font-semibold);
+}
+.tiers-matrix-id span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tiers-matrix-scroll {
+  min-height: 0;
+}
+.tiers-matrix-embedded {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  min-height: 0;
+  height: 100%;
+}
+.tiers-matrix-embedded .tiers-matrix-id {
+  max-width: 520px;
+}
+.tiers-matrix-embedded .tiers-matrix-scroll {
+  flex: 1;
+  min-height: 0;
+}
+.tiers-matrix-focus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  line-height: var(--leading-snug);
+}
+.tiers-unpooled {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tiers-unpooled-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tiers-unpooled-id {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-sm);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

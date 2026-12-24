@@ -369,7 +369,7 @@ Clients address models through four kinds (ADR-0003; the console catalog tags ea
 
 | Model reference | Kind | Routing behavior |
 | :--- | :--- | :--- |
-| **`auto`** | Auto alias | Full cascaded pipeline: explicit choices → Route Experience → routing judge (hint) → default **plus** → session ratchet. Zero-config serves the default plus tier. |
+| **`auto`** | Auto alias | Full cascaded pipeline: explicit choices → Route Experience → routing judge (hint) → default **plus** → session ratchet. Factory membership mode is auto on every rung: once a qualifying cloud chat model is registered, the plus pool is populated without a /tiers visit. A manual rung still requires a curated member list; rungs may mix modes. |
 | **`lite` / `plus` / `pro` / `ultra`** | Forced virtual tier | Serves exclusively from that tier's member pool; no dynamic tier movement (contract). Declared context windows: 128K / 200K / 400K / 1M. |
 | **Custom combo id** | Combo | Virtual member set with `priority` / `weighted_round_robin` / `round_robin` selection; fails over strictly within members. |
 | **Registered model id** | Registered model | Direct passthrough to that physical model; in-tier failover with pin write-back. |
@@ -455,7 +455,7 @@ Changing models mid-session invalidates upstream prefix caches. OCR pins session
 Errors are classified into seven classes: `quota` (hard trip for the configured cooldown), `auth`, `rate_limit` (shaped backoff / in-place wait), `server_error`, `timeout` (in-place retry, then failover), `network`, and `bad_request` (not retried). Breakers model, credential, pair, and provider scopes independently; every failed upstream call is recorded in the failure-events ledger and visible on the Failures page. Breaker rules are editable on the Breaker Rules page.
 
 ### Q5: Can I run models on my own machine and use them through the same gateway?
-**Yes.** Install a local engine (llama.cpp is built in; Strata/PolyStrata/Seppia/llm.asm are plugins), download or import a GGUF from the Model Marketplace / Local Models page, and launch it from Run Models. The model is registered automatically as `local/<name>` in the same tier pools and routing pipeline, with zero cost and full tracing. Run Monitor shows live throughput.
+**Yes.** Install a local engine (llama.cpp is built in; Strata/PolyStrata/Seppia/llm.asm are plugins), download or import a GGUF from the Model Marketplace / Local Models page, and launch it from Run Models. The model is registered automatically as `local/<name>` and can be called directly through the routing pipeline, with zero cost and full tracing. Auto membership never admits provider `local`; a manual rung can claim it with an explicit member rule. Run Monitor shows live throughput.
 
 ### Q6: What is the difference between the `/v1` endpoints and the inbound proxy?
 `/v1/*` is the gateway's own inference API: point a client's base URL at it. The **Inbound Proxy** is an HTTP(S)_PROXY forward proxy for clients that can only be redirected by proxy settings (Cursor, Qoder, JetBrains, Antigravity, OpenCode proxy mode): a per-host rule table decides which hosts are decrypted and handled by `client-gateway` plugins, blind-tunneled, rejected, or sent through the outbound proxy.

@@ -9,16 +9,14 @@ import type { TierLevel } from '../../src/types/router.js';
 import { currentYaml } from '../helpers/current-config.js';
 
 /**
- * Lock for "the shipped tier defaults are EMPTY pools — members are
- * operator-curated".
+ * Lock for "the shipped member lists stay empty — auto membership does not
+ * write generated ids into members".
  *
- *   1. DEFAULT_CONFIG.tiers = four empty tier shells (lite / plus / pro /
- *      ultra, no members anywhere) and defaultConfigYaml() ships exactly
- *      that, so a brand-new config.yaml starts pool-less (configured=false
- *      → empty pools + the boot-direct warning, `auto` cannot route);
+ *   1. DEFAULT_CONFIG.tiers = per-rung membershipMode auto over four empty tier shells
+ *      and defaultConfigYaml() ships exactly that;
  *   2. loadConfig() falls back to those shells when the file has NO
  *      `tiers:` section (absent or null) — deleting the section gets the
- *      empty defaults back on the next load;
+ *      auto defaults back on the next load;
  *   3. an explicit `tiers: {}` stays `{}`, and a file that carries
  *      `members` keeps its committed lists UNTOUCHED (whole-object
  *      replacement, never merged).
@@ -35,11 +33,12 @@ function writeConfig(name: string, content: string): string {
 
 const TIERS = ['lite', 'plus', 'pro', 'ultra'] as const;
 
-describe('defaultConfigYaml — the template ships EMPTY pools', () => {
-  it('ships 4 tiers x no members (lite/plus/pro/ultra; configured=false)', () => {
+describe('defaultConfigYaml — the template ships EMPTY member lists', () => {
+  it('ships auto mode over 4 empty tier shells (lite/plus/pro/ultra; configured=false)', () => {
     const doc = parse(defaultConfigYaml()) as any;
+    expect(doc.routing.tiers.membershipMode).toBeUndefined();
     expect(Object.keys(doc.routing.tiers)).toEqual([...TIERS]);
-    for (const t of TIERS) expect(doc.routing.tiers[t]).toEqual({});
+    for (const t of TIERS) expect(doc.routing.tiers[t]).toEqual({ membershipMode: 'auto' });
     const resolved = resolveTierMembers(doc.routing.tiers);
     expect(resolved.configured).toBe(false);
     for (const t of TIERS) expect(resolved.tiers[t]).toEqual([]);
@@ -67,15 +66,21 @@ describe('loadConfig tiers fallback — absent section restores the empty shells
   it('no `tiers:` section at all → four empty shells, no members anywhere', () => {
     const p = writeConfig('no-tiers.yaml', 'schemaVersion: 3\nclient:\n  port: 3999\n  host: 127.0.0.1\n');
     const cfg = loadConfig(p);
+    expect(cfg.tiers?.membershipMode).toBeUndefined();
     expect(Object.keys(cfg.tiers ?? {})).toEqual([...TIERS]);
-    for (const t of TIERS) expect(cfg.tiers?.[t]?.members).toBeUndefined();
+    for (const t of TIERS) {
+      expect(cfg.tiers?.[t]?.membershipMode).toBe('auto');
+      expect(cfg.tiers?.[t]?.members).toBeUndefined();
+    }
     expect(resolveTierMembers(cfg.tiers).configured).toBe(false);
   });
 
   it('`tiers:` written empty (null value) → empty shells too', () => {
     const p = writeConfig('null-tiers.yaml', 'schemaVersion: 3\nclient:\n  port: 3999\nrouting:\n  tiers:\n');
     const cfg = loadConfig(p);
+    expect(cfg.tiers?.membershipMode).toBeUndefined();
     expect(Object.keys(cfg.tiers ?? {})).toEqual([...TIERS]);
+    for (const t of TIERS) expect(cfg.tiers?.[t]?.membershipMode).toBe('auto');
     expect(resolveTierMembers(cfg.tiers).configured).toBe(false);
     for (const t of TIERS) expect(resolveTierMembers(cfg.tiers).tiers[t]).toEqual([]);
   });

@@ -25,7 +25,7 @@ import { readCacheFile, retireCacheFile, writeCacheFile } from './cache.js';
 import { readOverridesStore, getOverridesStorePath } from './overrides-store.js';
 import { proxiedFetch } from '../../utils/proxy.js';
 import { CATALOG_USER_AGENT } from './constants.js';
-import { requestPoolRefresh } from '../../providers/pool-refresh.js';
+import { poolRefreshHookReady, requestPoolRefresh, runPoolRefresh } from '../../providers/pool-refresh.js';
 import { loadConfig, getConfigPath } from '../../config/index.js';
 import { readOcrStore, writeOcrStore, getOcrStorePath } from './ocr-store.js';
 import { ocrCredentialsFile } from '../credentials/paths.js';
@@ -234,6 +234,29 @@ function payloadDigest(parsed: ParsedSource): string {
   return createHash('sha256').update(JSON.stringify(parsed)).digest('hex');
 }
 
+/** Facts auto tier membership reads. A price/window/capability change with no
+ *  new model id must still rebuild registrations — otherwise auto pools keep
+ *  ranking yesterday's catalog. */
+function catalogFactsSignature(providers: CatalogProviderRecord[] | null): string {
+  if (!providers) return '';
+  const rows: string[] = [];
+  for (const rec of providers) {
+    for (const model of rec.models) {
+      rows.push([
+        rec.id,
+        model.id,
+        model.cost?.input ?? '',
+        model.cost?.output ?? '',
+        model.limit?.context ?? '',
+        model.tool_call ?? '',
+        model.status ?? '',
+        model.reasoning ?? '',
+      ].join(':'));
+    }
+  }
+  return rows.sort().join('|');
+}
+
 /** Throw helper carrying an HTTP status for console routes. */
 function sourceError(statusCode: number, message: string): Error {
   return Object.assign(new Error(message), { statusCode });
@@ -252,6 +275,8 @@ export class CatalogRepository {
   private connector: OpenCodeConnector | null = null;
   private sources: RemoteSourceDef[] = resolveSources();
   private intervalMs = DEFAULT_CATALOG_SYNC_INTERVAL_MS;
+  /** Last catalog-facts signature; a change rebuilds the live pool. */
+  private lastAutoFactsSig = '';
   private started = false;
   // Static ocr-catalog store (catalog/ocr.json): the repository RUNS on
   // this materialized aggregation. list() serves the in-memory copy; a rebuild
@@ -318,6 +343,7 @@ export class CatalogRepository {
     // Materialize / load the static ocr store up front — if it exists and the
     // signature matches, boot runs on it with zero aggregation.
     await this.ensureOcrStore().catch(() => undefined);
+    this.lastAutoFactsSig = catalogFactsSignature(this.ocr);
     console.log(`[OCR] Catalog store: ${this.ocrLoadOrigin} (${this.ocr?.length ?? 0} providers) — ${getOcrStorePath()}`);
     // Auto-pull models for custom providers in the background (ADD-ONLY,
     // gated by catalog.autoPullModels + the per-provider autoPullPatterns
@@ -451,6 +477,7 @@ export class CatalogRepository {
     try {
       await Promise.all(this.enabledSources().map((def) => this.syncRemote(def)));
       await this.ensureOcrStore();
+      await this.refreshPoolsIfFactsChanged();
       await this.autoPullSafely();
     } catch (err) {
       console.warn(`[OCR] Catalog sync tick: rebuild failed (${err instanceof Error ? err.message : String(err)})`);
@@ -734,6 +761,7 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
     await this.syncRemote(def, true);
     await this.ensureOcrStore();
     await this.autoPullSafely(); // source data changed → custom providers may gain models
+    await this.refreshPoolsIfFactsChanged();
     return this.stateOf(id);
   }
 
@@ -746,6 +774,24 @@ async setSourceEnabled(id: string, enabled: boolean): Promise<CatalogSourceView>
     await Promise.all(this.sources.map((def) => this.syncRemote(def, true)));
     await this.ensureOcrStore();
     await this.autoPullSafely();
+    await this.refreshPoolsIfFactsChanged();
+  }
+
+  /**
+   * Rebuild live pools when catalog facts that auto membership reads have
+   * moved. The signature advances only after a successful rebuild, so a
+   * failed refresh is retried on the next sync instead of being forgotten.
+   */
+  private async refreshPoolsIfFactsChanged(): Promise<void> {
+    const factsSig = catalogFactsSignature(this.ocr);
+    if (factsSig === this.lastAutoFactsSig) return;
+    if (!poolRefreshHookReady()) return;
+    try {
+      await runPoolRefresh();
+      this.lastAutoFactsSig = factsSig;
+    } catch (err) {
+      console.warn(`[OCR] Catalog fact drift did not refresh pools (${err instanceof Error ? err.message : String(err)}) — will retry`);
+    }
   }
 
   /**
