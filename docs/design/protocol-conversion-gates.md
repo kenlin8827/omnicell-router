@@ -121,6 +121,14 @@ Current homes are:
   visible-chain alignment; fail-closed alignment, fail-open storage, LRU + TTL +
   byte caps, cascade-deleted with the session; ADR-0062).
 
+The first and third homes never overlap for one request: a `previous_response_id`
+request is carried by the Responses tree (which stores raw, issuer-tagged upstream
+output), every other cross-protocol request by the native-chain snapshot
+(ADR-0062 §10). The tree's failure is a hard `previous_response_not_found`, so
+its retention is session-scoped (never per node), evicts whole sessions
+least-recently-active first, and protects sessions active within 24 h; the
+snapshot's failure only rebases. `GET /api/admin/chain-state` exposes both.
+
 Small durable ledgers follow the KV layers of
 [ADR-0061](../adr/0061-kv-state-store-layers.md) (`utils/atomic-write.ts`
 `renameWithRetry` / `writeFileAtomic`, `kv/json-store.ts`).

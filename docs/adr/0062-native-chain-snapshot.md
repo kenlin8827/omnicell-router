@@ -191,10 +191,49 @@ persistence is ordered off the request path:
   response without a snapshot; snapshot failures never turn a served answer into
   an error.
 
-Defaults: TTL 7 days, 2,000 disk sessions, 256 in-memory sessions, 16 MiB per
-session, 8 MiB per scope, 4 MiB per node, 512 nodes per scope. Scope trimming
-drops the oldest prefix and marks the scope `trimmed`; a fresh rebase clears the
-flag. Deleting a session or clearing the store cascades to memory and disk.
+Defaults: TTL 7 days (measured from the session's last commit), 2,000 disk
+sessions, 128 in-memory sessions, 64 MiB per session, 32 MiB per scope, 4 MiB per
+node, 2,048 nodes per scope. Scope trimming drops the oldest prefix and marks the
+scope `trimmed`; a `trimmed` snapshot is never replayed (alignment starts at the
+client chain's first item), so the next request rebases from the client chain and
+the restored opaque history is gone. The caps therefore decide how long a tool
+loop keeps its opaque state, which is why they are sized for gateway use rather
+than one interactive session. A fresh rebase clears the flag. Deleting a session
+or clearing the store cascades to memory and disk.
+
+Suffix alignment (matching a trimmed snapshot against the middle of the client
+chain) is a known follow-up, not part of this decision.
+
+### 10. Relationship to the Responses conversation tree
+
+Two stores carry conversation continuity, and exactly one is authoritative per
+request:
+
+| Client shape | Authoritative chain | Cost of losing it |
+| --- | --- | --- |
+| Stateless (Chat, Anthropic, Gemini, Responses re-sending full input) | native-chain snapshot | degraded: opaque history rebased, request still served |
+| Responses with `previous_response_id` | `session/resp-store.ts` conversation tree | hard failure: `previous_response_not_found` |
+| Responses with `store: false` | neither (the client opted out of retention) | n/a |
+
+A `previous_response_id` request never opens a snapshot (`nativeDisabledReason =
+'previous_response_id'`). The tree already stores the RAW upstream output of every
+turn, opaque fields and issuer tags included, and the candidate stage strips
+foreign opaque state per item (§6 step 6), so a Responses → Anthropic → Responses
+route keeps each carrier's own state without a second mechanism
+(`backend/tests/session/resp-store-cross-protocol.test.ts`). Two authorities for
+one request would have to be reconciled; one per client shape never does.
+
+Because the tree's failure is a hard error, its retention is stricter than the
+snapshot's:
+
+- retention is measured from the session's most recent node, never per node, so
+  extending a live chain cannot expire its own ancestors;
+- the recovery-log budget (default 2 GiB) evicts whole sessions, least recently
+  active first; a session active within 24 hours is protected, the budget being
+  soft up to 1.5× and only then evicting (with a warning);
+- nodes behind the most recent compaction barrier are the only part of a live
+  chain that is dropped, because a rebuild stops AT the barrier;
+- boot and compaction stream the log, so memory does not grow with its size.
 
 ### 9. Terminal ordering
 
@@ -218,6 +257,11 @@ session by the trace tracker (outcome counts, reason counts, restored/dropped
 items, commits and cleanup scopes). The sessions console displays the aggregate
 on row, card and timeline summary surfaces and each trace row, with names/reasons
 in tooltips.
+
+`GET /api/admin/chain-state` reports both stores' budgets and lifetime eviction
+counters (snapshot commits, trimmed commits, protocol-switch and size-driven
+scope cleanups; recovery-log size, evicted sessions, nodes pruned behind a
+compaction barrier), so a broken or rebased chain has a visible cause.
 
 ## Consequences
 

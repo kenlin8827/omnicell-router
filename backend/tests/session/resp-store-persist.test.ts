@@ -246,7 +246,8 @@ describe('RespStore L2 recovery log', () => {
   it('compaction trims to the byte budget (oldest first)', async () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const s = new RespStore();
-    const createdAt = Date.now();
+    // Older than the 24 h protection window, so the budget is strict.
+    const createdAt = Date.now() - 3 * 24 * 60 * 60 * 1000;
     // Three sessions: the unit of eviction is the whole session, never a node
     // from the middle of a live chain.
     const first = node('r1', null, 'one', createdAt, 'sess_a');
@@ -448,5 +449,84 @@ describe('RespStore session-scoped retention and eviction', () => {
     assert.strictEqual(stats.loaded, 40);
     assert.strictEqual(stats.malformed, 0);
     assert.strictEqual(s.buildInput('n39')!.input.length, 80);
+  });
+});
+
+describe('RespStore active-session protection and barrier pruning', () => {
+  const HOUR = 60 * 60 * 1000;
+  const bytesOf = (items: RespNode[]): number =>
+    items.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry) + '\n'), 0);
+
+  it('never evicts a session active within 24 h while under the hard cap', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    const a = [node('a1', null, 'a-one', now - 2 * HOUR, 'sess_a'), node('a2', 'a1', 'a-two', now - 2 * HOUR + 1, 'sess_a')];
+    const b = [node('b1', null, 'b-one', now - HOUR, 'sess_b'), node('b2', 'b1', 'b-two', now - HOUR + 1, 'sess_b')];
+    const s = new RespStore();
+    // Budget (1.4 sessions) is exceeded by two live sessions; the hard cap (2.1) is not.
+    s.enablePersistence({ filePath: file, maxTotalMB: bytesOf(b) * 1.4 / (1024 * 1024) });
+    for (const entry of [...a, ...b]) s.append(entry);
+    await s.flushPersistence();
+    await s.compact();
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"id":"a2"') && raw.includes('"id":"b2"'), 'both live sessions survive a soft overrun');
+  });
+
+  it('past the hard cap the least recently active session goes, whole', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    const sessions = ['a', 'b', 'c'].map((id, i) => [
+      node(`${id}1`, null, `${id}-one`, now - (3 - i) * HOUR, `sess_${id}`),
+      node(`${id}2`, `${id}1`, `${id}-two`, now - (3 - i) * HOUR + 1, `sess_${id}`),
+    ]);
+    const s = new RespStore();
+    s.enablePersistence({ filePath: file, maxTotalMB: bytesOf(sessions[0]!) * 0.8 / (1024 * 1024) });
+    for (const entry of sessions.flat()) s.append(entry);
+    await s.flushPersistence();
+    await s.compact();
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"id":"c2"'), 'newest session kept');
+    assert.ok(!raw.includes('"id":"a1"') && !raw.includes('"id":"a2"'), 'oldest evicted whole');
+    assert.ok((s.persistenceStats()?.evictedSessions ?? 0) >= 1);
+  });
+
+  it('drops nodes behind the latest compaction barrier and keeps the rest rebuildable', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    const barrier = node('r3', 'r2', 'barrier', now - 1000, 'sess_c');
+    barrier.output = [{ type: 'compaction', encrypted_content: 'blob' } as RespNode['output'][number]];
+    const chain = [
+      node('r1', null, 'old-one', now - 3000, 'sess_c'),
+      node('r2', 'r1', 'old-two', now - 2000, 'sess_c'),
+      barrier,
+      node('r4', 'r3', 'after', now - 500, 'sess_c'),
+    ];
+    const s = new RespStore();
+    s.enablePersistence({ filePath: file });
+    for (const entry of chain) s.append(entry);
+    await s.flushPersistence();
+    await s.compact();
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(!raw.includes('"id":"r1"') && !raw.includes('"id":"r2"'), 'pre-barrier nodes are unreachable and dropped');
+    assert.equal(s.persistenceStats()?.prunedBehindBarrier, 2);
+
+    const t = new RespStore();
+    t.enablePersistence({ filePath: file });
+    const rebuilt = t.buildInput('r4');
+    assert.ok(rebuilt, 'chain from the live tip still rebuilds after restart');
+    assert.ok(!texts(rebuilt.input).includes('old-one'));
+  });
+
+  it('keeps every node of a chain without a barrier', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    const s = new RespStore();
+    s.enablePersistence({ filePath: file });
+    for (const entry of [node('p1', null, 'one', now - 30, 's'), node('p2', 'p1', 'two', now - 20, 's'), node('p3', 'p2', 'three', now - 10, 's')]) s.append(entry);
+    await s.flushPersistence();
+    await s.compact();
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"id":"p1"') && raw.includes('"id":"p2"') && raw.includes('"id":"p3"'));
+    assert.equal(s.persistenceStats()?.prunedBehindBarrier, 0);
   });
 });

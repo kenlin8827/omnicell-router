@@ -22,11 +22,16 @@ const INDEX_VERSION = 1 as const;
 const NATIVE_CHAIN_DEFAULTS = {
   ttlMs: 7 * 24 * 60 * 60 * 1000,
   maxDiskSessions: 2000,
-  memorySessions: 256,
-  maxSessionBytes: 16 * 1024 * 1024,
-  maxScopeBytes: 8 * 1024 * 1024,
+  // Gateway-scale defaults. A trimmed snapshot is discarded and rebased from the
+  // client chain (chain.ts alignSnapshot), so the caps decide how many turns of
+  // opaque state a long agent session keeps before that rebase: 2048 nodes /
+  // 32 MB per scope fits a multi-thousand-call tool loop, and the per-session
+  // cap bounds the several deployment scopes of one conversation.
+  memorySessions: 128,
+  maxSessionBytes: 64 * 1024 * 1024,
+  maxScopeBytes: 32 * 1024 * 1024,
   maxNodeBytes: 4 * 1024 * 1024,
-  maxScopeNodes: 512,
+  maxScopeNodes: 2048,
 } as const;
 
 export interface NativeChainStoreOptions {
@@ -151,7 +156,29 @@ export class NativeChainStore {
   private persistPromise?: Promise<void>;
   private sweepTimer?: ReturnType<typeof setInterval>;
   private closed = false;
+  private readonly counters = { commits: 0, trimmedCommits: 0, protocolSwitchCleanups: 0, sizeEvictedScopes: 0 };
 
+  /** Process-lifetime counters and live sizes for the operator (admin chain-state view). */
+  public stats(): {
+    sessionsInMemory: number;
+    commits: number;
+    trimmedCommits: number;
+    protocolSwitchCleanups: number;
+    sizeEvictedScopes: number;
+    limits: { maxScopeNodes: number; maxScopeBytes: number; maxSessionBytes: number; maxDiskSessions: number; ttlMs: number };
+  } {
+    return {
+      sessionsInMemory: this.sessions.size,
+      ...this.counters,
+      limits: {
+        maxScopeNodes: this.maxScopeNodes,
+        maxScopeBytes: this.maxScopeBytes,
+        maxSessionBytes: this.maxSessionBytes,
+        maxDiskSessions: this.maxDiskSessions,
+        ttlMs: this.ttlMs,
+      },
+    };
+  }
   constructor(options: NativeChainStoreOptions = {}) {
     this.rootDir = options.rootDir ?? path.join(getEnvPaths().dataDir, 'native-chain');
     this.now = options.now ?? Date.now;
@@ -284,6 +311,7 @@ export class NativeChainStore {
 
       // Per-session cap: drop older other-protocol and stale scopes first, then
       // trim the current scope prefix if the configuration makes it necessary.
+      const switchCleanups = removedScopeIds.size;
       const remainingScopes = [...state.scopes.entries()]
         .filter(([scopeId]) => scopeId !== input.scope.scopeId && !removedScopeIds.has(scopeId))
         .sort((a, b) => a[1].updatedAt - b[1].updatedAt);
@@ -305,6 +333,10 @@ export class NativeChainStore {
       }
 
       for (const scopeId of removedScopeIds) state.scopes.delete(scopeId);
+      this.counters.commits += 1;
+      if (trimmed) this.counters.trimmedCommits += 1;
+      this.counters.protocolSwitchCleanups += switchCleanups;
+      this.counters.sizeEvictedScopes += removedScopeIds.size - switchCleanups;
       state.scopes.set(input.scope.scopeId, {
         scope: { ...input.scope },
         nodes,

@@ -28,7 +28,7 @@ import { applyConfig as applyDecisionCaptureConfig, archiveDataset, datasetStats
 import { applyRouteEntriesConfig, getRouteEntryStore, routeEntriesGate } from '../router/route-entries.js';
 import { applyDirectivesConfig } from '../pipeline/directive-gate.js';
 import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
-import { flushResponsesRecoveryLog } from '../surfaces/responses.js';
+import { flushResponsesRecoveryLog, responsesChainStats } from '../surfaces/responses.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { RoutingJudge } from '../router/judge.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
@@ -7609,6 +7609,15 @@ export function registerConsoleRoutes(
     * above. (DELETE /api/admin/sessions/:id is registered in server.ts together
     * with the rest of the sessions* surface.)
    * ---------------------------------------------------------------------- */
+
+  // Chain-state view: the two stores that carry conversation continuity
+  // (Responses `previous_response_id` tree, native-chain snapshots) with their
+  // budgets and eviction counters, so a broken chain has a visible cause.
+  app.get('/api/admin/chain-state', async () => ({
+    status: 'ok',
+    responsesChain: responsesChainStats() ?? null,
+    nativeChain: orchestrator.getNativeChainStore().stats(),
+  }));
 
   // Clear ALL sessions: live routing state (pin / ratchet) plus every trace
   // in memory and the durable store.

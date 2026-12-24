@@ -38,6 +38,14 @@ const DEFAULT_MAX_NODE_BYTES = 1024 * 1024;
  */
 const DEFAULT_MAX_TOTAL_MB = 2048;
 const COMPACT_EVERY_APPENDS = 1000;
+/**
+ * A session active within this window is never evicted for budget reasons. The
+ * budget is then SOFT up to `HARD_CAP_FACTOR`: live conversations outrank the
+ * disk target, and only past the hard cap does the least recently active of
+ * them go (loudly).
+ */
+const ACTIVE_PROTECT_MS = 24 * 60 * 60 * 1000;
+const HARD_CAP_FACTOR = 1.5;
 /** Chunk size of the boot-time log scan; memory stays bounded however large the log is. */
 const LOG_SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
 /** Buffered write size when compaction rewrites the log. */
@@ -80,6 +88,16 @@ interface DiskNode {
   bytes: number;
   createdAt: number;
   sessionId: string;
+  parent: string | null;
+  /** The node carries a compaction barrier: a rebuild never reads past it. */
+  barrier: boolean;
+}
+
+function diskEntryOf(node: RespNode, offset: number, bytes: number): DiskNode {
+  return {
+    offset, bytes, createdAt: node.createdAt, sessionId: node.sessionId, parent: node.parent,
+    barrier: mostRecentBarrierIndex([...node.input, ...node.output]) >= 0,
+  };
 }
 
 interface PersistState {
@@ -91,6 +109,9 @@ interface PersistState {
   fileBytes: number;
   compactPromise: Promise<void> | null;
   compactDirty: boolean;
+  /** Lifetime counters surfaced through `stats()` for the operator. */
+  evictedSessions: number;
+  prunedBehindBarrier: number;
   index: Map<string, DiskNode>;
   pending: Map<string, RespNode>;
 }
@@ -554,6 +575,8 @@ export class RespStore {
       fileBytes: 0,
       compactPromise: null,
       compactDirty: false,
+      evictedSessions: 0,
+      prunedBehindBarrier: 0,
       index: new Map(),
       pending: new Map(),
     };
@@ -614,7 +637,7 @@ export class RespStore {
           stats.malformed++;
           return;
         }
-        p.index.set(node.id, { offset: entryOffset, bytes, createdAt: node.createdAt, sessionId: node.sessionId });
+        p.index.set(node.id, diskEntryOf(node, entryOffset, bytes));
         this.noteActivity(node.sessionId, node.createdAt);
         this.indexCompaction(node);
       });
@@ -679,7 +702,7 @@ export class RespStore {
         await fs.promises.appendFile(p.filePath, line, { mode: 0o600 });
         p.fileBytes += bytes;
         if (p.pending.get(node.id) === node) {
-          p.index.set(node.id, { offset, bytes, createdAt: node.createdAt, sessionId: node.sessionId });
+          p.index.set(node.id, diskEntryOf(node, offset, bytes));
         }
         if (p.fileBytes > p.maxTotalBytes && p.index.size > 1 && !p.compactPromise) void this.compact();
       })
@@ -731,9 +754,28 @@ export class RespStore {
               // (the old per-node trim) turned a budget overrun into a broken
               // `previous_response_id`. Least recently active sessions go first.
               const groups = new Map<string, { entries: [string, DiskNode][]; active: number; bytes: number }>();
-              for (const item of p.index) {
+              const live = [...p.index].filter(([, entry]) => !this.isExpired(entry.sessionId, entry.createdAt, now));
+              // Nodes behind the most recent compaction barrier of every chain are
+              // unreachable: `buildInput` stops AT the barrier and never reads past
+              // it. They are the only part of a live chain that is safe to drop.
+              const hasChild = new Set<string>();
+              for (const [, entry] of live) if (entry.parent) hasChild.add(entry.parent);
+              const reachable = new Set<string>();
+              for (const [id, entry] of live) {
+                if (hasChild.has(id)) continue;
+                let curId: string | null = id;
+                let cur: DiskNode | undefined = entry;
+                while (curId && cur && !reachable.has(curId)) {
+                  reachable.add(curId);
+                  if (cur.barrier || !cur.parent) break;
+                  curId = cur.parent;
+                  cur = p.index.get(curId);
+                }
+              }
+              p.prunedBehindBarrier += live.length - reachable.size;
+              for (const item of live) {
                 const [id, entry] = item;
-                if (this.isExpired(entry.sessionId, entry.createdAt, now)) continue;
+                if (!reachable.has(id)) continue;
                 const key = entry.sessionId || `node:${id}`;
                 let group = groups.get(key);
                 if (!group) groups.set(key, group = { entries: [], active: 0, bytes: 0 });
@@ -741,16 +783,32 @@ export class RespStore {
                 group.active = Math.max(group.active, entry.createdAt);
                 group.bytes += entry.bytes;
               }
-              let budget = p.maxTotalBytes;
+              const hardBytes = Math.floor(p.maxTotalBytes * HARD_CAP_FACTOR);
               const kept: [string, DiskNode][] = [];
               let keptGroups = 0;
+              let used = 0;
+              let evicted = 0;
               for (const group of [...groups.values()].sort((a, b) => b.active - a.active)) {
-                if (group.bytes > budget && keptGroups > 0) break;
+                const protectedGroup = now - group.active <= ACTIVE_PROTECT_MS;
+                const limit = protectedGroup ? hardBytes : p.maxTotalBytes;
                 // A single session larger than the whole budget still wins over an
                 // empty log (ADR-0050 §5): chain integrity beats the trim.
-                budget = group.bytes > budget ? 0 : budget - group.bytes;
+                if (used + group.bytes > limit && keptGroups > 0) {
+                  evicted = groups.size - keptGroups;
+                  if (protectedGroup) {
+                    this.warns.warn('resp-store-active-evicted',
+                      `[resp-store] recovery log exceeds its hard cap (${Math.round(hardBytes / 1048576)} MB) with live sessions only — raise responsesChain.maxTotalMB; the least recently active session was evicted.`);
+                  }
+                  break;
+                }
+                used += group.bytes;
                 kept.push(...group.entries);
                 keptGroups++;
+              }
+              p.evictedSessions += evicted;
+              if (used > p.maxTotalBytes) {
+                this.warns.warn('resp-store-over-budget',
+                  `[resp-store] recovery log is ${Math.round(used / 1048576)} MB, over its ${Math.round(p.maxTotalBytes / 1048576)} MB budget: every remaining session was active within 24 h and is protected from eviction.`);
               }
               // Original file order keeps parents ahead of children.
               kept.sort(([, a], [, b]) => a.offset - b.offset);
@@ -805,6 +863,25 @@ export class RespStore {
     })();
     p.compactPromise = run;
     await run;
+  }
+
+  /** Operator-facing view of the recovery log; undefined when running memory-only. */
+  public persistenceStats(): {
+    indexedNodes: number;
+    fileBytes: number;
+    maxTotalBytes: number;
+    evictedSessions: number;
+    prunedBehindBarrier: number;
+  } | undefined {
+    const p = this.persist;
+    if (!p) return undefined;
+    return {
+      indexedNodes: p.index.size,
+      fileBytes: p.fileBytes,
+      maxTotalBytes: p.maxTotalBytes,
+      evictedSessions: p.evictedSessions,
+      prunedBehindBarrier: p.prunedBehindBarrier,
+    };
   }
 
   public async flushPersistence(): Promise<void> {
