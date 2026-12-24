@@ -1764,9 +1764,11 @@ export const TiersPage: React.FC = () => {
                     marginTop: '6px',
                     // Dialog mode: hug the rows (no flex growth, no min-height
                     // padding) — slack must not open a hole above the picker.
+                    // View mode keeps the CSS min-height so a short pool's
+                    // preview box stays readable.
                     ...(editing
                       ? { flex: '0 0 auto' as const }
-                      : { flex: '1 1 auto' as const, minHeight: 0 }),
+                      : { flex: '1 1 auto' as const }),
                     // Dialog mode gives the list real room; the view card
                     // list is a short preview and scrolls internally.
                     ...(editing ? { maxHeight: '45vh' } : {}),

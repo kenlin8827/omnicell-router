@@ -65,10 +65,14 @@ export const TierMembershipMatrix: React.FC<{
       if (focusSet && !focusSet.has(row.id)) return false;
       if (q && !row.id.toLowerCase().includes(q)) return false;
       if (filter === 'overlap') return row.tiers.length > 1;
-      if (filter === 'unpooled') return row.tiers.length === 0;
       return true;
     });
   }, [rows, query, filter, focusSet]);
+
+  const unpooledVisible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q ? unpooled.filter((id) => id.toLowerCase().includes(q)) : unpooled;
+  }, [unpooled, query]);
 
   const joinTarget = (manualTiers.includes(joinTier as BoardTier) ? joinTier : manualTiers[0]) as
     | BoardTier
@@ -84,6 +88,19 @@ export const TierMembershipMatrix: React.FC<{
     : modelIds.length === 0
       ? t('tierPolicy.autoEmptyNoModels')
       : t('tierPolicy.matrixEmpty');
+  // Unpooled rows belong to the unpooled tab's own list: there the table would
+  // just mirror the list underneath it (four blank rung columns), so the table
+  // and the list are mutually exclusive views instead of two stacked copies.
+  const unpooledView = filter === 'unpooled';
+  const columns = [
+    { key: 'model', label: t('tierPolicy.colModel') },
+    ...BOARD_TIERS.map((tier) => ({
+      key: tier,
+      label: tierLabel(tier),
+      align: 'center' as const,
+      width: 96,
+    })),
+  ];
 
   return (
     <section
@@ -125,7 +142,7 @@ export const TierMembershipMatrix: React.FC<{
         </div>
       </div>
 
-      {focusSet && (
+      {!unpooledView && focusSet && (
         <div className="tiers-matrix-focus">
           <span>{focusLabel || t('tierPolicy.matrixFocusHint', { n: focusSet.size })}</span>
           {onClearFocus && (
@@ -136,62 +153,71 @@ export const TierMembershipMatrix: React.FC<{
         </div>
       )}
 
-      <div className="tiers-matrix-scroll">
-        <ScrollTable
-          maxHeight={embedded ? 520 : 420}
-          minWidth={560}
-          empty={emptyText}
-          columns={[
-            { key: 'model', label: t('tierPolicy.colModel') },
-            { key: 'lite', label: t('tierPolicy.tierLite'), align: 'center', width: 72 },
-            { key: 'plus', label: t('tierPolicy.tierPlus'), align: 'center', width: 72 },
-            { key: 'pro', label: t('tierPolicy.tierPro'), align: 'center', width: 72 },
-            { key: 'ultra', label: t('tierPolicy.tierUltra'), align: 'center', width: 72 },
-          ]}
-        >
-          {visible.map((row) => (
-            <tr key={row.id}>
-              <td>
-                <div className="tiers-matrix-id" data-tip={row.id}>
-                  <TierModelMark id={row.id} logoMap={logoMap} size={18} />
-                  <span>{row.id}</span>
-                </div>
-              </td>
-              {BOARD_TIERS.map((tier) => (
-                <td key={tier} className="tiers-matrix-rank">
-                  {row.ranks[tier] != null ? t('tierPolicy.matrixRank', { n: row.ranks[tier]! }) : '—'}
+      {!unpooledView && (
+        <div className="tiers-matrix-scroll">
+          <ScrollTable
+            maxHeight={embedded ? 520 : 420}
+            minWidth={560}
+            empty={emptyText}
+            columns={columns}
+          >
+            {visible.map((row) => (
+              <tr key={row.id}>
+                <td>
+                  <div className="tiers-matrix-id" data-tip={row.id}>
+                    <TierModelMark id={row.id} logoMap={logoMap} size={18} />
+                    <span>{row.id}</span>
+                  </div>
                 </td>
-              ))}
-            </tr>
-          ))}
-        </ScrollTable>
-      </div>
+                {BOARD_TIERS.map((tier) => (
+                  <td key={tier} className="tiers-matrix-rank">
+                    {row.ranks[tier] != null ? t('tierPolicy.matrixRank', { n: row.ranks[tier]! }) : null}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </ScrollTable>
+        </div>
+      )}
 
-      {catalogReady && unpooled.length > 0 && (
-      <div className="tiers-unpooled">
-        <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)' }}>
-          {t('tierPolicy.unpooledTitle', { n: unpooled.length })}
-        </div>
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
-          {manualTiers.length === 0 ? t('tierPolicy.joinNeedManual') : t('tierPolicy.unpooledHint')}
-        </div>
-        {unpooled.map((id) => (
-            <div key={id} className="tiers-unpooled-row">
-              <TierModelMark id={id} logoMap={logoMap} size={18} />
-              <span className="tiers-unpooled-id" data-tip={id}>{id}</span>
-              {manualTiers.length > 0 && joinTarget && (
-                <>
-                  {manualTiers.length > 1 && (
-                    <Combobox
-                      value={joinTarget}
-                      onChange={(v) => setJoinTier(v as BoardTier)}
-                      options={manualTiers.map((tier) => ({
-                        value: tier,
-                        label: tierLabel(tier),
-                      }))}
-                      style={{ width: 160, fontSize: 'var(--text-sm)' }}
-                    />
-                  )}
+      {unpooledView && (
+        <div className="tiers-unpooled">
+          <div className="tiers-unpooled-head">
+            <div className="tiers-unpooled-copy">
+              <div className="tiers-unpooled-title">
+                {t('tierPolicy.unpooledTitle', { n: unpooled.length })}
+              </div>
+              <div className="tiers-unpooled-hint">
+                {manualTiers.length === 0 ? t('tierPolicy.joinNeedManual') : t('tierPolicy.unpooledHint')}
+              </div>
+            </div>
+            {manualTiers.length > 1 && joinTarget && (
+              <div className="tiers-unpooled-target">
+                <span>{t('tierPolicy.joinTargetLabel')}</span>
+                <Combobox
+                  value={joinTarget}
+                  onChange={(v) => setJoinTier(v as BoardTier)}
+                  options={manualTiers.map((tier) => ({
+                    value: tier,
+                    label: tierLabel(tier),
+                  }))}
+                  style={{ width: 160, fontSize: 'var(--text-sm)' }}
+                />
+              </div>
+            )}
+          </div>
+          {!catalogReady || modelIds.length === 0 ? (
+            <div className="tiers-unpooled-empty">{emptyText}</div>
+          ) : unpooled.length === 0 ? (
+            <div className="tiers-unpooled-empty">{t('tierPolicy.unpooledEmpty')}</div>
+          ) : unpooledVisible.length === 0 ? (
+            <div className="tiers-unpooled-empty">{t('tierPolicy.matrixEmpty')}</div>
+          ) : (
+            unpooledVisible.map((id) => (
+              <div key={id} className="tiers-unpooled-row">
+                <TierModelMark id={id} logoMap={logoMap} size={18} />
+                <span className="tiers-unpooled-id" data-tip={id}>{id}</span>
+                {manualTiers.length > 0 && joinTarget && (
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -203,11 +229,11 @@ export const TierMembershipMatrix: React.FC<{
                       ? t('tierPolicy.joinUnpooledTo', { tier: tierLabel(joinTarget) })
                       : t('tierPolicy.joinUnpooled')}
                   </button>
-                </>
-              )}
-            </div>
-          ))}
-      </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
       )}
     </section>
   );

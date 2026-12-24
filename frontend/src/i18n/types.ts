@@ -736,9 +736,11 @@ export interface TranslationDict {
     matrixFocusClear: string;
     unpooledTitle: string;
     unpooledHint: string;
+    unpooledEmpty: string;
     joinUnpooled: string;
     joinUnpooledTo: string;
     joinUnpooledHint: string;
+    joinTargetLabel: string;
     joinNeedManual: string;
     joinBusyEdit: string;
     joinedUnpooled: string;
