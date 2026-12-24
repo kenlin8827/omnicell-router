@@ -611,7 +611,11 @@ async function fetchUpstreamBuffered(init: {
       }
       // TOTAL deadline across dial, headers and body: an idle timeout is reset
       // by every chunk, so a trickling origin would hold the buffer forever.
+      // Settle 504 BEFORE destroying the request: on Bun's node:http, calling
+      // `upstream.destroy(err)` during a streaming body can emit `res` `'end'`
+      // ahead of `upstream` `'error'`, which would report a truncated reply as 200.
       timer = setTimeout(() => {
+        done(deny(504, 'upstream timeout'));
         const err = new Error('upstream timeout') as Error & { code?: string };
         err.code = UPSTREAM_FETCH_TIMEOUT_CODE;
         upstream?.destroy(err);

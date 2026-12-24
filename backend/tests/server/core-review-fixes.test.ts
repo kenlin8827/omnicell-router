@@ -197,22 +197,24 @@ describe('Module 3 review bug fixes', () => {
     store.append(makeNode('r2', 'sess_b', base + 1));
     await store.flushPersistence();
 
-    // Pause compaction #1 after snapshot / inside writeFile so we can
+    // Pause compaction #1 after snapshot / inside tmp-file open so we can
     // deterministically interleave append() and deleteBySession().
-    const origWriteFile = fs.promises.writeFile;
+    const origOpen = fs.promises.open;
     let releaseFirstWrite!: () => void;
     let firstWriteEntered!: () => void;
     const enteredPromise = new Promise<void>((r) => { firstWriteEntered = r; });
     const gatePromise = new Promise<void>((r) => { releaseFirstWrite = r; });
     let writeCalls = 0;
 
-    (fs.promises as any).writeFile = async (p: fs.PathLike, data: any, opts?: any) => {
-      writeCalls++;
-      if (writeCalls === 1) {
-        firstWriteEntered();
-        await gatePromise;
+    (fs.promises as any).open = async (p: fs.PathLike, flags?: any, mode?: any) => {
+      if (String(p).endsWith('.tmp') && flags === 'w') {
+        writeCalls++;
+        if (writeCalls === 1) {
+          firstWriteEntered();
+          await gatePromise;
+        }
       }
-      return origWriteFile.call(fs.promises, p, data, opts);
+      return origOpen.call(fs.promises, p, flags, mode);
     };
 
     try {
@@ -231,7 +233,7 @@ describe('Module 3 review bug fixes', () => {
       await compacting;
       await store.flushPersistence();
     } finally {
-      (fs.promises as any).writeFile = origWriteFile;
+      (fs.promises as any).open = origOpen;
     }
 
     const reloaded = new RespStore();
@@ -490,22 +492,24 @@ describe('Module 3 review bug fixes', () => {
     store.append(makeNode('r2', 'sess_b', base + 1));
     await store.flushPersistence();
 
-    const origWriteFile = fs.promises.writeFile;
+    const origOpen = fs.promises.open;
     let firstWriteEntered!: () => void;
     let releaseFirstWrite!: () => void;
     const enteredPromise = new Promise<void>((r) => { firstWriteEntered = r; });
     const gatePromise = new Promise<void>((r) => { releaseFirstWrite = r; });
     let writeCalls = 0;
 
-    (fs.promises as any).writeFile = async (p: fs.PathLike, data: any, opts?: any) => {
-      writeCalls++;
-      if (writeCalls === 1) {
-        firstWriteEntered();
-        await gatePromise;
-      } else if (writeCalls === 2) {
-        await new Promise((r) => setTimeout(r, 40));
+    (fs.promises as any).open = async (p: fs.PathLike, flags?: any, mode?: any) => {
+      if (String(p).endsWith('.tmp') && flags === 'w') {
+        writeCalls++;
+        if (writeCalls === 1) {
+          firstWriteEntered();
+          await gatePromise;
+        } else if (writeCalls === 2) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
       }
-      return origWriteFile.call(fs.promises, p, data, opts);
+      return origOpen.call(fs.promises, p, flags, mode);
     };
 
     try {
@@ -525,7 +529,7 @@ describe('Module 3 review bug fixes', () => {
       expect(reloaded.get('r1')).toBeUndefined();
       expect(reloaded.get('r2')).toBeDefined();
     } finally {
-      (fs.promises as any).writeFile = origWriteFile;
+      (fs.promises as any).open = origOpen;
     }
   });
 
