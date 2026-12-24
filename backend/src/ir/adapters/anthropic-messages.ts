@@ -809,7 +809,14 @@ export class AnthropicMessagesEventEncoder {
     if ((event.candidateIndex ?? 0) !== 0) return [];
     if (model) this.model = model;
     if (event.type === 'response.created') {
-      this.id = event.id ?? this.id;
+      // Reset per-attempt opening state when not yet started so a pre-commit
+      // failover cannot inherit id/usage from an earlier failed candidate.
+      if (!this.started) {
+        this.id = event.id ?? `msg_${crypto.randomBytes(12).toString('hex')}`;
+        this.usage = undefined;
+      } else if (event.id) {
+        this.id = event.id;
+      }
       if (finalResponse) {
         this.usage = finalResponse.usage;
         return this.start();
@@ -869,8 +876,17 @@ export class AnthropicMessagesEventEncoder {
       }];
     }
     if (event.type === 'response.reasoning.delta') {
-      return [...this.start(), {
-        type: 'content_block_delta', index: this.blockIndex(`item:${event.index}`),
+      const opening = this.start();
+      const key = `item:${event.index}`;
+      // Cross-protocol reasoning items (e.g. OpenAI/DeepSeek Responses with
+      // `encrypted_content` and empty initial text) have their opaque opening
+      // stripped at the surface boundary when `dropOpaqueReasoning` is set, so
+      // open the Anthropic thinking block lazily on the first visible delta.
+      if (!this.blocks.has(key)) {
+        opening.push(this.blockFor(key, { type: 'thinking', thinking: '' }));
+      }
+      return [...opening, {
+        type: 'content_block_delta', index: this.blockIndex(key),
         delta: { type: 'thinking_delta', thinking: event.text },
       }];
     }

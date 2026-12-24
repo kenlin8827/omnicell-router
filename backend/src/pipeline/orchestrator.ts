@@ -2458,19 +2458,21 @@ export class PipelineOrchestrator {
           // asked for exactly this model and deserves to know it did not
           // serve, not a generic tier-level message (mirrors policyDenied).
           const lastErr = execResult.lastError;
-          const unsupported = lastErr instanceof IrUnsupportedError;
-          throw Object.assign(
-            new Error(
-              `Explicit model '${explicitModel.id}' did not serve the request (a named model is never substituted; opt in per request with router_options.failover to allow tier-pool failover). Last error: ${lastErr?.message ?? 'unknown'}`
-            ),
-            {
-              statusCode: statusCodeOf(lastErr) ?? 502,
-              ...(unsupported ? {
-                name: 'IrUnsupportedError',
-                code: lastErr.code === 'context_length_exceeded' ? lastErr.code : 'unsupported_parameter',
-              } : {}),
+          const message = `Explicit model '${explicitModel.id}' did not serve the request (a named model is never substituted; opt in per request with router_options.failover to allow tier-pool failover). Last error: ${lastErr?.message ?? 'unknown'}`;
+          if (lastErr instanceof IrUnsupportedError) {
+            // Preserve the IrUnsupportedError instance and protocol so surface
+            // `streamError` / `executionError` guards keep seeing the real type.
+            const code = lastErr.code === 'context_length_exceeded' ? lastErr.code : 'unsupported_parameter';
+            const wrapped = new IrUnsupportedError(code, message, lastErr.protocol);
+            const preservedStatus = statusCodeOf(lastErr);
+            if (preservedStatus !== undefined && preservedStatus !== wrapped.statusCode) {
+              Object.assign(wrapped, { statusCode: preservedStatus });
             }
-          );
+            throw wrapped;
+          }
+          throw Object.assign(new Error(message), {
+            statusCode: statusCodeOf(lastErr) ?? 502,
+          });
         }
         // Pool exhausted with a non-policy failure. The upstream verdict is
         // the GATEWAY's routing state, never the client's problem: agent

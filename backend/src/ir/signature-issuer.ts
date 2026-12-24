@@ -106,7 +106,11 @@ function stripForeignOutputSignatures(
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
     if (item.type === 'reasoning') {
-      if (!hasForeignSignature(item, protocol)) {
+      // Gemini cannot carry encrypted OpenAI/Anthropic thought blobs even when
+      // issuer provenance is absent; strip them on the output boundary alongside
+      // foreign-issued signatures.
+      const foreignEncryptedOnGemini = protocol === 'google-gemini' && item.encrypted !== undefined;
+      if (!hasForeignSignature(item, protocol) && !foreignEncryptedOnGemini) {
         out?.push(item);
         continue;
       }
@@ -176,6 +180,11 @@ export function stripForeignSignatureEvent(
   protocol: ProtocolId,
   options: OutputSignatureStripOptions = {},
 ): StreamEvent | null {
+  if (event.type === 'response.content_part.added' || event.type === 'response.content_part.done') {
+    if (protocol === 'google-gemini') return event;
+    const parts = stripContentPartSignatures([event.part]);
+    return parts.stripped > 0 ? { ...event, part: parts.content[0]! } : event;
+  }
   if (event.type !== 'response.output_item.added' && event.type !== 'response.output_item.done') {
     return event;
   }

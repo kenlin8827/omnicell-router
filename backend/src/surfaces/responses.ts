@@ -302,6 +302,17 @@ export const responsesSurface: ChatSurface = {
     ];
   },
 
+  streamError(err: unknown): string | null {
+    const mapped = responsesSurface.executionError(err);
+    const body = mapped.body as { error?: { message?: string; code?: string } } | undefined;
+    return responsesEventFrame({
+      type: 'error',
+      code: body?.error?.code ?? 'upstream_error',
+      message: body?.error?.message ?? 'Upstream execution failed.',
+      param: null,
+    });
+  },
+
   errorBody(_status: number, message: string, code?: string): unknown {
     const resolved = code ?? (message.startsWith(PREVIOUS_NOT_FOUND_PREFIX) ? 'previous_response_not_found' : undefined);
     return { error: { message, type: 'invalid_request_error', code: resolved } };

@@ -303,10 +303,14 @@ export class ChatEventEncoder {
   public encode(event: StreamEvent, modelOverride: string): ChatCompletionChunk | null {
     assertCanonicalStreamEventSupported(event, 'openai-chat');
     if (event.type === 'response.created') {
-      this.id = event.id ?? this.id;
-      this.model = event.model ?? this.model;
-      this.createdAt = event.createdAt ?? this.createdAt;
-      this.systemFingerprint = event.systemFingerprint ?? this.systemFingerprint;
+      // Reset per-attempt metadata on each opening frame so a pre-commit failover
+      // after a failed candidate's zero-byte response.created never leaks its
+      // id, createdAt, systemFingerprint or pendingUsage into the next candidate.
+      this.id = event.id ?? '';
+      this.model = event.model ?? '';
+      this.createdAt = event.createdAt ?? 0;
+      this.systemFingerprint = event.systemFingerprint;
+      this.pendingUsage = undefined;
       return null;
     }
     const candidateIndex = event.candidateIndex ?? 0;

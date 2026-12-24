@@ -541,7 +541,7 @@ export class GoogleGeminiEventEncoder {
     if (model) this.model = model;
     const candidateIndex = event.candidateIndex ?? 0;
     if (event.type === 'response.created') {
-      if (event.model) this.model = event.model;
+      this.model = event.model ?? model ?? '';
       return [];
     }
     if (event.type === 'response.usage') return [];

@@ -5,7 +5,7 @@ import { chatRequestToIR, irToChatResponse } from '../ir/adapters/openai-chat.js
 import { canonicalResponseToEvents } from '../ir/stream.js';
 import { ChatEventEncoder } from '../ir/adapters/openai-chat-stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
-import { foldReasoningSummaryEvent, foldReasoningSummaryResponse, stripSignedOutputItemsForChat, stripSignedResponseForChat } from '../ir/portable-chat-compat.js';
+import { foldReasoningSummaryEvent, foldReasoningSummaryResponse, stripSignedEventForChat, stripSignedResponseForChat } from '../ir/portable-chat-compat.js';
 import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfaceParseResult } from './types.js';
@@ -90,7 +90,7 @@ export const chatSurface: ChatSurface = {
     const encoder = state?.encoder ?? new ChatEventEncoder();
     const folded = foldReasoningSummaryEvent(event);
     if (folded === null) return null;
-    const safe = stripSignedEventItem(folded);
+    const safe = stripSignedEventForChat(folded);
     if (safe === null) return null;
     const chunk = encoder.encode(safe, ctx.model);
     return chunk ? `data: ${JSON.stringify(chunk)}\n\n` : null;
@@ -129,22 +129,6 @@ export const chatSurface: ChatSurface = {
     return { status, body: chatErrorBody(status, e?.message || 'Internal Router Error', code) };
   },
 };
-
-/**
- * Event-level half of the output-direction stripping: an
- * `output_item.added`/`output_item.done` carrying signed/encrypted reasoning
- * or a signed tool call is re-emitted with the opaque field stripped (nothing
- * renderable remains → the event is skipped, the encoder answers null for it
- * anyway). The canonical event objects are never mutated.
- */
-function stripSignedEventItem(event: StreamEvent): StreamEvent | null {
-  if (event.type !== 'response.output_item.added' && event.type !== 'response.output_item.done') {
-    return event;
-  }
-  const { items, stripped } = stripSignedOutputItemsForChat([event.item]);
-  if (stripped === 0) return event;
-  return items.length === 0 ? null : { ...event, item: items[0]! };
-}
 
 function chatErrorBody(status: number, message: string, code?: string): unknown {
   const error: Record<string, string> = {

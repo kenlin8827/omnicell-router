@@ -82,33 +82,41 @@ const maxTokensRejectedByModel = new Set<string>();
  */
 const jsonModePreferenceByModel = new Map<string, boolean>();
 
-/** Did the upstream reject our `reasoning_effort` parameter/value? */
+/** Did the upstream reject our reasoning/thinking effort parameter/value? */
 function isEffortRejection(err: any): boolean {
   if (!(err instanceof UpstreamError)) return false;
   if (err.status !== 400 && err.status !== 422) return false;
-  return /reasoning_effort/i.test(`${err.message || ''} ${err.errorBody || ''}`);
+  return /reasoning[._]effort|thinking[_\s.]?budget|thinkingConfig|budget_tokens/i.test(
+    `${err.message || ''} ${err.errorBody || ''}`
+  );
 }
 
 /**
- * Did the upstream reject our `max_tokens` parameter/value? The token context
- * is required: a bare "too large" / "maximum … tokens" belongs to a
- * CONTEXT-length 400 (dropping max_tokens cannot fix that), so matching it
+ * Did the upstream reject our `max_tokens` / `max_output_tokens` / `maxOutputTokens`
+ * parameter/value? The token context is required: a bare "too large" / "maximum … tokens"
+ * belongs to a CONTEXT-length 400 (dropping max tokens cannot fix that), so matching it
  * only buys a wasted retry.
  */
 function isMaxTokensRejection(err: any): boolean {
   if (!(err instanceof UpstreamError)) return false;
   if (err.status !== 400 && err.status !== 422) return false;
-  return /max[_\s-]?tokens|(?:completion|output)\s+tokens|too many tokens/i.test(
+  return /max(?:[_\s-]?(?:output|completion))?[_\s-]?tokens|maxOutputTokens|(?:completion|output)\s+tokens|too many tokens/i.test(
     `${err.message || ''} ${err.errorBody || ''}`
   );
 }
 
-/** Did the upstream reject our `response_format` (JSON mode) parameter? */
+/** Did the upstream reject our JSON-mode (`response_format` / `text.format` / `responseMimeType`) parameter? */
 function isJsonModeRejection(err: any): boolean {
   if (err instanceof IrUnsupportedError && err.code === 'response_format') return true;
   if (!(err instanceof UpstreamError)) return false;
   if (err.status !== 400 && err.status !== 422) return false;
-  return /response_format|json_object|json mode/i.test(`${err.message || ''} ${err.errorBody || ''}`);
+  return /response_format|text\.format|response_?mime_?type|json_object|json mode/i.test(
+    `${err.message || ''} ${err.errorBody || ''}`
+  );
+}
+
+function primaryWireOf(model: Pick<ModelRegistration, 'wire' | 'protocols'>): string {
+  return model.wire ?? model.protocols?.[0] ?? 'openai-chat';
 }
 
 /**
@@ -228,7 +236,7 @@ async function convertViaChatModel(
 ): Promise<SystemoneResponse> {
   const build = (repair?: { previousOutput: string; reason: string }): CanonicalRequest => {
     const request = buildDecisionRequest(body, model.id, repair);
-    const supportsJsonObject = capabilitiesFor(model.wire ?? 'openai-chat').responseFormat.json_object === true;
+    const supportsJsonObject = capabilitiesFor(primaryWireOf(model)).responseFormat.json_object === true;
     if (!supportsJsonObject || jsonModePreferenceByModel.get(model.id) === false) request.text = undefined;
     const preference = plannedEffort(model);
     if (preference !== 'omit') request.reasoning = { effort: preference };
@@ -292,7 +300,7 @@ export async function runSystemoneDecision(
   model: ModelRegistration,
   options?: SystemoneDecisionOptions
 ): Promise<SystemoneDecision> {
-  if (model.wire === 'systemone') {
+  if (primaryWireOf(model) === 'systemone') {
     return {
       response: await nativeSystemoneDecision(registry, body, model, options?.upstreamEventContext, options?.signal),
       upstreamKind: 'native',
@@ -358,7 +366,7 @@ export async function runChatJsonDecision<T>(
       generation: { temperature: 0 },
       text: { format: { type: 'json_object' } },
     };
-    const supportsJsonObject = capabilitiesFor(model.wire ?? 'openai-chat').responseFormat.json_object === true;
+    const supportsJsonObject = capabilitiesFor(primaryWireOf(model)).responseFormat.json_object === true;
     if (!supportsJsonObject || jsonModePreferenceByModel.get(model.id) === false) request.text = undefined;
     const preference = plannedEffort(model);
     if (preference !== 'omit') request.reasoning = { effort: preference };

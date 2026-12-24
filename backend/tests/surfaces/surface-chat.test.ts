@@ -237,9 +237,10 @@ describe('chat surface — reasoning summary folding on the output direction', (
       async process(_request, _ctx, relay) {
         assert.ok(relay);
         await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', summary: [] } });
-        assert.equal(relay.committed, true);
+        assert.equal(relay.committed, false, 'zero-byte reasoning opening must not commit HTTP 200 early');
         await relay.onChunk({ type: 'response.reasoning_summary_part.added', index: 0, summaryIndex: 0 });
         await relay.onChunk({ type: 'response.reasoning_summary.delta', index: 0, summaryIndex: 0, text: 'headline' });
+        assert.equal(relay.committed, true, 'first visible delta commits the relayed stream');
         await relay.onChunk({ type: 'response.reasoning_summary.done', index: 0, summaryIndex: 0, text: 'headline' });
         await relay.onChunk({
           type: 'response.output_item.done',
@@ -303,8 +304,9 @@ describe('chat surface — signed-item stripping on the output direction', () =>
       async process(_request, _ctx, relay) {
         assert.ok(relay);
         await relay.onChunk({ type: 'response.output_item.added', index: 0, item: { type: 'reasoning', text: '', signature: 'opaque' } });
-        assert.equal(relay.committed, true);
+        assert.equal(relay.committed, false, 'zero-byte reasoning opening must not commit HTTP 200 early');
         await relay.onChunk({ type: 'response.reasoning.delta', index: 0, text: 'deep' });
+        assert.equal(relay.committed, true, 'first visible delta commits the relayed stream');
         await relay.onChunk({ type: 'response.output_item.done', index: 0, item: { type: 'reasoning', text: 'deep', signature: 'opaque' } });
         return stubResult('mock-1', signedResponse());
       },

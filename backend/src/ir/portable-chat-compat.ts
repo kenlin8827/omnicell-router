@@ -396,3 +396,22 @@ export function stripSignedResponseForChat(
     stripped,
   };
 }
+
+/**
+ * Event-level half of {@link stripSignedResponseForChat}: strips opaque
+ * signatures on both `output_item.*` and `content_part.*` events so streamed
+ * Gemini content signatures and signed reasoning/tool items match the buffered
+ * chat boundary. The canonical event objects are never mutated.
+ */
+export function stripSignedEventForChat(event: StreamEvent): StreamEvent | null {
+  if (event.type === 'response.content_part.added' || event.type === 'response.content_part.done') {
+    const parts = stripContentPartSignatures([event.part]);
+    return parts.stripped > 0 ? { ...event, part: parts.content[0]! } : event;
+  }
+  if (event.type !== 'response.output_item.added' && event.type !== 'response.output_item.done') {
+    return event;
+  }
+  const { items, stripped } = stripSignedOutputItemsForChat([event.item]);
+  if (stripped === 0) return event;
+  return items.length === 0 ? null : { ...event, item: items[0]! };
+}

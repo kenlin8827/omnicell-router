@@ -115,8 +115,16 @@ export async function runChatSurface(
         stagedFacts = facts;
       },
       onChunk(chunk) {
+        // Encode BEFORE committing HTTP 200 SSE headers:
+        // 1) If encodeChunk throws before any wire byte is emitted, `committed`
+        //    stays false so the client gets a clean JSON error (or failover).
+        // 2) Lifecycle-only opening events that emit no bytes (e.g. response.created
+        //    on Chat/Anthropic/Gemini) never lock in an empty HTTP 200 stream.
+        const frame = isTerminalStreamEvent(chunk) ? null : surface.encodeChunk!(chunk, chunkCtx());
         const opening: string[] = [];
         if (!streamed) {
+          const startFrames = surface.streamStart?.(parsed.state, chunkCtx()) ?? [];
+          if (frame === null && startFrames.length === 0) return;
           streamed = true;
           // Headers flush with the first byte, so only the ROUTING half of the
           // X-OCR set is legal here; completion facts come in the summary frame.
@@ -124,11 +132,8 @@ export async function runChatSurface(
           // Responses wire: created / in_progress / output_item.added /
           // content_part.added must precede EVERY delta, and their ids were
           // minted by parse (afterResult has not run yet).
-          opening.push(...surface.streamStart?.(parsed.state, chunkCtx()) ?? []);
+          opening.push(...startFrames);
         }
-        // The protocol terminal event is held back by the relay so `streamEnd`
-        // can emit a single terminal frame from the accumulated result.
-        const frame = isTerminalStreamEvent(chunk) ? null : surface.encodeChunk!(chunk, chunkCtx());
         if (frame !== null) opening.push(frame);
         return writeSseFrames(t, opening);
       },

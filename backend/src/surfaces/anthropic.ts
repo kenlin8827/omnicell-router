@@ -110,6 +110,11 @@ export const anthropicSurface: ChatSurface = {
     return frames;
   },
 
+  streamError(err: unknown): string | null {
+    const mapped = anthropicSurface.executionError(err);
+    return sse(mapped.body as Record<string, unknown>);
+  },
+
   errorBody(status: number, message: string, code?: string): unknown {
     return anthropicErrorBody(status, message, code);
   },

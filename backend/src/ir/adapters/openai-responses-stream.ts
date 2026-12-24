@@ -93,6 +93,15 @@ export class OpenAIResponsesStreamDecoder {
       }];
     }
     if (type === 'response.content_part.added' || type === 'response.content_part.done') {
+      const rawPart = record(frame.part);
+      // Reasoning item parts (`reasoning_text`, `summary_text`) are carried by the
+      // dedicated `response.reasoning*` lifecycle events and `output_item.done` —
+      // never wrap them as opaque `openai-responses` extension parts, which breaks
+      // cross-protocol streams (Chat, Anthropic, Gemini) and diverges from
+      // `canonicalResponseToEvents` / `StreamAccumulator`.
+      if (rawPart.type === 'reasoning_text' || rawPart.type === 'summary_text') {
+        return [];
+      }
       const part = responsesPartFromWire(frame.part);
       if (part.type === 'text' && part.annotations) this.annotations.set(this.key(index, partIndex), part.annotations);
       return [{
@@ -216,7 +225,7 @@ export class OpenAIResponsesStreamDecoder {
       const error = record(frame.error ?? frame);
       return [{ type: 'error', code: error.code, message: String(error.message ?? 'Responses stream failed.') }];
     }
-    if (type === 'response.in_progress' || type === 'response.queued' || type === 'ping' || BUILTIN_TOOL_PROGRESS_RE.test(type)) return [];
+    if (type === 'response.in_progress' || type === 'response.queued' || type === 'ping' || type === 'keepalive' || BUILTIN_TOOL_PROGRESS_RE.test(type)) return [];
     return invalid(`unsupported event "${type || 'missing type'}".`);
   }
 
