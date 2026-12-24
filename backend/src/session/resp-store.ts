@@ -30,8 +30,18 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * default leaves headroom while still flagging pathological growth.
  */
 const DEFAULT_MAX_NODE_BYTES = 1024 * 1024;
-const DEFAULT_MAX_TOTAL_MB = 64;
+/**
+ * Disk budget of the recovery log. A gateway serves hundreds of sessions, so the
+ * budget is GB-scale like the other durable planes (capture 2 GB, snapshots 1 GB);
+ * a few-MB budget evicts live chains and turns `previous_response_id` into a hard
+ * 404 for the client.
+ */
+const DEFAULT_MAX_TOTAL_MB = 2048;
 const COMPACT_EVERY_APPENDS = 1000;
+/** Chunk size of the boot-time log scan; memory stays bounded however large the log is. */
+const LOG_SCAN_CHUNK_BYTES = 8 * 1024 * 1024;
+/** Buffered write size when compaction rewrites the log. */
+const COMPACT_WRITE_BYTES = 4 * 1024 * 1024;
 
 export interface RespNode {
   v: 3;
@@ -52,6 +62,8 @@ export interface RespStorePersistenceOptions {
   /** Warn threshold, not a persistence cutoff — oversized nodes are still written. */
   maxNodeBytes?: number;
   maxTotalMB?: number;
+  /** Idle retention in days, measured from the session's most recent node (default 7). */
+  retentionDays?: number;
 }
 
 export interface RespStoreReplayStats {
@@ -81,6 +93,48 @@ interface PersistState {
   compactDirty: boolean;
   index: Map<string, DiskNode>;
   pending: Map<string, RespNode>;
+}
+
+/**
+ * Visit every newline-terminated record of the log (and a trailing unterminated
+ * one) without ever holding more than one chunk plus one record in memory.
+ * `bytes` includes the terminating newline when there is one.
+ */
+function forEachLogRecord(
+  fd: number,
+  size: number,
+  visit: (line: Buffer, offset: number, bytes: number) => void,
+): void {
+  const chunk = Buffer.allocUnsafe(LOG_SCAN_CHUNK_BYTES);
+  let carry: Buffer[] = [];
+  let carryBytes = 0;
+  let lineStart = 0;
+  let pos = 0;
+  while (pos < size) {
+    const n = fs.readSync(fd, chunk, 0, Math.min(chunk.length, size - pos), pos);
+    if (n <= 0) break;
+    const view = chunk.subarray(0, n);
+    let from = 0;
+    for (;;) {
+      const nl = view.indexOf(10, from);
+      if (nl === -1) break;
+      const tail = view.subarray(from, nl + 1);
+      const bytes = carryBytes + tail.length;
+      const line = carry.length > 0 ? Buffer.concat([...carry, tail], bytes) : tail;
+      visit(line, lineStart, bytes);
+      lineStart += bytes;
+      carry = [];
+      carryBytes = 0;
+      from = nl + 1;
+    }
+    if (from < n) {
+      // The chunk is reused: copy the partial record out of it.
+      carry.push(Buffer.from(view.subarray(from, n)));
+      carryBytes += n - from;
+    }
+    pos += n;
+  }
+  if (carryBytes > 0) visit(Buffer.concat(carry, carryBytes), lineStart, carryBytes);
 }
 
 export function newResponseId(): string {
@@ -231,8 +285,27 @@ export class RespStore {
   private holdEviction = false;
   private persist?: PersistState;
   private readonly warns = new WarnThrottle();
+  private retentionMs = MAX_AGE_MS;
+  /**
+   * Most recent node time per session. Retention is measured from here, not
+   * from each node's own `createdAt`: a chain is only usable while EVERY
+   * ancestor resolves, so a live conversation must never lose its early nodes
+   * to a per-node clock while its tail is still being extended.
+   */
+  private sessionActive = new Map<string, number>();
+
+  private noteActivity(sessionId: string, createdAt: number): void {
+    if (!sessionId) return;
+    if (createdAt > (this.sessionActive.get(sessionId) ?? 0)) this.sessionActive.set(sessionId, createdAt);
+  }
+
+  private isExpired(sessionId: string, createdAt: number, now = Date.now()): boolean {
+    const active = sessionId ? Math.max(this.sessionActive.get(sessionId) ?? 0, createdAt) : createdAt;
+    return now - active > this.retentionMs;
+  }
 
   public append(node: RespNode): void {
+    this.noteActivity(node.sessionId, node.createdAt);
     this.nodes.set(node.id, node);
     this.indexCompaction(node);
     this.sweep();
@@ -259,7 +332,7 @@ export class RespStore {
       const key = compactionFingerprint(input[index]);
       if (!key) continue;
       const tracked = this.compactionOrigins.get(key);
-      return tracked && Date.now() - tracked.createdAt <= MAX_AGE_MS
+      return tracked && Date.now() - tracked.createdAt <= this.retentionMs
         && (this.nodes.has(tracked.id) || this.persist?.index.has(tracked.id) || this.persist?.pending.has(tracked.id))
         ? tracked.origin : undefined;
     }
@@ -271,7 +344,7 @@ export class RespStore {
     const p = this.persist;
     const hot = node ?? p?.pending.get(id);
     if (hot) {
-      if (Date.now() - hot.createdAt > MAX_AGE_MS) return undefined;
+      if (this.isExpired(hot.sessionId, hot.createdAt)) return undefined;
       if (node) {
         // Hit order is the eviction order: a node that keeps being read must
         // not be evicted while newer idle nodes stay put.
@@ -281,7 +354,7 @@ export class RespStore {
       return hot;
     }
     const entry = p?.index.get(id);
-    if (!p || !entry || Date.now() - entry.createdAt > MAX_AGE_MS) return undefined;
+    if (!p || !entry || this.isExpired(entry.sessionId, entry.createdAt)) return undefined;
     try {
       const fd = fs.openSync(p.filePath, 'r');
       try {
@@ -391,21 +464,24 @@ export class RespStore {
     const now = Date.now();
     let removed = false;
     for (const [id, node] of this.nodes) {
-      if (now - node.createdAt > MAX_AGE_MS) {
+      if (this.isExpired(node.sessionId, node.createdAt, now)) {
         this.nodes.delete(id);
         removed = true;
       }
     }
     for (const [key, source] of this.compactionOrigins) {
-      if (now - source.createdAt > MAX_AGE_MS) this.compactionOrigins.delete(key);
+      if (now - source.createdAt > this.retentionMs) this.compactionOrigins.delete(key);
     }
     if (this.persist) {
       for (const [id, entry] of this.persist.index) {
-        if (now - entry.createdAt <= MAX_AGE_MS) continue;
+        if (!this.isExpired(entry.sessionId, entry.createdAt, now)) continue;
         this.persist.index.delete(id);
         removed = true;
       }
       if (removed) void this.compact();
+    }
+    for (const [sessionId, active] of this.sessionActive) {
+      if (now - active > this.retentionMs) this.sessionActive.delete(sessionId);
     }
   }
 
@@ -487,10 +563,21 @@ export class RespStore {
       this.warns.warn('resp-store-mkdir', `[resp-store] cannot create log directory: ${(err as Error).message}`);
     }
     const p = this.persist;
-    let raw: Buffer;
+    if (opts.retentionDays !== undefined) this.retentionMs = Math.max(1, opts.retentionDays) * 24 * 60 * 60 * 1000;
+    let fd: number;
+    let size: number;
     try {
-      raw = fs.readFileSync(opts.filePath);
-      p.fileBytes = raw.length;
+      fd = fs.openSync(opts.filePath, 'r');
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        // readFileSync used to surface this as EISDIR; a positional read on a
+        // directory handle can just return nothing, which would look like an
+        // empty log and let appends land behind a blind index.
+        fs.closeSync(fd);
+        throw Object.assign(new Error('recovery log path is not a regular file'), { code: 'EISDIR' });
+      }
+      size = stat.size;
+      p.fileBytes = size;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT') {
@@ -504,43 +591,64 @@ export class RespStore {
       }
       return stats;
     }
-    const now = Date.now();
-    for (let offset = 0; offset < raw.length;) {
-      const end = raw.indexOf(10, offset);
-      const next = end === -1 ? raw.length : end + 1;
-      const entryOffset = offset;
-      const line = raw.toString('utf8', offset, next);
-      offset = next;
-      if (!line.trim()) continue;
-      // Oversized is a STAT, not a filter: the line is loaded anyway — a
-      // skipped node would silently break its chain on restart (ADR-0050 §5).
-      if (next - entryOffset > p.maxNodeBytes) stats.oversized++;
-      let node: RespNode | null = null;
-      try {
-        node = nodeFromJson(JSON.parse(line));
-      } catch {
-        stats.malformed++;
-        continue;
-      }
-      if (!node) {
-        stats.malformed++;
-        continue;
-      }
-      if (now - node.createdAt > MAX_AGE_MS) {
+    let unterminatedTail = false;
+    const hot: RespNode[] = [];
+    try {
+      // Streamed scan: boot memory is one chunk plus one record, so a multi-GB
+      // log indexes without ever being resident.
+      forEachLogRecord(fd, size, (record, entryOffset, bytes) => {
+        unterminatedTail = record[record.length - 1] !== 10;
+        const line = record.toString('utf8');
+        if (!line.trim()) return;
+        // Oversized is a STAT, not a filter: the line is loaded anyway — a
+        // skipped node would silently break its chain on restart (ADR-0050 §5).
+        if (bytes > p.maxNodeBytes) stats.oversized++;
+        let node: RespNode | null = null;
+        try {
+          node = nodeFromJson(JSON.parse(line));
+        } catch {
+          stats.malformed++;
+          return;
+        }
+        if (!node) {
+          stats.malformed++;
+          return;
+        }
+        p.index.set(node.id, { offset: entryOffset, bytes, createdAt: node.createdAt, sessionId: node.sessionId });
+        this.noteActivity(node.sessionId, node.createdAt);
+        this.indexCompaction(node);
+      });
+      // Retention is measured per session, so it can only be judged once the
+      // whole log has been seen.
+      const now = Date.now();
+      for (const [id, entry] of p.index) {
+        if (!this.isExpired(entry.sessionId, entry.createdAt, now)) continue;
+        p.index.delete(id);
         stats.expired++;
-        continue;
       }
-      p.index.set(node.id, { offset: entryOffset, bytes: next - entryOffset, createdAt: node.createdAt, sessionId: node.sessionId });
-      this.indexCompaction(node);
+      const recent = [...p.index.entries()].sort(([, a], [, b]) => a.createdAt - b.createdAt).slice(-HOT_NODES);
+      for (const [, entry] of recent) {
+        const buf = Buffer.allocUnsafe(entry.bytes);
+        if (fs.readSync(fd, buf, 0, buf.length, entry.offset) !== buf.length) continue;
+        const node = nodeFromJson(JSON.parse(buf.toString('utf8')));
+        if (node) hot.push(node);
+      }
+    } catch (err) {
+      // A read failing mid-scan leaves the index blind to the rest of the log,
+      // the same hazard as an unreadable log: stay memory-only, log untouched.
+      this.persist = undefined;
+      this.sessionActive.clear();
+      stats.recoveryDisabled = true;
+      this.warns.warn('resp-store-log-unreadable',
+        `[resp-store] recovery log unreadable (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}) — this process runs memory-only; the existing log is left untouched.`);
+      return stats;
+    } finally {
+      fs.closeSync(fd);
     }
-    const recent = [...p.index.entries()].sort(([, a], [, b]) => a.createdAt - b.createdAt).slice(-HOT_NODES);
-    for (const [id, entry] of recent) {
-      const node = nodeFromJson(JSON.parse(raw.toString('utf8', entry.offset, entry.offset + entry.bytes)));
-      if (node) this.nodes.set(id, node);
-    }
+    for (const node of hot) this.nodes.set(node.id, node);
     stats.loaded = p.index.size;
     this.sweep();
-    if (stats.expired || stats.malformed || (raw.length > 0 && raw[raw.length - 1] !== 10)
+    if (stats.expired || stats.malformed || unterminatedTail
       || (p.fileBytes > p.maxTotalBytes && p.index.size > 1)) void this.compact();
     return stats;
   }
@@ -618,39 +726,70 @@ export class RespStore {
           const step = p.writeChain
             .then(async () => {
               const now = Date.now();
-              const raw = p.fileBytes > 0 ? await fs.promises.readFile(p.filePath) : Buffer.alloc(0);
-              const live = [...p.index.entries()]
-                .filter(([, entry]) => now - entry.createdAt <= MAX_AGE_MS)
-                .sort(([, a], [, b]) => b.createdAt - a.createdAt);
-              let budget = p.maxTotalBytes;
-              const kept: { id: string; entry: DiskNode; line: Buffer }[] = [];
-              for (const [id, entry] of live) {
-                const record = raw.subarray(entry.offset, entry.offset + entry.bytes);
-                if (record.length !== entry.bytes) throw new Error('Recovery log ended inside an indexed record');
-                const line = record[record.length - 1] === 10 ? record : Buffer.concat([record, Buffer.from('\n')]);
-                const bytes = line.length;
-                if (bytes > budget && kept.length > 0) break;
-                // A single node larger than the whole budget still wins over an
-                // empty log (ADR-0050 §5): chain integrity beats the trim.
-                if (bytes > budget) budget = 0;
-                else budget -= bytes;
-                kept.push({ id, entry, line });
+              // Eviction unit is the SESSION: a chain is only usable while every
+              // ancestor resolves, so dropping the oldest nodes of a live chain
+              // (the old per-node trim) turned a budget overrun into a broken
+              // `previous_response_id`. Least recently active sessions go first.
+              const groups = new Map<string, { entries: [string, DiskNode][]; active: number; bytes: number }>();
+              for (const item of p.index) {
+                const [id, entry] = item;
+                if (this.isExpired(entry.sessionId, entry.createdAt, now)) continue;
+                const key = entry.sessionId || `node:${id}`;
+                let group = groups.get(key);
+                if (!group) groups.set(key, group = { entries: [], active: 0, bytes: 0 });
+                group.entries.push(item);
+                group.active = Math.max(group.active, entry.createdAt);
+                group.bytes += entry.bytes;
               }
+              let budget = p.maxTotalBytes;
+              const kept: [string, DiskNode][] = [];
+              let keptGroups = 0;
+              for (const group of [...groups.values()].sort((a, b) => b.active - a.active)) {
+                if (group.bytes > budget && keptGroups > 0) break;
+                // A single session larger than the whole budget still wins over an
+                // empty log (ADR-0050 §5): chain integrity beats the trim.
+                budget = group.bytes > budget ? 0 : budget - group.bytes;
+                kept.push(...group.entries);
+                keptGroups++;
+              }
+              // Original file order keeps parents ahead of children.
+              kept.sort(([, a], [, b]) => a.offset - b.offset);
               const tmp = `${p.filePath}.tmp`;
-              kept.reverse();
-              const compacted = Buffer.concat(kept.map(({ line }) => line));
-              await fs.promises.writeFile(tmp, compacted, { mode: 0o600 });
+              const source = p.fileBytes > 0 ? await fs.promises.open(p.filePath, 'r') : undefined;
+              const sink = await fs.promises.open(tmp, 'w', 0o600);
+              const index = new Map<string, DiskNode>();
+              let written = 0;
+              try {
+                // Streamed rewrite: memory is one write buffer, not the whole log.
+                let batch: Buffer[] = [];
+                let batchBytes = 0;
+                const flush = async (): Promise<void> => {
+                  if (batchBytes === 0) return;
+                  await sink.write(Buffer.concat(batch, batchBytes));
+                  batch = [];
+                  batchBytes = 0;
+                };
+                for (const [id, entry] of kept) {
+                  const record = Buffer.allocUnsafe(entry.bytes);
+                  const read = source ? (await source.read(record, 0, record.length, entry.offset)).bytesRead : 0;
+                  if (read !== entry.bytes) throw new Error('Recovery log ended inside an indexed record');
+                  const line = record[record.length - 1] === 10 ? record : Buffer.concat([record, Buffer.from('\n')]);
+                  if (p.index.get(id) === entry) index.set(id, { ...entry, offset: written, bytes: line.length });
+                  batch.push(line);
+                  batchBytes += line.length;
+                  written += line.length;
+                  if (batchBytes >= COMPACT_WRITE_BYTES) await flush();
+                }
+                await flush();
+              } finally {
+                await source?.close();
+                await sink.close();
+              }
               // Publish bytes and offsets together. A delete during the write
               // has already scheduled another pass and must stay invisible.
               fs.renameSync(tmp, p.filePath);
-              const index = new Map<string, DiskNode>();
-              let offset = 0;
-              for (const { id, entry, line } of kept) {
-                if (p.index.get(id) === entry) index.set(id, { ...entry, offset, bytes: line.length });
-                offset += line.length;
-              }
               p.index = index;
-              p.fileBytes = compacted.length;
+              p.fileBytes = written;
               p.appendsSinceCompact = 0;
             })
             .catch((err) => {

@@ -63,7 +63,9 @@ describe('RespStore L2 recovery log', () => {
   it('replay drops TTL-expired nodes', async () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const fresh = JSON.stringify(node('r1', null, 'ok'));
-    const stale = JSON.stringify(node('r2', 'r1', 'old', Date.now() - 8 * 24 * 60 * 60 * 1000));
+    // A different session: retention is judged per session activity, so an idle
+    // conversation expires as a whole.
+    const stale = JSON.stringify(node('r2', null, 'old', Date.now() - 8 * 24 * 60 * 60 * 1000, 'sess_idle'));
     fs.writeFileSync(file, `${fresh}\n${stale}\n`);
 
     const s = new RespStore();
@@ -245,9 +247,11 @@ describe('RespStore L2 recovery log', () => {
     const file = path.join(tmpDir(), 'chain.jsonl');
     const s = new RespStore();
     const createdAt = Date.now();
-    const first = node('r1', null, 'one', createdAt);
-    const second = node('r2', 'r1', 'two', createdAt + 1);
-    const third = node('r3', 'r2', 'three', createdAt + 2);
+    // Three sessions: the unit of eviction is the whole session, never a node
+    // from the middle of a live chain.
+    const first = node('r1', null, 'one', createdAt, 'sess_a');
+    const second = node('r2', null, 'two', createdAt + 1, 'sess_b');
+    const third = node('r3', null, 'three', createdAt + 2, 'sess_c');
     const retainedBytes = [second, third]
       .reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry) + '\n'), 0);
     // Fit exactly the newest two records, independent of canonical field sizes.
@@ -369,5 +373,80 @@ describe('RespStore compaction boundaries', () => {
     const rebuilt = store.buildInput('tail');
     assert.deepEqual(rebuilt?.input.map(item => item.type), ['compaction', 'message', 'message']);
     assert.deepEqual(texts(rebuilt!.input), ['', 'new', 'a-new']);
+  });
+});
+
+describe('RespStore session-scoped retention and eviction', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('keeps the early nodes of a live chain past the idle window', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    // Root is 10 days old (past the default 7-day window) but the same session
+    // appended a node 1 hour ago: the whole chain must stay resolvable.
+    fs.writeFileSync(file, [
+      JSON.stringify(node('r1', null, 'root', now - 10 * DAY, 'sess_live')),
+      JSON.stringify(node('r2', 'r1', 'tail', now - 3_600_000, 'sess_live')),
+    ].join('\n') + '\n');
+
+    const s = new RespStore();
+    const stats = s.enablePersistence({ filePath: file });
+    assert.strictEqual(stats.expired, 0);
+    assert.deepStrictEqual(texts(s.buildInput('r2')!.input), ['root', 'a-root', 'tail', 'a-tail']);
+  });
+
+  it('expires an idle session as a whole and honours retentionDays', () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    fs.writeFileSync(file, [
+      JSON.stringify(node('i1', null, 'idle-root', now - 4 * DAY, 'sess_idle')),
+      JSON.stringify(node('i2', 'i1', 'idle-tail', now - 3 * DAY, 'sess_idle')),
+      JSON.stringify(node('k1', null, 'kept', now - 3_600_000, 'sess_kept')),
+    ].join('\n') + '\n');
+
+    const s = new RespStore();
+    const stats = s.enablePersistence({ filePath: file, retentionDays: 2 });
+    assert.strictEqual(stats.expired, 2);
+    assert.strictEqual(s.get('i1'), undefined);
+    assert.strictEqual(s.get('i2'), undefined);
+    assert.ok(s.get('k1'));
+  });
+
+  it('evicts the least recently active session whole when over budget', async () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const now = Date.now();
+    const chainA = [node('a1', null, 'a-one', now - 5000, 'sess_a'), node('a2', 'a1', 'a-two', now - 4000, 'sess_a')];
+    const chainB = [node('b1', null, 'b-one', now - 3000, 'sess_b'), node('b2', 'b1', 'b-two', now - 2000, 'sess_b')];
+    const bytesOf = (items: RespNode[]): number =>
+      items.reduce((sum, entry) => sum + Buffer.byteLength(JSON.stringify(entry) + '\n'), 0);
+    const s = new RespStore();
+    s.enablePersistence({ filePath: file, maxTotalMB: bytesOf(chainB) / (1024 * 1024) });
+    for (const entry of [...chainA, ...chainB]) s.append(entry);
+    await s.flushPersistence();
+    await s.compact();
+
+    const raw = fs.readFileSync(file, 'utf8');
+    assert.ok(raw.includes('"id":"b1"') && raw.includes('"id":"b2"'), 'recent session survives intact');
+    assert.ok(!raw.includes('"id":"a1"') && !raw.includes('"id":"a2"'), 'older session goes as a whole, no orphaned tail');
+
+    const t = new RespStore();
+    t.enablePersistence({ filePath: file });
+    assert.ok(t.buildInput('b2'), 'surviving chain still rebuilds after restart');
+  });
+
+  it('boots from a log larger than one scan chunk', () => {
+    const file = path.join(tmpDir(), 'chain.jsonl');
+    const filler = 'x'.repeat(256 * 1024);
+    const lines: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      lines.push(JSON.stringify(node(`n${i}`, i === 0 ? null : `n${i - 1}`, `${i}-${filler}`, Date.now() - (40 - i), 'sess_big')));
+    }
+    fs.writeFileSync(file, lines.join('\n') + '\n'); // ~10 MB, spans more than one 8 MB chunk
+
+    const s = new RespStore();
+    const stats = s.enablePersistence({ filePath: file });
+    assert.strictEqual(stats.loaded, 40);
+    assert.strictEqual(stats.malformed, 0);
+    assert.strictEqual(s.buildInput('n39')!.input.length, 80);
   });
 });
