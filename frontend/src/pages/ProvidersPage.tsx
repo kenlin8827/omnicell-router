@@ -2956,7 +2956,7 @@ export const ProvidersPage: React.FC = () => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', height: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column'}}>
         <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
           <Plug size={18} color="var(--accent)" />
@@ -2966,7 +2966,7 @@ export const ProvidersPage: React.FC = () => {
             store-status row below, and the client config path belongs to the
             Clients page — hovering this sentence for it named a file the
             sentence never mentions. */}
-        <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-sm)', margin: '0 0 16px' }}>{t('op.desc', { sink: sinkLabel })}</p>
+        <p style={{ color: 'var(--text-muted)', fontSize: 'var(--text-sm)', margin: '0 0 12px' }}>{t('op.desc', { sink: sinkLabel })}</p>
 
         {notice && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: noticeTone === 'err' ? 'color-mix(in srgb, var(--accent-rose) 12%, transparent)' : 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: `1px solid ${noticeTone === 'err' ? 'color-mix(in srgb, var(--accent-rose) 30%, transparent)' : 'color-mix(in srgb, var(--accent-emerald) 30%, transparent)'}`, color: noticeTone === 'err' ? 'var(--accent-rose)' : 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>

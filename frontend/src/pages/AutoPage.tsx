@@ -98,7 +98,7 @@ export const AutoPage: React.FC = () => {
   ];
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
       <div className="card">
         <div className="card-header">
           <div className="card-title">

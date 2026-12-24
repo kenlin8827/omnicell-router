@@ -1454,7 +1454,7 @@ td, th {
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  gap: 16px;
+  gap: 12px;
 }
 .installed-models-header {
   display: flex;

@@ -657,7 +657,7 @@ export const ApiKeysPage: React.FC = () => {
       style={{
         display: 'flex',
         flexDirection: 'column',
-        gap: '24px',
+        gap: '16px',
         // The canvas locks its only child to the viewport and hands the LAST
         // card the leftover height. This page is a document (metrics, the key
         // list, the connect guide): that rule crushes the list card — its

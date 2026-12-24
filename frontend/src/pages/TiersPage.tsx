@@ -1001,7 +1001,7 @@ export const TiersPage: React.FC = () => {
   }, [modalVisiblePool.length, scrollTop, viewportH]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', height: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
       <div className="card">
         <div className="card-header">
           <div className="card-title">

@@ -16,7 +16,7 @@ export const SubscriptionsTab: React.FC = () => {
   return (
           <>
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: 0 }}>
-            <div className="card-header">
+            <div className="card-header" style={{ marginBottom: 0 }}>
               <div className="card-title"><span>{t('proxy.tabSubscriptions')}</span></div>
               <button className="btn btn-sm" disabled={busy !== null} onClick={() => void refreshAll()}>
                 <RefreshCw size={13} style={busy === 'refresh-all' ? SPIN : undefined} />

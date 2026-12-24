@@ -96,7 +96,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
   }, [clientId, tab, rosterReady, detailClient, detailOwner, navigate]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', height: '100%', minHeight: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%', minHeight: 0 }}>
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <div className="card-header">
           <div className="card-title">
@@ -205,7 +205,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
             a deep link keep the view; the strip is hidden once drilled into a
             client: switching rosters would orphan the detail. */}
         {!focusedClient && !awaitingDetail && (
-          <div style={{ marginBottom: '16px' }}>
+          <div style={{ marginBottom: '12px' }}>
             <SegGroup
               size="lg"
               value={tab}

@@ -1067,7 +1067,7 @@ export const LocalMonitorPage: React.FC = () => {
             then one grid of four figures. The port is NOT a metric — it is the
             address clients point at, so it rides beside the title instead of
             occupying a column whose width the other figures had to share. */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', gap: 9, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
             <Activity size={15} style={{ color: 'var(--accent)' }} />
             <span style={{ fontWeight: 'var(--font-semibold)' }}>{t('localMonitor.title')}</span>
@@ -1091,7 +1091,7 @@ export const LocalMonitorPage: React.FC = () => {
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 132px), 1fr))',
               gap: '16px 24px',
-              paddingTop: 14,
+              paddingTop: 12,
               borderTop: '1px solid var(--divider)',
             }}
           >

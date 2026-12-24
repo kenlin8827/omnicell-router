@@ -43,7 +43,7 @@ const HEADER: React.CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: 12,
-  margin: '0 0 12px',
+  margin: '0 0 4px',
   flexWrap: 'wrap',
 };
 const TITLE: React.CSSProperties = {
@@ -185,7 +185,7 @@ export function PluginsUpdatesPage(): React.ReactElement {
           </Link>
         </div>
       </div>
-      <p style={{ margin: '0 0 14px', ...SUBTLE }}>{t('pluginUpdates.desc')}</p>
+      <p style={{ margin: '0 0 12px', ...SUBTLE }}>{t('pluginUpdates.desc')}</p>
       {/* A TRANSPORT failure, distinct from a structured backend `problem`: the
           background revalidation failed, so say so instead of showing an empty
           page with no explanation. */}

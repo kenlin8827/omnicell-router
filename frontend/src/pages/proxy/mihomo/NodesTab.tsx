@@ -25,7 +25,7 @@ export const NodesTab: React.FC = () => {
   return (
     <>
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '12px', flex: 1, minHeight: 0 }}>
-            <div className="card-header">
+            <div className="card-header" style={{ marginBottom: 0 }}>
               <div className="card-title"><span>{t('proxy.tabNodes')}</span></div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 <button className="btn btn-sm btn-primary" disabled={nodeBusy} onClick={() => void addNode()}>

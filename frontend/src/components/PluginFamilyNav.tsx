@@ -59,7 +59,7 @@ export const PluginFamilyNav: React.FC<{ pendingUpdates: number }> = ({ pendingU
         display: 'flex',
         alignItems: 'stretch',
         gap: 4,
-        margin: '0 0 14px',
+        margin: '0 0 12px',
         borderBottom: '1px solid var(--divider)',
         // A tab strip must never be compressed or clipped by a flex parent: it is
         // the family's only navigation, and `overflowX: auto` alone let a scroll

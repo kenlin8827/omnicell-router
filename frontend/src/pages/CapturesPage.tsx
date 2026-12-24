@@ -2180,7 +2180,7 @@ export const CapturesPage: React.FC = () => {
             </button>
           </div>
         </div>
-        <div style={{ padding: '12px 14px', fontSize: 'var(--text-sm)' }}>
+        <div style={{ padding: 0, fontSize: 'var(--text-sm)' }}>
           {status?.enabled && (
             <div style={{ color: 'var(--text-dim)', marginBottom: '10px' }}>{t('captures.hotHint')}</div>
           )}

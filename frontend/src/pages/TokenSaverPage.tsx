@@ -156,7 +156,7 @@ export const TokenSaverPage: React.FC = () => {
 
   return (
     <div className="card page-fill">
-      <div className="card-header">
+      <div className="card-header" style={{ marginBottom: 8 }}>
         <div className="card-title">
           <Zap size={18} color="var(--accent)" />
           <span>{t('tokenSaver.title')}</span>
@@ -170,7 +170,7 @@ export const TokenSaverPage: React.FC = () => {
       <div style={{ fontSize: 'var(--text-md)', color: 'var(--text-main)', marginBottom: '6px' }}>
         {t('tokenSaver.subtitle')}
       </div>
-      <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '16px' }}>
+      <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginBottom: '14px' }}>
         {t('tokenSaver.hint')}
       </div>
 

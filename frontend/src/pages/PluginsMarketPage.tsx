@@ -63,7 +63,7 @@ const HEADER: React.CSSProperties = {
   alignItems: 'center',
   justifyContent: 'space-between',
   gap: 12,
-  margin: '0 0 12px',
+  margin: '0 0 4px',
   flexWrap: 'wrap',
 };
 const HEADER_ACTIONS: React.CSSProperties = {
@@ -658,7 +658,7 @@ export function PluginsMarketPage(): React.ReactElement {
           </Link>
         </div>
         </div>
-      <p style={{ margin: '0 0 10px', ...SUBTLE }}>{t('pluginMarket.desc')}</p>
+      <p style={{ margin: '0 0 12px', ...SUBTLE }}>{t('pluginMarket.desc')}</p>
 
       {/*
         The OFFICIAL registry pull (ADR-0037 §12). It sits with the "Registry: …"

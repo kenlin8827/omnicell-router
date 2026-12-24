@@ -35,7 +35,7 @@ export const IngressFamilyNav: React.FC<{ tab: IngressTab }> = ({ tab }) => {
         display: 'flex',
         alignItems: 'stretch',
         gap: 4,
-        margin: '0 0 14px',
+        margin: '0 0 12px',
         borderBottom: '1px solid var(--divider)',
         flexShrink: 0,
         minHeight: 44,

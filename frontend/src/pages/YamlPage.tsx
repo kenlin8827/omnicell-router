@@ -589,7 +589,7 @@ export const YamlPage: React.FC = () => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', height: '100%' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div className="card-header">
           <div className="card-title">
@@ -616,7 +616,7 @@ export const YamlPage: React.FC = () => {
               color: 'var(--text-dim)',
               wordBreak: 'break-all',
               userSelect: 'text',
-              margin: '-4px 16px 10px',
+              margin: '-6px 16px 10px',
             }}
           >
             {configPath}

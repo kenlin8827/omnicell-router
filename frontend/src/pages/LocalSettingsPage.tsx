@@ -455,7 +455,7 @@ export const LocalSettingsPage: React.FC = () => {
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <CardTitle open={showSettings} onToggle={() => setShowSettings((v) => !v)}>

@@ -652,10 +652,10 @@ export const EnvironmentsPage: React.FC = () => {
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, height: '100%', minHeight: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, height: '100%', minHeight: 0 }}>
       {/* Header: which book-set is live right now, and whether a switch is pending */}
       <div className="card">
-        <div className="card-header">
+        <div className="card-header" style={{ marginBottom: 6 }}>
           <div className="card-title">
             <FolderCog size={18} color="var(--accent)" />
             <span>{t('env.title')}</span>

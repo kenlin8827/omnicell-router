@@ -497,7 +497,7 @@ export const GlobalProxyPage: React.FC = () => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', height: '100%', minHeight: 0 }}>
       <div className="card" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-        <div className="card-header">
+        <div className="card-header" style={{ marginBottom: 0 }}>
           <div className="card-title">
             <MonitorCog size={18} color="var(--accent)" />
             <span>{t('nav.globalProxy')}</span>

@@ -161,7 +161,7 @@ export const IngressHostsPage: React.FC = () => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-        <div className="card-header">
+        <div className="card-header" style={{ marginBottom: 6 }}>
           <div className="card-title">
             <Server size={18} color="var(--accent)" />
             <span>{t('proxyHosts.title')}</span>
@@ -189,7 +189,7 @@ export const IngressHostsPage: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', padding: '0 14px 10px', flexShrink: 0 }}>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', padding: '0 0 10px', flexShrink: 0 }}>
           {t('proxyHosts.hint')}
         </div>
 
