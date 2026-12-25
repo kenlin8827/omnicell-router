@@ -63,4 +63,81 @@ describe('Combobox', () => {
     await user.click(screen.getByRole('combobox'));
     expect(screen.getByRole('option').querySelector('img')?.getAttribute('src')).toContain('model-logos/qwen.svg');
   });
+
+  it('adds no hover bubble when the visible text already carries the fact', async () => {
+    const user = userEvent.setup();
+    const options = [
+      { value: 'plain', label: 'Plain' },
+      { value: 'counted', label: 'Counted', meta: '7' },
+    ];
+    const Harness = () => {
+      const [value, setValue] = useState('plain');
+      return <Combobox value={value} options={options} onChange={setValue} />;
+    };
+    render(
+      <I18nProvider>
+        <Harness />
+      </I18nProvider>
+    );
+    const trigger = screen.getByRole('combobox');
+    // The trigger shows "Plain" — its own value is not a hover bubble.
+    expect(trigger.getAttribute('data-tip')).toBeNull();
+    await user.click(trigger);
+    const rows = screen.getAllByRole('option');
+    // Meta renders inline on its row, so neither row carries a bubble.
+    expect(rows[1]!.textContent).toContain('7');
+    for (const row of rows) expect(row.getAttribute('data-tip')).toBeNull();
+  });
+
+  it('bubbles only the fact the trigger or row hides', async () => {
+    const user = userEvent.setup();
+    const named = modelOption('acme/qwen3-32b', 'Qwen3 32B');
+    const bound = modelOption('acme/other', 'Other Model', { configBound: true });
+    const Harness = () => {
+      const [value, setValue] = useState('acme/qwen3-32b');
+      return <Combobox value={value} options={[named, bound]} onChange={setValue} />;
+    };
+    render(
+      <I18nProvider>
+        <Harness />
+      </I18nProvider>
+    );
+    const trigger = screen.getByRole('combobox');
+    // Display-only trigger shows the name; the id rides the hover tip.
+    expect(trigger.textContent).toContain('Qwen3 32B');
+    expect(trigger.getAttribute('data-tip')).toBe('acme/qwen3-32b');
+    await user.click(trigger);
+    const rows = screen.getAllByRole('option');
+    expect(rows[0]!.getAttribute('data-tip')).toBe('acme/qwen3-32b');
+    // Config-bound row shows name over id inline — no bubble restates them.
+    expect(rows[1]!.getAttribute('data-tip')).toBeNull();
+    await user.click(rows[1]!);
+    // Config-bound trigger shows the id; the hidden name is its hover tip.
+    expect(trigger.textContent).toContain('acme/other');
+    expect(trigger.getAttribute('data-tip')).toBe('Other Model');
+  });
+
+  it('keeps a hoverMetaOnly bubble for meta the panel hides inline', async () => {
+    const user = userEvent.setup();
+    const options = [
+      { value: 'intercept', label: 'Intercept', meta: 'Let the gateway take it over' },
+      { value: 'reject', label: 'Reject', meta: 'Refuse the connection' },
+    ];
+    const Harness = () => {
+      const [value, setValue] = useState('intercept');
+      return <Combobox value={value} options={options} hoverMetaOnly onChange={setValue} />;
+    };
+    render(
+      <I18nProvider>
+        <Harness />
+      </I18nProvider>
+    );
+    const trigger = screen.getByRole('combobox');
+    // Trigger text == label; the hidden meta does not bubble from the trigger.
+    expect(trigger.getAttribute('data-tip')).toBeNull();
+    await user.click(trigger);
+    const row = screen.getByRole('option', { name: /Intercept/ });
+    expect(row.getAttribute('data-tip')).toBe('Let the gateway take it over');
+    expect(row.getAttribute('data-tip-side')).toBe('right');
+  });
 });

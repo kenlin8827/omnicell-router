@@ -38,6 +38,10 @@ export interface TranslationDict {
     selectedCount: string;
     /** Multi-select panel toggle: show only the selected options. */
     showSelectedOnly: string;
+    /** Multi-select panel action: select every currently visible option. */
+    selectAll: string;
+    /** Multi-select panel action: deselect every currently visible option. */
+    deselectAll: string;
     /** Multi-select panel header × button that closes the panel. */
     close: string;
   };

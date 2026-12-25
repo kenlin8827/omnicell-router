@@ -11,6 +11,8 @@ export const jaJP: TranslationDict = {
   combobox: {
     selectedCount: '{n} 件を選択中',
     showSelectedOnly: '選択のみ表示',
+    selectAll: 'すべて選択',
+    deselectAll: '選択を解除',
     close: '閉じる',
   },
   duration: {

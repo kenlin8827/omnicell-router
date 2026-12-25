@@ -11,6 +11,8 @@ export const koKR: TranslationDict = {
   combobox: {
     selectedCount: '{n}개 선택됨',
     showSelectedOnly: '선택 항목만',
+    selectAll: '모두 선택',
+    deselectAll: '선택 해제',
     close: '닫기',
   },
   duration: {

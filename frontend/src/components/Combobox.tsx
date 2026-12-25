@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { Chip } from './Chip';
 import {
   DROPDOWN_PANEL_MAX_HEIGHT,
   DROPDOWN_PANEL_MIN_WIDTH,
@@ -32,9 +33,11 @@ export interface ComboboxOption {
   /** Right-aligned auxiliary text (e.g. model count, "not connected" marker). */
   meta?: string;
   /**
-   * Hover-bubble text, when it should differ from `meta` — or exist without any
-   * inline meta at all (e.g. a row whose path already rides the `sublabel`).
-   * Falls back to `meta`; placement is the same as every other option bubble.
+   * Hover-bubble text for a fact the row does NOT already show inline (e.g. a
+   * model's id under its name). Combobox never bubbles a restatement: the
+   * trigger and each row emit `data-tip` only when the text differs from what
+   * is visible there, and `meta` rides the bubble only when the panel hides
+   * it inline (`hoverMetaOnly`).
    */
   tip?: string;
   /** Tiny outline chip at the far right, after `meta` — the row's kind tag
@@ -78,8 +81,10 @@ const ellipsisStyle: React.CSSProperties = {
 };
 
 /**
- * Inline meta that only restates the badge chip — tip still has it. Provider
- * owners (`codex-cli`, `local`) stay visible even when they prefix the id.
+ * Meta that adds nothing beside the badge chip: empty, or the same text as the
+ * badge. The row hides it inline, and — since the badge already states it — no
+ * hover bubble repeats it either. Provider owners (`codex-cli`, `local`) stay
+ * visible even when they prefix the id.
  */
 export function metaCrowdsOption(o: Pick<ComboboxOption, 'meta' | 'badge'>): boolean {
   const m = (o.meta ?? '').trim().toLowerCase();
@@ -87,10 +92,17 @@ export function metaCrowdsOption(o: Pick<ComboboxOption, 'meta' | 'badge'>): boo
   return !!o.badge && o.badge.trim().toLowerCase() === m;
 }
 
+/** Trimmed, case-insensitive equality: same text states the same fact. */
+function sameTipText(a: string | undefined, b: string | undefined): boolean {
+  const x = (a ?? '').trim().toLowerCase();
+  const y = (b ?? '').trim().toLowerCase();
+  return x !== '' && x === y;
+}
+
 /** Below this panel width, prefer meta over the trailing badge chip. */
 const DENSE_PANEL_WIDTH = 340;
 
-type ComboboxBaseProps = {
+export type ComboboxBaseProps = {
   options: ComboboxOption[];
   placeholder?: string;
   ariaLabel?: string;
@@ -135,14 +147,6 @@ type ComboboxBaseProps = {
    */
   hoverMetaOnly?: boolean;
   /**
-   * Suppress EVERY hover bubble this control would produce: the closed
-   * trigger's restating tip AND each option's `tip`/`badgeTip`/`meta`
-   * fallback bubble. For pickers whose rows already say everything inline —
-   * a bubble that restates the row (a plugin id, a bare count) is noise,
-   * not help.
-   */
-  hideTips?: boolean;
-  /**
    * Multi-select only: drop the "selected only" filter toggle. Use when every
    * selected row is guaranteed to stay in the list (e.g. a picker that keeps
    * chosen values visible), so the filter can only add chrome.
@@ -182,7 +186,7 @@ export type ComboboxProps = ComboboxBaseProps &
 const FILTER_THRESHOLD = 8;
 
 export const Combobox: React.FC<ComboboxProps> = (props) => {
-  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, hideTips, invalid, triggerRef: externalTriggerRef } = props;
+  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -261,6 +265,28 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
     }
     emitValues([o.value]);
     close();
+  };
+
+  // Select-all covers the rows currently on screen: a search query or the
+  // "selected only" toggle narrows it to that visible subset and leaves
+  // selections hidden by the current filter untouched. Disabled rows are
+  // never selected.
+  const selectableVisible = visible.filter((o) => !o.disabled);
+  const allVisibleSelected =
+    selectableVisible.length > 0 && selectableVisible.every((o) => values.includes(o.value));
+  const toggleVisibleAll = () => {
+    if (selectableVisible.length === 0) return;
+    if (allVisibleSelected) {
+      const drop = new Set(selectableVisible.map((o) => o.value));
+      emitValues(values.filter((v) => !drop.has(v)));
+    } else {
+      const next = [...values];
+      for (const o of selectableVisible) {
+        if (!next.includes(o.value)) next.push(o.value);
+      }
+      emitValues(next);
+    }
+    setActive(0);
   };
 
   /** Move `active` by `delta`, skipping rows that cannot be picked. */
@@ -357,11 +383,14 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
   };
 
   // No native `title` on the trigger — on Windows it pops over the open list.
-  // Closed trigger gets the app tip for the fact its text does not carry: the
-  // tip when set (one-line rows: the id under a name), else the label
-  // (config-bound rows: the name under an id trigger), else the value.
-  const triggerTip = !open && !multiple
-    ? (selected?.tip ?? selected?.label ?? selected?.value)
+  // Closed trigger gets the app tip ONLY for a fact its visible text does not
+  // carry: an explicit `tip` (one-line rows: the id under a name), or the label
+  // when the trigger renders a different `triggerLabel` (config-bound rows: the
+  // name under an id trigger). A plain select does not bubble its own value —
+  // hovering every dropdown must not pop a tooltip that restates it.
+  const triggerText = selected ? (selected.triggerLabel ?? selected.label) : undefined;
+  const triggerTip = !open && !multiple && selected
+    ? [selected.tip, selected.label].find((c): c is string => !!c && !sameTipText(c, triggerText))
     : undefined;
   return (
     <>
@@ -374,7 +403,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
         aria-haspopup="listbox"
         aria-invalid={invalid || undefined}
         aria-label={props.ariaLabel ?? (multiple && values.length > 0 ? t('combobox.selectedCount', { n: values.length }) : undefined)}
-        data-tip={hideTips ? undefined : triggerTip}
+        data-tip={triggerTip}
         disabled={disabled}
         onClick={() => { if (disabled) return; (open ? close() : openPanel()); }}
         onKeyDown={onTriggerKeyDown}
@@ -499,60 +528,70 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
               maxHeight: DROPDOWN_PANEL_MAX_HEIGHT,
             }}
           >
-            {multiple && (
-              // Panel header (multi-select only): optional "selected only"
-              // filter left, explicit close × right — the panel stays open
-              // across toggles, so give a clear way to finish.
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6, flexShrink: 0 }}>
-                <span>
-                  {!hideSelectedOnly && values.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedOnly((s) => !s);
+            {(showFilter || multiple) && (
+              // One toolbar row: the filter field takes the remaining width so
+              // the controls span the panel without a dead gap; the "selected
+              // only" pill sits against it and the explicit close × (multi-select
+              // only — the panel stays open across toggles) ends the row.
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', marginBottom: 6, flexShrink: 0, minWidth: 0 }}>
+                {showFilter && (
+                  <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0 }}>
+                    <Search
+                      size={12}
+                      style={{
+                        position: 'absolute',
+                        left: 10,
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        color: 'var(--text-dim)',
+                        pointerEvents: 'none',
+                      }}
+                    />
+                    <input
+                      ref={filterRef}
+                      className="input"
+                      value={query}
+                      onChange={(e) => {
+                        setQuery(e.target.value);
                         setActive(0);
                       }}
-                      className={`btn btn-sm ${selectedOnly ? 'btn-primary' : ''}`}
-                      style={{ flexShrink: 0, fontSize: 'var(--text-xs)', padding: '3px 10px' }}
-                    >
-                      {t('combobox.showSelectedOnly')}
-                    </button>
-                  )}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => close()}
-                  aria-label={t('combobox.close')}
-                  title={t('combobox.close')}
-                  style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', cursor: 'pointer', display: 'flex', padding: 2 }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-            {showFilter && (
-              <div style={{ position: 'relative', marginBottom: 6, flexShrink: 0 }}>
-                <Search
-                  size={12}
-                  style={{
-                    position: 'absolute',
-                    left: 9,
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    color: 'var(--text-dim)',
-                    pointerEvents: 'none',
-                  }}
-                />
-                <input
-                  ref={filterRef}
-                  className="input"
-                  value={query}
-                  onChange={(e) => {
-                    setQuery(e.target.value);
-                    setActive(0);
-                  }}
-                  style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', paddingLeft: 26 }}
-                />
+                      style={{ fontSize: 'var(--text-sm)', height: 30, minHeight: 30, padding: '4px 10px', paddingLeft: 28 }}
+                    />
+                  </div>
+                )}
+                {multiple && !hideSelectedOnly && values.length > 0 && (
+                  <Chip
+                    size="lg"
+                    label={t('combobox.showSelectedOnly')}
+                    pressed={selectedOnly}
+                    onToggle={() => {
+                      setSelectedOnly((s) => !s);
+                      setActive(0);
+                    }}
+                  />
+                )}
+                {multiple && selectableVisible.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ flexShrink: 0 }}
+                    onClick={toggleVisibleAll}
+                  >
+                    {allVisibleSelected ? t('combobox.deselectAll') : t('combobox.selectAll')}
+                  </button>
+                )}
+                {multiple && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-icon"
+                    onClick={() => close()}
+                    aria-label={t('combobox.close')}
+                    title={t('combobox.close')}
+                    style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
               </div>
             )}
             <div ref={listRef} role="listbox" style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
@@ -582,14 +621,27 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                 // the row is noise, so the data-tip below never falls back to
                 // a sublabel the row already shows inline.
                 const showSublabel = !!o.sublabel && o.tip !== o.sublabel;
+                // Hover bubble ONLY for a fact the row does not already show
+                // inline: an explicit `tip`, a badge's own `badgeTip`, or meta
+                // the panel hides for `hoverMetaOnly`. Visible text (label,
+                // shown sublabel/meta/badge) is never bubbled back at the
+                // pointer — plain rows and inline meta get no bubble by default.
+                const visibleTexts = [
+                  o.label,
+                  showSublabel ? o.sublabel : undefined,
+                  showMeta ? o.meta : undefined,
+                  showBadge ? o.badge : undefined,
+                ];
+                const rowTip = [o.tip, showBadge ? o.badgeTip : undefined, showMeta ? undefined : o.meta]
+                  .find((c): c is string => !!c && !visibleTexts.some((v) => sameTipText(c, v)));
                 return (
                   <div
                     key={o.value || `idx-${i}`}
                     role="option"
                     aria-selected={isSelected}
                     aria-disabled={o.disabled === true}
-                    data-tip={hideTips ? undefined : (showSublabel ? o.tip ?? o.badgeTip ?? o.meta : o.tip ?? o.badgeTip ?? o.meta ?? o.sublabel)}
-                    data-tip-side={hideTips ? undefined : (hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined)}
+                    data-tip={rowTip}
+                    data-tip-side={rowTip ? (hoverMetaOnly || (!showMeta && !!o.meta) ? 'right' : undefined) : undefined}
                     onMouseEnter={() => { if (!o.disabled) setActive(i); }}
                     onClick={() => pick(o)}
                     style={{

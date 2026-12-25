@@ -11,6 +11,8 @@ export const ptBR: TranslationDict = {
   combobox: {
     selectedCount: '{n} selecionados',
     showSelectedOnly: 'Somente selecionados',
+    selectAll: 'Selecionar tudo',
+    deselectAll: 'Desmarcar tudo',
     close: 'Fechar',
   },
   duration: {

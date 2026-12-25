@@ -4,6 +4,8 @@ export const zhCN: TranslationDict = {
   combobox: {
     selectedCount: '已选 {n} 项',
     showSelectedOnly: '只看已选',
+    selectAll: '全选',
+    deselectAll: '取消全选',
     close: '关闭',
   },
   duration: {

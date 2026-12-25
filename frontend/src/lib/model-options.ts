@@ -122,10 +122,10 @@ export interface ModelOption {
  * its tooltip falls back to the name (`Combobox` reads `label` there), the one
  * fact the id-only trigger text does not carry.
  *
- * `tip` carries a fact the row does not show: the id for one-line rows.
- * Config-bound rows show both facts inline and set none — a tooltip that
- * restates the row is noise, and Combobox does not fall back to a displayed
- * `sublabel` for the same reason.
+ * `tip` carries a fact the row does not show: the id under a display name.
+ * Config-bound rows and nameless rows show every fact inline and set none — a
+ * tooltip that restates the row is noise, and Combobox never bubbles visible
+ * text back at the pointer.
  */
 export function modelOption(
   id: string,
@@ -142,9 +142,9 @@ export function modelOption(
   const lower = n.toLowerCase();
   const redundant = !n || lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase();
   if (redundant) {
-    // One line, the id. A config-bound picker also drops the hover tip: the id
-    // is already the whole row, and a tooltip that restates it is noise.
-    return opts.configBound ? { value: id, label: id, icon } : { value: id, label: id, tip: id, icon };
+    // One line, the id — already the whole row, so it sets no tip (a bubble
+    // that restates the row is never rendered).
+    return { value: id, label: id, icon };
   }
   if (opts.configBound) {
     return { value: id, label: n, sublabel: id, triggerLabel: id, icon };

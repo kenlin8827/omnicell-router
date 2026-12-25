@@ -11,6 +11,8 @@ export const frFR: TranslationDict = {
   combobox: {
     selectedCount: '{n} sélectionnés',
     showSelectedOnly: 'Sélection uniquement',
+    selectAll: 'Tout sélectionner',
+    deselectAll: 'Tout désélectionner',
     close: 'Fermer',
   },
   duration: {

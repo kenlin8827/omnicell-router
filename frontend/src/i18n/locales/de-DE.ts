@@ -11,6 +11,8 @@ export const deDE: TranslationDict = {
   combobox: {
     selectedCount: '{n} ausgewählt',
     showSelectedOnly: 'Nur ausgewählte',
+    selectAll: 'Alle auswählen',
+    deselectAll: 'Auswahl aufheben',
     close: 'Schließen',
   },
   duration: {

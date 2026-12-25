@@ -1930,9 +1930,8 @@ const IngressSettingsPage: React.FC = () => {
                     // the shared threshold (options > 8) would hide the search box.
                     forceFilter
                     clearable
-                    // The rows already carry everything inline (id + mark + host
-                    // count); a hover bubble restating the row is noise.
-                    hideTips
+                    // The rows carry everything inline (id + mark + host count), so
+                    // Combobox adds no hover bubble of its own.
                     style={{ width: '240px' }}
                   />
                 </>

@@ -280,9 +280,9 @@ describe('IngressPage — tighten is a one-shot migration entry', () => {
     fireEvent.click(await screen.findByRole('option', { name: /qoder-gateway/ }));
     await waitFor(() => expect(screen.getByText('api.blocked.test')).toBeTruthy());
 
-    // The filter control carries NO hover bubbles at all (hideTips): the
-    // selected id is the trigger's own text, and a panel row's meta is a bare
-    // count shown inline — bubbling either restates the row.
+    // The filter control carries NO hover bubbles at all: the selected id is
+    // the trigger's own text, and a panel row's meta is a bare count shown
+    // inline — Combobox never bubbles text the control already shows.
     const trigger = screen.getAllByText('qoder-gateway')
       .map(el => el.closest('button'))
       .find(b => b?.classList.contains('input'));
