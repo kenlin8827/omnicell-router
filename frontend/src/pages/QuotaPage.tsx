@@ -1,6 +1,6 @@
 import { progressPercent } from '../lib/progress';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Wallet, RefreshCw, Search, FileJson, Copy } from 'lucide-react';
+import { Wallet, RefreshCw, Search, FileJson, Copy, ArrowUpRight, TriangleAlert } from 'lucide-react';
 import {
   api,
   opencodeApi,
@@ -193,6 +193,111 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
           />
         </div>
       )}
+    </div>
+  );
+};
+
+/**
+ * OpenCode pay-as-you-go billing observations (NOT the live workspace
+ * balance): an inset well below the meters, with a tinted strip for the last
+ * 402 payment failure and the house quiet link to the console. Kept visually
+ * apart from the usage meters so an informational billing note never reads as
+ * a quota window.
+ */
+const OpenCodeBillingPanel: React.FC<{
+  billing: NonNullable<QuotaPairRow['openCodeBilling']>;
+  usd: Intl.NumberFormat;
+  lang: string;
+  t: TFn;
+}> = ({ billing, usd, lang, t }) => {
+  const failureAt = billing.lastPaymentFailureAt;
+  const cost = billing.observedCostUsd;
+  const hasCost = cost !== undefined;
+  const iconTone =
+    failureAt !== undefined
+      ? {
+          background: 'color-mix(in srgb, var(--accent-rose) 11%, transparent)',
+          border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)',
+          color: 'var(--accent-rose)',
+        }
+      : hasCost
+        ? { background: 'var(--accent-bg)', border: '1px solid var(--accent-border)', color: 'var(--accent)' }
+        : { background: 'var(--chip-bg)', border: '1px solid var(--divider)', color: 'var(--text-dim)' };
+  return (
+    <div
+      style={{
+        marginTop: '10px',
+        padding: '10px 12px',
+        borderRadius: '10px',
+        background: 'var(--well-bg)',
+        border: '1px solid var(--card-border)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+        minWidth: 0,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: '9px', minWidth: 0 }}>
+        <span
+          aria-hidden
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: '26px',
+            height: '26px',
+            borderRadius: '8px',
+            flexShrink: 0,
+            ...iconTone,
+          }}
+        >
+          <Wallet size={13} />
+        </span>
+        <div
+          style={{
+            minWidth: 0,
+            flex: 1,
+            fontSize: 'var(--text-sm)',
+            lineHeight: 'var(--leading-snug)',
+            color: hasCost ? 'var(--text-main)' : 'var(--text-muted)',
+            wordBreak: 'break-word',
+          }}
+        >
+          {cost !== undefined
+            ? t('quotaPage.openCodeDebits', { cost: usd.format(cost) })
+            : t('quotaPage.openCodeNoDebits')}
+        </div>
+      </div>
+      {failureAt !== undefined && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '6px',
+            padding: '5px 8px',
+            borderRadius: '7px',
+            fontSize: 'var(--text-xs)',
+            lineHeight: 'var(--leading-snug)',
+            color: 'var(--accent-rose)',
+            background: 'color-mix(in srgb, var(--accent-rose) 9%, transparent)',
+            border: '1px solid color-mix(in srgb, var(--accent-rose) 24%, transparent)',
+            wordBreak: 'break-word',
+          }}
+        >
+          <TriangleAlert size={12} aria-hidden style={{ flexShrink: 0, marginTop: '2px' }} />
+          <span>{t('quotaPage.openCodePaymentFailure', { when: new Date(failureAt).toLocaleString(lang) })}</span>
+        </div>
+      )}
+      <a
+        href="https://opencode.ai/console"
+        target="_blank"
+        rel="noreferrer"
+        className="link-quiet"
+        style={{ width: '100%', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', fontSize: 'var(--text-sm)', whiteSpace: 'normal' }}
+      >
+        <span style={{ minWidth: 0 }}>{t('quotaPage.openCodeBalanceLink')}</span>
+        <ArrowUpRight size={13} aria-hidden style={{ flexShrink: 0, marginTop: '2px' }} />
+      </a>
     </div>
   );
 };
@@ -476,21 +581,7 @@ export const QuotaPage: React.FC = () => {
                     );
                   })())}
                   {row.openCodeBilling && (
-                    <div style={{ marginTop: '10px', fontSize: 'var(--text-sm)' }}>
-                      <div>{row.openCodeBilling.observedCostUsd === undefined
-                        ? t('quotaPage.openCodeNoDebits')
-                        : t('quotaPage.openCodeDebits', { cost: usd.format(row.openCodeBilling.observedCostUsd) })}</div>
-                      {row.openCodeBilling.lastPaymentFailureAt !== undefined && (
-                        <div style={{ color: 'var(--accent-rose)' }}>
-                          {t('quotaPage.openCodePaymentFailure', {
-                            when: new Date(row.openCodeBilling.lastPaymentFailureAt).toLocaleString(lang),
-                          })}
-                        </div>
-                      )}
-                      <a href="https://opencode.ai/console" target="_blank" rel="noreferrer">
-                        {t('quotaPage.openCodeBalanceLink')}
-                      </a>
-                    </div>
+                    <OpenCodeBillingPanel billing={row.openCodeBilling} usd={usd} lang={lang} t={t} />
                   )}
                   {/* Footer: plan/entry provenance + raw last-probe body */}
                   {row.covered && <div
