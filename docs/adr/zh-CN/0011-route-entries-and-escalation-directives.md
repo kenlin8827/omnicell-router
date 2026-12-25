@@ -6,7 +6,9 @@
 `SessionRetryState`、`correction` 写回、`routeEntries.escalateOnRetry` 开关）已整体删除，
 由 §4–§6 的显式 `@ocr-*` 指令面取代。经验表的查询范围不变；§2 现在把会话棘轮改写排除在
 `judge_confident` 写入之外。路由级联 = ADR-0001；会话/棘轮 =
-ADR-0002；路由判官级别 = ADR-0012；入口模式自治 = ADR-0014。
+ADR-0002；路由判官级别 = ADR-0012；入口模式自治 = ADR-0014。**2026-12-25 修订**：§1–§3——习得行
+按其学到的判据变体划域（ADR-0001 §4a）：每个「prompt × 变体」一行，查询只服务解析出的变体，
+人工行对所有变体生效。
 
 ## 背景
 
@@ -32,12 +34,24 @@ ADR-0002；路由判官级别 = ADR-0012；入口模式自治 = ADR-0014。
 ### 1. RouteEntry——每个归一化 prompt 一行
 
 `{ promptHash, tier, effort?, source, confidence, sessions[≤20 LRU], hitCount, createdAt,
-updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.json`（2s 去抖保存；崩溃最多
-丢掉去抖窗口）。`promptHash` = 空白折叠后 prompt 的 sha256 前缀（16 hex）。指令在哈希**之前**已从
+updatedAt, snippet?, criteriaProfile? }`，整文件持久化于 `<envRoot>/data/route-entries.json`（2s 去抖保存；崩溃最多
+丢掉去抖窗口；文件 `version: 2`）。`promptHash` = 空白折叠后 prompt 的 sha256 前缀（16 hex）。指令在哈希**之前**已从
 消息链抹除（§4），因此带指令的轮次与不带指令的同一条 prompt 哈希一致。`snippet` = 前 200 字符，
 仅作展示/编辑辅助，受 `routeEntries.snippetEnabled` 门控（默认开——与会话 `attachOrigin` 同一套
 「默认可见 + 显式关闭」隐私立场；该开关只影响新写入，不删除已存片段）。容量上限 `maxEntries`
-（默认 5000），按 `updatedAt` LRU 淘汰——**人工行豁免**（算子意图优先于容量压力）。
+（默认 5000 行），按 `updatedAt` LRU 淘汰——**人工行豁免**（算子意图优先于容量压力）。
+
+**习得行按「prompt × 判据变体」定键。** 产出 `judge_confident` 行的判官读的是某一套阶梯
+（ADR-0001 §4a），它的置信度是对**那套**阶梯的置信度——因此行落在 `promptHash#criteriaProfile`，
+只有本请求解析出的变体与之一致时才会命中。同一个 prompt 可以有多条习得行（每个变体一行——
+`routing.auto.workProfile: auto` 的安装按请求解析变体）；它们共存而不是互相覆盖，切换工作模式
+只是不再服务另一变体的判断，并不删除（切回即重新生效）。`human` 行落在裸 `promptHash`，不带
+变体，对所有变体生效——算子意图是对这条 prompt 的决定，而不是对某套阶梯的决定。§4a 之前写入的行以 `balanced` 行**存放**（当时只有这一套阶梯），但会标记 `legacyVariant`，且带标记的行
+仍然可以作为较弱的前置答案服务其他变体：它写于「哪套阶梯」这个问题存在之前，拒绝它就等于在升级时
+悄悄清空一台网关的全部积累。一旦某个生产者按变体重写该行，标记即刻清除（那才是对这套阶梯的判断），
+人工行也永不携带它。无法识别的变体值退化为 `balanced`。加载文件时还会重新落实写入不变量：有 `human`
+行的 prompt 不再保留任何习得行（残留只会成为永远命中不了的控制台幽灵行），同一「prompt × 变体」键上
+竞争的两行保留 `updatedAt` 较新的一条。控制台显示每行的适用域（人工行不带 `criteriaProfile`）。
 
 ### 2. 写入白名单——两个生产者，别无其他
 
@@ -47,13 +61,15 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
   级别时（ADR-0012），实际服务的 `actualEffort` 随同一次写入落库。被会话棘轮**改写**档位的轮次
   同样跳过：降档拦截、或 sticky 策略维持峰值，都会让实际服务档位变成**会话**证据，而不是关于这条
   prompt 的证据。把该天花板写进 prompt 哈希，等于让某一次会话的峰值成为此后所有会话的起点。单调
-  **升档**保留判官自己提出的档位，仍可写入。
+  **升档**保留判官自己提出的档位，仍可写入。写入落在判官当时读取的判据变体（`criteriaProfile`，
+  ADR-0001 §4a）的命名空间；该 prompt 已有人工行时不写入——因为写进去也永远命中不了。
 - `human`：控制台人工编辑。置信度 1.0，且对自动写入**免疫**——算子意图优先于观测证据；要改就删行
-  重建。
+  重建。它会替换该 prompt 的全部习得行（人工行对所有变体生效，那些习得行再也不可能命中），
+  自身不带变体。
 
-优先级：`human > judge_confident`（`route-entries.ts` SOURCE_RANK）。历史遗留在磁盘上的 `correction`
-行（以及更名前的 `l2_confident` 来源）在加载时折叠为 `judge_confident`（它们现在就是普通的习得行，
-不留死掉的来源标签）。
+优先级：`human > judge_confident`——结构性的：人工行落在 prompt 的裸键，习得行落在
+`promptHash#变体`，查询先看人工行。历史遗留在磁盘上的 `correction` 行（以及更名前的 `l2_confident`
+来源）在加载时折叠为 `judge_confident` 并按 `balanced` 定键（它们现在就是普通的习得行，不留死掉的来源标签）。
 
 **指令永不写回。** 手动覆盖是决策，不是统计经验——把它固化进表里，等于把一个用户一次性的成本
 决定变成所有人的路由。这条在 `judge_confident` 写入门上强制执行：指令**改变了**某一轴的轮次整条
@@ -64,7 +80,9 @@ updatedAt, snippet? }`，整文件持久化于 `<envRoot>/data/route-entries.jso
 `显式规则 → 经验表查询 → 路由判官（先验）→ 自动策略（采纳判官 > plus 默认兜底梯队）→
 会话棘轮 → 指令`。数字层级名称已退役，来源统一用 `decisionSource`。命中即短路判官与策略（表本身
 就是一个既有判断；`decisionSource: 'route_entry'`，reasonCode `entry.hit`），并在客户端未显式指定时
-套用条目的 `effort`。显式选择（`force_tier`——含模式强制、命名模型、combo）完全跳过经验表。
+套用条目的 `effort`。查询按变体划域（§1）：解析出的判据变体（ADR-0001 §4a）决定哪条习得行可以
+命中，在另一套阶梯下学到的行算未命中——由判官按当前阶梯重新判断并写入该变体的行；人工行对所有
+变体生效。显式选择（`force_tier`——含模式强制、命名模型、combo）完全跳过经验表。
 
 查询本身仍发生在**每个** primary 轮次，而不只是会话的首个 prompt：后续反复出现的高频提示词
 （「跑测试」「修掉 lint 错误」）依旧可以跳过判官。棘轮会让更低的条目变成空操作并禁止降档，而

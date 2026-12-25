@@ -130,12 +130,10 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(asRecord(projected?.disk.client)?.port).toBe(4001);
     expect(asRecord(projected?.disk.routing)?.strategy).toBe('cost');
-    // v23 adds the two capability-routing policy rows (ADR-0064), which v22
-    // cannot express, so projecting backward drops exactly those two rows.
-    expect(projected?.dropped).toEqual([
-      'routing.capabilityPinSwitch',
-      'routing.capabilityMediaFallback',
-    ]);
+    // v24 adds NO layout row — `routing.auto.workProfile` rides the existing
+    // `routing.auto` row — so the predecessor expresses every current path and
+    // projecting backward drops nothing.
+    expect(projected?.dropped).toEqual([]);
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 

@@ -1,5 +1,5 @@
 import type { CanonicalRequest, RouterOptions } from '../ir/types.js';
-import type { DecisionSource, RoutingDecision, TierLevel } from '../types/router.js';
+import type { CriteriaProfile, DecisionSource, RoutingDecision, TierLevel } from '../types/router.js';
 import { RoutingJudge } from './judge.js';
 import { declaresJsonContract } from './request-traits.js';
 import type { JudgeConfig, RoutingConfig, RoutingMode } from '../config/types.js';
@@ -31,6 +31,13 @@ export interface AutoRouteContext {
   sessionTier?: TierLevel;
   /** Judge adoption floor (`judge.adoptThreshold`). */
   judgeAdoptThreshold?: number;
+  /**
+   * RESOLVED criteria variant for the judge call (ADR-0001 §4a). Absent = the
+   * neutral `balanced` ladder. The caller resolves `routing.auto.workProfile`
+   * (`router/work-profile.ts`) — the engine never classifies, because only the
+   * caller has the client family and the request shape.
+   */
+  criteriaProfile?: CriteriaProfile;
 }
 
 export class RouterEngine {
@@ -95,9 +102,13 @@ export class RouterEngine {
     let judge: JudgePrior | undefined;
     let effort: RoutingDecision['effort'];
     let effortConfidence: number | undefined;
+    /** Which criteria variant actually answered — provenance for the trace. */
+    let judgeCriteriaProfile: CriteriaProfile | undefined;
+    let judgeReasonParams: RoutingDecision['reasonParams'];
     if (judgeConfig?.enabled && registry) {
       const result = await RoutingJudge.evaluate(
         request, judgeConfig, registry, systemoneDefaultModel, decisionCapture, sessionId,
+        context.criteriaProfile ?? 'balanced',
       );
       if (result) {
         judge = {
@@ -108,6 +119,8 @@ export class RouterEngine {
         };
         effort = result.effort;
         effortConfidence = result.effortConfidence;
+        judgeCriteriaProfile = result.criteriaProfile;
+        judgeReasonParams = result.reasonParams;
       }
     }
 
@@ -117,11 +130,31 @@ export class RouterEngine {
       judgeAdoptThreshold: context.judgeAdoptThreshold,
     });
     const source: DecisionSource = decision.policy;
+    // Preserve judge `reasonParams` (`model`, `tier`, `effort`, `cached`, and
+    // non-balanced `criteriaProfile`) when the judge answer is adopted. On a
+    // non-adopted `auto.default` decision, carry ONLY non-balanced
+    // `criteriaProfile` so rejected judge fields never leak onto the default.
+    const reasonParams =
+      decision.policy === 'judge_prior'
+        ? (judgeReasonParams
+          ? {
+              ...judgeReasonParams,
+              ...(judgeCriteriaProfile && judgeCriteriaProfile !== 'balanced'
+                ? { criteriaProfile: judgeCriteriaProfile }
+                : {}),
+            }
+          : judgeCriteriaProfile && judgeCriteriaProfile !== 'balanced'
+            ? { criteriaProfile: judgeCriteriaProfile }
+            : undefined)
+        : judgeCriteriaProfile && judgeCriteriaProfile !== 'balanced'
+          ? { criteriaProfile: judgeCriteriaProfile }
+          : undefined;
     return {
       targetTier: decision.targetTier,
       confidence: decision.confidence,
       reason: decision.reason,
       reasonCode: decision.reasonCode,
+      ...(reasonParams ? { reasonParams } : {}),
       needsSchemaValidation,
       isPrimary: true,
       decisionSource: source,

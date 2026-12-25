@@ -1,6 +1,6 @@
 # ADR-0016: Config Schema Evolution — Versioned Grouped Disk Format
 
-Date: 2026-10-28
+Date: 2026-10-28 (amended 2026-12-25)
 Status: Accepted
 Governs: `backend/src/config/schema.ts`, `backend/src/config/migrations/*`, the
 config read/write paths in `backend/src/config/index.ts`, boot upgrade in
@@ -92,7 +92,15 @@ row, so the layout is unchanged). Schema v21 (ADR-0062) adds
 curated member lists keep every omitted rung manual, still-empty pools become
 auto, and an explicit `routing.tiers: {}` stays a manual empty-pool choice;
 nested keys ride the existing `routing.tiers` row, so the layout is unchanged.
-The current layout is `migrations/v21-to-v22.ts`.
+Schema v23 (ADR-0064) adds the two capability-routing policies
+`routing.capabilityPinSwitch` / `routing.capabilityMediaFallback` — identity
+steps, the layout rows are the whole change. Schema v24 (ADR-0001 §4a) adds
+`routing.auto.workProfile` (`auto` | `coding` | `general`): the nested key rides
+the existing `routing.auto` row (added at v13), so the step is another pure
+identity (`migrate` returns the raw object — an absent key must stay absent so
+the step stays idempotent, and `loadConfig`'s sanitizer fills the default) and
+adds NO layout row: `SECTION_MOVES_V24` is the v23 table verbatim, exactly like
+v20 and v22. The current layout is `migrations/v23-to-v24.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping

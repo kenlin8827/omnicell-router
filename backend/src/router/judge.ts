@@ -1,5 +1,5 @@
 import type { CanonicalRequest } from '../ir/types.js';
-import { EFFORT_LADDER, ReasoningEffort, TierLevel, ReasonParams } from '../types/router.js';
+import { EFFORT_LADDER, ReasoningEffort, TierLevel, ReasonParams, type CriteriaProfile } from '../types/router.js';
 import { JudgeConfig } from '../config/types.js';
 import { DEFAULT_JUDGE_TIMEOUT_MS } from '../config/defaults.js';
 import { RoutingDecisionCache, type RoutingCacheStats } from './decision-cache.js';
@@ -12,6 +12,12 @@ import { ErrorClassifier } from '../resilience/index.js';
 import { recordFailureEvent } from '../observability/failure-events.js';
 import { getWarnThrottle } from '../observability/warn-throttle.js';
 import { buildJudgeInput } from './judge-input.js';
+import {
+  EFFORT_CRITERIA,
+  EFFORT_INSTRUCTIONS,
+  TIER_CRITERIA_BY_PROFILE,
+  TIER_INSTRUCTIONS,
+} from './judge-criteria.js';
 
 export interface JudgeDecisionResult {
   targetTier: TierLevel;
@@ -21,6 +27,8 @@ export interface JudgeDecisionResult {
   reasonParams?: ReasonParams;
   provider: string;
   model: string;
+  /** Which criteria variant answered (ADR-0001 §4a) — trace/dataset provenance. */
+  criteriaProfile: CriteriaProfile;
   /**
    * judge-decided thinking level (ADR-0012) — present only when the
    * `effort` question was asked (effortDecision on + client omitted the
@@ -62,10 +70,6 @@ export interface JudgeLastOutcome {
 }
 
 export class RoutingJudge {
-  private static readonly TIER_INSTRUCTIONS =
-    'Classify the computational task difficulty tier. NEVER decide difficulty by character length: ' +
-    'short prompts like "P=NP?" or "Prove Fermat\'s Last Theorem" are high-difficulty.';
-
   /**
    * Outcome of the LAST real wire attempt (console /auto surface). Cache
    * hits never touch it: a cached serve is not a wire attempt and must not
@@ -79,39 +83,24 @@ export class RoutingJudge {
     return RoutingJudge.lastOutcome;
   }
 
-  private static readonly TIER_CRITERIA: Record<TierLevel, string> = {
-    lite: 'trivial QA, simple calculation, basic translation, shallow extraction, casual greetings',
-    plus:
-      'system architecture, complex software engineering, refactoring, creative generation, nuanced thinking — the default workhorse',
-    pro: 'deep mathematical proof, formal symbolic logic, NP-hard algorithmic complexity, hard research',
-    ultra: 'frontier-tier, hour-long autonomous agent tasks, hardest open-ended thinking',
-  };
-
-  private static readonly EFFORT_INSTRUCTIONS =
-    'Pick the thinking depth this task actually needs. Deeper thinking costs more time and tokens — ' +
-    'choose the LOWEST level that can produce a correct, complete answer.';
-
-  private static readonly EFFORT_CRITERIA: Record<ReasoningEffort, string> = {
-    none: 'no thinking needed — direct answer suffices (greeting, lookup, trivial rewrite)',
-    minimal: 'minimal reasoning — straightforward tasks needing a brief sanity check',
-    low: 'light reasoning — simple Q&A, basic translation, shallow extraction',
-    medium: 'moderate reasoning — typical coding, summarization with judgment calls',
-    high: 'deep reasoning — system design, multi-step debugging, nuanced analysis',
-    xhigh: 'very deep reasoning — hard algorithmic work, formal proofs, research-grade problems',
-    max: 'maximum effort — frontier open-ended tasks where cost is no object',
-  };
-
   /** Stable label for the decision-cache key namespace. */
   private static readonly CACHE_SOURCE = 'systemone';
 
   /**
-   * Cache-namespace split on the effortDecision gate (ADR-0012 §3): entries
-   * recorded with the effort question in play must never be served to a
-   * caller running with it off (or vice versa) — the stored answer set
-   * differs, so the namespace differs.
+   * Cache-namespace split on the effortDecision gate (ADR-0012 §3) AND on the
+   * criteria variant (ADR-0001 §4a): entries recorded with the effort question
+   * in play must never be served to a caller running with it off (or vice
+   * versa), and an answer produced under the coding criteria must never be
+   * served to a request that would have read the general ones — the stored
+   * answer set differs, so the namespace differs.
+   *
+   * The default (balanced) variant keeps the historical bare namespace, so a
+   * gateway that never leaves it keeps exactly one key space.
    */
-  private static cacheSource(askEffort: boolean): string {
-    return askEffort ? `${this.CACHE_SOURCE}+effort` : this.CACHE_SOURCE;
+  private static cacheSource(askEffort: boolean, criteriaProfile: CriteriaProfile): string {
+    const effort = askEffort ? '+effort' : '';
+    const profile = criteriaProfile === 'balanced' ? '' : `+${criteriaProfile}`;
+    return `${this.CACHE_SOURCE}${effort}${profile}`;
   }
 
   /** One-shot warnings: a misconfigured judge is a per-REQUEST condition, so
@@ -147,13 +136,19 @@ export class RoutingJudge {
   }
 
   /** Build the System One request that asks for a difficulty tier. */
-  private static buildRequest(state: string, modelId: string, askEffort: boolean): SystemoneRequest {
+  private static buildRequest(
+    state: string,
+    modelId: string,
+    askEffort: boolean,
+    criteriaProfile: CriteriaProfile,
+  ): SystemoneRequest {
     const criteria: Record<string, string> = {};
-    for (const tier of TIERS) criteria[tier] = this.TIER_CRITERIA[tier];
+    const criteriaTable = TIER_CRITERIA_BY_PROFILE[criteriaProfile] ?? TIER_CRITERIA_BY_PROFILE.balanced;
+    for (const tier of TIERS) criteria[tier] = criteriaTable[tier];
     const questions: SystemoneRequest['questions'] = {
       tier: {
         type: 'choice',
-        instructions: this.TIER_INSTRUCTIONS,
+        instructions: TIER_INSTRUCTIONS,
         criteria,
       },
     };
@@ -163,8 +158,8 @@ export class RoutingJudge {
       // "do not think" judgment). Asked only for client-omitted requests.
       questions!.effort = {
         type: 'choice',
-        instructions: this.EFFORT_INSTRUCTIONS,
-        criteria: { ...this.EFFORT_CRITERIA },
+        instructions: EFFORT_INSTRUCTIONS,
+        criteria: { ...EFFORT_CRITERIA },
       };
     }
     return {
@@ -206,6 +201,12 @@ export class RoutingJudge {
    * recorder accessor (the single requestCapture.enabled master):
    * a false verdict passes undefined down the whole chain — today's silence,
    * zero behavior change when the flag is off.
+   *
+   * `criteriaProfile` is the RESOLVED criteria variant (ADR-0001 §4a) — the
+   * caller resolves `routing.auto.workProfile` (router/work-profile.ts) because
+   * only it has the client family and the request shape. Absent = the neutral
+   * `balanced` ladder, which is what every pre-ADR caller and every
+   * unclassifiable request reads.
    */
   public static async evaluate(
     request: CanonicalRequest,
@@ -215,7 +216,8 @@ export class RoutingJudge {
     decisionCapture?: UpstreamEventContext,
     /** Owning turn's conversation session — threaded by the orchestrator so
      *  judge failures attribute to the conversation that suffered them. */
-    sessionId?: string
+    sessionId?: string,
+    criteriaProfile: CriteriaProfile = 'balanced'
   ): Promise<JudgeDecisionResult | null> {
     if (!config?.enabled) return null;
 
@@ -252,9 +254,15 @@ export class RoutingJudge {
     // Reuse a prior identical-context decision before calling out. The cache
     // key is the rendered digest PLUS the raw current ask: two requests whose
     // truncated digest collides must not share a decision when their actual
-    // current prompts differ.
+    // current prompts differ. The namespace also carries the criteria variant,
+    // so an answer produced under one ladder is never served to a request that
+    // would have read another.
     const decisionCache = this.getDecisionCache(config);
-    const cacheKey = RoutingDecisionCache.buildCacheKey(this.cacheSource(askEffort), model.id, cacheIdentity);
+    const cacheKey = RoutingDecisionCache.buildCacheKey(
+      this.cacheSource(askEffort, criteriaProfile),
+      model.id,
+      cacheIdentity,
+    );
     const cached = decisionCache.get(cacheKey);
     if (cached) {
       // Propagate the cached decision's code+params untouched; the cache hit
@@ -268,6 +276,7 @@ export class RoutingJudge {
         reasonParams: { ...cached.reasonParams, cached: true },
         provider: model.provider,
         model: model.id,
+        criteriaProfile,
         effort: cached.effort as ReasoningEffort | undefined,
         effortConfidence: cached.effortConfidence,
       };
@@ -307,7 +316,7 @@ export class RoutingJudge {
         : undefined;
     const pending = runSystemoneDecision(
       registry,
-      this.buildRequest(state, model.id, askEffort),
+      this.buildRequest(state, model.id, askEffort, criteriaProfile),
       model,
       { signal: controller.signal, upstreamEventContext: decisionCaptureCtx }
     )
@@ -351,6 +360,7 @@ export class RoutingJudge {
             state,
             tier,
             confidence,
+            criteriaProfile,
             latencyMs: Date.now() - startedAt,
           });
         }
@@ -359,9 +369,18 @@ export class RoutingJudge {
           confidence,
           reason,
           reasonCode,
-          reasonParams: { model: model.id, tier, ...(effortAnswer ? { effort: effortAnswer.effort } : {}) },
+          // The variant rides the params only when it is NOT the default, so
+          // the balanced path's decision shape stays byte-identical to the
+          // pre-ADR one (an absent `criteriaProfile` reads as `balanced`).
+          reasonParams: {
+            model: model.id,
+            tier,
+            ...(effortAnswer ? { effort: effortAnswer.effort } : {}),
+            ...(criteriaProfile === 'balanced' ? {} : { criteriaProfile }),
+          },
           provider: model.provider,
           model: model.id,
+          criteriaProfile,
           effort: effortAnswer?.effort,
           effortConfidence: effortAnswer?.confidence,
           rawResponse: decision.response,

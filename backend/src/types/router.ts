@@ -71,6 +71,28 @@ export function clampTierToCeiling(tier: TierLevel, cap: TierLevel): TierLevel {
 export const EFFORT_LADDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ReasoningEffort = (typeof EFFORT_LADDER)[number];
 
+/**
+ * `routing.auto.workProfile` — WHICH criteria variant the routing judge reads
+ * (ADR-0001 §4a). It selects criteria TEXT only: it never moves the default
+ * tier, the adoption floor, `allowedTiers`, a client `forceTier`, the mode pin,
+ * a combo or a route entry.
+ *
+ *   `auto`    — resolve per request from the client family + request shape (default);
+ *   `coding`  — always the software-engineering criteria;
+ *   `general` — always the knowledge-work criteria.
+ */
+export const WORK_PROFILES = ['auto', 'coding', 'general'] as const;
+export type WorkProfile = (typeof WORK_PROFILES)[number];
+
+/**
+ * The RESOLVED criteria variant the judge actually reads. `auto` never reaches
+ * the judge: it is resolved to one of these three before the call
+ * (`router/work-profile.ts`). `balanced` is the neutral ladder that carries no
+ * domain assumption — what an unclassifiable request gets.
+ */
+export const CRITERIA_PROFILES = ['balanced', 'coding', 'general'] as const;
+export type CriteriaProfile = (typeof CRITERIA_PROFILES)[number];
+
 /** Shared thinking-token budget estimates for protocols that express effort as a token budget. */
 export const EFFORT_TO_BUDGET: Record<ReasoningEffort, number> = {
   none: 0,

@@ -1,4 +1,4 @@
-import { EffortFallback, EffortMap, ModelPricing, ReasoningEffort, TierLevel } from '../types/router.js';
+import { EffortFallback, EffortMap, ModelPricing, ReasoningEffort, TierLevel, type WorkProfile } from '../types/router.js';
 
 import { CircuitBreakerConfig, RetryConfig } from '../resilience/types.js';
 
@@ -431,6 +431,18 @@ export interface RoutingAutoConfig {
    * operator keeps ultra manual-only).
    */
   allowedTiers?: TierLevel[];
+  /**
+   * Which criteria variant the routing judge's tier question carries
+   * (ADR-0001 §4a). `auto` (default) resolves per request from the client
+   * family and the request shape; `coding` / `general` pin one ladder.
+   *
+   * Scope limit: it selects judge TEXT only, plus which learned route rows
+   * count as a prior (a learned row is keyed on prompt × resolved variant —
+   * ADR-0011 §1 — while a human row answers every variant). It never moves the
+   * default plus tier, the adoption floor, `allowedTiers`, `forceTier`, the
+   * `routing.mode` pin, a combo or the cost ceiling.
+   */
+  workProfile?: WorkProfile;
 }
 
 /**

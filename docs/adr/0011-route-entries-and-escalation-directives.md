@@ -8,7 +8,9 @@ Implemented — 2026-10-21. **Revised 2026-12**: the automatic repeated-prompt e
 surface described in §4–§6. The experience table's lookup scope is unchanged; §2 now excludes
 session-ratchet rewrites from the `judge_confident` write. Routing cascade =
 ADR-0001; sessions/ratchet = ADR-0002; routing-judge effort = ADR-0012; entry-mode autonomy =
-ADR-0014.
+ADR-0014. **Amended 2026-12-25**: §1–§3 — a learned row is scoped to the criteria variant it was
+earned under (ADR-0001 §4a): one row per (prompt, variant), a lookup serves only the resolved
+variant, and a human row answers every variant.
 
 ## Context
 
@@ -42,14 +44,32 @@ scoped to the turn, and nothing is inferred.
 ### 1. RouteEntry — one row per normalized prompt
 
 `{ promptHash, tier, effort?, source, confidence, sessions[≤20 LRU], hitCount, createdAt,
-updatedAt, snippet? }`, persisted whole-file at `<envRoot>/data/route-entries.json` (2s debounced
-save; a crash loses at most the debounce window). `promptHash` = sha256 prefix (16 hex) of the
-whitespace-collapsed prompt. Directives are scrubbed out of the chain BEFORE hashing (§4), so a
-directive-bearing turn hashes exactly like its directive-free twin. `snippet` = first 200 chars,
-display/edit aid only, gated by `routeEntries.snippetEnabled` (default ON — same
+updatedAt, snippet?, criteriaProfile? }`, persisted whole-file at `<envRoot>/data/route-entries.json` (2s debounced
+save; a crash loses at most the debounce window; file `version: 2`). `promptHash` = sha256 prefix
+(16 hex) of the whitespace-collapsed prompt. Directives are scrubbed out of the chain BEFORE
+hashing (§4), so a directive-bearing turn hashes exactly like its directive-free twin. `snippet` =
+first 200 chars, display/edit aid only, gated by `routeEntries.snippetEnabled` (default ON — same
 default-visible + explicit-opt-out stance as session `attachOrigin`; the flag gates NEW snippets
-and never deletes stored ones). Storage bound: `maxEntries` (default 5000), LRU eviction by
+and never deletes stored ones). Storage bound: `maxEntries` (default 5000 rows), LRU eviction by
 `updatedAt` — **human rows are exempt** (operator intent outranks capacity pressure).
+
+**A learned row is keyed by (prompt, criteria variant).** The judge that earns a `judge_confident`
+row read one ladder (ADR-0001 §4a), and its confidence is confidence in THAT ladder — so the row
+lives at `promptHash#criteriaProfile` and a lookup serves it only while the request resolves to
+that variant. One prompt may hold several learned rows (one per variant — an install on
+`routing.auto.workProfile: auto` resolves the variant per request); they coexist instead of
+overwriting each other, and switching the work mode stops serving the other variant's judgments
+without deleting them (switching back serves them again). A `human` row lives at the plain
+`promptHash`, carries no variant, and answers every one of them — operator intent is a decision
+about the prompt, not about a ladder. Rows written before §4a existed are STORED as `balanced` rows
+(that was the only ladder then) but flagged `legacyVariant`, and a flagged row still answers another
+variant as a weaker prior: it predates the ladder question, so refusing it would silently discard a
+gateway's whole accumulated experience on upgrade. The flag clears the moment a producer rewrites the
+row under a variant (that IS a judgment about that ladder), and a human row never carries one. An
+unknown variant value degrades to `balanced`. Loading a file also re-asserts the write invariants: a
+prompt with a human row keeps none of its learned rows (a leftover would be a console phantom that
+can never hit), and two rows competing for one (prompt, variant) key keep the newer `updatedAt`. The
+console shows each row's scope (`criteriaProfile` is absent on a human row).
 
 ### 2. Write whitelist — two producers, nothing else
 
@@ -62,14 +82,19 @@ and never deletes stored ones). Storage bound: `maxEntries` (default 5000), LRU 
   or the sticky strategy holding its peak, makes the served tier SESSION evidence, not evidence
   about this prompt. Persisting that ceiling under the prompt hash would seed every future
   conversation with one conversation's peak. A monotonic UPGRADE keeps the judge's own proposed
-  tier and remains writable.
+  tier and remains writable. The write lands in the namespace of the resolved criteria variant the
+  judge read (`criteriaProfile`, ADR-0001 §4a) and never creates a row while a human row exists
+  for the prompt — it could never be served.
 - `human`: a console edit. Confidence 1.0 and IMMUNE to automatic rewrite — operator intent
-  outranks observed evidence; delete the row instead.
+  outranks observed evidence; delete the row instead. It replaces the prompt's learned rows (the
+  human row answers every variant, so they could never be hit again) and carries no variant of
+  its own.
 
-Priority: `human > judge_confident` (`route-entries.ts` SOURCE_RANK). Rows persisted by the
-retired `correction` producer (and by the pre-rename `l2_confident` source) are folded into
-`judge_confident` at load (they are ordinary learned routes now; no dead source label survives on
-the console).
+Priority: `human > judge_confident` — structural: a human row sits at the prompt's plain key and
+a learned row at `promptHash#variant`, and a lookup checks the human row first. Rows persisted by
+the retired `correction` producer (and by the pre-rename `l2_confident` source) are folded into
+`judge_confident` at load and keyed as `balanced` (they are ordinary learned routes now; no dead
+source label survives on the console).
 
 **Directives never write back.** A manual override is a decision, not statistical experience —
 baking it into the table would turn one user's one-off cost decision into everyone's routing.
@@ -82,7 +107,10 @@ write entirely (a no-op directive changed nothing, so its ordinary observation s
 default plus tier) → session ratchet → directive`. Numeric layer names are
 retired; provenance is `decisionSource`. An entry hit short-circuits the judge and the policy
 (the table IS a prior judgment; `decisionSource: 'route_entry'`, reasonCode `entry.hit`) and
-applies the entry's `effort` unless the client sent an explicit one. Explicit choices
+applies the entry's `effort` unless the client sent an explicit one. The lookup is variant-scoped
+(§1): the resolved criteria variant (ADR-0001 §4a) selects which learned row may hit, so a row
+earned under another ladder is a miss — the judge decides under the current ladder and writes
+that variant's row — while a human row answers every variant. Explicit choices
 (`force_tier` — including mode-forced ones, named models, combos) skip the table entirely.
 
 Lookup itself stays on every primary turn, not only a session's first prompt: recurring later

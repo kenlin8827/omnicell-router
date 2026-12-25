@@ -170,3 +170,145 @@ describe('RouteEntryStore', () => {
     assert.deepEqual(store.list({ sort: 'sessionCount' }).rows.map((r) => r.promptHash), ['c', 'b', 'a']);
   });
 });
+
+/**
+ * Criteria-variant scoping (ADR-0001 §4a) — the storage key, the hit rule, the
+ * human-row precedence and the pre-variant load migration.
+ */
+describe('RouteEntryStore criteria variants', () => {
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-route-variants-'));
+    setRouteEntryStoreForTests(null);
+    applyRouteEntriesConfig({ enabled: true, snippetEnabled: true, maxEntries: 5000 });
+  });
+
+  afterAll(() => {
+    setRouteEntryStoreForTests(null);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* sandbox */ }
+  });
+
+  const file = (name: string): string => path.join(dir, `${name}.json`);
+  const learned = (hash: string, tier: 'lite' | 'plus' | 'pro' | 'ultra', profile?: 'balanced' | 'coding' | 'general') =>
+    ({ promptHash: hash, tier, source: 'judge_confident' as const, confidence: 0.9, ...(profile ? { criteriaProfile: profile } : {}) });
+
+  it('serves only the row of the resolved variant', () => {
+    const store = new RouteEntryStore(file('variants'));
+    store.upsert(learned('h1', 'pro', 'coding'));
+    assert.equal(store.hit('h1', 's1', 'coding')?.tier, 'pro');
+    // A judgment made under another ladder is not a prior for this one.
+    assert.equal(store.hit('h1', 's1', 'general'), undefined);
+    assert.equal(store.hit('h1', 's1', 'balanced'), undefined);
+    // The two variants coexist as separate rows.
+    store.upsert(learned('h1', 'lite', 'general'));
+    assert.equal(store.hit('h1', 's1', 'coding')?.tier, 'pro');
+    assert.equal(store.hit('h1', 's1', 'general')?.tier, 'lite');
+    assert.equal(store.list().total, 2);
+  });
+
+  it('a human row answers every variant and replaces the learned rows', () => {
+    const store = new RouteEntryStore(file('human'));
+    store.upsert(learned('h2', 'pro', 'coding'));
+    store.upsert(learned('h2', 'lite', 'general'));
+    const edited = store.humanEdit('h2', 'ultra', undefined, 's1', 'coding')!;
+    assert.equal(edited.source, 'human');
+    assert.equal(edited.criteriaProfile, undefined);
+    assert.equal(store.list().total, 1, 'the human row replaced every learned row');
+    for (const profile of ['balanced', 'coding', 'general'] as const) {
+      assert.equal(store.hit('h2', 's1', profile)?.tier, 'ultra');
+    }
+    // Operator intent is immune to the automatic producer, in every variant.
+    store.upsert(learned('h2', 'lite', 'coding'));
+    assert.equal(store.hit('h2', 's1', 'coding')?.tier, 'ultra');
+  });
+
+  it('remove targets one variant, or every row of the prompt without one', () => {
+    const store = new RouteEntryStore(file('remove'));
+    store.upsert(learned('h3', 'pro', 'coding'));
+    store.upsert(learned('h3', 'lite', 'general'));
+    assert.equal(store.remove('h3', 'coding'), true);
+    assert.equal(store.remove('h3', 'coding'), false, 'already gone');
+    assert.equal(store.hit('h3', 's1', 'coding'), undefined);
+    assert.equal(store.hit('h3', 's1', 'general')?.tier, 'lite');
+    assert.equal(store.remove('h3'), true);
+    assert.equal(store.list().total, 0);
+  });
+
+  it('loads a pre-variant file as legacy rows that still answer every variant', () => {
+    const legacyFile = file('legacy');
+    // A v1-shaped file: plain promptHash keys, no criteriaProfile field.
+    fs.writeFileSync(legacyFile, JSON.stringify({
+      version: 1,
+      entries: {
+        h4: {
+          promptHash: 'h4', tier: 'pro', source: 'judge_confident', confidence: 0.9,
+          sessions: ['old'], hitCount: 7, createdAt: 1, updatedAt: 2,
+        },
+      },
+    }), 'utf8');
+    const store = new RouteEntryStore(legacyFile);
+    // It answers the neutral ladder it is stored under...
+    assert.equal(store.hit('h4', 's1', 'balanced')?.tier, 'pro');
+    // ...and, being earned before the variants existed, every other one too.
+    assert.equal(store.hit('h4', 's1', 'coding')?.tier, 'pro');
+    // A producer rewrite under a variant ends the legacy status.
+    store.upsert(learned('h4', 'lite', 'balanced'));
+    assert.equal(store.hit('h4', 's1', 'coding'), undefined);
+    assert.equal(store.hit('h4', 's1', 'balanced')?.tier, 'lite');
+  });
+
+  it('preserves legacyVariant across save and reload until rewritten', () => {
+    const legacyFile = file('legacy-persist');
+    fs.writeFileSync(legacyFile, JSON.stringify({
+      version: 1,
+      entries: {
+        h4b: {
+          promptHash: 'h4b', tier: 'pro', source: 'judge_confident', confidence: 0.9,
+          sessions: ['old'], hitCount: 3, createdAt: 1, updatedAt: 2,
+        },
+      },
+    }), 'utf8');
+    const first = new RouteEntryStore(legacyFile);
+    assert.equal(first.hit('h4b', 's1', 'balanced')?.tier, 'pro');
+    first.saveNow();
+
+    const reloaded = new RouteEntryStore(legacyFile);
+    assert.equal(reloaded.hit('h4b', 's2', 'coding')?.tier, 'pro');
+    assert.equal(reloaded.hit('h4b', 's2', 'general')?.tier, 'pro');
+    reloaded.upsert(learned('h4b', 'lite', 'balanced'));
+    reloaded.saveNow();
+
+    const afterRewrite = new RouteEntryStore(legacyFile);
+    assert.equal(afterRewrite.hit('h4b', 's3', 'coding'), undefined);
+    assert.equal(afterRewrite.hit('h4b', 's3', 'balanced')?.tier, 'lite');
+  });
+
+  it('keeps the newest row when a file carries both a legacy and a variant key', () => {
+    const dupeFile = file('dedupe');
+    fs.writeFileSync(dupeFile, JSON.stringify({
+      version: 2,
+      entries: {
+        h5: { promptHash: 'h5', tier: 'lite', source: 'judge_confident', confidence: 0.9, sessions: [], hitCount: 0, createdAt: 1, updatedAt: 10 },
+        'h5#balanced': { promptHash: 'h5', tier: 'pro', source: 'judge_confident', confidence: 0.9, criteriaProfile: 'balanced', sessions: [], hitCount: 0, createdAt: 1, updatedAt: 20 },
+      },
+    }), 'utf8');
+    const store = new RouteEntryStore(dupeFile);
+    assert.equal(store.list().total, 1);
+    assert.equal(store.hit('h5', 's1', 'balanced')?.tier, 'pro');
+    // The surviving row names its variant, so it is not a legacy row.
+    assert.equal(store.hit('h5', 's1', 'coding'), undefined);
+  });
+
+  it('a human row in a loaded file drops that prompt learned rows', () => {
+    const humanFile = file('human-load');
+    fs.writeFileSync(humanFile, JSON.stringify({
+      version: 2,
+      entries: {
+        h6: { promptHash: 'h6', tier: 'ultra', source: 'human', confidence: 1, sessions: [], hitCount: 0, createdAt: 1, updatedAt: 30 },
+        'h6#coding': { promptHash: 'h6', tier: 'lite', source: 'judge_confident', confidence: 0.9, criteriaProfile: 'coding', sessions: [], hitCount: 0, createdAt: 1, updatedAt: 20 },
+      },
+    }), 'utf8');
+    const store = new RouteEntryStore(humanFile);
+    assert.equal(store.list().total, 1, 'no phantom learned row the console could offer for edit');
+    assert.equal(store.hit('h6', 's1', 'coding')?.source, 'human');
+  });
+});

@@ -13,7 +13,8 @@ import {
 } from '../../src/surfaces/ocr-headers.js';
 import type { StreamRelay, StreamRoutingFacts } from '../../src/utils/stream-relay.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
-import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
+import type { CanonicalRequest, InputItem, StreamEvent } from '../../src/ir/types.js';
+import { ChatStreamDecoder } from '../../src/ir/adapters/openai-chat-stream.js';
 import type { ModelRegistration, RouterConfig, TierMemberRule } from '../../src/config/types.js';
 import type { CatalogProviderRecord } from '../../src/opencode/catalog/types.js';
 import type { TierLevel } from '../../src/types/router.js';
@@ -128,6 +129,58 @@ function setupMixedPool(extras: Partial<RouterConfig> = {}) {
 }
 
 describe('capability-aware routing (ADR-0064)', () => {
+  it('preserves the capability epoch after a failed compaction and resets it on a successful retry', async () => {
+    const { orchestrator, pText, pVis, pPlug } = setupMixedPool();
+    const sid = 'failed-compaction-capability';
+    const context = { headers: { 'x-session-id': sid }, wire: 'openai-chat' as const };
+    await orchestrator.process({ model: 'auto', stream: false, input: [imageMsg('original')] }, context);
+    const beforePin = orchestrator.getSessionManager().getSession(sid)?.pinnedModel;
+    const beforeTier = orchestrator.getSessionManager().getSession(sid)?.maxTier;
+    const providers = [pText.provider, pVis.provider, pPlug.provider];
+    const originals = providers.map((provider) => provider.createCompletion);
+    for (const provider of providers) provider.createCompletion = async () => { throw new Error('offline'); };
+    const compacted = { model: 'auto', stream: false, input: [textMsg('Compacted new conversation')] };
+    await expect(orchestrator.process(compacted, context)).rejects.toThrow();
+    expect(orchestrator.getSessionManager().getSession(sid)?.requiredCapabilities).toEqual(['input:image']);
+    expect(orchestrator.getSessionManager().getSession(sid)?.pinnedModel).toBe(beforePin);
+    expect(orchestrator.getSessionManager().getSession(sid)?.maxTier).toBe(beforeTier);
+    providers.forEach((provider, index) => { provider.createCompletion = originals[index]!; });
+    await orchestrator.process(compacted, context);
+    expect(orchestrator.getSessionManager().getSession(sid)?.requiredCapabilities).toBeUndefined();
+  });
+
+  it('does not relatch capabilities from an older in-flight turn after compaction succeeds', async () => {
+    const { orchestrator, pVis } = setupMixedPool();
+    const sid = 'concurrent-compaction-capability';
+    const context = { headers: { 'x-session-id': sid }, wire: 'openai-chat' as const };
+    await orchestrator.process({ model: 'auto', stream: false, input: [imageMsg('original')] }, context);
+    const preCompactionPrefixes = [...(orchestrator.getSessionManager().getSession(sid)?.recentPrefixes ?? [])];
+    let release!: () => void;
+    let started!: () => void;
+    const startedPromise = new Promise<void>((resolve) => { started = resolve; });
+    const releasePromise = new Promise<void>((resolve) => { release = resolve; });
+    const original = pVis.provider.createCompletion;
+    pVis.provider.createCompletion = async (...args) => {
+      started();
+      await releasePromise;
+      return original.apply(pVis.provider, args);
+    };
+    const oldTurn = orchestrator.process({ model: 'auto', stream: false, input: [
+      imageMsg('original'),
+      { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'served-by:pVis/vision' }] },
+      textMsg('continue'),
+    ] }, context);
+    await startedPromise;
+    await orchestrator.process({ model: 'auto', stream: false, input: [textMsg('Compacted new conversation')] }, context);
+    expect(orchestrator.getSessionManager().getSession(sid)?.requiredCapabilities).toBeUndefined();
+    const compactedPrefixes = [...(orchestrator.getSessionManager().getSession(sid)?.recentPrefixes ?? [])];
+    expect(compactedPrefixes.length).toBeGreaterThan(0);
+    expect(compactedPrefixes).not.toEqual(preCompactionPrefixes);
+    release();
+    await oldTurn;
+    expect(orchestrator.getSessionManager().getSession(sid)?.requiredCapabilities).toBeUndefined();
+    expect(orchestrator.getSessionManager().getSession(sid)?.recentPrefixes).toEqual(compactedPrefixes);
+  });
   it('does not request switch confirmation for a model whose wire cannot admit the request', async () => {
     const config = makeConfig();
     const registry = new ProviderRegistry(config, false);
@@ -995,6 +1048,76 @@ describe('capability-aware routing (ADR-0064)', () => {
     expect(staged?.degradedMediaKinds).toEqual(['input:image']);
     const sseHeaders = buildChatOcrRoutingHeaders(staged ?? {}, 'auto');
     expect(sseHeaders['X-OCR-Degraded-Media']).toBe('input:image:1');
+  });
+
+  it('streams a degraded request through the native provider and relays routing facts before output', async () => {
+    const config = makeConfig();
+    const registry = new ProviderRegistry(config, false);
+    registry.setAutoRefreshMembers(false);
+    let received: CanonicalRequest | undefined;
+    const provider = {
+      name: 'stream',
+      supportsStreaming: () => true,
+      createCompletion: async () => { throw new Error('expected native streaming'); },
+      createStream: async (request: CanonicalRequest) => {
+        received = request;
+        return (async function* () {
+          const decoder = new ChatStreamDecoder();
+          const chunk = (content: string, finish_reason: string | null) => ({
+            id: 'streamed', object: 'chat.completion.chunk', created: 1, model: 'model',
+            choices: [{ index: 0, delta: { content }, finish_reason }],
+          });
+          for (const event of decoder.push(chunk('answer', null) as any)) yield event;
+          for (const event of decoder.push(chunk('', 'stop') as any)) yield event;
+          for (const event of decoder.finish()) yield event;
+        })();
+      },
+    };
+    registry.registerProvider('stream', provider as unknown as import('../../src/providers/base.js').LLMProvider);
+    registry.registerModel(mkModel('stream/model', 'stream', { modalities: { input: ['text'], output: ['text'] } }), true);
+    commit(registry, { plus: [{ pattern: 'stream/*' }] });
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const events: StreamEvent[] = [];
+    let facts: StreamRoutingFacts | undefined;
+    const relay: StreamRelay = {
+      stageRouting(value) { facts = value; },
+      onChunk(event) {
+        expect(facts?.degradedMediaKinds).toEqual(['input:image']);
+        events.push(event);
+      },
+      get committed() { return events.length > 0; },
+    };
+    const result = await orchestrator.process({ model: 'auto', stream: true, input: [imageMsg()] },
+      { headers: { 'x-session-id': 'native-stream-degraded' }, wire: 'openai-chat' }, relay);
+    expect(result.degradedMediaParts).toBe(1);
+    expect(JSON.stringify(received)).toContain('image omitted');
+    expect(events.some((event) => event.type === 'response.output_text.delta' && event.text === 'answer')).toBe(true);
+    expect(buildChatOcrRoutingHeaders(facts ?? {}, 'auto')['X-OCR-Degraded-Media']).toBe('input:image:1');
+  });
+
+  it('does not latch capabilities when a committed native stream fails before completion', async () => {
+    const config = makeConfig();
+    const registry = new ProviderRegistry(config, false);
+    registry.setAutoRefreshMembers(false);
+    const provider = {
+      name: 'broken-stream', supportsStreaming: () => true,
+      createCompletion: async () => { throw new Error('expected native streaming'); },
+      createStream: async () => (async function* () {
+        const decoder = new ChatStreamDecoder();
+        for (const event of decoder.push({ id: 'broken', object: 'chat.completion.chunk', created: 1, model: 'model', choices: [{ index: 0, delta: { content: 'partial' }, finish_reason: null }] } as any)) yield event;
+        throw new Error('stream interrupted');
+      })(),
+    };
+    registry.registerProvider('stream', provider as unknown as import('../../src/providers/base.js').LLMProvider);
+    registry.registerModel(mkModel('stream/model', 'stream', { modalities: { input: ['text', 'image'] } }), true);
+    commit(registry, { plus: [{ pattern: 'stream/*' }] });
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const events: StreamEvent[] = [];
+    const relay: StreamRelay = { stageRouting() {}, onChunk(event) { events.push(event); }, get committed() { return events.length > 0; } };
+    await expect(orchestrator.process({ model: 'auto', stream: true, input: [imageMsg()] },
+      { headers: { 'x-session-id': 'broken-native-stream' }, wire: 'openai-chat' }, relay)).rejects.toThrow();
+    expect(events.length).toBeGreaterThan(0);
+    expect(orchestrator.getSessionManager().getSession('broken-native-stream')?.requiredCapabilities).toBeUndefined();
   });
 
   it('protects forceTier stateful pins with @ocr-switch and resets latch on compaction', async () => {

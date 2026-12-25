@@ -3,6 +3,7 @@ import path from 'node:path';
 import { loadConfig } from '../config/index.js';
 import { getEnvRootDir } from '../config/env.js';
 import type { JudgeConfig } from '../config/types.js';
+import type { CriteriaProfile } from '../types/router.js';
 
 /**
  * Decision-capture SINK for the routing judge System One decision call. Nothing else
@@ -52,6 +53,12 @@ export interface DecisionCaptureRecord {
   state: unknown;
   tier: string;
   confidence: number;
+  /**
+   * Which criteria variant the tier question carried (ADR-0001 §4a). A
+   * distillation corpus that mixes variants without saying so trains the wrong
+   * thing, so the row always records it — `balanced` included.
+   */
+  criteriaProfile: CriteriaProfile;
   latencyMs: number;
 }
 

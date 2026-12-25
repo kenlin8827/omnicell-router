@@ -7,7 +7,7 @@ import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
 import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
-import { EFFORT_LADDER, normalizeEffortFallback } from '../types/router.js';
+import { EFFORT_LADDER, normalizeEffortFallback, WORK_PROFILES, type WorkProfile } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
 import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
@@ -45,6 +45,7 @@ import {
   DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
   DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
   DEFAULT_ROUTING_EFFORT_FALLBACK,
+  DEFAULT_ROUTING_WORK_PROFILE,
   DEFAULT_GATEWAY_PORT,
   DEFAULT_MIHOMO_CONTROLLER_PORT,
   DEFAULT_MIHOMO_GROUP,
@@ -98,11 +99,19 @@ export { getRuntimeConfigRef, registerRuntimeConfigRef };
  */
 function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
   const raw = input !== null && typeof input === 'object' && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
-  const rawAuto = raw.auto !== null && typeof raw.auto === 'object' ? (raw.auto as Record<string, unknown>) : {};
+  const rawAuto = raw.auto !== null && typeof raw.auto === 'object' && !Array.isArray(raw.auto)
+    ? (raw.auto as Record<string, unknown>)
+    : {};
   const allowedTiers = Array.isArray(rawAuto.allowedTiers)
     ? [...new Set(rawAuto.allowedTiers.filter((t): t is 'lite' | 'plus' | 'pro' | 'ultra' =>
         t === 'lite' || t === 'plus' || t === 'pro' || t === 'ultra'))]
     : undefined;
+  // Unknown / absent / junk → the shipped default, never a guess: the profile
+  // selects which criteria ladder the judge READS (ADR-0001 §4a), so a typo must
+  // degrade to `auto` rather than silently pin a ladder the operator never chose.
+  const workProfile = (WORK_PROFILES as readonly unknown[]).includes(rawAuto.workProfile)
+    ? (rawAuto.workProfile as WorkProfile)
+    : DEFAULT_ROUTING_WORK_PROFILE;
   return {
     mode: raw.mode === 'cost' || raw.mode === 'quality' ? raw.mode : 'smart',
     costEscalation: raw.costEscalation === 'never' ? 'never' : 'to_fallback_tier',
@@ -121,6 +130,10 @@ function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
       // Preserve an EXPLICIT empty list: it means "no judge adoption", which
       // is different from omitting the key ("all four").
       ...(allowedTiers !== undefined ? { allowedTiers } : {}),
+      // Always materialized: the resolved profile is part of the runtime
+      // contract the judge reads, so an install that never wrote the key
+      // behaves identically to one that wrote `auto`.
+      workProfile,
     },
   };
 }
@@ -187,7 +200,11 @@ const DEFAULT_CONFIG: RouterConfig = {
     costEscalation: 'to_fallback_tier',
     capabilityPinSwitch: DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
     capabilityMediaFallback: DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
-    auto: {},
+    // Materialized, not left to a read-side fallback: the version-mismatch and
+    // unreadable-file paths return DEFAULT_CONFIG WITHOUT running
+    // sanitizeRoutingInput, so an absent key here would be the one runtime
+    // config in the process where the judge sees no profile at all.
+    auto: { workProfile: DEFAULT_ROUTING_WORK_PROFILE },
   },
   fallback: {
     enabled: true,

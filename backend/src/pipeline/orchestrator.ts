@@ -1,6 +1,6 @@
 import path from 'node:path';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent, InputItem, MessageItem } from '../ir/types.js';
-import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, clampTierToCeiling, matchEffortToSupport, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap } from '../types/router.js';
+import { EffortSource, ExecutionResult, ReasoningEffort, EFFORT_LADDER, RoutingDecision, TierLevel, TIER_RANK, COST_MODE_TIER_CEILING, clampTierToCeiling, matchEffortToSupport, effortFromThinkingBudget, modelSupportsEfforts, type EffortMap, type CriteriaProfile } from '../types/router.js';
 import { ModelRegistration, RouterConfig } from '../config/types.js';
 import { PromptOptimizer } from './prompt-optimizer.js';
 import { repairToolCallPairing } from './tool-pairing.js';
@@ -98,6 +98,7 @@ import { recordRateLimitEvent, type RateLimitNoteCode } from '../ratelimit/event
 import { NO_TURN, turnFamilyOf, hasUserPromptWithoutTrailingToolResult, type TurnIdentity } from '../capture/turn-boundary.js';
 import { isCompactionHandover } from '../capture/compaction-handover.js';
 import { CLIENT_HINT_HEADER, clientFamiliesOf } from '../utils/client-families.js';
+import { resolveCriteriaProfile } from '../router/work-profile.js';
 
 /**
  * One inbound request's identity plus its WRITE-TIME turn boundary. `turn` is
@@ -651,6 +652,14 @@ export class PipelineOrchestrator {
    * routing mode's tier pin (`modeTier`) skip the table: both are
    * deterministic decisions by definition. A table miss falls through to the
    * judge, then the plus default tier (ADR-0001 §2b).
+   *
+   * `context.criteriaProfile` (ADR-0001 §4a) scopes the LEARNED rows this
+   * lookup may hit: a judge-learned row belongs to the variant that earned it
+   * and is served only while the request resolves to that variant, so
+   * switching `routing.auto.workProfile` stops serving judgments made under
+   * another ladder instead of replaying them (the judge's decision cache is
+   * namespaced per variant for the same reason). A `human` row carries no
+   * variant and answers every one of them.
    */
   private async routeAutoDecision(
     request: CanonicalRequest,
@@ -662,6 +671,8 @@ export class PipelineOrchestrator {
       isPrimary: boolean;
       turnIndex: number | null;
       sessionTier?: TierLevel;
+      /** Resolved judge criteria variant (ADR-0001 §4a). */
+      criteriaProfile: CriteriaProfile;
     },
   ): Promise<RoutingDecision> {
     const gate = routeEntriesGate();
@@ -672,7 +683,7 @@ export class PipelineOrchestrator {
       !request.routerOptions?.forceTier &&
       !modeTier
     ) {
-      const entry = getRouteEntryStore().hit(promptHash, sessionId);
+      const entry = getRouteEntryStore().hit(promptHash, sessionId, context.criteriaProfile);
       if (entry) {
         // The entry's effort is part of the experience; a client-explicit
         // effort always outranks it.
@@ -683,14 +694,24 @@ export class PipelineOrchestrator {
           kind: 'entry_hit',
           sessionId,
           promptHash,
-          detail: { tier: entry.tier, source: entry.source, hits: entry.hitCount },
+          detail: {
+            tier: entry.tier,
+            source: entry.source,
+            hits: entry.hitCount,
+            ...(entry.criteriaProfile ? { criteriaProfile: entry.criteriaProfile } : {}),
+          },
         });
         return {
           targetTier: entry.tier,
           confidence: entry.confidence,
           reason: `Experience table hit — this prompt previously served at ${entry.tier}`,
           reasonCode: 'entry.hit',
-          reasonParams: { tier: entry.tier, source: entry.source, hits: entry.hitCount },
+          reasonParams: {
+            tier: entry.tier,
+            source: entry.source,
+            hits: entry.hitCount,
+            ...(entry.criteriaProfile ? { criteriaProfile: entry.criteriaProfile } : {}),
+          },
           needsSchemaValidation: declaresJsonContract(request),
           isPrimary: true,
           decisionSource: 'route_entry',
@@ -716,6 +737,7 @@ export class PipelineOrchestrator {
         turnIndex: context.turnIndex,
         sessionTier: context.sessionTier,
         judgeAdoptThreshold: this.config.judge?.adoptThreshold,
+        criteriaProfile: context.criteriaProfile,
       },
     );
   }
@@ -828,13 +850,17 @@ export class PipelineOrchestrator {
     // Helper calls (compaction, titles, classification) are not conversation
     // turns: they may attach to an EXISTING session for trace correlation but
     // never mint one, allocate a turn, touch the ratchet or bind credentials.
+    // The family is resolved ONCE here and reused for both the purpose
+    // templates and the routing judge's criteria variant (ADR-0001 §4a) — two
+    // readings of one fingerprint must never disagree.
+    const clientFamily = clientFamiliesOf([{
+      hint: pickHeaderValue(admissionHeaders, CLIENT_HINT_HEADER),
+      userAgent: pickHeaderValue(admissionHeaders, 'user-agent'),
+    }])[0]?.id;
     const purpose = classifyRequestPurpose(
       snapshotRequest,
       admissionHeaders,
-      clientFamiliesOf([{
-        hint: pickHeaderValue(admissionHeaders, CLIENT_HINT_HEADER),
-        userAgent: pickHeaderValue(admissionHeaders, 'user-agent'),
-      }])[0]?.id
+      clientFamily
     );
     const preResolvedSession = purpose.stateful
       ? this.sessionManager.resolveSessionId(snapshotRequest, {
@@ -923,7 +949,8 @@ export class PipelineOrchestrator {
         upstreamEventContext,
         turnIdentity,
         purpose,
-        upstreamRelay
+        upstreamRelay,
+        clientFamily
       );
     } catch (err) {
       // ABORT SEAM (ADR-0040): the request threw before the success path could
@@ -941,6 +968,7 @@ export class PipelineOrchestrator {
             : 'upstream-error';
         this.snapshotStore.recordTurn({
           sessionId: admissionSessionId,
+          apiKeyId: keyIdentity?.id ?? '',
           turnIndex: turnIdentity.turn.turnIndex,
           requestId: turnIdentity.requestId,
           ts: Date.now(),
@@ -1090,7 +1118,9 @@ export class PipelineOrchestrator {
     upstreamEventContext: UpstreamEventContext | undefined,
     turnIdentity: RequestIdentity,
     purpose: RequestPurposeVerdict,
-    relay?: StreamRelay
+    relay?: StreamRelay,
+    /** Resolved client family id — the routing judge's criteria HINT (ADR-0001 §4a). */
+    clientFamily?: string
   ): Promise<ExecutionResult> {
     const clientRequestId = turnIdentity.clientRequestId;
     const requestId = turnIdentity.requestId;
@@ -1157,6 +1187,7 @@ export class PipelineOrchestrator {
         : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
           ? 'explicit'
           : 'ratchet';
+    const capabilityEpochRevision = this.sessionManager.capabilityEpochRevision(sessionId, sessionKeyId);
     const isCapabilityEpochReset =
       purpose.stateful &&
       !comboId &&
@@ -1276,6 +1307,15 @@ export class PipelineOrchestrator {
     const sessionTier = shouldResetRatchet
       ? undefined
       : this.sessionManager.getSession(sessionId, sessionKeyId)?.maxTier;
+    // ADR-0001 §4a: which criteria ladder the judge's tier question carries.
+    // Resolved HERE because only this scope has both facts — the client family
+    // (`process()` resolved it once) and the request shape (`turnCaps`). It
+    // changes criteria TEXT only: the default tier, the adoption floor,
+    // `allowedTiers` and every explicit choice above stay exactly as they were.
+    const criteriaProfile = resolveCriteriaProfile(this.config.routing?.auto?.workProfile, {
+      clientFamily,
+      needsTools: turnCaps.needsTools,
+    });
     const initialDecision: RoutingDecision = comboId
       ? {
         targetTier: 'plus',
@@ -1291,6 +1331,7 @@ export class PipelineOrchestrator {
         isPrimary: isPrimaryTurn,
         turnIndex,
         sessionTier,
+        criteriaProfile,
       });
 
     // Explicit-model honesty: the engine's 'forced' code here reflects the
@@ -1378,6 +1419,7 @@ export class PipelineOrchestrator {
     //                never a conversation turn: no ratchet, no pin, no
     //                credential binding, no experience-table write.
     let decision: RoutingDecision;
+    let deferredResetModelId: string | undefined;
     let ratchetApplied = false;
     let ratchetRewroteTier = false;
     let sessionRequestCount: number;
@@ -1443,6 +1485,7 @@ export class PipelineOrchestrator {
         {
           allowIntercept: sessionMode === 'ratchet',
           resetRatchet: shouldResetRatchet,
+          deferResetCommit: shouldResetRatchet,
           epochRequestDigest,
           keyId: sessionKeyId,
           parentSessionId: preResolvedSession.parentSessionId,
@@ -1454,6 +1497,7 @@ export class PipelineOrchestrator {
         }
       );
       decision = ratchetResult.finalDecision;
+      deferredResetModelId = ratchetResult.deferredReset?.modelId;
       decision.sessionId = sessionId;
       decision.sessionRatchetApplied = ratchetResult.ratchetApplied;
       decision.sessionLookupType = preResolvedSession.lookupType;
@@ -1688,7 +1732,7 @@ export class PipelineOrchestrator {
     // block also skips pin eviction/repin for this single turn — the pin is
     // re-evaluated on the next, non-directive turn.
     if (sessionMode === 'ratchet' && !tierDirectiveChanged) {
-      const pinnedId = this.sessionManager.getSession(sessionId, sessionKeyId)?.pinnedModel;
+      const pinnedId = deferredResetModelId ?? this.sessionManager.getSession(sessionId, sessionKeyId)?.pinnedModel;
       preferredModel = pinnedId ? this.registry.getModel(pinnedId) ?? null : null;
       // Session-pin eviction — the unified hard-switch seam. A pin is evicted
       // by exactly two orthogonal forces, checked here (before pool assembly)
@@ -2871,16 +2915,24 @@ export class PipelineOrchestrator {
     // would only ever see a still-unbound session when no multi-credential chain
     // was in play — nothing to bind).
     if (purpose.stateful) {
-      if (capabilityMigrationPending && degradedMediaParts === 0 &&
+      const ownsCapabilityEpoch = !comboId && !explicitModel && this.sessionManager.claimCapabilityEpoch(
+        sessionId, capabilityEpochRevision, isCapabilityEpochReset, sessionKeyId,
+      );
+      if (ownsCapabilityEpoch && capabilityMigrationPending && degradedMediaParts === 0 &&
           evaluateModelCapability(actualModel, effectiveCaps).status !== 'unsupported') {
         this.sessionManager.migrateSessionForCapability(
           sessionId, actualModel, actualTier, [], sessionKeyId,
         );
       }
-      if (!comboId && !explicitModel) {
+      if (ownsCapabilityEpoch) {
         const degradedSet = new Set<string>(degradedMediaKinds);
         const satisfiedTurnCaps = turnCaps.all.filter((cap) => !degradedSet.has(cap));
         if (isCapabilityEpochReset) {
+          if (shouldResetRatchet) {
+            this.sessionManager.commitRatchetReset(
+              sessionId, actualTier, actualModel.id, actualModel.provider, sessionKeyId,
+            );
+          }
           this.sessionManager.setSessionCapabilities(sessionId, satisfiedTurnCaps, sessionKeyId);
         } else if (degradedSet.size > 0) {
           const existingCaps = this.sessionManager.getSession(sessionId, sessionKeyId)?.requiredCapabilities ?? [];
@@ -2890,12 +2942,16 @@ export class PipelineOrchestrator {
           this.sessionManager.updateSessionCapabilities(sessionId, satisfiedTurnCaps, sessionKeyId);
         }
       }
+      const commitEpochDigest =
+        ownsCapabilityEpoch ||
+        ((comboId || explicitModel) &&
+          this.sessionManager.capabilityEpochRevision(sessionId, sessionKeyId) === capabilityEpochRevision);
       this.sessionManager.registerCompletedTurn(
         sessionId,
         fingerprintItems,
         finalResponse.output,
         sessionKeyId,
-        epochRequestDigest,
+        commitEpochDigest ? epochRequestDigest : null,
       );
     }
     // 7. Post-turn observability
@@ -3124,6 +3180,10 @@ export class PipelineOrchestrator {
             effort: actualEffort,
             source: 'judge_confident',
             confidence: decision.confidence,
+            // ADR-0001 §4a / ADR-0011 §1: the variant the judge read is the
+            // row's scope — the write lands under (promptHash, variant) and
+            // only a request resolving to that variant can hit it.
+            criteriaProfile,
             // Display aid only: client metadata envelopes (Cursor's
             // `<timestamp>`, Claude Code's `<system-reminder>`) are dropped so
             // the snippet names the prompt, not a clock reading or harness
@@ -3145,7 +3205,7 @@ export class PipelineOrchestrator {
           kind: 'entry_write',
           sessionId,
           promptHash,
-          detail: { source: 'judge_confident', tier: actualTier, confidence: decision.confidence },
+          detail: { source: 'judge_confident', tier: actualTier, confidence: decision.confidence, criteriaProfile },
         });
       }
     }
@@ -3351,6 +3411,7 @@ export class PipelineOrchestrator {
         : context?.isClientGone?.() === true;
       this.snapshotStore.recordTurn({
         sessionId,
+        apiKeyId: keyIdentityOf(context)?.id ?? '',
         turnIndex: requestTurn.turnIndex,
         requestId,
         ts: startTime,

@@ -1,4 +1,4 @@
-import type { EffortFallback, ReasoningEffort } from '../types/router.js';
+import type { EffortFallback, ReasoningEffort, WorkProfile } from '../types/router.js';
 import type {
   CapabilityMediaFallbackPolicy,
   CapabilityPinSwitchPolicy,
@@ -691,6 +691,14 @@ export const DEFAULT_ROUTING_EFFORT_FALLBACK: EffortFallback = 'down';
 export const DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH: CapabilityPinSwitchPolicy = 'confirm';
 
 export const DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK: CapabilityMediaFallbackPolicy = 'placeholder';
+
+/**
+ * Criteria variant the routing judge's tier question reads (ADR-0001 §4a).
+ * `auto` resolves per request from the client family and the request shape, so
+ * a gateway with no opinion serves the neutral `balanced` ladder rather than
+ * guessing a work kind. It selects judge TEXT only — never a tier.
+ */
+export const DEFAULT_ROUTING_WORK_PROFILE: WorkProfile = 'auto';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;

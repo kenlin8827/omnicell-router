@@ -3,14 +3,24 @@
  * self-declared `x-ocr-client` hint, else the HTTP User-Agent) to a stable
  * client family for the console.
  *
- * Display-only: both inputs are client-forgeable and are deliberately never
- * identity/routing inputs (ADR-0002 resolves session identity zero-header,
+ * Never IDENTITY: both inputs are client-forgeable and are deliberately never
+ * session-identity inputs (ADR-0002 resolves session identity zero-header,
  * anchored on the API-key application). The hint exists because a browser
  * webview strips a script-set `User-Agent` on `fetch` — see
  * `CLIENT_HINT_HEADER`. The family id is the machine key the sessions filter
  * and the console query string use; `label` is an English fallback shown when
  * the console has no localized name for the id. Product names (OpenCode,
  * Cursor, …) are proper nouns and are never translated.
+ *
+ * The family IS a policy HINT in exactly one place: `CLIENT_WORK_KINDS` feeds
+ * the routing judge's criteria variant under `routing.auto.workProfile: auto`
+ * (ADR-0001 §4a). A forged User-Agent can therefore change which criteria
+ * table the judge reads — and, because a learned route entry is scoped to the
+ * variant that earned it, which variant's row the experience table may serve
+ * (so it can move the served tier of a prompt that already has a row). It
+ * never changes the default tier, the adoption floor, `allowedTiers`, a client
+ * tier pin, the mode pin, a combo, or a human-edited route entry. That is the
+ * whole blast radius, and it is why the hint stays a hint.
  */
 export interface ClientFamily {
   /** Stable machine id (`opencode`, `claude-code`, `pi`, …). Never localized. */
@@ -89,6 +99,98 @@ const UNKNOWN_LABEL_CAP = 32;
 /** Family id for a User-Agent the table does not recognize. */
 export const UNKNOWN_CLIENT_FAMILY_ID = 'unknown';
 
+/** Every family id the table can produce — derived, never a second hand-kept list. */
+export const CLIENT_FAMILY_IDS: readonly string[] = CLIENT_PATTERNS.map(([, id]) => id);
+
+/**
+ * What kind of work a family's traffic usually carries — the HINT that selects
+ * which criteria variant the routing judge reads under
+ * `routing.auto.workProfile: auto` (ADR-0001 §4a). Not identity, not a tier:
+ * see the module doc.
+ *
+ * Every id in `CLIENT_PATTERNS` appears in EXACTLY ONE of the three lists
+ * (`backend/tests/router/work-profile.test.ts` pins the partition), so a new
+ * family has to declare its kind instead of silently inheriting one. An
+ * unclassified family falls back to request shape (tools → coding criteria,
+ * otherwise the neutral ladder).
+ */
+export const CLIENT_WORK_KINDS = {
+  /** Coding agents / CLIs / editor agents — software work is the traffic. */
+  coding: [
+    'pi',
+    'opencode',
+    'antigravity',
+    'qoder',
+    'omp',
+    'claude-code',
+    'codex',
+    'cline',
+    'roo-code',
+    'kilo-code',
+    'cursor',
+    'windsurf',
+  ],
+  /** Chat frontends — general knowledge work is the traffic. */
+  general: [
+    'chatgpt',
+    'cherry-studio',
+    'chatbox',
+    'lobechat',
+    'nextchat',
+    'open-webui',
+    'librechat',
+    'dify',
+    'fastgpt',
+  ],
+  /**
+   * Deliberately unclassified: an editor host, an SDK, an HTTP library or an API
+   * tool says nothing about the work behind the request (a VS Code extension
+   * can be a chat window; an SDK can drive either).
+   */
+  unknown: [
+    'playground',
+    'vscode',
+    'jetbrains',
+    'openai-node',
+    'openai-python',
+    'anthropic-sdk',
+    'google-genai',
+    'python-httpx',
+    'python-requests',
+    'python-urllib',
+    'python-aiohttp',
+    'okhttp',
+    'go-http',
+    'guzzle',
+    'dart',
+    'axios',
+    'undici',
+    'postman',
+    'insomnia',
+    'curl',
+    'wget',
+    UNKNOWN_CLIENT_FAMILY_ID,
+  ],
+} as const;
+
+/** Which `CLIENT_WORK_KINDS` list a family id belongs to. */
+export type ClientWorkKind = keyof typeof CLIENT_WORK_KINDS;
+
+const WORK_KIND_BY_ID: ReadonlyMap<string, ClientWorkKind> = new Map(
+  (Object.entries(CLIENT_WORK_KINDS) as [ClientWorkKind, readonly string[]][]).flatMap(
+    ([kind, ids]) => ids.map((id) => [id, kind] as const),
+  ),
+);
+
+/**
+ * The work kind of one family id. An id the table does not classify (including
+ * `undefined`, i.e. a request that carried no usable fingerprint) is
+ * `'unknown'` — the caller decides what an unknown request reads.
+ */
+export function clientWorkKindOf(id: string | undefined): ClientWorkKind {
+  return (id ? WORK_KIND_BY_ID.get(id) : undefined) ?? 'unknown';
+}
+
 /**
  * Inbound header a client uses to declare its own identity, e.g.
  * `OmniCellRouter-Playground/<version>`.
@@ -96,8 +198,9 @@ export const UNKNOWN_CLIENT_FAMILY_ID = 'unknown';
  * A browser webview strips a script-set `User-Agent` on `fetch` (the browser
  * sends its own instead — verified empirically), so the UA alone cannot carry
  * a self-declared id from a console page. A custom header survives, and it is
- * PREFERRED over the UA for family classification. Display-only, exactly like
- * the UA: forgeable, never an identity or routing input (ADR-0002).
+ * PREFERRED over the UA for family classification. Forgeable, exactly like the
+ * UA: never an identity input (ADR-0002), and only ever a policy hint — see
+ * the module doc and `CLIENT_WORK_KINDS`.
  */
 export const CLIENT_HINT_HEADER = 'x-ocr-client';
 

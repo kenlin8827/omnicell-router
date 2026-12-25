@@ -229,7 +229,9 @@ describe('routing judge speaks the System One protocol', () => {
       expect(wirePayload.state).toBe(`user: ${PROOF}`);
       expect(wirePayload.questions.tier.type).toBe('choice');
       expect(Object.keys(wirePayload.questions.tier.criteria).sort()).toEqual(['lite', 'plus', 'pro', 'ultra']);
-      expect(String(wirePayload.questions.tier.instructions)).toContain('NEVER decide difficulty by character length');
+      // The ladder is capability/failure-cost shaped: length, formatting and
+      // pasted volume must never decide the tier (ADR-0001 §4a).
+      expect(String(wirePayload.questions.tier.instructions)).toContain('never the prompt length');
     } finally {
       upstream.stop(true);
     }
@@ -1326,6 +1328,146 @@ describe('routing judge input window (ADR-0001 §4)', () => {
       expect(calls).toBe(2);
       expect(first?.targetTier).toBe('lite');
       expect(second?.targetTier).toBe('ultra');
+    } finally {
+      upstream.stop(true);
+    }
+  });
+});
+
+describe('routing judge criteria profiles (ADR-0001 §4a)', () => {
+  test('a non-balanced profile changes the wire criteria AND splits the decision cache', async () => {
+    const seen: any[] = [];
+    let calls = 0;
+    const upstream = serve({
+      port: 0,
+      async fetch(req) {
+        calls++;
+        const body = (await req.json()) as any;
+        seen.push(JSON.parse(body.messages[1].content.split('\n').slice(1).join('\n')));
+        return Response.json(chatAnswers({ tier: { type: 'choice', choice: 'pro', confidence: 0.9 } }));
+      },
+    });
+    try {
+      const config = makeConfig(
+        [{ name: 'judge-profile', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-profile/jev', provider: 'judge-profile', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }]
+      );
+      const { registry } = bootServer(config);
+      const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: PROOF }] };
+      const judgeConfig = { enabled: true, model: 'judge-profile/jev', timeoutMs: 5000 } as const;
+
+      const balanced = await evaluateIR(request, judgeConfig, registry, undefined, undefined, undefined, 'balanced');
+      const coding = await evaluateIR(request, judgeConfig, registry, undefined, undefined, undefined, 'coding');
+      const general = await evaluateIR(request, judgeConfig, registry, undefined, undefined, undefined, 'general');
+
+      // Same state, same model: the namespace split means THREE wire calls —
+      // an answer produced under one ladder is never served to another.
+      expect(calls).toBe(3);
+      expect(balanced!.criteriaProfile).toBe('balanced');
+      expect(coding!.criteriaProfile).toBe('coding');
+      expect(general!.criteriaProfile).toBe('general');
+      // Provenance rides reasonParams only when it is NOT the neutral default,
+      // so the balanced decision shape stays byte-identical to the pre-ADR one.
+      expect(balanced!.reasonParams).toEqual({ model: 'judge-profile/jev', tier: 'pro' });
+      expect(coding!.reasonParams).toEqual({ model: 'judge-profile/jev', tier: 'pro', criteriaProfile: 'coding' });
+      expect(general!.reasonParams).toEqual({ model: 'judge-profile/jev', tier: 'pro', criteriaProfile: 'general' });
+
+      // Three ladders, the SAME four rungs, different anchors.
+      const criteriaOf = (i: number) => seen[i].questions.tier.criteria as Record<string, string>;
+      expect(Object.keys(criteriaOf(0)).sort()).toEqual(['lite', 'plus', 'pro', 'ultra']);
+      expect(criteriaOf(1).plus).not.toBe(criteriaOf(0).plus);
+      expect(criteriaOf(2).plus).not.toBe(criteriaOf(0).plus);
+      expect(criteriaOf(1).plus).not.toBe(criteriaOf(2).plus);
+      // The question text is shared by every variant.
+      expect(seen[1].questions.tier.instructions).toBe(seen[0].questions.tier.instructions);
+
+      // A repeat under the SAME profile is a cache hit (one key space each).
+      const again = await evaluateIR(request, judgeConfig, registry, undefined, undefined, undefined, 'coding');
+      expect(calls).toBe(3);
+      expect(again!.reasonParams?.cached).toBe(true);
+      expect(again!.criteriaProfile).toBe('coding');
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('RouterEngine.routeAsync forwards judge reasonParams when adopted and withholds rejected judge fields', async () => {
+    const upstream = serve({
+      port: 0,
+      fetch: async () => Response.json(chatAnswers({ tier: { type: 'choice', choice: 'pro', confidence: 0.9 } })),
+    });
+    try {
+      const config = makeConfig(
+        [{ name: 'judge-forward', type: 'openai-chat', baseUrl: `http://127.0.0.1:${upstream.port}`, apiKey: 'sk-test' }],
+        [{ id: 'judge-forward/jev', provider: 'judge-forward', upstreamModel: 'jev', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }],
+      );
+      const { registry } = bootServer(config);
+      const judgeConfig = {
+        enabled: true,
+        model: 'judge-forward/jev',
+        timeoutMs: 5000,
+      };
+      const request = toIR({
+        model: 'auto',
+        messages: [{ role: 'user', content: 'Refactor this TypeScript module cleanly' }],
+      });
+      const routing = {
+        mode: 'smart' as const,
+        costEscalation: 'to_fallback_tier' as const,
+        defaultTier: 'lite' as const,
+        escalation: { enabled: false, maxTier: 'ultra' as const },
+      };
+
+      const adopted = await RouterEngine.routeAsync(
+        request,
+        judgeConfig,
+        registry,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        routing,
+        { isPrimary: true, turnIndex: null, criteriaProfile: 'coding', judgeAdoptThreshold: 0.6 },
+      );
+      expect(adopted.decisionSource).toBe('judge_prior');
+      expect(adopted.reasonParams).toEqual({
+        model: 'judge-forward/jev',
+        tier: 'pro',
+        criteriaProfile: 'coding',
+      });
+
+      const cached = await RouterEngine.routeAsync(
+        request,
+        judgeConfig,
+        registry,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        routing,
+        { isPrimary: true, turnIndex: null, criteriaProfile: 'coding', judgeAdoptThreshold: 0.6 },
+      );
+      expect(cached.decisionSource).toBe('judge_prior');
+      expect(cached.reasonParams).toEqual({
+        model: 'judge-forward/jev',
+        tier: 'pro',
+        criteriaProfile: 'coding',
+        cached: true,
+      });
+
+      const rejected = await RouterEngine.routeAsync(
+        request,
+        judgeConfig,
+        registry,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        routing,
+        { isPrimary: true, turnIndex: null, criteriaProfile: 'coding', judgeAdoptThreshold: 0.99 },
+      );
+      expect(rejected.decisionSource).toBe('default');
+      expect(rejected.reasonParams).toEqual({ criteriaProfile: 'coding' });
     } finally {
       upstream.stop(true);
     }

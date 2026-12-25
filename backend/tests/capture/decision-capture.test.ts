@@ -44,6 +44,7 @@ const sample = {
   state: 'user: hi',
   tier: 'plus',
   confidence: 0.5,
+  criteriaProfile: 'balanced' as const,
   latencyMs: 1,
 };
 
@@ -97,6 +98,9 @@ describe('dataset gate truth table (single key judge.collectEnabled)', () => {
         const row = JSON.parse(rows[0]);
         expect(row.source).toBe('judge_decision');
         expect(row.tier).toBe('plus');
+        // The corpus must say which ladder the row was earned under, or a
+        // mixed-variant dataset trains the wrong thing.
+        expect(row.criteriaProfile).toBe('balanced');
       }
     });
   }

@@ -2,7 +2,7 @@
 
 ## 状态
 
-已实现 —— 2026-10-21，2026-12-12 修订（移除数字决策层与本地微分类器；事实侧语料重写；§2b 为 plus 默认兜底梯队 + judge 采纳；schema v15 退役 starter 开关，schema v16 删除梯队选择学习层）。范围：auto 请求如何选择梯队、昂贵一侧如何变便宜、路由判官的决策如何采样。请求 `model` 名称解析见 ADR-0003；会话策略见 ADR-0002；判官协议面见 ADR-0008。
+已实现 —— 2026-10-21，2026-12-12 修订（移除数字决策层与本地微分类器；事实侧语料重写；§2b 为 plus 默认兜底梯队 + judge 采纳；schema v15 退役 starter 开关，schema v16 删除梯队选择学习层），2026-12-25 修订（§4a 判据变体——`routing.auto.workProfile` 选择判官读取哪一套判据；判据只存在于一个模块，控制台经 admin API 读取；习得的路由条目按学到的变体划域——每个「prompt × 变体」一行，人工行对所有变体生效）。范围：auto 请求如何选择梯队、昂贵一侧如何变便宜、路由判官的决策如何采样。请求 `model` 名称解析见 ADR-0003；会话策略见 ADR-0002；判官协议面见 ADR-0008。
 
 ## 背景
 
@@ -56,7 +56,22 @@
 - 判官**绝不**看到路由模式或梯队价格。`routingModeForceTier` 在咨询路由判官之前就把 `cost` → lite、`quality` → pro 解析掉，因此只有 `smart` 会抵达判官；请求载荷为 `{ model, state, questions: { tier: { type: 'choice', … }, effort?: { … } } }`——没有模式字段，也没有价格事实。梯队级最小/最大定价根本不存在（价格是按注册逐模型记录），而注入价格会使 `sha256(state + 原始当前提示词)` 决策缓存键失效——因此 cost/quality 是路由判官之前的策略，判官保持纯质量判断。
 - 判官输入是紧凑摘要，不是整段对话：头部（工具名列表 + system 提示词前 100 字符 + 图片标记）、**当前** user 提示词（预留约 1500 token，超限保留头+尾，永不丢弃）、再往前最多 3 个已完成轮次（最新优先，每条消息约 300 token 封顶，工具结果折叠为 `[tool_result <name>, N chars]`）。system/developer 只在头部摘要，绝不在历史里重复。总量约 3000 token（`judge-input.ts`）。
 - 判官是请求之下的内部调用：绝不经过候选池、熔断或限流拒绝——它自己的 HTTP 交换可并入外层 trace（`purpose:'judge'`，ADR-0008）。
-- 决策缓存（缓存决策，绝不缓存响应）：键 `systemone::<modelId>::sha256(state + "\n---\n" + 原始当前提示词)`；渲染后的 `state` 可能被截断，因此必须附加原始当前提示词——两个不同问题若折叠成同一摘要，绝不能共享决策。内存 LRU+TTL，默认 500 条 / 1800 秒 / 开启（`decision-cache.ts`，配置 `judge.decisionCache.*`）。只存成功决策；竞态胜者写入。命中标记：reason 前缀 `"[Decision Cache] "` + `reasonParams.cached=true`——不设独立 reasonCode，不加响应头。
+- 决策缓存（缓存决策，绝不缓存响应）：键 `systemone[+effort][+coding|+general]::<modelId>::sha256(state + "\n---\n" + 原始当前提示词)`——命名空间后缀是 effort 门（ADR-0012 §3）加上解析出的判据变体（§4a）；渲染后的 `state` 可能被截断，因此必须附加原始当前提示词——两个不同问题若折叠成同一摘要，绝不能共享决策。内存 LRU+TTL，默认 500 条 / 1800 秒 / 开启（`decision-cache.ts`，配置 `judge.decisionCache.*`）。只存成功决策；竞态胜者写入。命中标记：reason 前缀 `"[Decision Cache] "` + `reasonParams.cached=true`——不设独立 reasonCode，不加响应头。
+
+### 4a. 判据变体——单一判据来源，三套变体
+
+判官读取的文本只存在于**一个**模块（`router/judge-criteria.ts`）：梯队问题说明、三套变体阶梯、effort 问题说明与 7 档 effort 阶梯。控制台不持有任何副本——决策 Playground 的路由预设由 `GET /api/admin/decider/criteria` 构建，这正是 §4 诚实契约从另一侧读回来的样子：运营者绝不能去调一个早已不描述实际路由的预设。
+
+- **按「能力 / 错答代价」塑形，绝不按主题或体量塑形。** 每一档描述的是「回答模型必须具备什么能力」与「答错的代价」，说明中明确禁止以提示词长度、格式，或粘贴了多少代码/数据/日志来判断（一句话的提问可能是前沿难度，500 行堆栈可能只是琐事）。相邻档平局按失败模式决断：沉默失败或难以回滚 → 取**更高**档；报错明显且修复便宜 → 取**更低**档。正因如此，一套阶梯同时覆盖编程与知识工作，而两者都不会读成「真正的那个」。
+- **梯队与 effort 是正交两轴**，且 effort 说明在提示词里就写明：梯队决定回答模型必须多强，effort 决定它该为这个具体问题思考多久（ADR-0012 §1）。所有变体共用**同一套**中性 effort 阶梯。
+- **`routing.auto.workProfile: auto | coding | general`（默认 `auto`，schema v24）只决定判官读哪一套变体**（`router/work-profile.ts`）：显式钉优先；其次是封闭的客户端家族注册表（`utils/client-families.ts` `CLIENT_WORK_KINDS`）；再次是请求形态（带 tools / 工具历史 → `coding`）；最后落到中性 `balanced` 阶梯。未知家族、缺失的请求头、以及配置里的非法值一律退化为 `balanced`——解析器绝不抛错，也绝不返回 `auto`。该键刻意**不**叫「mode」：`routing.mode` 是钉位杆，这个键绝不能读成第二个。
+- **作用范围限制——只改判据文本，另加「哪些已学行算先验」。** 该 profile 绝不移动 plus 默认兜底梯队、`judge.adoptThreshold`、`routing.auto.allowedTiers`、`forceTier`、`routing.mode` 钉、组合或成本天花板。它**会**划定经验表的范围（ADR-0011 §1）：已学行属于学得它的那套变体，只在本请求解析出的变体与之一致时才被服务；因此切换 `routing.auto.workProfile` 不再回放在另一套判据下做出的判断——这些行仍在，切回该变体即重新生效。人工行不带变体，对所有变体生效。
+- **决策缓存命名空间按解析出的变体拆分**（`systemone[+effort][+coding|+general]`；`balanced` 保持裸命名空间）：同一份 state 经不同阶梯读出的是不同决策。
+- **来源留痕。** 非 balanced 的判官答案在决策上携带 `reasonParams.criteriaProfile`——无论被采纳，还是仅留痕未服务；balanced 答案与本次变更之前逐字节一致。
+- **习得的路由条目按学到的变体划域**（`RouteEntry.criteriaProfile`，ADR-0011 §1）：解析出的变体是行键的一部分（`promptHash#变体`），因此命中只服务在本请求所读的那套判据下做出的判断。§4a 之前写入的行是 `balanced` 行（当时只有这一套阶梯）；人工编辑会替换该 prompt 的已学行且不带变体；控制台显示每一行的适用域。
+- **可伪造的 User-Agent 只是策略提示，绝非授权。** 客户端家族表的全部影响半径就是「判官读哪一套阶梯」：它不授予任何梯队、任何模型、任何凭据。
+- 控制台默认预览**已配置** profile 的变体（`auto` 预览中性阶梯，因为逐请求解析在控制台侧不可知），并在运营者改动阶梯时如实说明，而不是声称一个它已不再拥有的实时匹配。
+- **决策 Playground 可以**预览**三套变体中的任意一套。** 读取模型本就携带全部三套，因此预览只是控制台能力、对网关零影响：它绝不写入 `routing.auto.workProfile`（那是「自动」页的旋钮），未被改动的草稿会按所选阶梯重新播种，已改动的草稿原样保留，预览与已配置变体不一致时会说明本机实际用哪一套路由。effort 问题没有变体可选——三套变体共用同一条中性阶梯。
 
 ### 5. 判官决策数据集采样器（存活的采集侧）
 
@@ -69,4 +84,4 @@
 - 零配置质量可预期；智能路由是自选动作，每次失手都有确定性降级。默认兜底梯队是弃权答案。
 - 判定成本由缓存复用封顶；内容纯净受保护（除决策外无任何缓存）。
 - 已退役飞轮的磁盘遗留（`data/flywheel.jsonl`、`models/layer1-classifier.json`）与已退役的学习账本（`data/routing.db`）都是惰性文件——没有任何代码读取，可随时删除。
-- 测试：`router*`、`price-order`、`decision-cache`、`judge-systemone`、`decision-capture`。
+- 测试：`router*`、`price-order`、`decision-cache`、`judge-systemone`、`judge-criteria`、`work-profile`、`decision-capture`、`config-routing-work-profile`。
