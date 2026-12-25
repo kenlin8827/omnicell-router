@@ -2,6 +2,7 @@ import type { ProviderRegistry } from '../../providers/registry.js';
 import type { CatalogModel, CatalogProviderRecord } from '../../opencode/catalog/types.js';
 import { modelSupportsEfforts, type ReasoningEffort } from '../../types/router.js';
 import { comboEnvelope, tierAliasEnvelope } from '../../providers/virtual-meta.js';
+import { resolveModel } from '../../providers/model-resolution.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 
 /**
@@ -23,6 +24,8 @@ export interface ClientModelMeta {
   cost?: { input: number; output: number; cacheRead: number; cacheWrite?: number };
   /** pi `input` modalities — only written when the catalog declares image input. */
   input?: string[];
+  /** Explicit tri-state image input capability when declared by catalog/envelope. */
+  imageInput?: boolean;
 }
 
 /**
@@ -41,6 +44,39 @@ let metaDepsSource: (() => GatewayMetaDeps | undefined) | undefined;
 
 export function setGatewayMetaDeps(fn: (() => GatewayMetaDeps | undefined) | undefined): void {
   metaDepsSource = fn;
+}
+
+/** True when the server injected its live registry + catalog (the hook runs inside the gateway). */
+export function hasGatewayModelRegistry(): boolean {
+  return !!metaDepsSource?.();
+}
+
+/**
+ * Which of `ids` the live gateway can route as named models. resolveModel
+ * falls through to auto for an id it cannot name, so a picker row carrying an
+ * unroutable slug would silently run a different model.
+ *
+ * ALLOW-LIST on purpose: a new resolution kind must be classified here before
+ * it can reach a client picker, never admitted by default. Without injected
+ * deps nothing resolves (empty set).
+ */
+const ROUTABLE_RESOLUTION_KINDS = new Set(['tier', 'registered', 'variant', 'legacy', 'combo']);
+
+export function routableModelIds(ids: string[]): Set<string> {
+  const deps = metaDepsSource?.();
+  const out = new Set<string>();
+  if (!deps) return out;
+  for (const raw of ids) {
+    const id = (raw || '').trim();
+    if (!id) continue;
+    try {
+      const resolved = resolveModel(id, deps.registry);
+      if (ROUTABLE_RESOLUTION_KINDS.has(resolved.kind)) out.add(id);
+    } catch {
+      // best-effort — a registry failure must not fail the client setup
+    }
+  }
+  return out;
 }
 
 /**
@@ -84,6 +120,7 @@ function envToDisplayMeta(env: {
     ...(env.contextWindow ? { contextWindow: env.contextWindow } : {}),
     ...(env.maxTokens ? { maxTokens: env.maxTokens } : {}),
     ...(env.imageInput ? { input: ['text', 'image'] } : {}),
+    ...(env.imageInput !== undefined ? { imageInput: env.imageInput } : {}),
     ...(env.toolCall !== undefined ? { toolCall: env.toolCall } : {}),
     ...(env.pricing ? { cost: piCost(env.pricing) } : {}),
   };
@@ -104,12 +141,15 @@ function piCost(pricing: { input?: number; output?: number; cacheRead?: number; 
 
 /** Display fields shared by registry-hit and catalog-only resolution. */
 function displayMeta(cat: CatalogModel): Omit<ClientModelMeta, 'reasoning'> {
+  const declaredInput = Array.isArray(cat.modalities?.input) ? cat.modalities!.input! : undefined;
+  const hasImage = declaredInput ? declaredInput.includes('image') : undefined;
   return {
     ...(cat.name ? { name: cat.name } : {}),
     ...(cat.tool_call !== undefined ? { toolCall: cat.tool_call } : {}),
     ...(cat.limit?.context ? { contextWindow: cat.limit.context } : {}),
     ...(cat.limit?.output ? { maxTokens: cat.limit.output } : {}),
-    ...(Array.isArray(cat.modalities?.input) && cat.modalities!.input!.includes('image') ? { input: ['text', 'image'] } : {}),
+    ...(hasImage ? { input: ['text', 'image'] } : {}),
+    ...(hasImage !== undefined ? { imageInput: hasImage } : {}),
   };
 }
 
@@ -181,10 +221,10 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
         out[id] = { reasoning: false };
         continue;
       }
-      const reg = registry.getModel(id);
+      const reg = registry.getModel(id) ?? registry.getModelsByUpstreamName(id)[0];
       if (reg) {
         const supported = modelSupportsEfforts(reg.supportedReasoningEfforts, reg.supportsReasoningEffort, reg.reasoningDisableable);
-        const cat = await findCatalogModel(id, catalogList);
+        const cat = await findCatalogModel(reg.id, catalogList);
         out[id] = {
           ...(cat ? displayMeta(cat) : {}),
           reasoning: !!supported,

@@ -26,6 +26,8 @@ import { DshClientAdapter } from '../../src/cli/clients/dsh.js';
 import { parse as parseYaml } from 'yaml';
 import TOML from '@iarna/toml';
 import { GrokClientAdapter } from '../../src/cli/clients/grok.js';
+import { setGatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
+import type { ProviderRegistry } from '../../src/providers/registry.js';
 
 describe('CLI Client Setup & Teardown Adapters', () => {
   let tmpDir: string;
@@ -35,6 +37,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
   });
 
   afterEach(() => {
+    setGatewayMetaDeps(undefined);
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {
@@ -453,6 +456,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
       configPath,
       [
         'model = "gpt-5"',
+        'model_reasoning_effort = "low"',
         'model_provider = "openai"',
         '',
         '[mcp_servers.example]',
@@ -490,7 +494,9 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(status.extraModels?.sort()).toEqual(['gpt-4o', 'prov/thinker']);
 
     const updated = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
+    // Setup pins the main pick; the operator's effort is never overwritten.
     expect(updated.model).toBe('pro');
+    expect(updated.model_reasoning_effort).toBe('low');
     expect(updated.model_provider).toBe('omnicell-router');
     expect(updated.openai_base_url).toBeUndefined();
     expect(updated._ocr_previous_openai_base_url).toBeUndefined();
@@ -532,6 +538,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     const restored = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
     expect(restored.openai_base_url).toBeUndefined();
     expect(restored.model).toBe('gpt-5');
+    expect(restored.model_reasoning_effort).toBe('low');
     expect(restored.model_provider).toBe('openai');
     expect(restored.model_catalog_json).toBeUndefined();
     expect(restored.model_providers).toEqual({ other: { name: 'Other', base_url: 'https://other.example/v1' } });
@@ -539,6 +546,37 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(fs.existsSync(thinkerProfile)).toBe(false);
     expect(fs.existsSync(gptProfile)).toBe(false);
     expect(fs.readFileSync(authPath, 'utf8')).toBe(authBefore);
+  });
+
+  it('Codex setup pins model to the main pick and never writes model_reasoning_effort', async () => {
+    const configPath = path.join(tmpDir, 'codex-no-model.toml');
+    fs.writeFileSync(configPath, ['model_provider = "openai"', ''].join('\n'));
+    const adapter = new CodexClientAdapter();
+    adapter.getConfigPath = () => configPath;
+
+    await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'sk-test', virtualModels: ['pro'] });
+    const data = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
+    expect(data.model).toBe('pro');
+    expect(data.model_reasoning_effort).toBeUndefined();
+    expect(data.model_provider).toBe('omnicell-router');
+  });
+
+  it('Codex setup pins model to the main pick over a previously selected extra', async () => {
+    const configPath = path.join(tmpDir, 'codex-extra-active.toml');
+    fs.writeFileSync(configPath, ['model = "gpt-4o"', 'model_provider = "openai"', ''].join('\n'));
+    const adapter = new CodexClientAdapter();
+    adapter.getConfigPath = () => configPath;
+
+    await adapter.setup({
+      port: 4000,
+      models: { main: 'pro' },
+      apiKey: 'sk-test',
+      extraModels: ['gpt-4o'],
+      virtualModels: ['pro'],
+    });
+    const status = await adapter.getStatus();
+    expect(status.modelSlots[0].value).toBe('pro');
+    expect(status.extraModels).toEqual(['gpt-4o']);
   });
 
   it('Codex setup migrates a legacy built-in-openai hook to the BYOK provider and restores auth.json', async () => {
@@ -574,6 +612,7 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     expect(res.success).toBe(true);
 
     const data = TOML.parse(fs.readFileSync(configPath, 'utf8')) as TOML.JsonMap;
+    expect(data.model).toBe('pro');
     expect(data.model_provider).toBe('omnicell-router');
     expect(data.openai_base_url).toBe('https://my-openai.example/v1');
     expect(data._ocr_previous_openai_base_url).toBeUndefined();
@@ -740,6 +779,212 @@ describe('CLI Client Setup & Teardown Adapters', () => {
     // Nothing may rely on JSON.stringify dropping an undefined: an absent optional field must be
     // absent from the object literal, never present-as-undefined (it would mask a typo in a name).
     expect(JSON.parse(JSON.stringify(entry))).toEqual(entry);
+  });
+
+  describe('Codex catalog coexistence with official models', () => {
+    const stockAstra = {
+      slug: 'gpt-6-astra',
+      display_name: 'GPT-6 Astra',
+      description: 'stock row',
+      visibility: 'list',
+      priority: 99,
+      supported_reasoning_levels: [{ effort: 'high', description: 'x' }],
+      shell_type: 'unified_exec',
+      context_window: 999_000,
+      max_context_window: 999_000,
+      effective_context_window_percent: 80,
+      input_modalities: ['text', 'image'],
+    };
+    const stockSol = { ...stockAstra, slug: 'gpt-6.1-sol', display_name: 'GPT-6.1 Sol' };
+    const stockHidden = { ...stockAstra, slug: 'gpt-daybreak-blue-latest', display_name: 'Daybreak', visibility: 'hide' };
+    const stock55 = { ...stockAstra, slug: 'gpt-5.5', display_name: 'GPT-5.5' };
+
+    const injectDeps = (upstream: Record<string, string>) => {
+      const reg = (id: string) => ({ id: `codex-cli/${id}`, provider: 'codex-cli', upstreamModel: id });
+      const stub = {
+        getModel: () => undefined,
+        getModelsByUpstreamName: (name: string) => (upstream[name] ? [reg(name)] : []),
+        resolveVariantRef: () => null,
+        isCombo: () => false,
+        isComboDisabled: () => false,
+        resolveCombo: () => [],
+        getCombos: () => [],
+        getVariantExposures: () => [],
+        getCandidateModelsForTier: () => [],
+      } as unknown as ProviderRegistry;
+      setGatewayMetaDeps(() => ({ registry: stub, catalogList: async () => [] }));
+    };
+
+    it('clones the stock template for a selected official slug and appends other routable official rows', async () => {
+      // The hidden row IS routable here, so the visibility filter is the only
+      // thing that can keep it out of the picker.
+      injectDeps({
+        'gpt-6-astra': 'codex-cli/gpt-6-astra',
+        'gpt-5.5': 'codex-cli/gpt-5.5',
+        'gpt-daybreak-blue-latest': 'codex-cli/gpt-daybreak-blue-latest',
+      });
+      const configPath = path.join(tmpDir, 'codex-coexist.toml');
+      fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      const adapter = new CodexClientAdapter();
+      adapter.getConfigPath = () => configPath;
+      adapter.stockCatalogLoader = () => [stockAstra, stockSol, stockHidden, stock55];
+
+      const res = await adapter.setup({
+        port: 4000,
+        models: { main: 'pro' },
+        apiKey: 'sk-test',
+        extraModels: ['gpt-6-astra'],
+        virtualModels: ['pro'],
+      });
+      expect(res.success).toBe(true);
+      expect(res.message).toContain('2 OCR + 1 official');
+
+      const catalog = JSON.parse(fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8')) as {
+        models: Array<Record<string, unknown>>;
+      };
+      // Selected OCR ids lead; official rows the gateway can route follow.
+      // Unroutable official slugs are withheld (they would silently fall
+      // through to auto) and hidden stock rows stay hidden.
+      expect(catalog.models.map((m) => m.slug)).toEqual(['pro', 'gpt-6-astra', 'gpt-5.5']);
+      const astra = catalog.models[1];
+      expect(astra.display_name).toBe('GPT-6 Astra');
+      expect(astra.context_window).toBe(999_000);
+      expect(astra.supported_in_api).toBe(true);
+      expect(catalog.models.map((m) => m.priority)).toEqual([0, 1, 2]);
+    });
+
+    it('lists no official models when the gateway has none to route, and says how to add them', async () => {
+      injectDeps({});
+      const configPath = path.join(tmpDir, 'codex-coexist-empty.toml');
+      fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      const adapter = new CodexClientAdapter();
+      adapter.getConfigPath = () => configPath;
+      let loaded = 0;
+      adapter.stockCatalogLoader = () => {
+        loaded++;
+        return [stockAstra, stockSol, stock55];
+      };
+
+      const res = await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'sk-test', virtualModels: ['pro'] });
+      expect(res.success).toBe(true);
+      expect(loaded).toBe(1);
+      expect(res.message).toContain('No official models were routable');
+      const catalog = JSON.parse(fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8')) as {
+        models: Array<{ slug: string }>;
+      };
+      expect(catalog.models.map((m) => m.slug)).toEqual(['pro']);
+    });
+
+    it('awaits an async stock loader and reports WHY the official list is empty', async () => {
+      injectDeps({ 'gpt-6-astra': 'codex-cli/gpt-6-astra' });
+      const configPath = path.join(tmpDir, 'codex-coexist-async.toml');
+      fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      const adapter = new CodexClientAdapter();
+      adapter.getConfigPath = () => configPath;
+      // The default loader is async (a synchronous child would stall the
+      // gateway event loop); a fixture may be async too.
+      adapter.stockCatalogLoader = async () => [stockAstra];
+      const ok = await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'k', virtualModels: ['pro'] });
+      expect(ok.success).toBe(true);
+      expect(ok.message).toContain('1 OCR + 1 official');
+
+      const failing = new CodexClientAdapter();
+      failing.getConfigPath = () => path.join(tmpDir, 'codex-coexist-failed.toml');
+      fs.writeFileSync(failing.getConfigPath(), ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      failing.stockCatalogLoader = async () => ({ models: [], error: 'codex debug models timed out after 15000 ms' });
+      const failed = await failing.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'k', virtualModels: ['pro'] });
+      // An empty list must never be reported as "nothing was routable" when the
+      // loader never answered.
+      expect(failed.message).toContain('could not be read');
+      expect(failed.message).toContain('timed out');
+      expect(failed.message).not.toContain('No official models were routable');
+    });
+
+    it('does not consult the stock loader outside the gateway (standalone CLI stays hermetic)', async () => {
+      setGatewayMetaDeps(undefined);
+      const configPath = path.join(tmpDir, 'codex-coexist-standalone.toml');
+      fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      const adapter = new CodexClientAdapter();
+      adapter.getConfigPath = () => configPath;
+      adapter.stockCatalogLoader = () => {
+        throw new Error('stock loader must not run without a live gateway registry');
+      };
+
+      const res = await adapter.setup({
+        port: 4000,
+        models: { main: 'pro' },
+        apiKey: 'sk-test',
+        extraModels: ['gpt-6-astra'],
+        virtualModels: ['pro'],
+      });
+      expect(res.success).toBe(true);
+      const catalog = JSON.parse(fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8')) as {
+        models: Array<{ slug: string }>;
+      };
+      expect(catalog.models.map((m) => m.slug)).toEqual(['pro', 'gpt-6-astra']);
+      expect(res.message).not.toContain('No official models were routable');
+    });
+
+    it('overlays live metadata onto appended bare official slugs, downgrading text-only input and reconciling default effort', async () => {
+      const reg = {
+        id: 'codex-cli/gpt-6-astra',
+        provider: 'codex-cli',
+        upstreamModel: 'gpt-6-astra',
+        supportedReasoningEfforts: ['low', 'medium'],
+        supportsReasoningEffort: true,
+        reasoningDisableable: false,
+        pricing: { input: 1, output: 2 },
+      };
+      const stub = {
+        getModel: () => undefined,
+        getModelsByUpstreamName: (name: string) => (name === 'gpt-6-astra' ? [reg] : []),
+        resolveVariantRef: () => null,
+        isCombo: () => false,
+        isComboDisabled: () => false,
+        resolveCombo: () => [],
+        getCombos: () => [],
+        getVariantExposures: () => [],
+        getCandidateModelsForTier: () => [],
+      } as unknown as ProviderRegistry;
+      setGatewayMetaDeps(() => ({
+        registry: stub,
+        catalogList: async () => [{
+          id: 'codex-cli',
+          name: 'Codex CLI',
+          models: [{
+            id: 'gpt-6-astra',
+            name: 'GPT-6 Astra',
+            limit: { context: 128_000, output: 16_384 },
+            modalities: { input: ['text'], output: ['text'] },
+          }],
+        }] as any,
+      }));
+      const configPath = path.join(tmpDir, 'codex-coexist-overlay.toml');
+      fs.writeFileSync(configPath, ['model = "gpt-5"', 'model_provider = "openai"', ''].join('\n'));
+      const adapter = new CodexClientAdapter();
+      adapter.getConfigPath = () => configPath;
+      adapter.stockCatalogLoader = () => [{
+        ...stockAstra,
+        default_reasoning_level: 'high',
+        supported_reasoning_levels: [
+          { effort: 'low', description: 'l' },
+          { effort: 'medium', description: 'm' },
+          { effort: 'high', description: 'h' },
+        ],
+      }];
+
+      const res = await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'k', virtualModels: ['pro'] });
+      expect(res.success).toBe(true);
+      const catalog = JSON.parse(fs.readFileSync(path.join(tmpDir, 'omnicell-router-models.json'), 'utf8')) as {
+        models: Array<Record<string, unknown>>;
+      };
+      const astra = catalog.models.find((m) => m.slug === 'gpt-6-astra')!;
+      expect(astra.context_window).toBe(128_000);
+      expect(astra.max_context_window).toBe(128_000);
+      expect(astra.input_modalities).toEqual(['text']);
+      expect((astra.supported_reasoning_levels as Array<{ effort: string }>).map((l) => l.effort)).toEqual(['low', 'medium']);
+      expect(astra.default_reasoning_level).toBe('low');
+    });
   });
 
   it('Codex teardown after double-setup strips the provider block', async () => {

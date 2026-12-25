@@ -181,9 +181,11 @@ provider 这一类要拆成三个问题，而只有两个答得出来：
 `plugins/codex-cli-models/codex.ts:424-428`。那个文件不存在：该插件里是 `catalog.ts`（把厂商
 `model/list` 的行映射成 OCR 的模型 def，每行一次 `toOcrDef`）、`cli-path.ts` 和一份 README。二进制
 真正读的 catalog **文件**由核心写，位置是 codex client adapter —— `syntheticCatalogEntry()`
-（`:384`）构造每个条目，`writeMergedCatalog()`（`:330`）写出 `omnicell-router-models.json`
-（`CATALOG_FILE`，`:87`）。所以下面三个旋钮属于核心，而「归插件所有」这条记录把下一个读者指向了
-一条从来不存在的路径。
+（`:582`）构造每个 OCR 条目，`writeCatalog()`（`:470`）写出 `omnicell-router-models.json`
+（`CATALOG_FILE`，`:203`）。该文件是选择器唯一读的目录：先写所选 OCR id，再写实时网关可路由的
+官方库存行（Codex 选择器只有一个提供商、一个目录，行不带提供商，所以官方模型只能经网关路由才能
+共存；不可路由的库存 slug 不列出，避免静默落到 auto）。所以下面三个旋钮属于核心，而「归插件所有」
+这条记录把下一个读者指向了一条从来不存在的路径。
 
 **状态：提议中（2026-12-12）。§3 已于 2026-12-12 落地；§5 已对 `codex-cli 0.166.0` 实测，取值也于 2026-12-13 决定（写 `effective_context_window_percent: 80`，故意不写 `auto_compact_token_limit`）。让本记录留在「提议中」的只有 §8 的未实测项，别无其他。** 早先那句「卡在有 codex 凭据的主机上」前提就是错的，已
 退役：§6 的探针需要的是**二进制**，不是一个账号。`codex debug models` 与 app-server 的 `model/list`

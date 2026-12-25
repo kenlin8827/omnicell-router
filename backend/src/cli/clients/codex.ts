@@ -1,6 +1,7 @@
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import TOML from '@iarna/toml';
 import {
   ClientAdapter,
@@ -9,9 +10,153 @@ import {
   restoreBackup,
   defaultGatewayPort,
 } from './base.js';
-import { composeHookModelIds, resolveClientModelMeta, type ClientModelMeta } from './model-meta.js';
+import {
+  composeHookModelIds,
+  hasGatewayModelRegistry,
+  resolveClientModelMeta,
+  routableModelIds,
+  type ClientModelMeta,
+} from './model-meta.js';
 import { renameWithRetry } from '../../utils/atomic-write.js';
 import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
+
+/** One Codex-native catalog row (stock OpenAI entry or synthetic OCR id). */
+export type CodexStockModel = Record<string, unknown> & { slug: string };
+
+/**
+ * What a stock-catalog load produced. `error` names WHY the list is empty, so
+ * setup can tell "the loader could not run" from "nothing was routable" — an
+ * empty list alone cannot say which.
+ */
+export interface CodexStockCatalogFailure {
+  models: CodexStockModel[];
+  error: string;
+}
+
+/**
+ * Injectable stock-catalog loader — CI must not require a live `codex` binary.
+ * A plain array is accepted (a fixture has nothing to report); the default
+ * loader returns a failure object when it cannot answer.
+ */
+export type CodexStockCatalogLoader = () =>
+  | CodexStockModel[]
+  | CodexStockCatalogFailure
+  | Promise<CodexStockModel[] | CodexStockCatalogFailure>;
+
+const STOCK_TIMEOUT_MS = 15_000;
+const STOCK_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Run `codex debug models` and collect its stdout. ASYNC on purpose: the hook
+ * runs inside the gateway's own process (a console route), so a synchronous
+ * child would stall every in-flight proxied request and stream for up to the
+ * timeout.
+ *
+ * argv MUST stay literal: with `shell: true` Node does not quote arguments, so
+ * a dynamic value here would be a command-injection vector.
+ */
+function runCodexDebugModels(codexHome: string): Promise<{ status: number | null; stdout: string; error?: string }> {
+  return new Promise((resolve) => {
+    const child = spawn('codex', ['debug', 'models'], {
+      env: { ...process.env, CODEX_HOME: codexHome },
+      windowsHide: true,
+      // Windows npm/postinstall shims are .cmd files a bare spawn cannot see.
+      ...(process.platform === 'win32' ? { shell: true } : {}),
+    });
+    let stdout = '';
+    let settled = false;
+    const finish = (result: { status: number | null; stdout: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const killTree = () => {
+      if (process.platform === 'win32' && child.pid) {
+        try {
+          const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          });
+          killer.on('error', () => {
+            try { child.kill(); } catch { /* ignore */ }
+          });
+          return;
+        } catch {
+          // fall through to direct kill
+        }
+      }
+      try { child.kill(); } catch { /* ignore */ }
+    };
+    const timer = setTimeout(() => {
+      child.stdout?.destroy();
+      killTree();
+      finish({ status: null, stdout, error: `codex debug models timed out after ${STOCK_TIMEOUT_MS} ms` });
+    }, STOCK_TIMEOUT_MS);
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      if (settled) return;
+      stdout += chunk;
+      if (stdout.length > STOCK_MAX_BYTES) {
+        child.stdout?.destroy();
+        killTree();
+        finish({ status: null, stdout, error: `codex debug models wrote more than ${STOCK_MAX_BYTES} bytes` });
+      }
+    });
+    child.stderr?.resume(); // drained so the child never blocks on a full pipe
+    child.on('error', (err) => finish({ status: null, stdout, error: err.message }));
+    child.on('close', (code) => finish({ status: code, stdout }));
+  });
+}
+
+/**
+ * Default loader: `codex debug models` in a throwaway CODEX_HOME with only
+ * the built-in openai provider. The operator's hooked ~/.codex/config.toml
+ * would otherwise answer with the OCR picker catalog instead of the vendor's
+ * models. A failure is REPORTED (never swallowed) and yields an empty list, so
+ * setup still writes the OCR block (stock is best-effort).
+ */
+export async function loadCodexStockCatalog(): Promise<CodexStockModel[] | CodexStockCatalogFailure> {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-codex-stock-'));
+  try {
+    fs.writeFileSync(path.join(tmp, 'config.toml'), 'model_provider = "openai"\n');
+    const res = await runCodexDebugModels(tmp);
+    if (res.error) return { models: [], error: res.error };
+    if (res.status !== 0) return { models: [], error: `codex debug models exited with code ${res.status}` };
+    // A warning line may precede the JSON document on stdout — check line
+    // starts only (capped) instead of slicing at every `{` inside the JSON.
+    let attempts = 0;
+    const maxAttempts = 64;
+    let pos = 0;
+    while (pos < res.stdout.length && attempts < maxAttempts) {
+      let lineEnd = res.stdout.indexOf('\n', pos);
+      if (lineEnd === -1) lineEnd = res.stdout.length;
+      const lineStart = pos;
+      pos = lineEnd + 1;
+      const firstChar = res.stdout.slice(lineStart, lineEnd).trimStart()[0];
+      if (firstChar !== '{') continue;
+      attempts++;
+      try {
+        const parsed = JSON.parse(res.stdout.slice(lineStart)) as { models?: CodexStockModel[] };
+        if (Array.isArray(parsed.models)) {
+          return parsed.models.filter((m) => m && typeof m.slug === 'string' && m.slug);
+        }
+        return { models: [], error: 'codex debug models printed no models array' };
+      } catch {
+        // not the document start — keep looking
+      }
+    }
+    return { models: [], error: 'codex debug models printed no JSON document' };
+  } catch (err) {
+    return { models: [], error: (err as Error).message };
+  } finally {
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    } catch {
+      /* ignore */
+    }
+  }
+}
 
 /**
  * Hook target: OpenAI Codex CLI and ChatGPT Desktop — both read
@@ -21,7 +166,14 @@ import { ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js';
  * - `model_provider = "omnicell-router"`
  * - `[model_providers.omnicell-router]` with `base_url` at the gateway,
  *   `wire_api = "responses"`, and the gateway key as `experimental_bearer_token`
- * - `model_catalog_json` = the OCR picker catalog (selected ids only)
+ * - `model_catalog_json` = one picker catalog: the selected OCR ids first,
+ *   then official rows the gateway can route (Codex's picker has one provider
+ *   and one catalog, so coexistence goes through the gateway)
+ * - `model` = the selected main picker id, so the hooked provider starts on
+ *   a row the picker catalog carries (an unrelated slug left there fails with
+ *   `modelNotFound`)
+ * - `model_reasoning_effort` is NEVER written: the operator's effort stays
+ *   untouched
  * - `auth.json` is never touched: the ChatGPT login survives the hook
  *
  * Older hooks rewrote the built-in openai provider (`openai_base_url`) and
@@ -41,6 +193,9 @@ export class CodexClientAdapter implements ClientAdapter {
   versionCmd = ['codex', '--version'];
   /** The Codex CLI's published releases. */
   updateSource = { kind: 'npm', package: '@openai/codex' } as const;
+
+  /** Override in tests to supply a fixture stock catalog. */
+  stockCatalogLoader: CodexStockCatalogLoader = loadCodexStockCatalog;
 
   private static readonly PROVIDER_ID = 'omnicell-router';
   private static readonly PROVIDER_NAME = 'OmniCellRouter';
@@ -80,8 +235,10 @@ export class CodexClientAdapter implements ClientAdapter {
             ? `Routed to OmniCellRouter gateway (:${gwPort}/v1 via model_providers.${CodexClientAdapter.PROVIDER_ID})`
             : `Routed to OmniCellRouter gateway (:${gwPort}/v1 via legacy openai_base_url — re-apply to move to the BYOK provider)`;
           mainValue = typeof data.model === 'string' ? data.model : undefined;
-          // Profiles are rewritten on setup as [...virtuals, ...extras];
-          // virtual ids are stripped below so the console sees the real pick.
+          // Profiles are rewritten on setup as [...virtuals, ...extras] (the
+          // main pick is never a profile); virtual ids are stripped below so
+          // the console sees the concrete extras only, and the active config
+          // model is excluded because setup pins it to the main pick.
           extras = [
             ...new Set(
               this.listManagedProfiles(configDir)
@@ -152,12 +309,15 @@ export class CodexClientAdapter implements ClientAdapter {
     this.restoreBuiltinBaseUrl(data);
 
     data.model_provider = CodexClientAdapter.PROVIDER_ID;
+    // Pin the main pick: an unrelated slug left in `model` while this
+    // provider is active fails with `modelNotFound` (the official backend
+    // does not know OCR ids, and the picker catalog lists this one first).
+    // `model_reasoning_effort` stays untouched — setup never picks an effort.
     data.model = main;
-
     delete data.profile;
     if (data.profiles) delete data.profiles;
 
-    const { path: catalogPath, count: catalogCount } = await this.writeCatalog(configDir, ids);
+    const { path: catalogPath, count: catalogCount, ocrCount, officialCount, stockError, stockConsulted } = await this.writeCatalog(configDir, ids);
     data.model_catalog_json = catalogPath.replace(/\\/g, '/');
 
     const providers =
@@ -177,7 +337,9 @@ export class CodexClientAdapter implements ClientAdapter {
 
     return {
       success: true,
-      message: `Codex configured to route via OCR (${targetUrl}, model_providers.${CodexClientAdapter.PROVIDER_ID}, wire_api=responses, ${catalogCount} picker entr${catalogCount === 1 ? 'y' : 'ies'}, model: ${main}; ChatGPT login untouched${authRestored ? ', auth.json restored from pre-hook backup' : ''}). Fully quit and relaunch Codex CLI / ChatGPT Desktop so the picker reloads.${describeBackup(configPath)}`,
+      message: `Codex configured to route via OCR (${targetUrl}, model_providers.${CodexClientAdapter.PROVIDER_ID}, wire_api=responses, ${catalogCount} picker entr${catalogCount === 1 ? 'y' : 'ies'}${officialCount > 0 ? ` — ${ocrCount} OCR + ${officialCount} official` : ''}, model: ${main}; ChatGPT login untouched${authRestored ? ', auth.json restored from pre-hook backup' : ''}). Fully quit and relaunch Codex CLI / ChatGPT Desktop so the picker reloads.${stockConsulted && officialCount === 0 ? (stockError
+        ? ` The official model list could not be read (${stockError}) — fix that and re-apply so they join the picker.`
+        : ' No official models were routable — connect the Codex CLI provider and pull its models, then re-apply so they join the picker.') : ''}${describeBackup(configPath)}`,
     };
   }
 
@@ -296,33 +458,125 @@ export class CodexClientAdapter implements ClientAdapter {
   }
 
   /**
-   * Picker catalog for the OCR provider: the selected ids only (main + tier
-   * virtuals + extras). Cloned stock templates and stock OpenAI rows are NOT
-   * mixed in — every row under `model_providers.omnicell-router` is routed to
-   * the gateway, and an unselected stock slug would only 404 there.
+   * Picker catalog for the OCR provider. Codex's picker has ONE provider and
+   * ONE catalog (a row carries no provider), so selected ids and official
+   * models coexist by routing both through the gateway: the selected ids
+   * first (cloned stock template when the id is official, else a synthetic
+   * row), then every stock OpenAI row the live gateway can route. Stock rows
+   * are consulted only when the gateway registry is live (the console runs
+   * setup in-process); an unroutable slug would silently fall through to
+   * auto, so it is withheld instead of listed.
    */
-  private async writeCatalog(configDir: string, ocrIds: string[]): Promise<{ path: string; count: number }> {
+  private async writeCatalog(
+    configDir: string,
+    ocrIds: string[],
+  ): Promise<{ path: string; count: number; ocrCount: number; officialCount: number; stockConsulted: boolean; stockError?: string }> {
     fs.mkdirSync(configDir, { recursive: true });
     const filePath = this.catalogPath(configDir);
-    // Live catalog truth per id (context window, modalities, effort ladder);
-    // the operator's contextWindow override is NOT threaded here — per-model
-    // facts beat a single dial, and unresolved ids keep the stock 256K shape.
-    const meta = await resolveClientModelMeta([...new Set(ocrIds)]);
+    const stockConsulted = hasGatewayModelRegistry();
+    let stockError: string | undefined;
+    const loaded = stockConsulted ? await this.stockCatalogLoader() : [];
+    const stock = Array.isArray(loaded) ? loaded : (stockError = loaded.error, loaded.models);
+    const stockBySlug = new Map<string, CodexStockModel>();
+    for (const row of stock) {
+      const slug = typeof row?.slug === 'string' ? row.slug.trim() : '';
+      if (!slug || stockBySlug.has(slug)) continue;
+      if (row.visibility != null && row.visibility !== 'list') continue;
+      stockBySlug.set(slug, row);
+    }
+    const ocrSet = new Set(ocrIds.filter(Boolean));
+    const remaining = [...stockBySlug.keys()].filter((slug) => !ocrSet.has(slug));
+    const routable = routableModelIds(remaining);
+    // Live catalog truth per id (context window, modalities, effort ladder) for
+    // both OCR rows and appended routable official rows; unresolved ids keep
+    // the stock 256K shape.
+    const meta = await resolveClientModelMeta([...new Set([...ocrIds, ...routable])]);
     const models: Record<string, unknown>[] = [];
     const seen = new Set<string>();
     let priority = 0;
+    let ocrCount = 0;
 
     for (const slug of ocrIds) {
       if (!slug || seen.has(slug)) continue;
       seen.add(slug);
-      models.push(this.syntheticCatalogEntry(slug, priority++, meta[slug]));
+      const template = stockBySlug.get(slug);
+      if (template) {
+        models.push(this.overlayLiveMeta({
+          ...template,
+          priority: priority++,
+          visibility: 'list',
+          hidden: false,
+          supported_in_api: true,
+        }, meta[slug]));
+      } else {
+        models.push(this.syntheticCatalogEntry(slug, priority++, meta[slug]));
+      }
+      ocrCount++;
+    }
+
+    let officialCount = 0;
+    for (const slug of remaining) {
+      if (!routable.has(slug)) continue;
+      seen.add(slug);
+      models.push(this.overlayLiveMeta({
+        ...stockBySlug.get(slug)!,
+        priority: priority++,
+        visibility: 'list',
+        hidden: false,
+        supported_in_api: true,
+      }, meta[slug]));
+      officialCount++;
     }
 
     const tmp = `${filePath}.tmp.ocr`;
     fs.writeFileSync(tmp, JSON.stringify({ models }, null, 2));
     renameWithRetry(tmp, filePath);
     this.clearLegacyDesktopCatalog(configDir);
-    return { path: filePath, count: models.length };
+    return {
+      path: filePath,
+      count: models.length,
+      ocrCount,
+      officialCount,
+      stockConsulted,
+      ...(stockError ? { stockError } : {}),
+    };
+  }
+
+  /**
+   * A cloned stock row keeps the vendor's own shape, but the facts the LIVE
+   * gateway knows win: an advertised context window the gateway would refuse,
+   * an image modality the model cannot take, or a thinking level the router
+   * would downgrade is a lie the picker tells the operator. Fields the gateway
+   * says nothing about stay exactly as the vendor declared them.
+   */
+  private overlayLiveMeta(row: Record<string, unknown>, m?: ClientModelMeta): Record<string, unknown> {
+    if (!m) return row;
+    const out = { ...row };
+    if (m.contextWindow) {
+      out.context_window = m.contextWindow;
+      out.max_context_window = m.contextWindow;
+    }
+    if (m.imageInput !== undefined) {
+      out.input_modalities = m.imageInput ? ['text', 'image'] : ['text'];
+    } else if (Array.isArray(m.input)) {
+      out.input_modalities = m.input.includes('image') ? ['text', 'image'] : ['text'];
+    }
+    if (m.reasoning === false) {
+      out.supported_reasoning_levels = [];
+      out.supports_reasoning_summaries = false;
+      out.default_reasoning_level = null;
+    } else if (m.thinkingLevelMap && Array.isArray(row.supported_reasoning_levels)) {
+      const filtered = (row.supported_reasoning_levels as Array<{ effort?: unknown }>)
+        .filter((level) => typeof level?.effort === 'string' && m.thinkingLevelMap![level.effort] != null);
+      out.supported_reasoning_levels = filtered;
+      if (typeof out.default_reasoning_level === 'string') {
+        const stillSupported = filtered.some((level) => level.effort === out.default_reasoning_level);
+        if (!stillSupported) {
+          out.default_reasoning_level = typeof filtered[0]?.effort === 'string' ? filtered[0].effort : null;
+        }
+      }
+    }
+    return out;
   }
 
   private syntheticCatalogEntry(

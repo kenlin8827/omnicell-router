@@ -215,9 +215,13 @@ previous response, even when that response has a missing ancestor.
 `plugins/codex-cli-models/codex.ts:424-428`. No such file exists: that plugin holds `catalog.ts`
 (which maps the vendor's `model/list` rows into OCR model defs, one `toOcrDef` per row), `cli-path.ts`
 and a README. The catalog FILE the binary reads is written by core, in the codex client adapter —
-`syntheticCatalogEntry()` (`:384`) builds each entry, `writeMergedCatalog()` (`:330`) writes
-`omnicell-router-models.json` (`CATALOG_FILE`, `:87`). The three knobs below therefore belong to core,
-and a "plugin-owned" record pointed the next reader at a path that never existed.
+`syntheticCatalogEntry()` (`:582`) builds each OCR entry, `writeCatalog()` (`:470`) writes
+`omnicell-router-models.json` (`CATALOG_FILE`, `:203`). That file is the ONE picker catalog:
+selected OCR ids first, then stock official rows the live gateway can route (Codex's picker has one
+provider and one catalog — a row carries no provider — so official models coexist only by routing
+through the gateway; an unroutable stock slug is withheld rather than silently falling through to
+auto). The three knobs below therefore belong to core, and a "plugin-owned" record pointed the next
+reader at a path that never existed.
 
 **Status: Proposed (2026-12-12). §3 landed 2026-12-12; §5 was MEASURED against `codex-cli 0.166.0` and its VALUE DECIDED on 2026-12-13 (`effective_context_window_percent: 80`, `auto_compact_token_limit` deliberately unwritten). What holds this record at Proposed is §8's unmeasured items, and nothing else.** The earlier wording — "blocked on a
 credentialed Codex host" — was wrong on its premise and is retired: the probes in §6 need the BINARY,
