@@ -85,7 +85,7 @@ describe('console provider test — egress stamp rides the verdict', () => {
   it('a SUCCESSFUL probe reports the egress it took (break probes must not skip the stamp)', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: `/api/admin/opencode/providers/${PROVIDER}/test`,
+      url: `/api/admin/providers/${PROVIDER}/test`,
       payload: {},
     });
     expect(res.statusCode).toBe(200);

@@ -227,7 +227,7 @@ set — that shape predates `mode` and still asks for the core.
   asked to run.
 - **A probe reports the egress it took.** `ProbeResult.egress`
   (`direct` / `proxy`) plus `egressProxy` (redacted origin) ride the provider
-  test reply (`POST /api/admin/opencode/providers/:id/test`) and the console
+  test reply (`POST /api/admin/providers/:id/test`) and the console
   renders the path next to the verdict. The include/exclude page states
   INTENT; only the probe states OUTCOME, because the two ways an operator gets
   this wrong are both silent — `ingressProxy.rules` is host-scoped and never

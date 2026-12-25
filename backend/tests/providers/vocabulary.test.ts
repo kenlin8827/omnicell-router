@@ -12,7 +12,7 @@ afterAll(() => claimPluginWires([]));
 
 /**
  * The OCR protocol vocabulary is served to the console over
- * /api/admin/opencode/protocol-vocabulary and DRIVES every UI protocol surface.
+ * /api/admin/protocol-vocabulary and DRIVES every UI protocol surface.
  * These pins keep the table honest against the actual wire resolver:
  *   - `package` and `alias` are the same protocol id — no second vocabulary;
  *   - every offered entry resolves through wireFor (no invented wire kinds);

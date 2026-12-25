@@ -159,7 +159,7 @@ function bearer() {
 }
 
 const revealUrl = (providerId: string, credentialId: string) =>
-  `/api/admin/opencode/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credentialId)}/reveal`;
+  `/api/admin/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credentialId)}/reveal`;
 
 describe('revealKey — store unit surface (Decision 10 row-type boundary)', () => {
   it('OcrStore: exact addressed row reveals; unknown id → CredentialNotFoundError', async () => {

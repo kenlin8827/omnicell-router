@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented — 2026-10-20（阶段：定义库 + 一次性 jsonc 移植；CRUD/boot/视图漏斗换源；先物化后推 key 的同步 REPLACE 语义；CLI 钩子改道）。修订 ADR-0005 §2(a) 的 boot 数据源。2026-10-21 修订：手写 `config.yaml` `providers[]` 配置面退役——定义文件是连接定义的唯一事实源（见 §1）。2026-11-19 修订：catalog 的 `npm` 槽保持原名，值改为 OCR 协议 id（见下方修订案）。
+Implemented — 2026-10-20（阶段：定义库 + 一次性 jsonc 移植；CRUD/boot/视图漏斗换源；先物化后推 key 的同步 REPLACE 语义；CLI 钩子改道）。修订 ADR-0005 §2(a) 的 boot 数据源。2026-10-21 修订：手写 `config.yaml` `providers[]` 配置面退役——定义文件是连接定义的唯一事实源（见 §1）。2026-11-19 修订：catalog 的 `npm` 槽保持原名，值改为 OCR 协议 id（见下方修订案）。2026-12-25 修订：控制台管理 URL 去 opencode 化至 `/api/admin/*`（见 §6）。
 
 ## Decision
 
@@ -28,7 +28,7 @@ opencode v2 客户端的写方向物化**两类工件**：key（现有 `pushOcrI
 
 ### 6. Console 与 UI 去 opencode 化
 
-Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变为定义文件操作）。connected 视图 = 定义文件 ∪ 绑定 store 凭证；网格顺序读定义文件序列（jsonc 顺序随耦合一同消亡）。页面更名为"Provider 管理"；`opencode.jsonc` 字样只允许出现在同步客户端面板内。catalog 无需去耦——models.dev 本就是直连抓取（sources/models-dev.ts），与 opencode 无涉。同一条 connected 并集也治理 catalog 聚合（模型列表）：每个聚合 provider 的 `connected` 并入绑定 store 的凭证存在性（且凭证文件 mtime 参与聚合签名，增删密钥无需重启即触发重建）。聚合只读定义文件——冻结的 auth.json 快照不喂养任何视图；其仅存的读者是凭证层的一次性导入与 v1 同步客户端。
+Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变为定义文件操作）。connected 视图 = 定义文件 ∪ 绑定 store 凭证；网格顺序读定义文件序列（jsonc 顺序随耦合一同消亡）。页面更名为"Provider 管理"；`opencode.jsonc` 字样只允许出现在同步客户端面板内。catalog 无需去耦——models.dev 本就是直连抓取（sources/models-dev.ts），与 opencode 无涉。同一条 connected 并集也治理 catalog 聚合（模型列表）：每个聚合 provider 的 `connected` 并入绑定 store 的凭证存在性（且凭证文件 mtime 参与聚合签名，增删密钥无需重启即触发重建）。聚合只读定义文件——冻结的 auth.json 快照不喂养任何视图；其仅存的读者是凭证层的一次性导入与 v1 同步客户端。2026-12-25 修订：控制台管理 URL 完成去 opencode 化——原被错误冠以 `opencode` 路径段的 provider 路由迁至厂商中立的 `/api/admin/providers*`、`/api/admin/models`、`/api/admin/protocol-vocabulary`、`/api/admin/protocol-detect` 与 `/api/admin/catalog/providers`。OpenCode 客户端的 agent 名册位于 `/api/admin/client/opencode/agents`（`opencode` 仅作为该处的客户端 id 合法）；`backend/src/opencode/` 模块路径与 SDK 包名保留原拼写——只有管理 URL 命名空间做到厂商中立。
 
 ### 7. 自动拉取按服务商 opt-in（`catalog.autoPullPatterns`）
 
@@ -97,7 +97,7 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 
 - **状态是路由状态，不是连接真相。** `<OCR_HOME>/disabled-providers.json`（`version: 1`，原子 temp+rename，0600）是 GLOBAL 的——与 `suspect-credentials.json` 同根、同生命周期先例（ADR-0006 §7）：provider 在任何 book-set 里被路由时都已下架。它刻意不写进 `providers.json`：那是连接真相以及同步物化器的来源，把路由控制旗标写进去会被带到客户端配置。反过来，下架也不触碰凭据同步与 def 物化：provider 在客户端侧仍然连接，只有 OCR 的路由池将其排除。
 - **硬性池排除，如实上报。** `buildDirectPool` 在读取凭据/defs 之前检查账本并推入 `operator_disabled` 排除项；该 provider 不注册任何模型/实例。下游自动成立：`/v1/models` 不再列出该 provider，直连 id 无法命中（404），引用其模型的组合成为死引用（保存/启动告警），梯队池失去这些成员，会话 pin 走既有的 `configEvicted` → 重选路径。控制台各面仍读聚合：provider 卡片带禁用徽章，维护页的 `/models` 行保留并带同一徽章（`providerDisabled`），一键即可恢复——模型隐藏先例的上一级。
-- **操作员生命周期，一键恢复（2026-12-03 修订：新增凭据即解除）。** 只由操作员设置（`POST /opencode/providers/:id/disable`）。由操作员（`/enable`）或向该 provider **新增凭据**（`connectKeyIdempotent`——所有凭据入口共用的唯一写入缝）解除：新 key 就是操作员要求它重新服务的动作，下架随之解除，响应携带 `providerReEnabled`。**幂等重连**（同一 key，`deduped`）永不解除——重新粘贴已下架的 key 不会推翻刻意的下架决定；冷却、Push 与熔断重置同样不会清除。路由挂在池同步接缝上，同一请求内完成下架/恢复，无需重启。重新启用是精确恢复：不需要重建任何隐藏模型簿记。删除 provider（或断开它最后一条凭据）时，只有在**什么都不剩**（既无 defs 节点也无凭据）的情况下才清除账本行：该 id 就此释放，重新连接从启用状态开始；部分清凭据则保留下架状态。
+- **操作员生命周期，一键恢复（2026-12-03 修订：新增凭据即解除）。** 只由操作员设置（`POST /api/admin/providers/:id/disable`）。由操作员（`/enable`）或向该 provider **新增凭据**（`connectKeyIdempotent`——所有凭据入口共用的唯一写入缝）解除：新 key 就是操作员要求它重新服务的动作，下架随之解除，响应携带 `providerReEnabled`。**幂等重连**（同一 key，`deduped`）永不解除——重新粘贴已下架的 key 不会推翻刻意的下架决定；冷却、Push 与熔断重置同样不会清除。路由挂在池同步接缝上，同一请求内完成下架/恢复，无需重启。重新启用是精确恢复：不需要重建任何隐藏模型簿记。删除 provider（或断开它最后一条凭据）时，只有在**什么都不剩**（既无 defs 节点也无凭据）的情况下才清除账本行：该 id 就此释放，重新连接从启用状态开始；部分清凭据则保留下架状态。
 - **额度探测不受影响。** 覆盖激活跟随凭据（ADR-0009 §1）；被禁用 provider 的探测照常运行（廉价、纯展示），控制台因此能看到它何时重新可用。额度平面从不门控路由。
 
 ## 修订案 —— catalog 的 `npm` 槽存的是协议 id（2026-11-19）
@@ -153,7 +153,7 @@ Provider CRUD 重写到定义库（`upsertProviderDef`/`getProviderNodeById` 变
 运维可以为任何已定义的 provider 附加图标。图标存放在 defs 书册之外：
 
 - **存储。** `<ocrHome>/provider-logos/<providerId>.<ext>`（svg | png | jpg | webp | ico），每个 def id 一个文件——换成不同格式的重新上传会先原子写入新变体、再清扫其它格式，因此写入失败不会先毁掉现有图标；存储层同时拒绝 Windows 保留设备名（`con`、`aux.foo` 等）与结尾点。刻意**不**写入 `providers.json`：该文件是连接真相、是同步物化器的逐字来源，控制台专属的展示字段会被带进客户端配置、并扩展被冻结的 v2 def 形状。展示状态拥有自己的根目录，与上文"运维下架账本"同类。
-- **上传与服务。** `POST /api/admin/opencode/providers/:id/logo` 接收原始图片字节（application/octet-stream）并**嗅探**格式——浏览器猜测的 Content-Type 永远决定不了存下什么；五种格式之外的载荷以 415 拒绝（`Accept` 字段写明可接受集合，§15.5.16），超限以 413 拒绝（上限 `PROVIDER_LOGO_MAX_BYTES`，1 MiB——图标就该是图标；ICO 即图标格式，按 `00 00 01 00` 头嗅探）。`GET .../logo` 的响应与插件 logo 路由同等锁定（`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`——SVG 直接导航可携带脚本），并带 ETag；`DELETE .../logo` 清除。服务路径带版本参数（`?v=<mtime>-<size>`）：更换是在同一路径下存入**不同**字节，`<img>` 的 src 字符串不变就永远不会重新请求——该参数属于 `providerLogoApiPath` 拼写的一部分，识别上传路径用前缀匹配。上传要求该 id 在某个视图出现：def 节点**或**目录覆盖（`abliteration` 不能自定义创建——影子守卫拒绝——但连接目录列出它，图标就挂在目录行上；聚合让上传压过来源标记）。两者皆无的拼错 id 不留垃圾文件。
+- **上传与服务。** `POST /api/admin/providers/:id/logo` 接收原始图片字节（application/octet-stream）并**嗅探**格式——浏览器猜测的 Content-Type 永远决定不了存下什么；五种格式之外的载荷以 415 拒绝（`Accept` 字段写明可接受集合，§15.5.16），超限以 413 拒绝（上限 `PROVIDER_LOGO_MAX_BYTES`，1 MiB——图标就该是图标；ICO 即图标格式，按 `00 00 01 00` 头嗅探）。`GET .../logo` 的响应与插件 logo 路由同等锁定（`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'`——SVG 直接导航可携带脚本），并带 ETag；`DELETE .../logo` 清除。服务路径带版本参数（`?v=<mtime>-<size>`）：更换是在同一路径下存入**不同**字节，`<img>` 的 src 字符串不变就永远不会重新请求——该参数属于 `providerLogoApiPath` 拼写的一部分，识别上传路径用前缀匹配。上传要求该 id 在某个视图出现：def 节点**或**目录覆盖（`abliteration` 不能自定义创建——影子守卫拒绝——但连接目录列出它，图标就挂在目录行上；聚合让上传压过来源标记）。两者皆无的拼错 id 不留垃圾文件。
 - **优先级。** `listConfigProviders` 把服务路径放进 `OpenCodeProviderView.logo`；目录聚合按 defs 优先级复制它（后续来源只补空），运维上传在每个消费方——roster、模型表格、梯队/配额视图——都压过来源标记。前端把上传渲染为**终结**标记：捆绑的静态 glyph 与目录猜测让位，明确的运维意图高于两者（目录代理路径仍保持 bundled-first 规则）。
 - **生命周期。** 与 def 一起删除——控制台删除路由与插件预设退役（`removePluginRegistrations`）在同一请求内清扫文件。手工编辑删除 def 后遗留的图标保持惰性：没有任何视图引用它，服务路由只在 id 仍匹配真实上传时才从文件应答。ocr-store 签名遍历图标目录的条目（文件名 + 文件 mtime + 大小——Windows 上目录 mtime 会滞后），上传/删除/更换都会重建聚合，而不是服务陈旧的图标集合。
 

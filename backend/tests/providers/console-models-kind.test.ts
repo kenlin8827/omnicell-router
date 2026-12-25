@@ -15,7 +15,7 @@ import { normalizeModelsDev } from '../../src/opencode/catalog/sources/models-de
  * renders no kind badge and its kind filter has nothing to offer, which is
  * exactly the bug this file pins.
  */
-describe('/api/admin/opencode/models exposes and filters by type', () => {
+describe('/api/admin/models exposes and filters by type', () => {
   it('every row carries kind, and ?kind= filters (chat includes the kind-less row)', async () => {
     // Seed the defs file: the provider's model universe.
     writeProviderDefs({
@@ -60,7 +60,7 @@ describe('/api/admin/opencode/models exposes and filters by type', () => {
     registerConsoleRoutes(app, registry, new PipelineOrchestrator({} as never, registry, new FinOpsTracker()));
     await app.ready();
 
-    const get = async (qs: string) => JSON.parse((await app.inject({ method: 'GET', url: `/api/admin/opencode/models?provider=kindprov${qs}` })).body);
+    const get = async (qs: string) => JSON.parse((await app.inject({ method: 'GET', url: `/api/admin/models?provider=kindprov${qs}` })).body);
 
     const all = await get('');
     const byId = Object.fromEntries(all.models.map((m: any) => [m.id, m]));

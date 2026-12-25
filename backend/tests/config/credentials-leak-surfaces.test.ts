@@ -190,7 +190,7 @@ describe('masked-surface contract (Decision 1 risk branch)', () => {
     const k = 'sk-ocr-endpoint-777888';
     // Seed the credential BEFORE the lazy bind so the badge's bind-time
     // overview includes it (the endpoint's provider SET is a bind snapshot;
-    // live connections are surfaced by GET /opencode/providers, not here).
+    // live connections are surfaced by GET /api/admin/providers, not here).
     const seed = new OcrStore({ paths, now: () => 1 });
     await seed.connectKey('anthropic', k);
 

@@ -68,7 +68,7 @@ mock.module('../../src/opencode/probe.js', () => ({
 }));
 
 // Plugin-preset seam: the connect-catalog handler merges preset rows (logo,
-// localized name, webLogin capability) into /opencode/catalog. Programmable
+// localized name, webLogin capability) into /api/admin/catalog/providers. Programmable
 // per test; default empty keeps every other test on the no-plugin baseline.
 const actualHost = await import('../../src/plugins/host.js');
 let presetEntries: any[] = [];
@@ -230,13 +230,13 @@ function readOcrFile(p: CredentialPaths): any {
 
 // ---------------------------------------------------------------------------
 
-describe('POST /opencode/providers/:id/connect — the local store is the sink', () => {
+describe('POST /api/admin/providers/:id/connect — the local store is the sink', () => {
   it('write lands on credentials.json; auth.json is never a sink', async () => {
     const p = credPaths();
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-ocr-local' },
     });
     expect(res.statusCode).toBe(200);
@@ -251,7 +251,7 @@ describe('POST /opencode/providers/:id/connect — the local store is the sink',
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/openai/connect',
+      url: '/api/admin/providers/openai/connect',
       payload: { apiKey: 'sk-new-key' },
     });
     expect(res.statusCode).toBe(200);
@@ -264,12 +264,12 @@ describe('POST /opencode/providers/:id/connect — the local store is the sink',
     bindStore(p);
     const first = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-head-one' },
     });
     const second = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-head-two' },
     });
     expect(second.json().headPreserved).toBeUndefined(); // nothing was hijacked — nothing to restore
@@ -291,7 +291,7 @@ describe('hot credential-chain refresh — the runtime chain tracks the store wi
     // Boot degeneracy: pretend the process started with ONE key (key A).
     await app.inject({
       method: 'POST',
-      url: `/api/admin/opencode/providers/${HOT}/connect`,
+      url: `/api/admin/providers/${HOT}/connect`,
       payload: { apiKey: 'sk-hot-a' },
     });
     const chain1 = registry.getCredentialChain(HOT) ?? [];
@@ -301,7 +301,7 @@ describe('hot credential-chain refresh — the runtime chain tracks the store wi
     // connectKeyIdempotent preserved the active row).
     await app.inject({
       method: 'POST',
-      url: `/api/admin/opencode/providers/${HOT}/connect`,
+      url: `/api/admin/providers/${HOT}/connect`,
       payload: { apiKey: 'sk-hot-b' },
     });
     const chain2 = registry.getCredentialChain(HOT) ?? [];
@@ -315,7 +315,7 @@ describe('hot credential-chain refresh — the runtime chain tracks the store wi
     const aRow = rows.find((r: { key: string }) => r.key === 'sk-hot-a');
     const act = await app.inject({
       method: 'POST',
-      url: `/api/admin/opencode/providers/${HOT}/credentials/reorder`,
+      url: `/api/admin/providers/${HOT}/credentials/reorder`,
       payload: { ids: [bRow.credentialId, aRow.credentialId] },
     });
     expect(act.statusCode).toBe(200);
@@ -324,7 +324,7 @@ describe('hot credential-chain refresh — the runtime chain tracks the store wi
     // Disconnect key B — it leaves the live chain immediately.
     const del = await app.inject({
       method: 'DELETE',
-      url: `/api/admin/opencode/providers/${HOT}/credentials/${bRow.credentialId}?clientRevoke=0`,
+      url: `/api/admin/providers/${HOT}/credentials/${bRow.credentialId}?clientRevoke=0`,
     });
     expect(del.statusCode).toBe(200);
     const chain3 = registry.getCredentialChain(HOT) ?? [];
@@ -332,14 +332,14 @@ describe('hot credential-chain refresh — the runtime chain tracks the store wi
   });
 });
 
-describe('POST /opencode/providers/:id/key — same store routing', () => {
+describe('POST /api/admin/providers/:id/key — same store routing', () => {
   it('key route → the local file; a legacy auth.json stays untouched', async () => {
     const p = credPaths();
     // A DIFFERENT provider in auth.json (the bind-time one-shot import will
     // fold it in) — the key route's own target must not collide with it.
     fs.writeFileSync(p.authJsonPath, JSON.stringify({ legacyprov: { type: 'api', key: 'sk-legacy-untouched' } }));
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/key', payload: { apiKey: 'sk-k1' } });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/key', payload: { apiKey: 'sk-k1' } });
     expect(res.statusCode).toBe(200);
     expect(res.json().message).toBe(`Credential updated for 'anthropic'`);
     expect(readOcrFile(p).providers.anthropic[0].key).toBe('sk-k1');
@@ -350,13 +350,13 @@ describe('POST /opencode/providers/:id/key — same store routing', () => {
   it('missing apiKey keeps the legacy 400 shape', async () => {
     const p = credPaths();
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/key', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/key', payload: {} });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('apiKey is required');
   });
 });
 
-describe('GET /opencode/providers — grid order is stable', () => {
+describe('GET /api/admin/providers — grid order is stable', () => {
   it('a NEWER credential on one provider does not move that provider in the grid', async () => {
     const p = credPaths();
     seedOcr(p, {
@@ -365,7 +365,7 @@ describe('GET /opencode/providers — grid order is stable', () => {
     });
     bindStore(p);
     const ids = async () =>
-      (await app.inject({ method: 'GET', url: '/api/admin/opencode/providers' }))
+      (await app.inject({ method: 'GET', url: '/api/admin/providers' }))
         .json()
         .providers.map((x: { id: string }) => x.id);
 
@@ -374,7 +374,7 @@ describe('GET /opencode/providers — grid order is stable', () => {
     // A connect to the SECOND provider must not reorder the grid.
     await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/zhipu/connect',
+      url: '/api/admin/providers/zhipu/connect',
       payload: { apiKey: 'sk-z-2' },
     });
     expect(await ids()).toEqual(['anthropic', 'zhipu']);
@@ -401,7 +401,7 @@ describe('connect/key idempotency — same key material never adds a second cred
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: key },
     });
     expect(res.statusCode).toBe(200);
@@ -422,7 +422,7 @@ describe('connect/key idempotency — same key material never adds a second cred
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-dedup-brand-new' },
     });
     expect(res.statusCode).toBe(200);
@@ -436,13 +436,13 @@ describe('connect/key idempotency — same key material never adds a second cred
     const key = 'sk-dedup-ocr-once';
     const first = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: key },
     });
     expect(first.json().deduped).toBe(false);
     const second = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: key },
     });
     expect(second.json().deduped).toBe(true);
@@ -507,7 +507,7 @@ describe('the machine-login marker row — visible, nameable, manageable', () =>
 
     const res = await app.inject({
       method: 'PATCH',
-      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine',
+      url: '/api/admin/providers/qoder-cli-cn/credentials/c-machine',
       payload: { label: 'renamed' },
     });
     expect(res.statusCode).toBe(409);
@@ -524,14 +524,14 @@ describe('the machine-login marker row — visible, nameable, manageable', () =>
 
     const off = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine/disable',
+      url: '/api/admin/providers/qoder-cli-cn/credentials/c-machine/disable',
     });
     expect(off.statusCode).toBe(200);
     expect(off.json().credentials.find((c: { id: string }) => c.id === 'c-machine').disabled).toBe(true);
 
     const on = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine/enable',
+      url: '/api/admin/providers/qoder-cli-cn/credentials/c-machine/enable',
     });
     expect(on.statusCode).toBe(200);
     expect(on.json().credentials.find((c: { id: string }) => c.id === 'c-machine').disabled).toBe(false);
@@ -543,7 +543,7 @@ describe('the machine-login marker row — visible, nameable, manageable', () =>
 
     const del = await app.inject({
       method: 'DELETE',
-      url: '/api/admin/opencode/providers/qoder-cli-cn/credentials/c-machine?clientRevoke=0',
+      url: '/api/admin/providers/qoder-cli-cn/credentials/c-machine?clientRevoke=0',
     });
     expect(del.statusCode).toBe(200);
     // A real key anchors `disabled` so a client re-import cannot undo the delete. The
@@ -579,13 +579,13 @@ describe('OcrStore — concurrent writers never lose an update', () => {
   });
 });
 
-describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppression', () => {
+describe('POST/PATCH /api/admin/providers — implicit auth.json side-write suppression', () => {
   it('create with key: key → the local store, auth.json untouched, config node written', async () => {
     const p = credPaths();
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'myprov', name: 'My', baseURL: 'https://x.test/v1', apiKey: 'sk-created-key' },
     });
     expect(res.statusCode).toBe(200);
@@ -601,7 +601,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'myprov', baseURL: 'https://x.test/v1', apiKey: '{env:MY_KEY}', apiKeyInline: true },
     });
     expect(res.statusCode).toBe(200);
@@ -621,7 +621,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'staleprov', baseURL: 'https://x.test/v1', apiKey: 'sk-stale-inline', apiKeyInline: true },
     });
     expect(res.statusCode).toBe(200);
@@ -637,7 +637,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'PATCH',
-      url: '/api/admin/opencode/providers/myprov',
+      url: '/api/admin/providers/myprov',
       payload: { apiKey: 'sk-updated-ocr' },
     });
     expect(res.statusCode).toBe(200);
@@ -658,7 +658,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'PATCH',
-      url: '/api/admin/opencode/providers/myprov',
+      url: '/api/admin/providers/myprov',
       payload: { apiKey: 'sk-rotated-ocr' },
     });
     expect(res.statusCode).toBe(200);
@@ -681,7 +681,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'legacyprov', baseURL: 'https://x.test/v2' },
     });
     expect(res.statusCode).toBe(200);
@@ -695,7 +695,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: {
         id: 'optprov',
         baseURL: 'https://x.test/v1',
@@ -724,7 +724,7 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'legacyprov', baseURL: 'https://x.test/v2', options: { apiKey: 'sk-injected' } },
     });
     expect(res.statusCode).toBe(200);
@@ -734,14 +734,14 @@ describe('POST/PATCH /opencode/providers — implicit auth.json side-write suppr
   });
 });
 
-describe('DELETE /opencode/providers/:id?purgeAuth=1 — credential loop through the store', () => {
+describe('DELETE /api/admin/providers/:id?purgeAuth=1 — credential loop through the store', () => {
   it('config node + purgeAuth: node removed from jsonc, store credentials looped, auth.json survives', async () => {
     const p = credPaths();
     writeJsonc(p, { providers: { myprov: { package: '@opencode/ai/providers/openai-compatible' } } });
     fs.writeFileSync(p.authJsonPath, JSON.stringify({ myprov: { type: 'api', key: 'sk-side' } }));
     seedOcr(p, { myprov: [{ id: 'c9', key: 'sk-side' }] });
     bindStore(p);
-    const res = await app.inject({ method: 'DELETE', url: '/api/admin/opencode/providers/myprov?purgeAuth=1' });
+    const res = await app.inject({ method: 'DELETE', url: '/api/admin/providers/myprov?purgeAuth=1' });
     expect(res.statusCode).toBe(200);
     const jsonc: any = readJsoncProviders(p);
     expect(jsonc.myprov).toBeUndefined();
@@ -751,14 +751,14 @@ describe('DELETE /opencode/providers/:id?purgeAuth=1 — credential loop through
   });
 });
 
-describe('POST /opencode/providers/:id/test — store-resolved probe key', () => {
+describe('POST /api/admin/providers/:id/test — store-resolved probe key', () => {
   it('probes with the STORE key, NOT the stale auth.json snapshot (blind-read drift closed)', async () => {
     const p = credPaths();
     fs.writeFileSync(p.authJsonPath, JSON.stringify({ anthropic: { type: 'api', key: 'sk-STALE-snapshot' } }));
     catalogRecs = [{ id: 'anthropic', models: [{ id: 'claude-x' }], api: 'https://api.anthropic.test/v1', npm: '@ai-sdk/anthropic' }];
     seedOcr(p, { anthropic: [{ id: 'c1', key: 'sk-store-live-key' }] });
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/test', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(probeCalls).toHaveLength(1);
     expect(probeCalls[0].apiKey).toBe('sk-store-live-key');
@@ -773,7 +773,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     try {
       seedOcr(p, { myprov: [{ id: 'c1', key: 'sk-store-loses' }] });
       bindStore(p);
-      const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/myprov/test', payload: {} });
+      const res = await app.inject({ method: 'POST', url: '/api/admin/providers/myprov/test', payload: {} });
       expect(res.statusCode).toBe(200);
       expect(probeCalls[0].apiKey).toBe('sk-inline-wins');
     } finally {
@@ -797,7 +797,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
       opts.apiKey === 'sk-live-backup'
         ? { ok: true, kind: 'openai', model: opts.model, latencyMs: 9 }
         : { ok: false, kind: 'openai', model: opts.model, authHint: true, httpStatus: 401, hintCode: 'authFailed' };
-    const res = await app.inject({ method: 'POST', url: `/api/admin/opencode/providers/${PID}/test`, payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/admin/providers/${PID}/test`, payload: {} });
     expect(res.statusCode).toBe(200);
     const json = res.json();
     expect(json.ok).toBe(true);
@@ -832,7 +832,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
       hintCode: 'authFailed',
       upstreamBody: `rejected:${opts.apiKey}`,
     });
-    const res = await app.inject({ method: 'POST', url: `/api/admin/opencode/providers/${PID}/test`, payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/admin/providers/${PID}/test`, payload: {} });
     const json = res.json();
     expect(json.ok).toBe(false);
     expect(probeCalls.map((c) => c.apiKey)).toEqual(['sk-dead-a', 'sk-dead-b']);
@@ -851,7 +851,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/test',
+      url: '/api/admin/providers/anthropic/test',
       payload: { credentialId: 'c2' },
     });
     expect(res.statusCode).toBe(200);
@@ -878,7 +878,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
       bindStore(p);
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers/myprov/test',
+        url: '/api/admin/providers/myprov/test',
         payload: { credentialId: 'c2' },
       });
       expect(res.statusCode).toBe(200);
@@ -902,7 +902,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     state.disable(PID, keyHashPrefix('sk-head-parked'), 'operator takedown');
     bindStore(p);
     probeCalls = [];
-    const res = await app.inject({ method: 'POST', url: `/api/admin/opencode/providers/${PID}/test`, payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/admin/providers/${PID}/test`, payload: {} });
     expect(res.statusCode).toBe(200);
     expect(probeCalls).toHaveLength(1);
     expect(probeCalls[0].apiKey).toBe('sk-live-backup');
@@ -923,7 +923,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     state.disable(PID, keyHashPrefix('sk-parked-b'), 'operator takedown');
     bindStore(p);
     probeCalls = [];
-    const res = await app.inject({ method: 'POST', url: `/api/admin/opencode/providers/${PID}/test`, payload: {} });
+    const res = await app.inject({ method: 'POST', url: `/api/admin/providers/${PID}/test`, payload: {} });
     expect(res.statusCode).toBe(400);
     expect(res.json().reasonCode).toBe('no_enabled_credential');
     expect(probeCalls).toHaveLength(0);
@@ -947,7 +947,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
       state.disable(PID, keyHashPrefix('sk-parked-b'), 'operator takedown');
       bindStore(p);
       probeCalls = [];
-      const res = await app.inject({ method: 'POST', url: `/api/admin/opencode/providers/${PID}/test`, payload: {} });
+      const res = await app.inject({ method: 'POST', url: `/api/admin/providers/${PID}/test`, payload: {} });
       // Not the no_enabled_credential 400: boot bakes the inline key as the chain
       // head and routing prefers it, so the probe must describe THAT reality.
       expect(res.statusCode).toBe(200);
@@ -967,7 +967,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/test',
+      url: '/api/admin/providers/anthropic/test',
       payload: { credentialId: 'c-nope' },
     });
     expect(res.statusCode).toBe(400);
@@ -996,7 +996,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     ];
     seedOcr(p, { anthropic: [{ id: 'c1', key: 'sk-live' }] });
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/test', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(probeCalls[0].model).toBe('txt-1');
 
@@ -1010,7 +1010,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
         models: [{ id: 'vid-1', modalities: { input: ['text'], output: ['video'] } }],
       },
     ];
-    const res2 = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/test', payload: {} });
+    const res2 = await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/test', payload: {} });
     expect(res2.statusCode).toBe(200);
     expect(probeCalls[0].model).toBe('vid-1');
 
@@ -1019,7 +1019,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     catalogRecs = [
       { id: 'anthropic', api: 'https://api.anthropic.test/v1', npm: '@ai-sdk/anthropic', models: [{ id: 'claude-x' }] },
     ];
-    const res3 = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/test', payload: {} });
+    const res3 = await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/test', payload: {} });
     expect(res3.statusCode).toBe(200);
     expect(probeCalls[0].model).toBe('claude-x');
   });
@@ -1046,7 +1046,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     ];
     seedOcr(p, { myprov: [{ id: 'c1', key: 'sk-live' }] });
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/myprov/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/myprov/test', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(probeCalls[0].model).toBe('txt-1');
 
@@ -1054,7 +1054,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
     probeCalls = [];
     const res2 = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/myprov/test',
+      url: '/api/admin/providers/myprov/test',
       payload: { modelId: 'vid' },
     });
     expect(res2.statusCode).toBe(200);
@@ -1062,7 +1062,7 @@ describe('POST /opencode/providers/:id/test — store-resolved probe key', () =>
   });
 });
 
-describe('POST /opencode/providers/:id/test — model-scoped candidate rotation', () => {
+describe('POST /api/admin/providers/:id/test — model-scoped candidate rotation', () => {
   const arkCatalog = {
     id: 'arkprov',
     api: 'https://ark.test/api/v3',
@@ -1084,7 +1084,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
       opts.model === 'third-open'
         ? { ok: true, kind: 'openai', model: opts.model, latencyMs: 7 }
         : { ok: false, kind: 'openai', model: opts.model, latencyMs: 5, modelScoped: true, httpStatus: 404, upstreamBody: 'ModelNotOpen' };
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/arkprov/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/arkprov/test', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(probeCalls.map((c) => c.model)).toEqual(['head-not-open', 'second-not-open', 'third-open']);
     const json = res.json();
@@ -1098,7 +1098,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
     seedOcr(p, { arkprov: [{ id: 'c1', key: 'sk-live' }] });
     bindStore(p);
     probeImpl = async (opts: any) => ({ ok: false, kind: 'openai', model: opts.model, authHint: true, httpStatus: 401, hintCode: 'authFailed' });
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/arkprov/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/arkprov/test', payload: {} });
     expect(res.json().ok).toBe(false);
     expect(probeCalls).toHaveLength(1);
   });
@@ -1111,7 +1111,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
     probeImpl = async (opts: any) => ({ ok: false, kind: 'openai', model: opts.model, modelScoped: true, httpStatus: 404, upstreamBody: 'ModelNotOpen' });
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/arkprov/test',
+      url: '/api/admin/providers/arkprov/test',
       payload: { modelId: 'head-not-open' },
     });
     expect(res.json().ok).toBe(false);
@@ -1125,7 +1125,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
     seedOcr(p, { arkprov: [{ id: 'c1', key: 'sk-live' }] });
     bindStore(p);
     probeImpl = async (opts: any) => ({ ok: false, kind: 'openai', model: opts.model, modelScoped: true, httpStatus: 404, upstreamBody: 'UnsupportedModel' });
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/arkprov/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/arkprov/test', payload: {} });
     expect(res.json().ok).toBe(false);
     expect(probeCalls.map((c) => c.model)).toEqual(['head-not-open', 'second-not-open', 'third-open', 'fourth']);
     expect(res.json().triedModels).toEqual(['head-not-open', 'second-not-open', 'third-open', 'fourth']);
@@ -1146,7 +1146,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
       opts.model === 'fifth-open'
         ? { ok: true, kind: 'openai', model: opts.model, latencyMs: 7 }
         : { ok: false, kind: 'openai', model: opts.model, latencyMs: 5, modelScoped: true, httpStatus: 404, upstreamBody: 'UnsupportedModel' };
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/arkprov/test', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/arkprov/test', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(res.json().ok).toBe(true);
     expect(res.json().model).toBe('fifth-open');
@@ -1154,7 +1154,7 @@ describe('POST /opencode/providers/:id/test — model-scoped candidate rotation'
   });
 });
 
-describe('POST /opencode/providers/:id/test — protocol pin', () => {
+describe('POST /api/admin/providers/:id/test — protocol pin', () => {
   it('body.protocol pins the probe wire instead of the provider primary', async () => {
     const p = credPaths();
     writeJsonc(p, {
@@ -1172,7 +1172,7 @@ describe('POST /opencode/providers/:id/test — protocol pin', () => {
     probeImpl = async (opts: any) => ({ ok: true, kind: opts.kind, model: opts.model, latencyMs: 3 });
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/dualwire/test',
+      url: '/api/admin/providers/dualwire/test',
       payload: { modelId: 'm1', protocol: 'openai-responses' },
     });
     expect(res.statusCode).toBe(200);
@@ -1197,7 +1197,7 @@ describe('POST /opencode/providers/:id/test — protocol pin', () => {
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/dualwire/test',
+      url: '/api/admin/providers/dualwire/test',
       payload: { modelId: 'm1', protocol: 'anthropic-messages' },
     });
     expect(res.statusCode).toBe(400);
@@ -1206,13 +1206,13 @@ describe('POST /opencode/providers/:id/test — protocol pin', () => {
   });
 });
 
-describe('POST /opencode/providers/:id/models/pull — liveCapable keyed on the store', () => {
+describe('POST /api/admin/providers/:id/models/pull — liveCapable keyed on the store', () => {
   it('baseURL config + store key (no auth.json) → LIVE pull chosen', async () => {
     const p = credPaths();
     writeJsonc(p, { providers: { myprov: { package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://m.test/v1' } } } });
     seedOcr(p, { myprov: [{ id: 'c1', key: 'sk-pull-key' }] });
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/myprov/models/pull', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/myprov/models/pull', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(pullMode).toBe('live');
   });
@@ -1221,7 +1221,7 @@ describe('POST /opencode/providers/:id/models/pull — liveCapable keyed on the 
     const p = credPaths();
     writeJsonc(p, { providers: { myprov: { package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://m.test/v1' } } } });
     bindStore(p);
-    const res = await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/myprov/models/pull', payload: {} });
+    const res = await app.inject({ method: 'POST', url: '/api/admin/providers/myprov/models/pull', payload: {} });
     expect(res.statusCode).toBe(200);
     expect(pullMode).toBe('catalog');
   });
@@ -1230,7 +1230,7 @@ describe('POST /opencode/providers/:id/models/pull — liveCapable keyed on the 
 describe('every connected provider is model-manageable — the defs node is the single landing spot', () => {
   it('GET models on a never-connected provider → 404 (no credential, no node)', async () => {
     bindStore(credPaths()); // empty store — no credential rows at all
-    const res = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/zedprov/models' });
+    const res = await app.inject({ method: 'GET', url: '/api/admin/providers/zedprov/models' });
     expect(res.statusCode).toBe(404);
   });
 
@@ -1239,7 +1239,7 @@ describe('every connected provider is model-manageable — the defs node is the 
     seedOcr(p, { zedprov: [{ id: 'c1', key: 'sk-managed-key' }] });
     writeJsonc(p, { providers: { zedprov: { package: '@opencode-ai/provider/openai-compatible' } } });
     bindStore(p);
-    const res = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/zedprov/models' });
+    const res = await app.inject({ method: 'GET', url: '/api/admin/providers/zedprov/models' });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: 'ok', id: 'zedprov', models: {} });
   });
@@ -1251,14 +1251,14 @@ describe('every connected provider is model-manageable — the defs node is the 
     bindStore(p);
     const add = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/zedprov/models',
+      url: '/api/admin/providers/zedprov/models',
       payload: { id: 'glm-manual', name: 'Manual Model', cost: { input: 1, output: 4 } },
     });
     expect(add.statusCode).toBe(200);
     const node = readJsoncProviders(p).zedprov;
     expect(Object.keys(node.models)).toEqual(['glm-manual']);
 
-    const list = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/zedprov/models' });
+    const list = await app.inject({ method: 'GET', url: '/api/admin/providers/zedprov/models' });
     expect(list.statusCode).toBe(200);
     expect(Object.keys(list.json().models)).toEqual(['glm-manual']);
   });
@@ -1287,7 +1287,7 @@ describe('every connected provider is model-manageable — the defs node is the 
     bindStore(p);
     const res = await app.inject({
       method: 'PATCH',
-      url: '/api/admin/opencode/providers/zedprov/models/quirky-host',
+      url: '/api/admin/providers/zedprov/models/quirky-host',
       payload: { compatibility: { reasoningField: 'thinking.type' } },
     });
     expect(res.statusCode).toBe(200);
@@ -1315,7 +1315,7 @@ describe('every connected provider is model-manageable — the defs node is the 
     ];
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/zedprov/connect',
+      url: '/api/admin/providers/zedprov/connect',
       payload: { apiKey: 'sk-connect-fill' },
     });
     expect(res.statusCode).toBe(200);
@@ -1348,7 +1348,7 @@ describe('every connected provider is model-manageable — the defs node is the 
     ];
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/zedprov/connect',
+      url: '/api/admin/providers/zedprov/connect',
       payload: { apiKey: 'sk-bare-node-2' },
     });
     expect(res.statusCode).toBe(200);
@@ -1359,7 +1359,7 @@ describe('every connected provider is model-manageable — the defs node is the 
   });
 });
 
-describe('GET /opencode/providers — masked store views', () => {
+describe('GET /api/admin/providers — masked store views', () => {
   it('store credentials merge into the view (connected + masked key); auth.json leftovers are IMPORTED at bind', async () => {
     const p = credPaths();
     fs.writeFileSync(p.authJsonPath, JSON.stringify({ ghostprov: { type: 'api', key: 'sk-ghost-imported' } }));
@@ -1369,7 +1369,7 @@ describe('GET /opencode/providers — masked store views', () => {
       anthropic: [{ id: 'c2', key: 'sk-view-anth' }],
     });
     bindStore(p);
-    const res = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers' });
+    const res = await app.inject({ method: 'GET', url: '/api/admin/providers' });
     const body = res.json();
     const myprov = body.providers.find((v: { id: string }) => v.id === 'myprov');
     expect(myprov.auth.connected).toBe(true);
@@ -1389,8 +1389,8 @@ describe('GET /opencode/providers — masked store views', () => {
   it('ocr: local store credentials appear in the view', async () => {
     const p = credPaths();
     bindStore(p);
-    await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/connect', payload: { apiKey: 'sk-ocr-view-key1' } });
-    const body = (await app.inject({ method: 'GET', url: '/api/admin/opencode/providers' }));
+    await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/connect', payload: { apiKey: 'sk-ocr-view-key1' } });
+    const body = (await app.inject({ method: 'GET', url: '/api/admin/providers' }));
     const json = body.json();
     const anthropic = json.providers.find((v: { id: string }) => v.id === 'anthropic');
     expect(anthropic.auth.connected).toBe(true);
@@ -1477,7 +1477,7 @@ describe('SUSPECT lifecycle — reconnect clears', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: key },
     });
     expect(res.statusCode).toBe(200);
@@ -1494,7 +1494,7 @@ describe('SUSPECT lifecycle — reconnect clears', () => {
     try {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers/anthropic/connect',
+        url: '/api/admin/providers/anthropic/connect',
         payload: { apiKey: 'sk-a-brand-new-key' },
       });
       expect(res.statusCode).toBe(200);
@@ -1513,7 +1513,7 @@ describe('SUSPECT lifecycle — reconnect clears', () => {
     state.mark('anthropic', prefix, 'confirmed-bad key (test)');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/key',
+      url: '/api/admin/providers/anthropic/key',
       payload: { apiKey: key },
     });
     expect(res.statusCode).toBe(200);
@@ -1529,15 +1529,15 @@ describe('SUSPECT lifecycle — reconnect clears', () => {
 
 describe('POST .../credentials/:credentialId/{disable,enable} — operator takedown', () => {
   const disableUrl = (providerId: string, credentialId: string) =>
-    `/api/admin/opencode/providers/${providerId}/credentials/${credentialId}/disable`;
+    `/api/admin/providers/${providerId}/credentials/${credentialId}/disable`;
   const enableUrl = (providerId: string, credentialId: string) =>
-    `/api/admin/opencode/providers/${providerId}/credentials/${credentialId}/enable`;
+    `/api/admin/providers/${providerId}/credentials/${credentialId}/enable`;
 
   it('ocr store: disabled rides the overlay, sinks the row last, and enable restores it', async () => {
     const p = credPaths();
     bindStore(p);
-    await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/connect', payload: { apiKey: 'sk-tk-live' } });
-    await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/connect', payload: { apiKey: 'sk-tk-parked' } });
+    await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/connect', payload: { apiKey: 'sk-tk-live' } });
+    await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/connect', payload: { apiKey: 'sk-tk-parked' } });
 
     let list = (await app.inject({ method: 'GET', url: '/api/admin/credential-store' }))
       .json()
@@ -1579,10 +1579,10 @@ describe('POST .../credentials/:credentialId/{disable,enable} — operator taked
 
 describe('POST .../providers/:id/{disable,enable} — provider-level operator takedown', () => {
   const step = (providerId: string, action: 'disable' | 'enable') =>
-    `/api/admin/opencode/providers/${providerId}/${action}`;
+    `/api/admin/providers/${providerId}/${action}`;
 
   const providerRow = async (providerId: string) =>
-    (await app.inject({ method: 'GET', url: '/api/admin/opencode/providers' }))
+    (await app.inject({ method: 'GET', url: '/api/admin/providers' }))
       .json()
       .providers.find((p: { id: string }) => p.id === providerId);
 
@@ -1594,7 +1594,7 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
       { id: 'anthropic', name: 'Anthropic', custom: false, connected: true, models: [{ id: 'claude-x', name: 'Claude X', source: 'models-dev' }] },
     ];
     const modelRows = async () =>
-      (await app.inject({ method: 'GET', url: '/api/admin/opencode/models?provider=anthropic' }))
+      (await app.inject({ method: 'GET', url: '/api/admin/models?provider=anthropic' }))
         .json()
         .models as { id: string; providerDisabled: boolean }[];
     expect((await modelRows()).every((m) => m.providerDisabled === false)).toBe(true);
@@ -1652,7 +1652,7 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
     bindStore(p);
     await app.inject({ method: 'POST', url: step('anthropic', 'disable'), payload: { reason: 'parked' } });
 
-    const del = await app.inject({ method: 'DELETE', url: '/api/admin/opencode/providers/anthropic?purgeAuth=1' });
+    const del = await app.inject({ method: 'DELETE', url: '/api/admin/providers/anthropic?purgeAuth=1' });
     expect(del.statusCode).toBe(200);
     expect(readOcrFile(p)?.providers?.anthropic ?? []).toHaveLength(0);
 
@@ -1669,7 +1669,7 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
 
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-tk-second' },
     });
     expect(res.statusCode).toBe(200);
@@ -1691,7 +1691,7 @@ describe('POST .../providers/:id/{disable,enable} — provider-level operator ta
 
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-tk-live' },
     });
     expect(res.statusCode).toBe(200);
@@ -1718,7 +1718,7 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/credentials/reorder',
+      url: '/api/admin/providers/anthropic/credentials/reorder',
       payload: { ids: ['c-b', 'c-a'] },
     });
     expect(res.statusCode).toBe(200);
@@ -1748,7 +1748,7 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     for (const payload of [undefined, {}, { ids: [] }, { ids: ['c-a', 7] }, { ids: 'c-a' }]) {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers/anthropic/credentials/reorder',
+        url: '/api/admin/providers/anthropic/credentials/reorder',
         ...(payload !== undefined ? { payload } : {}),
       });
       expect(res.statusCode).toBe(400);
@@ -1769,7 +1769,7 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/credentials/reorder',
+      url: '/api/admin/providers/anthropic/credentials/reorder',
       payload: { ids: ['c-b', 'c-nope'] },
     });
     expect(res.statusCode).toBe(404);
@@ -1785,14 +1785,14 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     bindStore(p);
     await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/connect',
+      url: '/api/admin/providers/anthropic/connect',
       payload: { apiKey: 'sk-ocr-cross' },
     });
     const accId = readOcrFile(p).providers.anthropic[0].credentialId;
     // 'openai' has no rows, so the route 404s before the store is ever called.
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/openai/credentials/reorder',
+      url: '/api/admin/providers/openai/credentials/reorder',
       payload: { ids: [accId] },
     });
     expect(res.statusCode).toBe(404);
@@ -1815,7 +1815,7 @@ describe('POST .../providers/:id/credentials/:credentialId/weight', () => {
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-b/weight',
+      url: '/api/admin/providers/anthropic/credentials/c-b/weight',
       payload: { weight: 3 },
     });
     expect(res.statusCode).toBe(200);
@@ -1840,7 +1840,7 @@ describe('POST .../providers/:id/credentials/:credentialId/weight', () => {
     for (const payload of [undefined, {}, { weight: 0 }, { weight: -2 }, { weight: 1.5 }, { weight: 101 }, { weight: '3' }, { weight: null }]) {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers/anthropic/credentials/c-a/weight',
+        url: '/api/admin/providers/anthropic/credentials/c-a/weight',
         ...(payload !== undefined ? { payload } : {}),
       });
       expect(res.statusCode).toBe(400);
@@ -1855,7 +1855,7 @@ describe('POST .../providers/:id/credentials/:credentialId/weight', () => {
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-nope/weight',
+      url: '/api/admin/providers/anthropic/credentials/c-nope/weight',
       payload: { weight: 2 },
     });
     expect(res.statusCode).toBe(404);
@@ -1871,7 +1871,7 @@ describe('PATCH .../providers/:id/credentials/:credentialId — rename', () => {
     for (const label of ['x'.repeat(81), 42]) {
       const res = await app.inject({
         method: 'PATCH',
-        url: '/api/admin/opencode/providers/anthropic/credentials/c-a',
+        url: '/api/admin/providers/anthropic/credentials/c-a',
         payload: { label },
       });
       expect(res.statusCode).toBe(400);
@@ -1880,7 +1880,7 @@ describe('PATCH .../providers/:id/credentials/:credentialId — rename', () => {
     expect(fetchCalls).toHaveLength(0); // nothing written for bad labels
     const ok = await app.inject({
       method: 'PATCH',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-a',
+      url: '/api/admin/providers/anthropic/credentials/c-a',
       payload: { label: '  Team A  ' },
     });
     expect(ok.statusCode).toBe(200);
@@ -1891,18 +1891,18 @@ describe('PATCH .../providers/:id/credentials/:credentialId — rename', () => {
   it('ocr store: clearing DROPS the label field from credentials.json instead of storing ""', async () => {
     const p = credPaths();
     bindStore(p);
-    await app.inject({ method: 'POST', url: '/api/admin/opencode/providers/anthropic/connect', payload: { apiKey: 'sk-ocr-named' } });
+    await app.inject({ method: 'POST', url: '/api/admin/providers/anthropic/connect', payload: { apiKey: 'sk-ocr-named' } });
     const credentialId = readOcrFile(p).providers.anthropic[0].credentialId;
     await app.inject({
       method: 'PATCH',
-      url: `/api/admin/opencode/providers/anthropic/credentials/${credentialId}`,
+      url: `/api/admin/providers/anthropic/credentials/${credentialId}`,
       payload: { label: ' 我的 key ' },
     });
     expect(readOcrFile(p).providers.anthropic[0].label).toBe('我的 key');
 
     const clear = await app.inject({
       method: 'PATCH',
-      url: `/api/admin/opencode/providers/anthropic/credentials/${credentialId}`,
+      url: `/api/admin/providers/anthropic/credentials/${credentialId}`,
       payload: { label: '' },
     });
     expect(clear.statusCode).toBe(200);
@@ -1924,7 +1924,7 @@ describe('DELETE .../providers/:id/credentials/:credentialId — disconnect (Dec
     expect(state.isSuspect('anthropic', prefix)).toBe(true);
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-a',
+      url: '/api/admin/providers/anthropic/credentials/c-a',
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -1950,7 +1950,7 @@ describe('DELETE .../providers/:id/credentials/:credentialId — disconnect (Dec
     const state = registry.getCircuitBreakerManager().getCredentialStateStore();
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-a?clientRevoke=0',
+      url: '/api/admin/providers/anthropic/credentials/c-a?clientRevoke=0',
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().clientRevoke).toBeNull();
@@ -1969,7 +1969,7 @@ describe('DELETE .../providers/:id/credentials/:credentialId — disconnect (Dec
     state.disable('anthropic', prefix, 'quota exhausted — operator note');
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-a?clientRevoke=0',
+      url: '/api/admin/providers/anthropic/credentials/c-a?clientRevoke=0',
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().takedownAnchored).toBe(true); // anchored either way
@@ -2014,7 +2014,7 @@ describe('DELETE .../providers/:id/credentials/:credentialId — disconnect (Dec
     });
     const res = await app.inject({
       method: 'DELETE',
-      url: '/api/admin/opencode/providers/anthropic/credentials/c-a',
+      url: '/api/admin/providers/anthropic/credentials/c-a',
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().clientRevoke).toEqual({ clientId: 'opencode-v2', result: 'deleted' });
@@ -2044,7 +2044,7 @@ describe('DELETE .../providers/:id/credentials/:credentialId — disconnect (Dec
       resetCredentialStoreForTests(hostile, undefined, fetchImpl, { env: {}, now: () => 1 });
       const res = await app.inject({
         method: 'DELETE',
-        url: '/api/admin/opencode/providers/anthropic/credentials/c-a',
+        url: '/api/admin/providers/anthropic/credentials/c-a',
       });
       expect(res.statusCode).toBe(500);
       expect(state.isSuspect('anthropic', prefix)).toBe(true);
@@ -2059,7 +2059,7 @@ describe('DELETE .../providers/:id/credentials/:credentialId — disconnect (Dec
  * the wire row on EVERY merge path, or the console connect card never shows
  * the device-login button (frontend gates it on `row.webLogin`).
  */
-describe('GET .../opencode/catalog — plugin preset webLogin forwarding', () => {
+describe('GET /api/admin/catalog/providers — plugin preset webLogin forwarding', () => {
   const catalogRow = (id: string, sources: string[]) => ({
     id, name: id, custom: true, connected: false, sources, models: [],
   });
@@ -2068,7 +2068,7 @@ describe('GET .../opencode/catalog — plugin preset webLogin forwarding', () =>
     custom: true, connected: false, webLogin, authTypes, sources: ['service'],
   });
   const catalogRows = async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/admin/opencode/catalog' });
+    const res = await app.inject({ method: 'GET', url: '/api/admin/catalog/providers' });
     expect(res.statusCode).toBe(200);
     return (res.json() as { providers: any[] }).providers;
   };

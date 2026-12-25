@@ -177,13 +177,13 @@ const rec = (id: string, modelIds: string[]) => ({
 // 1. route-level shape selection by bound store kind
 // ---------------------------------------------------------------------------
 
-describe('POST /opencode/providers — the OCR store is the credential sink', () => {
+describe('POST /api/admin/providers — the OCR store is the credential sink', () => {
   it('ocr binding: v2 shape in the native slot, key via store.connectKey (credentials.json)', async () => {
     const p = credPaths();
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'acme', baseURL: 'https://acme.test/v1', apiKey: 'sk-ocr-123456' },
     });
     expect(res.statusCode).toBe(200);
@@ -207,7 +207,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'keyless', baseURL: 'https://keyless.test/v1' },
     });
     expect(res.statusCode).toBe(400);
@@ -228,7 +228,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     await store.connectKey('rekey', 'sk-rekey-123456');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'rekey', baseURL: 'https://rekey.test/v1' },
     });
     expect(res.statusCode).toBe(200);
@@ -256,7 +256,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     try {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers',
+        url: '/api/admin/providers',
         payload: { id: 'envkey', baseURL: 'https://envkey.test/v1', name: 'Env key' },
       });
       expect(res.statusCode).toBe(200);
@@ -287,7 +287,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     });
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'envunset', baseURL: 'https://envunset.test/v1' },
     });
     expect(res.statusCode).toBe(400);
@@ -299,7 +299,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'nourl', apiKey: 'sk-nourl-123456' },
     });
     expect(res.statusCode).toBe(400);
@@ -317,7 +317,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     try {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers',
+        url: '/api/admin/providers',
         payload: { id: 'loginless', baseURL: 'https://loginless.test/v1', protocols: ['acme-loginless'] },
       });
       expect(res.statusCode).toBe(200);
@@ -333,7 +333,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     const { loadConfig } = await import('../../src/config/index.js');
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'my-gateway', baseURL: `http://127.0.0.1:${loadConfig().port}/v1`, apiKey: 'sk-ocr-123456' },
     });
     expect(res.statusCode).toBe(409);
@@ -347,7 +347,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       // pullPattern opts the provider into the auto-pull whitelist
       // (catalog.autoPullPatterns) — without it the post-create pull is skipped.
       payload: { id: 'pullme', baseURL: 'https://pullme.test/v1', apiKey: 'sk-pull-123456', pullPattern: '*' },
@@ -365,7 +365,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     bindStore(p);
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'unpulled', baseURL: 'https://unpulled.test/v1', apiKey: 'sk-unpull-123456' },
     });
     expect(res.statusCode).toBe(200);
@@ -379,7 +379,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     pullOutcome = 'throw';
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'pullboom', baseURL: 'https://pullboom.test/v1', apiKey: 'sk-boom-123456', pullPattern: '*' },
     });
     expect(res.statusCode).toBe(200);
@@ -391,7 +391,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     pullOutcome = 'refused';
     const res2 = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'pullnope', baseURL: 'https://pullnope.test/v1', apiKey: 'sk-nope-123456', pullPattern: '*' },
     });
     expect(res2.statusCode).toBe(200);
@@ -407,7 +407,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
     // guard refuses RETIRED NODE shapes (npm/options) only.
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: {
         id: 'fileshape',
         baseURL: 'https://fileshape.test/v1',
@@ -427,7 +427,7 @@ describe('POST /opencode/providers — the OCR store is the credential sink', ()
   });
 });
 
-describe('PATCH /opencode/providers/:id — update preserves OCR protocols/settings', () => {
+describe('PATCH /api/admin/providers/:id — update preserves OCR protocols/settings', () => {
   it('name edit keeps protocols/settings/canonical/env/body (P1 reader fields survive the writer)', async () => {
     const p = credPaths();
     bindStore(p);
@@ -452,7 +452,7 @@ describe('PATCH /opencode/providers/:id — update preserves OCR protocols/setti
     );
     const res = await app.inject({
       method: 'PATCH',
-      url: '/api/admin/opencode/providers/acme',
+      url: '/api/admin/providers/acme',
       payload: { name: 'Renamed' },
     });
     expect(res.statusCode).toBe(200);
@@ -470,7 +470,7 @@ describe('PATCH /opencode/providers/:id — update preserves OCR protocols/setti
   });
 });
 
-describe('POST /opencode/providers/:id/connect — baseURL merge keeps OCR node shape', () => {
+describe('POST /api/admin/providers/:id/connect — baseURL merge keeps OCR node shape', () => {
   it('OCR-shaped node stays OCR-shaped after a connect with baseURL', async () => {
     const p = credPaths();
     bindStore(p);
@@ -491,7 +491,7 @@ describe('POST /opencode/providers/:id/connect — baseURL merge keeps OCR node 
     );
     const res = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/acme/connect',
+      url: '/api/admin/providers/acme/connect',
       payload: { apiKey: 'sk-connect-123456', baseURL: 'https://new.test/v1' },
     });
     expect(res.statusCode).toBe(200);
@@ -568,7 +568,7 @@ describe('boot-direct — opencode v2-written def routes identically to the open
 // 5. model order is defs-file truth (the console model dialog's up/down)
 // ---------------------------------------------------------------------------
 
-describe('POST /opencode/providers/:id/models/reorder', () => {
+describe('POST /api/admin/providers/:id/models/reorder', () => {
   const seed = (models: string[]) =>
     writeProviderDefs({
       acme: {
@@ -580,7 +580,7 @@ describe('POST /opencode/providers/:id/models/reorder', () => {
   const reorder = (ids: unknown) =>
     app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/acme/models/reorder',
+      url: '/api/admin/providers/acme/models/reorder',
       payload: { ids },
     });
 
@@ -617,7 +617,7 @@ describe('POST /opencode/providers/:id/models/reorder', () => {
     expect((await reorder('a')).statusCode).toBe(400);
     const missing = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/nope/models/reorder',
+      url: '/api/admin/providers/nope/models/reorder',
       payload: { ids: ['a'] },
     });
     expect(missing.statusCode).toBe(404);

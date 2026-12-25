@@ -126,7 +126,7 @@ RAW key 仍然只在注册表内存中（永不序列化）。重建时的 store
 
 ## 修订——控制台连通探测在启用链上轮换（2026-12）
 
-控制台的「测试连通」（`POST …/opencode/providers/:id/test`）过去只解析**一把** key——默认凭证（`enabledChain[0]`）——并把这把 key 的判定当作整个服务商的判定。于是当默认凭证被吊销、而同服务的另一把 key 完全健康时，服务商读作 DOWN，操作者唯一的出路是逐行测试每条凭证。
+控制台的「测试连通」（`POST /api/admin/providers/:id/test`）过去只解析**一把** key——默认凭证（`enabledChain[0]`）——并把这把 key 的判定当作整个服务商的判定。于是当默认凭证被吊销、而同服务的另一把 key 完全健康时，服务商读作 DOWN，操作者唯一的出路是逐行测试每条凭证。
 
 现在探测遍历**启用链**（同一 `resolveKeyChain` 顺序，剔除被操作者下线覆盖层停用的行，比对身份仍是路由用的 `keyHashPrefix`），并报告**第一把给出应答的 key**。任何一把启用 key 给出应答即证明「服务商可用」；在 2 号 key 正常的情况下报告默认凭证的 401，描述的是一个并不存在的路由故障。
 
@@ -216,7 +216,7 @@ defs 文件的 key 槽此前处于半死状态：控制台 CREATE 路由早已�
 
 决定：在拥有该判定的层面于准入处拒绝。
 
-- `POST /api/admin/opencode/providers` 要求非空 `baseURL` 且有密钥材料（`400`，与 `connect` 路由已有的 `apiKey is required` 同形）。密钥材料指字面量（→ 绑定的凭据库）或整串 `{env:VAR}` 值（→ defs 的环境变量引用）——**也包括网关已经为该 id 持有的材料**：这道判定会去查绑定的凭据库，以及既有节点里已带的字面量，因为 boot 取的是 `inlineKey || storeCreds[0]?.key || resolved?.key`，而凭据在没有 `purgeAuth` 时不会随 defs 删除而消失。三处皆无才不创建，因此也不涉及回滚路径。只读请求体的判定会拒掉一个本来就能路由的 provider——比它自己引用的那条排除规则更严。
+- `POST /api/admin/providers` 要求非空 `baseURL` 且有密钥材料（`400`，与 `connect` 路由已有的 `apiKey is required` 同形）。密钥材料指字面量（→ 绑定的凭据库）或整串 `{env:VAR}` 值（→ defs 的环境变量引用）——**也包括网关已经为该 id 持有的材料**：这道判定会去查绑定的凭据库，以及既有节点里已带的字面量，因为 boot 取的是 `inlineKey || storeCreds[0]?.key || resolved?.key`，而凭据在没有 `purgeAuth` 时不会随 defs 删除而消失。三处皆无才不创建，因此也不涉及回滚路径。只读请求体的判定会拒掉一个本来就能路由的 provider——比它自己引用的那条排除规则更严。
 - 唯一的例外就是 boot 已经在用的那个谓词（`pluginRunsCredentialless`）：当 PRIMARY 协议对应的 model-service 插件在 auth 方法里声明了 `none`，该 provider 无需 OCR 凭据即可路由，defs 本身就是连接。
 - 这个答案以数据抵达 UI，绝不再建一份前端清单：`providers/vocabulary.ts` 的行带上 `credentialless`，来源是既有的插件宿主提交点——`claimPluginWires(wires, loginlessWires)`。第二个参数在同一次调用里整体替换，并且会按第一个参数过滤，所以 login-less 视图不可能描述出与已声明线路不同的注册表。
 - 控制台：Key 字段标记为必填，并按同一规则在本地拦下创建——两个轴都算（PRIMARY 协议要不要密钥、该 id 是否已持有凭据）：绝不发出服务器必拒的请求，也绝不在服务器会接受处设卡。提示只说当前成立的那个理由，所以 login-less 文案与「已绑定凭据」文案是两条串，不是一条。

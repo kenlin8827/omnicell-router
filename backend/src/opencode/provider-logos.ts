@@ -19,7 +19,7 @@ import { writeFileAtomic } from '../utils/atomic-write.js';
  * with the def (console delete route, plugin preset retirement), never
  * read by routing.
  *
- * The serving path is `/api/admin/opencode/providers/:id/logo`
+ * The serving path is `/api/admin/providers/:id/logo`
  * (console.ts); views carry that path in `OpenCodeProviderView.logo`, so
  * every renderer goes through the existing logo chain.
  */
@@ -134,7 +134,7 @@ export function providerLogoApiPath(id: string): string | undefined {
   } catch {
     // raced unlink — serve without a version rather than losing the mark
   }
-  return `/api/admin/opencode/providers/${encodeURIComponent(id)}/logo?v=${version}`;
+  return `/api/admin/providers/${encodeURIComponent(id)}/logo?v=${version}`;
 }
 
 /**

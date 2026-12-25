@@ -2658,7 +2658,7 @@ const LANG_TO_BCP47: Record<string, string> = {
   pt: 'pt-BR',
 };
 
-/** Catalog-side preset entries (merged into /opencode/catalog by the console
+/** Catalog-side preset entries (merged into /api/admin/catalog/providers by the console
  *  route): one row per preset so the connect-catalog page can search, show
  *  the plugin logo and start a credential connection like any catalog
  *  provider.

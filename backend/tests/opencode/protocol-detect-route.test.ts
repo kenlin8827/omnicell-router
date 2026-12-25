@@ -69,7 +69,7 @@ afterAll(async () => {
 });
 
 const post = (payload: Record<string, unknown>) =>
-  app.inject({ method: 'POST', url: '/api/admin/opencode/protocol-detect', payload });
+  app.inject({ method: 'POST', url: '/api/admin/protocol-detect', payload });
 
 describe('protocol-detect route', () => {
   it('answers with one verdict per core protocol', async () => {

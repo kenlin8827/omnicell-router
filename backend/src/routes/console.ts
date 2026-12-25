@@ -37,10 +37,11 @@ import { applyStreamingPosture } from '../pipeline/streaming-posture.js';
 import { applyResponsesChainConfig, clearResponseChains, flushResponsesRecoveryLog, responsesChainStats } from '../surfaces/responses.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { RoutingJudge } from '../router/judge.js';
-import { EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts } from '../types/router.js';
+import { judgeCriteriaSnapshot } from '../router/judge-criteria.js';
+import { CRITERIA_PROFILES, EFFORT_LADDER, ReasoningEffort, TierLevel, modelSupportsEfforts, type CriteriaProfile, type WorkProfile } from '../types/router.js';
 import { runChatJsonDecision, runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { buildRegroupPrompt, parseRegroupResponse, sanitizeRegroupModels } from '../combos/regroup.js';
-import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, PLUGIN_PACKAGE_MAX_BYTES, PROVIDER_LOGO_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS } from '../config/defaults.js';
+import { CONSOLE_DECIDER_TIMEOUT_MS, DEFAULT_REPLAY_TIMEOUT_MS, CREDENTIAL_WEIGHT_MAX, DEFAULT_INGRESS_PROXY_PORT, DEFAULT_INGRESS_PROXY_RULES, DEFAULT_INGRESS_PROXY_INTERCEPT, PLUGIN_PACKAGE_MAX_BYTES, PROVIDER_LOGO_MAX_BYTES, DEFAULT_TRAFFIC_DISSECT_WINDOW_BYTES, DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_ROUTING_WORK_PROFILE } from '../config/defaults.js';
 import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
@@ -2357,8 +2358,24 @@ export function registerConsoleRoutes(
   });
 
   // 3D. Route-entry experience table (ADR-0011): browse, hand-edit (lands as
-  // an immutable human row), delete. The 16-hex prompt hash identifies rows;
-  // snippets (when enabled) are the human-readable aid.
+  // an immutable human row), delete. A learned row is identified by
+  // (promptHash, criteriaProfile) — the variant it was learned under
+  // (ADR-0001 §4a); a human row by the plain 16-hex prompt hash and answers
+  // every variant. `?profile=` addresses one learned row; snippets (when
+  // enabled) are the human-readable aid.
+  /** The CONFIGURED `routing.auto.workProfile` (read-side normalized), so the
+   *  two console routes that report it cannot disagree. */
+  function configuredWorkProfile(): WorkProfile {
+    return loadConfig().routing?.auto?.workProfile ?? DEFAULT_ROUTING_WORK_PROFILE;
+  }
+  /** `?profile=` on the row-addressed routes: absent → the prompt's human row
+   *  (or its whole prompt-scope delete); present must be a known variant. */
+  function profileQueryOf(query: unknown): CriteriaProfile | undefined | 'invalid' {
+    const raw = (query as { profile?: string } | undefined)?.profile;
+    if (raw === undefined || raw === '') return undefined;
+    return (CRITERIA_PROFILES as readonly string[]).includes(raw) ? (raw as CriteriaProfile) : 'invalid';
+  }
+
   app.get('/api/admin/route-entries', async (req) => {
     const query = req.query as { limit?: string; offset?: string; q?: string; sort?: string };
     const limit = query.limit !== undefined ? Math.min(parseInt(query.limit, 10) || 100, 500) : 100;
@@ -2381,16 +2398,28 @@ export function registerConsoleRoutes(
         sessionCount: e.sessions.length,
         createdAt: e.createdAt,
         updatedAt: e.updatedAt,
+        // ADR-0001 §4a: the criteria variant a LEARNED row is scoped to (its
+        // identity — a hit only serves the row under that variant). Absent on
+        // a human row, which answers every variant.
+        criteriaProfile: e.criteriaProfile,
       })),
       total,
       offset,
       limit,
       gate: routeEntriesGate(),
+      // Install context: the CONFIGURED work mode. Each request resolves its
+      // variant from it (auto resolves per request); the console states that
+      // next to the rows.
+      workProfile: configuredWorkProfile(),
     };
   });
 
   app.patch('/api/admin/route-entries/:hash', async (req, reply) => {
     const { hash } = req.params as { hash: string };
+    const profile = profileQueryOf(req.query);
+    if (profile === 'invalid') {
+      return reply.status(400).send({ success: false, message: `profile must be one of ${CRITERIA_PROFILES.join('|')}` });
+    }
     const body = req.body as { tier?: string; effort?: string | null };
     const tier = body?.tier;
     if (!tier || !['lite', 'plus', 'pro', 'ultra'].includes(tier)) {
@@ -2405,15 +2434,22 @@ export function registerConsoleRoutes(
     if (body?.effort !== null && body?.effort !== undefined && body?.effort !== '' && !EFFORT_LADDER.includes(body.effort as any)) {
       return reply.status(400).send({ success: false, message: `effort must be one of ${EFFORT_LADDER.join('|')} (or null to clear)` });
     }
-    const entry = getRouteEntryStore().humanEdit(hash, tier as TierLevel, effort);
+    const entry = getRouteEntryStore().humanEdit(hash, tier as TierLevel, effort, undefined, profile);
     if (!entry) return reply.status(404).send({ success: false, message: `no route entry '${hash}'` });
-    appendRoutingLedger({ kind: 'entry_write', detail: { source: 'human', tier: entry.tier, effort: entry.effort, promptHash: hash } });
+    appendRoutingLedger({
+      kind: 'entry_write',
+      detail: { source: 'human', tier: entry.tier, effort: entry.effort, promptHash: hash, ...(profile ? { promotedFromProfile: profile } : {}) },
+    });
     return { status: 'ok', entry: { promptHash: entry.promptHash, tier: entry.tier, effort: entry.effort, source: entry.source, confidence: entry.confidence } };
   });
 
-  app.delete('/api/admin/route-entries/:hash', async (req) => {
+  app.delete('/api/admin/route-entries/:hash', async (req, reply) => {
     const { hash } = req.params as { hash: string };
-    const removed = getRouteEntryStore().remove(hash);
+    const profile = profileQueryOf(req.query);
+    if (profile === 'invalid') {
+      return reply.status(400).send({ success: false, message: `profile must be one of ${CRITERIA_PROFILES.join('|')}` });
+    }
+    const removed = getRouteEntryStore().remove(hash, profile);
     return { status: 'ok', removed };
   });
 
@@ -2430,6 +2466,18 @@ export function registerConsoleRoutes(
   app.get('/api/admin/decider/outcome', async () => ({
     status: 'ok',
     outcome: RoutingJudge.getLastOutcome(),
+  }));
+
+  // 3E. The judge's criteria — the SINGLE source of the text the judge reads
+  // (ADR-0001 §4a). The decision playground renders its routing presets from
+  // this instead of carrying its own copy, which is how a console preset used
+  // to drift from what actually routes a request. `workProfile` is the
+  // CONFIGURED value, so the playground can preview the variant this install
+  // would resolve to (`auto` previews the neutral `balanced` ladder).
+  app.get('/api/admin/decider/criteria', async () => ({
+    status: 'ok',
+    criteria: judgeCriteriaSnapshot(),
+    workProfile: configuredWorkProfile(),
   }));
 
   // 3E. Judge decision-sample sink (ADR-0001 §5): how full the dataset is and
@@ -2857,7 +2905,7 @@ export function registerConsoleRoutes(
   // 4a. OpenCode agent inventory (agent model-binding UI): live v2 service
   //     roster (`GET /api/agent`, plugins included) with the file scan
   //     (built-ins + agent(s)/*.md + config nodes) as offline fallback.
-  app.get('/api/admin/opencode/agents', async () => ({ status: 'ok', agents: await listOpenCodeAgentsLive() }));
+  app.get('/api/admin/client/opencode/agents', async () => ({ status: 'ok', agents: await listOpenCodeAgentsLive() }));
 
   // 4b. Console webAuth — login/logout/session probes + credential management.
   // login/logout/session stay reachable pre-login (server.ts gate whitelist);
@@ -4888,6 +4936,113 @@ export function registerConsoleRoutes(
       return { status: 'ok', success: true, protocols };
     },
     /**
+     * Protocol detection for a SAVED provider — the def edit dialog's manual trigger.
+     *
+     * The create-form route above takes both facts from the request body, because
+     * neither exists yet. Here they do exist, and neither is accepted from the caller:
+     * the URL is the def's own saved baseURL and the key comes from the bound
+     * credential store. That pairing IS the security property — Security S-03 (the rule
+     * `test` applies) refuses a body baseURL so a caller cannot aim a STORED key at a
+     * destination of their choosing, and a probe that let the body name the URL would
+     * be the same exfiltration with five endpoints instead of one. No other body field
+     * is read either: a key in the body would be ignored, because the verdicts must
+     * describe the credential the provider actually routes with.
+     *
+     * Advisory and read-only: no def is written, no token is spent (every ask is
+     * unexecutable) and a parked credential is never used — a disabled key would report
+     * a host as reachable while inference refuses it.
+     */
+    detectProtocolsFor: async (req: FastifyRequest, reply: FastifyReply) => {
+      const { id } = req.params as { id: string };
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (typeof body.baseURL === 'string' && body.baseURL.trim()) {
+        return reply.status(400).send({
+          success: false,
+          reasonCode: 'base_url_override_forbidden',
+          provider: id,
+          error: 'body.baseURL is not accepted here; detection dials the provider def\'s saved baseURL.',
+        });
+      }
+      const { getProviderNodeById, expandEnvTemplate } = await import('../opencode/user-config.js');
+      const { getCredentialStore } = await import('../opencode/credentials/index.js');
+      const { sanitizeExtraHeaders } = await import('../utils/http-headers.js');
+      const def = getProviderNodeById(id);
+      // Same resolution `test` uses — the def node first, a catalog row only for a
+      // provider that carries no baseURL of its own. The lookup is skipped for the
+      // common case so a detection never waits on the catalog store.
+      let rawBaseURL = def?.options?.baseURL;
+      if (!rawBaseURL) {
+        const { catalogRepository } = await import('../opencode/catalog/repository.js');
+        const cat = (await catalogRepository.list()).find((p) => p.id === id);
+        rawBaseURL = cat?.api || cat?.baseURL;
+      }
+      const baseURL = rawBaseURL ? expandEnvTemplate(String(rawBaseURL)) || String(rawBaseURL) : '';
+      if (!baseURL) {
+        return reply.status(400).send({ success: false, reasonCode: 'no_base_url', provider: id });
+      }
+      let upstreamUrl: URL;
+      try {
+        const { assertAllowedUpstream } = await import('../utils/upstream-url-guard.js');
+        upstreamUrl = assertAllowedUpstream(baseURL, loadConfig().port);
+      } catch (err) {
+        const e = err as { reasonCode?: string; message?: string };
+        return reply.status(400).send({
+          success: false,
+          reasonCode: e.reasonCode || 'invalid_upstream_url',
+          provider: id,
+          error: e.message || 'baseURL is not an allowed upstream',
+        });
+      }
+      // ONE key, and it is the one routing would pick: the def's inline
+      // {env:VAR}/options.apiKey first, then the head of the ENABLED store chain. A
+      // machine-login marker carries no secret to send and a parked credential is out
+      // of service, so neither stands in for a key — the dialog must be able to say
+      // "no credential" instead of rendering a family-level guess as a verdict.
+      const store = await getCredentialStore();
+      const credentialState = registry.getCircuitBreakerManager().getCredentialStateStore();
+      const storeChain = store.resolveKeyChain(id);
+      const enabledChain = storeChain.filter(
+        (c) => c.key && !credentialState.isDisabled(id, keyHashPrefix(c.key))
+      );
+      const rawInline = expandEnvTemplate(def?.options?.apiKey).trim();
+      const inlineKey = rawInline && !isMachineLoginValue(rawInline) ? rawInline : '';
+      const apiKey =
+        inlineKey
+        || enabledChain.find((c) => !isMachineLoginValue(c.key))?.key
+        || '';
+      if (!apiKey) {
+        const hasStaticKeyInStore = storeChain.some((c) => c.key && !isMachineLoginValue(c.key));
+        return reply.status(400).send({
+          success: false,
+          reasonCode: hasStaticKeyInStore ? 'no_enabled_credential' : 'no_key',
+          provider: id,
+        });
+      }
+      const { probeProtocolPresence, protocolPresenceMap } = await import('../opencode/probe.js');
+      const started = Date.now();
+      const protocols = protocolPresenceMap(
+        await probeProtocolPresence({
+          baseURL,
+          apiKey,
+          headers: sanitizeExtraHeaders(
+            def?.options?.headers
+              ? Object.fromEntries(
+                Object.entries(def.options.headers).map(([k, v]) => [k, expandEnvTemplate(String(v))]),
+              )
+              : undefined,
+          ),
+          provider: id,
+        }),
+      );
+      // Verdicts only: no key, no path (a base URL can carry a token in its path), so
+      // the log stays safe to ship.
+      app.log.info(
+        { provider: id, origin: upstreamUrl.origin, protocols, ms: Date.now() - started },
+        'protocol-detect',
+      );
+      return { status: 'ok', success: true, provider: id, protocols };
+    },
+    /**
      * One-shot upstream connectivity probe behind the console "Test" buttons.
      * Resolves baseURL/key/model from body overrides (test-before-save) or
      * the bound credential store. Config problems (no key/baseURL/model) are 4xx; probe
@@ -6094,42 +6249,45 @@ export function registerConsoleRoutes(
     app.get(`${prefix}/credential-sync`, ocHandlers.credentialSyncStatus);
     app.post(`${prefix}/credential-sync/toggle`, ocHandlers.credentialSyncToggle);
     app.post(`${prefix}/credential-sync/run`, withPoolSync(registry, ocHandlers.credentialSyncRun));
-    app.get(`${prefix}/opencode/protocol-vocabulary`, ocHandlers.protocolVocabulary);
-    app.get(`${prefix}/opencode/providers`, ocHandlers.list);
-    app.get(`${prefix}/opencode/catalog`, ocHandlers.catalog);
-    app.get(`${prefix}/opencode/models`, ocHandlers.models);
-    app.post(`${prefix}/opencode/providers`, withPoolSync(registry, ocHandlers.create));
-    app.patch(`${prefix}/opencode/providers/:id`, withPoolSync(registry, ocHandlers.update));
-    app.post(`${prefix}/opencode/providers/:id/connect`, withPoolSync(registry, ocHandlers.connect));
-    app.post(`${prefix}/opencode/providers/:id/connect-local`, withPoolSync(registry, ocHandlers.connectLocal));
+    app.get(`${prefix}/protocol-vocabulary`, ocHandlers.protocolVocabulary);
+    app.get(`${prefix}/providers`, ocHandlers.list);
+    app.get(`${prefix}/catalog/providers`, ocHandlers.catalog);
+    app.get(`${prefix}/models`, ocHandlers.models);
+    app.post(`${prefix}/providers`, withPoolSync(registry, ocHandlers.create));
+    app.patch(`${prefix}/providers/:id`, withPoolSync(registry, ocHandlers.update));
+    app.post(`${prefix}/providers/:id/connect`, withPoolSync(registry, ocHandlers.connect));
+    app.post(`${prefix}/providers/:id/connect-local`, withPoolSync(registry, ocHandlers.connectLocal));
     // Cheap "is the plugin's own login usable?" check — asked BEFORE the `none`
     // door is offered, so an unusable login is stated, not discovered by failure.
-    app.get(`${prefix}/opencode/providers/:id/local-login`, ocHandlers.localLoginStatus);
+    app.get(`${prefix}/providers/:id/local-login`, ocHandlers.localLoginStatus);
     // Generic plugin web-authorization seam (device flow): start opens the
     // vendor login page; poll returns done+token and wires the fresh token
     // into the credential store. The plugin owns the whole protocol.
-    app.post(`${prefix}/opencode/providers/:id/web-login/start`, ocHandlers.webLoginStart);
+    app.post(`${prefix}/providers/:id/web-login/start`, ocHandlers.webLoginStart);
     // Both terminal paths write the fresh credential into the store, so both
     // must trigger a credential re-sync (same contract as the key route).
-    app.get(`${prefix}/opencode/providers/:id/web-login/poll`, withPoolSync(registry, ocHandlers.webLoginPoll));
-    app.post(`${prefix}/opencode/providers/:id/web-login/submit`, withPoolSync(registry, ocHandlers.webLoginSubmit));
-    app.post(`${prefix}/opencode/providers/:id/key`, withPoolSync(registry, ocHandlers.setKey));
-    app.post(`${prefix}/opencode/protocol-detect`, ocHandlers.detectProtocols);
-    app.post(`${prefix}/opencode/providers/:id/test`, ocHandlers.test);
-    app.delete(`${prefix}/opencode/providers/:id`, withPoolSync(registry, ocHandlers.remove));
+    app.get(`${prefix}/providers/:id/web-login/poll`, withPoolSync(registry, ocHandlers.webLoginPoll));
+    app.post(`${prefix}/providers/:id/web-login/submit`, withPoolSync(registry, ocHandlers.webLoginSubmit));
+    app.post(`${prefix}/providers/:id/key`, withPoolSync(registry, ocHandlers.setKey));
+    app.post(`${prefix}/protocol-detect`, ocHandlers.detectProtocols);
+    // Read-only like the create-form probe above, so no pool resync: the saved def is
+    // dialed, never rewritten.
+    app.post(`${prefix}/providers/:id/protocol-detect`, ocHandlers.detectProtocolsFor);
+    app.post(`${prefix}/providers/:id/test`, ocHandlers.test);
+    app.delete(`${prefix}/providers/:id`, withPoolSync(registry, ocHandlers.remove));
     // Provider-level operator takedown: routing state, not a defs write — the
     // pool resync drops (or restores) every model of the provider (ADR-0010).
-    app.post(`${prefix}/opencode/providers/:id/disable`, withPoolSync(registry, ocHandlers.providerDisable));
-    app.post(`${prefix}/opencode/providers/:id/enable`, withPoolSync(registry, ocHandlers.providerEnable));
+    app.post(`${prefix}/providers/:id/disable`, withPoolSync(registry, ocHandlers.providerDisable));
+    app.post(`${prefix}/providers/:id/enable`, withPoolSync(registry, ocHandlers.providerEnable));
 
     // Per-provider model maintenance (config-defined providers only)
-    app.get(`${prefix}/opencode/providers/:id/models`, ocHandlers.modelsGet);
-    app.post(`${prefix}/opencode/providers/:id/models`, withPoolSync(registry, ocHandlers.modelAdd));
-    app.patch(`${prefix}/opencode/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelUpdate));
-    app.delete(`${prefix}/opencode/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelRemove));
-    app.post(`${prefix}/opencode/providers/:id/models/pull`, withPoolSync(registry, ocHandlers.modelsPull));
-    app.post(`${prefix}/opencode/providers/:id/models/reorder`, withPoolSync(registry, ocHandlers.modelReorder));
-    app.post(`${prefix}/opencode/providers/:id/models/clear`, withPoolSync(registry, ocHandlers.modelsClear));
+    app.get(`${prefix}/providers/:id/models`, ocHandlers.modelsGet);
+    app.post(`${prefix}/providers/:id/models`, withPoolSync(registry, ocHandlers.modelAdd));
+    app.patch(`${prefix}/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelUpdate));
+    app.delete(`${prefix}/providers/:id/models/:modelId`, withPoolSync(registry, ocHandlers.modelRemove));
+    app.post(`${prefix}/providers/:id/models/pull`, withPoolSync(registry, ocHandlers.modelsPull));
+    app.post(`${prefix}/providers/:id/models/reorder`, withPoolSync(registry, ocHandlers.modelReorder));
+    app.post(`${prefix}/providers/:id/models/clear`, withPoolSync(registry, ocHandlers.modelsClear));
 
     /**
      * Operator-uploaded provider logo (provider-logos.ts).
@@ -6143,7 +6301,7 @@ export function registerConsoleRoutes(
      * a logo is stable for weeks and re-fetching it on every roster
      * render is waste.
      */
-    app.get(`${prefix}/opencode/providers/:id/logo`, async (req, reply) => {
+    app.get(`${prefix}/providers/:id/logo`, async (req, reply) => {
       const { id } = req.params as { id: string };
       const { providerLogoFile, logoMimeForFile } = await import('../opencode/provider-logos.js');
       const file = providerLogoFile(id);
@@ -6165,7 +6323,7 @@ export function registerConsoleRoutes(
       return reply.type(mime).send(body);
     });
 
-    app.post(`${prefix}/opencode/providers/:id/logo`, { bodyLimit: PROVIDER_LOGO_MAX_BYTES }, async (req, reply) => {
+    app.post(`${prefix}/providers/:id/logo`, { bodyLimit: PROVIDER_LOGO_MAX_BYTES }, async (req, reply) => {
       const { id } = req.params as { id: string };
       // console routes import their collaborators at call time (the
       // module-graph discipline of this file) — same pattern as every
@@ -6213,7 +6371,7 @@ export function registerConsoleRoutes(
       return { status: 'ok', success: true, logo: providerLogoApiPath(id) };
     });
 
-    app.delete(`${prefix}/opencode/providers/:id/logo`, async (req) => {
+    app.delete(`${prefix}/providers/:id/logo`, async (req) => {
       const { id } = req.params as { id: string };
       const { deleteProviderLogo } = await import('../opencode/provider-logos.js');
       deleteProviderLogo(id);
@@ -6941,16 +7099,16 @@ export function registerConsoleRoutes(
     });
     // Per-credential credential writes (reorder / rename / disconnect).
     // Decision 8 double-confirm lives in the console UI; these honor the call.
-    app.post(`${prefix}/opencode/providers/:id/credentials/reorder`, withPoolSync(registry, ocHandlers.credentialReorder));
-    app.post(`${prefix}/opencode/providers/:id/credentials/:credentialId/weight`, withPoolSync(registry, ocHandlers.credentialSetWeight));
+    app.post(`${prefix}/providers/:id/credentials/reorder`, withPoolSync(registry, ocHandlers.credentialReorder));
+    app.post(`${prefix}/providers/:id/credentials/:credentialId/weight`, withPoolSync(registry, ocHandlers.credentialSetWeight));
     // Operator takedown (OCR credential state, NOT the credential store — survives
     // cooldown/reconnect/Push and is lifted only here).
-    app.post(`${prefix}/opencode/providers/:id/credentials/:credentialId/disable`, withPoolSync(registry, ocHandlers.credentialDisable));
-    app.post(`${prefix}/opencode/providers/:id/credentials/:credentialId/enable`, withPoolSync(registry, ocHandlers.credentialEnable));
-    app.patch(`${prefix}/opencode/providers/:id/credentials/:credentialId`, withPoolSync(registry, ocHandlers.credentialRename));
-    app.delete(`${prefix}/opencode/providers/:id/credentials/:credentialId`, withPoolSync(registry, ocHandlers.credentialDisconnect));
+    app.post(`${prefix}/providers/:id/credentials/:credentialId/disable`, withPoolSync(registry, ocHandlers.credentialDisable));
+    app.post(`${prefix}/providers/:id/credentials/:credentialId/enable`, withPoolSync(registry, ocHandlers.credentialEnable));
+    app.patch(`${prefix}/providers/:id/credentials/:credentialId`, withPoolSync(registry, ocHandlers.credentialRename));
+    app.delete(`${prefix}/providers/:id/credentials/:credentialId`, withPoolSync(registry, ocHandlers.credentialDisconnect));
     // password-gated raw-key export (controlled exception).
-    app.post(`${prefix}/opencode/providers/:id/credentials/:credentialId/reveal`, ocHandlers.credentialReveal);
+    app.post(`${prefix}/providers/:id/credentials/:credentialId/reveal`, ocHandlers.credentialReveal);
   }
 
   // 8b. Catalog logo proxy — remote provider logos served from the local disk

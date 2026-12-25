@@ -166,7 +166,7 @@ describe('view plumbing', () => {
     // The serving path carries a version bust: a replace stores
     // different bytes under the same path, and an unchanged img
     // src is never re-fetched.
-    expect(withLogo?.logo).toMatch(/^\/api\/admin\/opencode\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
+    expect(withLogo?.logo).toMatch(/^\/api\/admin\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
 
     expect(deleteProviderDef('my-relay')).toEqual({ success: true });
     expect(listConfigProviders().find((p: { id: string }) => p.id === 'my-relay')).toBeUndefined();
@@ -178,7 +178,7 @@ describe('view plumbing', () => {
     saveProviderLogo('my-relay', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'));
     const v2 = providerLogoApiPath('my-relay')!;
     expect(v1).not.toBe(v2);
-    expect(v1.startsWith('/api/admin/opencode/providers/my-relay/logo')).toBe(true);
+    expect(v1.startsWith('/api/admin/providers/my-relay/logo')).toBe(true);
   });
 
   it('drifts the ocr-store signature on upload, replace and delete', () => {
@@ -197,7 +197,7 @@ describe('view plumbing', () => {
   it('maps the serving path only while a file is present', () => {
     expect(providerLogoApiPath('my-relay')).toBeUndefined();
     saveProviderLogo('my-relay', PNG_BYTES);
-    expect(providerLogoApiPath('my-relay')).toMatch(/^\/api\/admin\/opencode\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
+    expect(providerLogoApiPath('my-relay')).toMatch(/^\/api\/admin\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
     deleteProviderLogo('my-relay');
     expect(providerLogoApiPath('my-relay')).toBeUndefined();
   });
@@ -207,7 +207,7 @@ describe('provider logo routes', () => {
   const upload = (id: string, body: Buffer) =>
     app.inject({
       method: 'POST',
-      url: `/api/admin/opencode/providers/${id}/logo`,
+      url: `/api/admin/providers/${id}/logo`,
       payload: body,
       headers: { 'content-type': 'application/octet-stream' },
     });
@@ -215,7 +215,7 @@ describe('provider logo routes', () => {
   it('upload → serve → roster view → clear → def delete sweeps the file', async () => {
     const created = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       // A credential is part of a routable create (the route refuses a keyless
       // def — boot would exclude it as no_credential), so the fixture brings one.
       payload: { id: 'my-relay', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-logo-relay' },
@@ -229,13 +229,13 @@ describe('provider logo routes', () => {
     const up = await upload('my-relay', PNG_BYTES);
     expect(up.statusCode).toBe(200);
     expect(up.json().success).toBe(true);
-    expect(String(up.json().logo)).toMatch(/^\/api\/admin\/opencode\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
+    expect(String(up.json().logo)).toMatch(/^\/api\/admin\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
 
     // A JSON body is not an image upload: refuse it as a media-type mismatch
     // instead of letting it crash the byte sniffer.
     const jsonBody = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/my-relay/logo',
+      url: '/api/admin/providers/my-relay/logo',
       headers: { 'content-type': 'application/json' },
       payload: JSON.stringify({ not: 'bytes' }),
     });
@@ -250,7 +250,7 @@ describe('provider logo routes', () => {
     expect(oversized.json().error).toBeUndefined();
 
     // Serve: bytes + lockdown headers (SVG can carry scripts) + ETag 304.
-    const served = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/my-relay/logo' });
+    const served = await app.inject({ method: 'GET', url: '/api/admin/providers/my-relay/logo' });
     expect(served.statusCode).toBe(200);
     expect(served.headers['content-type']).toContain('image/png');
     expect(served.headers['x-content-type-options']).toBe('nosniff');
@@ -258,7 +258,7 @@ describe('provider logo routes', () => {
     expect(served.headers['cache-control']).toBe('no-cache');
     const notModified = await app.inject({
       method: 'GET',
-      url: '/api/admin/opencode/providers/my-relay/logo',
+      url: '/api/admin/providers/my-relay/logo',
       headers: { 'if-none-match': String(served.headers.etag) },
     });
     expect(notModified.statusCode).toBe(304);
@@ -270,19 +270,19 @@ describe('provider logo routes', () => {
     expect(String(bad.headers.accept)).toContain('image/png');
 
     // The roster row carries the serving path through the aggregate.
-    const roster = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers' });
+    const roster = await app.inject({ method: 'GET', url: '/api/admin/providers' });
     const row = roster.json().providers?.find((p: { id: string }) => p.id === 'my-relay');
-    expect(String(row?.logo)).toMatch(/^\/api\/admin\/opencode\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
+    expect(String(row?.logo)).toMatch(/^\/api\/admin\/providers\/my-relay\/logo\?v=[\d.]+-\d+$/);
 
     // Clear, then a re-upload followed by the provider delete: the
     // logo file is swept with the def it decorated.
-    const clear = await app.inject({ method: 'DELETE', url: '/api/admin/opencode/providers/my-relay/logo' });
+    const clear = await app.inject({ method: 'DELETE', url: '/api/admin/providers/my-relay/logo' });
     expect(clear.statusCode).toBe(200);
-    expect((await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/my-relay/logo' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/api/admin/providers/my-relay/logo' })).statusCode).toBe(404);
 
     // ICO round-trip: the sniffed format decides the served MIME.
     await upload('my-relay', Buffer.from('000001000100101010', 'hex'));
-    const icoServed = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/my-relay/logo' });
+    const icoServed = await app.inject({ method: 'GET', url: '/api/admin/providers/my-relay/logo' });
     expect(icoServed.statusCode).toBe(200);
     expect(icoServed.headers['content-type']).toContain('image/x-icon');
     // The 415 Accept field names the module's full set.
@@ -290,7 +290,7 @@ describe('provider logo routes', () => {
     expect(String(badAfter.headers.accept)).toContain('image/x-icon');
 
     await upload('my-relay', PNG_BYTES);
-    const del = await app.inject({ method: 'DELETE', url: '/api/admin/opencode/providers/my-relay' });
+    const del = await app.inject({ method: 'DELETE', url: '/api/admin/providers/my-relay' });
     expect(del.statusCode).toBe(200);
     const logosDir = path.join(process.env.OCR_HOME!, 'provider-logos');
     expect(fs.existsSync(logosDir) ? fs.readdirSync(logosDir) : []).toEqual([]);
@@ -299,19 +299,19 @@ describe('provider logo routes', () => {
   it('decodes a text/plain SVG as UTF-8 so non-ASCII glyphs survive', async () => {
     const created = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'text-logo', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-text-logo' },
     });
     expect(created.statusCode).toBe(200);
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>品牌</text></svg>';
     const up = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers/text-logo/logo',
+      url: '/api/admin/providers/text-logo/logo',
       payload: svg,
       headers: { 'content-type': 'text/plain' },
     });
     expect(up.statusCode).toBe(200);
-    const served = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/text-logo/logo' });
+    const served = await app.inject({ method: 'GET', url: '/api/admin/providers/text-logo/logo' });
     expect(served.statusCode).toBe(200);
     expect(served.headers['content-type']).toContain('image/svg+xml');
     expect(Buffer.from(served.rawPayload).toString('utf8')).toBe(svg);
@@ -320,7 +320,7 @@ describe('provider logo routes', () => {
   it('keeps the previous logo when a replacement cannot be written', async () => {
     const created = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'keep-logo', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-keep-logo' },
     });
     expect(created.statusCode).toBe(200);
@@ -335,7 +335,7 @@ describe('provider logo routes', () => {
     // Drop the injected blocker so the lookup sees exactly what the failed
     // write left behind: the previous PNG, untouched.
     fs.rmSync(path.join(dir, 'keep-logo.svg'), { recursive: true, force: true });
-    const served = await app.inject({ method: 'GET', url: '/api/admin/opencode/providers/keep-logo/logo' });
+    const served = await app.inject({ method: 'GET', url: '/api/admin/providers/keep-logo/logo' });
     expect(served.statusCode).toBe(200);
     expect(served.headers['content-type']).toContain('image/png');
     expect(Buffer.from(served.rawPayload).equals(PNG_BYTES)).toBe(true);
@@ -344,7 +344,7 @@ describe('provider logo routes', () => {
   it('sweeps the stored file and never leaves two format spellings behind', async () => {
     const created = await app.inject({
       method: 'POST',
-      url: '/api/admin/opencode/providers',
+      url: '/api/admin/providers',
       payload: { id: 'one-logo', baseURL: 'https://relay.example.com/v1', apiKey: 'sk-one-logo' },
     });
     expect(created.statusCode).toBe(200);
@@ -385,13 +385,13 @@ describe('provider logo routes', () => {
       // connect tab renders the row, so the upload decorates it.
       const up = await upload('abliteration', PNG_BYTES);
       expect(up.statusCode).toBe(200);
-      expect(String(up.json().logo)).toMatch(/^\/api\/admin\/opencode\/providers\/abliteration\/logo\?v=[\d.]+-\d+$/);
+      expect(String(up.json().logo)).toMatch(/^\/api\/admin\/providers\/abliteration\/logo\?v=[\d.]+-\d+$/);
 
       // The connect catalog row carries the upload, outranking the
       // sourced mark (models.dev logo URL).
-      const cat = await app.inject({ method: 'GET', url: '/api/admin/opencode/catalog' });
+      const cat = await app.inject({ method: 'GET', url: '/api/admin/catalog/providers' });
       const row = cat.json().providers?.find((p: { id: string }) => p.id === 'abliteration');
-      expect(String(row?.logo)).toMatch(/^\/api\/admin\/opencode\/providers\/abliteration\/logo\?v=/);
+      expect(String(row?.logo)).toMatch(/^\/api\/admin\/providers\/abliteration\/logo\?v=/);
 
       // A typo'd id is covered by neither — still refused.
       const typo = await upload('nope-nope', PNG_BYTES);
@@ -401,7 +401,7 @@ describe('provider logo routes', () => {
       // guard) — the logo hangs on the catalog row instead.
       const create = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers',
+        url: '/api/admin/providers',
         payload: { id: 'abliteration', baseURL: 'https://relay.example.com/v1' },
       });
       expect(create.statusCode).toBe(409);

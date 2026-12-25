@@ -57,7 +57,7 @@
 
 **刻意的单一词汇**：上游拼写、落盘字段、控制台都叫 `type`（`modelsDevBlock` 目前**不**发布该字段——它只发布推理/模态/价格那组能力位；需要 type 的消费方读目录记录）。真正双用途的模型（如既能输出文本的 Gemini `*-image`）通过**覆盖**（`OverrideEntry.type = 'chat'`）显式 opt-in——这是准入唯一的编辑面——绝不由推断准入。
 
-控制台的模型列表会显示这一点：`type` 筛选器只列出**实际存在的**类型（绝不出现枚举里没有的死选项），非 chat 的行带一个 `type` 徽章，解释它为什么不进路由池。`/api/admin/opencode/models` 服务的是目录聚合（`type` 就住在这里），并支持 `?type=`。
+控制台的模型列表会显示这一点：`type` 筛选器只列出**实际存在的**类型（绝不出现枚举里没有的死选项），非 chat 的行带一个 `type` 徽章，解释它为什么不进路由池。`/api/admin/models` 服务的是目录聚合（`type` 就住在这里），并支持 `?type=`。
 
 models.dev 从不把「一个模型」建模成多类型，所以 `type` 保持**单值**。v2 schema 中 `ModelV2.type` 是**必填的单值** `ModelTypeV2`（`packages/core/src/schema-v2.ts`），而该文件里唯一的 `types: z.array(ModelTypeV2)` 属于 `ProviderIndexEntryV2`——那是 **provider 级别**「本站有哪些种类」的覆盖摘要（与 `model_count`、`types` 并列），不是模型级能力集合。多能力由每个模型的 `modalities` 与 `capabilities` 表达；因此准入只按单一 type 判定，该字段**不改成数组**（否则会把 provider 覆盖与模型身份混为一谈；而且多值集合无法在不需要脆弱顺序约定的前提下回答「**主用途**是不是 chat」）。这个区分很实际：当前 9,793 个模型的快照里，219 个非 `chat` 行声明了 `output: ['text']`，但其中 146 个是 embedding/transcription/realtime/reranking——按模态准入会把聊天流量路由到编码器与 ASR 模型。
 

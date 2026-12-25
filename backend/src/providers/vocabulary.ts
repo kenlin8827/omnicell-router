@@ -1,6 +1,6 @@
 /**
  * The OCR protocol vocabulary — ONE table, served to the console over
- * `/api/admin/opencode/protocol-vocabulary` so every UI surface (custom-provider
+ * `/api/admin/protocol-vocabulary` so every UI surface (custom-provider
  * form dropdown, model-level protocol editor, display-name mapping) renders the
  * SAME list in the SAME order without keeping a second copy in frontend code.
  *

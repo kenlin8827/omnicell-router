@@ -243,7 +243,7 @@ admission — never by inference.
 
 The console's Models list surfaces this: a `type` filter offers only the types
 actually present (never a dead enum value), and a non-chat row carries a `type`
-badge explaining why it is out of the pool. `/api/admin/opencode/models` serves
+badge explaining why it is out of the pool. `/api/admin/models` serves
 the catalog AGGREGATE (which is where `type` lives) and honours `?type=`.
 
 models.dev never models a single model as multi-typed, so `type` stays a
