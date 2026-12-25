@@ -242,6 +242,75 @@ describe('renderMihomoConfig', () => {
     expect(manualPick?.selectedNodes).toEqual({ PROXY: 'node-b' });
   });
 
+  test('custom proxy groups keep valid members and drop collisions and empty rows', () => {
+    const cleaned = sanitizeProxyConfig({
+      mihomo: {
+        subscriptions: [
+          { id: 'sub-a', name: 'A', url: 'https://sub.example/a' },
+          { id: 'sub-off', name: 'Off', url: 'https://sub.example/off', enabled: false },
+        ],
+        manualNodes: [
+          { id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+          { id: 'n2', name: 'SS', type: 'ss', server: 's.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' },
+        ],
+        groups: [
+          {
+            name: 'Asia',
+            type: 'select',
+            subscriptionNodes: {
+              'sub-a': ['HK', 'HK', 'US', '', 'bad\nname'],
+              'sub-off': ['HK'],
+              missing: ['Nope'],
+              'sub-a-x': ['HK'],
+            },
+            proxies: ['hk', 'DIRECT', 'DIRECT', 'missing'],
+          },
+          { name: 'Auto', type: 'url-test', subscriptionNodes: { 'sub-a': ['JP'], missing: ['JP'] }, proxies: ['HK', 'DIRECT'] },
+          { name: 'Fallback', type: 'fallback', proxies: ['SS'] },
+          { name: 'Asia', type: 'select', proxies: ['HK'] },
+          { name: 'Bad Name', type: 'select', proxies: ['HK'] },
+          { name: 'DIRECT', type: 'select', proxies: ['HK'] },
+          { name: 'HK', type: 'select', proxies: ['SS'] },
+          { name: 'sub-a', type: 'select', subscriptionNodes: { 'sub-a': ['HK'] } },
+          { name: 'OffOnly', type: 'select', subscriptionNodes: { 'sub-off': ['HK'], missing: ['Nope'] }, proxies: ['nope'] },
+          { name: 'Empty', type: 'select', subscriptionNodes: { missing: ['Nope'] }, proxies: ['nope'] },
+        ],
+      },
+    }).mihomo;
+    expect(cleaned?.manualNodes?.map((node) => node.name)).toEqual(['HK', 'SS']);
+    expect(cleaned?.groups).toEqual([
+      { name: 'Asia', type: 'select', proxies: ['HK', 'DIRECT'], subscriptionNodes: { 'sub-a': ['HK', 'US'], 'sub-off': ['HK'] } },
+      { name: 'Auto', type: 'url-test', proxies: ['HK'], subscriptionNodes: { 'sub-a': ['JP'] } },
+      { name: 'Fallback', type: 'fallback', proxies: ['SS'] },
+      { name: 'OffOnly', type: 'select', subscriptionNodes: { 'sub-off': ['HK'] } },
+    ]);
+  });
+
+  test('rules target custom groups and automatic groups lose remembered picks', () => {
+    const cleaned = sanitizeProxyConfig({
+      mihomo: {
+        manualNodes: [
+          { id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+        ],
+        groups: [
+          { name: 'Asia', type: 'select', proxies: ['HK'] },
+          { name: 'Auto', type: 'url-test', proxies: ['HK'] },
+        ],
+        selectedNodes: { PROXY: 'HK', Asia: 'HK', Auto: 'HK' },
+        rules: [
+          { type: 'DOMAIN-SUFFIX', payload: 'a.example', target: 'asia' },
+          { type: 'DOMAIN-SUFFIX', payload: 'b.example', target: 'AUTO' },
+          { type: 'DOMAIN-SUFFIX', payload: 'c.example', target: 'GONE' },
+          { type: 'DOMAIN-SUFFIX', payload: 'd.example', target: 'proxy' },
+        ],
+      },
+    }).mihomo;
+    expect(cleaned?.groups?.map((group) => group.name)).toEqual(['Asia', 'Auto']);
+    expect(cleaned?.selectedNodes).toEqual({ PROXY: 'HK', Asia: 'HK' });
+    expect(cleaned?.rules?.map((rule) => rule.target)).toEqual(['Asia', 'Auto', 'PROXY', 'PROXY']);
+  });
+
+
   test('the log summary never contains the secret or the subscription query', () => {
     const rendered = renderMihomoConfig({
       mixedPort: 7890,
@@ -299,6 +368,110 @@ describe('renderMihomoConfig', () => {
       { type: 'DOMAIN', payload: 'y.example', target: 'PROXY' },
     ]);
   });
+
+  test('custom groups render after the main group and resolve rule targets', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      manualNodes: [
+        { id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+        { id: 'n2', name: 'SS', type: 'ss', server: 's.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' },
+      ],
+      groups: [
+        { name: 'Asia', type: 'select', subscriptionNodes: { alpha: ['HK', 'US'] }, proxies: ['HK', 'DIRECT', 'SS'] },
+        { name: 'Auto', type: 'url-test', subscriptionNodes: { alpha: ['JP'] }, proxies: ['DIRECT', 'SS'] },
+        { name: 'Fallback', type: 'fallback', proxies: ['HK'] },
+      ],
+      rules: [
+        { type: 'DOMAIN-SUFFIX', payload: 'a.example', target: 'asia' },
+        { type: 'DOMAIN-SUFFIX', payload: 'b.example', target: 'AUTO' },
+        { type: 'DOMAIN-SUFFIX', payload: 'c.example', target: 'missing' },
+        { type: 'DOMAIN-SUFFIX', payload: 'd.example', target: 'PROXY' },
+      ],
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['proxy-groups'].map((group: any) => group.name)).toEqual(['PROXY', 'Asia', 'Auto', 'Fallback']);
+    expect(doc['proxy-groups'][1]).toEqual({ name: 'Asia', type: 'select', use: ['alpha'], filter: '^HK$`^US$', proxies: ['HK', 'DIRECT', 'SS'] });
+    expect(doc['proxy-groups'][2]).toMatchObject({
+      name: 'Auto', type: 'url-test', use: ['alpha'], filter: '^JP$', proxies: ['SS'],
+      url: DEFAULT_MIHOMO_TEST_URL, interval: 60, tolerance: 50,
+    });
+    expect(doc['proxy-groups'][3]).toMatchObject({ name: 'Fallback', type: 'fallback', proxies: ['HK'] });
+    expect(doc['proxy-groups'][3].tolerance).toBeUndefined();
+    expect(doc.rules).toEqual([
+      'DOMAIN-SUFFIX,a.example,Asia',
+      'DOMAIN-SUFFIX,b.example,Auto',
+      'DOMAIN-SUFFIX,c.example,PROXY',
+      'DOMAIN-SUFFIX,d.example,PROXY',
+      'MATCH,PROXY',
+    ]);
+  });
+
+  test('a disabled subscription keeps its group membership in config but is left out of the generated group', () => {
+    const cleaned = sanitizeProxyConfig({
+      mihomo: {
+        subscriptions: [
+          { id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' },
+          { id: 'off', name: 'Off', url: 'https://sub.example/off', enabled: false },
+        ],
+        groups: [
+          { name: 'OffOnly', type: 'select', subscriptionNodes: { off: ['HK'] } },
+          { name: 'Mixed', type: 'select', subscriptionNodes: { alpha: ['HK'], off: ['SG'] } },
+        ],
+        rules: [{ type: 'DOMAIN-SUFFIX', payload: 'a.example', target: 'OffOnly' }],
+      },
+    }).mihomo;
+    expect(cleaned?.groups).toEqual([
+      { name: 'OffOnly', type: 'select', subscriptionNodes: { off: ['HK'] } },
+      { name: 'Mixed', type: 'select', subscriptionNodes: { alpha: ['HK'], off: ['SG'] } },
+    ]);
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: cleaned?.subscriptions,
+      groups: cleaned?.groups,
+      rules: cleaned?.rules,
+    });
+    const doc = parse(rendered.yaml) as { 'proxy-groups': Array<{ name: string; use?: string[]; filter?: string }>; rules: string[] };
+    expect(doc['proxy-groups'].map((group) => group.name)).toEqual(['PROXY', 'Mixed']);
+    expect(doc['proxy-groups'][1].use).toEqual(['alpha']);
+    expect(doc['proxy-groups'][1].filter).toBe('^HK$');
+    expect(doc.rules).toContain('DOMAIN-SUFFIX,a.example,PROXY');
+  });
+
+  test('custom groups on the render boundary drop colliding names and dangling members', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      manualNodes: [{ id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' }],
+      groups: [
+        { name: 'HK', type: 'select', proxies: ['HK'] },
+        { name: 'Gone', type: 'select', subscriptionNodes: { missing: ['X'] }, proxies: ['nope'] },
+        { name: 'Valid', type: 'select', subscriptionNodes: { alpha: ['Node-X'] }, proxies: ['HK', 'nope', 'DIRECT'] },
+      ],
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['proxy-groups'].map((group: any) => group.name)).toEqual(['PROXY', 'Valid']);
+    expect(doc['proxy-groups'][1]).toEqual({ name: 'Valid', type: 'select', use: ['alpha'], filter: '^Node-X$', proxies: ['HK', 'DIRECT'] });
+  });
+
+  test('subscription node pick filters escape regex metacharacters and backticks', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      groups: [{ name: 'Esc', type: 'select', subscriptionNodes: { alpha: ['HK [1]+(a).b`c$'] } }],
+    });
+    const doc = parse(rendered.yaml) as { 'proxy-groups': Array<{ name: string; filter?: string }> };
+    expect(doc['proxy-groups'][1].filter).toBe(String.raw`^HK \[1\]\+\(a\)\.b\x60c\$$`);
+  });
+
 
   test('an ABSENT rules key seeds the LAN baseline; an explicit list never reseeds', () => {
     const seeded = sanitizeProxyConfig({ mihomo: { mixedPort: 7890 } }).mihomo?.rules ?? [];
@@ -677,6 +850,21 @@ describe('renderMihomoConfig', () => {
     expect(doc.rules).toContain('IN-TYPE,TUN,OCR-INGRESS-2');
     expect(doc.proxies).toContainEqual({ name: 'OCR-INGRESS-2', type: 'http', server: '127.0.0.1', port: 4555 });
   });
+
+  test('TUN proxy name avoids a differently-cased custom group name', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      groups: [{ name: 'ocr-ingress', type: 'select', subscriptionNodes: { alpha: ['Node-X'] } }],
+      tun: { ingressPort: 4555, directPort: 4666 },
+    });
+    expect(rendered.tun?.ingressProxyName).toBe('OCR-INGRESS-2');
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.rules).toContain('IN-TYPE,TUN,OCR-INGRESS-2');
+  });
+
 
   test('TUN rendering refuses colliding ports and unsafe listener names', () => {
     const base = { mixedPort: 7890, controllerPort: 9090, secret };

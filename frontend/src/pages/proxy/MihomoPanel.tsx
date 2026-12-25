@@ -13,13 +13,14 @@
  */
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { Globe, LayoutDashboard, Network, Rss, ScrollText, SlidersHorizontal, Terminal } from 'lucide-react';
+import { Globe, Layers, LayoutDashboard, Network, Rss, ScrollText, SlidersHorizontal, Terminal } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { useMihomoPanelController } from './mihomo/useMihomoPanelController';
 import { MihomoPanelContext } from './mihomo/context';
 import type { ProxyMode, Tab } from './mihomo/shared';
 import { DashboardTab } from './mihomo/DashboardTab';
 import { GeneralTab } from './mihomo/GeneralTab';
+import { GroupsTab } from './mihomo/GroupsTab';
 import { SubscriptionsTab } from './mihomo/SubscriptionsTab';
 import { NodesTab } from './mihomo/NodesTab';
 import { RulesTab } from './mihomo/RulesTab';
@@ -35,6 +36,7 @@ const SUB_TABS: { value: Tab; icon: React.ReactNode; labelKey: string }[] = [
   { value: 'dashboard', icon: <LayoutDashboard size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabDashboard' },
   { value: 'general', icon: <SlidersHorizontal size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabGeneral' },
   { value: 'subscriptions', icon: <Rss size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabSubscriptions' },
+  { value: 'groups', icon: <Layers size={ICON_SIZE['sm']} />, labelKey: 'proxy.proxyGroupsTitle' },
   { value: 'nodes', icon: <Network size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabNodes' },
   { value: 'rules', icon: <ScrollText size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabRules' },
   { value: 'dns', icon: <Globe size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabDns' },
@@ -102,6 +104,7 @@ export const MihomoPanel: React.FC<{ mode?: ProxyModeProp; headerSlot?: HTMLElem
           <div className="page-split-body">
               {tab === 'dashboard' && <DashboardTab />}
               {tab === 'general' && <GeneralTab />}
+              {tab === 'groups' && <GroupsTab />}
               {tab === 'dns' && <DnsTab />}
               {tab === 'subscriptions' && <SubscriptionsTab />}
               {tab === 'logs' && <LogsTab />}

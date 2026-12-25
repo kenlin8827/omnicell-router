@@ -93,8 +93,9 @@ can be stopped while `mode: mihomo` stays configured.
 
 The gateway writes a mihomo config under `<env>/mihomo/` (`mixed-port`,
 `external-controller: 127.0.0.1:<controllerPort>`, `secret`, one
-`proxy-provider` per enabled subscription, one proxy group (`select` by
-default — see `groupType`), `MATCH` to that group). Each provider may also
+`proxy-provider` per enabled subscription, a main proxy group (`select` by
+default — see `groupType`) plus optional operator-authored custom groups,
+`MATCH` to the main group). Each provider may also
 carry `proxy: <node|group>` (mihomo's provider-level `proxy`): the download is
 an INNER connection matched against the rule set, so an empty value routes it
 into the group — direct until a working node exists — while a subscription
@@ -790,8 +791,10 @@ set — that shape predates `mode` and still asks for the core.
   Operators who need their own routing write it themselves: `proxy.mihomo.rules`
   is an ORDERED list (`{ type, payload, target }`) rendered ahead of the final
   `MATCH,<group>`, first match winning. Targets stay symbolic — `PROXY` resolves
-  to the configured group name at render time, so renaming the group cannot
-  silently point a rule at a dead name. The type whitelist is narrow on
+  to the configured main group name at render time, so renaming the main group
+  cannot silently point a rule at a dead name; `DIRECT`, `REJECT` and configured
+  custom group names are also valid targets (see the 2026-12-25 amendment). The
+  type whitelist is narrow on
   purpose: `DOMAIN`, `DOMAIN-SUFFIX`, `DOMAIN-KEYWORD`, `IP-CIDR`, `IP-CIDR6`,
   `GEOIP`, `GEOSITE`, `DST-PORT`, `SRC-PORT`, `PROCESS-NAME`, `PROCESS-PATH`.
   `GEOIP` / `GEOSITE` require the explicitly downloaded geo databases (see the
@@ -1479,3 +1482,60 @@ set — that shape predates `mode` and still asks for the core.
 > only the topmost layer, leaving the endpoint dialog beneath). Leaving the Nodes section closes the
 > dialog. The retired `/proxy/egress/mihomo/test` (and `/clash/test`) address
 > redirects to `/proxy/egress/mihomo/nodes` and opens the dialog.
+
+> **Amendment — operator-authored proxy groups and group-targeted rules (2026-12-25).**
+> The generated config now supports multiple proxy groups while preserving the
+> existing main-group contract:
+>
+> - `proxy.mihomo.selectedGroup` remains the main group and the final `MATCH`
+>   target; `proxy.mihomo.groupType` remains its selection mode. A rule target
+>   `PROXY` still resolves to this group at render time, so existing rules and
+>   configs keep their exact meaning.
+> - `proxy.mihomo.groups` adds operator-authored groups, each
+>   `{ name, type, proxies?, subscriptionNodes? }`. `name` is unique against
+>   the main group, mihomo built-ins, the symbolic `PROXY` alias, subscription
+>   ids and manual node names. `type` is `select`, `url-test` or `fallback`.
+>   `proxies` references manual-node names plus `DIRECT` on a `select` group;
+>   automatic groups drop `DIRECT`, because a 0 ms direct route would win every
+>   test and bypass the tunnel. `subscriptionNodes` maps a subscription id to
+>   the individual node names picked from that subscription: the renderer
+>   emits the provider id in `use` plus a group-level `filter` regex made of
+>   one anchored exact-name pattern (`^escaped$`) per picked node, joined with
+>   backticks (mihomo splits `filter` on backticks). Regex metacharacters are
+>   escaped and a backtick becomes `\x60`. A disabled subscription keeps its
+>   picks in the stored config but contributes no provider to the generated
+>   group until re-enabled (never silently erased). One `filter` applies to
+>   every provider in `use`, so when two picked subscriptions share a node name
+>   the generated filter matches that name in both — a limitation of mihomo's
+>   single group-level filter, not a per-provider mapping. Because those
+>   references are names, renaming a manual node rewrites every group
+>   membership, remembered pick (`selectedNodes`) and subscription download
+>   route (`subscriptions[].proxy`) in the same write; deleting one drops its
+>   memberships and clears every remembered pick and subscription download
+>   route that named it. Subscription node picks are names too and are left
+>   untouched by a manual-node rename. Groups do not nest. A group with no
+>   surviving member is dropped rather than emitted as an empty group mihomo
+>   would refuse to load.
+> - Rule targets are `PROXY`, `DIRECT`, `REJECT` or a configured custom group
+>   name. Custom entries are matched case-insensitively and rewritten to the
+>   canonical group spelling; an unknown or stale target falls back to `PROXY`.
+> - Subscription profiles' own `proxy-groups:` remain out of scope: a
+>   subscription still contributes proxies only, and rule import still flattens
+>   its own group targets to `PROXY`. This amendment adds OCR-local groups, not
+>   a second imported group set.
+> - The console maintains the main group and custom groups on a dedicated Groups
+>   tab at `/proxy/egress/mihomo/groups`; the General tab keeps core lifecycle,
+>   outbound mode, ports and geo data. A custom group's member picker is one
+>   list: `DIRECT` (select groups only), manual nodes, and each subscription's
+>   cached provider nodes, served by
+>   `GET /api/admin/proxy/mihomo/subscription-nodes`. That route reads
+>   `<workDir>/providers/<id>.yaml` and never fetches a subscription URL. A
+>   stored pick whose node is absent from the cache still renders (labelled
+>   unavailable), and a disabled subscription's nodes stay listed and labelled.
+> - `selectedNodes` is restored for every `select` group on start (the main
+>   group and each custom `select` group); selecting a node in a custom group
+>   never rewrites `selectedGroup` (which names the main `MATCH` group only).
+>   Automatic groups are never pinned.
+> - TUN's generated helper proxy names (`OCR-INGRESS`, `OCR-SOCKS`,
+>   `OCR-UPSTREAM`) are deduplicated against every custom group name, so an
+>   operator group cannot shadow the loop-avoidance listeners.

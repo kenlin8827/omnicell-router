@@ -3597,7 +3597,7 @@ hiddenBadge: string;
     tabSubscriptions: string;
     tabNodes: string;
     /** Title of the endpoint-probe dialog and label of its opener button on the
-     *  nodes header (and the general page's probe-URL link). */
+     *  nodes header and the proxy-groups page's probe-URL row. */
     endpointTestTitle: string;
     endpointTestBtn: string;
     modeManual: string;
@@ -3772,6 +3772,8 @@ hiddenBadge: string;
     groupUrlTest: string;
     groupFallback: string;
     groupHint: string;
+    mainGroupTitle: string;
+    mainGroupHint: string;
     groupInterval: string;
     groupIntervalHint: string;
     groupTolerance: string;
@@ -3833,6 +3835,10 @@ hiddenBadge: string;
      *  lives. Without it an operator reads "port reachable" as "this node
      *  works" and saves a node that cannot carry traffic. */
     tcpProbeHint: string;
+    /** Card hosting the probe URL and automatic-group timing, shared by the main
+     *  group, custom automatic groups, node latency readings and endpoint probes. */
+    healthProbeTitle: string;
+    healthProbeHint: string;
     nodeTestUrl: string;
     nodeTestUrlHint: string;
     /** DNS settings card: upstream resolvers and leak policy. */
@@ -3957,6 +3963,17 @@ hiddenBadge: string;
     testPresetsEmpty: string;
     coreHint: string;
     notRunning: string;
+    proxyGroupsTitle: string;
+    proxyGroupsHint: string;
+    proxyGroupAdd: string;
+    proxyGroupEmpty: string;
+    proxyGroupName: string;
+    proxyGroupMembers: string;
+    proxyGroupMembersPlaceholder: string;
+    proxyGroupNodeUnavailable: string;
+    proxyGroupNameInvalid: string;
+    proxyGroupNameReserved: string;
+    proxyGroupLimit: string;
     direct: string;
   };
   ingressProxy: {

@@ -8,7 +8,7 @@ import { ScrollTable } from '../../../components/ScrollTable';
 import { SegGroup } from '../../../components/SegGroup';
 import { cancelTransfer, resumeTransfer } from '../../../lib/transferStore';
 import type { MihomoRuleTarget, MihomoRuleType } from '../../../lib/api';
-import { MANUAL_RULE_SOURCE, RULE_CELL, RULE_PAYLOADS, RULE_TARGET_OPTIONS, RULE_TYPE_OPTIONS, RULES_CARD_HEADER, SPIN, fieldLabel } from './shared';
+import { MANUAL_RULE_SOURCE, RULE_CELL, RULE_PAYLOADS, RULE_TYPE_OPTIONS, RULES_CARD_HEADER, SPIN, fieldLabel } from './shared';
 import { useMihomoPanel } from './context';
 
 export const RulesTab: React.FC = () => {
@@ -18,7 +18,7 @@ export const RulesTab: React.FC = () => {
     importBusy, importFilter, importMap, importOpen, importPicked, importPreview, importResult, importSource,
     importSubId, importText, importVisible, mihomo, moveRule, openPresets, presetBusy, presetGeoPresent,
     presetOpen, presetPaused, presetPickCn, presetPickDefaults, presetRows, presetRun, proxy, refreshRules,
-    removeRule, ruleRows, ruleSel, ruleSourceFilter, ruleSourceLabel, ruleSourceOptions, rules, rulesError,
+    removeRule, ruleRows, ruleSel, ruleSourceFilter, ruleSourceLabel, ruleSourceOptions, ruleTargetOptions, rules, rulesError,
     rulesView, runImport, saveCustomRules, setImportFilter, setImportMap, setImportOpen, setImportPicked,
     setImportResult, setImportSource, setImportSubId, setImportText, setPresetOpen, setPresetPickCn,
     setPresetPickDefaults, setRuleSel, setRuleSourceFilter, setRulesView, subs, toastFailure, toggleAllRules,
@@ -46,6 +46,9 @@ export const RulesTab: React.FC = () => {
   };
   const systemRules = rules.filter(rule => rule.system === true);
   const operatorRules = rules.filter(rule => rule.system !== true);
+  const batchTargets = ruleTargetOptions.filter(option =>
+    option.value === 'PROXY' || option.value === 'DIRECT' || option.value === 'REJECT'
+    || (mihomo.groups ?? []).some(group => group.name === option.value));
   return (
           <>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '0 0 auto' }}>
@@ -174,7 +177,7 @@ export const RulesTab: React.FC = () => {
                         <Combobox
                           value={rule.target}
                           onChange={v => editRule(index, { target: v as MihomoRuleTarget })}
-                          options={RULE_TARGET_OPTIONS}
+                          options={ruleTargetOptions}
                         />
                       </td>
                       <td
@@ -222,8 +225,8 @@ export const RulesTab: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', padding: '8px 10px', borderRadius: 8, background: 'color-mix(in srgb, var(--accent) 8%, transparent)' }}>
                 <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('proxy.rulesSelected', { n: ruleSel.size })}</span>
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.rulesSetTarget')}</span>
-                {(['PROXY', 'DIRECT', 'REJECT'] as MihomoRuleTarget[]).map(target => (
-                  <button key={target} className="btn btn-sm" onClick={() => batchSetTarget(target)}>{target}</button>
+                {batchTargets.map(option => (
+                  <button key={option.value} className="btn btn-sm" onClick={() => batchSetTarget(option.value)}>{option.label}</button>
                 ))}
                 <button className="btn btn-sm" onClick={() => batchMove(-1)} title={t('proxy.rulesMoveUp')} aria-label={t('proxy.rulesMoveUp')}>
                   <ArrowUp size={ICON_SIZE['sm']} />
@@ -292,7 +295,7 @@ export const RulesTab: React.FC = () => {
                   <Combobox
                     value={ruleDraft.target}
                     onChange={v => setRuleDraft(prev => ({ ...prev, target: v as MihomoRuleTarget }))}
-                    options={RULE_TARGET_OPTIONS}
+                    options={ruleTargetOptions}
                   />
                 </div>
               </div>

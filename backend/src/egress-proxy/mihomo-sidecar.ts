@@ -333,6 +333,7 @@ function writeGeneratedConfig(
     rules: proxy.mihomo?.rules ?? [],
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
+    groups: proxy.mihomo?.groups ?? [],
     ...(tun && tunExtra ? { tun: { ...tunRenderInputFor(tun), ...tunExtra } } : {}),
   });
   fs.mkdirSync(path.join(dir, 'providers'), { recursive: true });
@@ -395,12 +396,13 @@ async function trySelect(client: MihomoClient, group: string, node: string): Pro
 }
 
 /**
- * Re-apply the operator's remembered node UNDER A MANUAL GROUP. The first
- * attempt is awaited so an already-loaded group switches immediately (startup
- * goes through the saved node, no operator action); a provider that is still
- * downloading is retried in the BACKGROUND, because blocking boot on a slow
- * subscription buys nothing. Never throws: a missing node just leaves the
- * core's default in place.
+ * Re-apply the operator's remembered node under every MANUAL group (the main
+ * group and each custom `select` group). The first attempt is awaited so an
+ * already-loaded group switches immediately (startup goes through the saved
+ * node, no operator action); a provider that is still downloading is retried
+ * in the BACKGROUND, because blocking boot on a slow subscription buys
+ * nothing. Never throws: a missing node just leaves the core's default in
+ * place.
  *
  * `url-test` / `fallback` are skipped on purpose: their choice belongs to the
  * core, and `PUT /proxies/{group}` is `URLTest.Set` — a PIN. A pinned node wins
@@ -409,19 +411,37 @@ async function trySelect(client: MihomoClient, group: string, node: string): Pro
  * node died.
  */
 async function applySelection(proxy: ProxyConfig, port: number, secret: string, fetchImpl: typeof fetch): Promise<void> {
-  if ((proxy.mihomo?.groupType ?? 'select') !== 'select') return;
-  const group = proxy.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
-  const node = proxy.mihomo?.selectedNodes?.[group];
-  if (!node) return;
+  const mihomo = proxy.mihomo ?? {};
+  const selectGroups: string[] = [];
+  if ((mihomo.groupType ?? 'select') === 'select') {
+    selectGroups.push(mihomo.selectedGroup || DEFAULT_MIHOMO_GROUP);
+  }
+  for (const custom of mihomo.groups ?? []) {
+    if ((custom.type ?? 'select') === 'select') selectGroups.push(custom.name);
+  }
+  const remembered = mihomo.selectedNodes ?? {};
+  const wanted = selectGroups
+    .map((group) => ({ group, node: remembered[group] }))
+    .filter((entry): entry is { group: string; node: string } => Boolean(entry.group && entry.node));
+  if (wanted.length === 0) return;
   const client = clientFor(port, secret, fetchImpl);
-  if (await trySelect(client, group, node)) return;
+  const pending: { group: string; node: string }[] = [];
+  for (const entry of wanted) {
+    if (!(await trySelect(client, entry.group, entry.node))) pending.push(entry);
+  }
+  if (pending.length === 0) return;
   void (async () => {
     const deadline = Date.now() + SELECTION_WAIT_MS;
     while (Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, SELECTION_POLL_MS));
-      if (await trySelect(client, group, node)) return;
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        if (await trySelect(client, pending[i].group, pending[i].node)) pending.splice(i, 1);
+      }
+      if (pending.length === 0) return;
     }
-    console.warn(`[Mihomo] remembered node "${node}" is not in group "${group}"; leaving the core default`);
+    for (const entry of pending) {
+      console.warn(`[Mihomo] remembered node "${entry.node}" is not in group "${entry.group}"; leaving the core default`);
+    }
   })();
 }
 

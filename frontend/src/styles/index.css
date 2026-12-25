@@ -752,7 +752,7 @@ td, th {
   .page-split-body { padding: 16px; }
 }
 /* A pane section whose fields scroll while its action row stays at the pane's
-   bottom edge (ProxyPage's Mihomo general tab). The negative side/bottom
+   bottom edge (Mihomo panel tabs). The negative side/bottom
    margins cancel .page-split-body's own padding so the footer is flush with
    the pane instead of hovering 22px above it; the scroll area restores that
    padding for its content, which keeps the fields aligned with every other
@@ -800,10 +800,9 @@ td, th {
   padding: 16px;
 }
 
-/* Mihomo general: answer the operator's three questions in reading order —
-   is the core up, how does traffic leave, and which node picks it up. The two
-   policy cards share a row when the PANE has room, then collapse independently
-   of the window width (the navigation rail also consumes horizontal space). */
+/* Mihomo general: the core card and the outbound/ports card answer whether the
+   core is up and how traffic leaves. Proxy-group selection lives on its own
+   section. */
 .mihomo-core-card {
   display: flex;
   flex-direction: column;
@@ -848,12 +847,7 @@ td, th {
 .mihomo-core-binary-actions {
   margin-left: auto;
 }
-.mihomo-general-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
-  align-items: stretch;
-  gap: 14px;
-}
+
 .mihomo-settings-card {
   display: flex;
   flex-direction: column;

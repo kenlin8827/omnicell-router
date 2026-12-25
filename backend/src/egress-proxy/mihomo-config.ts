@@ -17,9 +17,11 @@ import {
   DEFAULT_MIHOMO_TEST_URL,
   MIHOMO_GROUP_INTERVAL_MAX_SEC,
   MIHOMO_GROUP_INTERVAL_MIN_SEC,
+  MIHOMO_GROUPS_MAX,
 } from '../config/defaults.js';
-import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoSubscription } from '../config/types.js';
+import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoProxyGroupConfig, MihomoSubscription } from '../config/types.js';
 import { sanitizeMihomoDnsNameservers } from './mihomo-dns.js';
+import { cleanSubscriptionNodeName } from './mihomo-subscription-nodes.js';
 import { manualNodeMapping } from './manual-node-spec.js';
 import { mihomoAuthParts, mihomoMixedAuthEntry } from './mihomo-auth.js';
 
@@ -70,6 +72,8 @@ export interface RenderMihomoInput {
   subscriptions?: MihomoSubscription[];
   /** Hand-authored nodes, rendered into `proxies:` and added to the group. */
   manualNodes?: MihomoManualNode[];
+  /** Operator-authored proxy groups beyond the main `group`. */
+  groups?: MihomoProxyGroupConfig[];
   /** Operator-authored rules, rendered before the final MATCH. */
   rules?: MihomoCustomRule[];
   /** DNS upstream + leak policy; omitted = the shipped encrypted defaults. */
@@ -97,6 +101,7 @@ const TUN_DIRECT_BASE_NAME = 'ocr-direct';
 const TUN_SOCKS_BASE_NAME = 'OCR-SOCKS';
 const TUN_UPSTREAM_BASE_NAME = 'OCR-UPSTREAM';
 const TUN_UPSTREAM_LISTENER_NAME = 'ocr-upstream';
+const CUSTOM_GROUP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
  * Whether a row from the core's live rule table (`GET /rules`) is one of the
@@ -147,10 +152,13 @@ function assertRuleSafeName(label: string, value: string): string {
 }
 
 function uniqueProxyName(base: string, reserved: Set<string>): string {
-  if (!reserved.has(base)) return base;
+  // Group and node names collide case-insensitively in the config sanitizer, so
+  // the generated TUN helper must avoid a differently-cased operator name too.
+  const used = new Set([...reserved].map((name) => name.toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
   for (let i = 2; i < 1000; i++) {
     const candidate = `${base}-${i}`;
-    if (!reserved.has(candidate)) return candidate;
+    if (!used.has(candidate.toLowerCase())) return candidate;
   }
   throw new Error('no free tun ingress proxy name');
 }
@@ -204,7 +212,7 @@ function resolveGroupInterval(input: RenderMihomoInput): number {
   return DEFAULT_MIHOMO_GROUP_INTERVAL_SEC;
 }
 /**
- * The one proxy group the gateway generates. `select` keeps `DIRECT` as a
+ * The main proxy group the gateway generates. `select` keeps `DIRECT` as a
  * manual escape hatch; the automatic modes must NOT — a direct route measures
  * ~0 ms, so `url-test` would pick it every cycle and silently bypass the
  * tunnel, and `fallback` would hand everything to it the moment a node failed.
@@ -236,6 +244,136 @@ function renderGroup(
   };
 }
 
+interface PreparedCustomGroup {
+  name: string;
+  type: MihomoGroupType;
+  use: string[];
+  proxies: string[];
+  /** Backtick-separated exact-name regexes for picked subscription nodes. */
+  filter: string;
+}
+
+/**
+ * One exact-name regex for a picked subscription node. mihomo splits a
+ * group's `filter` on backticks into separate regexes and matches them against
+ * each provider node name, so regex metacharacters are escaped and a backtick
+ * inside the name becomes `\x60` (the delimiter itself must never survive).
+ */
+function filterPatternForNode(name: string): string {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/`/g, '\\x60');
+  return `^${escaped}$`;
+}
+
+/**
+ * Defensive validation for custom groups on the render boundary (the config
+ * loader already enforces these rules). Members are intersected with what this
+ * render actually emits, so a stale reference can never make mihomo reject the
+ * whole document; an empty group is dropped for the same reason. `enabledProviders`
+ * carries only enabled subscriptions, so a disabled one stays a member in the
+ * stored config but contributes no provider to the generated document.
+ *
+ * mihomo cannot list provider nodes in `proxies`, so picked subscription nodes
+ * are expressed as `use` plus a group-level `filter` regex. One filter applies
+ * to every provider in `use`; a node name shared by two used providers is
+ * therefore matched in both (mihomo's single-filter design, documented in
+ * ADR-0022).
+ */
+function prepareCustomGroups(
+  input: RenderMihomoInput,
+  mainGroup: string,
+  enabledProviders: ReadonlySet<string>,
+  manualNames: readonly string[],
+): PreparedCustomGroup[] {
+  const manualByKey = new Map(manualNames.map((name) => [name.toLowerCase(), name]));
+  const reserved = new Set<string>([
+    mainGroup.toLowerCase(),
+    ...manualNames.map((name) => name.toLowerCase()),
+    ...[...enabledProviders].map((name) => name.toLowerCase()),
+    'proxy', 'direct', 'reject', 'reject-drop', 'pass', 'global', 'compatible',
+  ]);
+  const seen = new Set<string>();
+  const out: PreparedCustomGroup[] = [];
+  for (const raw of input.groups ?? []) {
+    if (out.length >= MIHOMO_GROUPS_MAX) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+    if (!CUSTOM_GROUP_NAME_RE.test(name)) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key) || reserved.has(key)) continue;
+    const type: MihomoGroupType = raw.type === 'url-test' || raw.type === 'fallback' ? raw.type : 'select';
+    const picks = new Map<string, string[]>();
+    const rawPicks = raw.subscriptionNodes;
+    if (rawPicks && typeof rawPicks === 'object' && !Array.isArray(rawPicks)) {
+      for (const [id, rawNames] of Object.entries(rawPicks)) {
+        if (!enabledProviders.has(id) || picks.has(id)) continue;
+        const names: string[] = [];
+        const seenNames = new Set<string>();
+        for (const item of Array.isArray(rawNames) ? rawNames : []) {
+          const nodeName = cleanSubscriptionNodeName(item);
+          if (!nodeName || seenNames.has(nodeName)) continue;
+          seenNames.add(nodeName);
+          names.push(nodeName);
+        }
+        if (names.length > 0) picks.set(id, names);
+      }
+    }
+    // `use` follows the generated provider order; filter patterns follow the
+    // picks so the member order is stable across reloads.
+    const use: string[] = [];
+    const filterParts: string[] = [];
+    for (const id of enabledProviders) {
+      const names = picks.get(id);
+      if (!names) continue;
+      use.push(id);
+      for (const nodeName of names) filterParts.push(filterPatternForNode(nodeName));
+    }
+    const filter = filterParts.join('`');
+    const proxies: string[] = [];
+    const seenProxies = new Set<string>();
+    for (const item of Array.isArray(raw.proxies) ? raw.proxies : []) {
+      if (typeof item !== 'string') continue;
+      if (type === 'select' && item.toUpperCase() === 'DIRECT') {
+        if (seenProxies.has('DIRECT')) continue;
+        seenProxies.add('DIRECT');
+        proxies.push('DIRECT');
+        continue;
+      }
+      const canonical = manualByKey.get(item.toLowerCase());
+      if (!canonical || seenProxies.has(canonical.toLowerCase())) continue;
+      seenProxies.add(canonical.toLowerCase());
+      proxies.push(canonical);
+    }
+    if (use.length === 0 && proxies.length === 0) continue;
+    seen.add(key);
+    out.push({ name, type, use, proxies, filter });
+  }
+  return out;
+}
+
+/** A custom group. Unlike the main `select` group it carries `DIRECT` only
+ *  when the operator put it in the member list; automatic groups never do. */
+function renderCustomGroup(input: RenderMihomoInput, custom: PreparedCustomGroup): Record<string, unknown> {
+  if (custom.type === 'select') {
+    return {
+      name: custom.name,
+      type: 'select',
+      ...(custom.use.length ? { use: custom.use } : {}),
+      ...(custom.filter ? { filter: custom.filter } : {}),
+      ...(custom.proxies.length ? { proxies: custom.proxies } : {}),
+    };
+  }
+  return {
+    name: custom.name,
+    type: custom.type,
+    ...(custom.use.length ? { use: custom.use } : {}),
+    ...(custom.filter ? { filter: custom.filter } : {}),
+    ...(custom.proxies.length ? { proxies: custom.proxies } : {}),
+    url: input.testUrl ?? DEFAULT_MIHOMO_TEST_URL,
+    interval: resolveGroupInterval(input),
+    ...(custom.type === 'url-test' ? { tolerance: input.groupTolerance ?? DEFAULT_MIHOMO_GROUP_TOLERANCE_MS } : {}),
+  };
+}
+
 /**
  * `TYPE,payload,target` rows, emitted BEFORE the catch-all so they can actually
  * win. `PROXY` is a symbolic target here and becomes the live group name, so
@@ -248,11 +386,18 @@ function renderGroup(
  * codes upper-case, geosite categories lower-case) whatever casing the operator
  * typed.
  */
-function renderCustomRules(input: RenderMihomoInput): string[] {
+function renderCustomRules(input: RenderMihomoInput, customGroupNames: readonly string[]): string[] {
   const group = input.group || DEFAULT_MIHOMO_GROUP;
+  const customByKey = new Map(customGroupNames.map((name) => [name.toLowerCase(), name]));
   const out: string[] = [];
   for (const rule of input.rules ?? []) {
-    const target = rule.target === 'PROXY' ? group : rule.target;
+    const rawTarget = typeof rule.target === 'string' ? rule.target.trim() : '';
+    const upper = rawTarget.toUpperCase();
+    const target = upper === 'PROXY'
+      ? group
+      : upper === 'DIRECT' || upper === 'REJECT'
+        ? upper
+        : customByKey.get(rawTarget.toLowerCase()) ?? group;
     const noResolve = rule.type === 'IP-CIDR' || rule.type === 'IP-CIDR6' ? ',no-resolve' : '';
     const payload = rule.type === 'GEOIP'
       ? rule.payload.toUpperCase()
@@ -353,6 +498,8 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
   const manual = input.manualNodes ?? [];
   const proxies = manual.map(renderManualProxy);
   const manualNames = manual.map((node) => node.name);
+  const customGroups = prepareCustomGroups(input, group, new Set(use), manualNames);
+  const customGroupNames = customGroups.map((custom) => custom.name);
   let tun: RenderedMihomoConfig['tun'];
   let tunFields: Record<string, unknown> = {};
   let tunRules: string[] = [];
@@ -394,6 +541,7 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
       group,
       ...manualNames,
       ...use,
+      ...customGroupNames,
     ]);
     const ingressProxyName = uniqueProxyName(ingressBase, reserved);
     reserved.add(ingressProxyName);
@@ -569,8 +717,8 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
       },
     }),
     ...(proxies.length ? { proxies } : {}),
-    'proxy-groups': [renderGroup(input, group, use, manualNames)],
-    rules: [...tunRules, ...renderCustomRules(input), `MATCH,${group}`],
+    'proxy-groups': [renderGroup(input, group, use, manualNames), ...customGroups.map((custom) => renderCustomGroup(input, custom))],
+    rules: [...tunRules, ...renderCustomRules(input, customGroupNames), `MATCH,${group}`],
   };
   if (use.length) doc['proxy-providers'] = providers;
   return { yaml: stringify(doc), group, providerNames: use, ...(tun ? { tun } : {}) };

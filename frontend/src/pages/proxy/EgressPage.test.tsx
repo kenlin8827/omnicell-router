@@ -18,6 +18,7 @@ vi.mock('../../lib/api', () => ({
     saveConfig: (...a: unknown[]) => saveConfig(...a),
     getMihomoStatus: vi.fn(async () => ({ running: false, installed: false, secretConfigured: true })),
     getMihomoSubscriptions: vi.fn(async () => ({ subscriptions: [], providers: [] })),
+    getMihomoSubscriptionNodes: vi.fn(async () => ({ status: 'ok', subscriptions: [] })),
     getMihomoProxies: vi.fn(async () => ({ groups: [], nodes: [], groupType: 'select', group: '' })),
     getMihomoRules: vi.fn(async () => []),
     getMihomoGeo: vi.fn(async () => ({ downloaded: false, files: [] })),

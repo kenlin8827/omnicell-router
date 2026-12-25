@@ -514,6 +514,20 @@ export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
  */
 export type MihomoGroupType = 'select' | 'url-test' | 'fallback';
 
+/** One operator-authored proxy group (ADR-0022 amendment 2026-12-25). */
+export interface MihomoProxyGroupConfig {
+  /** Unique group name, `[A-Za-z0-9_-]{1,64}`; rules target it by this name. */
+  name: string;
+  type: MihomoGroupType;
+  /** Manual-node names (and `DIRECT` for `select` groups) in this group. */
+  proxies?: string[];
+  /** Individual subscription node names picked into this group, keyed by
+   *  subscription provider id. Rendered as `use` + an exact-name `filter`;
+   *  a disabled subscription keeps its picks in config but contributes no
+   *  provider while disabled. */
+  subscriptionNodes?: Record<string, string[]>;
+}
+
 /** One mihomo proxy-provider subscription. `id` is the provider name. */
 export interface MihomoSubscription {
   /** Stable id, `[A-Za-z0-9_-]{1,64}` — also the mihomo provider name. */
@@ -647,9 +661,13 @@ export type MihomoRuleType =
   | 'PROCESS-NAME'
   | 'PROCESS-PATH';
 
-/** Where a custom rule sends the match. `PROXY` is rewritten to the configured
- *  group name at render time, so a renamed group cannot orphan the rules. */
-export type MihomoRuleTarget = 'PROXY' | 'DIRECT' | 'REJECT';
+/**
+ * Where a custom rule sends the match. `PROXY` is a symbolic alias for the
+ * main group (`selectedGroup`) and is resolved at render time, so renaming the
+ * main group cannot orphan the rules. `DIRECT` / `REJECT` are mihomo built-ins,
+ * and any other value names a configured custom proxy group (ADR-0022).
+ */
+export type MihomoRuleTarget = string;
 
 export interface MihomoCustomRule {
   type: MihomoRuleType;
@@ -714,12 +732,20 @@ export interface MihomoConfig {
   /** Selector group name in the generated config. Default `PROXY`. */
   selectedGroup?: string;
   /**
-   * How the group picks a node. Default `select` (the console's node picker).
+   * How the main group picks a node. Default `select` (the console's node picker).
    * `url-test`/`fallback` hand the choice to mihomo, so the console's picker is
    * disabled — and the generated group carries no `DIRECT` member, because a
    * 0 ms direct route would win every test and silently bypass the tunnel.
    */
   groupType?: MihomoGroupType;
+  /**
+   * Operator-authored proxy groups beyond the main group (`selectedGroup`).
+   * Each group draws members from enabled subscriptions (`use`) and/or manual
+   * nodes (`proxies`); groups do not nest. A `select` group may include
+   * `DIRECT`; automatic groups must not, because a 0 ms direct route would win
+   * every test and bypass the tunnel. Rules may target a custom group by name.
+   */
+  groups?: MihomoProxyGroupConfig[];
   /** Delay-test cadence in seconds for automatic groups (30..86400). Absent =
    *  the shipped 60 s; the interval is the failure-detection window. */
   groupInterval?: number;

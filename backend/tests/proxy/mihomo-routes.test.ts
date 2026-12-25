@@ -25,6 +25,7 @@ describe('mihomo admin routes', () => {
   let controller: http.Server;
   let port = 0;
   let selected = 'node-a';
+  const selectedByGroup: Record<string, string> = {};
   let liveMode = 'rule';
   let logLevel = 'warning';
   let dnsQueryUrl = '';
@@ -64,7 +65,9 @@ describe('mihomo admin routes', () => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({
             proxies: {
-              PROXY: { name: 'PROXY', type: 'Selector', now: selected, all: ['node-a', 'DIRECT'] },
+              PROXY: { name: 'PROXY', type: 'Selector', now: selectedByGroup.PROXY ?? selected, all: ['node-a', 'DIRECT'] },
+              // A custom group the console may browse and select in.
+              Asia: { name: 'Asia', type: 'Selector', now: selectedByGroup.Asia ?? 'node-b', all: ['node-b', 'node-c'] },
               // A second group whose members are NOT in PROXY's list: asking for
               // it must resolve type/delay from the snapshot, never from the
               // other group's rows (that mismatch rendered "Unknown").
@@ -78,6 +81,7 @@ describe('mihomo admin routes', () => {
               AUTO: { name: 'AUTO', type: 'URLTest', now: 'node-a', all: ['node-a', 'node-b'] },
               'node-a': { name: 'node-a', type: 'Vmess', history: [{ delay: 30 }] },
               'node-b': { name: 'node-b', type: 'Trojan', history: [{ delay: 88 }] },
+              'node-c': { name: 'node-c', type: 'Trojan', history: [{ delay: 42 }] },
               DIRECT: { name: 'DIRECT', type: 'Direct' },
               'manual-1': { name: 'manual-1', type: 'Vless', history: [{ delay: 12 }] },
               // Current mihomo renders its delay timeout as 504 + "Timeout".
@@ -86,8 +90,11 @@ describe('mihomo admin routes', () => {
           }));
           return;
         }
-        if (req.method === 'PUT' && url === '/proxies/PROXY') {
-          selected = JSON.parse(Buffer.concat(chunks).toString('utf8')).name;
+        if (req.method === 'PUT' && url.startsWith('/proxies/')) {
+          const group = decodeURIComponent(url.slice('/proxies/'.length));
+          const name = JSON.parse(Buffer.concat(chunks).toString('utf8')).name;
+          selectedByGroup[group] = name;
+          if (group === 'PROXY') selected = name;
           res.writeHead(204);
           res.end();
           return;
@@ -376,6 +383,49 @@ describe('mihomo admin routes', () => {
       download: 2048,
     });
     expect(typeof dash.at).toBe('number');
+  });
+
+  test('selecting a node in a custom group leaves the main MATCH group alone', async () => {
+    saveConfig({
+      proxy: {
+        mihomo: {
+          selectedGroup: 'PROXY',
+          subscriptions: [{ id: 'subB', name: 'Sub B', url: 'https://sub.example/b' }],
+          groups: [{ name: 'Asia', type: 'select', subscriptionNodes: { subB: ['node-b'] } }],
+          selectedNodes: {},
+        },
+      },
+    });
+    const select = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/proxies/select',
+      payload: { group: 'Asia', name: 'node-c' },
+    });
+    expect(select.statusCode).toBe(200);
+    expect(select.json()).toMatchObject({ status: 'ok', group: 'Asia', name: 'node-c' });
+    const saved = loadConfig().proxy?.mihomo;
+    expect(saved?.selectedGroup).toBe('PROXY');
+    expect(saved?.selectedNodes).toEqual({ Asia: 'node-c' });
+
+    const listed = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/proxies?group=Asia' });
+    expect(listed.statusCode).toBe(200);
+    const body = listed.json() as any;
+    expect(body.group).toBe('Asia');
+    expect(body.now).toBe('node-c');
+    expect(body.nodes.map((node: any) => node.name)).toEqual(['node-b', 'node-c']);
+    expect(body.nodes.find((node: any) => node.name === 'node-c').selected).toBe(true);
+
+    // A manual node may not shadow any generated group, custom ones included.
+    const conflict = await app.inject({
+      method: 'POST',
+      url: '/api/admin/proxy/mihomo/nodes',
+      payload: { name: 'asia', type: 'trojan', server: 't.example', port: 443, password: 'p' },
+    });
+    expect(conflict.statusCode).toBe(400);
+    expect(conflict.json().message).toContain('reserved');
+
+    // Restore the shared fixture for later tests.
+    saveConfig({ proxy: { mihomo: { groups: [], selectedNodes: {} } } });
   });
 
   test('a group batch test reports per-member delays or one stable timeout code', async () => {
@@ -760,6 +810,59 @@ describe('mihomo admin routes', () => {
     expect(removed.statusCode).toBe(200);
     expect(loadConfig().proxy?.mihomo?.manualNodes).toEqual([]);
     expect(loadConfig().proxy?.mihomo?.selectedNodes).toEqual({ OTHER: 'keep-me' });
+  });
+
+  test('renaming or deleting a manual node keeps group membership, remembered picks and subscription routes in step', async () => {
+    const previous = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            subscriptions: [
+              { id: 'sub-a', name: 'Alpha', url: 'https://sub.example/a', proxy: 'HK' },
+              { id: 'sub-b', name: 'Beta', url: 'https://sub.example/b', proxy: 'SS' },
+            ],
+            manualNodes: [
+              { id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+              { id: 'n2', name: 'SS', type: 'ss', server: 's.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' },
+            ],
+            groups: [{ name: 'Asia', type: 'select', proxies: ['HK', 'SS'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }],
+            selectedNodes: { PROXY: 'HK', Asia: 'SS' },
+          },
+        },
+      });
+      const renamed = await app.inject({
+        method: 'PUT',
+        url: '/api/admin/proxy/mihomo/nodes/n1',
+        payload: { name: 'HK-2', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+      });
+      expect(renamed.statusCode).toBe(200);
+      expect(renamed.json().node).toMatchObject({ id: 'n1', name: 'HK-2' });
+      expect(renamed.json().groups).toEqual([{ name: 'Asia', type: 'select', proxies: ['HK-2', 'SS'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }]);
+      expect(renamed.json().selectedNodes).toEqual({ PROXY: 'HK-2', Asia: 'SS' });
+      expect(renamed.json().subscriptions[0].proxy).toBe('HK-2');
+      expect(renamed.json().subscriptions[1].proxy).toBe('SS');
+      const saved = loadConfig().proxy?.mihomo;
+      expect(saved?.groups).toEqual([{ name: 'Asia', type: 'select', proxies: ['HK-2', 'SS'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }]);
+      expect(saved?.selectedNodes).toEqual({ PROXY: 'HK-2', Asia: 'SS' });
+      expect(saved?.subscriptions?.[0].proxy).toBe('HK-2');
+
+      // Deleting a member rewrites the same references (group membership,
+      // remembered picks and subscription download routes); the console adopts
+      // the returned lists so its draft cannot resurrect the removed name.
+      const removed = await app.inject({ method: 'DELETE', url: '/api/admin/proxy/mihomo/nodes/n2' });
+      expect(removed.statusCode).toBe(200);
+      expect(removed.json().groups).toEqual([{ name: 'Asia', type: 'select', proxies: ['HK-2'], subscriptionNodes: { 'sub-a': ['HK-sub', 'SG'] } }]);
+      expect(removed.json().selectedNodes).toEqual({ PROXY: 'HK-2' });
+      expect(removed.json().subscriptions).toHaveLength(2);
+      expect(removed.json().subscriptions[0].proxy).toBe('HK-2');
+      expect(removed.json().subscriptions[1].proxy).toBeUndefined();
+      const afterDelete = loadConfig().proxy?.mihomo;
+      expect(afterDelete?.subscriptions?.[0].proxy).toBe('HK-2');
+      expect(afterDelete?.subscriptions?.[1].proxy).toBeUndefined();
+    } finally {
+      if (previous) saveConfig({ proxy: previous });
+    }
   });
 
   test('a pasted YAML batch is stored canonically and is editable as YAML', async () => {
@@ -1202,6 +1305,58 @@ describe('mihomo admin routes', () => {
     });
     expect(failed.statusCode).toBe(502);
     expect(failed.json().code).toBe('import-failed');
+  });
+
+  test('subscription node catalogue reads cached provider nodes without fetching', async () => {
+    const previous = loadConfig().proxy;
+    try {
+      saveConfig({
+        proxy: {
+          mihomo: {
+            subscriptions: [
+              { id: 'sub-a', name: 'Alpha', url: 'https://127.0.0.1:9/a.yaml', enabled: true },
+              { id: 'sub-off', name: 'Off', url: 'https://127.0.0.1:9/off.yaml', enabled: false },
+              { id: 'sub-empty', name: 'Empty', url: 'https://127.0.0.1:9/empty.yaml', enabled: true },
+            ],
+          },
+        },
+      });
+      const providers = path.join(mihomoWorkDir(), 'providers');
+      await fs.mkdir(providers, { recursive: true });
+      await fs.writeFile(
+        path.join(providers, 'sub-a.yaml'),
+        [
+          'proxies:',
+          '  - { name: "HK [1]", type: trojan }',
+          '  - { name: US, type: ss }',
+          '  - { name: US, type: vmess }',
+          '  - { name: "", type: ss }',
+          '  - { type: ss }',
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(providers, 'sub-off.yaml'),
+        'proxies:\n  - { name: SG, type: trojan }\n',
+        'utf8',
+      );
+      const res = await app.inject({ method: 'GET', url: '/api/admin/proxy/mihomo/subscription-nodes' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as {
+        status: string;
+        subscriptions: Array<{ id: string; name: string; enabled: boolean; nodes: Array<{ name: string; type?: string }> }>;
+      };
+      expect(body.status).toBe('ok');
+      expect(body.subscriptions).toEqual([
+        { id: 'sub-a', name: 'Alpha', enabled: true, nodes: [{ name: 'HK [1]', type: 'trojan' }, { name: 'US', type: 'ss' }] },
+        { id: 'sub-off', name: 'Off', enabled: false, nodes: [{ name: 'SG', type: 'trojan' }] },
+        { id: 'sub-empty', name: 'Empty', enabled: true, nodes: [] },
+      ]);
+    } finally {
+      await fs.rm(path.join(mihomoWorkDir(), 'providers', 'sub-a.yaml'), { force: true });
+      await fs.rm(path.join(mihomoWorkDir(), 'providers', 'sub-off.yaml'), { force: true });
+      if (previous) saveConfig({ proxy: previous });
+    }
   });
 
   test('custom rules are persisted as one ordered list', async () => {

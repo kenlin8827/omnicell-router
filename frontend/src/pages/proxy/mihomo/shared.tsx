@@ -7,12 +7,12 @@ import { ICON_SIZE } from '../../../lib/icon-size';
 import { ProviderLogo } from '../../../components/ProviderLogo';
 import { logoPlateStyle } from '../../../lib/logo-plate';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoNodeSource, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
+import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoNodeSource, MihomoProxyGroupConfig, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
 import { delayColor } from '../../../lib/delay';
 import { useI18n } from '../../../i18n/I18nContext';
 
 export type ProxyMode = 'manual' | 'mihomo';
-export type Tab = 'dashboard' | 'general' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
+export type Tab = 'dashboard' | 'general' | 'groups' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
 
 export const MIHOMO_EGRESS_PATH = '/proxy/egress';
 
@@ -23,7 +23,7 @@ export const MIHOMO_EGRESS_PATH = '/proxy/egress';
 export const MIHOMO_SECTION_PATH = `${MIHOMO_EGRESS_PATH}/mihomo`;
 
 export const isMihomoTab = (value: string | undefined): value is Tab =>
-  value === 'dashboard' || value === 'general' || value === 'subscriptions'
+  value === 'dashboard' || value === 'general' || value === 'groups' || value === 'subscriptions'
   || value === 'nodes' || value === 'rules' || value === 'dns' || value === 'logs';
 
 export const mihomoTabPath = (tab: Tab): string => `${MIHOMO_SECTION_PATH}/${tab}`;
@@ -77,12 +77,6 @@ export const RULE_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'PROCESS-PATH', label: 'PROCESS-PATH' },
 ];
 
-export const RULE_TARGET_OPTIONS: { value: string; label: string }[] = [
-  { value: 'PROXY', label: 'PROXY' },
-  { value: 'DIRECT', label: 'DIRECT' },
-  { value: 'REJECT', label: 'REJECT' },
-];
-
 /** Payload syntax differs per type; an example beats an empty box. */
 export const RULE_PAYLOADS: Record<string, string> = {
   DOMAIN: 'example.com',
@@ -117,6 +111,7 @@ export interface ProxyShape {
     subscriptions?: MihomoSubscription[];
     selectedGroup?: string;
     selectedNodes?: Record<string, string>;
+    groups?: MihomoProxyGroupConfig[];
     routingMode?: MihomoRoutingMode;
     groupType?: MihomoGroupType;
     groupInterval?: number;
@@ -274,7 +269,7 @@ export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({
   );
 };
 
-/** Header of one `.sub-card` block on the general tab: icon + label, so every
+/** Header of one `.sub-card` block on a proxy core tab: icon + label, so every
  *  section reads at the same weight instead of the old flat run of fields. */
 export const sectionTitle: React.CSSProperties = {
   display: 'flex',

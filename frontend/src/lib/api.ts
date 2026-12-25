@@ -2698,7 +2698,8 @@ export type MihomoRuleType =
   | 'DST-PORT' | 'SRC-PORT'
   | 'PROCESS-NAME' | 'PROCESS-PATH';
 
-export type MihomoRuleTarget = 'PROXY' | 'DIRECT' | 'REJECT';
+/** `PROXY` is the main group alias; built-ins and custom group names are also valid. */
+export type MihomoRuleTarget = string;
 
 /** One operator-authored rule, rendered ahead of the final `MATCH` rule. */
 export interface MihomoCustomRule {
@@ -2987,6 +2988,32 @@ export interface MihomoDashboardSnapshot {
 
 /** How the running group picks a node: only `select` lets the console choose. */
 export type MihomoGroupType = 'select' | 'url-test' | 'fallback';
+
+/** One operator-authored proxy group beyond the main group. */
+export interface MihomoProxyGroupConfig {
+  name: string;
+  type: MihomoGroupType;
+  /** Manual-node names (and `DIRECT` for `select` groups). */
+  proxies?: string[];
+  /** Individual subscription node names picked into this group, keyed by
+   *  subscription id. Rendered as provider `use` plus an exact-name `filter`. */
+  subscriptionNodes?: Record<string, string[]>;
+}
+
+/** One provider node read from a subscription's cached document. */
+export interface MihomoSubscriptionNode {
+  name: string;
+  /** Protocol type declared by the subscription document, when present. */
+  type?: string;
+}
+
+/** One subscription's cached node catalogue row. */
+export interface MihomoSubscriptionNodes {
+  id: string;
+  name: string;
+  enabled: boolean;
+  nodes: MihomoSubscriptionNode[];
+}
 
 export interface MihomoProxyNode {
   name: string;
@@ -5836,6 +5863,14 @@ export const api = {
     return res.json();
   },
 
+  /** Cached node identities per subscription, used by the custom-group node
+   *  picker. Reads the core's provider cache; never fetches subscription URLs. */
+  async getMihomoSubscriptionNodes(): Promise<{ status: string; subscriptions: MihomoSubscriptionNodes[] }> {
+    const res = await fetch('/api/admin/proxy/mihomo/subscription-nodes');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  },
+
   async addMihomoSubscription(body: { name: string; url: string; interval?: number; proxy?: string; enabled?: boolean }): Promise<{ status: string; subscription?: MihomoSubscription; message?: string }> {
     const res = await fetch('/api/admin/proxy/mihomo/subscriptions', {
       method: 'POST',
@@ -5907,7 +5942,7 @@ export const api = {
     return json;
   },
 
-  async updateMihomoNode(id: string, body: Partial<MihomoManualNode> | { yaml: string }): Promise<{ status: string; node?: MihomoManualNode; nodes?: MihomoManualNode[]; message?: string }> {
+  async updateMihomoNode(id: string, body: Partial<MihomoManualNode> | { yaml: string }): Promise<{ status: string; node?: MihomoManualNode; nodes?: MihomoManualNode[]; groups?: MihomoProxyGroupConfig[]; selectedNodes?: Record<string, string>; subscriptions?: MihomoSubscription[]; message?: string }> {
     const res = await fetch(`/api/admin/proxy/mihomo/nodes/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -5918,12 +5953,11 @@ export const api = {
     return json;
   },
 
-  async deleteMihomoNode(id: string): Promise<void> {
+  async deleteMihomoNode(id: string): Promise<{ status?: string; groups?: MihomoProxyGroupConfig[]; selectedNodes?: Record<string, string>; subscriptions?: MihomoSubscription[] }> {
     const res = await fetch(`/api/admin/proxy/mihomo/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (!res.ok) {
-      const json = await res.json().catch(() => ({}));
-      throw mihomoError(json, res.status);
-    }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw mihomoError(json, res.status);
+    return json;
   },
 
   async testMihomoNode(body: { server: string; port: number } | { yaml: string }): Promise<{ status: string; reachable?: boolean; ms?: number; error?: string; message?: string }> {

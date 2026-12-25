@@ -9,14 +9,37 @@ import { isAbortError, canPauseTransfer, canRestartTransfer, cancelTransfer, get
 import { Save, Square } from 'lucide-react';
 import { ICON_SIZE } from '../../../lib/icon-size';
 import { InfoTip } from '../../../components/InfoTip';
-import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoDnsLogLine, type MihomoDnsQueryResult, type MihomoGeoRoute, type MihomoGeoReport, type MihomoGroupType, type MihomoIpPurityResult, type MihomoManualNode, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget } from '../../../lib/api';
-import { DEFAULT_DNS_TEST_DOMAIN, DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_DNS_LOG_RING_CAPACITY, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS, MIHOMO_LOG_RING_CAPACITY } from '../../../lib/defaults';
+import { api, OcApiError, type InstallMihomoResult, type MihomoCoreLogLine, type MihomoDnsLogLine, type MihomoDnsQueryResult, type MihomoGeoRoute, type MihomoGeoReport, type MihomoGroupType, type MihomoIpPurityResult, type MihomoManualNode, type MihomoNodeCatalog, type MihomoNodeSource, type MihomoProviderInfo, type MihomoProxyGroup, type MihomoProxyGroupConfig, type MihomoProxyNode, type MihomoRoutingMode, type MihomoStatus, type MihomoRuleRow, type MihomoSubscription, type MihomoSubscriptionNodes, type MihomoCustomRule, type MihomoRuleImportResult, type MihomoRuleTarget } from '../../../lib/api';
+import { DEFAULT_DNS_TEST_DOMAIN, DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_SUB_INTERVAL_SEC, DEFAULT_MIHOMO_TEST_URL, MIHOMO_DNS_LOG_RING_CAPACITY, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS, MIHOMO_GROUPS_MAX, MIHOMO_LOG_RING_CAPACITY } from '../../../lib/defaults';
 import { pruneReadings, delayRank, UNTESTED_DELAY, type DelayReading } from '../../../lib/delay';
 import { useI18n } from '../../../i18n/I18nContext';
 import { useToast } from '../../../components/ToastProvider';
 import { useConfirm } from '../../../components/ConfirmProvider';
 import { CORE_ERROR_KEYS, MANUAL_RULE_SOURCE, TEST_PRESETS_STORAGE_KEY, TEST_URL_PRESETS, mihomoTabPath, parseEgressRoute, loadVisibleTestPresetIds, nodeSourceKey, type ProbeRoute, type ProxyMode, type ProxyShape, type Tab, type UrlProbe } from './shared';
 import { emptyNodeDraft, nodeDraftValid, nodeIdentityValid, nodePayload, nodeToDraft, type NodeDraft } from './node-draft';
+
+const PROXY_GROUP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const PROXY_GROUP_RESERVED_NAMES = new Set([
+  'proxy', 'direct', 'reject', 'reject-drop', 'pass', 'global', 'compatible',
+]);
+
+/** Rules whose target named a custom group that just disappeared fall back to
+ *  the PROXY alias, matching the backend sanitizer (canonical group names are
+ *  compared case-insensitively). */
+function fallbackRulesForDroppedGroups(
+  rules: MihomoCustomRule[] | undefined,
+  dropped: ReadonlySet<string>,
+): MihomoCustomRule[] | undefined {
+  if (!rules || dropped.size === 0) return rules;
+  let changed = false;
+  const next = rules.map((rule) => {
+    const target = typeof rule.target === 'string' ? rule.target.trim().toLowerCase() : '';
+    if (!target || !dropped.has(target)) return rule;
+    changed = true;
+    return { ...rule, target: 'PROXY' };
+  });
+  return changed ? next : rules;
+}
 
 export function useMihomoPanelController(modeProp?: ProxyMode) {
   const { t, lang } = useI18n();
@@ -41,6 +64,9 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   const [status, setStatus] = useState<MihomoStatus | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [subs, setSubs] = useState<MihomoSubscription[]>([]);
+  /** Cached node identities per subscription for custom-group picking; read
+   *  when the Groups tab opens, empty until then. */
+  const [subscriptionNodes, setSubscriptionNodes] = useState<MihomoSubscriptionNodes[]>([]);
   const [providers, setProviders] = useState<MihomoProviderInfo[]>([]);
   const [groups, setGroups] = useState<MihomoProxyGroup[]>([]);
   const [nodes, setNodes] = useState<MihomoProxyNode[]>([]);
@@ -80,9 +106,10 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
    *  behavior; `direct` is the comparison baseline (no core required). */
   const [probeRoute, setProbeRoute] = useState<ProbeRoute>('tunnel');
   const [urlBatch, setUrlBatch] = useState<{ running: boolean; done: number; total: number }>({ running: false, done: 0, total: 0 });
-  /** Endpoint connectivity dialog, opened from the nodes header (or a retired
-   *  `/mihomo/test` link). Ad-hoc endpoint typed inside it is a probe target,
-   *  not a second copy of the config field: only the general page writes. */
+  /** Endpoint connectivity dialog, opened from the nodes header, the Groups
+   *  tab's probe-URL row, or a retired `/mihomo/test` link. An ad-hoc endpoint
+   *  typed inside it is a probe target, not a second copy of the config field:
+   *  only the Groups tab writes it. */
   const [endpointTestOpen, setEndpointTestOpen] = useState(() => route.kind === 'mihomo' && route.openTest === true);
   const retiredTestLink = route.kind === 'mihomo' && route.openTest === true;
   useEffect(() => {
@@ -117,6 +144,11 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     setSubs(list);
     setProviders(body.providers || []);
     return list;
+  }, []);
+
+  const refreshSubscriptionNodes = useCallback(async () => {
+    const body = await api.getMihomoSubscriptionNodes();
+    setSubscriptionNodes(body.subscriptions || []);
   }, []);
 
 
@@ -295,9 +327,19 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   /** Controller-backed actions need a live core; without one the API answers 409.
    * Keep the buttons clickable: explain and send the operator to the core card. */
   const coreReady = status?.running === true;
+  /** The configured MATCH group. The Nodes tab may browse a custom group, but
+   *  every other surface describes this main route. */
+  const mainGroup = (proxy?.mihomo?.selectedGroup ?? '').trim() || DEFAULT_MIHOMO_GROUP;
+
+  useEffect(() => {
+    if (tab === 'nodes' || group === mainGroup) return;
+    setGroup(mainGroup);
+    void refreshNodes(mainGroup).catch(() => {});
+  }, [tab, group, mainGroup, refreshNodes]);
 
   useEffect(() => {
     if (tab === 'subscriptions') void refreshSubs().catch(console.error);
+    if (tab === 'groups') void refreshSubscriptionNodes().catch(() => {});
     if (tab === 'nodes') {
       void refreshNodes().catch(toastFailure);
       void ensureNodeCatalog();
@@ -313,7 +355,7 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       }
     }
     if (tab === 'general') void refreshGeo();
-  }, [tab, coreReady, refreshSubs, refreshNodes, refreshRules, refreshGeo]);
+  }, [tab, coreReady, refreshSubs, refreshSubscriptionNodes, refreshNodes, refreshRules, refreshGeo]);
 
   // Two seconds is a diagnostic cadence, not a live tail: the core logs at
   // warning level, so there is rarely more than a line per event.
@@ -413,6 +455,19 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
 
   const mihomo = proxy?.mihomo ?? {};
   const mode: ProxyMode = modeProp ?? (proxy?.mode === 'mihomo' ? 'mihomo' : 'manual');
+
+  /** Validate a custom group name the same way the config sanitizer does, so a
+   *  save never silently drops a group the operator just typed. */
+  const proxyGroupNameError = useCallback((name: string, index = -1): 'invalid' | 'reserved' | null => {
+    const value = name.trim();
+    if (!value || !PROXY_GROUP_NAME_RE.test(value)) return 'invalid';
+    const key = value.toLowerCase();
+    if (PROXY_GROUP_RESERVED_NAMES.has(key) || key === mainGroup.toLowerCase()) return 'reserved';
+    if ((mihomo.subscriptions ?? []).some((sub) => sub.id.toLowerCase() === key)) return 'reserved';
+    if ((mihomo.manualNodes ?? []).some((node) => node.name.toLowerCase() === key)) return 'reserved';
+    if ((mihomo.groups ?? []).some((item, i) => i !== index && item.name.toLowerCase() === key)) return 'reserved';
+    return null;
+  }, [mainGroup, mihomo.groups, mihomo.manualNodes, mihomo.subscriptions]);
 
   // The header pill names the live node on EVERY scope, so the node list is
   // fetched once as soon as a core is running — not only when the nodes tab is
@@ -1182,7 +1237,62 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   const commitSubs = (next: MihomoSubscription[]) => {
     setSubs(next);
     if (!proxy) return;
-    const nextProxy: ProxyShape = { ...proxy, mihomo: { ...mihomo, subscriptions: next } };
+    // A deleted subscription loses its picked nodes in the stored config (the
+    // loader only accepts configured ids); mirror that in the draft so the
+    // Groups tab never keeps a node no save can retain. A disabled subscription
+    // stays configured and keeps its picked nodes.
+    const knownSubs = new Set(next.map((sub) => sub.id));
+    const currentGroups = mihomo.groups ?? [];
+    const droppedGroups = new Set<string>();
+    let groupsChanged = false;
+    const groups: MihomoProxyGroupConfig[] = [];
+    for (const group of currentGroups) {
+      const picks = group.subscriptionNodes;
+      if (!picks) {
+        groups.push(group);
+        continue;
+      }
+      const kept = Object.entries(picks).filter(([id]) => knownSubs.has(id));
+      if (kept.length === Object.keys(picks).length) {
+        groups.push(group);
+        continue;
+      }
+      groupsChanged = true;
+      const nextGroup: MihomoProxyGroupConfig = kept.length === 0
+        ? (() => {
+          const rest = { ...group };
+          delete rest.subscriptionNodes;
+          return rest;
+        })()
+        : { ...group, subscriptionNodes: Object.fromEntries(kept) };
+      // The backend sanitizer drops a memberless group; mirror it in the draft
+      // and move rules that targeted the group to the PROXY alias.
+      if ((nextGroup.proxies ?? []).length === 0 && Object.keys(nextGroup.subscriptionNodes ?? {}).length === 0) {
+        droppedGroups.add(group.name.toLowerCase());
+        continue;
+      }
+      groups.push(nextGroup);
+    }
+    const nextRules = fallbackRulesForDroppedGroups(mihomo.rules, droppedGroups);
+    let nextSelectedNodes = mihomo.selectedNodes;
+    if (droppedGroups.size > 0 && mihomo.selectedNodes) {
+      const keptEntries = Object.entries(mihomo.selectedNodes).filter(([name]) => !droppedGroups.has(name.toLowerCase()));
+      if (keptEntries.length !== Object.keys(mihomo.selectedNodes).length) {
+        nextSelectedNodes = Object.fromEntries(keptEntries);
+      }
+    }
+    const nextCustomRules = fallbackRulesForDroppedGroups(customRules, droppedGroups);
+    if (nextCustomRules && nextCustomRules !== customRules) setCustomRules(nextCustomRules);
+    const nextProxy: ProxyShape = {
+      ...proxy,
+      mihomo: {
+        ...mihomo,
+        subscriptions: next,
+        ...(groupsChanged ? { groups } : {}),
+        ...(nextRules !== mihomo.rules ? { rules: nextRules } : {}),
+        ...(nextSelectedNodes !== mihomo.selectedNodes ? { selectedNodes: nextSelectedNodes } : {}),
+      },
+    };
     setProxy(nextProxy);
     if (!dirty) {
       setSavedKey(mihomoKey(nextProxy));
@@ -1192,10 +1302,13 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   /** Persist the local manual-node list after a server write. Rebaseline the
    *  unsaved badge ONLY when the page was clean: unrelated unsaved edits must
    *  stay flagged, and the node write did not persist them. */
-  const commitManualNodes = (next: MihomoManualNode[], selectedNodes?: Record<string, string>) => {
+  const commitManualNodes = (
+    next: MihomoManualNode[],
+    patch?: Partial<NonNullable<ProxyShape['mihomo']>>,
+  ) => {
     const nextProxy: ProxyShape = {
       ...(proxy || {}),
-      mihomo: { ...mihomo, manualNodes: next, ...(selectedNodes ? { selectedNodes } : {}) },
+      mihomo: { ...mihomo, manualNodes: next, ...patch },
     };
     setProxy(nextProxy);
     if (!dirty) {
@@ -1221,9 +1334,10 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
         : rawNodeForm
           ? { name: nodeDialog.name.trim(), server: nodeDialog.server.trim(), port: Number(nodeDialog.port) }
           : nodePayload(nodeDialog);
-      const result = nodeDialog.id
+      const updateResult = nodeDialog.id
         ? await api.updateMihomoNode(nodeDialog.id, body)
-        : await api.addMihomoNode(body as Omit<MihomoManualNode, 'id'> | { yaml: string });
+        : null;
+      const result = updateResult ?? await api.addMihomoNode(body as Omit<MihomoManualNode, 'id'> | { yaml: string });
       // A paste may carry several mappings at once.
       const savedNodes = result.nodes ?? (result.node ? [result.node] : []);
       if (savedNodes.length > 0) {
@@ -1233,7 +1347,16 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
         for (const node of savedNodes) {
           if (!next.some(item => item.id === node.id)) next.push(node);
         }
-        commitManualNodes(next);
+        // A rename also rewrote group memberships, remembered picks and
+        // subscription download routes on the server; adopt them so a later
+        // general save cannot write the old name back. Only an update carries
+        // these fields.
+        const patch: Partial<NonNullable<ProxyShape['mihomo']>> = {};
+        if (updateResult?.groups) patch.groups = updateResult.groups;
+        if (updateResult?.selectedNodes) patch.selectedNodes = updateResult.selectedNodes;
+        if (updateResult?.subscriptions) patch.subscriptions = updateResult.subscriptions;
+        commitManualNodes(next, patch);
+        if (updateResult?.subscriptions) setSubs(updateResult.subscriptions);
       }
       setNodeDialog(null);
       setNodeFieldError(null);
@@ -1257,11 +1380,32 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     const ok = await confirm({ title: t('proxy.nodeDelete'), description: node.name, danger: true, confirmLabel: t('common.delete') });
     if (!ok) return;
     try {
-      await api.deleteMihomoNode(node.id);
-      const selectedNodes = Object.fromEntries(
-        Object.entries(mihomo.selectedNodes ?? {}).filter(([, name]) => name !== node.name),
+      const result = await api.deleteMihomoNode(node.id);
+      // Removing the last member of a custom group makes the backend drop it
+      // and point its rules at PROXY; adopt the same target in both drafts.
+      const droppedGroups = new Set<string>();
+      if (result.groups) {
+        const surviving = new Set(result.groups.map((group) => group.name.toLowerCase()));
+        for (const group of mihomo.groups ?? []) {
+          if (!surviving.has(group.name.toLowerCase())) droppedGroups.add(group.name.toLowerCase());
+        }
+      }
+      const nextRules = fallbackRulesForDroppedGroups(mihomo.rules, droppedGroups);
+      const nextCustomRules = fallbackRulesForDroppedGroups(customRules, droppedGroups);
+      if (nextCustomRules && nextCustomRules !== customRules) setCustomRules(nextCustomRules);
+      const selectedNodes = result.selectedNodes ?? Object.fromEntries(
+        Object.entries(mihomo.selectedNodes ?? {}).filter(([, name]) => name.toLowerCase() !== node.name.toLowerCase()),
       );
-      commitManualNodes((mihomo.manualNodes ?? []).filter(item => item.id !== node.id), selectedNodes);
+      commitManualNodes(
+        (mihomo.manualNodes ?? []).filter(item => item.id !== node.id),
+        {
+          selectedNodes,
+          ...(result.groups ? { groups: result.groups } : {}),
+          ...(result.subscriptions ? { subscriptions: result.subscriptions } : {}),
+          ...(nextRules !== mihomo.rules ? { rules: nextRules } : {}),
+        },
+      );
+      if (result.subscriptions) setSubs(result.subscriptions);
       await refreshNodes();
     } catch (err: any) {
       toastFailure(err);
@@ -1423,7 +1567,9 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       await api.selectMihomoProxy(group, name);
       setNodes(prev => prev.map(node => ({ ...node, selected: node.name === name })));
       const selectedNodes = { ...(mihomo.selectedNodes || {}), [group]: name };
-      const nextProxy: ProxyShape = { ...(proxy || {}), mihomo: { ...mihomo, selectedGroup: group, selectedNodes } };
+      // `selectedGroup` is the main MATCH group; selecting a node in a custom
+      // group must not move the catch-all route there.
+      const nextProxy: ProxyShape = { ...(proxy || {}), mihomo: { ...mihomo, selectedNodes } };
       setProxy(nextProxy);
       // The select route already wrote the file. Rebaseline only when the page
       // was clean; unrelated unsaved edits must keep the badge on.
@@ -1434,6 +1580,121 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       toastFailure(err);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const addProxyGroup = () => {
+    const current = mihomo.groups ?? [];
+    if (current.length >= MIHOMO_GROUPS_MAX) return;
+    const used = new Set([
+      mainGroup.toLowerCase(),
+      ...PROXY_GROUP_RESERVED_NAMES,
+      ...(mihomo.subscriptions ?? []).map((sub) => sub.id.toLowerCase()),
+      ...(mihomo.manualNodes ?? []).map((node) => node.name.toLowerCase()),
+      ...current.map((item) => item.name.toLowerCase()),
+    ]);
+    let i = 1;
+    while (used.has(`group-${i}`)) i += 1;
+    const next: MihomoProxyGroupConfig = { name: `GROUP-${i}`, type: 'select', proxies: ['DIRECT'] };
+    patchMihomo({ groups: [...current, next] });
+  };
+
+  /** Edit one custom group and keep every reference in step: renaming moves
+   *  the remembered pick, rewrites rule targets and subscription download
+   *  paths; switching to an automatic type drops `DIRECT` and any remembered
+   *  pin, matching the backend sanitizer. */
+  const updateProxyGroup = (index: number, patch: Partial<MihomoProxyGroupConfig>) => {
+    const current = (mihomo.groups ?? [])[index];
+    if (!current) return;
+    const oldName = current.name;
+    const nextName = patch.name !== undefined ? patch.name.trim() : oldName;
+    if (!nextName) return;
+    // Reject an invalid or duplicate rename instead of writing state the
+    // backend would later drop on save.
+    if (patch.name !== undefined && nextName !== oldName && proxyGroupNameError(nextName, index)) return;
+    const nextType = patch.type ?? current.type;
+    const nextProxies = nextType !== 'select' && !patch.proxies
+      ? (current.proxies ?? []).filter((item) => item.toUpperCase() !== 'DIRECT')
+      : (patch.proxies ?? current.proxies);
+    const nextGroups = (mihomo.groups ?? []).map((item, i) => (i === index
+      ? {
+        ...item,
+        ...patch,
+        name: nextName,
+        type: nextType,
+        ...(nextProxies !== undefined ? { proxies: nextProxies } : {}),
+      }
+      : item));
+    const renamed = nextName !== oldName;
+    const selectedNodes = { ...(mihomo.selectedNodes ?? {}) };
+    if (renamed && selectedNodes[oldName] !== undefined) {
+      selectedNodes[nextName] = selectedNodes[oldName];
+      delete selectedNodes[oldName];
+    }
+    if (nextType !== 'select') delete selectedNodes[nextName];
+    const nextRules = renamed
+      ? (mihomo.rules ?? []).map((rule) => (rule.target === oldName ? { ...rule, target: nextName } : rule))
+      : mihomo.rules;
+    let subsChanged = false;
+    const nextSubs = renamed
+      ? (mihomo.subscriptions ?? []).map((sub) => {
+        if (sub.proxy !== oldName) return sub;
+        subsChanged = true;
+        return { ...sub, proxy: nextName };
+      })
+      : (mihomo.subscriptions ?? []);
+    setProxy((prev) => (prev
+      ? {
+        ...prev,
+        mihomo: {
+          ...(prev.mihomo ?? {}),
+          groups: nextGroups,
+          selectedNodes,
+          ...(nextRules !== undefined ? { rules: nextRules } : {}),
+          ...(subsChanged ? { subscriptions: nextSubs } : {}),
+        },
+      }
+      : prev));
+    if (subsChanged) setSubs(nextSubs);
+    if (renamed && customRules.some((rule) => rule.target === oldName)) {
+      setCustomRules((prev) => prev.map((rule) => (rule.target === oldName ? { ...rule, target: nextName } : rule)));
+      setCustomRulesDirty(true);
+    }
+  };
+
+  /** Delete a custom group; rules that targeted it fall back to the main group
+   *  alias and subscription download paths stop naming it. */
+  const removeProxyGroup = (index: number) => {
+    const current = (mihomo.groups ?? [])[index];
+    if (!current) return;
+    const oldName = current.name;
+    const nextGroups = (mihomo.groups ?? []).filter((_, i) => i !== index);
+    const selectedNodes = { ...(mihomo.selectedNodes ?? {}) };
+    delete selectedNodes[oldName];
+    const nextRules = (mihomo.rules ?? []).map((rule) => (rule.target === oldName ? { ...rule, target: 'PROXY' } : rule));
+    let subsChanged = false;
+    const nextSubs = (mihomo.subscriptions ?? []).map((sub) => {
+      if (sub.proxy !== oldName) return sub;
+      subsChanged = true;
+      const { proxy: _proxy, ...rest } = sub;
+      return rest;
+    });
+    setProxy((prev) => (prev
+      ? {
+        ...prev,
+        mihomo: {
+          ...(prev.mihomo ?? {}),
+          groups: nextGroups,
+          selectedNodes,
+          rules: nextRules,
+          ...(subsChanged ? { subscriptions: nextSubs } : {}),
+        },
+      }
+      : prev));
+    if (subsChanged) setSubs(nextSubs);
+    if (customRules.some((rule) => rule.target === oldName)) {
+      setCustomRules((prev) => prev.map((rule) => (rule.target === oldName ? { ...rule, target: 'PROXY' } : rule)));
+      setCustomRulesDirty(true);
     }
   };
 
@@ -1644,6 +1905,12 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       { value: group, label: `${t('proxy.group')}: ${group}` },
     ];
     const seen = new Set(options.map(option => option.value));
+    for (const custom of mihomo.groups ?? []) {
+      const name = custom.name?.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      options.push({ value: name, label: `${t('proxy.group')}: ${name}` });
+    }
     for (const node of mihomo.manualNodes ?? []) {
       if (!node.name || seen.has(node.name)) continue;
       seen.add(node.name);
@@ -1655,7 +1922,32 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
       options.push({ value: node.name, label: node.name, meta: node.type });
     }
     return options;
-  }, [group, mihomo.manualNodes, nodes, t]);
+  }, [group, mihomo.groups, mihomo.manualNodes, nodes, t]);
+
+  /** Rule targets: built-ins plus every configured custom group. A historical
+   *  target whose group no longer exists stays listed so the editor never
+   *  silently changes a saved rule. */
+  const ruleTargetOptions = useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: 'PROXY', label: 'PROXY' },
+      { value: 'DIRECT', label: 'DIRECT' },
+      { value: 'REJECT', label: 'REJECT' },
+    ];
+    const seen = new Set(options.map(option => option.value));
+    for (const custom of mihomo.groups ?? []) {
+      const name = custom.name?.trim();
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      options.push({ value: name, label: name });
+    }
+    for (const rule of customRules) {
+      const target = rule.target?.trim();
+      if (!target || seen.has(target)) continue;
+      seen.add(target);
+      options.push({ value: target, label: target });
+    }
+    return options;
+  }, [mihomo.groups, customRules]);
 
   /** One label per origin that actually contributed a node. Built-ins are
    *  deliberately absent: filtering to DIRECT is a list of one and the source
@@ -1726,7 +2018,7 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
   );
 
   return {
-    t, proxy, loading, saving, tab, setTab, status, busy, setBusy, subs, setSubs, providers, groups, nodes, setNodes, rules, delayReadings, group, setGroup, query, setQuery, delaySort, setDelaySort, sourceFilter, setSourceFilter, typeFilter, setTypeFilter, groupType, setGroupType,
+    t, proxy, loading, saving, tab, setTab, status, busy, setBusy, subs, setSubs, subscriptionNodes, providers, groups, nodes, setNodes, rules, delayReadings, group, setGroup, query, setQuery, delaySort, setDelaySort, sourceFilter, setSourceFilter, typeFilter, setTypeFilter, groupType, setGroupType,
     newSub, setNewSub, editSub, setEditSub, nodeDialog, setNodeDialog, nodeCatalog, nodeFieldError, setNodeFieldError, nodeBusy, setNodeBusy, nodeTest, setNodeTest,
     probeRoute, setProbeRoute, urlBatch, customTestUrl, setCustomTestUrl, visiblePresetIds, presetManagerOpen, setPresetManagerOpen, presetDraftIds, setPresetDraftIds, routingPending,
     refreshStatus, refreshSubs, refreshNodes, rulesError, refreshRules, refreshGeo, coreLogs, dnsLogs, transfers, mihomoRun, coreRun, mihomoTransferActions,
@@ -1743,6 +2035,7 @@ export function useMihomoPanelController(modeProp?: ProxyMode) {
     editRule, addRule, removeRule, moveRule, saveCustomRules, customRulesValid, openPresets, applyPresets, syncGeo, toggleRuleSel, ruleSourceLabel, ruleSourceOptions, ruleRows, allRulesSelected, toggleAllRules,
     batchSetTarget, batchRemove, batchMove, runImport, importPreview, importVisible, toggleImportPick, commitImport,
     setAutoStart, runCore, installLabel, addSub, saveSubEdit, toggleSub, removeSub, commitSubs, commitManualNodes,
+    addProxyGroup, updateProxyGroup, removeProxyGroup, proxyGroupNameError, ruleTargetOptions,
     rawNodeForm, saveNode, removeNode, ensureNodeCatalog, openNodeDialog, addNode, editNode, patchNodeDraft, probeNodeDraft, probeUrl, probeOf, probeEveryUrl,
     refreshOne, refreshAll, selectNode, activeTestUrl, visiblePresets, openPresetManager, savePresetSelection, togglePresetDraft, nodeSubmittable, markReading, readingOf, testNode, testAll,
     providerById, currentNode, currentReading, currentRowRef, scrollToCurrent, setScrollToCurrent, jumpToCurrentNode, typeOptions, activeType, visibleNodes, subscriptionNameById, subProxyOptions, sourceOptions, sourceLabel, sortedNodes, saveBar,

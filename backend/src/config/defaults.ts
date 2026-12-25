@@ -310,6 +310,8 @@ export const DEFAULT_MIHOMO_GROUP_TOLERANCE_MS = 50;
 /** Upper bound for `proxy.mihomo.groupTolerance`: past a few seconds the
  *  tolerance stops describing jitter and starts describing an outage. */
 export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
+/** Upper bound on operator-authored proxy groups in `proxy.mihomo.groups`. */
+export const MIHOMO_GROUPS_MAX = 32;
 
 /**
  * URL mihomo fetches for group health checks and console delay tests. This is

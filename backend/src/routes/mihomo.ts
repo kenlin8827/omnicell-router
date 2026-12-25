@@ -18,7 +18,7 @@ import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-pr
 import { checkTunAvailability, clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
 import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
+import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoProxyGroupConfig, MihomoSubscription, ProxyConfig } from '../config/types.js';
 import {
   defaultMihomoBinaryPath,
   installMihomoBinary,
@@ -36,6 +36,7 @@ import { IpPurityError, queryIpPurity } from '../egress-proxy/ip-purity.js';
 import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
 import { MANUAL_NODE_FORM_KEYS, isGatewayTunRule, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
 import { fetchSubscriptionYaml, importRulesFromText, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
+import { parseSubscriptionProxyNodes } from '../egress-proxy/mihomo-subscription-nodes.js';
 import {
   getMihomoStatus,
   mihomoWorkDir,
@@ -190,15 +191,63 @@ function sanitizeNodeYamlDraft(draft: Record<string, unknown>, id: string): Miho
   return cleaned.mihomo?.manualNodes?.[0] ?? null;
 }
 
-/** Names the core owns, or the group the operator is routing through. */
-function nodeNameConflict(name: string, group: string, others: MihomoManualNode[]): string | null {
-  if (name.toUpperCase() === group.toUpperCase() || ['DIRECT', 'REJECT', 'PASS', 'GLOBAL'].includes(name.toUpperCase())) {
+/** Every group name mihomo will expose in the generated config. */
+function mihomoGroupNames(proxy: ProxyConfig): string[] {
+  return [
+    proxy.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP,
+    ...(proxy.mihomo?.groups ?? []).map((group) => group.name),
+  ];
+}
+
+/** Names the core owns, or any generated group a proxy must not shadow. */
+function nodeNameConflict(name: string, groups: readonly string[], others: MihomoManualNode[]): string | null {
+  const upper = name.toUpperCase();
+  if (['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'GLOBAL', 'COMPATIBLE'].includes(upper)
+    || groups.some((group) => group.toUpperCase() === upper)) {
     return `node name "${name}" is reserved`;
   }
   if (others.some((node) => node.name.toLowerCase() === name.toLowerCase())) {
     return `node name "${name}" already exists`;
   }
   return null;
+}
+
+/**
+ * Every stored reference to a manual node is its display name: custom-group
+ * membership (`groups[].proxies`), the remembered per-group pick
+ * (`selectedNodes` values) and a subscription's download route
+ * (`subscriptions[].proxy`). Renaming the node without rewriting them would
+ * make the next sanitize pass drop the membership and leave the other two
+ * names dangling, so the rename write carries the rewritten references in the
+ * same save. Matching is case-insensitive because mihomo names collide that
+ * way and the loader resolves stored references the same way.
+ */
+function renameManualNodeRefs(proxy: ProxyConfig, oldName: string, newName: string): {
+  groups: MihomoProxyGroupConfig[];
+  selectedNodes: Record<string, string>;
+  subscriptions: MihomoSubscription[];
+} {
+  const oldKey = oldName.toLowerCase();
+  const groups = (proxy.mihomo?.groups ?? []).map((group) => {
+    if (!group.proxies?.some((item) => item.toLowerCase() === oldKey)) return group;
+    const seen = new Set<string>();
+    const proxies: string[] = [];
+    for (const item of group.proxies) {
+      const next = item.toLowerCase() === oldKey ? newName : item;
+      const key = next.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      proxies.push(next);
+    }
+    return { ...group, proxies };
+  });
+  const selectedNodes = Object.fromEntries(
+    Object.entries(proxy.mihomo?.selectedNodes ?? {}).map(([group, name]) => [group, name.toLowerCase() === oldKey ? newName : name]),
+  );
+  const subscriptions = (proxy.mihomo?.subscriptions ?? []).map((sub) => (
+    typeof sub.proxy === 'string' && sub.proxy.toLowerCase() === oldKey ? { ...sub, proxy: newName } : sub
+  ));
+  return { groups, selectedNodes, subscriptions };
 }
 
 function manualNodeFailure() {
@@ -775,6 +824,26 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     };
   });
 
+  /** Node catalogue for custom-group membership: reads the core's cached
+   *  provider document per subscription, so it never fetches a token-bearing
+   *  URL on this read path. A subscription with no cache yet answers an empty
+   *  node list instead of failing the whole catalogue. */
+  app.get('/api/admin/proxy/mihomo/subscription-nodes', async () => {
+    const proxy = currentProxy();
+    const subscriptions = proxy.mihomo?.subscriptions ?? [];
+    const workDir = mihomoWorkDir();
+    const lists = await Promise.all(subscriptions.map(async (sub) => {
+      const text = await readCachedProviderYaml(workDir, sub.id);
+      return {
+        id: sub.id,
+        name: sub.name,
+        enabled: sub.enabled !== false,
+        nodes: text ? parseSubscriptionProxyNodes(text) : [],
+      };
+    }));
+    return { status: 'ok', subscriptions: lists };
+  });
+
   app.get('/api/admin/proxy/mihomo/subscriptions', async () => {
     const proxy = currentProxy();
     const subscriptions = proxy.mihomo?.subscriptions ?? [];
@@ -950,7 +1019,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   app.post('/api/admin/proxy/mihomo/nodes', async (req, reply) => {
     const proxy = currentProxy();
     const list = proxy.mihomo?.manualNodes ?? [];
-    const group = proxy.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
+    const groups = mihomoGroupNames(proxy);
     const body = (req.body ?? {}) as Record<string, unknown>;
     const additions: MihomoManualNode[] = [];
     if (typeof body.yaml === 'string' && body.yaml.trim()) {
@@ -970,7 +1039,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
           const label = typeof draft.name === 'string' && draft.name.trim() ? ` "${draft.name.trim()}"` : '';
           return reply.status(400).send({ status: 'error', message: `invalid proxy mapping${label}: name, type, server and port are required` });
         }
-        const conflict = nodeNameConflict(node.name, group, [...list, ...additions]);
+        const conflict = nodeNameConflict(node.name, groups, [...list, ...additions]);
         if (conflict) return reply.status(400).send({ status: 'error', message: conflict });
         additions.push(node);
       }
@@ -982,7 +1051,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
         });
       }
       const node = typed.node;
-      const conflict = nodeNameConflict(node.name, group, list);
+      const conflict = nodeNameConflict(node.name, groups, list);
       if (conflict) return reply.status(400).send({ status: 'error', message: conflict });
       additions.push(node);
     }
@@ -1062,18 +1131,37 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     if (!node) {
       return reply.status(400).send({ status: 'error', message: 'invalid YAML: expected exactly one complete proxy mapping' });
     }
-    const group = proxy.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
-    const conflict = nodeNameConflict(node.name, group, list.filter((item) => item.id !== id));
+    const groups = mihomoGroupNames(proxy);
+    const conflict = nodeNameConflict(node.name, groups, list.filter((item) => item.id !== id));
     if (conflict) return reply.status(400).send({ status: 'error', message: conflict });
+    const renamed = node.name !== existing.name;
+    const refs = renamed ? renameManualNodeRefs(proxy, existing.name, node.name) : null;
     const merged = mergeProxyConfig(proxy, {
-      mihomo: { manualNodes: list.map((item) => (item.id === id ? node : item)) },
+      mihomo: {
+        manualNodes: list.map((item) => (item.id === id ? node : item)),
+        ...(refs ?? {}),
+      },
     });
     const saved = merged.mihomo?.manualNodes?.find((item) => item.id === id);
     if (!saved) return reply.status(400).send({ status: 'error', message: manualNodeFailure() });
     const result = persistProxy(merged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
     const sidecar = await reconcileMihomoSidecar();
-    return { status: 'ok', node: saved, nodes: [saved], sidecar: opBody(sidecar) };
+    return {
+      status: 'ok',
+      node: saved,
+      nodes: [saved],
+      // The rename rewrote references the console also holds in its draft; it
+      // adopts these so a later general save cannot write the old name back.
+      ...(refs
+        ? {
+          groups: merged.mihomo?.groups ?? [],
+          selectedNodes: merged.mihomo?.selectedNodes ?? {},
+          subscriptions: merged.mihomo?.subscriptions ?? [],
+        }
+        : {}),
+      sidecar: opBody(sidecar),
+    };
   });
 
   app.delete('/api/admin/proxy/mihomo/nodes/:id', async (req, reply) => {
@@ -1086,16 +1174,37 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     }
     // A selection that points at the deleted row would be replayed on every
     // boot as a name the core cannot resolve; drop it in the same write.
+    const removedKey = removed.name.toLowerCase();
     const selectedNodes = Object.fromEntries(
-      Object.entries(proxy.mihomo?.selectedNodes ?? {}).filter(([, name]) => name !== removed.name),
+      Object.entries(proxy.mihomo?.selectedNodes ?? {}).filter(([, name]) => name.toLowerCase() !== removedKey),
     );
+    // A subscription download route that named this node is the same dangling
+    // reference as a remembered pick: clear `proxy` so it follows the rule set
+    // instead of handing the core a name the generated config no longer has.
+    let subscriptionsChanged = false;
+    const nextSubscriptions = (proxy.mihomo?.subscriptions ?? []).map((sub) => {
+      if (typeof sub.proxy !== 'string' || sub.proxy.toLowerCase() !== removedKey) return sub;
+      subscriptionsChanged = true;
+      const { proxy: _proxy, ...rest } = sub;
+      return rest;
+    });
     const merged = mergeProxyConfig(proxy, {
-      mihomo: { manualNodes: list.filter((item) => item.id !== id), selectedNodes },
+      mihomo: {
+        manualNodes: list.filter((item) => item.id !== id),
+        selectedNodes,
+        ...(subscriptionsChanged ? { subscriptions: nextSubscriptions } : {}),
+      },
     });
     const result = persistProxy(merged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
     const sidecar = await reconcileMihomoSidecar();
-    return { status: 'ok', sidecar: opBody(sidecar) };
+    return {
+      status: 'ok',
+      groups: merged.mihomo?.groups ?? [],
+      selectedNodes: merged.mihomo?.selectedNodes ?? {},
+      ...(subscriptionsChanged ? { subscriptions: merged.mihomo?.subscriptions ?? [] } : {}),
+      sidecar: opBody(sidecar),
+    };
   });
 
 
@@ -1206,7 +1315,9 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       return reply.status(502).send(controllerFailure(err));
     }
     const selectedNodes = { ...(proxy.mihomo?.selectedNodes ?? {}), [group]: name };
-    const merged = mergeProxyConfig(proxy, { mihomo: { selectedGroup: group, selectedNodes } });
+    // `selectedGroup` names the main MATCH group only. Picking a node in a
+    // custom group must not silently move the catch-all route there.
+    const merged = mergeProxyConfig(proxy, { mihomo: { selectedNodes } });
     const result = persistProxy(merged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
     return { status: 'ok', group, name };
