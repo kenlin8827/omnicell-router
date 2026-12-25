@@ -41,6 +41,7 @@ Non-text parts inside `tool_result` are NOT hard requirements because text-only 
 - Pool selection, leader picks, SWRR cursor fingerprinting, `findCapableModelsAcrossTiers`, and session-pin eviction use `effectiveCaps` (`turnCaps ∪ priorEpochCaps`, scoped to stateful non-combo, non-explicitModel pool turns); `executeCandidatePool` enforces `turnCaps` (the current request's own hard requirements) so a prior-epoch media latch never deadlocks a pure-text follow-up turn when media is absent or vision models go away.
 - Preserved across same-epoch health/config evictions and tier upgrades so a multimodal session never regresses onto a text-only model while media remains in history.
 - **Reset on client compaction / new content epoch (`isCapabilityEpochReset === true`)** symmetrically across `smart`, global `cost`/`quality`, and `forceTier` stateful pool sessions, allowing a post-compaction text-only conversation to drop back onto cheaper text-only models.
+- A reset commits its capability latch and epoch prefix only after the turn succeeds; a failed compaction remains eligible for reset on retry. A completed reset advances a session revision so a concurrently running turn from the previous epoch cannot restore stale capability requirements after it finishes.
 
 ### 4. Mid-Conversation Compatibility (`@ocr-switch`)
 

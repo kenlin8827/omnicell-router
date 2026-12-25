@@ -418,6 +418,37 @@ describe('trim mode (mechanical compression, ADR-0039 §8)', () => {
     expect(file).toContain('[truncated, 1500 chars total]');
     expect(file).toContain('"text":"done"');
   });
+
+  it('trim mode is the one mode that may carry media the target cannot replay', async () => {
+    const store = newStore();
+    store.recordTurn({
+      sessionId: 'sess_video',
+      turnIndex: 1,
+      requestId: 'rk',
+      ts: 1000,
+      servedModel: 'p/m',
+      request: snapshotRequestViewOf({
+        model: 'auto',
+        stream: false,
+        input: [
+          { type: 'message', role: 'user', content: [
+            { type: 'text', text: 'watch this' },
+            { type: 'video', source: { kind: 'base64', mediaType: 'video/mp4', data: Buffer.from('clip').toString('base64') } },
+          ] },
+        ],
+      }),
+      response: { status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'ok' }] }] },
+    });
+    await store.flush();
+
+    // fork / compact stay fail-visible: the target cannot replay the payload.
+    await expect(migrateSession(store, { sessionId: 'sess_video', target: 'pi', workingDir: sandbox }))
+      .rejects.toThrow(/cannot replay all media/);
+    // trim exists to drop media, so refusing it would leave no way to migrate.
+    const out = await migrateSession(store, { sessionId: 'sess_video', target: 'pi', workingDir: sandbox, mode: 'trim' });
+    expect(out.mode).toBe('trim');
+    expect(fs.readFileSync(out.location, 'utf8')).toContain('watch this');
+  });
 });
 
 describe('compact mode (model-driven compaction, ADR-0039 §8)', () => {

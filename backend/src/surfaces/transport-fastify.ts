@@ -141,6 +141,7 @@ export function createFastifyTransport(
 
     access: {
       kind: 'key',
+      keyId: keyConfig?.id,
       keyName: keyConfig?.name ?? '',
       policy: getModelAccessPolicy(keyConfig),
       enforce: (requestedModel: string) => guard(req, reply, requestedModel),

@@ -704,12 +704,40 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
       ],
     };
 
-    const resolve = resolveIR(sessionManager, turn2, { keyId: 'app-1' });
+    const resolve = resolveIR(sessionManager, turn2);
     assert.strictEqual(resolve.sessionId, sid, 'Tool-call byte drift must NOT split the session');
     assert.ok(
       resolve.lookupType === 'prefix_chain' || resolve.lookupType === 'tail_anchor',
       `Expected an anchor rejoin, got ${resolve.lookupType}`
     );
+  });
+
+  it('lets an unattributable (pre-scoping) anchor answer any principal, and never crosses an owned one', () => {
+    const messages: ChatCompletionRequest['messages'] = [
+      { role: 'user', content: 'legacy opening' }, { role: 'assistant', content: 'step' },
+      { role: 'user', content: 'legacy history' },
+    ];
+    // Registered with NO principal: the anchor key and the session it names are
+    // both unscoped — exactly what a snapshot written before per-key scoping
+    // holds, and what an unauthenticated transport still writes.
+    sessionManager.registerCompletedTurn(
+      'legacy-session', SessionManager.serializeInput(inputOf(messages)), outputOf('done'));
+    const resolved = resolveIR(sessionManager, { model: 'auto', messages: [
+      ...messages, { role: 'assistant', content: 'done' }, { role: 'user', content: 'next' },
+    ] }, { keyId: 'app-1' });
+    assert.strictEqual(resolved.sessionId, 'legacy-session', 'an upgrade must not split an existing conversation');
+
+    // An anchor that names a principal answers only that principal.
+    const owned: ChatCompletionRequest['messages'] = [
+      { role: 'user', content: 'owned opening' }, { role: 'assistant', content: 'step' },
+      { role: 'user', content: 'owned history' },
+    ];
+    sessionManager.registerCompletedTurn(
+      'owned-session', SessionManager.serializeInput(inputOf(owned)), outputOf('done'), 'app-1');
+    const foreign = resolveIR(sessionManager, { model: 'auto', messages: [
+      ...owned, { role: 'assistant', content: 'done' }, { role: 'user', content: 'next' },
+    ] }, { keyId: 'app-2' });
+    assert.notStrictEqual(foreign.sessionId, 'owned-session', 'an owned anchor must never answer another principal');
   });
 
   it('conversation key survives a gateway restart when persisted (disk snapshot reload)', () => {
@@ -801,6 +829,36 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
       const after = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.deepStrictEqual(after.bypassTurns, {}, 'no bypass counters survive the clear');
       assert.deepStrictEqual(after.turnCounters, {}, 'no turn counters survive the clear');
+    } finally {
+      rmrf(dir);
+    }
+  });
+
+  it('isolates identical prefix and tail anchors across applications and restart', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-key-anchors-'));
+    try {
+      const file = path.join(dir, 'anchors.json');
+      const manager = new SessionManager({ enabled: true, strategy: 'monotonic' }, file);
+      const messages: ChatCompletionRequest['messages'] = [
+        { role: 'user', content: 'opening' }, { role: 'assistant', content: 'step' },
+        { role: 'user', content: 'same history' },
+      ];
+      for (const key of ['a', 'b']) {
+        manager.registerCompletedTurn('session-' + key, SessionManager.serializeInput(inputOf(messages)), outputOf('done'), key);
+      }
+      manager.flushPersist();
+      for (const m of [manager, new SessionManager({ enabled: true, strategy: 'monotonic' }, file)]) {
+        for (const keyId of ['a', 'b', 'c']) {
+          for (const offset of [0, 1]) {
+            const resolved = resolveIR(m, { model: 'auto', messages: [
+              ...messages.slice(offset), { role: 'assistant', content: 'done' }, { role: 'user', content: 'next' },
+            ] }, { keyId });
+            assert.strictEqual(resolved.keyId, keyId);
+            if (keyId !== 'c') assert.strictEqual(resolved.sessionId, 'session-' + keyId);
+            else assert.ok(!['session-a', 'session-b'].includes(resolved.sessionId));
+          }
+        }
+      }
     } finally {
       rmrf(dir);
     }
@@ -913,12 +971,15 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     };
 
     const a = sessionManager.applyRatchet(id, decision, mockModelFinder, { keyId: 'key-A' });
+    assert.equal(sessionManager.getSession(id, 'key-B'), undefined);
+    assert.equal(sessionManager.getSession(id), undefined);
     const b = sessionManager.applyRatchet(id, decision, mockModelFinder, { keyId: 'key-B' });
     assert.strictEqual(a.session.keyId, 'key-A');
     assert.strictEqual(b.session.keyId, 'key-B');
     assert.notStrictEqual(a.session, b.session, 'two key scopes never share session state');
     assert.strictEqual(sessionManager.getSession(id, 'key-A')?.keyId, 'key-A');
     assert.strictEqual(sessionManager.getSession(id, 'key-B')?.keyId, 'key-B');
+    assert.equal(sessionManager.adminSession(id), undefined);
   });
 
   it('never adopts a request-scoped utility id back as a conversation', () => {
@@ -1679,7 +1740,9 @@ describe('Content-epoch prefix tracking & monotonic ratchet reset', () => {
     });
     assert.strictEqual(sameModelReset.ratchetReset, false);
     assert.strictEqual(sameModelReset.finalDecision.reasonCode, 'judge.system_one');
-    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), false, 'new epoch prefix was recorded');
+    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), true, 'an uncompleted turn does not record the new epoch');
+    mgr.registerCompletedTurn(sid, SessionManager.serializeInput(t2), [], undefined, SessionManager.epochPrefixDigest(t2Epoch));
+    assert.strictEqual(mgr.isContentEpochNew(sid, t2Epoch), false, 'the completed turn records the new epoch');
 
     // Equal tier + rotated model (e.g. round_robin picks a new model) -> emits session.ratchet_reset with model change
     const t3 = inputOf([{ role: 'user', content: 'Topic 3' }]);

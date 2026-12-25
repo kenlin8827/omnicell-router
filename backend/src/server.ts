@@ -34,7 +34,9 @@ import { createFastifyTransport } from './surfaces/transport-fastify.js';
 import { applyInboundLiveness } from './utils/server-liveness.js';
 import { clientFamiliesOf, type ClientFingerprint } from './utils/client-families.js';
 import { dispatchSurface } from './surfaces/dispatch.js';
-import { ensureResponsesStoreConfigured, flushResponsesRecoveryLog, purgeResponseChainForSession } from './surfaces/responses.js';
+import { ensureResponsesStoreConfigured, flushResponsesRecoveryLog, hasOtherResponseChainOwner, hasResponseChainForAnyOwner, purgeResponseChainForSessionOwner, responseChainOwners } from './surfaces/responses.js';
+import { inspectSessionArchivesDetailed, snapshotOwnerHash } from './session/archive-ownership.js';
+import { MEDIA_HASH_RE } from './ir/media.js';
 import fastify, { FastifyInstance, LogController } from 'fastify';
 import cors from '@fastify/cors';
 import { RouterConfig, ProviderConfig } from './config/types.js';
@@ -118,8 +120,15 @@ function sessionForest(orchestrator: PipelineOrchestrator) {
   const ambiguous = new Set<string>();
   const blocked = new Set<string>();
   const observe = (id: string, key = '', parent?: string) => {
-    if (owners.has(id) && owners.get(id) !== key) ambiguous.add(id);
-    owners.set(id, key);
+    // Ownership is evidence, never a requirement: an unattributed record
+    // (`''`/`undefined`) never conflicts with a named principal.
+    if (key) {
+      const existing = owners.get(id);
+      if (existing && existing !== key) ambiguous.add(id);
+      else owners.set(id, key);
+    } else if (!owners.has(id)) {
+      owners.set(id, '');
+    }
     if (!parent || parent === id) return;
     if (parents.has(id) && parents.get(id) !== parent) {
       blocked.add(parents.get(id)!);
@@ -135,7 +144,9 @@ function sessionForest(orchestrator: PipelineOrchestrator) {
   }
   const children = new Map<string, string[]>();
   for (const [id, parent] of parents) {
-    if (ambiguous.has(parent) || ambiguous.has(id) || (owners.has(parent) && owners.get(parent) !== owners.get(id))) {
+    const pOwner = owners.get(parent) ?? '';
+    const cOwner = owners.get(id) ?? '';
+    if (ambiguous.has(parent) || ambiguous.has(id) || (pOwner && cOwner && pOwner !== cOwner)) {
       if (ambiguous.has(id)) blocked.add(parent);
       parents.delete(id);
       continue;
@@ -161,7 +172,98 @@ function deletionPlan(orchestrator: PipelineOrchestrator, id: string) {
   const revision = createHash('sha256').update(JSON.stringify([id, ids.map(i => [i, forest.owners.get(i), forest.parents.get(i)])])).digest('hex');
   const parent = forest.parents.get(id);
   const cycle = parent !== undefined && ids.includes(parent);
-  return { ids, revision, conflict: cycle || ids.some(i => forest.ambiguous.has(i) || forest.blocked.has(i)) };
+  const keyId = forest.owners.get(id) ?? '';
+  return { ids, revision, keyId, conflict: cycle || ids.some(i => forest.ambiguous.has(i) || forest.blocked.has(i)) };
+}
+
+/**
+ * Check cold state too. A session can outlive both the live map and trace ring.
+ *
+ * Every cold check FAILS CLOSED: an unreadable archive, a closed database or a
+ * store that throws answers "conflict", never "go ahead" — the console then
+ * shows the session as not deletable instead of an admin route 500ing or, worse,
+ * deleting another principal's rows.
+ */
+async function checkDeletion(orchestrator: PipelineOrchestrator, id: string) {
+  const plan = deletionPlan(orchestrator, id);
+  if (plan.conflict) return plan;
+  try {
+    const snapshots = orchestrator.getSnapshotStore();
+    const recorder = orchestrator.getCaptureRecorder();
+    const tracker = orchestrator.getTraceTracker();
+    const nativeChains = orchestrator.getNativeChainStore();
+    await snapshots.flush();
+    const inspections = [];
+    for (const sessionId of plan.ids) {
+      inspections.push(await inspectSessionArchivesDetailed(
+        sessionId, plan.keyId, snapshots.transcriptFile(sessionId),
+        () => recorder.archiveFilesFor(sessionId),
+      ));
+    }
+    // When live memory had no owner (cold, evicted, or chain-only session),
+    // infer whether all live/cold stores agree on at most ONE named principal.
+    if (!plan.keyId) {
+      const named = new Set<string>();
+      const liveSessions = orchestrator.getSessionManager()?.getAllSessions() ?? [];
+      for (const s of liveSessions) {
+        if (s.keyId && plan.ids.includes(s.id)) named.add(s.keyId);
+      }
+      for (const ins of inspections) for (const owner of ins.captureOwners) named.add(owner);
+      for (const sessionId of plan.ids) {
+        for (const owner of tracker.distinctOwners(sessionId)) named.add(owner);
+        for (const owner of responseChainOwners(sessionId)) named.add(owner);
+      }
+      if (named.size > 1) {
+        plan.conflict = true;
+        return plan;
+      }
+      if (named.size === 1) {
+        plan.keyId = [...named][0];
+      }
+    }
+    // Reconcile snapshot ownerHashes against the effective keyId (or ensure at
+    // most one distinct non-unattributed hash when no named key exists).
+    const snapshotHashes = new Set<string>();
+    const expectedHash = plan.keyId ? snapshotOwnerHash(plan.keyId) : '';
+    for (const ins of inspections) {
+      if (!ins.valid) {
+        plan.conflict = true;
+        return plan;
+      }
+      for (const h of ins.snapshotOwnerHashes) {
+        if (expectedHash && h !== expectedHash) {
+          plan.conflict = true;
+          return plan;
+        }
+        snapshotHashes.add(h);
+      }
+    }
+    if (!expectedHash && snapshotHashes.size > 1) {
+      plan.conflict = true;
+      return plan;
+    }
+    const current = deletionPlan(orchestrator, id);
+    let hasConflict: boolean;
+    if (plan.keyId) {
+      hasConflict = plan.ids.some(sessionId =>
+        orchestrator.getSessionManager()?.hasOtherOwner(sessionId, plan.keyId) ||
+        tracker.hasOtherOwner(sessionId, plan.keyId) ||
+        nativeChains.hasOtherOwner(sessionId, plan.keyId) ||
+        hasOtherResponseChainOwner(sessionId, plan.keyId));
+    } else {
+      const allNativeHashes = new Set<string>();
+      for (const sessionId of plan.ids) {
+        for (const h of nativeChains.distinctPrincipalHashes(sessionId)) allNativeHashes.add(h);
+      }
+      hasConflict = allNativeHashes.size > 1;
+    }
+    plan.conflict = current.conflict || current.revision !== plan.revision ||
+      inspections.some(ins => !ins.unchanged()) || hasConflict;
+  } catch (err) {
+    plan.conflict = true;
+    console.warn(`[sessions] deletion check for ${id} could not complete — refusing: ${(err as Error).message}`);
+  }
+  return plan;
 }
 
 function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): SessionRow {
@@ -1775,7 +1877,7 @@ export function createServer(
   // 3D. Single Session Details Query
   app.get('/api/admin/sessions/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const session = orchestrator.getSessionManager()?.getSession(id);
+    const session = orchestrator.getSessionManager()?.adminSession(id);
     if (!session) {
       return reply.status(404).send({
         error: {
@@ -1813,8 +1915,10 @@ export function createServer(
     };
   });
 
-  app.get('/api/admin/sessions/:id/deletion-plan', async req =>
-    deletionPlan(orchestrator, (req.params as { id: string }).id));
+  app.get('/api/admin/sessions/:id/deletion-plan', async req => {
+    const { ids, revision, conflict } = await checkDeletion(orchestrator, (req.params as { id: string }).id);
+    return { ids, revision, conflict };
+  });
 
   // 3E. Delete / Reset Single Session
   app.delete('/api/admin/sessions/:id', async (req, reply) => {
@@ -1824,7 +1928,7 @@ export function createServer(
     // Cascade the whole subagent branch: a child session is a branch of its
     // parent conversation (ADR-0002), not an independent one. Leaving children
     // behind turns each into an orphan root row in the console forest.
-    const plan = deletionPlan(orchestrator, id);
+    const plan = await checkDeletion(orchestrator, id);
     const descendants = plan.ids.filter(child => child !== id);
     const revision = req.headers['x-ocr-deletion-revision'];
     if (plan.conflict || ((descendants.length || revision !== undefined) && revision !== plan.revision)) {
@@ -1847,17 +1951,14 @@ export function createServer(
       // Fails soft: a broken store must not turn a successful delete into a 500.
       let chainNodesDeleted = 0;
       try {
-        chainNodesDeleted = purgeResponseChainForSession(sessionId);
+        chainNodesDeleted = purgeResponseChainForSessionOwner(sessionId, plan.keyId);
       } catch (err) {
         req.log.warn(err, 'responses chain cascade delete errored');
       }
 
-      const found = sessionExisted || hadTraces || chainNodesDeleted > 0;
       let capturesDeleted = 0;
       let snapshotDeleted = false;
-      if (!found) {
-        return { found, chainNodesDeleted, capturesDeleted, snapshotDeleted };
-      }
+      let nativeChainDeleted = false;
 
       // Cascade: remove this session's request-capture archives (disk JSONL,
       // possibly spread over several date dirs) so a deleted session leaves no
@@ -1891,18 +1992,23 @@ export function createServer(
       // session may reference the same payload). Fails soft — a locked file must
       // not turn a successful delete into a 500.
       try {
-        snapshotDeleted = orchestrator.getSnapshotStore().deleteSession(sessionId);
+        const snapStore = orchestrator.getSnapshotStore();
+        const hadSnap = snapStore.hasTranscript(sessionId);
+        const deleted = snapStore.deleteSession(sessionId);
+        snapshotDeleted = hadSnap && deleted;
       } catch (err) {
         req.log.warn(err, 'snapshot cascade delete errored — left to retention sweep');
       }
 
       // Cascade: drop this session's native-chain snapshots for every principal.
       try {
-        orchestrator.getNativeChainStore().deleteSession(sessionId);
+        nativeChainDeleted = orchestrator.getNativeChainStore().deleteSession(sessionId);
       } catch (err) {
         req.log.warn(err, 'native-chain cascade delete errored — left to retention sweep');
       }
 
+      const found = sessionExisted || hadTraces || chainNodesDeleted > 0 ||
+        capturesDeleted > 0 || snapshotDeleted || nativeChainDeleted;
       return { found, chainNodesDeleted, capturesDeleted, snapshotDeleted };
     };
 
@@ -1938,7 +2044,7 @@ export function createServer(
   // 3F. Query Trajectory / Traces by Session ID
   app.get('/api/admin/sessions/:id/traces', async (req) => {
     const { id } = req.params as { id: string };
-    const session = orchestrator.getSessionManager()?.getSession(id);
+    const session = orchestrator.getSessionManager()?.adminSession(id);
     const traces = orchestrator.getTraceTracker().getTracesBySession(id);
 
     // Return empty list or session trajectory
@@ -2134,10 +2240,26 @@ export function createServer(
   // Media referenced by a snapshot transcript, served for the replay view and
   // for a consumer that fetched a resume payload but not the whole bundle.
   app.get('/api/admin/sessions/:id/snapshot/media/:hash', async (req, reply) => {
-    const { hash } = req.params as { id: string; hash: string };
+    const { id, hash } = req.params as { id: string; hash: string };
+    if (!MEDIA_HASH_RE.test(hash)) {
+      return reply.status(404).send({ error: { message: 'media not found', type: 'invalid_request_error' } });
+    }
     const store = orchestrator.getSnapshotStore();
-    const data = store.readMedia(hash);
-    const meta = store.mediaMeta(hash);
+    // A media digest (full 64 hex or 16–63 hex prefix) must uniquely resolve
+    // within THIS session's transcript keys — never fall through to the shared
+    // media dir where a short prefix could match another session's payload.
+    const matches = [...store.mediaKeysOf(id)].filter(key => {
+      const dot = key.lastIndexOf('.');
+      if (dot <= 0) return false;
+      const stem = key.slice(0, dot);
+      return stem === hash || (stem.length === 64 && stem.startsWith(hash));
+    });
+    if (matches.length !== 1) {
+      return reply.status(404).send({ error: { message: 'media not found', type: 'invalid_request_error' } });
+    }
+    const matchedKey = matches[0];
+    const data = store.readMediaByKey(matchedKey);
+    const meta = store.mediaMetaByKey(matchedKey);
     if (!data || !meta) return reply.status(404).send({ error: { message: 'media not found', type: 'invalid_request_error' } });
     return reply.type(meta.contentType).send(data);
   });
@@ -2171,7 +2293,15 @@ export function createServer(
       if (!targetId || targetId.length > 200) {
         return reply.status(400).send({ error: { message: 'Invalid target session id', type: 'invalid_request_error' } });
       }
-      if (store.read(targetId) || orchestrator.getSessionManager()?.getSession(targetId)) {
+      await store.flush();
+      const existsInColdStores =
+        store.hasTranscript(targetId) ||
+        Boolean(orchestrator.getSessionManager()?.getAllSessions().some(s => s.id === targetId)) ||
+        orchestrator.getTraceTracker().hasSession(targetId) ||
+        orchestrator.getCaptureRecorder().findBySession(targetId).length > 0 ||
+        orchestrator.getNativeChainStore().hasSession(targetId) ||
+        hasResponseChainForAnyOwner(targetId);
+      if (existsInColdStores) {
         return reply.status(409).send({
           error: {
             message: `Session '${targetId}' already exists — refusing to merge a bundle into a live conversation`,

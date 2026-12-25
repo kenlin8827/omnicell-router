@@ -78,15 +78,52 @@ export async function flushResponsesRecoveryLog(): Promise<void> {
   }
 }
 
-/**
- * Console session delete cascade: drop the session's `previous_response_id`
- * nodes from memory and the recovery log. Returns the number of
- * nodes removed; a live chain degrades fail-visible (400 full-resend), which
- * is the documented posture for a missing parent.
- */
-export function purgeResponseChainForSession(sessionId: string): number {
+/** Scope a gateway key without persisting its secret; anonymous access is separate. */
+function responseOwner(apiKeyId?: string): string {
+  return apiKeyId ? `key:${apiKeyId}` : 'anonymous';
+}
+
+/** Session ownership check for key-scoped session APIs; old unowned records do not match. */
+export function hasResponseChainForSession(sessionId: string, apiKeyId?: string): boolean {
   ensureResponsesStoreConfigured();
-  return respStore.deleteBySession(sessionId);
+  return respStore.hasSessionForOwner(sessionId, responseOwner(apiKeyId));
+}
+
+/** Whether any Responses chain node exists for this session under any owner. */
+export function hasResponseChainForAnyOwner(sessionId: string): boolean {
+  ensureResponsesStoreConfigured();
+  return respStore.hasSessionForAnyOwner(sessionId);
+}
+
+/** Distinct named gateway key IDs recorded on Responses chain nodes for this session. */
+export function responseChainOwners(sessionId: string): Set<string> {
+  ensureResponsesStoreConfigured();
+  const keyIds = new Set<string>();
+  for (const owner of respStore.sessionOwners(sessionId)) {
+    if (owner.startsWith('key:')) keyIds.add(owner.slice(4));
+  }
+  return keyIds;
+}
+
+/**
+ * Only a node that POSITIVELY names another principal blocks a session delete.
+ * An unowned node (written before ownership existed) is unattributable and
+ * never blocks — refusing it would make every pre-upgrade session undeletable.
+ */
+export function hasOtherResponseChainOwner(sessionId: string, apiKeyId?: string): boolean {
+  ensureResponsesStoreConfigured();
+  return respStore.hasSessionForOtherOwner(sessionId, responseOwner(apiKeyId));
+}
+
+/**
+ * Console session delete cascade: drop this principal's `previous_response_id`
+ * nodes (plus the unattributable legacy ones) from memory and the recovery log.
+ * Returns the number of nodes removed; a live chain degrades fail-visible
+ * (400 full-resend), which is the documented posture for a missing parent.
+ */
+export function purgeResponseChainForSessionOwner(sessionId: string, apiKeyId?: string): number {
+  ensureResponsesStoreConfigured();
+  return respStore.deleteBySession(sessionId, responseOwner(apiKeyId));
 }
 
 export function clearResponseChains(): void {
@@ -107,6 +144,7 @@ export function responsesChainStats(): ReturnType<RespStore['persistenceStats']>
 }
 
 interface ResponsesState {
+  owner: string;
   delta: InputItem[];
   sessionIdBind: string | undefined;
   parent: string | null;
@@ -178,8 +216,9 @@ export const responsesSurface: ChatSurface = {
   routePath: '/v1/responses',
   detectSuffix: '/v1/responses',
 
-  parse(body: unknown): SurfaceParseResult {
+  parse(body: unknown, pathCtx): SurfaceParseResult {
     ensureResponsesStoreConfigured();
+    const owner = responseOwner(pathCtx?.apiKeyId);
     const raw = (body ?? {}) as Record<string, any>;
     const unsupported = gatewayUnsupported(raw);
     if (unsupported) return { error: unsupported, errorCode: 'unsupported_parameter' };
@@ -209,13 +248,13 @@ export const responsesSurface: ChatSurface = {
     let compactionOrigin: CanonicalRequest['responsesCompactionOrigin'];
     if (parsed.previousResponseId) {
       if (input !== delta) {
-        const previous = respStore.get(parsed.previousResponseId);
+        const previous = respStore.getOwned(parsed.previousResponseId, owner);
         if (!previous) return { error: previousNotFoundMessage(parsed.previousResponseId) };
         sessionIdBind = previous.sessionId;
       } else {
-        const built = respStore.buildInput(parsed.previousResponseId);
+        const built = respStore.buildInput(parsed.previousResponseId, owner);
         if (!built) {
-          return { error: previousNotFoundMessage(parsed.previousResponseId, respStore.get(parsed.previousResponseId) !== undefined) };
+          return { error: previousNotFoundMessage(parsed.previousResponseId, respStore.getOwned(parsed.previousResponseId, owner) !== undefined) };
         }
         input = [...built.input, ...delta];
         sessionIdBind = built.sessionId;
@@ -226,7 +265,7 @@ export const responsesSurface: ChatSurface = {
     // (emulated-compaction clients keep pre-compaction messages around). The
     // trailing `compaction_trigger` directive is KEPT here — native v2
     // upstreams expect it as the input tail; buildInput drops it on replay.
-    compactionOrigin ??= respStore.compactionOriginOf(input);
+    compactionOrigin ??= respStore.compactionOriginOf(input, owner);
     const request: CanonicalRequest = { ...parsed, input, ...(compactionOrigin ? { responsesCompactionOrigin: compactionOrigin } : {}) };
     // These controls describe the gateway-owned emulation, not an upstream call.
     // The gateway owns the response ID chain. Native compaction works with
@@ -246,7 +285,7 @@ export const responsesSurface: ChatSurface = {
     return {
       request,
       state: {
-        delta, sessionIdBind, parent: parsed.previousResponseId ?? null,
+        delta, sessionIdBind, owner, parent: parsed.previousResponseId ?? null,
         respId, messageId, store, echo, seq,
         encoder: new OpenAIResponsesEventEncoder(respId, messageId, seq, store, echo),
       } satisfies ResponsesState,
@@ -265,6 +304,7 @@ export const responsesSurface: ChatSurface = {
       id: s.respId,
       parent: s.parent,
       sessionId: result.sessionId || s.sessionIdBind || '',
+      owner: s.owner,
       model: result.modelUsed,
       input: s.delta,
       output: result.response?.output ?? [],
@@ -391,8 +431,9 @@ export const responsesCompactSurface: ChatSurface = {
   bufferedOnly: true,
   errorBody: responsesSurface.errorBody,
   executionError: responsesSurface.executionError,
-  parse(body: unknown): SurfaceParseResult {
+  parse(body: unknown, pathCtx): SurfaceParseResult {
     ensureResponsesStoreConfigured();
+    const owner = responseOwner(pathCtx?.apiKeyId);
     if (!isWireItem(body)) return { error: 'Expected a Responses compact request object.' };
     const { model, stream, input, previous_response_id: parent, ...fields } = body;
     if (stream !== undefined && stream !== false) {
@@ -414,34 +455,35 @@ export const responsesCompactSurface: ChatSurface = {
       return { error: 'Expected Responses input text or an array of input items.' };
     }
     if (typeof parent === 'string') {
-      const history = respStore.buildInput(parent);
-      if (!history) return { error: previousNotFoundMessage(parent, respStore.get(parent) !== undefined) };
+      const history = respStore.buildInput(parent, owner);
+      if (!history) return { error: previousNotFoundMessage(parent, respStore.getOwned(parent, owner) !== undefined) };
       items = [...history.input, ...items];
       if (!items.length) return { error: 'Responses compact requires input history.' };
       return {
         request: {
           model: typeof model === 'string' ? model : 'auto', stream: false, input: items,
           responsesCompact: fields,
-          responsesCompactionOrigin: respStore.compactionOriginOf(items) ?? (items.length === history.input.length ? history.compactionOrigin : undefined),
+          responsesCompactionOrigin: respStore.compactionOriginOf(items, owner) ?? (items.length === history.input.length ? history.compactionOrigin : undefined),
           ...(history.sessionId ? { routerOptions: { sessionId: history.sessionId } } : {}),
-        },
+        }, state: { owner },
       };
     }
     if (!items.length) return { error: 'Responses compact requires input history.' };
     return { request: {
       model: typeof model === 'string' ? model : 'auto', stream: false, input: items, responsesCompact: fields,
-      responsesCompactionOrigin: respStore.compactionOriginOf(items),
-    } };
+      responsesCompactionOrigin: respStore.compactionOriginOf(items, owner),
+    }, state: { owner } };
   },
-  afterResult(result: ExecutionResult): void {
+  afterResult(result: ExecutionResult, state: unknown): void {
+    const owner = (state as { owner?: string } | undefined)?.owner;
     const response = result.response?.vendor?.['openai-responses']?.compactedResponse;
-    if (!isWireItem(response) || !Array.isArray(response.output) || !result.responsesCompactionOrigin) return;
+    if (!owner || !isWireItem(response) || !Array.isArray(response.output) || !result.responsesCompactionOrigin) return;
     const compactionKeys = response.output.flatMap(item => {
       const fingerprint = compactionFingerprint(item);
       return fingerprint ? [fingerprint] : [];
     });
     if (compactionKeys.length) respStore.append({
-      v: 3, id: newResponseId(), parent: null, sessionId: result.sessionId || '', model: result.modelUsed,
+      v: 3, id: newResponseId(), parent: null, sessionId: result.sessionId || '', owner, model: result.modelUsed,
       input: [], output: [], createdAt: Date.now(), compactionKeys, compactionOrigin: result.responsesCompactionOrigin,
     });
   },

@@ -49,7 +49,18 @@ export interface SnapshotWorkerMediaAck {
   id: number;
 }
 
-export type SnapshotWorkerRequest = SnapshotWorkerConfig | SnapshotWorkerTurn | SnapshotWorkerFlush | SnapshotWorkerMediaAck;
+/** Main -> worker: clear halted session state after delete, import, or dir switch. */
+export interface SnapshotWorkerUnhalt {
+  type: 'unhalt';
+  sessionId?: string;
+}
+
+export type SnapshotWorkerRequest =
+  | SnapshotWorkerConfig
+  | SnapshotWorkerTurn
+  | SnapshotWorkerFlush
+  | SnapshotWorkerMediaAck
+  | SnapshotWorkerUnhalt;
 
 export interface SnapshotWorkerMedia {
   type: 'media';
@@ -101,6 +112,7 @@ function appendMarker(file: string, turn: SnapshotTurn, refusedBytes: number): v
   const marker: SnapshotIncompleteMarker = {
     schema: SNAPSHOT_SCHEMA,
     kind: 'incomplete',
+    ownerHash: turn.ownerHash,
     reason: 'turn-cap',
     turnIndex: turn.turnIndex,
     requestId: turn.requestId,
@@ -193,8 +205,12 @@ async function pump(): Promise<void> {
       mediaAcks.get(message.id)?.();
       mediaAcks.delete(message.id);
     } else if (message.type === 'config') {
+      if (message.rootDir !== rootDir) halted.clear();
       rootDir = message.rootDir;
       maxTurnBytes = message.maxTurnBytes;
+    } else if (message.type === 'unhalt') {
+      if (message.sessionId) halted.delete(message.sessionId);
+      else halted.clear();
     } else if (message.type === 'flush') {
       post({ type: 'flushed', id: message.id });
     } else {

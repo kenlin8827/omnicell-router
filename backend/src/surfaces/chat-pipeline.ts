@@ -52,9 +52,9 @@ export async function runChatSurface(
   body: unknown
 ): Promise<void> {
   // 1. Parse — protocol-level shape check only; model resolution stays with the orchestrator.
-  // The path context rides along so a URL-addressed wire can reach the model its
-  // body never carries; body-addressed wires ignore the argument entirely.
-  const parsed = surface.parse(body, pathContextOf(t.url));
+  // Authentication precedes parsing. Capture context must wait until admission.
+  const apiKeyId = t.access.kind === 'key' ? t.access.keyId : undefined;
+  const parsed = surface.parse(body, { ...pathContextOf(t.url), ...(apiKeyId ? { apiKeyId } : {}) });
 
   // 2. Invalid body → 400 through the surface envelope (no headers staged).
   if (parsed.error) {

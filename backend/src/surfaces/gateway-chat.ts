@@ -281,6 +281,7 @@ export function buildGatewayChatServices(
 
       const access: ModelAccessGate = {
         kind: 'key',
+        keyId: key.id,
         keyName: key.name,
         policy: getModelAccessPolicy(key),
         enforce: (requestedModel: string) => {

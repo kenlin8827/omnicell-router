@@ -39,8 +39,9 @@ export type SessionAgentRole = 'main' | 'subagent';
 
 export interface ConversationSession {
   id: string;
-  /** API-key scope the id was adopted under. Gateway-minted ids are global
-   *  and carry none; a client-supplied id is scoped by the key that sent it. */
+  /** API-key scope the id was adopted under. Gateway-minted ids also carry the
+   *  sending key's scope; undefined only for unauthenticated or pre-scoping
+   *  legacy sessions. */
   keyId?: string;
   maxTier: TierLevel;
   pinnedModel: string;
@@ -94,12 +95,14 @@ export interface ConversationSession {
    * in the conversation; resets on client compaction (`resetRatchet === true`).
    */
   requiredCapabilities?: CapabilityAtom[];
+  /** Revision of the last successfully completed capability epoch. */
+  capabilityEpochRevision?: number;
 }
 
 export interface SessionResolveResult {
   sessionId: string;
   lookupType: SessionLookupType;
-  /** Scope of a client-adopted id; undefined for a gateway-minted id. */
+  /** Authenticated application for both adopted and gateway-minted ids. */
   keyId?: string;
   parentSessionId?: string;
   rootSessionId?: string;
@@ -801,7 +804,7 @@ export class SessionManager {
     const declaredParent = SessionManager.parentSessionOf(request, identity?.headers);
     const parentClientRef = SessionManager.parentClientRefOf(request);
     const resolvedParentRef = !declaredParent && parentClientRef
-      ? this.clientRefs.get(SessionManager.clientRefKey(parentClientRef, keyId))
+      ? this.clientRefHit(parentClientRef, keyId)
       : undefined;
     // dsh names the branch CLASS on its own header even when it has no creator
     // id to send; in-process gateway plugins declare the same fact through
@@ -832,8 +835,7 @@ export class SessionManager {
     if (!vendorHeader && affinity) {
       const adopted = SessionManager.validAdoptedId(affinity, false);
       if (adopted) {
-        const scoped = SessionManager.scopedSessionKey(keyId, adopted);
-        const redirected = this.sessionAliases.get(scoped);
+        const redirected = this.aliasHit(adopted, keyId);
         const base = redirected
           ? this.resultFromScoped(redirected, 'explicit_header')
           : {
@@ -853,8 +855,7 @@ export class SessionManager {
     const key = SessionManager.conversationKey(messages, keyId);
     // Vendor header: names an otherwise-minted cold start (historical
     // behaviour) — never an alias, see vendorSessionHeader.
-    const aliasKey = clientRef ? SessionManager.clientRefKey(clientRef, keyId) : null;
-    const alias = aliasKey ? this.clientRefs.get(aliasKey) : undefined;
+    const alias = clientRef ? this.clientRefHit(clientRef, keyId) : undefined;
 
     // Cold start: nothing to anchor on — either a literal turn 1 (single
     // message) or harness turn 1 ([system, user]: no completed exchange yet).
@@ -874,7 +875,7 @@ export class SessionManager {
 
     // 4/5. Byte-exact anchor evidence (turn 2+ fast paths). Anchors carry the
     // strongest evidence, so they outrank the client-ref alias on a conflict.
-    const anchor = this.probeChainAnchors(priorHistory) ?? this.probeTailAnchors(priorHistory);
+    const anchor = this.probeChainAnchors(priorHistory, keyId) ?? this.probeTailAnchors(priorHistory, keyId);
     if (anchor) {
       // Keep the conversation-key claim in sync: a client whose history is
       // truncated NEXT turn (first message gone) re-anchors through this fresh
@@ -888,7 +889,12 @@ export class SessionManager {
     // identity outranks the client's claim. Two live sessions under one key =
     // an ambiguous opening, which the alias below may disambiguate.
     if (key) {
-      const candidates = this.convKeys.get(key);
+      // A candidate naming no principal is a LEGACY row (written before
+      // per-key scoping): unattributable, so it still answers this request.
+      const candidates = this.convKeys.get(key)?.filter(id => {
+        const owner = SessionManager.keyIdOf(id);
+        return owner === undefined || owner === keyId;
+      });
       if (candidates && candidates.length === 1) {
         return branch(this.resultFromScoped(candidates[0], 'conversation_key'));
       }
@@ -929,8 +935,7 @@ export class SessionManager {
     for (const candidate of candidates) {
       const id = SessionManager.validAdoptedId(candidate.id, candidate.allowInternal);
       if (!id) continue;
-      const scoped = SessionManager.scopedSessionKey(keyId, id);
-      const redirected = this.sessionAliases.get(scoped);
+      const redirected = this.aliasHit(id, keyId);
       claims.push({
         id: redirected ? SessionManager.externalIdOf(redirected) : id,
         lookupType: redirected ? 'explicit_header' : candidate.lookupType,
@@ -963,9 +968,12 @@ export class SessionManager {
     const winnerScoped = SessionManager.scopedSessionKey(winner.keyId, winner.id);
     for (const claim of list) {
       if (claim === winner) continue;
+      // Never write a scoped alias pointing at an unscoped legacy winner:
+      // `aliasHit` and `loadPersisted` drop scope mismatches.
+      const aliasScope = winner.keyId === undefined ? undefined : (claim.keyId ?? keyId);
       this.setBounded(
         this.sessionAliases,
-        SessionManager.scopedSessionKey(claim.keyId ?? keyId, claim.id),
+        SessionManager.scopedSessionKey(aliasScope, claim.id),
         winnerScoped,
         MAX_SESSION_ALIAS_ENTRIES
       );
@@ -1108,14 +1116,13 @@ export class SessionManager {
 
   private findSession(sessionId: string, keyId?: string): ConversationSession | undefined {
     const scoped = SessionManager.scopedSessionKey(keyId, sessionId);
-    const exact = this.sessions.get(scoped);
-    if (exact) return exact;
-    // Console/legacy callers have no scope: the external id is still unique in
-    // the overwhelmingly common single-key case.
-    for (const session of this.sessions.values()) {
-      if (session.id === sessionId) return session;
-    }
-    return undefined;
+    return this.sessions.get(scoped);
+  }
+
+  /** Console lookups have no principal. Never pick an arbitrary same-name session. */
+  public adminSession(sessionId: string): ConversationSession | undefined {
+    const matches = this.getAllSessions().filter(s => s.id === sessionId);
+    return matches.length === 1 ? matches[0] : undefined;
   }
 
   private static scopedSessionKey(keyId: string | undefined, sessionId: string): string {
@@ -1268,18 +1275,52 @@ export class SessionManager {
     return `sess_${digest}`;
   }
 
-  private probeChainAnchors(priorHistory: any[]): SessionResolveResult | null {
+  /**
+   * Client-ref binding for this principal, else the LEGACY (principal-less)
+   * binding written before per-key scoping. A binding that names a DIFFERENT
+   * principal never answers.
+   */
+  private clientRefHit(ref: ClientConversationRef, keyId?: string): string | undefined {
+    const scoped = this.clientRefs.get(SessionManager.clientRefKey(ref, keyId));
+    if (scoped) return SessionManager.keyIdOf(scoped) === keyId ? scoped : undefined;
+    const legacy = this.clientRefs.get(SessionManager.clientRefKey(ref, undefined));
+    return legacy && SessionManager.keyIdOf(legacy) === undefined ? legacy : undefined;
+  }
+
+  /** Alias redirect for this principal, else the LEGACY (principal-less) one. */
+  private aliasHit(sessionId: string, keyId?: string): string | undefined {
+    const scoped = this.sessionAliases.get(SessionManager.scopedSessionKey(keyId, sessionId));
+    if (scoped) return SessionManager.keyIdOf(scoped) === keyId ? scoped : undefined;
+    const legacy = this.sessionAliases.get(sessionId);
+    return legacy && SessionManager.keyIdOf(legacy) === undefined ? legacy : undefined;
+  }
+
+  /**
+   * Anchor lookup for one content hash. The scoped key is authoritative; the
+   * unscoped key is the LEGACY namespace (written before per-key scoping, and
+   * still used by a request that carries no principal) and answers only when
+   * the session it names carries no principal either — an entry that names a
+   * DIFFERENT principal never answers.
+   */
+  private anchorHit(map: Map<string, string>, hash: string, keyId?: string): string | undefined {
+    const scoped = map.get(SessionManager.scopedSessionKey(keyId, hash));
+    if (scoped) return SessionManager.keyIdOf(scoped) === keyId ? scoped : undefined;
+    const legacy = map.get(hash);
+    return legacy && SessionManager.keyIdOf(legacy) === undefined ? legacy : undefined;
+  }
+
+  private probeChainAnchors(priorHistory: any[], keyId?: string): SessionResolveResult | null {
     const boundaries = SessionManager.assistantIndices(priorHistory);
     let probes = 0;
     for (let b = boundaries.length - 1; b >= 0 && probes < MAX_CHAIN_PROBES; b--, probes++) {
       const hash = SessionManager.hashWindow(priorHistory.slice(0, boundaries[b] + 1), 'C');
-      const hit = this.chainAnchors.get(hash);
+      const hit = this.anchorHit(this.chainAnchors, hash, keyId);
       if (hit) return this.resultFromScoped(hit, 'prefix_chain');
     }
     return null;
   }
 
-  private probeTailAnchors(priorHistory: any[]): SessionResolveResult | null {
+  private probeTailAnchors(priorHistory: any[], keyId?: string): SessionResolveResult | null {
     const boundaries = SessionManager.assistantIndices(priorHistory);
     let probes = 0;
     for (let b = boundaries.length - 1; b >= 0 && probes < MAX_TAIL_PROBES; b--) {
@@ -1294,7 +1335,7 @@ export class SessionManager {
       // continuation (same-app same-opening merge is the accepted policy).
       for (let s = end - 2; s >= startMin && probes < MAX_TAIL_PROBES; s--, probes++) {
         const hash = SessionManager.hashWindow(priorHistory.slice(s, end + 1), 'T');
-        const hit = this.tailAnchors.get(hash);
+        const hit = this.anchorHit(this.tailAnchors, hash, keyId);
         if (hit) return this.resultFromScoped(hit, 'tail_anchor');
       }
     }
@@ -1314,14 +1355,24 @@ export class SessionManager {
    * per-turn junk value only renames that mint, and the anchors re-acquire the
    * conversation from the next turn.
    *
-   * Entropy: 64 random bits (16 hex) — 21 characters with the `sess_` prefix,
-   * i.e. one console line in a mono cell (the previous 96-bit id was 29
-   * characters and wrapped mid-string in the session table). 64 bits is plenty
-   * for a local gateway: the birthday bound at 100k sessions is ~2.7e-10, and
-   * the live-map retry below removes even that against ids this process minted.
-   * Ids are opaque and persist as-is, so older 24-hex ids keep working; the
-   * shape is only what `crypto.randomBytes` produces for NEW sessions.
-   */
+    * Entropy: 64 random bits (16 hex) — 21 characters with the `sess_` prefix,
+    * i.e. one console line in a mono cell (the previous 96-bit id was 29
+    * characters and wrapped mid-string in the session table). 64 bits is plenty
+    * for a local gateway: the birthday bound at 100k sessions is ~2.7e-10, and
+    * the live-map retry below removes even that against ids this process minted
+    * — under ANY principal, because the console resolves a session by its
+    * external id alone and an id two principals share reads as ambiguous.
+    * Ids are opaque and persist as-is, so older 24-hex ids keep working; the
+    * shape is only what `crypto.randomBytes` produces for NEW sessions.
+    */
+  /** A minted id must stay unique across principals (the console resolves by external id alone). */
+  private externalIdInUse(sessionId: string): boolean {
+    for (const key of this.sessions.keys()) {
+      if (SessionManager.externalIdOf(key) === sessionId) return true;
+    }
+    return false;
+  }
+
   private mintColdStart(
     key: string | null,
     vendorHeader: string | null | undefined,
@@ -1333,11 +1384,11 @@ export class SessionManager {
     } else {
       do {
         sessionId = 'sess_' + crypto.randomBytes(8).toString('hex');
-      } while (this.sessions.has(sessionId));
+      } while (this.sessions.has(SessionManager.scopedSessionKey(keyId, sessionId)) || this.externalIdInUse(sessionId));
     }
-    // A vendor header is a CLIENT-NAMED id and is scoped by the key that sent
-    // it; a random mint is globally unique and stays unscoped.
-    const scope = vendorHeader ? keyId : undefined;
+    // Randomness makes the id unique, but the sending application still owns
+    // its content anchors, client references and routing state.
+    const scope = keyId;
     const scoped = SessionManager.scopedSessionKey(scope, sessionId);
     if (key) this.claimConvKey(key, scoped);
     return {
@@ -1387,7 +1438,11 @@ export class SessionManager {
     session: SessionResolveResult
   ): void {
     if (!this.config.enabled || this.config.strategy === 'stateless') return;
-    const aliasKey = SessionManager.clientRefKey(ref, keyId);
+    // Key the binding by the target session's own scope so an authenticated
+    // turn attaching to an unscoped legacy session never writes a poisoned
+    // scoped->unscoped entry that `clientRefHit` and `loadPersisted` discard.
+    const scope = session.keyId === undefined ? undefined : keyId;
+    const aliasKey = SessionManager.clientRefKey(ref, scope);
     const scoped = SessionManager.scopedSessionKey(session.keyId, session.sessionId);
     if (this.clientRefs.get(aliasKey) === scoped) return;
     this.setBounded(this.clientRefs, aliasKey, scoped, MAX_CLIENTREF_ENTRIES);
@@ -1478,6 +1533,7 @@ export class SessionManager {
     opts?: {
       allowIntercept?: boolean;
       resetRatchet?: boolean;
+      deferResetCommit?: boolean;
       epochRequestDigest?: string | null;
       keyId?: string;
       parentSessionId?: string;
@@ -1492,6 +1548,7 @@ export class SessionManager {
     session: ConversationSession;
     ratchetApplied: boolean;
     ratchetReset?: boolean;
+    deferredReset?: { tier: TierLevel; modelId: string; provider: string };
   } {
     this.cleanupExpiredSessions();
     const scope = opts?.keyId;
@@ -1605,16 +1662,23 @@ export class SessionManager {
       const nextCaps = SessionManager.normalizeCapList(opts?.requiredCapabilities);
       const capsChanged = oldCaps.join(',') !== (nextCaps ?? []).join(',');
       const freshModel = resolveModelForTier(proposedDecision.targetTier);
-      session.maxTier = proposedDecision.targetTier;
-      session.pinnedModel = freshModel.id;
-      session.pinnedProvider = freshModel.provider;
-      if (nextCaps) session.requiredCapabilities = nextCaps;
-      else delete session.requiredCapabilities;
+      const deferReset = opts?.deferResetCommit === true;
+      const deferredReset = deferReset
+        ? { tier: proposedDecision.targetTier, modelId: freshModel.id, provider: freshModel.provider }
+        : undefined;
+      if (!deferReset) {
+        session.maxTier = proposedDecision.targetTier;
+        session.pinnedModel = freshModel.id;
+        session.pinnedProvider = freshModel.provider;
+        session.historyTiers.push(session.maxTier);
+      }
       session.requestCount++;
       session.lastActiveAt = now;
-      session.historyTiers.push(session.maxTier);
-      this.recordEpochPrefix(session, opts.epochRequestDigest);
+      // The new prefix and capability latch (and tier/pin when `deferResetCommit`
+      // is set) are committed only after the turn succeeds. A failed compaction
+      // request must remain a new epoch when retried without mutating the pin.
 
+      const targetTier = proposedDecision.targetTier;
       const capParams: Record<string, string> = capsChanged
         ? {
             fromCapabilities: oldCaps.join(','),
@@ -1626,25 +1690,26 @@ export class SessionManager {
         return {
           finalDecision: {
             ...proposedDecision,
-            reason: `[Session Escalated: ${oldTier} -> ${session.maxTier}] ${proposedDecision.reason}`,
+            reason: `[Session Escalated: ${oldTier} -> ${targetTier}] ${proposedDecision.reason}`,
             reasonCode: 'session.escalated',
-            reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: session.maxTier, ...capParams },
+            reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: targetTier, ...capParams },
           },
           session,
           ratchetApplied: true,
           ratchetReset: false,
+          ...(deferredReset ? { deferredReset } : {}),
         };
       }
       if (proposedRank < currentMaxRank || freshModel.id !== oldModel || capsChanged) {
         return {
           finalDecision: {
             ...proposedDecision,
-            reason: `[Session Ratchet Reset: ${oldTier} -> ${session.maxTier}] ${proposedDecision.reason}`,
+            reason: `[Session Ratchet Reset: ${oldTier} -> ${targetTier}] ${proposedDecision.reason}`,
             reasonCode: 'session.ratchet_reset',
             reasonParams: {
               ...(proposedDecision.reasonParams ?? {}),
               from: oldTier,
-              to: session.maxTier,
+              to: targetTier,
               ...(freshModel.id !== oldModel ? { fromModel: oldModel, toModel: freshModel.id } : {}),
               ...capParams,
             },
@@ -1652,6 +1717,7 @@ export class SessionManager {
           session,
           ratchetApplied: false,
           ratchetReset: true,
+          ...(deferredReset ? { deferredReset } : {}),
         };
       }
       return {
@@ -1659,6 +1725,7 @@ export class SessionManager {
         session,
         ratchetApplied: false,
         ratchetReset: false,
+        ...(deferredReset ? { deferredReset } : {}),
       };
     }
 
@@ -1749,7 +1816,7 @@ export class SessionManager {
         hasher.update('\n---\n');
         if (isAssistantBoundary(item)) {
           const digest = hasher.copy().digest('hex').slice(0, ANCHOR_HEX);
-          this.setBounded(this.chainAnchors, digest, scopedKey, MAX_CHAIN_ENTRIES);
+          this.setBounded(this.chainAnchors, SessionManager.scopedSessionKey(keyId, digest), scopedKey, MAX_CHAIN_ENTRIES);
         }
       }
 
@@ -1759,7 +1826,7 @@ export class SessionManager {
         const startMin = Math.max(0, end - TAIL_WINDOW + 1);
         for (let start = end - 2; start >= startMin; start--) {
           const hash = SessionManager.hashSerializedWindow(tail.slice(start, end + 1), 'T');
-          this.setBounded(this.tailAnchors, hash, scopedKey, MAX_TAIL_ENTRIES);
+          this.setBounded(this.tailAnchors, SessionManager.scopedSessionKey(keyId, hash), scopedKey, MAX_TAIL_ENTRIES);
         }
       }
 
@@ -1937,6 +2004,14 @@ export class SessionManager {
     return existed;
   }
 
+  /** Only an entry that POSITIVELY names another principal blocks a delete. */
+  public hasOtherOwner(sessionId: string, keyId: string): boolean {
+    return this.scopedKeysOf(sessionId).some(key => {
+      const owner = SessionManager.keyIdOf(key);
+      return owner !== undefined && owner !== keyId;
+    });
+  }
+
   /** Every scoped key that names this external session id, across all maps. */
   private scopedKeysOf(sessionId: string): string[] {
     const keys = new Set<string>();
@@ -2026,6 +2101,39 @@ export class SessionManager {
     if (next) session.requiredCapabilities = next;
     else delete session.requiredCapabilities;
     this.markDirty();
+    return true;
+  }
+
+  /** Commit a deferred compaction reset after the turn succeeded and claimed its epoch. */
+  public commitRatchetReset(
+    sessionId: string,
+    tier: TierLevel,
+    modelId: string,
+    provider: string,
+    keyId?: string,
+  ): void {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return;
+    session.maxTier = tier;
+    session.pinnedModel = modelId;
+    session.pinnedProvider = provider;
+    session.lastActiveAt = Date.now();
+    session.historyTiers.push(tier);
+    this.markDirty();
+  }
+
+  public capabilityEpochRevision(sessionId: string, keyId?: string): number {
+    return this.getSession(sessionId, keyId)?.capabilityEpochRevision ?? 0;
+  }
+
+  /** Reject a completion that started before another turn committed a new epoch. */
+  public claimCapabilityEpoch(sessionId: string, expected: number, reset: boolean, keyId?: string): boolean {
+    const session = this.getSession(sessionId, keyId);
+    if (!session || (session.capabilityEpochRevision ?? 0) !== expected) return false;
+    if (reset) {
+      session.capabilityEpochRevision = expected + 1;
+      this.markDirty();
+    }
     return true;
   }
 
@@ -2173,14 +2281,18 @@ export class SessionManager {
       if (data.clientRefs && typeof data.clientRefs === 'object') {
         for (const [k, v] of Object.entries(data.clientRefs)) {
           if (typeof k === 'string' && typeof v === 'string') {
-            this.setBounded(this.clientRefs, k, v, MAX_CLIENTREF_ENTRIES);
+            if (k.split('\u0000')[1] === (SessionManager.keyIdOf(v) ?? '')) {
+              this.setBounded(this.clientRefs, k, v, MAX_CLIENTREF_ENTRIES);
+            }
           }
         }
       }
       if (data.sessionAliases && typeof data.sessionAliases === 'object') {
         for (const [k, v] of Object.entries(data.sessionAliases)) {
           if (typeof k === 'string' && typeof v === 'string') {
-            this.setBounded(this.sessionAliases, k, v, MAX_SESSION_ALIAS_ENTRIES);
+            if (SessionManager.keyIdOf(k) === SessionManager.keyIdOf(v)) {
+              this.setBounded(this.sessionAliases, k, v, MAX_SESSION_ALIAS_ENTRIES);
+            }
           }
         }
       }

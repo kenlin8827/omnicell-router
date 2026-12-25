@@ -123,6 +123,8 @@ export interface SnapshotResponseView {
 
 /** One turn. `turnIndex: null` is first-class — a prompt-less helper request. */
 export interface SnapshotTurn {
+  /** Local ownership evidence. Never exported in handoff transcripts. */
+  ownerHash?: string;
   schema: typeof SNAPSHOT_SCHEMA;
   kind: 'turn';
   /**
@@ -167,6 +169,7 @@ export interface SnapshotTurn {
  * shipping a broken transcript.
  */
 export interface SnapshotIncompleteMarker {
+  ownerHash?: string;
   schema: typeof SNAPSHOT_SCHEMA;
   kind: 'incomplete';
   reason: 'turn-cap';

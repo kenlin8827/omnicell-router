@@ -106,8 +106,12 @@ function makeResolver(store: SessionSnapshotStore, media: Record<string, Snapsho
 /**
  * Load a session's neutral transcript, applying every snapshot gate the
  * migration and the export share. Throws `HandoffError` on any refusal.
+ *
+ * `trim` is the ONE mode that may carry unresolved media: it exists to drop
+ * media, so refusing it for a payload the target cannot replay would leave no
+ * way to migrate the conversation at all. Every other mode stays fail-visible.
  */
-function loadTranscript(store: SessionSnapshotStore, sessionId: string): HandoffTranscript {
+function loadTranscript(store: SessionSnapshotStore, sessionId: string, mode: HandoffMode = 'fork'): HandoffTranscript {
   const snap = store.read(sessionId);
   if (!snap) {
     throw new HandoffError(`Session '${sessionId}' has no snapshot transcript — enable sessionSnapshots and run a turn first`, 404);
@@ -125,6 +129,12 @@ function loadTranscript(store: SessionSnapshotStore, sessionId: string): Handoff
     throw new HandoffError(`Session '${sessionId}' has no snapshot turns yet`, 404);
   }
   const transcript = buildHandoffTranscript(snap.turns, makeResolver(store, snap.turns[snap.turns.length - 1]!.media));
+  if (transcript.unresolvedMedia.length && mode !== 'trim') {
+    throw new HandoffError(
+      'The target cannot replay all media. Use the portable session bundle instead, or migrate with mode=trim to drop the media.',
+      422
+    );
+  }
   if (!transcript.messages.length) {
     throw new HandoffError(`Session '${sessionId}' produced no migratable messages`, 422);
   }
@@ -179,7 +189,7 @@ export async function migrateSession(store: SessionSnapshotStore, req: HandoffRe
     throw new HandoffError('workingDir must be an absolute path (the gateway cannot infer the client\'s working directory)', 400);
   }
   const mode = req.mode ?? 'fork';
-  const { transcript, compression } = await applyHandoffMode(loadTranscript(store, req.sessionId), mode, {
+  const { transcript, compression } = await applyHandoffMode(loadTranscript(store, req.sessionId, mode), mode, {
     model: req.model,
     summarize: req.summarize,
   });
@@ -242,7 +252,8 @@ export interface JsonlExportResult {
  * whole.
  */
 export async function exportJsonlSession(store: SessionSnapshotStore, req: JsonlExportRequest): Promise<JsonlExportResult> {
-  const { transcript, compression } = await applyHandoffMode(loadTranscript(store, req.sessionId), req.mode ?? 'fork', {
+  const mode = req.mode ?? 'fork';
+  const { transcript, compression } = await applyHandoffMode(loadTranscript(store, req.sessionId, mode), mode, {
     model: req.model,
     summarize: req.summarize,
   });

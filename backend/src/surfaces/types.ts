@@ -31,6 +31,7 @@ import type { ExecutionResult } from '../types/router.js';
 export type ModelAccessGate =
   | {
       kind: 'key';
+      keyId?: string;
       keyName: string;
       policy: ModelAccessConfig | undefined;
       enforce(requestedModel: string): boolean;
@@ -128,6 +129,8 @@ export interface TransportContext {
  * URL-addressed wire normalizes that itself.
  */
 export interface SurfacePathContext {
+  /** Authenticated application identity, never inferred from the request body. */
+  readonly apiKeyId?: string;
   /** Request target with the query stripped, as the transport received it (never lowercased). */
   readonly path: string;
   /** Query without the leading '?', or '' when absent. */

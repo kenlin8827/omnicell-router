@@ -1,3 +1,4 @@
+import '../helpers/sandbox-home.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { responsesSurface } from '../../src/surfaces/responses.js';

@@ -1850,27 +1850,43 @@ export class CaptureRecorder {
    * hashed archive over 512 chars. Hashed names keep long ids path-safe.
    * Boundary normalization (trim/require) stays in the route handlers that
    * own the input (console find-session; session ids are already trimmed at
-   * resolveSessionId intake). Name-only readdir scan — zero body reads
-   * (listSessions would parse every archive just to match a file name).
-   * Exact name match: sessionFileName is deterministic, so case-insensitive
-   * FS variants cannot diverge. Newest archive first (listDates is newest-first).
+   * resolveSessionId intake). File metadata only, newest first. Deletion
+   * independently checks recorded ids and ownership, including case aliases.
    */
   public findBySession(sessionId: string): CaptureSessionMatch[] {
+    return this.scanSessionArchives(sessionId, false);
+  }
+
+  public archiveFilesFor(sessionId: string): string[] {
+    return this.scanSessionArchives(sessionId, true).map(({ date, file }) => path.join(this.rootDir, date, file));
+  }
+
+  private scanSessionArchives(sessionId: string, strict: boolean): CaptureSessionMatch[] {
     if (typeof sessionId !== 'string' || sessionId === '') return [];
     const fileName = CaptureRecorder.sessionFileName(sessionId);
     const matches: CaptureSessionMatch[] = [];
-    for (const d of this.listDates()) {
-      let entries: fs.Dirent[];
+    // Probe just this session in each date directory. listDates also stats
+    // every unrelated archive, which is prohibitively expensive per child.
+    let dirs: fs.Dirent[];
+    try {
+      dirs = fs.readdirSync(this.rootDir, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return [];
+      throw err;
+    }
+    for (const d of dirs) {
+      if (!d.isDirectory() || !DATE_DIR_RE.test(d.name)) continue;
       try {
-        entries = fs.readdirSync(path.join(this.rootDir, d.date), { withFileTypes: true });
-      } catch {
-        continue; // Date dir vanished mid-scan — fail open like listDates.
-      }
-      if (entries.some(e => e.isFile() && e.name === fileName)) {
-        matches.push({ date: d.date, file: fileName });
+        const entry = fs.lstatSync(path.join(this.rootDir, d.name, fileName), { throwIfNoEntry: false });
+        if (entry?.isFile()) matches.push({ date: d.name, file: fileName });
+      } catch (err) {
+        if (strict) throw err;
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') throw err;
       }
     }
-    return matches;
+    return matches.sort((a, b) => b.date.localeCompare(a.date));
   }
 
   /**

@@ -501,6 +501,59 @@ export class NativeChainStore {
     await this.flush();
   }
 
+  /**
+   * Only a snapshot that POSITIVELY names another principal blocks a session
+   * delete. The `anonymous` principal bucket names nobody (an unauthenticated
+   * transport, or a row written before ownership existed), so it is
+   * unattributable and never blocks. Fails CLOSED on an unreadable store.
+   */
+  public hasOtherOwner(sessionId: string, keyId: string): boolean {
+    const session = sha256Hex(`session:${sessionId}`);
+    const owner = sha256Hex(`principal:${keyId || 'anonymous'}`);
+    const anonymous = sha256Hex('principal:anonymous');
+    const other = (principal: string) => principal !== owner && principal !== anonymous;
+    try {
+      for (const state of this.sessions.values()) {
+        if (state.sessionHash === session && other(state.principalHash)) return true;
+      }
+      return fs.existsSync(this.rootDir) && fs.readdirSync(this.rootDir, { withFileTypes: true })
+        .some(entry => entry.isDirectory() && other(entry.name) && fs.existsSync(path.join(this.rootDir, entry.name, session)));
+    } catch {
+      return true;
+    }
+  }
+
+  /** Distinct non-anonymous principal hashes holding snapshots for this session (throws on read error). */
+  public distinctPrincipalHashes(sessionId: string): Set<string> {
+    const session = sha256Hex(`session:${sessionId}`);
+    const anonymous = sha256Hex('principal:anonymous');
+    const hashes = new Set<string>();
+    for (const state of this.sessions.values()) {
+      if (state.sessionHash === session && state.principalHash !== anonymous) hashes.add(state.principalHash);
+    }
+    if (fs.existsSync(this.rootDir)) {
+      for (const entry of fs.readdirSync(this.rootDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name === anonymous) continue;
+        if (fs.existsSync(path.join(this.rootDir, entry.name, session))) hashes.add(entry.name);
+      }
+    }
+    return hashes;
+  }
+
+  /** Whether any principal (including anonymous) holds a snapshot for this session. */
+  public hasSession(sessionId: string): boolean {
+    const session = sha256Hex(`session:${sessionId}`);
+    for (const state of this.sessions.values()) {
+      if (state.sessionHash === session) return true;
+    }
+    try {
+      return fs.existsSync(this.rootDir) && fs.readdirSync(this.rootDir, { withFileTypes: true })
+        .some(entry => entry.isDirectory() && fs.existsSync(path.join(this.rootDir, entry.name, session)));
+    } catch {
+      return true;
+    }
+  }
+
   public deleteSession(sessionId: string): boolean {
     const sessionHash = sha256Hex(`session:${sessionId}`);
     let removed = false;

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { snapshotOwnerHash, UNATTRIBUTED_OWNER_HASH } from '../session/archive-ownership.js';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { compiledSnapshotExe } from '../cli/paths.js';
@@ -50,6 +51,7 @@ import {
  */
 
 export interface SnapshotTurnInput {
+  apiKeyId?: string;
   sessionId: string;
   turnIndex: number | null;
   requestId: string;
@@ -92,6 +94,9 @@ const DATE_MS = 24 * 60 * 60 * 1000;
  * writes whose queue state this process no longer remembers.
  */
 const MEDIA_GC_GRACE_MS = 10 * 60 * 1000;
+
+/** Sessions whose media-key index is retained (one entry per replayed session). */
+const MEDIA_KEY_CACHE_CAP = 512;
 
 /**
  * Strip everything the handoff plane must not carry, returning a deep clone of
@@ -180,6 +185,8 @@ export class SessionSnapshotStore {
   /** Digest keys pinned for a turn the worker is assembling right now. */
   private readonly workerKeys = new Map<number, string[]>();
   private readonly workerWaiters = new Map<number, () => void>();
+  /** Per-session media-key index, valid for one transcript file signature. */
+  private readonly mediaKeyCache = new Map<string, { sig: string; keys: Set<string> }>();
 
   constructor(config?: SessionSnapshotConfig) {
     // Mirror DEFAULT_CONFIG exactly (single source): a bare `new
@@ -217,6 +224,7 @@ export class SessionSnapshotStore {
     if (newDir !== this.rootDir) {
       this.rootDir = newDir;
       this.halted.clear();
+      this.mediaKeyCache.clear();
       // Queued appends reference the OLD directory's payloads; the guard must
       // not pin same-named digests in the new one.
       this.pendingMedia.clear();
@@ -260,6 +268,7 @@ export class SessionSnapshotStore {
     const turn: SnapshotTurn = {
       schema: SNAPSHOT_SCHEMA,
       kind: 'turn',
+      ownerHash: snapshotOwnerHash(input.apiKeyId ?? ''),
       sessionId: input.sessionId,
       turnIndex: input.turnIndex,
       // `completed` unless the caller says otherwise: an aborted turn keeps its
@@ -370,6 +379,14 @@ export class SessionSnapshotStore {
     }
   }
 
+  private postUnhaltToWorker(sessionId?: string): void {
+    try {
+      this.worker?.postMessage({ type: 'unhalt', ...(sessionId ? { sessionId } : {}) });
+    } catch {
+      this.abandonWorker();
+    }
+  }
+
   /**
    * Drop the worker and everything only IT could finish. A turn already posted
    * is lost (observability fails open) but never retried — the worker may have
@@ -441,6 +458,7 @@ export class SessionSnapshotStore {
     const marker: SnapshotIncompleteMarker = {
       schema: SNAPSHOT_SCHEMA,
       kind: 'incomplete',
+      ownerHash: snapshotOwnerHash(input.apiKeyId ?? ''),
       reason,
       turnIndex: input.turnIndex,
       requestId: input.requestId,
@@ -460,6 +478,35 @@ export class SessionSnapshotStore {
     );
   }
 
+  public hasTranscript(sessionId: string): boolean {
+    return fs.existsSync(this.fileFor(sessionId));
+  }
+
+  public transcriptFile(sessionId: string): string {
+    return this.fileFor(sessionId);
+  }
+
+  /**
+   * Media keys (`sha.ext`) this session's transcript references. Cached on the
+   * file signature, so a replay view that fetches N images parses the
+   * transcript once instead of N times. An unreadable transcript (missing, or
+   * refused for mixing owners) references nothing.
+   */
+  public mediaKeysOf(sessionId: string): Set<string> {
+    const stat = fs.lstatSync(this.fileFor(sessionId), { throwIfNoEntry: false, bigint: true });
+    if (!stat || !stat.isFile()) return new Set();
+    const sig = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join('/');
+    const cached = this.mediaKeyCache.get(sessionId);
+    if (cached?.sig === sig) return cached.keys;
+    const keys = new Set<string>();
+    for (const turn of this.read(sessionId)?.turns ?? []) {
+      for (const key of Object.keys(turn.media ?? {})) keys.add(key);
+    }
+    if (this.mediaKeyCache.size >= MEDIA_KEY_CACHE_CAP) this.mediaKeyCache.clear();
+    this.mediaKeyCache.set(sessionId, { sig, keys });
+    return keys;
+  }
+
   /** Read one session's full transcript (turns + any incomplete marker). */
   public read(sessionId: string): SessionSnapshot | null {
     const file = this.fileFor(sessionId);
@@ -470,12 +517,26 @@ export class SessionSnapshotStore {
       return null;
     }
     const turns: SnapshotTurn[] = [];
+    let owner: string | undefined;
     let incomplete: SessionSnapshot['incomplete'];
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (!trimmed) continue;
       try {
-        const parsed = JSON.parse(trimmed) as { kind?: string };
+        const parsed = JSON.parse(trimmed) as { kind?: string; ownerHash?: string; sessionId?: string };
+        if (parsed?.kind === 'turn' || parsed?.kind === 'incomplete') {
+          if (parsed.kind === 'turn' && parsed.sessionId !== sessionId) return null;
+          // Ownership is EVIDENCE, never a requirement: a record that names
+          // nobody (no ownerHash — an upgrade or an imported bundle — or the
+          // unattributable no-principal hash) neither latches nor conflicts.
+          // Two records that positively name DIFFERENT owners still refuse the
+          // whole transcript — that is the cross-owner case.
+          if (parsed.ownerHash !== undefined && parsed.ownerHash !== UNATTRIBUTED_OWNER_HASH) {
+            owner ??= parsed.ownerHash;
+            if (owner !== parsed.ownerHash) return null;
+          }
+          delete parsed.ownerHash;
+        }
         if (parsed?.kind === 'turn') turns.push(parsed as SnapshotTurn);
         else if (parsed?.kind === 'incomplete') {
           const m = parsed as SnapshotIncompleteMarker;
@@ -590,6 +651,8 @@ export class SessionSnapshotStore {
       existed = false;
     }
     this.halted.delete(sessionId);
+    this.mediaKeyCache.delete(sessionId);
+    this.postUnhaltToWorker(sessionId);
     return existed;
   }
 
@@ -660,11 +723,14 @@ export class SessionSnapshotStore {
     }
     const file = this.fileFor(sessionId);
     this.ensureDir(path.dirname(file));
-    const lines = turns.map((t) => JSON.stringify({ ...t, sessionId }) + '\n').join('');
+    // An imported bundle cannot assert local application ownership.
+    const lines = turns.map((t) => JSON.stringify({ ...t, sessionId, ownerHash: undefined }) + '\n').join('');
     const tmp = `${file}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
     fs.writeFileSync(tmp, lines, 'utf8');
     renameWithRetry(tmp, file);
     this.halted.delete(sessionId);
+    this.mediaKeyCache.delete(sessionId);
+    this.postUnhaltToWorker(sessionId);
     return { turns: turns.length, media: mediaWritten };
   }
 
@@ -696,6 +762,13 @@ export class SessionSnapshotStore {
     } catch {
       return null;
     }
+  }
+
+  /** Resolve content type and filename for an exact content-addressed key (`sha256.ext`). */
+  public mediaMetaByKey(key: string): { contentType: string; fileName: string } | null {
+    const m = /^([0-9a-f]{64})\.([a-z0-9]{1,8})$/.exec(key);
+    if (!m) return null;
+    return { contentType: EXT_TO_MIME[m[2]] ?? 'application/octet-stream', fileName: key };
   }
 
   public getStatus(): SnapshotStatus {

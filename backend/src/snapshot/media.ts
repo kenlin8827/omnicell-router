@@ -50,11 +50,21 @@ function offloadValue(part: { source?: unknown }, sink: MediaSink, out: Offloade
   source.data = SNAPSHOT_MEDIA_REF_PREFIX + key;
 }
 
-function walkParts(parts: ContentPart[], sink: MediaSink, out: OffloadedMedia): void {
+/**
+ * Traverse nested document payloads in source order on write, replay and display.
+ *
+ * `source` is required by the IR types, but this walk also runs over
+ * adapter-produced and client-supplied content (an imported bundle, a
+ * hand-edited transcript), so a missing source must never throw — in the write
+ * worker a throw abandons the whole turn.
+ */
+type MediaPart = Extract<ContentPart, { type: 'image' | 'file' | 'audio' | 'video' }>;
+
+export function visitMedia(parts: ContentPart[], visit: (part: MediaPart) => void): void {
   for (const part of parts) {
-    if (part.type === 'image' || part.type === 'file' || part.type === 'audio') {
-      offloadValue(part, sink, out);
-    }
+    const source = (part as { source?: { kind?: string; parts?: ContentPart[] } }).source;
+    if (part.type === 'file' && source?.kind === 'content' && Array.isArray(source.parts)) visitMedia(source.parts, visit);
+    else if (part.type === 'image' || part.type === 'file' || part.type === 'audio' || part.type === 'video') visit(part);
   }
 }
 
@@ -65,8 +75,7 @@ export function offloadInputMedia(
 ): OffloadedMedia {
   const out: OffloadedMedia = { entries: {} };
   for (const item of input) {
-    if (item.type === 'message') walkParts(item.content, sink, out);
-    else if (item.type === 'tool_result') walkParts(item.content, sink, out);
+    if (item.type === 'message' || item.type === 'tool_result') visitMedia(item.content, part => offloadValue(part, sink, out));
   }
   return out;
 }
@@ -77,7 +86,7 @@ export function offloadOutputMedia(
 ): OffloadedMedia {
   const out: OffloadedMedia = { entries: {} };
   for (const item of output) {
-    if (item.type === 'message') walkParts(item.content, sink, out);
+    if (item.type === 'message') visitMedia(item.content, part => offloadValue(part, sink, out));
   }
   return out;
 }
@@ -95,9 +104,7 @@ function rehydrateValue(part: { source?: unknown }, read: MediaSource): void {
 }
 
 function walkRehydrate(parts: ContentPart[], read: MediaSource): void {
-  for (const part of parts) {
-    if (part.type === 'image' || part.type === 'file' || part.type === 'audio') rehydrateValue(part, read);
-  }
+  visitMedia(parts, part => rehydrateValue(part, read));
 }
 
 /** Restore inline base64 payloads referenced from one turn's items. */

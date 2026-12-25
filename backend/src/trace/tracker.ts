@@ -170,11 +170,11 @@ export interface ExecutionTrace {
      */
     compression?: CompressionTrace;
     /**
-     * Cache markers the served wire ACCEPTED but could not place, so it dropped
-     * them (ADR-0053: the wire caches the stable prefix implicitly, so the drop
-     * costs no bytes). Recorded so a dropped marker is never invisible — this is
-     * the number that says "the client asked for a breakpoint and the wire
-     * satisfied the same boundary on its own".
+     * Cache controls the served wire ACCEPTED but could not use, so it dropped
+     * them (ADR-0053). A breakpoint drops because the wire caches the stable
+     * prefix implicitly (the drop costs no bytes); a request-level key drops
+     * because the wire has no key-addressed cache to steer. Recorded so a
+     * dropped control is never invisible.
      */
     droppedCacheMarkers?: number;
     /** Output-token ask lowered to the served model's declared catalog cap. */
@@ -1650,12 +1650,12 @@ export class TraceTracker {
     fixedPrefixTurns: number;
     fixedPrefixInputTokens: number;
     /**
-     * Dropped cache markers: a client sent cache breakpoints the served wire
-     * cannot place, so the gate DROPPED them (ADR-0053 — dropped, never refused).
-     * Sum + count of the traces that reported one, because the count is what
-     * makes the row honest: `0` / `0` means no marker was dropped, and the
-     * console renders nothing rather than "0 dropped" on a session that never
-     * carried a marker.
+     * Dropped cache controls: a client sent cache breakpoints or a request-level
+     * cache key the served wire cannot use, so the gate DROPPED them (ADR-0053 —
+     * dropped, never refused). Sum + count of the traces that reported one,
+     * because the count is what makes the row honest: `0` / `0` means no control
+     * was dropped, and the console renders nothing rather than "0 dropped" on a
+     * session that never carried one.
      */
     droppedCacheMarkers: number;
     droppedCacheTurns: number;
@@ -1969,6 +1969,29 @@ export class TraceTracker {
     }
     this.sessionTraceIndex.delete(sessionId);
     this.store?.deleteBySession(sessionId);
+  }
+
+  /** Only a trace that POSITIVELY names another principal blocks a session delete. */
+  public hasOtherOwner(sessionId: string, keyId: string): boolean {
+    return this.getTracesBySession(sessionId).some(t => Boolean(t.apiKey?.id) && t.apiKey?.id !== keyId)
+      || Boolean(this.store?.hasOtherOwner(sessionId, keyId));
+  }
+
+  /** Distinct non-empty `apiKey.id` values across memory and durable traces (throws on DB error). */
+  public distinctOwners(sessionId: string): Set<string> {
+    const owners = new Set<string>();
+    for (const t of this.getTracesBySession(sessionId)) {
+      if (t.apiKey?.id) owners.add(t.apiKey.id);
+    }
+    if (this.store) {
+      for (const owner of this.store.distinctOwners(sessionId)) owners.add(owner);
+    }
+    return owners;
+  }
+
+  /** Whether this session exists in memory or in the durable trace store. */
+  public hasSession(sessionId: string): boolean {
+    return this.getTracesBySession(sessionId).length > 0 || Boolean(this.store?.hasSession(sessionId));
   }
 
   /** Distinct session ids known to the tracker (live + boot-replayed). */

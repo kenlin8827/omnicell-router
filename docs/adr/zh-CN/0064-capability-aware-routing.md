@@ -41,6 +41,7 @@
 - 选池、Leader 选择、SWRR 游标指纹、`findCapableModelsAcrossTiers` 与会话钉扎驱逐使用 `effectiveCaps`（`turnCaps ∪ priorEpochCaps`，仅作用于有状态的非 combo、非 explicitModel 池请求）；`executeCandidatePool` 执行准入仅校验 `turnCaps`（当前轮次自身需求），避免历史纪元能力锁在无媒体纯文本续轮或视觉模型离线时造成 400 死锁；
 - 在同一内容纪元内经历健康/配置驱逐或升档时继续保留，防止多模态会话误回落至纯文本模型；
 - **客户端压缩 / 新内容纪元（`isCapabilityEpochReset === true`）时重置**，在 `smart`、全局 `cost`/`quality` 与 `forceTier` 有状态池会话上对称生效，让压缩后已无媒体的对话自然回到低价纯文本模型。
+- 重置仅在轮次成功后提交其能力锁、纪元前缀及延迟的棘轮重置状态；失败的压缩请求在重试时仍具备重置资格。已完成的重置会推进会话 revision，防止旧纪元的并发在途轮次在结束后把过期的能力需求写回。
 
 ### 4. 中途能力不兼容确认（`@ocr-switch`）
 

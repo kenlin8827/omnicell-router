@@ -66,6 +66,8 @@ export interface RespNode {
   id: string;
   parent: string | null;
   sessionId: string;
+  /** Authenticated principal owning this node; absent on older records. */
+  owner?: string;
   model: string;
   input: InputItem[];
   output: OutputItem[];
@@ -102,6 +104,7 @@ interface DiskNode {
   bytes: number;
   createdAt: number;
   sessionId: string;
+  owner?: string;
   parent: string | null;
   /** The node carries a compaction barrier: a rebuild never reads past it. */
   barrier: boolean;
@@ -109,7 +112,7 @@ interface DiskNode {
 
 function diskEntryOf(node: RespNode, offset: number, bytes: number): DiskNode {
   return {
-    offset, bytes, createdAt: node.createdAt, sessionId: node.sessionId, parent: node.parent,
+    offset, bytes, createdAt: node.createdAt, sessionId: node.sessionId, owner: node.owner, parent: node.parent,
     barrier: mostRecentBarrierIndex([...node.input, ...node.output]) >= 0,
   };
 }
@@ -435,7 +438,7 @@ export class RespStore {
       return key ? [key] : [];
     });
     for (const key of keys) {
-      this.compactionOrigins.set(key, { id: node.id, createdAt: node.createdAt, origin: node.compactionOrigin });
+      this.compactionOrigins.set(`${node.owner ?? ''}\0${key}`, { id: node.id, createdAt: node.createdAt, origin: node.compactionOrigin });
       if (this.compactionOrigins.size > MAX_NODES) {
         const oldest = this.compactionOrigins.keys().next().value;
         if (oldest !== undefined) this.compactionOrigins.delete(oldest);
@@ -443,11 +446,13 @@ export class RespStore {
     }
   }
 
-  public compactionOriginOf(input: readonly InputItem[]): ResponsesCompactionOrigin | undefined {
+  public compactionOriginOf(input: readonly InputItem[], owner = ''): ResponsesCompactionOrigin | undefined {
     for (let index = input.length - 1; index >= 0; index--) {
       const key = compactionFingerprint(input[index]);
       if (!key) continue;
-      const tracked = this.compactionOrigins.get(key);
+      // An origin indexed before ownership existed carries the empty-owner
+      // namespace; it is unattributable, so it still answers (legacy row).
+      const tracked = this.compactionOrigins.get(`${owner}\0${key}`) ?? this.compactionOrigins.get(`\0${key}`);
       return tracked && Date.now() - tracked.createdAt <= this.retentionMs
         && (this.nodes.has(tracked.id) || this.persist?.index.has(tracked.id) || this.persist?.pending.has(tracked.id))
         ? tracked.origin : undefined;
@@ -457,6 +462,70 @@ export class RespStore {
 
   public get(id: string): RespNode | undefined {
     return this.readNode(id);
+  }
+
+  /**
+   * Read isolation: ownership is EVIDENCE, never a requirement. A node that
+   * positively names another principal is refused; `undefined` is a
+   * pre-ownership legacy row and answers any principal so an upgrade never
+   * breaks an in-flight `previous_response_id` chain. `'anonymous'` represents
+   * an unauthenticated transport and stays isolated from named keys on read.
+   */
+  private static ownedBy(recorded: string | undefined, owner: string | undefined): boolean {
+    return recorded === undefined || owner === undefined || recorded === owner;
+  }
+
+  /**
+   * Delete attribution: aligned with `archive-ownership.ts`, `snapshot/store.ts`,
+   * `native-chain/store.ts`, and `trace/persist.ts`. Both pre-ownership
+   * (`undefined`) and unauthenticated (`'anonymous'`) nodes are unattributable:
+   * they never block a named principal's deletion and are purged with it.
+   */
+  private static deletableBy(recorded: string | undefined, owner: string | undefined): boolean {
+    return recorded === undefined || recorded === 'anonymous' || owner === undefined || recorded === owner;
+  }
+
+  /** Return a node unless it positively names a principal other than `owner`. */
+  public getOwned(id: string, owner: string): RespNode | undefined {
+    const node = this.readNode(id);
+    return node && RespStore.ownedBy(node.owner, owner) ? node : undefined;
+  }
+
+  /** Whether a session has any retained node belonging to this principal. */
+  public hasSessionForOwner(sessionId: string, owner: string): boolean {
+    for (const node of this.nodes.values()) if (node.sessionId === sessionId && node.owner === owner) return true;
+    for (const node of this.persist?.pending.values() ?? []) if (node.sessionId === sessionId && node.owner === owner) return true;
+    for (const node of this.persist?.index.values() ?? []) if (node.sessionId === sessionId && node.owner === owner) return true;
+    return false;
+  }
+
+  /** Whether a session has any retained node under any owner (including anonymous/legacy). */
+  public hasSessionForAnyOwner(sessionId: string): boolean {
+    for (const node of this.nodes.values()) if (node.sessionId === sessionId) return true;
+    for (const node of this.persist?.pending.values() ?? []) if (node.sessionId === sessionId) return true;
+    for (const entry of this.persist?.index.values() ?? []) if (entry.sessionId === sessionId) return true;
+    return false;
+  }
+
+  /** Distinct attributed owners (excluding legacy `undefined` and `'anonymous'`) for a session. */
+  public sessionOwners(sessionId: string): Set<string> {
+    const owners = new Set<string>();
+    const add = (recorded: string | undefined) => {
+      if (recorded && recorded !== 'anonymous') owners.add(recorded);
+    };
+    for (const node of this.nodes.values()) if (node.sessionId === sessionId) add(node.owner);
+    for (const node of this.persist?.pending.values() ?? []) if (node.sessionId === sessionId) add(node.owner);
+    for (const entry of this.persist?.index.values() ?? []) if (entry.sessionId === sessionId) add(entry.owner);
+    return owners;
+  }
+
+  /** Only a node that positively names ANOTHER named principal blocks a deletion. */
+  public hasSessionForOtherOwner(sessionId: string, owner: string): boolean {
+    const blocks = (recorded: string | undefined) => !RespStore.deletableBy(recorded, owner);
+    for (const node of this.nodes.values()) if (node.sessionId === sessionId && blocks(node.owner)) return true;
+    for (const node of this.persist?.pending.values() ?? []) if (node.sessionId === sessionId && blocks(node.owner)) return true;
+    for (const entry of this.persist?.index.values() ?? []) if (entry.sessionId === sessionId && blocks(entry.owner)) return true;
+    return false;
   }
 
   private readNode(id: string, sharedFd?: { fd: number | undefined }): RespNode | undefined {
@@ -524,14 +593,14 @@ export class RespStore {
    * a reader never crosses one — and drops replayed `compaction_trigger`
    * directives (:114), which would re-trigger compaction on every turn.
    */
-  public buildInput(parentId: string): { sessionId: string; input: InputItem[]; compactionOrigin?: ResponsesCompactionOrigin } | null {
+  public buildInput(parentId: string, owner?: string): { sessionId: string; input: InputItem[]; compactionOrigin?: ResponsesCompactionOrigin } | null {
     const seen = new Set<string>();
     let sessionId: string | undefined;
     const sharedFd: { fd: number | undefined } = { fd: undefined };
     this.holdEviction = true;
     try {
       const parent = this.readNode(parentId, sharedFd);
-      if (!parent) return null;
+      if (!parent || !RespStore.ownedBy(parent.owner, owner)) return null;
       sessionId = parent.sessionId;
       const segments: InputItem[][] = [];
       let cur = parent;
@@ -548,7 +617,7 @@ export class RespStore {
         }
         if (!cur.parent) break;
         const previous = this.readNode(cur.parent, sharedFd);
-        if (!previous) return null;
+        if (!previous || !RespStore.ownedBy(previous.owner, owner)) return null;
         cur = previous;
       }
       return {
@@ -752,26 +821,30 @@ export class RespStore {
    * node would rebuild its input and rebind `routerOptions.sessionId` on the
    * client's next `previous_response_id` turn, re-minting the session the
    * operator just deleted.
+   *
+   * With an `owner` the purge takes this principal's nodes AND any
+   * unattributable nodes (pre-ownership `undefined` or unauthenticated
+   * `'anonymous'`) — a node that positively names another principal is left
+   * alone.
    */
-  public deleteBySession(sessionId: string): number {
-    this.unpinSession(sessionId);
-    this.sessionActive.delete(sessionId);
+  public deleteBySession(sessionId: string, owner?: string): number {
     const removed = new Set<string>();
     for (const [id, node] of this.nodes) {
-      if (node.sessionId !== sessionId) continue;
+      if (node.sessionId !== sessionId || !RespStore.deletableBy(node.owner, owner)) continue;
       this.deleteResidentNode(id);
       removed.add(id);
     }
     if (this.persist) {
       for (const records of [this.persist.index, this.persist.pending]) {
         for (const [id, entry] of records) {
-          if (entry.sessionId !== sessionId) continue;
+          if (entry.sessionId !== sessionId || !RespStore.deletableBy(entry.owner, owner)) continue;
           records.delete(id);
           removed.add(id);
         }
       }
       if (removed.size > 0) void this.compact();
     }
+    this.pruneDroppedNodes(removed);
     return removed.size;
   }
 

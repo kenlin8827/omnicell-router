@@ -1190,7 +1190,7 @@ describe('review proof: goal pass-4 surfaces, capture migration, IPv6 CSRF, and 
     try {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/admin/opencode/providers',
+        url: '/api/admin/providers',
         payload: {
           id: 'custom-env-imds-test',
           name: 'Custom IMDS',

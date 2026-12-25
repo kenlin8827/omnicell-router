@@ -1,5 +1,5 @@
 import type { ContentPart, InputItem, OutputItem } from '../../ir/types.js';
-import type { SnapshotTurn } from '../types.js';
+import { mediaRefOf, type SnapshotTurn } from '../types.js';
 
 /**
  * Target-neutral handoff message list (ADR-0039).
@@ -75,7 +75,14 @@ function partsOf(content: ContentPart[], resolve: MediaResolver, missing: Set<st
       if (part.text) out.push({ type: 'text', text: part.text });
     } else if (part.type === 'refusal') {
       if (part.text) out.push({ type: 'text', text: `[refusal] ${part.text}` });
-    } else if (part.type === 'image' || part.type === 'file' || part.type === 'audio') {
+    } else if (part.type === 'file' && (part as { source?: { kind?: string } }).source?.kind === 'content') {
+      const nested = (part.source as { parts: ContentPart[] }).parts;
+      if (part.context) out.push({ type: 'text', text: part.context });
+      if (Array.isArray(nested)) out.push(...partsOf(nested, resolve, missing));
+    } else if (part.type === 'video' || part.type === 'audio' || part.type === 'file') {
+      // The portable client formats have no faithful slot for these payloads.
+      missing.add(mediaRefOf(part) ?? part.type);
+    } else if (part.type === 'image') {
       const media = inlineMedia(part, resolve, missing);
       if (media) out.push(media);
     }

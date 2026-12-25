@@ -51,7 +51,7 @@ async function waitUntil(pred: () => boolean, timeoutMs = 2500): Promise<void> {
 }
 
 /** Seed one hand-written archive into a date dir; returns its path. */
-function seedArchive(dir: string, sessionId: string): string {
+function seedArchive(dir: string, sessionId: string, keyId = 'key-capture-cascade'): string {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${CaptureRecorder.sessionFileName(sessionId)}`);
   const line = JSON.stringify({
@@ -59,6 +59,7 @@ function seedArchive(dir: string, sessionId: string): string {
     direction: 'client',
     phase: 'request',
     sessionId,
+    ...(keyId ? { apiKey: { id: keyId, name: 'fixture' } } : {}),
     wire: { requestLine: 'POST /v1/chat/completions HTTP/1.1', requestBody: '{"seed":"cascade-fixture"}' },
   });
   fs.writeFileSync(file, line + '\n', 'utf8');
@@ -98,6 +99,45 @@ describe('capture-cascade (DELETE /api/admin/sessions/:id)', () => {
   after(async () => {
     await app.close();
     fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('preserves all stores if a historical capture positively names another key', async () => {
+    const id = 'sess_cold_other';
+    const old = seedArchive(path.join(tmp, '2020-01-01'), id, 'different-key');
+    await runMockTurn(app, id);
+    const url = '/api/admin/sessions/' + id;
+    assert.equal((await app.inject({ method: 'DELETE', url })).statusCode, 409);
+    assert.ok(fs.existsSync(old));
+    assert.equal((await app.inject({ method: 'GET', url: url + '/traces' })).json().total, 1);
+  });
+
+  it('deletes an archive written before ownership existed (no recorded key)', async () => {
+    // An unattributable row cannot prove another principal owns it, and the
+    // pre-ownership gateway deleted it — refusing would make every session
+    // undeletable after an upgrade.
+    const id = 'sess_cold_unknown';
+    const old = seedArchive(path.join(tmp, '2020-01-01'), id, '');
+    await runMockTurn(app, id);
+    const url = '/api/admin/sessions/' + id;
+    assert.equal((await app.inject({ method: 'DELETE', url })).statusCode, 200);
+    assert.ok(!fs.existsSync(old));
+  });
+
+  it('deletes a cold single-owner capture-only session and refuses a cold multi-owner one', async () => {
+    const singleId = 'sess_cold_single_owner';
+    const singleFile = seedArchive(path.join(tmp, '2020-02-01'), singleId, 'solo-key');
+    const delSingle = await app.inject({ method: 'DELETE', url: `/api/admin/sessions/${singleId}` });
+    assert.equal(delSingle.statusCode, 200);
+    assert.equal(delSingle.json().capturesDeleted, 1);
+    assert.ok(!fs.existsSync(singleFile));
+
+    const multiId = 'sess_cold_multi_owner';
+    const f1 = seedArchive(path.join(tmp, '2020-03-01'), multiId, 'key-one');
+    const f2 = seedArchive(path.join(tmp, '2020-03-02'), multiId, 'key-two');
+    const delMulti = await app.inject({ method: 'DELETE', url: `/api/admin/sessions/${multiId}` });
+    assert.equal(delMulti.statusCode, 409);
+    assert.ok(fs.existsSync(f1));
+    assert.ok(fs.existsSync(f2));
   });
 
   it('cascades archive deletes across date dirs and reports capturesDeleted', async () => {

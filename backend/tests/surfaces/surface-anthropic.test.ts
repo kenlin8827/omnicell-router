@@ -119,7 +119,7 @@ describe('anthropic surface — parse + 400 envelope', () => {
     assert.equal(anthropicSurface.parse({ messages: [] }).error, 'Invalid request: "messages" array is required.');
   });
 
-  it('system + model normalization ride the converter verbatim (trim||auto, max_tokens default)', async () => {
+  it('system + model normalization ride the converter verbatim without inventing max_tokens', async () => {
     const { t, calls } = makeFakeTransport();
     const { orchestrator, processed } = makeStubOrchestrator();
     await runChatSurface(
@@ -131,7 +131,7 @@ describe('anthropic surface — parse + 400 envelope', () => {
     assert.equal(calls.find((c) => c.op === 'enforce')?.args[0], 'mock-lite');
     const req = processed[0]!.request;
     assert.equal(req.model, 'mock-lite');
-    assert.equal(req.generation?.maxOutputTokens, 4096);
+    assert.equal(req.generation?.maxOutputTokens, undefined);
     assert.equal(req.instructions, 'be nice');
   });
 });

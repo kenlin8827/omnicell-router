@@ -84,6 +84,12 @@ export interface TraceStore {
   insert(trace: ExecutionTrace): void;
   /** Most recent `limit` traces, oldest first (ready for ring replay). */
   loadRecent(limit: number): ExecutionTrace[];
+  /** Include traces evicted from the memory ring when checking a deletion. */
+  hasOtherOwner(sessionId: string, keyId: string): boolean;
+  /** Distinct non-empty `apiKey.id` values persisted for this session (throws on query error). */
+  distinctOwners(sessionId: string): Set<string>;
+  /** Whether any trace row exists on disk for this session. */
+  hasSession(sessionId: string): boolean;
   deleteBySession(sessionId: string): void;
   /** Delete every trace (console "clear sessions" — must match the in-memory clear). */
   clearAll(): void;
@@ -264,6 +270,37 @@ async function tryOpenTraceStore(dir: string): Promise<TraceStore | null> {
             .reverse();
         } catch {
           return [];
+        }
+      },
+
+      /**
+       * Only a trace that POSITIVELY names another principal blocks a delete;
+       * a row with no recorded key (pre-ownership data) never blocks. Fails
+       * CLOSED on a query error: an unreadable store must never authorize
+       * deleting another owner's traces, and the console surfaces the conflict.
+       */
+      hasOtherOwner(sessionId, keyId) {
+        try {
+          return Boolean(db.query(`SELECT 1 FROM traces WHERE session_id = ?
+            AND COALESCE(json_extract(data, '$.apiKey.id'), '') <> ''
+            AND COALESCE(json_extract(data, '$.apiKey.id'), '') <> ? LIMIT 1`).get([sessionId, keyId]));
+        } catch {
+          return true;
+        }
+      },
+
+      distinctOwners(sessionId) {
+        const rows = db.query(`SELECT DISTINCT json_extract(data, '$.apiKey.id') AS owner
+          FROM traces WHERE session_id = ?
+            AND COALESCE(json_extract(data, '$.apiKey.id'), '') <> ''`).all([sessionId]) as { owner: string }[];
+        return new Set(rows.map(r => r.owner).filter(Boolean));
+      },
+
+      hasSession(sessionId) {
+        try {
+          return Boolean(db.query('SELECT 1 FROM traces WHERE session_id = ? LIMIT 1').get([sessionId]));
+        } catch {
+          return true;
         }
       },
 

@@ -10,6 +10,9 @@ import { snapshotRequestViewOf } from '../../src/snapshot/view.js';
 import { SNAPSHOT_MEDIA_REF_PREFIX } from '../../src/snapshot/types.js';
 import { buildSessionBundle, parseSessionBundle, SessionBundleError } from '../../src/snapshot/bundle.js';
 import { sessionFileName } from '../../src/utils/session-file.js';
+import { inspectSessionArchives } from '../../src/session/archive-ownership.js';
+import { buildMessageTree } from '../../src/snapshot/tree.js';
+import { buildHandoffTranscript } from '../../src/snapshot/handoff/transcript.js';
 
 /**
  * Session snapshot handoff plane (ADR-0038).
@@ -102,6 +105,54 @@ function responseWith(): CanonicalResponse {
 }
 
 describe('snapshot turn round trip', () => {
+  it('refuses mixed-owner replay and invalidates a deletion check on concurrent append', async () => {
+    const s = store();
+    const id = 'shared-snapshot';
+    const append = async (apiKeyId: string) => {
+      s.recordTurn({
+        sessionId: id, apiKeyId, turnIndex: 1, requestId: apiKeyId, ts: 1000,
+        servedModel: 'test', request: snapshotRequestViewOf(requestWith()), response: responseWith(),
+      });
+      await s.flush();
+    };
+    await append('one');
+    const check = () => inspectSessionArchives(id, 'one', s.transcriptFile(id), () => []);
+    const initial = await check();
+    expect(initial()).toBe(true);
+    expect(s.read(id)?.turns[0]).not.toHaveProperty('ownerHash');
+    await append('two');
+    expect(initial()).toBe(false);
+    expect((await check())()).toBe(false);
+    expect(s.read(id)).toBeNull();
+    expect(s.resumeView(id)).toBeNull();
+    expect(() => buildSessionBundle(s, id)).toThrow();
+  });
+
+  it('keeps an unowned (imported / pre-upgrade) transcript readable after an owned turn lands', async () => {
+    const s = store();
+    const id = 'legacy-snapshot';
+    // Turn 1 predates ownership: no apiKeyId at all.
+    s.recordTurn({
+      sessionId: id, turnIndex: 1, requestId: 'legacy', ts: 1000,
+      servedModel: 'test', request: snapshotRequestViewOf(requestWith()), response: responseWith(),
+    });
+    await s.flush();
+    // Turn 2 arrives after the upgrade, owned by a real key.
+    s.recordTurn({
+      sessionId: id, apiKeyId: 'app-1', turnIndex: 2, requestId: 'owned', ts: 2000,
+      servedModel: 'test', request: snapshotRequestViewOf(requestWith()), response: responseWith(),
+    });
+    await s.flush();
+    const snap = s.read(id);
+    expect(snap?.turns.length).toBe(2);
+    expect(snap?.turns[0]).not.toHaveProperty('ownerHash');
+    expect(s.resumeView(id)).not.toBeNull();
+    // The deletion gate reads the whole file: an unowned record never blocks,
+    // and the owned records must still match the requesting principal.
+    expect((await inspectSessionArchives(id, 'app-1', s.transcriptFile(id), () => []))()).toBe(true);
+    expect((await inspectSessionArchives(id, 'app-2', s.transcriptFile(id), () => []))()).toBe(false);
+  });
+
   it('preserves instructions, system messages, tools, toolChoice and reasoning signatures', async () => {
     const s = store();
     s.recordTurn({
@@ -155,6 +206,31 @@ describe('snapshot turn round trip', () => {
     expect(tool.function.cache).toBeUndefined();
     // The LIVE request is untouched (the store mutates its own clone).
     expect((req.input[0] as unknown as Record<string, unknown>).cache).toBeDefined();
+  });
+
+  it('preserves video and nested document media through tree, bundle and resume', async () => {
+    const s = store();
+    const req = requestWith();
+    const video = Buffer.from('video-fixture').toString('base64');
+    req.input.push({ type: 'message', role: 'user', content: [
+      { type: 'file', context: 'source notes', source: { kind: 'content', parts: [
+        { type: 'text', text: 'before' },
+        { type: 'image', source: { kind: 'base64', mediaType: 'image/png', data: PNG.toString('base64') } },
+      ] } },
+      { type: 'video', source: { kind: 'base64', mediaType: 'video/mp4', data: video } },
+    ] });
+    s.recordTurn({ sessionId: 'nested', turnIndex: 1, requestId: 'n', ts: 1000, servedModel: 'm',
+      request: snapshotRequestViewOf(req), response: { status: 'completed', output: [] } });
+    await s.flush();
+    const turns = s.read('nested')!.turns;
+    const tree = buildMessageTree('nested', turns);
+    expect(Object.values(tree.nodes).flatMap(n => n.media ?? []).map(k => k.slice(-4))).toEqual(['.png', '.mp4']);
+    const projection = buildHandoffTranscript(turns, () => ({ data: PNG.toString('base64'), mimeType: 'image/png' }));
+    expect(projection.unresolvedMedia[0]).toMatch(/\.mp4$/);
+    const bundle = parseSessionBundle(buildSessionBundle(s, 'nested'));
+    const other = store();
+    other.importBundle(bundle.turns, bundle.media, 'imported');
+    expect(other.resumeView('imported')!.input.at(-1)).toEqual(req.input.at(-1));
   });
 
   it('offloads base64 media once and references it by digest', async () => {
@@ -429,5 +505,61 @@ describe('session file naming', () => {
     // A literal h_<16hex> is hashed to itself's hash, never verbatim.
     expect(sessionFileName('h_0123456789abcdef')).toMatch(/^h_[0-9a-f]{16}\.jsonl$/);
     expect(sessionFileName('h_0123456789abcdef')).not.toBe('h_0123456789abcdef.jsonl');
+  });
+});
+
+describe('snapshot HTTP media prefix and delete routes', () => {
+  it('serves a 16-char hex prefix scoped to the session transcript and deletes an imported snapshot-only session', async () => {
+    const { loadConfig } = await import('../../src/config/index.js');
+    const { createServer } = await import('../../src/server.js');
+    const cfg = loadConfig();
+    cfg.host = '127.0.0.1';
+    cfg.webAuth = { enabled: false };
+    cfg.adminKey = undefined;
+    const { app, orchestrator } = createServer(cfg, true);
+    await app.ready();
+    try {
+      const s = orchestrator.getSnapshotStore();
+      const mediaBytes = PNG;
+      const mediaSha = crypto.createHash('sha256').update(mediaBytes).digest('hex');
+      const srcId = 'sess_http_prefix_src';
+      s.recordTurn({
+        sessionId: srcId,
+        turnIndex: 1,
+        requestId: 'req-http-1',
+        ts: Date.now(),
+        servedModel: 'm',
+        request: snapshotRequestViewOf(requestWith({ image: true })),
+        response: { status: 'completed', output: [], usage: { inputTokens: 0, outputTokens: 0 } },
+      });
+      await s.flush();
+
+      const prefix = mediaSha.slice(0, 16);
+      const mediaRes = await app.inject({
+        method: 'GET',
+        url: `/api/admin/sessions/${srcId}/snapshot/media/${prefix}`,
+      });
+      expect(mediaRes.statusCode).toBe(200);
+      expect(mediaRes.headers['content-type']).toBe('image/png');
+      expect(Buffer.compare(mediaRes.rawPayload, mediaBytes)).toBe(0);
+
+      // Export and import into a fresh snapshot-only session id, then delete it.
+      const bundle = buildSessionBundle(s, srcId);
+      const targetId = 'sess_http_imported_only';
+      const imp = await app.inject({
+        method: 'POST',
+        url: `/api/admin/sessions/import?sessionId=${targetId}`,
+        headers: { 'content-type': 'application/octet-stream' },
+        payload: Buffer.from(bundle),
+      });
+      expect(imp.statusCode).toBe(200);
+      expect(s.hasTranscript(targetId)).toBe(true);
+
+      const del = await app.inject({ method: 'DELETE', url: `/api/admin/sessions/${targetId}` });
+      expect(del.statusCode).toBe(200);
+      expect(s.hasTranscript(targetId)).toBe(false);
+    } finally {
+      await app.close();
+    }
   });
 });

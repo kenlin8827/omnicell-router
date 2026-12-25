@@ -1,3 +1,4 @@
+import { visitMedia } from './media.js';
 import crypto from 'node:crypto';
 import type { InputItem, OutputItem } from '../ir/types.js';
 import { SessionManager } from '../session/session-manager.js';
@@ -62,7 +63,7 @@ export interface TreeNode {
    * order: input items as the turn carried them, then that turn's output.
    */
   seq: number;
-  /** Offloaded media referenced by this node (image/file/audio parts). */
+  /** Offloaded media referenced by this node (including nested document parts). */
   media?: string[];
 }
 
@@ -145,13 +146,12 @@ function kindOf(item: InputItem | OutputItem): TreeNode['kind'] {
 }
 
 function mediaKeysIn(item: InputItem | OutputItem): string[] {
-  const parts = (item as { content?: unknown }).content;
-  if (!Array.isArray(parts)) return [];
+  if (item.type !== 'message' && item.type !== 'tool_result') return [];
   const out: string[] = [];
-  for (const part of parts as Array<Record<string, unknown>>) {
-    const ref = mediaRefOf(part as never);
+  visitMedia(item.content, part => {
+    const ref = mediaRefOf(part);
     if (ref) out.push(ref);
-  }
+  });
   return out;
 }
 
