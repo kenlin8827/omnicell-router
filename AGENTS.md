@@ -59,14 +59,20 @@ when the request still succeeds.
   item marker — never the previous item's last text part, which caches a shorter
   prefix than the client asked for), a `ttl` or an unknown marker kind is refused
   (`cache_ttl` / `cache_part_breakpoint`), and the design record is ADR-0052. A
-  carrier that cannot express the axis has to REFUSE, not ignore: see
-  `capabilities.ts` `cache`. The ONE exception is a carrier that caches the whole
-  stable prefix on its own: there the marker is DROPPED — removed from the wire,
+  carrier that cannot express the axis refuses by default: see `capabilities.ts`
+  `cache`. A wire may instead declare in `cacheDroppable` that dropping a kind is
+  provably free (ADR-0053, amended 2026-12-25; `ir/cache-markers.ts` is the only
+  place the tier is resolved): the control is then DROPPED — removed from the wire,
   counted on `trace.request.droppedCacheMarkers`, never refused, byte-identical
-  output — and the wire declares that per kind in `cacheDroppable`, never by
-  making `cache` non-empty (ADR-0053; `ir/cache-markers.ts` is the only place the
-  tier is resolved). A `key` or a `ttl`/`retention` is never dropped: an address
-  and a lifetime are not boundary hints, so their drop is not free.
+  output — and never translated. Two cases qualify, per kind: a breakpoint on a
+  carrier that caches the whole stable prefix on its own, and a request-level cache
+  `key` on a carrier with no key-addressed cache (`anthropic-messages`,
+  `google-gemini`). `key` stays `native` on `openai-chat` / `openai-responses`,
+  which address cache entries by key, and is never dropped there. A `ttl`/`retention`
+  lifetime and unmodelled `options` are never dropped — a lifetime is not a boundary
+  hint and its drop is not free — and a kind in neither `cache` nor `cacheDroppable`
+  still refuses. The wire declares droppable kinds in `cacheDroppable`, never by
+  making `cache` non-empty.
 - Carrier-specific cache fields MUST be stripped before reaching a generic
   OpenAI-compatible upstream (`irToChatRequest(..., { carrierExtensions: false })`,
   which sets `stripCarrierExtensions` on `assertCanonicalRequestSupported`) —
@@ -310,6 +316,8 @@ enforces, each of which is a silent production bug when broken:
 The rules are pinned once in `backend/tests/plugins/catalog-def-contract.test.ts`.
 
 **User-facing UI text is never hardcoded** — it must go through `t('i18n.key')`. A hardcoded Chinese string in a `.tsx` is a bug; fix it.
+
+**Text shown to users in the console never cites ADRs** — no `ADR-xxxx`, § references or `docs/adr` paths in product copy. This covers the i18n locale tables (`frontend/src/i18n/locales/*.ts`), the console-rendered config comment dictionaries (`backend/src/config/comments-en.ts` / `comments-zh.ts`), and every user-visible field of a plugin manifest (`plugins/*/plugin.json`: `changelog` notes in all locales, `description`, `configSchema` labels/descriptions). Explain the behavior in plain language instead; ADR citations belong in source comments, the governing ADR, and developer docs.
 
 Verify (expected hits: `config/index.ts` `*` globs and `ApiKeysPage.tsx` snippet only):
 

@@ -93,6 +93,28 @@ describe('pickDialWireDecision — structural refusals', () => {
     expect(decision.refusal).toBeUndefined();
   });
 
+  it('admits the reported anthropic-only minimax case: a cache key is dropped, not refused', () => {
+    // Production 400 `cache.key` on minimax-coding-plan/DeepSeek-Flash (declared
+    // protocols: anthropic-messages): an OpenAI-shaped client's `prompt_cache_key`
+    // has no key-addressed cache slot on Anthropic or Gemini, so the structural gate
+    // must admit the candidate and count the drop (ADR-0053 amendment).
+    const request = req([userText], { cache: { key: 'session-abc' } });
+    for (const wire of ['anthropic-messages', 'google-gemini'] as const) {
+      const decision = pickDialWireDecision([wire], 'openai-responses', request);
+      expect(decision.wire).toBe(wire);
+      expect(decision.admitted).toBe(true);
+      expect(decision.refusal).toBeUndefined();
+      expect(decision.droppedCacheMarkers).toBe(1);
+    }
+    for (const wire of ['openai-chat', 'openai-responses'] as const) {
+      const decision = pickDialWireDecision([wire], 'anthropic-messages', request);
+      expect(decision.wire).toBe(wire);
+      expect(decision.admitted).toBe(true);
+      expect(decision.refusal).toBeUndefined();
+      expect(decision.droppedCacheMarkers).toBeUndefined();
+    }
+  });
+
   it('admits a tool-result error marker where the wire re-encodes it in band', () => {
     // ADR-0054 §1: `tool_result_error` is a fact about a wire with NO representation
     // (`caps.toolResultError === 'none'`). Responses re-encodes the status into the

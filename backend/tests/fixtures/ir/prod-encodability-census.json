@@ -95,12 +95,22 @@
     },
     {
       "id": "responses-prompt-cache-key",
-      "why": "prompt_cache_key / retention declared on a Responses-shaped request.",
+      "why": "prompt_cache_key / retention declared on a Responses-shaped request. ADR-0053 (amended 2026-12-25): Anthropic and Gemini have no key-addressed cache slot, so the key is DROPPED and counted; the request-level retention window is the remaining refusal on both wires (a lifetime is not a hint).",
       "expected": {
         "openai-chat": null,
         "openai-responses": null,
-        "anthropic-messages": "cache_key",
-        "google-gemini": "cache_key"
+        "anthropic-messages": "cache_retention",
+        "google-gemini": "cache_retention"
+      }
+    },
+    {
+      "id": "responses-prompt-cache-options",
+      "why": "prompt_cache_options declared on a Responses-shaped request: the unmodelled options bag has no target slot on Anthropic or Gemini, and ADR-0053 forbids dropping an unmodelled cache control (only a redundant breakpoint or a key on a non-key-addressed wire is free to drop).",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": "cache_options",
+        "google-gemini": "cache_options"
       }
     },
     {
@@ -205,7 +215,7 @@
     },
     {
       "id": "every-cache-marker-at-once",
-      "why": "All four marker sites in one request: a part, an item, a tool definition and the request-level retention window. ADR-0053 says a marker an auto-cached wire cannot place is DROPPED, not refused, so the wires that cache implicitly admit it — the position-dependent refusal that used to answer here is gone, and byte-identity of the drop is pinned in tests/ir/cache-dropped. Anthropic keeps ONE honest refusal: it has no request-level retention field, and a LIFETIME is not a boundary hint a wire that drops it can satisfy.",
+      "why": "All four marker sites in one request: a part, an item, a tool definition and the request-level retention window. ADR-0053 says a marker an auto-cached wire cannot place is DROPPED, not refused, so the wires that cache implicitly admit it — the position-dependent refusal that used to answer here is gone, and byte-identity of the drop is pinned in tests/ir/cache-dropped. Anthropic and Gemini keep ONE honest refusal: neither has a request-level retention field, and a LIFETIME is not a boundary hint a wire that drops it can satisfy.",
       "expected": {
         "openai-chat": null,
         "openai-responses": null,
@@ -227,13 +237,13 @@
       "adr": "ADR-0054"
     },
     {
-      "code": "cache_key",
+      "code": "cache_options",
       "wires": [
         "anthropic-messages",
         "google-gemini"
       ],
       "status": "permanent",
-      "reason": "A client-supplied cache KEY changes WHERE the prefix is stored, not merely whether it is hinted, so no wire can drop it: Anthropic honours cache_control but has no key field, and Gemini caches implicitly with no key at all. ADR-0053 keeps `key` off the drop ladder for exactly that reason (`dropped` claims the drop costs nothing).",
+      "reason": "The request-level cache options bag has no target representation on Anthropic or Gemini. Its semantics are unmodelled, so dropping it is not a free hint drop: ADR-0053 only permits dropping a redundant breakpoint on an auto-caching wire or a key on a wire with no key-addressed cache. An unknown option could change cache lifetime or behaviour, so it is refused.",
       "adr": "ADR-0053"
     },
     {

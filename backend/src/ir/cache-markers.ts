@@ -1,25 +1,31 @@
 /**
- * Cache-marker placement plan — WHERE each client marker lands, and what the wire
- * does with a marker it has no field for.
+ * Cache-control placement plan — WHERE each client marker lands, and what the wire
+ * does with a control it has no field for.
  *
- * Two facts make an unplaceable marker survivable on a prefix-cached wire:
+ * Three facts make an unplaceable control survivable without losing what the
+ * client asked for:
  *
- * 1. The marker is a HINT, not content. Auto-caching wires (Gemini implicit
+ * 1. A breakpoint is a HINT, not content. Auto-caching wires (Gemini implicit
  *    caching, Responses' automatic prompt cache) cache the longest stable prefix
  *    with no marker at all, and a breakpoint narrower than that prefix costs the
  *    client nothing they were already getting.
  * 2. The prefix is stable. ADR-0052/ADR-0051 keep system blocks and their
  *    separators deterministic, so the boundary a marker would have declared
  *    still exists byte-for-byte; the wire simply discovers it on its own.
+ * 3. A request-level cache KEY names a key-addressed cache entry, and a wire
+ *    with no such slot (Anthropic's breakpoint cache, Gemini's implicit cache)
+ *    cannot steer the key. Dropping it leaves no address reachable that the wire
+ *    could have honored, and no wire byte changes.
  *
  * So a wire declares `cacheDroppable` for the kinds whose DROP provably costs no
- * bytes and no position — and only for those. A kind that is neither `cache`
- * (the wire places it natively) nor `cacheDroppable` (the wire is auto-cached and
- * the marker is redundant) is `none`, and the gate still refuses it: a wire that
- * cannot cache at all must not receive a request whose client paid for caching.
+ * bytes, no position and no reachable cache entry — and only for those. A kind
+ * that is neither `cache` (the wire places it natively) nor `cacheDroppable`
+ * (the wire has no slot and the hint is free to drop) is `none`, and the gate
+ * still refuses it: a lifetime (`retention` / `ttl`) shortens a paid cache when
+ * dropped, so it is never droppable.
  *
  * This module is the ONE place the tier is decided, and it is also the count the
- * trace and the console report, so a dropped marker is visible to the operator
+ * trace and the console report, so a dropped control is visible to the operator
  * instead of vanishing inside an adapter.
  */
 
@@ -72,7 +78,7 @@ export interface CacheMarkerVerdict {
 export interface CachePlan {
   verdicts: CacheMarkerVerdict[];
   /**
-   * Markers the wire cannot place but is allowed to drop. Rendered as bytes the
+   * Controls the wire cannot use but is allowed to drop. Rendered as bytes the
    * client did not ask for: ZERO. This is the number the trace reports.
    */
   dropped: number;
@@ -109,6 +115,9 @@ function partVerdicts(
   for (const part of parts ?? []) {
     if ('cache' in part && part.cache) {
       out.push({ at: 'part', code: 'cache_part_breakpoint', tier: cacheTierFor(caps, 'part_breakpoint') });
+    }
+    if (part.type === 'file' && part.source.kind === 'content') {
+      partVerdicts(part.source.parts, caps, out);
     }
   }
 }
@@ -153,16 +162,17 @@ export function planCacheMarkers(
   const caps = capabilitiesFor(protocol);
   const verdicts: CacheMarkerVerdict[] = [];
   for (const kind of REQUEST_KINDS) {
-    if (ir.cache?.[kind] !== undefined) {
-      // `key` is not strippable: an explicit cache key changes WHERE the prefix is
-      // stored, so a wire without the field cannot be handed the marker at all
-      // (the gate keeps that refusal even under the carrier-extension strip).
-      verdicts.push({
-        at: 'request',
-        code: `cache_${kind}`,
-        tier: kind === 'key' ? (caps.cache.key === true ? 'native' : 'none') : cacheTierFor(caps, kind),
-      });
-    }
+    const val = ir.cache?.[kind];
+    if (val === undefined || (kind === 'key' && val === '')) continue;
+    // One ladder for every request-level hint: `key` is native where the wire has
+    // a key-addressed cache slot and dropped where it has none (ADR-0053
+    // amendment). A lifetime (`retention`) has no droppable declaration and stays
+    // a gate refusal.
+    verdicts.push({
+      at: 'request',
+      code: `cache_${kind}`,
+      tier: cacheTierFor(caps, kind),
+    });
   }
   for (const _marker of systemCacheMarkers(ir)) {
     verdicts.push({

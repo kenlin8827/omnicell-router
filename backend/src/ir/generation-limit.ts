@@ -21,7 +21,14 @@ export interface AnthropicMaxTokensFit {
   adjustment?: ThinkingBudgetAdjustment;
 }
 
-const ANTHROPIC_DEFAULT_MAX_TOKENS = 4096;
+/**
+ * Last-resort Anthropic `max_tokens` when neither the client nor the served
+ * model's catalog row declares an output limit. Anthropic requires the field,
+ * so an unknown-capacity model still needs a conservative bound; a declared
+ * model cap must win instead of being replaced by this fixed value, which
+ * truncated tool-call JSON for clients that omit `max_tokens`.
+ */
+const ANTHROPIC_FALLBACK_MAX_TOKENS = 4096;
 const ANTHROPIC_MIN_THINKING_BUDGET = 1024;
 const ANTHROPIC_THINKING_HEADROOM = 1024;
 
@@ -29,17 +36,26 @@ const ANTHROPIC_THINKING_HEADROOM = 1024;
  * Resolve the Anthropic wire's effective `max_tokens` and thinking budget in
  * one pure place so the encoder and the trace report the SAME fit.
  *
- * Anthropic enforces a 1024-token minimum for `thinking.budget_tokens` and
- * requires `budget_tokens` strictly below `max_tokens`; thinking headroom
- * (`budget + 1024`) must never raise the ask back above the model's declared
- * output cap. When the cap forces the budget below the 1024 floor, thinking is
- * dropped rather than forwarded invalid.
+ * A client-supplied output limit is kept (subject to the model cap); when the
+ * client omits one, the served model's declared output cap is used before the
+ * conservative fallback. Anthropic also enforces a 1024-token minimum for
+ * `thinking.budget_tokens` and requires `budget_tokens` strictly below
+ * `max_tokens`; thinking headroom (`budget + 1024`) must never raise the ask
+ * back above the model's declared output cap. When the cap forces the budget
+ * below the 1024 floor, thinking is dropped rather than forwarded invalid.
  */
 export function fitAnthropicMaxTokens(
   request: CanonicalRequest,
   maxOutputTokens: number | undefined,
 ): AnthropicMaxTokensFit {
-  let maxTokens = request.generation?.maxOutputTokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS;
+  const cap = typeof maxOutputTokens === 'number' && Number.isFinite(maxOutputTokens) && maxOutputTokens > 0
+    ? maxOutputTokens
+    : undefined;
+  const rawRequested = request.generation?.maxOutputTokens;
+  const requested = typeof rawRequested === 'number' && Number.isFinite(rawRequested) && rawRequested > 0
+    ? rawRequested
+    : undefined;
+  let maxTokens = requested ?? cap ?? ANTHROPIC_FALLBACK_MAX_TOKENS;
   let thinkingBudget: number | undefined;
   const effort = request.reasoning?.effort;
   const explicitBudget = request.reasoning?.budgetTokens !== undefined && request.reasoning.budgetTokens > 0
@@ -56,8 +72,7 @@ export function fitAnthropicMaxTokens(
     }
   }
   let adjustment: ThinkingBudgetAdjustment | undefined;
-  const cap = maxOutputTokens;
-  if (typeof cap === 'number' && Number.isFinite(cap) && cap > 0 && maxTokens > cap) {
+  if (cap !== undefined && maxTokens > cap) {
     maxTokens = cap;
     if (thinkingBudget !== undefined) {
       const fitted = cap - ANTHROPIC_THINKING_HEADROOM;

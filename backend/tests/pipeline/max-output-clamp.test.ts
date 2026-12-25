@@ -166,6 +166,42 @@ describe('max output tokens — clamped to the candidate model catalog limit', (
     });
   });
 
+  it('uses the model output cap on Anthropic when the client omits max_tokens', async () => {
+    const bodies: Array<Record<string, any>> = [];
+    const started = serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        bodies.push(await req.json().catch(() => ({})) as Record<string, any>);
+        return Response.json({
+          id: 'msg_omit',
+          type: 'message',
+          role: 'assistant',
+          model: 'up-anth',
+          content: [{ type: 'text', text: 'ok' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 5, output_tokens: 1 },
+        });
+      },
+    });
+    server = started;
+    const base = `http://127.0.0.1:${started.port}`;
+    const config = makeConfig(base);
+    config.models!.push({
+      id: 'anth-omit', provider: 'anth', upstreamModel: 'up-anth', tier: 'plus',
+      wire: 'anthropic-messages', maxOutputTokens: 393216,
+    });
+    const registry = new ProviderRegistry(config, false, [
+      { ...provider, baseUrl: `${base}/v1` },
+      { name: 'anth', type: 'anthropic-messages', baseUrl: base, apiKey: 'sk-test' },
+    ]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    await orchestrator.process({ model: 'anth-omit', stream: false, input: [plainUser] });
+    expect(bodies[0]?.max_tokens).toBe(393216);
+    const trace = orchestrator.getTraceTracker().getRecentTraces({ limit: 1 }).data[0];
+    expect(trace?.request.maxOutputTokensClamped).toBeUndefined();
+  });
+
   it('leaves an ask within the limit untouched', async () => {
     const upstream = await startUpstream();
     await boot(upstream.base).process(request('clipped', 4096));

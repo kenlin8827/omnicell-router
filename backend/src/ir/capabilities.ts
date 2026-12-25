@@ -86,13 +86,19 @@ export interface ProtocolCapabilities {
   allowedToolChoice: boolean;
   cache: Readonly<Partial<Record<CacheKind, true>>>;
   /**
-   * Marker kinds this wire DROPS deliberately because it caches the stable prefix
-   * on its own (ADR-0053). Declaring a kind here is a claim that dropping it costs
-   * no bytes and no position — an auto-cached, prefix-stable wire, never a wire
-   * without caching. `cache` still wins where both are declared; a kind in
-   * NEITHER stays a gate refusal, because the client paid for caching this wire
-   * cannot provide. The count of dropped markers rides the trace so a silent drop
-   * never happens; see ir/cache-markers.ts.
+   * Request-level hints this wire DROPS deliberately because it has no target
+   * slot for them (ADR-0053). Two cases are free drops, and only these:
+   *  - a breakpoint on a wire that caches the whole stable prefix on its own —
+   *    the marker is redundant, and the wire is prefix-stable;
+   *  - a request-level `key` on a wire with no key-addressed cache — the hint
+   *    cannot steer any cache entry there.
+   * Declaring a kind here is a claim that dropping it costs no bytes, no
+   * position and no reachable cache entry. `cache` still wins where both are
+   * declared; a kind in NEITHER stays a gate refusal, because the client paid
+   * for caching this wire cannot provide. A lifetime (`retention` / `ttl`) is
+   * never droppable: shortening a paid cache is a cost in time, not a hint.
+   * The count of dropped controls rides the trace so a silent drop never
+   * happens; see ir/cache-markers.ts.
    */
   cacheDroppable?: Readonly<Partial<Record<CacheKind, true>>>;
   annotations: boolean;
@@ -243,6 +249,11 @@ const ANTHROPIC: ProtocolCapabilities = {
   // Anthropic renders the system-prompt marker natively (`system[].cache_control`),
   // so the breakpoint kind it rides is declared, not dropped (ADR-0052).
   cache: { system_breakpoint: true, part_breakpoint: true, tool_breakpoint: true, item_breakpoint: true },
+  // Anthropic caches prefixes through explicit `cache_control` breakpoints, not a
+  // request-level key-addressed cache: an inbound OpenAI `prompt_cache_key` has no
+  // slot here and steers nothing, so it is dropped and counted (ADR-0053
+  // amendment). Retention stays refused: a lifetime is not a hint.
+  cacheDroppable: { key: true },
   annotations: true,
   logprobs: false,
   candidates: false,
@@ -284,9 +295,11 @@ const GOOGLE: ProtocolCapabilities = {
   allowedToolChoice: true,
   // Gemini has no request-level marker field at all; it caches the longest stable
   // prefix implicitly and reports the hits as `cachedContentTokenCount`, which the
-  // usage mapping already forwards (AGENTS.md cache-integrity gate). Every marker
-  // kind is therefore dropped rather than refused — refusing one would cost the
-  // client the whole request to protect a hint the wire satisfies anyway.
+  // usage mapping already forwards (AGENTS.md cache-integrity gate). Breakpoints
+  // and a request-level cache key are therefore dropped rather than refused:
+  // breakpoints are satisfied by the implicit prefix cache, and a key has no
+  // key-addressed cache slot here to steer, so refusing either would cost the
+  // client the whole request to protect a hint the wire cannot use anyway.
   //
   // The breakpoint kinds are ONE decision: `system`/`part`/`item`/`tool` breakpoints
   // are pure boundary hints, so dropping a subset would make admission depend on
@@ -298,6 +311,7 @@ const GOOGLE: ProtocolCapabilities = {
   // buys a fraction of a cached bill and risks the whole one, so it is refused (ADR-0053).
   cache: {},
   cacheDroppable: {
+    key: true,
     system_breakpoint: true,
     part_breakpoint: true,
     tool_breakpoint: true,

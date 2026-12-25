@@ -79,9 +79,10 @@ function droppedToolName(tool: Extract<ToolDef, { type: 'builtin' | 'custom' }>)
  * ({@link degradePortableChatTools}).
 *
  * Only OUTPUT-SHAPING preferences are projected here. Signed/encrypted
- * reasoning, cache markers, unrecognized controls and stateful/metadata fields
- * still reach the strict gate unchanged and fail visibly. The input is never
- * mutated — canonical capture and the session chain keep the request as sent.
+ * reasoning, cache controls (which the gate places natively, drops when free or
+ * refuses per ADR-0053), unrecognized controls and stateful/metadata fields
+ * still reach the strict gate unchanged. The input is never mutated — canonical
+ * capture and the session chain keep the request as sent.
  */
 export function degradePortableChatRequest(ir: CanonicalRequest): PortableChatProjection {
   let foldedReasoningSummaries = 0;

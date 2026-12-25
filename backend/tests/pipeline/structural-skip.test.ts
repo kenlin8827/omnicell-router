@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { serve } from 'bun';
 import type { RouterConfig, ProviderConfig } from '../../src/config/types.js';
 import { anthropicRequestToIR } from '../../src/ir/adapters/anthropic-messages.js';
+import { chatRequestToIR } from '../../src/ir/adapters/openai-chat.js';
+import { responsesRequestToIR } from '../../src/ir/adapters/openai-responses.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
 import { ProviderRegistry } from '../../src/providers/registry.js';
 import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
@@ -45,10 +47,10 @@ function makeConfig(chatBase: string): RouterConfig {
       inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
       failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'allow_escalate' },
     },
-    // `gem` declares ONLY the Gemini wire, whose capability table has no cache
-    // slot at all (`cache: {}`): a request replaying an item-level cache
-    // breakpoint has no representation there, so the pair is structurally
-    // impossible and the member must stand down unspent.
+    // `gem` declares ONLY the Gemini wire. Its capability table has no
+    // request-level marker field (`cache: {}`), but ADR-0053 drops a breakpoint it
+    // cannot place, so the structural-skip tests below separate on `strictTool`
+    // (Gemini has no strict tool schemas) instead of on a cache marker.
     models: [
       { id: 'gem', provider: 'gem', upstreamModel: 'gem', tier: 'plus', priority: 1, isDefaultInTier: true, wire: 'google-gemini', pricing: { input: 1, cacheRead: 0.1, output: 2 } },
       { id: 'chat', provider: 'chat', upstreamModel: 'up-chat', tier: 'plus', priority: 2, wire: 'openai-chat', contextWindow: 4096, pricing: { input: 1, cacheRead: 0.1, output: 2 } },
@@ -330,6 +332,87 @@ describe('structural skip — an unencodable candidate spends no attempt', () =>
     // The candidate really was dialed (the stub counted a request): the gate let
     // it through instead of silently standing it down.
     expect(upstream.hits()).toBe(1);
+  });
+
+  it('serves an OpenAI-shaped prompt_cache_key on an Anthropic-only model without leaking it upstream', async () => {
+    // The 2026-12-25 production 400: `minimax-coding-plan/DeepSeek-Flash`
+    // (declared protocols: anthropic-messages) refused `cache.key` for an
+    // OpenAI-shaped client's `prompt_cache_key`. The key still names the gateway
+    // session (OMP's only stable conversation id) but has no key-addressed cache
+    // slot on Anthropic, so it must be dropped, counted, and absent from the
+    // upstream body on both buffered and streaming paths.
+    const bodies: Array<Record<string, unknown>> = [];
+    server = serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        const body = await req.json() as Record<string, unknown>;
+        bodies.push(body);
+        if (body.stream === true) {
+          const frames: Array<[string, Record<string, unknown>]> = [
+            ['message_start', { type: 'message_start', message: { id: 'msg_stream', model: 'anthropic-up', usage: { input_tokens: 3, output_tokens: 0 } } }],
+            ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+            ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } }],
+            ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+            ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } }],
+            ['message_stop', { type: 'message_stop' }],
+          ];
+          const sse = frames.map(([event, payload]) =>
+            `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`).join('');
+          return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+        }
+        return Response.json({
+          id: 'msg_ok', type: 'message', role: 'assistant', model: 'anthropic-up',
+          content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+          usage: { input_tokens: 3, output_tokens: 1 },
+        });
+      },
+    });
+    const base = 'http://127.0.0.1:' + server.port;
+    const config = makeConfig(base);
+    const model = {
+      id: 'anth-only', provider: 'anth', upstreamModel: 'anthropic-up',
+      wire: 'anthropic-messages' as const, tier: 'plus' as const, contextWindow: 4096,
+    };
+    config.models = [model];
+    config.combos = [];
+    const registry = new ProviderRegistry(config, false, [
+      { name: 'anth', type: 'anthropic-messages', baseUrl: base, apiKey: 'test' },
+    ]);
+    const gateway = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    const fromResponses = (stream: boolean) => responsesRequestToIR({
+      model: 'auto',
+      stream,
+      input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] }],
+      prompt_cache_key: 'omp_session_cache_1',
+    });
+    const fromChat = (stream: boolean) => chatRequestToIR({
+      model: 'auto',
+      stream,
+      messages: [{ role: 'user', content: 'hello' }],
+      prompt_cache_key: 'omp_session_cache_1',
+    });
+
+    for (const inbound of ['openai-responses', 'openai-chat'] as const) {
+      for (const stream of [false, true]) {
+        const ir = inbound === 'openai-responses' ? fromResponses(stream) : fromChat(stream);
+        expect(ir.cache?.key).toBe('omp_session_cache_1');
+        const result = await gateway.process({ ...ir, model: 'anth-only' }, { wire: inbound });
+        expect(result.modelUsed).toBe('anth-only');
+        expect(result.structuralSkips).toBeUndefined();
+        const servedBody = bodies[bodies.length - 1]!;
+        expect(servedBody).not.toHaveProperty('prompt_cache_key');
+        expect(JSON.stringify(servedBody)).not.toContain('omp_session_cache_1');
+        const trace = gateway.getTraceTracker().getRecentTraces({ limit: 1 }).data[0]!;
+        expect(trace.sessionId).toBe('omp_session_cache_1');
+        expect(trace.request.droppedCacheMarkers).toBe(1);
+      }
+    }
+    expect(bodies).toHaveLength(4);
+    const aggregate = gateway.getTraceTracker().getSessionAggregates('omp_session_cache_1');
+    expect(aggregate.droppedCacheMarkers).toBe(4);
+    expect(aggregate.droppedCacheTurns).toBe(4);
   });
 });
 

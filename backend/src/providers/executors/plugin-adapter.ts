@@ -25,10 +25,11 @@ import type { ModelRegistration } from '../../config/types.js';
  *  - Hosted/builtin tools and custom freeform tools have no portable Chat
  *    shape; they are dropped while ordinary function tools keep working.
  *
- * Signed reasoning, cache markers, unrecognized controls and non-tool refusals
- * still reach the standard `openai-chat` gate unchanged and fail visibly. The
- * input is never mutated: capture and the session chain keep the canonical
- * request, and only the rendered wire sees the degraded copy.
+ * Signed reasoning, unrecognized controls and non-tool refusals still reach the
+ * standard `openai-chat` gate unchanged and fail visibly; cache controls follow
+ * the gate's native/dropped/refused tiers (ADR-0053). The input is never
+ * mutated: capture and the session chain keep the canonical request, and only
+ * the rendered wire sees the degraded copy.
  */
 export function toPluginChatRequest(ir: CanonicalRequest): CanonicalRequest {
   return degradePortableChatRequest(ir).request;

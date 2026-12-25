@@ -89,7 +89,9 @@ ADR-0054 §1 废弃了 `tool_result_error` 拒绝——它在一次生产会话�
 | Anthropic | `cache_read_input_tokens` | cache creation 总量与 5m／1h 分桶 |
 | Gemini | `usageMetadata.cachedContentTokenCount` | reasoning／thought token 数 |
 
-缓冲与原生流式两条路径都映射为 `CanonicalResponse.usage.cachedInputTokens`；北向 JSON 与 SSE 编码器输出对应载体的等效字段。Prompt cache key、retention／options 与客户端缓存断点保留在规范请求类型中，仅由声明支持的载体消费。通用 OpenAI-compatible 上游渲染前剥离异载体扩展。
+缓冲与原生流式两条路径都映射为 `CanonicalResponse.usage.cachedInputTokens`；北向 JSON 与 SSE 编码器输出对应载体的等效字段。Prompt cache key、retention／options 与客户端缓存断点保留在规范请求类型中。有槽位的载体原生消费该控制；无法使用的控制按 ADR-0053 处理：丢弃不花代价时丢弃（隐式缓存线路上的断点、没有 key 寻址缓存的线路上的 `cache.key`），否则拒绝（生命周期、未建模的 options）。通用 OpenAI-compatible 上游渲染前剥离异载体扩展，但保留 `prompt_cache_key`。
+
+客户端**声明**的断点在目标声明该槽位时被翻译、绝不窄化（ADR-0052）：Anthropic 的 `cache_control` 在同一个位置变成 Responses 的 `prompt_cache_breakpoint`——part 标记落在内容 part，item 标记落在 `function_call` / `function_call_output` / `message` item，因此缓存的正是客户端要求的前缀。逐断点的 `ttl` 与未知标记种类被拒绝（`cache_ttl`、`cache_part_breakpoint`）而不是窄化——且 ttl 的拒绝与档位无关：丢弃边界的线路不能因此把生命周期一并吞掉，因为丢弃用字节论证，生命周期按时间计价。system-prompt 标记沿命名它的种类（`system_breakpoint`）：线路有槽位时**原生放置**（Anthropic `system[].cache_control`、合并后的 chat `system` 消息），既无槽位也无隐式缓存时拒绝，载体自动缓存整个前缀时**丢弃**（Responses、Gemini）——与指令文本折叠是槽位的实现细节，绝不是判定。线路无法使用的已声明断点或请求级缓存 key，在丢弃不花代价时被丢弃（ADR-0053，2026-12-25 修订）：不写入线上并计入 `trace.request.droppedCacheMarkers`，永不拒绝。有两种情形成立，且编码正文与不带该控制的同一请求逐字节相同（`tests/ir/cache-dropped.test.ts`）：自动缓存整个前缀的载体（Responses、Gemini）上的断点；以及没有 key 寻址缓存的载体（`anthropic-messages`、`google-gemini`）上的 `cache.key`——入站 `prompt_cache_key` 仍用于网关会话身份与捕获，但它在出站线路上没有可操控的缓存条目。`openai-chat` 与 `openai-responses` 按 key 寻址缓存条目，因此 `cache.key` 在那里保持原生、绝不丢弃。每条线路在 `capabilities.cacheDroppable` 中按种类声明可丢弃项，绝不通过让 `cache` 非空来表达，因此被丢弃的控制绝不会被误认为路由可以偏好的槽位。因丢弃不花代价不成立而仍被拒绝的：请求级**生命周期**（`cache_retention`——Anthropic 没有请求级字段，Gemini 完全没有寿命控制，窗口在两边都无处可落；Responses 上的 `cache_ttl`）以及线路无槽位时的未建模控制（`cache.options`）。Responses **读取器**识别同一个 item 槽位，因此 item 级标记能往返，而不是在任何门禁报告它之前就消失。
 
 ## 5. 压缩管线
 

@@ -779,9 +779,27 @@ describe('canonical IR conformance', () => {
     // instead of being refused. The SPECIFIC marker tests live in tests/ir/responses-cache.
     const responses = canonicalToResponsesPayload({ model: 'auto', stream: false, input: cachedInput }, model);
     assert.deepEqual((responses.input as any[])[0].prompt_cache_breakpoint, { mode: 'explicit' });
-    assert.throws(() => canonicalToAnthropicPayload({
+    // ADR-0053 (amended 2026-12-25): a request-level cache key has no key-addressed
+    // cache slot on Anthropic or Gemini, so it is dropped and counted rather than
+    // refused — the encoded body is byte-identical to the same request without it.
+    // The same key stays native on Chat and Responses, which address cache entries by it.
+    const keyed: CanonicalRequest = {
       model: 'auto', stream: false, input: [userText('x')], cache: { key: 'shared' },
-    }, model), /cache\.key/);
+    };
+    assert.equal(planCacheMarkers(keyed, 'anthropic-messages').dropped, 1);
+    assert.equal(planCacheMarkers(keyed, 'google-gemini').dropped, 1);
+    assert.equal(planCacheMarkers(keyed, 'openai-chat').dropped, 0);
+    assert.equal(planCacheMarkers(keyed, 'openai-responses').dropped, 0);
+    assert.equal(
+      JSON.stringify(canonicalToAnthropicPayload(keyed, model)),
+      JSON.stringify(canonicalToAnthropicPayload({ ...keyed, cache: undefined }, model)),
+    );
+    assert.equal(
+      JSON.stringify(canonicalToGooglePayload(keyed, model)),
+      JSON.stringify(canonicalToGooglePayload({ ...keyed, cache: undefined }, model)),
+    );
+    assert.equal(irToChatRequest(keyed, 'upstream').prompt_cache_key, 'shared');
+    assert.equal(canonicalToResponsesPayload(keyed, model).prompt_cache_key, 'shared');
     // ADR-0053: a breakpoint ON A TOOL DEFINITION has no carrier item to ride on Responses and
     // Responses caches the stable prefix automatically, so the marker is dropped there.
     const cachedTool: CanonicalRequest = {

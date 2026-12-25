@@ -10,7 +10,14 @@ failure) and expensive. Prompt integrity and cache integrity in
 Every cache carrier, control and usage field survives the canonical hop (see
 Cache integrity in [`AGENTS.md`](../../AGENTS.md)), and the prefix stays
 byte-identical and position-stable, so the upstream's cache-hit rate never falls
-because of the conversion.
+because of the conversion. A control the target wire cannot use is dropped only
+where dropping is free (ADR-0053): a breakpoint on an automatic-prefix-cache
+carrier, or a request-level cache key on a carrier with no key-addressed cache
+(`anthropic-messages`, `google-gemini`), counted on
+`trace.request.droppedCacheMarkers` and byte-identical on the wire. The key stays
+native on `openai-chat` / `openai-responses`; lifetimes (`cache_retention`,
+`cache_ttl`) and unmodelled controls (`cache.options`) still fail the gate where no
+slot exists.
 
 ## 2. Compression stays effective
 
@@ -32,7 +39,7 @@ cache-prefix loss.
   user/assistant/tool-result text without cache, signature, annotations,
   logprobs, error status or non-text parts is writable; instructions and
   system/developer items are projected for context but never rewritten, and
-  opaque state, cache markers, tool metadata and multimodal parts stay
+  opaque state, cache controls, tool metadata and multimodal parts stay
   byte-identical on the canonical candidate. Non-Chat items (`item_reference`,
   extension, compaction) are never sent to the sidecar, and opaque context
   disables the headroom pass.
@@ -180,7 +187,11 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
 - **Cache**:
   [`cache-integrity.test.ts`](../../backend/tests/ir/cache-integrity.test.ts),
   [`cache-dropped.test.ts`](../../backend/tests/ir/cache-dropped.test.ts),
-  [`responses-cache.test.ts`](../../backend/tests/ir/responses-cache.test.ts)
+  [`responses-cache.test.ts`](../../backend/tests/ir/responses-cache.test.ts),
+  [`dial-wire.test.ts`](../../backend/tests/providers/dial-wire.test.ts),
+  [`structural-skip.test.ts`](../../backend/tests/pipeline/structural-skip.test.ts),
+  [`encodability-census.test.ts`](../../backend/tests/ir/encodability-census.test.ts),
+  [`ir-conformance.test.ts`](../../backend/tests/ir/ir-conformance.test.ts)
 - **Compression**:
   [`compression-integrity.test.ts`](../../backend/tests/ir/compression-integrity.test.ts),
   [`context-budget.test.ts`](../../backend/tests/pipeline/context-budget.test.ts)

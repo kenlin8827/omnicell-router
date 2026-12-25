@@ -1044,7 +1044,7 @@ export function responsesRequestToIR(body: unknown): CanonicalRequest {
     } : {}),
     ...(req.prompt_cache_key || req.prompt_cache_retention || req.prompt_cache_options ? {
       cache: {
-        ...(typeof req.prompt_cache_key === 'string' ? { key: req.prompt_cache_key } : {}),
+        ...(typeof req.prompt_cache_key === 'string' && req.prompt_cache_key.length > 0 ? { key: req.prompt_cache_key } : {}),
         ...(typeof req.prompt_cache_retention === 'string' ? { retention: req.prompt_cache_retention } : {}),
         ...(req.prompt_cache_options && typeof req.prompt_cache_options === 'object' ? { options: record(req.prompt_cache_options) } : {}),
       },

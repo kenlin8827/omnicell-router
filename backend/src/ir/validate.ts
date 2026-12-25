@@ -120,8 +120,9 @@ function validateCache(
       'This carrier has no per-breakpoint lifetime; Responses keeps it at request level (prompt_cache_retention)',
     );
   }
-  // `dropped` = the wire caches the same stable prefix on its own, so the marker is a
-  // hint it satisfies without a field (ADR-0053). Only `none` is a refusal.
+  // A breakpoint's `dropped` tier means the wire caches the same stable prefix on its
+  // own, so the marker is a hint it satisfies without a field (ADR-0053). Only `none`
+  // is a refusal.
   if (tier === 'dropped') return;
   if (tier === 'none') fail(protocol, code, feature, hint);
   // Responses breakpoints are opaque objects; Anthropic only accepts its own
@@ -333,8 +334,13 @@ export function assertCanonicalRequestSupported(
   }
   if (ir.user && !caps.user) fail(protocol, 'user', 'End-user attribution');
   // streamOptions controls the northbound Chat encoder; it is not an upstream field.
+  // A request-level hint is admitted where it is native OR declared droppable
+  // (`cache.key` on a wire with no key-addressed cache, ADR-0053 amendment).
+  // `key` is never subject to the carrier-extension strip, so that branch stays.
   for (const key of ['key', 'retention', 'options'] as const) {
-    if (ir.cache?.[key] !== undefined && cacheTierFor(caps, key) === 'none' && !(strip && key !== 'key')) {
+    const val = ir.cache?.[key];
+    if (val === undefined || (key === 'key' && val === '')) continue;
+    if (cacheTierFor(caps, key) === 'none' && !(strip && key !== 'key')) {
       fail(protocol, `cache_${key}`, `cache.${key}`);
     }
   }

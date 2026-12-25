@@ -468,9 +468,15 @@ an ask within the limit, or a model whose catalog row declares no
 `limit.output`, leaves the request byte-identical.
 
 The bound is enforced on every wire that can re-raise the ask: the Anthropic
-adapter clamps `max_tokens` (including the thinking `budget + 1024` headroom and
-the 4096 default; it shrinks `thinking.budget_tokens` with the cap and drops
-thinking when the cap cannot fit Anthropic's 1024-token floor), and the
+adapter clamps `max_tokens` (including the thinking `budget + 1024` headroom;
+when the client omits `max_tokens`, it uses the served model's declared
+`limit.output` first and falls back to 4096 only when the registration declares
+no output limit, so a client omission is never silently capped at 4096 below a
+larger model capacity; the Anthropic inbound adapter likewise leaves a missing
+`max_tokens` absent from canonical IR rather than inventing a limit that would
+pollute cross-protocol routing. The adapter shrinks `thinking.budget_tokens`
+with the cap and drops thinking when the cap cannot fit Anthropic's 1024-token
+floor), and the
 OpenAI-Chat executor clamps operator `body` overrides (`max_tokens` /
 `max_completion_tokens`) after they merge. The clamp is visible rather than
 silent: `trace.request.maxOutputTokensClamped = { requested, applied }` records

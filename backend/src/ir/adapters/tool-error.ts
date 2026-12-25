@@ -57,7 +57,7 @@ export function toolResultOmittedMarker(part: Exclude<ContentPart, { type: 'text
  * Count the non-text `tool_result` parts the wire degrades in band: zero on a
  * wire whose tool-result slot is native, otherwise one per omitted part. The
  * trace reports this on `trace.request.degradedToolResultParts` (same doctrine
- * as ADR-0053's dropped cache markers) so a lossy degradation is visible to
+ * as ADR-0053's dropped cache controls) so a lossy degradation is visible to
  * the operator instead of vanishing inside an adapter.
  */
 export function degradedToolResultParts(

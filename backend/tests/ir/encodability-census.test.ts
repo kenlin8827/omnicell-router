@@ -218,16 +218,24 @@ const CASES: Record<string, () => CanonicalRequest> = {
     tools: [{ ...fnTool('read_file'), function: { ...fnTool('read_file').function, cache: { type: 'ephemeral' } } }],
   }),
 
+  // The retention window is kept beside the key so the census still exercises the
+  // lifetime refusal on wires that drop the key (ADR-0054's historical example
+  // `responses-prompt-cache-key × openai-chat = cache_retention` relied on this shape).
   'responses-prompt-cache-key': () => request({
     input: [user('hello')],
     cache: { key: 'session-abc', retention: '24h' },
   }),
 
+  'responses-prompt-cache-options': () => request({
+    input: [user('hello')],
+    cache: { options: { mode: 'explicit' } },
+  }),
+
   // ADR-0053: one request carrying a marker at EVERY site — part, item, tool
-  // definition, request-level retention. All four core wires must admit it, because an
-  // auto-cached wire drops what it cannot place instead of refusing a marker whose
-  // drop costs nothing. Byte-identity of the dropped marker is pinned in
-  // tests/ir/cache-dropped; this case pins that no wire refuses it.
+  // definition, request-level retention. OpenAI Chat/Responses admit it; Anthropic
+  // and Gemini drop the breakpoints but still refuse the request-level lifetime
+  // (a lifetime is not a hint). Byte-identity of every dropped marker is pinned in
+  // tests/ir/cache-dropped; this case pins the remaining refusal and its code.
   'every-cache-marker-at-once': () => request({
     input: [
       { type: 'message', role: 'system', content: [text('sys')], cache: { type: 'ephemeral' } },

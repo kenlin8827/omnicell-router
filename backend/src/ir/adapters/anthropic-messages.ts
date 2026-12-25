@@ -20,6 +20,7 @@ import type {
   CanonicalRequest,
   CanonicalResponse,
   ContentPart,
+  GenerationParams,
   InputItem,
   OutputItem,
   Role,
@@ -34,7 +35,6 @@ import {
 } from '../validate.js';
 
 const PROTOCOL = 'anthropic-messages' as const;
-const DEFAULT_MAX_TOKENS = 4096;
 
 type Wire = Record<string, any>;
 
@@ -396,6 +396,15 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
     fail('thinking_budget', 'Anthropic thinking.type "enabled" requires a positive budget_tokens.');
   }
   const metadata = record(req.metadata);
+  const generation: GenerationParams = {
+    ...(typeof req.max_tokens === 'number' && Number.isFinite(req.max_tokens) && req.max_tokens > 0
+      ? { maxOutputTokens: req.max_tokens }
+      : {}),
+    ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
+    ...(typeof req.top_p === 'number' ? { topP: req.top_p } : {}),
+    ...(typeof req.top_k === 'number' ? { topK: req.top_k } : {}),
+    ...(Array.isArray(req.stop_sequences) ? { stop: req.stop_sequences } : {}),
+  };
   return {
     model: typeof req.model === 'string' && req.model.trim() ? req.model.trim() : 'auto',
     stream: req.stream === true,
@@ -404,13 +413,7 @@ export function anthropicRequestToIR(body: unknown): CanonicalRequest {
     ...(tools?.length ? { tools } : {}),
     ...(toolChoice ? { toolChoice } : {}),
     ...(toolChoice && choice.disable_parallel_tool_use === true ? { parallelToolCalls: false } : {}),
-    generation: {
-      maxOutputTokens: typeof req.max_tokens === 'number' ? req.max_tokens : DEFAULT_MAX_TOKENS,
-      ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
-      ...(typeof req.top_p === 'number' ? { topP: req.top_p } : {}),
-      ...(typeof req.top_k === 'number' ? { topK: req.top_k } : {}),
-      ...(Array.isArray(req.stop_sequences) ? { stop: req.stop_sequences } : {}),
-    },
+    ...(Object.keys(generation).length ? { generation } : {}),
     ...(text ? { text } : {}),
     ...(thinking.type === 'enabled' || configuredEffort || thinking.type === 'disabled'
       ? {
@@ -598,9 +601,11 @@ export function canonicalToAnthropicPayload(
       ? [{ type: 'text', text: systemText, ...(systemWire ? { cache_control: systemWire } : {}) }]
       : undefined;
   // One pure fit drives both the Anthropic wire and the trace report
-  // (`fitAnthropicMaxTokens`): thinking headroom (`budget + 1024`) must never
-  // raise the ask back above the candidate's `limit.output`, and the budget
-  // shrinks with the cap or drops when the cap cannot fit the 1024 floor.
+  // (`fitAnthropicMaxTokens`): a missing client ask resolves to the candidate's
+  // `limit.output` (falling back to 4096 only when it declares none), thinking
+  // headroom (`budget + 1024`) must never raise the ask back above that cap,
+  // and the budget shrinks with the cap or drops when the cap cannot fit the
+  // 1024 floor.
   const fit = fitAnthropicMaxTokens(ir, model.maxOutputTokens);
   const maxTokens = fit.maxOutputTokens;
   const thinking: Wire | undefined = fit.thinkingBudget !== undefined

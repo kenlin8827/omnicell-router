@@ -44,9 +44,10 @@ export interface DialWirePick {
   admitted: boolean | undefined;
   refusal?: IrUnsupportedError;
   /**
-   * Cache markers this wire accepts but cannot place, so it drops them (ADR-0053).
-   * Present only when the scan ran AND admitted — an unknown or refused wire has
-   * no plan. Reported so the drop is never silent; it costs no bytes.
+   * Cache controls (breakpoints or a request-level key) this wire accepts but
+   * cannot use, so it drops them (ADR-0053). Present only when the scan ran AND
+   * admitted — an unknown or refused wire has no plan. Reported so the drop is
+   * never silent; it costs no bytes.
    */
   droppedCacheMarkers?: number;
 }
