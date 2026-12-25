@@ -18,8 +18,7 @@ import {
 import { InfoTip } from '../components/InfoTip';
 import { api, type ApiKeyItem, type ApiKeyModelAccess, type GatewayStatusResponse } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
-import { modelRefBadge } from '../lib/modelRefBadge';
-import { sortModelOptions, modelOption } from '../lib/model-options';
+import { ModelPicker } from '../components/ModelPicker';
 import {
   LimitsEditor,
   compileLimitDrafts,
@@ -78,10 +77,9 @@ const ENTRY_PATTERN = /^[A-Za-z0-9._:/\-]+(\*[A-Za-z0-9._:/\-]*)*$/;
 const ModelAccessPicker: React.FC<{
   mode: AccessMode;
   models: string[];
-  gatewayModels: { id: string; name?: string; owned_by: string; kind?: string; members?: number }[];
   onModeChange: (m: AccessMode) => void;
   onModelsChange: (models: string[]) => void;
-}> = ({ mode, models, gatewayModels, onModeChange, onModelsChange }) => {
+}> = ({ mode, models, onModeChange, onModelsChange }) => {
   const { t } = useI18n();
   const [patternDraft, setPatternDraft] = useState('');
   const [patternError, setPatternError] = useState('');
@@ -131,13 +129,12 @@ const ModelAccessPicker: React.FC<{
 
       {mode !== 'none' && (
         <div style={{ marginTop: '8px' }}>
-          <Combobox
+          <ModelPicker
             multiple
             clearable
             style={{ cursor: 'pointer' }}
             value={models}
             onChange={onModelsChange}
-            options={sortModelOptions(gatewayModels.map((o) => ({ ...modelOption(o.id, o.name, { configBound: true }), kind: o.kind, meta: o.kind === 'combo' && o.members !== undefined ? t('models.memberCount', { n: o.members }) : o.owned_by, ...modelRefBadge(o.kind, t) })))}
             placeholder={t('apiKeys.accessAddPlaceholder')}
           />
           <div style={{ display: 'flex', gap: '6px', marginTop: '8px' }}>
@@ -378,19 +375,6 @@ export const ApiKeysPage: React.FC = () => {
       setTestResult((prev) => ({ ...prev, [model]: err.message || 'network error' }));
     }
   };
-
-  // Gateway model catalog — lazy-loaded when a picker first needs it.
-  const [gatewayModels, setGatewayModels] = useState<{ id: string; name?: string; owned_by: string; kind?: string; members?: number }[]>([]);
-
-  useEffect(() => {
-    const pickerVisible =
-      (showCreateModal && formAccessMode !== 'none') || (!!editingKey && editAccessMode !== 'none');
-    if (!pickerVisible || gatewayModels.length > 0) return;
-    api
-      .listGatewayModels()
-      .then(setGatewayModels)
-      .catch(() => {});
-  }, [showCreateModal, formAccessMode, editingKey, editAccessMode, gatewayModels.length]);
 
   // Newly created key display modal
   const [createdKey, setCreatedKey] = useState<ApiKeyItem | null>(null);
@@ -1411,7 +1395,6 @@ curl ${gwBaseV1}/systemone \\
               <ModelAccessPicker
                 mode={formAccessMode}
                 models={formAccessModels}
-                gatewayModels={gatewayModels}
                 onModeChange={setFormAccessMode}
                 onModelsChange={setFormAccessModels}
               />
@@ -1709,7 +1692,6 @@ curl ${gwBaseV1}/systemone \\
             <ModelAccessPicker
               mode={editAccessMode}
               models={editAccessModels}
-              gatewayModels={gatewayModels}
               onModeChange={setEditAccessMode}
               onModelsChange={setEditAccessModels}
             />

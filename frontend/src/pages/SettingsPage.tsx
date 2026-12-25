@@ -2,13 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, ChevronUp, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github, Plus, X, Gauge } from 'lucide-react';
 import { api } from '../lib/api';
-import { sortModelOptions, modelOption } from '../lib/model-options';
 import type { WebAuthConfigView, GithubTokenView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Switch } from '../components/Switch';
-import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { ModelPicker } from '../components/ModelPicker';
 import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
@@ -58,11 +57,6 @@ export const SettingsPage: React.FC = () => {
   const [policyOpen, setPolicyOpen] = useState(false);
   // `@ocr-*` directive cheat-sheet dialog (opened from the namespace group)
   const [showDirCheat, setShowDirCheat] = useState(false);
-  // Registered physical models for the System One default-model picker
-  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
-  // Translation picker: tier aliases first (cheap → expensive; `auto` deliberately
-  // absent — an internal call must not escalate), then registered models.
-  const [translationModelOptions, setTranslationModelOptions] = useState<ComboboxOption[]>([]);
   // Chain-probe in flight (the picker's "test" button).
   const [probing, setProbing] = useState(false);
   // Navigation style — browser-local like the theme, so this card applies on
@@ -105,17 +99,6 @@ export const SettingsPage: React.FC = () => {
       setWaUsername(res.webAuth.username);
       setWaBase({ enabled: res.webAuth.enabled, username: res.webAuth.username });
     }).catch(console.error);
-    // Registered physical models only (kind 'model') — systemone.defaultModel
-    // resolves through registry.getModel at request time. The translation
-    // picker reuses the same list behind the four tier aliases.
-    api.listGatewayModels().then(ms => {
-      const models = sortModelOptions(ms.filter(m => m.kind === 'model').map(m => modelOption(m.id, m.name)));
-      setModelOptions(models);
-      setTranslationModelOptions([
-        ...['lite', 'plus', 'pro', 'ultra'].map(id => ({ value: id, label: id })),
-        ...models,
-      ]);
-    }).catch(() => {});
   }, []);
 
   // Honour a `?section=` deep link once the content is on screen. Runs when
@@ -1075,10 +1058,12 @@ export const SettingsPage: React.FC = () => {
               </label>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <Combobox
+                  {/* Registered physical models only (kind 'model') —
+                      systemone.defaultModel resolves through registry.getModel. */}
+                  <ModelPicker
+                    kinds={['model']}
                     value={config.systemone?.defaultModel ?? ''}
                     onChange={(v: string) => patchSystemoneSurface({ defaultModel: v || undefined })}
-                    options={modelOptions}
                     clearable
                     placeholder={t('settings.sysoneModelUnset')}
                   />
@@ -1101,10 +1086,12 @@ export const SettingsPage: React.FC = () => {
               </label>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <Combobox
+                  {/* Tier aliases first (cheap → expensive; `auto` deliberately
+                      absent — an internal call must not escalate), then models. */}
+                  <ModelPicker
+                    kinds={['tier', 'model']}
                     value={config.defaultModels?.translation ?? ''}
                     onChange={(v: string) => patchDefaultModels({ translation: v || undefined })}
-                    options={translationModelOptions}
                     clearable
                     placeholder={t('settings.translationModelUnset')}
                   />

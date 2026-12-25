@@ -10,7 +10,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
-import { modelOption } from '../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../lib/gateway-models';
 import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 
@@ -82,8 +82,13 @@ export const GuardrailsPage: React.FC = () => {
   // per page. null = not tried, [] = none/unreadable.
   const [storeCredentials, setStoreCredentials] = useState<CredentialHealth[] | null>(null);
   /** Human labels for the model drill-down. Breaker rows carry ids only, so the
-   *  name map comes from the console catalog (one read per page). */
-  const [modelNameById, setModelNameById] = useState<Record<string, string>>({});
+   *  name map comes from the shared console catalog. */
+  const { data: gatewayModels } = useGatewayModels();
+  const modelNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of gatewayModels ?? EMPTY_GATEWAY_MODELS) if (row.name) map[row.id] = row.name;
+    return map;
+  }, [gatewayModels]);
 
   // Localized option rows are rebuilt per language; the code→key table is static.
   const scopeOptions = useMemo(
@@ -106,14 +111,6 @@ export const GuardrailsPage: React.FC = () => {
   // list must be present at first paint — fetch on mount (self-guarded).
   useEffect(() => {
     loadStoreCredentials();
-    api
-      .listGatewayModels()
-      .then((rows) => {
-        const map: Record<string, string> = {};
-        for (const row of rows) if (row.name) map[row.id] = row.name;
-        setModelNameById(map);
-      })
-      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -204,12 +201,13 @@ export const GuardrailsPage: React.FC = () => {
       if (providerFilter !== '' && c.provider !== providerFilter) continue;
       if (!seen.has(c.modelId)) seen.set(c.modelId, c.provider);
     }
-    return [...seen]
-      .sort(([a], [b]) => a.localeCompare(b))
-      // A filter row WRITES nothing, so the name can lead and the id ride the
-      // second line (that id is what the operator then greps for in traces).
-      .map(([value, provider]) => ({ ...modelOption(value, modelNameById[value]), meta: provider }));
-  }, [allItems, providerFilter, modelNameById]);
+    // A filter row WRITES nothing, so the name can lead and the id ride the
+    // second line (that id is what the operator then greps for in traces).
+    return buildModelOptions(
+      [...seen].map(([id, owned_by]) => ({ id, owned_by, name: modelNameById[id] })),
+      { t, configBound: false, meta: 'provider', kindBadge: false },
+    );
+  }, [allItems, providerFilter, modelNameById, t]);
 
   // Drill-down selector: every store credential that has at least one card,
   // cascaded by the provider pick. Owners and the masked key ride in `meta` —

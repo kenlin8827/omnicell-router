@@ -34,6 +34,7 @@ import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
+import { ModelPicker } from '../components/ModelPicker';
 import { SegGroup } from '../components/SegGroup';
 import { Drawer } from '../components/Drawer';
 import { Switch } from '../components/Switch';
@@ -44,7 +45,7 @@ import { HDR_CLIENT_HINT, PG_CLIENT_ID, mintPlaygroundSessionId } from '../lib/p
 import { SessionReplayDialog, type SessionReplayStart } from '../components/SessionReplayDialog';
 import { runSessionReplay } from '../lib/session-replay';
 import { CAN_MASK_TEXT } from '../lib/secret-mask';
-import { modelOption } from '../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, mergeScopedModels, useGatewayModels, type ModelListRow } from '../lib/gateway-models';
 import { localModelGatewayId } from '../lib/local-model';
 import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../lib/local-run-badge';
 import type { PlaygroundPreset, PlaygroundPresetQuestion } from '../i18n/types';
@@ -1852,22 +1853,42 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
    *  revealed on demand) sidesteps it entirely. */
   const keyInputText = CAN_MASK_TEXT || keyVisible;
   const [model, setModel] = useState(() => seedChat?.model ?? 'auto');
-  const [modelOptions, setModelOptions] = useState<{ id: string; owned_by?: string }[]>([]);
+  /** Shared gateway catalog: names/kinds/wire/efforts for the picker and the
+   *  selected-model checks. Also the fallback list when `/v1/models` cannot be
+   *  read (no key yet, or the key was rejected). */
+  const { data: gatewayCatalog, error: catalogError } = useGatewayModels();
+  const catalog = gatewayCatalog ?? EMPTY_GATEWAY_MODELS;
+  /** Key-scoped rows from `/v1/models` (exactly what the selected key may
+   *  address); `null` = fall back to the full shared catalog. */
+  const [scopedModels, setScopedModels] = useState<{ id: string; owned_by?: string }[] | null>(null);
+  /** Picker rows: the key's `/v1/models` membership enriched with shared
+   *  catalog metadata (name/kind), else the full catalog. */
+  const pickerModels = useMemo<ModelListRow[]>(
+    () => (scopedModels === null ? catalog : mergeScopedModels(scopedModels, catalog)),
+    [scopedModels, catalog],
+  );
   /** Gateway ids (`local/<name>`) of live local models → their run status, for
    *  the picker's micro-badge. A local model is registered even while stopped,
    *  so this is the only fact that separates "callable now" from "start it
    *  first". */
   const [liveLocalModels, setLiveLocalModels] = useState<Map<string, LiveLocalRunState>>(() => new Map());
   const [liveDefaultTemperatures, setLiveDefaultTemperatures] = useState<Map<string, number>>(() => new Map());
-  const [modelsFailed, setModelsFailed] = useState(false);
+  /** The list is unusable only when `/v1/models` failed AND the shared catalog
+   *  fallback carries no answer either. */
+  const modelsFailed = scopedModels === null && catalogError !== undefined;
   /** id → resolved upstream wire (console catalog). The CHAT surface can only
    *  address non-`systemone` models, so the picker warns before a doomed call. */
-  const [wireById, setWireById] = useState<Record<string, string>>({});
-  /** Human model labels from the console catalog (same source as `wireById`):
-   *  the /v1/models picker source carries ids only. */
-  const [nameById, setNameById] = useState<Record<string, string>>({});
+  const wireById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const row of catalog) if (row.wire) map[row.id] = row.wire;
+    return map;
+  }, [catalog]);
   /** id → supported effort levels (from console catalog). */
-  const [effortsByModel, setEffortsByModel] = useState<Record<string, string[]>>({});
+  const effortsByModel = useMemo(() => {
+    const map: Record<string, string[]> = {};
+    for (const row of catalog) if (row.efforts?.length) map[row.id] = row.efforts;
+    return map;
+  }, [catalog]);
 
   // ── chat tab ────────────────────────────────────────────────────────────
   // Every knob below seeds from the opening conversation's snapshot
@@ -2560,8 +2581,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   }, [activationSeq]);
 
   // Model picker source: the CLIENT view (/v1/models), i.e. exactly what the
-  // selected key is allowed to address. Falls back to the console catalog when
-  // no key is picked yet (or the key is rejected).
+  // selected key is allowed to address. A failed read leaves `scopedModels`
+  // null, so the picker falls back to the shared console catalog.
   useEffect(() => {
     let alive = true;
     const load = async () => {
@@ -2576,20 +2597,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = (await res.json()) as { data?: { id: string; owned_by?: string }[] };
         if (!alive) return;
-        setModelOptions(json.data || []);
-        setModelsFailed(false);
+        setScopedModels(json.data || []);
       } catch {
-        try {
-          const fallback = await api.listGatewayModels();
-          if (!alive) return;
-          setModelOptions(fallback.map((m) => ({ id: m.id, owned_by: m.owned_by })));
-          setModelsFailed(false);
-        } catch {
-          if (alive) {
-            setModelOptions([]);
-            setModelsFailed(true);
-          }
-        }
+        if (alive) setScopedModels(null);
       }
     };
     void load();
@@ -2597,33 +2607,6 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       alive = false;
     };
   }, [activeKey, activationSeq]);
-
-  // Resolved upstream wire + effort levels per model id — read from the console
-  // catalog, never re-derived from the provider's npm string here (that mapping
-  // has exactly one owner: backend/src/providers/wire.ts).
-  useEffect(() => {
-    let alive = true;
-    api
-      .listGatewayModels()
-      .then((rows) => {
-        if (!alive) return;
-        const wMap: Record<string, string> = {};
-        const eMap: Record<string, string[]> = {};
-        const nMap: Record<string, string> = {};
-        for (const row of rows) {
-          if (row.wire) wMap[row.id] = row.wire;
-          if (row.efforts?.length) eMap[row.id] = row.efforts;
-          if (row.name) nMap[row.id] = row.name;
-        }
-        setWireById(wMap);
-        setEffortsByModel(eMap);
-        setNameById(nMap);
-      })
-      .catch(() => { });
-    return () => {
-      alive = false;
-    };
-  }, [activationSeq]);
 
   // Live local runs → the picker's "Running" micro-badge. `/v1/models` keeps
   // every registered local model, stopped ones included, so the run list is
@@ -4283,23 +4266,24 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       selectedWire !== 'openai-chat' && <InfoTip variant="info" text={t('chat.wireHint', { wire: selectedWire })} />
                     ))}
                 </div>
-                <Combobox
+                <ModelPicker
+                  models={pickerModels}
+                  // Chat runs a request, it never writes config: the trigger keeps
+                  // the model name (display-only rows).
+                  configBound={false}
+                  // Provider on the right; wire stays the selected-model InfoTip.
+                  meta="provider"
                   value={model}
-                  onChange={(v) => setModel(v)}
-                  options={modelOptions.map((m) => {
-                    const runStatus = m.owned_by === 'local' ? liveLocalModels.get(m.id) : undefined;
-                    return {
-                      ...modelOption(m.id, nameById[m.id]),
-                      // Provider on the right; wire stays the selected-model InfoTip.
-                      meta: m.owned_by,
-                      // A local model keeps its registration while stopped, so
-                      // only a LIVE run earns the chip (loading or serving) —
-                      // the one fact `/v1/models` itself cannot carry.
-                      ...localRunBadge(runStatus, t),
-                    };
-                  })}
+                  onChange={setModel}
                   placeholder={t('chat.modelPlaceholder')}
                   style={{ width: '100%' }}
+                  decorate={(_, row) => {
+                    // A local model keeps its registration while stopped, so
+                    // only a LIVE run earns the chip (loading or serving) —
+                    // the one fact `/v1/models` itself cannot carry.
+                    const runStatus = row.owned_by === 'local' ? liveLocalModels.get(row.id) : undefined;
+                    return localRunBadge(runStatus, t);
+                  }}
                 />
               </div>
 

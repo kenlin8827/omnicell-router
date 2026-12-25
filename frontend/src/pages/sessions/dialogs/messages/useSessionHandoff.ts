@@ -12,7 +12,7 @@ import { useI18n } from '../../../../i18n/I18nContext';
 import { useToast } from '../../../../components/ToastProvider';
 import type { ComboboxOption } from '../../../../components/Combobox';
 import { positionDropdown, type DropdownPosition } from '../../../../components/dropdown';
-import { modelOption, sortModelOptions } from '../../../../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../../../../lib/gateway-models';
 import { reconcileProjectSelection } from '../../../../components/ProjectPicker';
 import { HANDOFF_MODE_ROWS } from '../../constants';
 
@@ -64,6 +64,18 @@ export interface SessionHandoffController {
 export function useSessionHandoff(sessionId: string): SessionHandoffController {
   const { t } = useI18n();
   const toast = useToast();
+  const { data: gatewayModels } = useGatewayModels();
+  // Compact-mode summarizer list: chat-addressable models only (systemone rows
+  // are decision-wire only), names-first with no config binding.
+  const handoffModelOptions: ComboboxOption[] = useMemo(
+    () =>
+      buildModelOptions(gatewayModels ?? EMPTY_GATEWAY_MODELS, {
+        t,
+        configBound: false,
+        exclude: (m) => m.wire === 'systemone',
+      }),
+    [gatewayModels, t],
+  );
 
   // Handoff panel state (ADR-0039): target + working dir are operator choices
   // (the gateway cannot see the client's cwd), so they live in the dialog.
@@ -83,7 +95,6 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
    * pick (the cost decision) before any model call is made.
    */
   const [handoffModel, setHandoffModel] = useState('');
-  const [handoffModelOptions, setHandoffModelOptions] = useState<ComboboxOption[]>([]);
   /**
    * Working directory for the new client session, chosen as PROJECT + WORKSPACE
    * instead of typed by hand — the projects page already owns "which directories
@@ -103,9 +114,8 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
     [handoffWorkspacePath, handoffProjects, handoffProjectId]
   );
 
-  // Projects + gateway models load in parallel on open (once per dialog mount):
-  // projects feed the handoff working-directory picker; gateway models feed the
-  // compact mode's summarizer list (systemone rows are decision-wire only).
+  // Projects load once per dialog mount — they feed the handoff
+  // working-directory picker. The summarizer list reads the shared catalog.
   useEffect(() => {
     let alive = true;
     void api
@@ -117,17 +127,6 @@ export function useSessionHandoff(sessionId: string): SessionHandoffController {
       })
       .catch(() => {
         if (alive) setHandoffProjects([]);
-      });
-    void api
-      .listGatewayModels()
-      .then((ms) => {
-        if (!alive) return;
-        setHandoffModelOptions(
-          sortModelOptions(ms.filter((m) => m.wire !== 'systemone').map((m) => modelOption(m.id, m.name))),
-        );
-      })
-      .catch(() => {
-        if (alive) setHandoffModelOptions([]);
       });
     return () => {
       alive = false;

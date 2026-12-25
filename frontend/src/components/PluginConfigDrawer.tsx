@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronUp, Maximize2, Settings2 } from 'lucide-react';
-import { Combobox, type ComboboxOption } from './Combobox';
+import { Combobox } from './Combobox';
+import { ModelPicker } from './ModelPicker';
 import { Dialog } from './Dialog';
 import { Drawer } from './Drawer';
 import { Field } from './Form';
@@ -30,7 +31,7 @@ import {
   pickLocaleText,
   type MappingRow,
 } from '../lib/plugin-config';
-import { sortModelOptions, modelOption } from '../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, useGatewayModels } from '../lib/gateway-models';
 import { useToast } from './ToastProvider';
 import { FONT_MONO } from '../lib/fonts';
 import { humanizeKey } from '../lib/format';
@@ -209,13 +210,10 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
-  /** Catalog model refs for the `model` / `models` controls. Loaded once; a
-   *  plugin that declares neither control simply never uses it. */
-  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
-  /** Raw OCR models (with effort declarations) for `ModelMappingsEditor`. */
-  const [gatewayModels, setGatewayModels] = useState<
-    { id: string; name?: string; kind?: string; efforts?: string[] }[]
-  >([]);
+  /** Shared gateway catalog: the `model` / `models` controls render through
+   *  `ModelPicker`, and `ModelMappingsEditor` receives the rows for its own
+   *  model lookups. */
+  const { data: gatewayModels = EMPTY_GATEWAY_MODELS } = useGatewayModels();
   /** Client-owned models reported by this gateway's `clientModels()` hook. */
   const [clientModels, setClientModels] = useState<ClientModelOption[]>([]);
   /** Structured rows when the schema declares `modelMappings`; null otherwise. */
@@ -229,26 +227,6 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
       .getApiKeys()
       .then((res) => {
         if (!cancelled) setApiKeys((res.keys ?? []).filter((key) => key.enabled));
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .listGatewayModels()
-      .then((models) => {
-        if (cancelled) return;
-        setGatewayModels(models);
-        // Same ordering as every other model dropdown (auto aliases, combos,
-        // then registered ids) -- sortModelOptions is the single ordering rule.
-        // These values land in a plugin's config, so the row is config-bound:
-        // the id stays on the trigger/tags, the name leads the panel row.
-        const sorted = sortModelOptions(models.map((m) => ({ ...modelOption(m.id, m.name, { configBound: true }), kind: m.kind })));
-        setModelOptions(sorted);
       })
       .catch(() => {});
     return () => {
@@ -401,10 +379,9 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
         break;
       case 'model':
         control = (
-          <Combobox
+          <ModelPicker
             value={String(raw ?? '')}
             onChange={setField}
-            options={modelOptions}
             placeholder={label}
             clearable
           />
@@ -419,11 +396,10 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
           .map((v) => v.trim())
           .filter((v) => v !== '');
         control = (
-          <Combobox
+          <ModelPicker
             multiple
             value={picked}
             onChange={(next) => setField(next.join('\n'))}
-            options={modelOptions}
             placeholder={t('pluginPage.configAddModel')}
             panelMinWidth={360}
           />

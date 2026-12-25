@@ -1,14 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Wand2, X } from 'lucide-react';
 import { Combobox } from './Combobox';
+import { ModelPicker } from './ModelPicker';
 import { Dialog } from './Dialog';
 import { SuggestInput, type SuggestSuggestion } from './SuggestInput';
 import { Switch } from './Switch';
 import { useI18n } from '../i18n/I18nContext';
 import { FONT_MONO } from '../lib/fonts';
 import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
-import { modelOption } from '../lib/model-options';
-import { modelRefBadge } from '../lib/modelRefBadge';
 import { smartifyClientId, type MappingRow } from '../lib/plugin-config';
 import type { ClientModelOption } from '../lib/api';
 
@@ -157,15 +156,6 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
     ]);
     setPresetPickerOpen(false);
   };
-
-  const ocrOptions = useMemo(
-    () =>
-      ocrModels.map((model) => ({
-        ...modelOption(model.id, model.name, { configBound: true }),
-        ...modelRefBadge(model.kind, t),
-      })),
-    [ocrModels, t],
-  );
 
   const levelOptionsFor = (target: string): readonly string[] => {
     const declared = ocrModels.find((model) => model.id === target)?.efforts ?? [];
@@ -337,16 +327,16 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
           />
         </div>
         <div style={cellDim}>
-          <Combobox
+          <ModelPicker
+            models={ocrModels}
             value={row.target}
             disabled={disabled}
             onChange={(v) => {
-              const target = v ?? '';
+              const target = v;
               patch(
                 levelOptionsFor(target).includes(row.effort) ? { target } : { target, effort: '' },
               );
             }}
-            options={ocrOptions}
             placeholder={t('clients.mappingRowTarget')}
             panelMinWidth={320}
           />
@@ -616,10 +606,10 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
               the destination last. */}
           <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
             <div style={{ flex: 1.4, minWidth: 0 }}>
-              <Combobox
+              <ModelPicker
+                models={ocrModels}
                 value={smartTarget}
-                onChange={(v) => setSmartTarget(v ?? '')}
-                options={ocrOptions}
+                onChange={(v) => setSmartTarget(v)}
                 ariaLabel={t('clients.mappingSmartTargetLabel')}
                 placeholder={t('clients.mappingSmartTargetLabel')}
                 panelMinWidth={320}

@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Layers, Plus, Trash2, ArrowUp, ArrowDown, ArrowRightLeft, ArrowUpDown, AlertTriangle, Search, Pencil, X, Wand2, GripVertical, Power, Zap, Loader2, Sparkles } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { api, opencodeApi, type ComboView, type ComboMemberView, type ComboTestResult } from '../lib/api';
+import { api, opencodeApi, type ComboView, type ComboMemberView, type ComboTestResult, type GatewayModelRow } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
-import { Combobox, type ComboboxOption } from '../components/Combobox';
+import { Combobox } from '../components/Combobox';
+import { ModelPicker } from '../components/ModelPicker';
 import { Dialog } from '../components/Dialog';
 import { InfoTip } from '../components/InfoTip';
 import {
@@ -17,7 +18,7 @@ import {
 } from '../components/dropdown';
 import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
-import { sortModelOptions, modelOption } from '../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels, type ModelListRow } from '../lib/gateway-models';
 import { memberRuleMatch } from '../lib/glob';
 import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 
@@ -208,16 +209,35 @@ const ComboDialog: React.FC<{
   isNew: boolean;
   all: ComboDraft[];
   selfIndex: number; // -1 for new
-  modelOptions: ComboboxOption[];
+  /** Full gateway catalog; member candidates are filtered to connected providers. */
+  models: readonly GatewayModelRow[];
+  /** Provider ids whose credentials are connected (combo member candidates). */
+  connected: ReadonlySet<string>;
   /** Every registered physical model id (incl. unconnected providers). */
   registeredIds: ReadonlySet<string>;
   /** Declared thinking levels per registered model id (catalog `efforts`). */
   modelEfforts: Readonly<Record<string, readonly string[]>>;
   onClose: () => void;
   onSave: (draft: ComboDraft) => Promise<boolean>;
-}> = ({ draft, isNew, all, selfIndex, modelOptions, registeredIds, modelEfforts, onClose, onSave }) => {
+}> = ({ draft, isNew, all, selfIndex, models, connected, registeredIds, modelEfforts, onClose, onSave }) => {
   const { t } = useI18n();
   const toast = useToast();
+  /**
+   * Registered rows of connected providers only — virtual tier aliases (auto +
+   * bare tier names) and combos are owned_by 'omnicell-router'. Tier presence is
+   * deliberately NOT the criterion: combos are the sanctioned way to call models
+   * that no tier member list claims, so those must stay selectable here.
+   */
+  const isMemberCandidate = useCallback(
+    (m: ModelListRow) => !!m.owned_by && m.owned_by !== 'omnicell-router' && connected.has(m.owned_by),
+    [connected],
+  );
+  // Combo members are written into config VERBATIM, so the option is
+  // config-bound: the id stays visible on the trigger, the name leads the panel row.
+  const modelOptions = useMemo(
+    () => buildModelOptions(models, { t, configBound: true, include: isMemberCandidate }),
+    [models, t, isMemberCandidate],
+  );
   const [work, setWork] = useState<ComboDraft>(() => ({ ...draft, models: asEditorList(draft.models) }));
   const [pattern, setPattern] = useState('');
   /**
@@ -394,13 +414,13 @@ const ComboDialog: React.FC<{
     });
 
   /**
-   * A model already in the chain is not offered again. `Combobox` is select-only
-   * (it never commits typed text), so filtering the options stops a duplicate at
-   * the input instead of after it; `warnDupMember` stays in `validateDraft` as the
-   * legacy-data backstop. A row always keeps its own id so its label resolves.
+   * A model already in the chain is not offered again. `ModelPicker` is
+   * select-only (it never commits typed text), so excluding picked rows stops a
+   * duplicate at the input instead of after it; `warnDupMember` stays in
+   * `validateDraft` as the legacy-data backstop. A row always keeps its own id
+   * so its label resolves.
    */
   const memberIds = useMemo(() => new Set(realMembers(work.models).map(m => m.id)), [work.models]);
-  const rowOptions = (selfId: string) => modelOptions.filter(o => o.value === selfId || !memberIds.has(o.value));
 
   /**
    * Wildcard bulk-add is two-step: the input matches live and the hit list is
@@ -651,10 +671,12 @@ const ComboDialog: React.FC<{
                         </span>
                       )}
                     </span>
-                    <Combobox
+                    <ModelPicker
+                      models={models}
+                      include={isMemberCandidate}
+                      exclude={(m) => memberIds.has(m.id) && m.id !== member.id}
                       value={member.id}
                       onChange={v => patchMember(mIdx, { id: v })}
-                      options={rowOptions(member.id)}
                       placeholder={isAddRow ? t('combos.addRowPlaceholder') : t('combos.memberPlaceholder')}
                       panelMinWidth={360}
                       style={{ fontSize: 'var(--text-sm)', padding: '5px 10px', flex: 1, minWidth: '220px' }}
@@ -1089,6 +1111,8 @@ const ComboCreateDialog: React.FC<{
     setSelected(new Set());
     setFilter('');
     setError('');
+    // One-shot paired read (catalog + providers): this wizard resets on
+    // effect re-runs, so it must not ride shared-cache revalidation mid-selection.
     Promise.all([api.listGatewayModels(), opencodeApi.listProviders()])
       .then(([gatewayModels, provRes]) => {
         if (!alive) return;
@@ -1149,24 +1173,19 @@ const ComboCreateDialog: React.FC<{
     return members;
   }, [sourceModels, connectedProviders]);
 
-  // Shared ordering/option shape with every other model picker. Variants are
-  // excluded: they pin an effort the decision executor cannot apply.
-  const deciderOptions = useMemo(
-    () =>
-      sortModelOptions(
-        (models || [])
-          .filter((m) => m.kind !== 'variant')
-          .map((m) => ({ ...modelOption(m.id, m.name, { configBound: true }), kind: m.kind })),
-      ),
+  // Legal decider rows: variants are excluded (they pin an effort the decision
+  // executor cannot apply); the picker itself renders through `ModelPicker`.
+  const deciderModels = useMemo(
+    () => (models || []).filter((m) => m.kind !== 'variant'),
     [models],
   );
 
   useEffect(() => {
-    if (mode !== 'ai' || deciderOptions.length === 0) return;
-    if (decider && deciderOptions.some((o) => o.value === decider)) return;
-    const fallback = deciderOptions.some((o) => o.value === DEFAULT_REGROUP_DECIDER) ? DEFAULT_REGROUP_DECIDER : '';
+    if (mode !== 'ai' || deciderModels.length === 0) return;
+    if (decider && deciderModels.some((m) => m.id === decider)) return;
+    const fallback = deciderModels.some((m) => m.id === DEFAULT_REGROUP_DECIDER) ? DEFAULT_REGROUP_DECIDER : '';
     if (fallback !== decider) setDecider(fallback);
-  }, [deciderOptions, decider, mode]);
+  }, [deciderModels, decider, mode]);
 
   useEffect(() => {
     if (mode !== 'ai') return;
@@ -1342,10 +1361,11 @@ const ComboCreateDialog: React.FC<{
                   {t('combos.autoAiDecider')}
                 </span>
                 <div style={{ flex: 1, minWidth: 220 }}>
-                  <Combobox
+                  <ModelPicker
+                    models={models ?? []}
+                    exclude={(m) => m.kind === 'variant'}
                     value={decider}
                     onChange={setDecider}
-                    options={deciderOptions}
                     placeholder={t('combos.autoAiDecider')}
                     panelMinWidth={360}
                     disabled={aiBusy}
@@ -1534,13 +1554,28 @@ export const CombosPage: React.FC = () => {
   // Introspection meta by combo id (active flag + member registered/tier/
   // breaker state) for card rendering.
   const [meta, setMeta] = useState<Record<string, ComboView>>({});
-  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
-  // Every registered physical model id (incl. unconnected providers) — used to
-  // tell "unregistered" apart from "provider offline" for existing members.
-  const [registeredIds, setRegisteredIds] = useState<ReadonlySet<string>>(new Set());
+  const { data: gatewayModelsData } = useGatewayModels();
+  const gatewayModels = gatewayModelsData ?? EMPTY_GATEWAY_MODELS;
+  const [connectedProviders, setConnectedProviders] = useState<ReadonlySet<string>>(new Set());
+  // Registered physical models only — virtual tier aliases (auto + bare tier
+  // names) and combos are owned_by 'omnicell-router'. Tier presence is
+  // deliberately NOT the criterion: combos are the sanctioned way to call
+  // models that no tier member list claims, so those must stay selectable here.
+  // Every registered physical model id (incl. unconnected providers) tells
+  // "unregistered" apart from "provider offline" for existing members.
+  const registeredIds = useMemo<ReadonlySet<string>>(
+    () => new Set(gatewayModels.filter((m) => m.owned_by !== 'omnicell-router').map((m) => m.id)),
+    [gatewayModels],
+  );
   // Declared thinking levels per registered model id — the per-member map's
   // target column offers only levels that member can actually serve.
-  const [modelEfforts, setModelEfforts] = useState<Record<string, readonly string[]>>({});
+  const modelEfforts = useMemo<Record<string, readonly string[]>>(() => {
+    const efforts: Record<string, readonly string[]> = {};
+    for (const m of gatewayModels) {
+      if (m.owned_by !== 'omnicell-router' && m.efforts?.length) efforts[m.id] = m.efforts;
+    }
+    return efforts;
+  }, [gatewayModels]);
   const [editing, setEditing] = useState<{ draft: ComboDraft; index: number } | null>(null); // index -1 = new
   const [, setSaving] = useState(false);
   const [combosPage, setCombosPage] = useState(1);
@@ -1582,26 +1617,14 @@ export const CombosPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    Promise.all([api.getCombos(), api.listGatewayModels(), opencodeApi.listProviders()])
-      .then(([comboRes, models, provRes]) => {
+    Promise.all([api.getCombos(), opencodeApi.listProviders()])
+      .then(([comboRes, provRes]) => {
         const byId: Record<string, ComboView> = {};
         for (const c of comboRes.combos || []) byId[c.id] = c;
         setMeta(byId);
         setCombos((comboRes.combos || []).map(toDraft));
-        // Registered physical models only — virtual tier aliases (auto + bare tier names) and combos
-        // are owned_by 'omnicell-router'. Tier presence is deliberately NOT
-        // the criterion: combos are the sanctioned way to call models that no
-        // tier member list claims, so those must stay selectable here.
-        const registered = models.filter(m => m.owned_by !== 'omnicell-router');
         const connected = new Set((provRes.providers || []).filter(p => p.auth?.connected).map(p => p.id));
-        setRegisteredIds(new Set(registered.map(m => m.id)));
-        const efforts: Record<string, readonly string[]> = {};
-        for (const m of registered) if (m.efforts && m.efforts.length) efforts[m.id] = m.efforts;
-        setModelEfforts(efforts);
-        // Combo members are written into config VERBATIM, so the option is
-        // config-bound: the id stays visible on the trigger, the name leads the
-        // panel row.
-        setModelOptions(sortModelOptions(registered.filter(m => connected.has(m.owned_by)).map(m => modelOption(m.id, m.name, { configBound: true }))));
+        setConnectedProviders(connected);
       })
       .catch(err => {
         console.error('Failed to load combos:', err);
@@ -2107,7 +2130,8 @@ export const CombosPage: React.FC = () => {
           isNew={editing.index < 0}
           all={combos}
           selfIndex={editing.index}
-          modelOptions={modelOptions}
+          models={gatewayModels}
+          connected={connectedProviders}
           registeredIds={registeredIds}
           modelEfforts={modelEfforts}
           onClose={() => setEditing(null)}

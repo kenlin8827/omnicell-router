@@ -35,9 +35,8 @@ import { GatewayCatalogSection } from '../../components/clients/GatewayCatalogSe
 import { getClientUiAdapter, supportsExtraModels, virtualDefaultFor } from '../../components/clients/adapters';
 import { clientSlots, familyProductLine } from '../../components/clients/helpers';
 import type { ClientStatus, ClientArtifact } from '../../lib/api';
-import { modelRefBadge } from '../../lib/modelRefBadge';
 import { pluginClientText } from '../../lib/warnings';
-import { sortModelOptions, modelOption } from '../../lib/model-options';
+import { buildModelOptions } from '../../lib/gateway-models';
 import { useI18n } from '../../i18n/I18nContext';
 import { FONT_MONO } from '../../lib/fonts';
 import type { ClientsCore } from './useClientsCore';
@@ -146,23 +145,14 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
     />
   );
 
-  const modelOptions = sortModelOptions(models
-    .map(m => {
-      // Config-bound pickers: the panel reads name-first (id on its second
-      // line), but the TRIGGER keeps the id — that string is what the client
-      // config file receives, so it must stay readable on the closed control.
-      const disp = modelOption(m.id, m.name, { configBound: true });
-      return {
-        ...disp,
-        label: m.id === 'auto' ? t('clients.modelAuto') : disp.label,
-        triggerLabel: m.id === 'auto' ? t('clients.modelAuto') : disp.triggerLabel,
-        kind: m.kind,
-        meta: m.kind === 'combo' && m.members !== undefined
-          ? t('models.memberCount', { n: m.members })
-          : undefined,
-        ...modelRefBadge(m.kind, t),
-      };
-    }));
+  // Config-bound pickers: the panel reads name-first (id on its second
+  // line), but the TRIGGER keeps the id — that string is what the client
+  // config file receives, so it must stay readable on the closed control.
+  const modelOptions = buildModelOptions(models, {
+    t,
+    decorate: (_, m) =>
+      m.id === 'auto' ? { label: t('clients.modelAuto'), triggerLabel: t('clients.modelAuto') } : {},
+  });
 
   /** Slot options with an echoed-but-unlisted value (e.g. a manual foreign pin
    *  like `anthropic/claude-x`) kept visible at the top — the trigger would
@@ -180,7 +170,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
     // Each pick is written verbatim into the client's model list, so the row
     // is config-bound: id as the trigger/tag text, name on the panel's first
     // line.
-    models.map(m => ({ ...modelOption(m.id, m.name, { configBound: true }), ...modelRefBadge(m.kind, t) }));
+    buildModelOptions(models, { t });
 
   /** Effective virtual set for display: the explicit draft, else the adapter default. */
   const effectiveVirtualTiers = (clientName: string): string[] =>

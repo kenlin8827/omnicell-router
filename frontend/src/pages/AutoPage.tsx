@@ -5,8 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
 import { InfoTip } from '../components/InfoTip';
-import { Combobox, type ComboboxOption } from '../components/Combobox';
-import { sortModelOptions, modelOption } from '../lib/model-options';
+import { ModelPicker } from '../components/ModelPicker';
 import { formatBytes } from '../lib/playground-protocols';
 import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION, DEFAULT_ROUTING_WORK_PROFILE } from '../lib/defaults';
 
@@ -73,7 +72,6 @@ export const AutoPage: React.FC = () => {
    * Save button (the column is long; the operator must always see at the top
    * whether a scrolled-down edit is still unsaved). */
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
-  const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   const [decisionOutcome, setDecisionOutcome] = useState<{ ts: number; modelId: string; ok: boolean; error?: string } | null>(null);
   const [datasetStats, setDatasetStats] = useState<{ enabled: boolean; path: string; sizeBytes: number; capBytes: number; paused: boolean } | null>(null);
   /** details open state is user-controlled after the first toggle (null =
@@ -88,12 +86,6 @@ export const AutoPage: React.FC = () => {
       setSavedSnapshot(JSON.stringify(data));
       setLoading(false);
     }).catch(console.error);
-    // Registered physical models only (kind 'model') — the routing judge resolves ids
-    // through registry.getModel, so virtual aliases/combos/variants would
-    // leave it permanently inert.
-    api.listGatewayModels().then(ms =>
-      setModelOptions(sortModelOptions(ms.filter(m => m.kind === 'model').map(m => modelOption(m.id, m.name))))
-    ).catch(() => {});
     // Last decision wire attempt — a failure stays visible until a real attempt
     // succeeds (cache hits never clear it). Light poll so the warning tracks
     // reality (e.g. a rate-limit reset makes it disappear on its own).
@@ -352,10 +344,13 @@ export const AutoPage: React.FC = () => {
                   <InfoTip text={t('auto.judgeModelHint')} />
                 </span>
               </label>
-              <Combobox
+              {/* Registered physical models only (kind 'model') — the routing judge
+                  resolves ids through registry.getModel, so virtual aliases, combos
+                  and variants would leave it permanently inert. */}
+              <ModelPicker
+                kinds={['model']}
                 value={judge.model ?? ''}
                 onChange={(v: string) => setJudge({ model: v || undefined })}
-                options={modelOptions}
                 clearable
                 placeholder={t('auto.judgeModelFollow')}
               />

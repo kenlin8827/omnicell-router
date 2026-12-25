@@ -1,12 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
-import { Combobox } from '../components/Combobox';
+import { ModelPicker } from '../components/ModelPicker';
 import { Dialog } from '../components/Dialog';
 import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
-import { modelRefBadge } from '../lib/modelRefBadge';
-import { sortModelOptions, modelOption } from '../lib/model-options';
 
 import { FONT_MONO } from '../lib/fonts';
 
@@ -70,30 +68,14 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
   /** Candidate category filter: all | tier aliases | combos | concrete models. */
   const [filter, setFilter] = useState<'all' | 'tier' | 'combo' | 'model'>('all');
 
-  /** Every pickable decider, ordered by the SHARED model-picker ordering
-   *  (`sortModelOptions`: auto/tier aliases → combos → concrete models), so this
-   *  picker lists models exactly like every other one in the console. Virtual
-   *  picks are legal: the backend resolves them through the same cascade the
-   *  /v1/systemone surface uses (ADR-0008) — a tier alias to its healthy
-   *  decision-surface pool head, `auto` to `systemone.defaultModel`. `kind` must
-   *  ride the option for that ordering to group them at all.
-   *  Variant siblings are EXCLUDED: they mean "base model + a pinned effort",
-   *  and the decision executor has no effort-override input — accepting one
-   *  would silently run a different effort than the id promises. */
-  const deciderOptions = useMemo(
-    () =>
-      sortModelOptions(
-        models
-          .filter(m => m.kind !== 'variant')
-          .map(m => ({
-          ...modelOption(m.id, m.name, { configBound: true }),
-          kind: m.kind,
-          meta: m.kind === 'combo' && m.members !== undefined ? t('models.memberCount', { n: m.members }) : undefined,
-          ...modelRefBadge(m.kind, t),
-        }))
-      ),
-    [models, t]
-  );
+  /** Every pickable decider row. Virtual picks are legal: the backend resolves
+   *  them through the same cascade the /v1/systemone surface uses (ADR-0008)
+   *  — a tier alias to its healthy decision-surface pool head, `auto` to
+   *  `systemone.defaultModel`. Variant siblings are EXCLUDED: they mean "base
+   *  model + a pinned effort", and the decision executor has no effort-override
+   *  input — accepting one would silently run a different effort than the id
+   *  promises. */
+  const deciderModels = useMemo(() => models.filter(m => m.kind !== 'variant'), [models]);
 
   /** Fill/repair the picker once the option list is known: a remembered id
    *  that is no longer pickable (deleted model, renamed id) falls back to
@@ -101,11 +83,11 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
    *  picker must never show a value the gateway cannot route. A VALID draft is
    *  never touched. */
   useEffect(() => {
-    if (deciderOptions.length === 0) return;
-    if (decider && deciderOptions.some(o => o.value === decider)) return;
-    const fallback = deciderOptions.some(o => o.value === DEFAULT_DECIDER) ? DEFAULT_DECIDER : '';
+    if (deciderModels.length === 0) return;
+    if (decider && deciderModels.some(m => m.id === decider)) return;
+    const fallback = deciderModels.some(m => m.id === DEFAULT_DECIDER) ? DEFAULT_DECIDER : '';
     if (fallback !== decider) setDecider(fallback);
-  }, [deciderOptions, decider]);
+  }, [deciderModels, decider]);
 
   /** What the current pick actually resolves to — `lite` projects onto a pool
    *  head, `auto` onto `systemone.defaultModel`. Shown under the picker so a
@@ -226,7 +208,15 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: 6 }}>{t('clients.smartDecider')}</div>
-            <Combobox value={decider} onChange={setDecider} options={deciderOptions} placeholder={t('clients.smartDeciderPick')} panelMinWidth={360} disabled={busy} />
+            <ModelPicker
+              models={models}
+              exclude={(m) => m.kind === 'variant'}
+              value={decider}
+              onChange={setDecider}
+              placeholder={t('clients.smartDeciderPick')}
+              panelMinWidth={360}
+              disabled={busy}
+            />
             {resolved && (
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 4, fontFamily: FONT_MONO }}>→ {resolved}</div>
             )}

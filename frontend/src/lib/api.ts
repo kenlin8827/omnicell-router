@@ -86,6 +86,24 @@ export interface ClientUpdateInfo {
   error?: string;
 }
 
+/** One row of `/api/admin/gateway-models` — every gateway-addressable model id. */
+export interface GatewayModelRow {
+  id: string;
+  owned_by: string;
+  /** Human label from the provider def (ADR-0010 single def truth). May be
+   *  the id-derived fallback the def writer stamps — pickers must not assume
+   *  it is distinct from `id` (see `lib/model-options.ts` `modelOptionLabel`). */
+  name?: string;
+  tiers?: string[];
+  kind?: string;
+  members?: number;
+  efforts?: string[];
+  wire?: string;
+  /** OCR catalog naming/alias hint for combo auto-create. `family` is the
+   *  merge key; models sharing it become one combo. Display metadata only. */
+  comboHint?: { id: string; label: string; family: string; match: 'canonical' | 'id' | 'name' };
+}
+
 /** One client-owned model entry returned by a gateway plugin for mapping/picker UIs. */
 export interface ClientModelOption {
   id: string;
@@ -6390,22 +6408,7 @@ export const api = {
    *  `wire` = the model's resolved upstream wire (registered/variant rows only):
    *  'systemone' means a decision-wire model that NO chat surface can address.
    *  Reads the console endpoint — /v1/models requires a key like every surface. */
-  async listGatewayModels(): Promise<{
-    id: string;
-    owned_by: string;
-    /** Human label from the provider def (ADR-0010 single def truth). May be
-     *  the id-derived fallback the def writer stamps — pickers must not assume
-     *  it is distinct from `id` (see `lib/model-options.ts` `modelOptionLabel`). */
-    name?: string;
-    tiers?: string[];
-    kind?: string;
-    members?: number;
-    efforts?: string[];
-    wire?: string;
-    /** OCR catalog naming/alias hint for combo auto-create. `family` is the
-     *  merge key; models sharing it become one combo. Display metadata only. */
-    comboHint?: { id: string; label: string; family: string; match: 'canonical' | 'id' | 'name' };
-  }[]> {
+  async listGatewayModels(): Promise<GatewayModelRow[]> {
     const res = await fetch('/api/admin/gateway-models');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();

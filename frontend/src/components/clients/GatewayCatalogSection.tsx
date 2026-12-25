@@ -1,13 +1,12 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Combobox } from '../Combobox';
+import { ModelPicker } from '../ModelPicker';
 import { SegGroup } from '../SegGroup';
 import { InfoTip } from '../InfoTip';
 import { ModelMappingsEditor } from '../ModelMappingsEditor';
 import { useI18n } from '../../i18n/I18nContext';
-import { modelRefBadge } from '../../lib/modelRefBadge';
 import { PLUGIN_MODEL_MAPPINGS_KEY } from '../../lib/defaults';
-import { modelOption } from '../../lib/model-options';
 import {
   gatewayCardShape,
   parseMappingRows,
@@ -185,16 +184,15 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
 
                     {mode === 'custom' && (
                       <>
-                        <Combobox
+                        <ModelPicker
+                          models={models}
+                          exclude={(model) => draft.models.includes(model.id)}
                           value=""
                           onChange={(id) => {
                             if (id && !draft.models.includes(id)) {
                               update({ models: [...draft.models, id] });
                             }
                           }}
-                          options={models
-                            .filter((model) => !draft.models.includes(model.id))
-                            .map((model) => ({ ...modelOption(model.id, model.name, { configBound: true }), ...modelRefBadge(model.kind, t) }))}
                           placeholder={t('clients.addModel')}
                           panelMinWidth={320}
                         />

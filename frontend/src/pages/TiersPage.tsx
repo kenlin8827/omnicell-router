@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useLayoutEffect, useMe
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Zap, Scale, Brain, Sparkles, Save, RefreshCw, Plus, X, Eye, GripVertical, Search, ArrowUp, ArrowDown, ArrowRightLeft, Pencil, Trash2, AlertTriangle, Activity, Loader2, Wand2 } from 'lucide-react';
-import { api, opencodeApi, type TierPoolInfo, type ComboView, type TierTestResult, type TierPoolModel } from '../lib/api';
+import { api, opencodeApi, type GatewayModelRow, type TierPoolInfo, type ComboView, type TierTestResult, type TierPoolModel } from '../lib/api';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import {
@@ -18,7 +18,7 @@ import { useToast } from '../components/ToastProvider';
 import { effortOptionList, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, EFFORT_I18N_KEY, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 import { memberRuleMatch } from '../lib/glob';
 import { fmtLatency } from '../lib/format';
-import { sortModelOptions, modelOption } from '../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../lib/gateway-models';
 import { comboOptionIcon } from '../lib/modelRefBadge';
 import { MEMBER_ACTIONS_W, MEMBER_GUTTER_W, MEMBER_QUICK_CHIP_CAP, MEMBER_WEIGHT_INPUT } from '../lib/member-row-rails';
 import { MEMBER_WEIGHT_MAX } from '../lib/defaults';
@@ -38,18 +38,6 @@ interface MemberRow {
   pattern: string;
   weight?: number; // ≥ 1; undefined = 1 (orders priority too: weight desc, then list order)
   effortMap: Record<string, string>;
-}
-
-/** Console-catalog row (`/api/admin/gateway-models`). `efforts` is the model's
- *  declared thinking-level list — the ONLY levels its effort map may target. */
-interface GatewayModelRow {
-  id: string;
-  /** Human label from the provider def (absent = the def declares none). */
-  name?: string;
-  kind?: string;
-  owned_by: string;
-  tiers?: string[];
-  efforts?: string[];
 }
 
 interface TierPolicyForm {
@@ -417,11 +405,16 @@ export const TiersPage: React.FC = () => {
   // input, the EXISTING twin the input pointed at) — cleared after the
   // animation so the same row can flash again.
   const [flash, setFlash] = useState<{ tier: Tier; key: string } | null>(null);
-  const [gatewayModels, setGatewayModels] = useState<GatewayModelRow[]>([]);
+  /** Shared console catalog. `efforts` is a model's declared thinking-level
+   *  list — the ONLY levels its effort map may target. */
+  const { data: gatewayModelsData, error: gatewayModelsError, refresh: refreshGatewayModels } = useGatewayModels();
+  const gatewayModels = gatewayModelsData ?? EMPTY_GATEWAY_MODELS;
   const [comboCatalog, setComboCatalog] = useState<ComboView[]>([]);
-  // Both picker catalogs fetched? Distinguishes "still loading" (stay quiet)
+  const [comboCatalogReady, setComboCatalogReady] = useState(false);
+  // Both picker catalogs settled? Distinguishes "still loading" (stay quiet)
   // from "loaded and genuinely empty" (show the picker-empty hint).
-  const [catalogReady, setCatalogReady] = useState(false);
+  const catalogReady =
+    comboCatalogReady && (gatewayModelsData !== undefined || gatewayModelsError !== undefined);
   const [pools, setPools] = useState<Record<string, TierPoolInfo>>({});
   const [poolsLive, setPoolsLive] = useState<Record<string, TierPoolInfo>>({});
   const [poolsError, setPoolsError] = useState<string | null>(null);
@@ -549,13 +542,14 @@ export const TiersPage: React.FC = () => {
         await loadPools(modes);
         await loadLivePools();
         void ensureLogos();
-        // Member-picker catalogs (registered models + combos); non-blocking,
-        // failures just leave the lists empty (and ready=true so the picker
-        // can explain itself instead of looking broken).
-        Promise.allSettled([
-          api.listGatewayModels().then(setGatewayModels),
-          api.getCombos().then((r) => setComboCatalog(r.combos || [])),
-        ]).finally(() => setCatalogReady(true));
+        // Member-picker combos; non-blocking, a failure just leaves the list
+        // empty (and ready=true so the picker can explain itself instead of
+        // looking broken). The model catalog arrives through the shared hook.
+        api
+          .getCombos()
+          .then((r) => setComboCatalog(r.combos || []))
+          .catch(() => {})
+          .finally(() => setComboCatalogReady(true));
       } catch (err: any) {
         toast.error(t('common.failed') + err.message);
       } finally {
@@ -843,14 +837,18 @@ export const TiersPage: React.FC = () => {
         badgeColor: 'var(--accent-violet)',
         meta: t('tierPolicy.comboMemberCount', { n: (c.members || []).filter((m) => m.registered).length }),
       }));
-    const modelOptions = gatewayModels
-      .filter((m) => m.kind === 'model')
-      // No tier meta in this picker: it composes THIS tier's rules, so a
-      // model's memberships elsewhere are noise, not a decision input.
-      // A member rule's pattern IS the model id (it may also be a hand-written
-      // glob), so the id must stay the label — config-bound.
-      .map((m) => modelOption(m.id, m.name, { configBound: true }));
-    return [...comboOptions, ...sortModelOptions(modelOptions)];
+    // No tier meta in this picker: it composes THIS tier's rules, so a
+    // model's memberships elsewhere are noise, not a decision input.
+    // A member rule's pattern IS the model id (it may also be a hand-written
+    // glob), so the picker is config-bound: the id stays on the trigger while
+    // the name leads the panel row.
+    const modelOptions = buildModelOptions(gatewayModels, {
+      t,
+      kinds: ['model'],
+      configBound: true,
+      meta: 'none',
+    });
+    return [...comboOptions, ...modelOptions];
   };
 
   /** Options for ONE row's picker. A rule is a pattern (glob / substring /
@@ -1243,11 +1241,8 @@ export const TiersPage: React.FC = () => {
       toast.success(t('tierPolicy.joinedUnpooled', { id: modelId, tier: meta ? t(meta.labelKey) : tier }));
       await loadPools();
       await loadLivePools();
-      try {
-        setGatewayModels(await api.listGatewayModels());
-      } catch {
-        // Catalog refresh is best-effort; live pools already moved.
-      }
+      // Catalog refresh is best-effort; live pools already moved.
+      await refreshGatewayModels();
     } catch (err: any) {
       toast.error(t('common.saveFailed') + (err?.message || String(err)));
     } finally {

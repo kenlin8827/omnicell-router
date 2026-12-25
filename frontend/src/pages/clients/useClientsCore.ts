@@ -28,6 +28,7 @@ import {
   type PluginConfigFieldInfo,
   type PluginConfigSectionInfo,
 } from '../../lib/api';
+import { EMPTY_GATEWAY_MODELS, useGatewayModels } from '../../lib/gateway-models';
 import { gatewayBaseUrl } from '../../lib/gateway-url';
 import { PLUGIN_MODEL_MAPPINGS_KEY } from '../../lib/defaults';
 import { formatMappingSpec, gatewayModeValue, gatewayVocabulary, parseGatewayCfg, type MappingRow, type GatewayCfgDraft } from '../../lib/plugin-config';
@@ -115,8 +116,9 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
   const lastFollowRunSeen = useRef<number>(0);
   /** Per-client per-slot model selection ('auto' = intelligent routing default) */
   const [modelSel, setModelSel] = useState<Record<string, Record<string, string>>>({});
-  /** Gateway-routable models (virtual + registered) from /v1/models */
-  const [models, setModels] = useState<{ id: string; name?: string; tier?: string; kind?: string; members?: number; efforts?: string[] }[]>([]);
+  /** Gateway-routable models (virtual + registered) from the shared console catalog. */
+  const { data: gatewayModels } = useGatewayModels();
+  const models = gatewayModels ?? EMPTY_GATEWAY_MODELS;
   /** Gateway API keys (Claude auth token writer) */
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   /** Per-client selected API key id — setup resolves the plaintext secret via
@@ -484,7 +486,6 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
 
   useEffect(() => {
     loadClients();
-    api.listGatewayModels().then(setModels).catch(() => {});
     api.getApiKeys().then(r => setApiKeys((r.keys || []).filter(k => k.enabled))).catch(() => {});
     api.getClientProfileMemory().then(m => { memRef.current = m; setMem(m); }).catch(() => { memRef.current = {}; setMem({}); });
     api.getProxyCaMeta().then(m => setCaPath(m.path)).catch(() => {});

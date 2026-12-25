@@ -3,10 +3,11 @@ import { Loader2, Play } from 'lucide-react';
 import { api, type ApiKeyItem, type SessionMessageTree, type SessionRecord } from '../lib/api';
 import { Dialog } from './Dialog';
 import { Combobox } from './Combobox';
+import { ModelPicker } from './ModelPicker';
 import { SegGroup } from './SegGroup';
 import { useI18n } from '../i18n/I18nContext';
 import { FONT_MONO } from '../lib/fonts';
-import { modelOption, sortModelOptions } from '../lib/model-options';
+import { EMPTY_GATEWAY_MODELS, useGatewayModels } from '../lib/gateway-models';
 import { formatSessionId, shortId } from '../lib/format';
 import { userPromptsFromTree } from '../lib/session-replay';
 import { CHAT_PROTOCOLS, CHAT_PROTOCOL_BY_ID, type ChatProtocolId } from '../lib/playground-protocols';
@@ -38,6 +39,12 @@ export const SessionReplayDialog: React.FC<{
   onStart: (start: SessionReplayStart) => void;
 }> = ({ onClose, runActive, onStart }) => {
   const { t } = useI18n();
+  const { data: gatewayModels } = useGatewayModels();
+  // systemone rows are decision-wire only: no chat surface can run them.
+  const models = useMemo(
+    () => (gatewayModels ?? EMPTY_GATEWAY_MODELS).filter((m) => m.wire !== 'systemone'),
+    [gatewayModels],
+  );
 
   // ── sources ──
   const [sessions, setSessions] = useState<SessionRecord[]>([]);
@@ -47,7 +54,6 @@ export const SessionReplayDialog: React.FC<{
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [keyId, setKeyId] = useState('');
   const [revealedKey, setRevealedKey] = useState('');
-  const [models, setModels] = useState<{ id: string; name?: string; wire?: string }[]>([]);
   const [model, setModel] = useState('');
   const [protocol, setProtocol] = useState<ChatProtocolId>('openai-chat');
   /** Once the operator picks a wire by hand, a model change stops overriding it. */
@@ -67,10 +73,6 @@ export const SessionReplayDialog: React.FC<{
         setKeys(enabled);
         setKeyId((prev) => prev || enabled[0]?.id || '');
       })
-      .catch(() => {});
-    api
-      .listGatewayModels()
-      .then((list) => alive && setModels(list.filter((m) => m.wire !== 'systemone')))
       .catch(() => {});
     return () => {
       alive = false;
@@ -136,7 +138,6 @@ export const SessionReplayDialog: React.FC<{
       meta: `${s.turnCount} · ${shortId(formatSessionId(s.id), 10)}`,
     };
   });
-  const modelOptions = sortModelOptions(models.map((m) => modelOption(m.id, m.name)), { selected: model });
   const keyOptions = keys.map((k) => ({ value: k.id, label: k.name || shortId(k.id, 10) }));
 
   const promptLine =
@@ -199,14 +200,15 @@ export const SessionReplayDialog: React.FC<{
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: '2 1 320px', minWidth: 240 }}>
           <label style={fieldLabel}>{t('sessionReplay.modelLabel')}</label>
-          <Combobox
+          <ModelPicker
+            models={models}
+            configBound={false}
             value={model}
             onChange={(v) => {
               setModel(v);
               const wire = models.find((m) => m.id === v)?.wire;
               if (!protocolTouchedRef.current && wire && wire in CHAT_PROTOCOL_BY_ID) setProtocol(wire as ChatProtocolId);
             }}
-            options={modelOptions}
             placeholder="auto"
             disabled={runActive}
           />
