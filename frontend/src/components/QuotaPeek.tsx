@@ -3,11 +3,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Wallet, RefreshCw } from 'lucide-react';
-import type { QuotaWindow, CredentialQuotaView } from '../lib/api';
+import type { QuotaWindow, CredentialQuotaView, QuotaPairRow } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { fmtDur } from '../lib/format';
 import { credentialDisplayName } from '../lib/credential-name';
-import { byQuotaUrgency, headlineWindow } from '../lib/quotaRank';
+import { byQuotaUrgency, headlineWindow, quotaAlert } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
 import { useQuotaOverview } from '../lib/useQuotaOverview';
@@ -35,8 +35,11 @@ import { FONT_MONO } from '../lib/fonts';
  * request serve this peek and the /quota page — re-read every 60 s and whenever
  * the panel opens; the header's refresh button runs the same synchronous manual
  * refresh as the quota page (shared lib/useQuotaRefresh), so a stale number
- * never forces a navigation. The chip lamp mirrors the scarcest headline window
- * across all pairs (rose <10%, amber <25%).
+ * never forces a navigation. The chip reports the tightest remaining window
+ * across ALL covered, trustworthy pairs (rose <10%, amber <25%) — never the
+ * panel's filtered slice — and names an empty cash balance instead of a
+ * percentage; its text says "remaining" explicitly and its title/aria-label
+ * name the provider, window and reset so the meaning is never colour-only.
  */
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO };
@@ -125,16 +128,12 @@ export const QuotaPeek: React.FC = () => {
     [data, peekFilter]
   );
 
-  const globalWorst = useMemo(() => {
-    let m: number | null = null;
-    for (const r of rows) {
-      const w = headlineWindow(r.quota?.windows ?? []);
-      if (w && (m === null || w.remainingPct < m)) m = w.remainingPct;
-    }
-    return m;
-  }, [rows]);
-
-  const lamp = globalWorst === null ? 'var(--text-dim)' : pctColor(globalWorst);
+  // Global scarcity alert for the chip, computed over EVERY covered,
+  // trustworthy pair — never from `rows`, which the panel's status segment
+  // filters (the footer chip must not move when the reader flips the panel
+  // filter). The remaining percentage is labelled on the chip; an empty cash
+  // balance is its own state (quotaRank.quotaAlert).
+  const alert = useMemo(() => quotaAlert(data?.pairs ?? []), [data]);
 
   const winLabel = (w: QuotaWindow): string => {
     if (w.nameCode) {
@@ -146,6 +145,46 @@ export const QuotaPeek: React.FC = () => {
   };
 
   const badgeWord = (quota: CredentialQuotaView): string => quotaStateWord(quota, t);
+
+  const pairNameOf = (r: QuotaPairRow): string =>
+    credentialDisplayName(r, {
+      unnamed: r.maskedKey || `#${r.keyHashPrefix.slice(0, 6)}`,
+      machineLogin: t('op.credentialMachineLogin'),
+    });
+
+  const alertWindow = alert?.kind === 'window' ? alert.window : null;
+  const lamp =
+    alert === null
+      ? 'var(--text-dim)'
+      : alert.kind === 'balance'
+        ? 'var(--accent-rose)'
+        : pctColor(alertWindow!.remainingPct);
+  const chipText =
+    alert === null
+      ? t('nav.quotaPeekTitle')
+      : alert.kind === 'balance'
+        ? t('nav.quotaPeekBalanceEmpty')
+        : t('quotaPage.windowPctLeft', { pct: Math.round(alertWindow!.remainingPct) });
+  // Whole-chip summary: what is tight, whose, and when it resets — the visible
+  // text carries "remaining"; this rides title + aria-label so the meaning is
+  // never colour-only and a screen reader hears the number and its owner.
+  const alertSummary = (() => {
+    if (alert === null) return t('nav.quotaPeekTitle');
+    const owner = `${alert.row.providerId} · ${pairNameOf(alert.row)}`;
+    if (alert.kind === 'balance') {
+      return `${owner} · ${winLabel(alert.window)} · ${t('nav.quotaPeekBalanceEmpty')}`;
+    }
+    const parts = [
+      owner,
+      winLabel(alert.window),
+      t('quotaPage.windowPctLeft', { pct: Math.round(alert.window.remainingPct) }),
+    ];
+    if (alert.window.resetAt !== null && alert.window.resetAt > Date.now()) {
+      parts.push(t('quotaPage.peekResets', { when: fmtDur(alert.window.resetAt - Date.now()) }));
+    }
+    return parts.join(' · ');
+  })();
+  const chipAria = alert === null ? t('nav.quotaPeekTitle') : `${t('nav.quotaPeekTitle')} — ${alertSummary}`;
 
   return (
     <div
@@ -159,7 +198,8 @@ export const QuotaPeek: React.FC = () => {
           setOpen(false);
           navigate('/quota');
         }}
-        aria-label={t('nav.quotaPeekTitle')}
+        aria-label={chipAria}
+        title={alert === null ? undefined : alertSummary}
         style={{
           background: 'none',
           border: 'none',
@@ -171,12 +211,13 @@ export const QuotaPeek: React.FC = () => {
         }}
       >
         <Wallet size={13} color={lamp} style={{ flexShrink: 0 }} />
-        {/* Text readout: the scarcest headline percentage across all pairs
-            (the chip itself is the at-a-glance alarm); falls back to the
-            panel name while data is absent (loading, gateway down, or no
-            pairs). */}
+        {/* Text readout: tightest remaining window across all trustworthy pairs,
+            an empty cash balance, or the panel name while data is absent
+            (loading, gateway down, or no pairs). The wording names the plane
+            (remaining 0% / balance empty) — never a bare percentage that could read as
+            usage. */}
         <span style={{ ...MONO, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: lamp, whiteSpace: 'nowrap' }}>
-          {globalWorst === null ? t('nav.quotaPeekTitle') : `${Math.round(globalWorst)}%`}
+          {chipText}
         </span>
       </button>
       {open &&
@@ -279,10 +320,7 @@ export const QuotaPeek: React.FC = () => {
                     // The row's name, through the ONE resolver: this surface used to
                     // read `r.label` directly, so the machine-login pair (no stored
                     // label) showed as nothing at all.
-                    const pairName = credentialDisplayName(r, {
-                      unnamed: r.maskedKey || `#${r.keyHashPrefix.slice(0, 6)}`,
-                      machineLogin: t('op.credentialMachineLogin'),
-                    });
+                    const pairName = pairNameOf(r);
                     const windows = r.quota?.windows ?? [];
                     const w = headlineWindow(windows);
                     const balance = w ? undefined : windows.find((x) => x.nameCode === 'balance');

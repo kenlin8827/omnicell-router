@@ -12,7 +12,7 @@ import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
-import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH, DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
 import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
 
@@ -331,6 +331,18 @@ export const SettingsPage: React.FC = () => {
       : effortFallback === 'nearest'
         ? 'settings.effortFallbackHintNearest'
         : 'settings.effortFallbackHintDown';
+  const capabilityPinSwitch = config.routing?.capabilityPinSwitch ?? DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH;
+  const capabilityPinSwitchHint =
+    capabilityPinSwitch === 'auto'
+      ? 'settings.capabilityPinSwitchHintAuto'
+      : 'settings.capabilityPinSwitchHintConfirm';
+  const capabilityMediaFallback = config.routing?.capabilityMediaFallback ?? DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK;
+  const capabilityMediaFallbackHint =
+    capabilityMediaFallback === 'history_only'
+      ? 'settings.capabilityMediaFallbackHintHistoryOnly'
+      : capabilityMediaFallback === 'refuse'
+        ? 'settings.capabilityMediaFallbackHintRefuse'
+        : 'settings.capabilityMediaFallbackHintPlaceholder';
 
   // saveConfig posts the whole config and the backend shallow-merges each
   // top-level section, so every write rebuilds the COMPLETE requestCapture
@@ -483,7 +495,10 @@ export const SettingsPage: React.FC = () => {
     },
     {
       label: t('settings.dirCheatGroupContent'),
-      rows: [[`${pfx}continue`, t('settings.dirCheatContinue')]],
+      rows: [
+        [`${pfx}continue`, t('settings.dirCheatContinue')],
+        [`${pfx}switch`, t('settings.dirCheatSwitch')],
+      ],
     },
   ];
 
@@ -1133,6 +1148,52 @@ export const SettingsPage: React.FC = () => {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '8px' }}>
                 <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t(effortFallbackHint)}</div>
               </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.capabilityPinSwitchLabel')}
+                <InfoTip text={t('settings.capabilityPinSwitchScope')} />
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {(['confirm', 'auto'] as const).map(v => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={capabilityPinSwitch === v ? 'btn btn-primary' : 'btn'}
+                    style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                    onClick={() => setConfig({ ...config, routing: { ...(config.routing || {}), capabilityPinSwitch: v } })}
+                  >
+                    {t(v === 'confirm' ? 'settings.capabilityPinSwitchConfirm' : 'settings.capabilityPinSwitchAuto')}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', marginTop: '8px' }}>{t(capabilityPinSwitchHint)}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.capabilityMediaFallbackLabel')}
+                <InfoTip text={t('settings.capabilityMediaFallbackScope')} />
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {(['placeholder', 'history_only', 'refuse'] as const).map(v => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={capabilityMediaFallback === v ? 'btn btn-primary' : 'btn'}
+                    style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                    onClick={() => setConfig({ ...config, routing: { ...(config.routing || {}), capabilityMediaFallback: v } })}
+                  >
+                    {t(
+                      v === 'placeholder'
+                        ? 'settings.capabilityMediaFallbackPlaceholder'
+                        : v === 'history_only'
+                          ? 'settings.capabilityMediaFallbackHistoryOnly'
+                          : 'settings.capabilityMediaFallbackRefuse'
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', marginTop: '8px' }}>{t(capabilityMediaFallbackHint)}</div>
             </div>
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>

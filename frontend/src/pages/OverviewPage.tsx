@@ -315,9 +315,9 @@ export const OverviewPage: React.FC = () => {
           localStorage dismissal flag (see the component header). */}
       <StarReminder requestCount={metrics?.totalRequests ?? 0} />
 
-      {/* Primary throughput trio: distinct semantic tones + smooth area sparklines. */}
+      {/* Primary throughput trio with a consistent accent and smooth area sparklines. */}
       <div className="overview-kpi-primary">
-        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-blue)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.requests')}</span>
             <span className="overview-kpi-icon"><Activity size={16} /></span>
@@ -332,8 +332,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkRequests}
                   width={124}
                   height={42}
-                  color="var(--chart-2)"
-                  dotColor="var(--chart-2)"
+                  color="var(--chart-1)"
+                  dotColor="var(--chart-1)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.requests') })}
@@ -384,7 +384,7 @@ export const OverviewPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-violet)' } as React.CSSProperties}>
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-blue)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.tokensOut')}</span>
             <span className="overview-kpi-icon"><Zap size={16} /></span>
@@ -399,8 +399,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkOut}
                   width={124}
                   height={42}
-                  color="var(--chart-3)"
-                  dotColor="var(--chart-3)"
+                  color="var(--chart-1)"
+                  dotColor="var(--chart-1)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.tokensOut') })}

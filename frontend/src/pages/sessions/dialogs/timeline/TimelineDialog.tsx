@@ -133,21 +133,31 @@ export const TimelineDialog: React.FC<{
               {ref.kind} · {ref.id}
             </span>
           ))}
-          {session.parentSessionId && (
+          {(session.agentRole === 'subagent' || session.parentSessionId) && (
             <span
               title={t('sessions.subagentChipTip', {
                 agent: session.agentId ?? '—',
-                parent: session.parentSessionId,
+                parent: session.parentSessionId ?? '—',
               })}
-              style={{ cursor: 'copy', fontFamily: FONT_MONO, wordBreak: 'break-all' }}
-              onClick={async () => {
-                const ok = await copyToClipboard(session.parentSessionId!);
-                if (ok) toast.success(t('sessions.copiedSessionId'));
-                else toast.error(t('sessions.copyFailed'));
+              style={{
+                cursor: session.parentSessionId ? 'copy' : 'default',
+                fontFamily: FONT_MONO,
+                wordBreak: 'break-all',
               }}
+              onClick={
+                session.parentSessionId
+                  ? async () => {
+                      const ok = await copyToClipboard(session.parentSessionId!);
+                      if (ok) toast.success(t('sessions.copiedSessionId'));
+                      else toast.error(t('sessions.copyFailed'));
+                    }
+                  : undefined
+              }
             >
               {t('sessions.subagentChip', {
-                id: formatSessionId(session.parentSessionId),
+                id: session.parentSessionId
+                  ? formatSessionId(session.parentSessionId)
+                  : (session.agentId ?? '—'),
               })}
             </span>
           )}

@@ -14,6 +14,8 @@ export const HIDE_SUBAGENTS_KEY = 'ocr.sessions.hideSubagents';
 export const HAS_CHILDREN_KEY = 'ocr.sessions.hasChildren';
 /** Remembered body layout: table rows or one full-width card per session. */
 export const VIEW_MODE_KEY = 'ocr.sessions.viewMode';
+/** Remembered background-poll switch; an absent key keeps polling on. */
+export const AUTO_REFRESH_KEY = 'ocr.sessions.autoRefresh';
 
 export type SessionsViewMode = 'list' | 'cards';
 

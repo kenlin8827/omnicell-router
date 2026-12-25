@@ -391,6 +391,8 @@ export interface TranslationDict {
     breakerRules: string;
     sessions: string;
     usage: string;
+    /** Nav label: the same usage dashboard mounted under Observability. */
+    usageObservation: string;
     logs: string;
     rateLimit: string;
     failures: string;
@@ -477,10 +479,12 @@ export interface TranslationDict {
     /** Sidebar footer toast after the gateway base URL is copied. */
     footerUrlCopied: string;
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
-     *  chip's aria-label), sync-off notice, and empty-directory line. */
+     *  chip's aria-label prefix), sync-off notice, empty-directory line, and
+     *  the chip's word for a pair whose cash balance is used up. */
     quotaPeekTitle: string;
     quotaPeekOff: string;
     quotaPeekNoPairs: string;
+    quotaPeekBalanceEmpty: string;
   };
   header: {
     restart: string;
@@ -532,8 +536,6 @@ export interface TranslationDict {
     manage: string;
     hooked: string;
     notHooked: string;
-    breakersCardTitle: string;
-    viewAll: string;
     totalBreakers: string;
     openBreakers: string;
     breakersDesc: string;
@@ -1557,7 +1559,7 @@ hiddenBadge: string;
   usage: {
     sessionTitle: string;
     modelTitle: string;
-    back: string;    thRequests: string;
+    back: string;    thRequests: string;
     thAvgMs: string;
     thToks: string;
     /** Decode-TPS tooltip: generation-window denominator, streamed turns only. */
@@ -1569,8 +1571,10 @@ hiddenBadge: string;
     anonymous: string;
     empty: string;
     windowHint: string;
+    autoRefresh: string;
+    autoHint: string;
+    refresh: string;
     clearFilter: string;
-    groupByLabel: string;
     dimKey: string;
     dimModel: string;
     dimProvider: string;
@@ -1623,8 +1627,6 @@ hiddenBadge: string;
     heatmapTotalTokens: string;
     heatmapDailyPeak: string;
     heatmapActiveDays: string;
-    heatmapSelectedDay: string;
-    heatmapPeakDay: string;
     heatmapAvgPerActiveDay: string;
     heatmapTotalRequestsSub: string;
     selectedSlotCard: string;
@@ -1635,7 +1637,6 @@ hiddenBadge: string;
     searchPlaceholder: string;
     exportCsv: string;
     dimensionBarLabel: string;
-    dimensionBarHint: string;
     heatmapModeCalendar: string;
     heatmapModeMatrix: string;
     matrixDesc: string;
@@ -1656,6 +1657,8 @@ hiddenBadge: string;
     /** Tooltip for the credential-affinity chip (Decision 7 binding). */
     boundCredentialTip: string;
     refresh: string;
+    autoRefresh: string;
+    autoRefreshHint: string;
     thTokensIn: string;
     thTokensOut: string;
     /** Sessions table: volume column header (In/Out/Cached/Hit 2×2). */
@@ -1984,6 +1987,7 @@ hiddenBadge: string;
     deleteSession: string;
     deleteConfirmTitle: string;
     deleteConfirmDesc: string;
+    deleteConflict: string;
     deleteDone: string;
     thActions: string;
   };
@@ -2014,6 +2018,7 @@ hiddenBadge: string;
       repinSuffix: string;
       repinConfig: string;
       repinHealth: string;
+      repinCapability: string;
     };
   };
   logs: {
@@ -2038,7 +2043,7 @@ hiddenBadge: string;
     eventsTitle: string;
     windowsTitle: string;
     shownOf: string;
-    auto: string;
+    autoRefresh: string;
     autoHint: string;
     refresh: string;
     clear: string;
@@ -2097,7 +2102,7 @@ hiddenBadge: string;
     eventsTitle: string;
     byPairTitle: string;
     shownOf: string;
-    auto: string;
+    autoRefresh: string;
     autoHint: string;
     refresh: string;
     clear: string;
@@ -3307,6 +3312,20 @@ hiddenBadge: string;
     effortFallbackHintUp: string;
     effortFallbackHintNearest: string;
     effortFallbackScope: string;
+    capabilityPinSwitchLabel: string;
+    capabilityPinSwitchConfirm: string;
+    capabilityPinSwitchAuto: string;
+    capabilityPinSwitchHintConfirm: string;
+    capabilityPinSwitchHintAuto: string;
+    capabilityPinSwitchScope: string;
+    capabilityMediaFallbackLabel: string;
+    capabilityMediaFallbackPlaceholder: string;
+    capabilityMediaFallbackHistoryOnly: string;
+    capabilityMediaFallbackRefuse: string;
+    capabilityMediaFallbackHintPlaceholder: string;
+    capabilityMediaFallbackHintHistoryOnly: string;
+    capabilityMediaFallbackHintRefuse: string;
+    capabilityMediaFallbackScope: string;
     translationModelLabel: string;
     translationModelUnset: string;
     translationModelHint: string;
@@ -3344,6 +3363,7 @@ hiddenBadge: string;
     dirCheatTierPin: string;
     dirCheatEffortPin: string;
     dirCheatContinue: string;
+    dirCheatSwitch: string;
     reMaxEntries: string;
     reMaxEntriesHint: string;
     waTitle: string;

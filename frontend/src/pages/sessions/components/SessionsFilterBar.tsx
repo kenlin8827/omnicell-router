@@ -5,6 +5,7 @@ import { useI18n } from '../../../i18n/I18nContext';
 import { Chip } from '../../../components/Chip';
 import { Combobox } from '../../../components/Combobox';
 import { SegGroup } from '../../../components/SegGroup';
+import { Switch } from '../../../components/Switch';
 import { TIER_LABEL } from '../constants';
 import type { SessionFilters } from '../hooks/useSessionFilters';
 
@@ -17,9 +18,11 @@ export const SessionsFilterBar: React.FC<{
   filters: SessionFilters;
   loading: boolean;
   total: number;
+  autoRefresh: boolean;
+  onAutoRefreshChange: (checked: boolean) => void;
   onClearAll: () => void;
   onRefresh: () => void;
-}> = ({ filters, loading, total, onClearAll, onRefresh }) => {
+}> = ({ filters, loading, total, autoRefresh, onAutoRefreshChange, onClearAll, onRefresh }) => {
   const { t } = useI18n();
   return (
     <>
@@ -29,10 +32,30 @@ export const SessionsFilterBar: React.FC<{
           <span>{t('sessions.sessionsTitle')}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button className="btn btn-sm" onClick={onClearAll} disabled={loading || total === 0}>
+          <button className="btn btn-sm btn-danger" onClick={onClearAll} disabled={loading || total === 0}>
             <Trash2 size={12} />
             <span>{t('sessions.clearAll')}</span>
           </button>
+          <label
+            title={t('sessions.autoRefreshHint')}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              // Match the 30px height of the neighbouring `.btn-sm` controls so
+              // the switch sits on their line and keeps a 30px hit area.
+              minHeight: 30,
+              padding: '0 6px',
+              fontSize: 'var(--text-xs)',
+              color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
+              cursor: 'pointer',
+              userSelect: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Switch size="sm" checked={autoRefresh} onChange={onAutoRefreshChange} />
+            <span>{t('sessions.autoRefresh')}</span>
+          </label>
           <button className="btn btn-sm" onClick={onRefresh} disabled={loading}>
             <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             <span>{t('sessions.refresh')}</span>

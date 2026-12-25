@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { useSearchParams, useNavigate, useNavigationType } from 'react-router-dom';
+import { useLocation, useSearchParams, useNavigate, useNavigationType } from 'react-router-dom';
 import {
   X,
   ArrowLeft,
@@ -16,6 +16,7 @@ import {
   Gauge,
   Cable,
   Send,
+  RefreshCw,
 } from 'lucide-react';
 import {
   api,
@@ -30,6 +31,7 @@ import {
 } from '../lib/api';
 import { formatCost, formatCostCompact, formatCompactTokens, formatTzLabel, shortId, decodeRate, formatRate, fmtLatency } from '../lib/format';
 import { Combobox } from '../components/Combobox';
+import { Switch } from '../components/Switch';
 import { UsageStackedBarChart, type StackedChartMetric } from '../components/UsageStackedBarChart';
 import { ActivityHeatmap } from '../components/ActivityHeatmap';
 import { DimensionMatrixHeatmap } from '../components/DimensionMatrixHeatmap';
@@ -37,11 +39,16 @@ import { useI18n } from '../i18n/I18nContext';
 import { FONT_MONO } from '../lib/fonts';
 
 const REFRESH_INTERVAL_MS = 30_000;
+const AUTO_REFRESH_KEY = 'ocr.usage.autoRefresh';
 const MODEL_TRACE_LIMIT = 500;
 const USAGE_ANONYMOUS_FILTER = '__anonymous__';
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
 const HEATMAP_SPAN_DAYS = 150;
+
+/** Second entry point for the usage dashboard under Observability. The page
+ * component is shared with `/usage`; only the route, nav label and title differ. */
+export const USAGE_OBSERVATION_PATH = '/observability/usage';
 
 type RangePreset = '5' | '24' | 'today' | '168' | '720';
 type HeatmapMode = 'calendar' | 'matrix';
@@ -169,8 +176,21 @@ interface TimelineDetailRow {
 export const UsagePage: React.FC = () => {
   const { t } = useI18n();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
+  const isObservationEntry = pathname.startsWith(USAGE_OBSERVATION_PATH);
+  const basePath = isObservationEntry ? USAGE_OBSERVATION_PATH : '/usage';
+  const pageTitleKey = isObservationEntry ? 'nav.usageObservation' : 'nav.usage';
   const [searchParams, setSearchParams] = useSearchParams();
   const searchKey = searchParams.toString();
+  const [autoRefresh, setAutoRefresh] = useState(() => {
+    try {
+      return localStorage.getItem(AUTO_REFRESH_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [tabVisible, setTabVisible] = useState(() => !document.hidden);
+  const [refreshing, setRefreshing] = useState(false);
 
   const groupByRaw = searchParams.get('groupBy') || '';
   const groupBy: UsageGroupBy = isUsageGroupBy(groupByRaw) ? groupByRaw : 'model';
@@ -343,8 +363,6 @@ export const UsagePage: React.FC = () => {
 
   useEffect(() => {
     loadChartWindow();
-    const timer = setInterval(loadChartWindow, REFRESH_INTERVAL_MS);
-    return () => clearInterval(timer);
   }, [loadChartWindow]);
 
   useEffect(() => {
@@ -353,9 +371,52 @@ export const UsagePage: React.FC = () => {
 
   useEffect(() => {
     loadHeatmap();
-    const timer = setInterval(loadHeatmap, REFRESH_INTERVAL_MS * 2);
-    return () => clearInterval(timer);
   }, [loadHeatmap]);
+
+  const refreshAll = useCallback(async (silent = false) => {
+    if (!silent) setRefreshing(true);
+    try {
+      await Promise.all([loadChartWindow(), loadBucketDetail(), loadHeatmap()]);
+    } finally {
+      if (!silent) setRefreshing(false);
+    }
+  }, [loadChartWindow, loadBucketDetail, loadHeatmap]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_REFRESH_KEY, autoRefresh ? '1' : '0');
+    } catch {
+      /* storage unavailable — the switch just won't persist */
+    }
+  }, [autoRefresh]);
+
+  // Polling stops while the tab is hidden and catches up as soon as it is
+  // visible again, so a background tab neither wastes requests nor shows a
+  // stale dashboard on return.
+  useEffect(() => {
+    const onVisibility = () => {
+      const visible = !document.hidden;
+      setTabVisible(visible);
+      if (visible && autoRefresh) void refreshAll(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [autoRefresh, refreshAll]);
+
+  useEffect(() => {
+    if (!autoRefresh || !tabVisible) return;
+    const timer = setInterval(() => {
+      void loadChartWindow();
+      void loadBucketDetail();
+    }, REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [autoRefresh, tabVisible, loadChartWindow, loadBucketDetail]);
+
+  useEffect(() => {
+    if (!autoRefresh || !tabVisible) return;
+    const timer = setInterval(() => void loadHeatmap(), REFRESH_INTERVAL_MS * 2);
+    return () => clearInterval(timer);
+  }, [autoRefresh, tabVisible, loadHeatmap]);
 
   // Effective detail dataset: selected slot when active, otherwise the full window.
   const activeData = selectedBucketMs !== null && detailData ? detailData : chartData;
@@ -742,7 +803,7 @@ export const UsagePage: React.FC = () => {
                 <ArrowLeft size={17} />
               </button>
             )}
-            <h1>{sessionFilter ? t('usage.sessionTitle') : modelFilter ? t('usage.modelTitle') : t('nav.usage')}</h1>
+            <h1>{sessionFilter ? t('usage.sessionTitle') : modelFilter ? t('usage.modelTitle') : t(pageTitleKey)}</h1>
             {selectedDay && !sessionFilter && (
               <span className="active-filter">
                 <Calendar size={12} style={{ color: 'var(--accent)' }} />
@@ -815,17 +876,46 @@ export const UsagePage: React.FC = () => {
           </div>
           <p>{t('usage.windowHint')}</p>
         </div>
-        {scoped && !sessionFilter && (
-          <div className="page-intro-actions">
-            <span className="page-control-label">{t('overview.rangeLabel')}</span>
-            <Combobox
-              value={rangePreset}
-              onChange={handleRangeChange}
-              options={TIME_RANGE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
-              style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', width: '140px' }}
-            />
-          </div>
-        )}
+        <div className="page-intro-actions">
+          {scoped && !sessionFilter && (
+            <>
+              <span className="page-control-label">{t('overview.rangeLabel')}</span>
+              <Combobox
+                value={rangePreset}
+                onChange={handleRangeChange}
+                options={TIME_RANGE_OPTIONS.map((o) => ({ value: o.value, label: t(o.labelKey) }))}
+                style={{ fontSize: 'var(--text-sm)', padding: '6px 10px', width: '140px' }}
+              />
+            </>
+          )}
+          <label
+            title={t('usage.autoHint')}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              minHeight: 30,
+              padding: '0 6px',
+              fontSize: 'var(--text-xs)',
+              color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
+              cursor: 'pointer',
+              userSelect: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Switch size="sm" checked={autoRefresh} onChange={setAutoRefresh} />
+            <span>{t('usage.autoRefresh')}</span>
+          </label>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => { void refreshAll(); }}
+            disabled={refreshing}
+          >
+            <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <span>{t('usage.refresh')}</span>
+          </button>
+        </div>
       </section>
 
       {/* Unified toolbar: 4 core dimension tabs + More dropdown (left) + quick time range (right) */}
@@ -1205,7 +1295,7 @@ export const UsagePage: React.FC = () => {
                             ? (e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
-                                  navigate(`/usage?modelId=${encodeURIComponent(tr.execution.modelUsed)}`);
+                                  navigate(`${basePath}?modelId=${encodeURIComponent(tr.execution.modelUsed)}`);
                                 }
                               }
                             : undefined
@@ -1219,7 +1309,7 @@ export const UsagePage: React.FC = () => {
                         }}
                         onClick={() =>
                           sessionFilter
-                            ? navigate(`/usage?modelId=${encodeURIComponent(tr.execution.modelUsed)}`)
+                            ? navigate(`${basePath}?modelId=${encodeURIComponent(tr.execution.modelUsed)}`)
                             : undefined
                         }
                       >

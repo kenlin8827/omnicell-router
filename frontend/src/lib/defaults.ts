@@ -251,6 +251,12 @@ export const DEFAULT_ROUTING_COST_ESCALATION = 'to_fallback_tier';
  *  both in the same commit. */
 export const DEFAULT_ROUTING_EFFORT_FALLBACK = 'down';
 
+/** `routing.capabilityPinSwitch` backend default (ADR-0064). */
+export const DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH = 'confirm';
+
+/** `routing.capabilityMediaFallback` backend default (ADR-0064). */
+export const DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK = 'placeholder';
+
 /** `judge.timeoutMs` backend default — mirrors
  *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;

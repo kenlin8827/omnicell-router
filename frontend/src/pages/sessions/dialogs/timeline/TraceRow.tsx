@@ -76,6 +76,18 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
             ⊘{tr.execution.structuralSkips?.length}
           </span>
         )}
+        {(tr.request?.degradedMediaParts ?? 0) > 0 && (
+          <span
+            title={
+              tr.request?.degradedMediaKinds?.length
+                ? `${tr.request.degradedMediaKinds.join(', ')} (${tr.request.degradedMediaParts})`
+                : `${tr.request?.degradedMediaParts}`
+            }
+            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
+          >
+            ▽{tr.request?.degradedMediaParts}
+          </span>
+        )}
         {droppedCount > 0 && (
           <span
             title={droppedToolsTraceTip(droppedCount, droppedTools, t)}

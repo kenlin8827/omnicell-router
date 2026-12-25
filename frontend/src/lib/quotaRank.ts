@@ -1,4 +1,5 @@
 import type { QuotaPairRow, QuotaWindow } from './api';
+import { quotaSyncFailed } from './quotaFailure';
 
 /**
  * Window-class order for detailed lists: short periods first, then longer
@@ -82,12 +83,71 @@ export function quotaUrgencyRank(r: QuotaPairRow): number {
   return r.quota ? 400 : 450;
 }
 
+function pairIdentity(r: QuotaPairRow): string {
+  return `${r.providerId}#${r.keyHashPrefix}`;
+}
+
 /** Shared comparator: urgency first, ties broken on pair identity so the
  *  order stays deterministic across reloads. */
 export function byQuotaUrgency(a: QuotaPairRow, b: QuotaPairRow): number {
   const d = quotaUrgencyRank(a) - quotaUrgencyRank(b);
   if (d !== 0) return d;
-  const an = `${a.providerId}#${a.keyHashPrefix}`;
-  const bn = `${b.providerId}#${b.keyHashPrefix}`;
+  const an = pairIdentity(a);
+  const bn = pairIdentity(b);
   return an < bn ? -1 : an > bn ? 1 : 0;
+}
+
+/** Remaining cash on a balance window, or null when the window is not a
+ *  capped cash balance. Mirrors the amount rendering on the quota page. */
+export function balanceRemaining(w: QuotaWindow): number | null {
+  if (w.nameCode !== 'balance' || w.total === null) return null;
+  return Math.max(0, w.total - (w.used ?? 0));
+}
+
+/** The at-a-glance alert the footer chip reports.
+ *  - `window`: the tightest remaining-percentage window across trustworthy pairs
+ *    (equivalently the highest burn), with its pair and window for the tooltip.
+ *  - `balance`: a cash-balance pair is empty (remaining ≤ 0). It outranks a
+ *    percentage window because top-up — unlike a period reset — needs the
+ *    operator; an empty balance is already the floor of severity. */
+export type QuotaAlert =
+  | { kind: 'window'; row: QuotaPairRow; window: QuotaWindow & { remainingPct: number } }
+  | { kind: 'balance'; row: QuotaPairRow; window: QuotaWindow };
+
+/**
+ * Aggregate the sidebar chip over ALL covered, trustworthy pairs. Callers must
+ * not pre-filter by a panel segment: the chip is a global scarcity signal, so
+ * toggling the peek panel's status filter must never move its number.
+ *
+ * Sync-failed pairs are skipped — their numbers are the last good read and the
+ * alert would pin on a snapshot that no longer reflects upstream. Coverage
+ * without a snapshot contributes nothing. Ties break on pair identity so the
+ * alert is deterministic across reloads.
+ */
+export function quotaAlert(rows: readonly QuotaPairRow[]): QuotaAlert | null {
+  let worst: Extract<QuotaAlert, { kind: 'window' }> | null = null;
+  let emptyBalance: Extract<QuotaAlert, { kind: 'balance' }> | null = null;
+  for (const row of rows) {
+    if (!row.covered || quotaSyncFailed(row.quota)) continue;
+    const windows = row.quota?.windows ?? [];
+    const headline = headlineWindow(windows);
+    if (headline) {
+      const beats =
+        !worst ||
+        headline.remainingPct < worst.window.remainingPct ||
+        (headline.remainingPct === worst.window.remainingPct &&
+          ((headline.resetAt ?? Infinity) > (worst.window.resetAt ?? Infinity) ||
+            ((headline.resetAt ?? Infinity) === (worst.window.resetAt ?? Infinity) &&
+              pairIdentity(row) < pairIdentity(worst.row))));
+      if (beats) worst = { kind: 'window', row, window: headline };
+    }
+    const bal = windows.find((w) => {
+      const left = balanceRemaining(w);
+      return left !== null && left <= 0;
+    });
+    if (bal && (!emptyBalance || pairIdentity(row) < pairIdentity(emptyBalance.row))) {
+      emptyBalance = { kind: 'balance', row, window: bal };
+    }
+  }
+  return emptyBalance ?? worst;
 }

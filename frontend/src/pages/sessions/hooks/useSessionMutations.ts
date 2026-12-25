@@ -1,6 +1,5 @@
 import { useCallback } from 'react';
 import { api, type SessionRecord } from '../../../lib/api';
-import { formatSessionId } from '../../../lib/format';
 import { useI18n } from '../../../i18n/I18nContext';
 import { useToast } from '../../../components/ToastProvider';
 import { useConfirm } from '../../../components/ConfirmProvider';
@@ -54,15 +53,18 @@ export function useSessionMutations({ onChanged, onCleared }: SessionMutationsOp
   /** Delete ONE session (live state + traces, incl. reconstructed history). */
   const deleteOne = useCallback(
     async (s: SessionRecord) => {
-      const ok = await confirmDialog({
-        title: t('sessions.deleteConfirmTitle'),
-        description: t('sessions.deleteConfirmDesc', { id: formatSessionId(s.id) }),
-        danger: true,
-        confirmLabel: t('common.delete'),
-      });
-      if (!ok) return;
       try {
-        const res = await api.deleteSession(s.id);
+        const plan = await api.sessionDeletionPlan(s.id);
+        if (plan.conflict) return toast.error(t('sessions.deleteConflict'));
+        const ok = await confirmDialog({
+          title: t('sessions.deleteConfirmTitle'),
+          description: t('sessions.deleteConfirmDesc', { id: plan.ids.map(id => JSON.stringify(id)).join(', ') }),
+          danger: true,
+          confirmLabel: t('common.delete'),
+        });
+        if (!ok) return;
+        const res = await api.deleteSession(s.id, plan.revision);
+        if (res.status === 'conflict') return toast.error(t('sessions.deleteConflict'));
         if (res.status === 'ok') {
           toast.success(t('sessions.deleteDone'));
           onChanged();

@@ -15,6 +15,7 @@ import {
   ClientRefChips,
   InternalBadge,
   OriginChips,
+  CapabilityLatchChips,
   ParentSessionChip,
   SwitchCountButton,
 } from './SessionChips';
@@ -171,10 +172,11 @@ export const SessionCard: React.FC<{
       </div>
       {/* The id pair: parent-session chip (subagent branch) + the client-minted
           ref chips, same chrome and click-copy as the table. */}
-      {(s.parentSessionId || (s.clientRefs && s.clientRefs.length > 0)) && (
+      {(s.agentRole === 'subagent' || s.parentSessionId || (s.clientRefs && s.clientRefs.length > 0) || (s.requiredCapabilities && s.requiredCapabilities.length > 0)) && (
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', minWidth: 0 }}>
           <ParentSessionChip s={s} />
           <ClientRefChips refs={s.clientRefs} />
+          <CapabilityLatchChips s={s} />
         </div>
       )}
       {/* Meta row: identity facts as ONE wrapping line — apps, the model that

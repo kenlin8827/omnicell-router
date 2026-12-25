@@ -2355,6 +2355,13 @@ details.tool-call > summary::-webkit-details-marker {
   background: rgba(244, 63, 94, 0.25);
   border-color: var(--accent-rose);
 }
+/* Keep the rose fill while disabled: the shared `.btn:disabled:hover` reset
+   would otherwise repaint it neutral under the cursor. */
+.btn-danger:disabled:hover {
+  background: rgba(244, 63, 94, 0.15);
+  border-color: rgba(244, 63, 94, 0.3);
+  box-shadow: var(--card-shadow);
+}
 
 .btn-success {
   background: rgba(16, 185, 129, 0.15);

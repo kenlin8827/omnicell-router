@@ -19,5 +19,6 @@ export { SessionCardList } from './components/SessionCardList';
 export { TimelineDialog } from './dialogs/timeline/TimelineDialog';
 export { MessagesDialog } from './dialogs/messages/MessagesDialog';
 
+export { AUTO_REFRESH_KEY, readFilterPref, writeFilterPref } from './prefs';
 export type { SessionsViewMode } from './prefs';
 export type { SessionListProps, SessionRowActions, SessionRowModel } from './types';

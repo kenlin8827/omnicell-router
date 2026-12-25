@@ -8,6 +8,8 @@ const POLL_INTERVAL_MS = 5000;
 export interface SessionsQueryOptions extends SessionQueryParams {
   page: number;
   pageSize: number;
+  /** Background polling switch; off stops the 5 s silent poll. */
+  autoRefresh: boolean;
   /** Called with every successfully loaded page (filter-option accumulation). */
   onLoaded?: (sessions: SessionRecord[]) => void;
 }
@@ -45,6 +47,7 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
     hideOneShot,
     hideSubagents,
     hasChildren,
+    autoRefresh,
     onLoaded,
   } = options;
 
@@ -109,20 +112,30 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
   }, [load, revision]);
 
   // Background poll: reads the latest `load` through a ref so the interval is
-  // created once and is not torn down on every filter or page change. A hidden
-  // tab does not poll — nobody is reading it, and it saves the backend a
-  // request every five seconds.
+  // created once and is not torn down on every filter or page change. Polling
+  // stops while the switch is off or the tab is hidden, and catches up as soon
+  // as the tab is visible again.
   const loadRef = useRef(load);
   useEffect(() => {
     loadRef.current = load;
   }, [load]);
+  const [tabVisible, setTabVisible] = useState(() => !document.hidden);
   useEffect(() => {
+    const onVisibility = () => {
+      const visible = !document.hidden;
+      setTabVisible(visible);
+      if (visible && autoRefresh) void loadRef.current('silent');
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [autoRefresh]);
+  useEffect(() => {
+    if (!autoRefresh || !tabVisible) return;
     const timer = setInterval(() => {
-      if (document.hidden) return;
       void loadRef.current('silent');
     }, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, []);
+  }, [autoRefresh, tabVisible]);
 
   const refresh = useCallback(() => {
     setRevision((r) => r + 1);

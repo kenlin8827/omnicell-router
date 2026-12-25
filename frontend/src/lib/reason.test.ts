@@ -43,4 +43,25 @@ describe('formatReason', () => {
     expect(out).toContain('Content prefix changed — ratchet reset: pro → plus');
     expect(out).toContain('pin switched p1/a → p2/b (pinned model unavailable)');
   });
+
+  it('formats capability repin cause with missing capability atoms', () => {
+    const tEn = makeTranslator(enUS as unknown as Record<string, unknown>);
+    const tZh = makeTranslator(zhCN as unknown as Record<string, unknown>);
+    expect(
+      formatReason(
+        'session.preserved',
+        { tier: 'plus', repin: 'capability', repinFrom: 'p1/text', repinTo: 'p2/vision', repinMissing: 'input:image' },
+        'fallback',
+        tEn,
+      ),
+    ).toContain('capability mismatch (input:image)');
+    expect(
+      formatReason(
+        'session.preserved',
+        { tier: 'plus', repin: 'capability', repinFrom: 'p1/text', repinTo: 'p2/vision', repinMissing: 'input:image' },
+        'fallback',
+        tZh,
+      ),
+    ).toContain('能力不匹配（input:image）');
+  });
 });

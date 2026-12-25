@@ -4,6 +4,7 @@ import type { SessionRecord } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { Pagination } from '../components/Pagination';
 import {
+  AUTO_REFRESH_KEY,
   MessagesDialog,
   PAGE_SIZES,
   SessionCardList,
@@ -11,11 +12,13 @@ import {
   SessionsTable,
   TimelineDialog,
   buildSessionForest,
+  readFilterPref,
   useCaptureStatus,
   usePagination,
   useSessionFilters,
   useSessionMutations,
   useSessionsQuery,
+  writeFilterPref,
   type SessionListProps,
 } from './sessions';
 
@@ -36,6 +39,10 @@ export const SessionsPage: React.FC = () => {
   const { page, pageSize, setPage, resetPage, changePageSize } = usePagination();
   const filters = useSessionFilters(resetPage);
   const captureOn = useCaptureStatus();
+  const [autoRefresh, setAutoRefresh] = useState(() => readFilterPref(AUTO_REFRESH_KEY, true));
+  useEffect(() => {
+    writeFilterPref(AUTO_REFRESH_KEY, autoRefresh);
+  }, [autoRefresh]);
 
   const {
     filter,
@@ -62,6 +69,7 @@ export const SessionsPage: React.FC = () => {
     hideOneShot,
     hideSubagents,
     hasChildren,
+    autoRefresh,
     onLoaded: collectClientFamilies,
   });
   const { sessions, total, loading, refresh } = query;
@@ -159,6 +167,8 @@ export const SessionsPage: React.FC = () => {
         filters={filters}
         loading={loading}
         total={total}
+        autoRefresh={autoRefresh}
+        onAutoRefreshChange={setAutoRefresh}
         onClearAll={clearAll}
         onRefresh={refresh}
       />

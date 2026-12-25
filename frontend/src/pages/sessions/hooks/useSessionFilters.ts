@@ -78,14 +78,16 @@ export function useSessionFilters(resetPage: () => void): SessionFilters {
     () => !urlQuery && readFilterPref(HIDE_ONE_SHOT_KEY, false),
   );
   // Collapse the subagent tree to root conversations only. Server-side so
-  // `total` stays truthful; off by default, remembered across visits.
-  const [hideSubagents, setHideSubagentsState] = useState(() =>
-    readFilterPref(HIDE_SUBAGENTS_KEY, false),
+  // `total` stays truthful; off by default, remembered across visits. A `?q=`
+  // deep link starts it OFF so the searched branch is never hidden.
+  const [hideSubagents, setHideSubagentsState] = useState(
+    () => !urlQuery && readFilterPref(HIDE_SUBAGENTS_KEY, false),
   );
   // Parent-only filter: keep sessions that own at least one subagent branch.
-  // Server-side so `total` stays truthful; off by default, remembered.
-  const [hasChildren, setHasChildrenState] = useState(() =>
-    readFilterPref(HAS_CHILDREN_KEY, false),
+  // Server-side so `total` stays truthful; off by default, remembered. A `?q=`
+  // deep link starts it OFF so a searched child id is not filtered out.
+  const [hasChildren, setHasChildrenState] = useState(
+    () => !urlQuery && readFilterPref(HAS_CHILDREN_KEY, false),
   );
   // Body layout: the table (`list`) or one full-width card per session
   // (`cards`). Remembered across visits like the row filters.

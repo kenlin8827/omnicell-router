@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { AlertOctagon, RefreshCw, Search, Inbox, Activity, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { AlertOctagon, RefreshCw, Search, Inbox, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
 import { api, type FailureEvent, type FailureErrorClass, type FailureEventRole } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -9,6 +9,7 @@ import { InfoTip } from '../components/InfoTip';
 import { SegGroup } from '../components/SegGroup';
 import { ScrollTable, stickyBodyCell } from '../components/ScrollTable';
 import { Drawer } from '../components/Drawer';
+import { Switch } from '../components/Switch';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
@@ -26,6 +27,9 @@ import { copyToClipboard } from '../lib/clipboard';
  */
 
 const REFRESH_MS = 3000;
+// Auto-refresh is a persisted preference, so a reader who pauses it keeps it
+// paused across reloads (same convention as the captures tail toggle).
+const AUTO_REFRESH_KEY = 'ocr.failures.autoRefresh';
 
 const CLASS_COLORS: Record<FailureErrorClass, string> = {
   QUOTA_EXHAUSTED: 'var(--accent-rose)',
@@ -199,9 +203,17 @@ export const FailuresPage: React.FC = () => {
   const [errorClass, setErrorClass] = useState('');
   const [timeRange, setTimeRange] = useState('');
   const [q, setQ] = useState('');
-  const [auto, setAuto] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(() => {
+    try {
+      return localStorage.getItem(AUTO_REFRESH_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [tabVisible, setTabVisible] = useState(() => !document.hidden);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
   // Detail drawer holds the row ID, never a snapshot: the 3 s poll may coalesce
   // the row (×N grows, lastTs moves) or drop it (deleted / cleared). Resolving
   // from the live list keeps the panel truthful and closes it when the row is gone.
@@ -211,8 +223,12 @@ export const FailuresPage: React.FC = () => {
     [detailId, events]
   );
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  // A background poll is silent: it never spins the refresh button and never
+  // stacks onto a read already in flight. Manual refreshes own the busy state.
+  const loadData = useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (!silent) setLoading(true);
     try {
       const ev = await api.getFailureEvents();
       setEvents(ev.events);
@@ -220,19 +236,43 @@ export const FailuresPage: React.FC = () => {
     } catch (err: any) {
       setError(err?.message || String(err));
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    try {
+      localStorage.setItem(AUTO_REFRESH_KEY, autoRefresh ? '1' : '0');
+    } catch {
+      /* storage unavailable — the switch just won't persist */
+    }
+  }, [autoRefresh]);
 
   useEffect(() => {
-    if (!auto) return;
-    const timer = setInterval(loadData, REFRESH_MS);
+    void loadData();
+  }, [loadData]);
+
+  // Polling stops while the tab is hidden and catches up as soon as it is
+  // visible again, so a background tab neither wastes requests nor shows a
+  // stale ledger on return.
+  useEffect(() => {
+    const onVisibility = () => {
+      const visible = !document.hidden;
+      setTabVisible(visible);
+      if (visible && autoRefresh) void loadData(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [autoRefresh, loadData]);
+
+  useEffect(() => {
+    if (!autoRefresh || !tabVisible) return;
+    const timer = setInterval(() => {
+      void loadData(true);
+    }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [auto, loadData]);
+  }, [autoRefresh, tabVisible, loadData]);
 
   // Credential identity of the failed call: the display-safe `#prefix` the
   // rate-limit and quota surfaces use (ADR-0006 key-hash identity). An absent
@@ -408,20 +448,31 @@ export const FailuresPage: React.FC = () => {
             <span>{t('nav.failures')}</span>
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <button className="btn btn-sm" onClick={handleClear} disabled={events.length === 0} title={t('failuresPage.clear')}>
+            <button className="btn btn-sm btn-danger" onClick={handleClear} disabled={events.length === 0}>
               <Eraser size={12} />
               <span>{t('failuresPage.clear')}</span>
             </button>
-            <button
-              className={`btn btn-sm ${auto ? 'btn-primary' : ''}`}
-              onClick={() => setAuto((a) => !a)}
-              aria-pressed={auto}
+            <label
               title={t('failuresPage.autoHint')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                // Match the 30px height of the neighbouring `.btn-sm` controls so
+                // the switch sits on their line and keeps a 30px hit area.
+                minHeight: 30,
+                padding: '0 6px',
+                fontSize: 'var(--text-xs)',
+                color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
+                cursor: 'pointer',
+                userSelect: 'none',
+                whiteSpace: 'nowrap',
+              }}
             >
-              <Activity size={12} />
-              <span>{t('failuresPage.auto')}</span>
-            </button>
-            <button className="btn btn-sm" onClick={loadData} disabled={loading}>
+              <Switch size="sm" checked={autoRefresh} onChange={setAutoRefresh} />
+              <span>{t('failuresPage.autoRefresh')}</span>
+            </label>
+            <button className="btn btn-sm" onClick={() => { void loadData(); }} disabled={loading}>
               <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('failuresPage.refresh')}</span>
             </button>

@@ -90,7 +90,12 @@ export const formatReason = (
   // carries, so it is appended as an explicit tail — the base templates never
   // reference {repin*} slots and would otherwise render the switch blind.
   if (params?.repin === undefined) return base;
-  const cause = t(params.repin === 'health' ? 'routing.reason.repinHealth' : 'routing.reason.repinConfig');
+  const cause =
+    params.repin === 'health'
+      ? t('routing.reason.repinHealth')
+      : params.repin === 'capability'
+        ? t('routing.reason.repinCapability', { missing: String(params.repinMissing ?? '') })
+        : t('routing.reason.repinConfig');
   return `${base}${t('routing.reason.repinSuffix', {
     repinFrom: String(params.repinFrom ?? '?'),
     repinTo: String(params.repinTo ?? '?'),

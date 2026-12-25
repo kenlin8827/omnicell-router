@@ -31,6 +31,7 @@ import {
   ClientRefChips,
   InternalBadge,
   OriginChips,
+  CapabilityLatchChips,
   ParentSessionChip,
   SwitchCountButton,
 } from './SessionChips';
@@ -141,7 +142,7 @@ export const SessionRow: React.FC<{
           {/* Subagent branch: names the parent session so a child row can be
               correlated with the conversation it grew from. Click copies the
               full parent id. */}
-          {s.parentSessionId && (
+          {(s.agentRole === 'subagent' || s.parentSessionId) && (
             <div style={{ marginTop: '3px', minWidth: 0 }}>
               <ParentSessionChip s={s} />
             </div>
@@ -152,6 +153,11 @@ export const SessionRow: React.FC<{
           {s.clientRefs && s.clientRefs.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', minWidth: 0 }}>
               <ClientRefChips refs={s.clientRefs} />
+            </div>
+          )}
+          {s.requiredCapabilities && s.requiredCapabilities.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '3px', minWidth: 0 }}>
+              <CapabilityLatchChips s={s} />
             </div>
           )}
           {/* Title = first user prompt (backend-capped summary); single line,

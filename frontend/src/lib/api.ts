@@ -1278,6 +1278,9 @@ export interface TraceRecord {
     /** Compression stages that ran on the served candidate. */
     compression?: CompressionTrace;
     degradedToolResultParts?: number;
+    /** Media parts replaced with honest omitted placeholders when no capable model existed (ADR-0064). */
+    degradedMediaParts?: number;
+    degradedMediaKinds?: string[];
     /** Portable-Chat tool definitions the served wire dropped (count + names). */
     droppedToolDefs?: number;
     droppedTools?: DroppedToolDef[];
@@ -2034,6 +2037,11 @@ export interface SessionRecord {
    */
   degradedToolResultParts: number;
   degradedToolResultTurns: number;
+  /** Media parts degraded to honest placeholders when no capable model existed (ADR-0064). */
+  degradedMediaParts?: number;
+  degradedMediaTurns?: number;
+  /** Capabilities latched for the session's current content epoch (ADR-0064). */
+  requiredCapabilities?: string[];
   /**
    * Portable-Chat tool definitions the served wire dropped (builtin/custom,
    * ADR-0033 amendment): total count, affected request count, and the unique
@@ -6687,9 +6695,16 @@ export const api = {
     return res.json();
   },
 
-  /** Delete one session (live state + traces, including reconstructed history). */
-  async deleteSession(sessionId: string): Promise<{ status: string; message?: string }> {
-    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+  async sessionDeletionPlan(sessionId: string): Promise<{ ids: string[]; revision: string; conflict: boolean }> {
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/deletion-plan`);
+    if (!res.ok) throw new Error(res.statusText);
+    return res.json();
+  },
+
+  /** Delete one session and its whole subagent branch (live state + traces, including reconstructed history). */
+  async deleteSession(sessionId: string, revision: string): Promise<{ status: string; message?: string; cascadedSessions?: number }> {
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', headers: { 'x-ocr-deletion-revision': revision } });
+    if (res.status === 409) return { status: 'conflict' };
     return res.json();
   },
 

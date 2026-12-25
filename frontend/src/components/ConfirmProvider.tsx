@@ -165,7 +165,7 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
                   {o.title}
                 </div>
                 {o.description && (
-                  <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-snug)', wordBreak: 'break-word' }}>
+                  <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-snug)', wordBreak: 'break-word', maxHeight: '45vh', overflowY: 'auto' }}>
                     {o.description}
                   </div>
                 )}

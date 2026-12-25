@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { ScrollText, RefreshCw, ArrowDownToLine, Eraser } from 'lucide-react';
+import { ScrollText, RefreshCw, Eraser } from 'lucide-react';
 import { api, type LogLine } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
 import { Combobox } from '../components/Combobox';
+import { Switch } from '../components/Switch';
 
 import { FONT_MONO } from '../lib/fonts';
 const LEVEL_COLORS: Record<string, string> = {
@@ -101,7 +102,7 @@ export const LogsPage: React.FC = () => {
           )}
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <button className="btn btn-sm" onClick={handleClear} disabled={!exists || loading} title={t('logs.clear')}>
+          <button className="btn btn-sm btn-danger" onClick={handleClear} disabled={!exists || loading}>
             <Eraser size={12} />
             <span>{t('logs.clear')}</span>
           </button>
@@ -139,14 +140,25 @@ export const LogsPage: React.FC = () => {
           placeholder={t('logs.searchPlaceholder')}
           style={{ fontSize: 'var(--text-sm)', padding: '5px 10px', flex: 1, minWidth: '180px' }}
         />
-        <button
-          className={`btn btn-sm ${autoScroll ? 'btn-primary' : ''}`}
-          onClick={() => setAutoScroll(v => !v)}
-          title={t('logs.autoScroll')}
+        <label
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            // Match the 30px height of the neighbouring `.btn-sm` controls so
+            // the switch sits on their line and keeps a 30px hit area.
+            minHeight: 30,
+            padding: '0 6px',
+            fontSize: 'var(--text-xs)',
+            color: autoScroll ? 'var(--text-main)' : 'var(--text-dim)',
+            cursor: 'pointer',
+            userSelect: 'none',
+            whiteSpace: 'nowrap',
+          }}
         >
-          <ArrowDownToLine size={12} />
+          <Switch size="sm" checked={autoScroll} onChange={setAutoScroll} />
           <span>{t('logs.autoScroll')}</span>
-        </button>
+        </label>
       </div>
 
       {/* Body */}

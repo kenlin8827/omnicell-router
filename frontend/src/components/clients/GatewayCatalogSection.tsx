@@ -236,17 +236,15 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                       />
                       {t('clients.gatewayReplace', { client: c.displayName })}
                     </label>
-                    {!draft.catalogReplace && (
-                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-dim)' }}>
-                        <input
-                          type="checkbox"
-                          checked={draft.catalogPrefix}
-                          disabled={busy}
-                          onChange={(e) => update({ catalogPrefix: e.target.checked })}
-                        />
-                        {t('clients.gatewayCatalogPrefix')}
-                      </label>
-                    )}
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-dim)' }}>
+                      <input
+                        type="checkbox"
+                        checked={draft.catalogPrefix}
+                        disabled={busy}
+                        onChange={(e) => update({ catalogPrefix: e.target.checked })}
+                      />
+                      {t('clients.gatewayCatalogPrefix')}
+                    </label>
                   </div>
                 </>
               )}

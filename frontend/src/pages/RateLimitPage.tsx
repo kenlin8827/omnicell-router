@@ -1,5 +1,5 @@
 import { progressPercent } from '../lib/progress';
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Gauge, RefreshCw, ArrowDown, ArrowUp, Search, Inbox, Activity, Eraser, RotateCcw } from 'lucide-react';
 import {
   api,
@@ -15,6 +15,7 @@ import { useToast } from '../components/ToastProvider';
 import { Combobox } from '../components/Combobox';
 import { InfoTip } from '../components/InfoTip';
 import { SegGroup } from '../components/SegGroup';
+import { Switch } from '../components/Switch';
 
 import { FONT_MONO } from '../lib/fonts';
 /**
@@ -29,6 +30,9 @@ import { FONT_MONO } from '../lib/fonts';
  */
 
 const REFRESH_MS = 3000;
+// Auto-refresh is a persisted preference, so a reader who pauses it keeps it
+// paused across reloads (same convention as the failures page and captures tail toggle).
+const AUTO_REFRESH_KEY = 'ocr.ratelimit.autoRefresh';
 
 const KIND_COLORS: Record<RateLimitEventKind, string> = {
   denied: '#ef4444',
@@ -107,12 +111,24 @@ export const RateLimitPage: React.FC = () => {
   const [kind, setKind] = useState('');
   const [timeRange, setTimeRange] = useState('');
   const [q, setQ] = useState('');
-  const [auto, setAuto] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState(() => {
+    try {
+      return localStorage.getItem(AUTO_REFRESH_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [tabVisible, setTabVisible] = useState(() => !document.hidden);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  // A background poll is silent: it never spins the refresh button and never
+  // stacks onto a read already in flight. Manual refreshes own the busy state.
+  const loadData = useCallback(async (silent = false) => {
+    if (silent && inFlightRef.current) return;
+    inFlightRef.current = true;
+    if (!silent) setLoading(true);
     try {
       const [ev, win] = await Promise.all([api.getRateLimitEvents(), api.getRateLimitWindows()]);
       setEvents(ev.events);
@@ -121,19 +137,43 @@ export const RateLimitPage: React.FC = () => {
     } catch (err: any) {
       setError(err?.message || String(err));
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    try {
+      localStorage.setItem(AUTO_REFRESH_KEY, autoRefresh ? '1' : '0');
+    } catch {
+      /* storage unavailable — the switch just won't persist */
+    }
+  }, [autoRefresh]);
 
   useEffect(() => {
-    if (!auto) return;
-    const timer = setInterval(loadData, REFRESH_MS);
+    void loadData();
+  }, [loadData]);
+
+  // Polling stops while the tab is hidden and catches up as soon as it is
+  // visible again, so a background tab neither wastes requests nor shows a
+  // stale ledger on return.
+  useEffect(() => {
+    const onVisibility = () => {
+      const visible = !document.hidden;
+      setTabVisible(visible);
+      if (visible && autoRefresh) void loadData(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [autoRefresh, loadData]);
+
+  useEffect(() => {
+    if (!autoRefresh || !tabVisible) return;
+    const timer = setInterval(() => {
+      void loadData(true);
+    }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [auto, loadData]);
+  }, [autoRefresh, tabVisible, loadData]);
 
   const handleClear = useCallback(async () => {
     const ok = await confirmDialog({
@@ -272,19 +312,31 @@ export const RateLimitPage: React.FC = () => {
             </span>
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <button className="btn btn-sm" onClick={handleClear} disabled={events.length === 0} title={t('rateLimitPage.clear')}>
+            <button className="btn btn-sm btn-danger" onClick={handleClear} disabled={events.length === 0}>
               <Eraser size={12} />
               <span>{t('rateLimitPage.clear')}</span>
             </button>
-            <button
-              className={`btn btn-sm ${auto ? 'btn-primary' : ''}`}
-              onClick={() => setAuto((a) => !a)}
+            <label
               title={t('rateLimitPage.autoHint')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                // Match the 30px height of the neighbouring `.btn-sm` controls so
+                // the switch sits on their line and keeps a 30px hit area.
+                minHeight: 30,
+                padding: '0 6px',
+                fontSize: 'var(--text-xs)',
+                color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
+                cursor: 'pointer',
+                userSelect: 'none',
+                whiteSpace: 'nowrap',
+              }}
             >
-              <Activity size={12} />
-              <span>{t('rateLimitPage.auto')}</span>
-            </button>
-            <button className="btn btn-sm" onClick={loadData} disabled={loading}>
+              <Switch size="sm" checked={autoRefresh} onChange={setAutoRefresh} />
+              <span>{t('rateLimitPage.autoRefresh')}</span>
+            </label>
+            <button className="btn btn-sm" onClick={() => { void loadData(); }} disabled={loading}>
               <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('rateLimitPage.refresh')}</span>
             </button>

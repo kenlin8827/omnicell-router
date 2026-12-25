@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 /**
  * The Failures page has two behaviours the ledger alone cannot express, and
@@ -87,6 +87,11 @@ describe('Failures page — row reading', () => {
     deleteFailureEvent.mockReset();
     getFailureEvents.mockResolvedValue({ events: [EVENT] });
     deleteFailureEvent.mockResolvedValue({ removed: 1 });
+  });
+
+  it('styles Clear as a danger action', () => {
+    renderPage();
+    expect(screen.getByRole('button', { name: 'Clear' }).className).toContain('btn-danger');
   });
 
   it('opens the overview by default and drills into an exact pair without resetting shared filters', async () => {
@@ -195,5 +200,77 @@ describe('Failures page — row reading', () => {
     // The delete button is last and must not double as the drawer opener.
     fireEvent.click(buttons[2]!);
     await waitFor(() => expect(deleteFailureEvent).toHaveBeenCalledWith('ev-1'));
+  });
+});
+
+describe('Failures page — auto-refresh preference', () => {
+  let hidden = false;
+
+  beforeEach(() => {
+    localStorage.setItem('ocr_lang', 'en');
+    localStorage.removeItem('ocr.failures.autoRefresh');
+    hidden = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    getFailureEvents.mockReset();
+    deleteFailureEvent.mockReset();
+    getFailureEvents.mockResolvedValue({ events: [] });
+  });
+
+  afterEach(() => {
+    delete (document as unknown as { hidden?: boolean }).hidden;
+    localStorage.removeItem('ocr.failures.autoRefresh');
+    vi.useRealTimers();
+  });
+
+  it('is on by default, persists the preference, and exposes a labelled switch', () => {
+    renderPage();
+    const toggle = screen.getByRole('switch', { name: 'Auto-refresh' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(false);
+    expect(localStorage.getItem('ocr.failures.autoRefresh')).toBe('0');
+  });
+
+  it('restores a paused preference from storage', () => {
+    localStorage.setItem('ocr.failures.autoRefresh', '0');
+    renderPage();
+    expect((screen.getByRole('switch', { name: 'Auto-refresh' }) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('polls silently while enabled, pauses while hidden, and stops when disabled', async () => {
+    vi.useFakeTimers();
+    renderPage();
+    expect(getFailureEvents).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(getFailureEvents).toHaveBeenCalledTimes(2);
+    // A background poll never puts the manual refresh button into its busy state.
+    expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false);
+
+    hidden = true;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(getFailureEvents).toHaveBeenCalledTimes(2);
+
+    // Coming back to the tab catches up immediately.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getFailureEvents).toHaveBeenCalledTimes(3);
+
+    // Paused by the reader: no more polls.
+    fireEvent.click(screen.getByRole('switch', { name: 'Auto-refresh' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9000);
+    });
+    expect(getFailureEvents).toHaveBeenCalledTimes(3);
   });
 });

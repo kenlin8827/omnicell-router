@@ -29,6 +29,7 @@ import { useSwr } from '../lib/swr-store';
 import { useFailureUnread } from '../lib/useFailureUnread';
 import { GITHUB_REPO_URL } from '../lib/links';
 import { PlaygroundPage } from '../pages/PlaygroundPage';
+import { USAGE_OBSERVATION_PATH } from '../pages/UsagePage';
 import { STAR_REMINDER_CHANGED_EVENT, isStarNudgeDone } from '../lib/starReminder';
 
 /** Latest release the operator dismissed; a NEWER release prompts again. */
@@ -136,6 +137,7 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   ] },
   { id: 'grp-observability', headingKey: 'nav.grpObservability', shortKey: 'nav.shortObservability', icon: Waves, items: [
     { to: '/sessions', labelKey: 'nav.sessions', icon: Users },
+    { to: USAGE_OBSERVATION_PATH, labelKey: 'nav.usageObservation', icon: BarChart3 },
     { to: '/failures', labelKey: 'nav.failures', icon: AlertOctagon },
     { to: '/quota', labelKey: 'nav.quota', icon: Wallet },
     { to: '/rate-limit', labelKey: 'nav.rateLimit', icon: Gauge },
@@ -165,6 +167,7 @@ const NAV_REGISTRY_PATHS = NAV_GROUP_DEFS.flatMap((group) => group.items.map((it
 const ROUTE_META_KEYS: Record<string, { groupKey: string; titleKey: string }> = {
   '/': { groupKey: 'nav.grpOverview', titleKey: 'nav.overview' },
   '/usage': { groupKey: 'nav.grpOverview', titleKey: 'nav.usage' },
+  [USAGE_OBSERVATION_PATH]: { groupKey: 'nav.grpObservability', titleKey: 'nav.usageObservation' },
   '/tiers': { groupKey: 'nav.grpTraffic', titleKey: 'nav.tiers' },
   '/route-entries': { groupKey: 'nav.grpTraffic', titleKey: 'nav.routeEntries' },
   '/auto': { groupKey: 'nav.grpTraffic', titleKey: 'nav.auto' },

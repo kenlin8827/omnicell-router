@@ -48,30 +48,33 @@ export const InternalBadge: React.FC<{ s: SessionRecord; style?: React.CSSProper
 };
 
 /**
- * Subagent branch chip: names the parent session so a child row can be
- * correlated with the conversation it grew from. Click copies the full parent id.
+ * Subagent branch chip: names the parent session (when known) or the subagent
+ * role/id so both linked and parent-less subagent rows are clearly identified.
+ * Click copies the full parent id when one is present.
  */
 export const ParentSessionChip: React.FC<{ s: SessionRecord; style?: React.CSSProperties }> = ({ s, style }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
-  if (!s.parentSessionId) return null;
+  const isSubagent = s.agentRole === 'subagent' || Boolean(s.parentSessionId);
+  if (!isSubagent) return null;
+  const labelId = s.parentSessionId ? formatSessionId(s.parentSessionId) : (s.agentId ?? '—');
   return (
     <span
       title={t('sessions.subagentChipTip', {
         agent: s.agentId ?? '—',
-        parent: s.parentSessionId,
+        parent: s.parentSessionId ?? '—',
       })}
       style={{
         ...CHIP_BASE,
         fontFamily: FONT_MONO,
         fontSize: 'var(--text-3xs)',
         lineHeight: 'var(--leading-14)',
-        cursor: 'copy',
+        cursor: s.parentSessionId ? 'copy' : 'default',
         ...style,
       }}
-      onClick={() => void copy(s.parentSessionId!, 'sessions.copiedSessionId')}
+      onClick={s.parentSessionId ? () => void copy(s.parentSessionId!, 'sessions.copiedSessionId') : undefined}
     >
-      {t('sessions.subagentChip', { id: formatSessionId(s.parentSessionId) })}
+      {t('sessions.subagentChip', { id: labelId })}
     </span>
   );
 };
@@ -241,6 +244,33 @@ export const BoundCredentialChip: React.FC<{ s: SessionRecord; inline?: boolean 
         { unnamed: `#${s.boundKeyHashPrefix}`, machineLogin: t('op.credentialMachineLogin') },
       )}
     </span>
+  );
+};
+
+/**
+ * Session capability latch chips (ADR-0064): shows capabilities currently
+ * locked for this content epoch (cleared automatically on compaction reset).
+ */
+export const CapabilityLatchChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
+  const caps = s.requiredCapabilities;
+  if (!caps || caps.length === 0) return null;
+  return (
+    <>
+      {caps.map((cap) => (
+        <span
+          key={cap}
+          title={cap}
+          style={{
+            ...CHIP_BASE,
+            fontFamily: FONT_MONO,
+            fontSize: 'var(--text-3xs)',
+            lineHeight: 'var(--leading-14)',
+          }}
+        >
+          {cap.replace(/^input:/, '').replace(/^output:/, 'out:')}
+        </span>
+      ))}
+    </>
   );
 };
 
