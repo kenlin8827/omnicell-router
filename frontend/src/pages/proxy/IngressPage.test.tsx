@@ -51,9 +51,9 @@ vi.mock('../../lib/api', () => ({
     // `ProviderLogo` recognizes an operator-uploaded mark through this predicate
     // (the backend versions the URL, so equality would miss it). A card that renders
     // one dials it; a mock without the method throws inside the render.
-    providerLogoUrl: (id: string) => `/api/admin/opencode/providers/${encodeURIComponent(id)}/logo`,
+    providerLogoUrl: (id: string) => `/api/admin/providers/${encodeURIComponent(id)}/logo`,
     isProviderLogoPath: (v: string | undefined, id: string) =>
-      !!v && v.startsWith(`/api/admin/opencode/providers/${encodeURIComponent(id)}/logo`),
+      !!v && v.startsWith(`/api/admin/providers/${encodeURIComponent(id)}/logo`),
     getPluginConfig: (...a: unknown[]) => getPluginConfig(...a),
     putPluginConfig: (...a: unknown[]) => putPluginConfig(...a),
   },

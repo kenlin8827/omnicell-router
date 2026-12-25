@@ -8,6 +8,7 @@ const getCredentialStore = vi.fn();
 const catalog = vi.fn();
 const protocolVocabulary = vi.fn();
 const detectProtocols = vi.fn();
+const detectFor = vi.fn();
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>();
@@ -25,6 +26,7 @@ vi.mock('../lib/api', async (importOriginal) => {
       catalog: () => catalog(),
       getProtocolVocabulary: () => protocolVocabulary(),
       detectProviderProtocols: (payload: unknown, signal?: AbortSignal) => detectProtocols(payload, signal),
+      detectProviderProtocolsFor: (id: string, signal?: AbortSignal) => detectFor(id, signal),
     },
   };
 });
@@ -42,6 +44,20 @@ const provider = (id: string, connected: boolean): OpenCodeProviderView => ({
   defNode: true,
   auth: { connected },
 });
+
+/** A def-node row the edit dialog can open — the pencil only renders for `defNode`. */
+const defProvider = (id: string, baseURL: string, protocols: string[] = []): OpenCodeProviderView => ({
+  id,
+  models: [],
+  custom: true,
+  defNode: true,
+  auth: { connected: true },
+  baseURL,
+  protocols,
+});
+
+/** The dialog is portalled, and it carries no role: its overlay marker is the scope. */
+const editDialog = () => within(document.querySelector('[data-ocr-dialog]') as HTMLElement);
 
 const renderPage = () =>
   render(
@@ -77,6 +93,13 @@ beforeEach(() => {
   // Filling a key triggers an async probe; the benign default is a host that refused
   // every mount, so no test sees an unexpected suggestion row.
   detectProtocols.mockReset().mockResolvedValue({
+    status: 'ok',
+    success: true,
+    protocols: { 'openai-chat': 'absent', 'openai-responses': 'absent', 'anthropic-messages': 'absent', 'google-gemini': 'absent', systemone: 'absent' },
+  });
+  // The edit dialog's probe is a CLICK, so no test may see it fire on its own; the
+  // benign default is a host that refused every mount.
+  detectFor.mockReset().mockResolvedValue({
     status: 'ok',
     success: true,
     protocols: { 'openai-chat': 'absent', 'openai-responses': 'absent', 'anthropic-messages': 'absent', 'google-gemini': 'absent', systemone: 'absent' },
@@ -298,7 +321,7 @@ describe('custom provider create landing', () => {
 
   // The gate's SECOND axis is the server's: a credential outlives a def deleted without
   // `purgeAuth`, so an id that is still keyed needs no body key. Refusing that create in
-  // the form would block what POST /opencode/providers accepts — and the hint has to say
+  // the form would block what POST /api/admin/providers accepts — and the hint has to say
   // WHY the field is optional, not borrow the login-less wording.
   it('sends a keyless create when the id already holds a credential', async () => {
     listProviders.mockResolvedValue({ status: 'ok', configPath: '', providers: [provider('my-gateway', true)] });
@@ -344,4 +367,112 @@ describe('custom provider create landing', () => {
     expect((screen.getByPlaceholderText('sk-…') as HTMLInputElement).value).toBe('');
     expect(createProvider).not.toHaveBeenCalled();
   });
+});
+
+describe('def edit dialog protocol detection', () => {
+  const openEdit = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit provider' }));
+    return editDialog();
+  };
+
+  // Five upstream knocks per edit would be a surprise, and a probe that ran on open
+  // would describe a URL the operator may be about to change.
+  it('asks nothing until the trigger beside the field is clicked', async () => {
+    listProviders.mockResolvedValue({
+      status: 'ok',
+      configPath: '',
+      providers: [defProvider('my-gateway', 'https://gw.example.com/v1', ['openai-chat'])],
+    });
+    renderPage();
+    const dlg = await openEdit();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(detectFor).not.toHaveBeenCalled();
+
+    fireEvent.click(dlg.getByRole('button', { name: 'Detect protocols' }));
+    // Only the id travels: the route pairs the SAVED url with the bound credential.
+    await waitFor(() => expect(detectFor).toHaveBeenCalledWith('my-gateway', expect.anything()));
+  }, 20000);
+
+  // `protocols[0]` is the wire a LIVE provider dials, so an edit-time verdict is a
+  // chip — never a write into a list the operator already declared.
+  it('leaves a declared list alone and offers the verdict as a chip', async () => {
+    listProviders.mockResolvedValue({
+      status: 'ok',
+      configPath: '',
+      providers: [defProvider('my-gateway', 'https://gw.example.com/v1', ['openai-chat'])],
+    });
+    detectFor.mockResolvedValue({
+      status: 'ok',
+      success: true,
+      protocols: {
+        'openai-chat': 'present',
+        'openai-responses': 'absent',
+        'anthropic-messages': 'present',
+        'google-gemini': 'absent',
+        systemone: 'absent',
+      },
+    });
+    renderPage();
+    const dlg = await openEdit();
+    fireEvent.click(dlg.getByRole('button', { name: 'Detect protocols' }));
+
+    const trigger = () => editDialog().getByRole('combobox', { name: /^Protocols/ });
+    await waitFor(
+      () => expect(editDialog().queryByRole('button', { name: 'anthropic-messages' })).not.toBeNull(),
+      { timeout: 4000 }
+    );
+    expect(within(trigger()).getByText('openai-chat')).not.toBeNull();
+    expect(within(trigger()).queryByText('anthropic-messages')).toBeNull();
+
+    fireEvent.click(editDialog().getByRole('button', { name: 'anthropic-messages' }));
+    expect(within(trigger()).getByText('anthropic-messages')).not.toBeNull();
+    expect(within(trigger()).getByText('openai-chat')).not.toBeNull();
+  }, 20000);
+
+  // The probe pairs the SAVED url with the bound credential, so a field that has
+  // drifted from it must neither be asked nor described.
+  it('disables the trigger while the base URL differs from the saved one', async () => {
+    listProviders.mockResolvedValue({
+      status: 'ok',
+      configPath: '',
+      providers: [defProvider('my-gateway', 'https://gw.example.com/v1', ['openai-chat'])],
+    });
+    detectFor.mockResolvedValue({
+      status: 'ok',
+      success: true,
+      protocols: { 'anthropic-messages': 'present' },
+    });
+    renderPage();
+    const dlg = await openEdit();
+    fireEvent.click(dlg.getByRole('button', { name: 'Detect protocols' }));
+    await waitFor(
+      () => expect(editDialog().queryByRole('button', { name: 'anthropic-messages' })).not.toBeNull(),
+      { timeout: 4000 }
+    );
+
+    fireEvent.change(editDialog().getByDisplayValue('https://gw.example.com/v1'), {
+      target: { value: 'https://other.example.com/v1' },
+    });
+    // A finished verdict renames the one trigger to its re-ask label.
+    expect((editDialog().getByRole('button', { name: 'Re-check' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(editDialog().queryByRole('button', { name: 'anthropic-messages' })).toBeNull();
+    expect(detectFor).toHaveBeenCalledTimes(1);
+  }, 20000);
+
+  // A probe that could not run must say WHY: "nothing answered" would be a statement
+  // about the host, and a missing credential is not one.
+  it('says a missing credential instead of claiming the host is silent', async () => {
+    listProviders.mockResolvedValue({
+      status: 'ok',
+      configPath: '',
+      providers: [defProvider('my-gateway', 'https://gw.example.com/v1', [])],
+    });
+    detectFor.mockRejectedValue(Object.assign(new Error('no key'), { reasonCode: 'no_key' }));
+    renderPage();
+    await openEdit();
+    fireEvent.click(editDialog().getByRole('button', { name: 'Detect protocols' }));
+
+    await editDialog().findByText(/No credential is bound/);
+    expect(screen.queryByText(/Inconclusive/)).toBeNull();
+  }, 20000);
 });

@@ -94,6 +94,22 @@ describe('Failures page — row reading', () => {
     expect(screen.getByRole('button', { name: 'Clear' }).className).toContain('btn-danger');
   });
 
+  it('keeps a newer manual refresh when an older poll finishes later', async () => {
+    let finishOld!: (value: { events: typeof EVENT[] }) => void;
+    getFailureEvents.mockResolvedValueOnce({ events: [] });
+    getFailureEvents.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    getFailureEvents.mockResolvedValueOnce({ events: [{ ...EVENT, message: 'newer result' }] });
+    renderPage();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false));
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    openEvents();
+    expect(await screen.findByText('newer result')).toBeTruthy();
+    await act(async () => finishOld({ events: [EVENT] }));
+    expect(screen.getByText('newer result')).toBeTruthy();
+    expect(screen.queryByText(LONG_MESSAGE)).toBeNull();
+  });
+
   it('opens the overview by default and drills into an exact pair without resetting shared filters', async () => {
     getFailureEvents.mockResolvedValue({ events: [
       EVENT,

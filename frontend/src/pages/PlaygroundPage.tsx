@@ -26,7 +26,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, Eye, EyeOff, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { api, type ApiKeyItem } from '../lib/api';
+import { api, CRITERIA_PROFILES, type ApiKeyItem, type CriteriaProfile } from '../lib/api';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../lib/defaults';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
@@ -50,6 +50,17 @@ import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../li
 import type { PlaygroundPreset, PlaygroundPresetQuestion } from '../i18n/types';
 import { decodeRate, formatRate } from '../lib/format';
 import { EFFORT_LADDER, EFFORT_I18N_KEY, type ReasoningEffort } from '../lib/effort';
+import {
+  cloneQuestions,
+  criteriaUsable,
+  draftsMatch,
+  mergePlaygroundPresets,
+  presetShape,
+  previewCriteriaProfile,
+  renderedProfile,
+  reseedDrafts,
+  type LiveCriteriaSource,
+} from '../lib/playground-presets';
 import {
   CHAT_PROTOCOLS,
   CHAT_PROTOCOL_BY_ID,
@@ -123,11 +134,6 @@ const LOCAL_RUN_BADGE_POLL_MS = 5000;
 /** Slower beat for the installed-model table the run poll maps through (its
  *  read walks the models directory). It only changes on install/import/rename. */
 const LOCAL_MODELS_REFRESH_MS = 60_000;
-
-/** The presets live in the i18n dictionary — clone before they enter editable
- *  state so a form edit can never mutate the active language's table. */
-const cloneDrafts = (drafts: QuestionDraft[]): QuestionDraft[] =>
-  drafts.map((q) => ({ ...q, choices: q.choices.map((c) => ({ ...c })), levels: [...q.levels] }));
 
 /** System prompt presets persisted in localStorage. */
 interface PromptPreset { id: string; name: string; content: string }
@@ -601,7 +607,7 @@ const emptyDecisionConversation = (preset?: PlaygroundPreset): PgDecisionConvers
     title: '',
     presetId: preset?.id ?? '',
     stateInput: preset?.state ?? '',
-    questionDrafts: cloneDrafts(preset?.questions ?? []),
+    questionDrafts: cloneQuestions(preset?.questions ?? []),
     createdAt: now,
     updatedAt: now,
   };
@@ -1787,8 +1793,31 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   const confirmDialog = useConfirm();
   const navigate = useNavigate();
 
-  /** Language-aware classic use cases (i18n tables, not fixtures). */
-  const presets = dict.playgroundPresets;
+  /** Language-aware classic use cases (i18n tables, not fixtures). The routing
+   *  presets carry NO criteria text of their own — their questions are built
+   *  from the criteria the gateway's judge reads (ADR-0001 §4a), so the ladder
+   *  on screen is the ladder that routes a request. */
+  const localePresets = dict.playgroundPresets;
+  /** The criteria this console READ: the snapshot plus the CONFIGURED profile it
+   *  was read under. `null` until the first read lands — a routing preset then
+   *  renders only its own localized questions and the picker says so. */
+  const [criteriaRead, setCriteriaRead] = useState<LiveCriteriaSource | null>(null);
+  /** A read that failed (or returned an unusable payload). Only surfaced while
+   *  there is no source at all: a refresh failure keeps the last real ladder. */
+  const [criteriaReadFailed, setCriteriaReadFailed] = useState(false);
+  /** The variant the playground RENDERS. `null` follows the configured profile
+   *  (`auto` previews the neutral ladder); a value is an operator's preview
+   *  override, which never changes what routes a request — the Auto page owns
+   *  `routing.auto.workProfile`. */
+  const [previewProfile, setPreviewProfile] = useState<CriteriaProfile | null>(null);
+  const liveCriteria = useMemo<LiveCriteriaSource | null>(
+    () => (criteriaRead ? { ...criteriaRead, ...(previewProfile ? { profile: previewProfile } : {}) } : null),
+    [criteriaRead, previewProfile]
+  );
+  const presets = useMemo(
+    () => mergePlaygroundPresets(localePresets, liveCriteria),
+    [localePresets, liveCriteria]
+  );
 
   const [mode, setMode] = useState<'chat' | 'decision'>('chat');
 
@@ -1925,6 +1954,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   };
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  /** The decision builder's own scroller (the answer lands inside it, at the
+   *  bottom — same pin-to-bottom contract as the chat transcript). */
+  const decisionScrollRef = useRef<HTMLDivElement | null>(null);
   // Multi-conversation state: the store is loaded once WITH a guaranteed active
   // conversation, working fields drive the UI, and auto-save writes the active
   // conversation back on every change.
@@ -2326,10 +2358,15 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   );
   const [activeDecisionId, setActiveDecisionId] = useState(decisionSeed.active);
   const activeDecision = decisionConversations.find(c => c.id === activeDecisionId);
-  const [presetId, setPresetId] = useState<string>(() => activeDecision?.presetId ?? (presets[0]?.id ?? ''));
+  /** A persisted conversation may name a preset this build no longer ships
+   *  (a removed preset id). Never render an unmatched Combobox value: fall
+   *  back to the first preset so the form stays usable. */
+  const knownPresetId = (id: string | undefined): string =>
+    id && presets.some((p) => p.id === id) ? id : (presets[0]?.id ?? '');
+  const [presetId, setPresetId] = useState<string>(() => knownPresetId(activeDecision?.presetId));
   const [stateInput, setStateInput] = useState(() => activeDecision?.stateInput ?? (presets[0]?.state ?? ''));
   const [questionDrafts, setQuestionDrafts] = useState<QuestionDraft[]>(() =>
-    activeDecision ? activeDecision.questionDrafts : cloneDrafts(presets[0]?.questions ?? [])
+    activeDecision ? activeDecision.questionDrafts : cloneQuestions(presets[0]?.questions ?? [])
   );
   const [decision, setDecision] = useState<DecisionResult | null>(null);
   const [decisionError, setDecisionError] = useState<string | undefined>(undefined);
@@ -2337,6 +2374,58 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   /** Same manual-termination contract as the chat tab: a decision call can be
    *  stopped while it waits, so a hung upstream never locks the form. */
   const decisionAbortRef = useRef<AbortController | null>(null);
+
+  // The criteria read re-seeds the drafts in the SAME render as the source swap
+  // (no flash of "edited"), so the handler reads the current form through refs
+  // instead of a closure that a later keystroke would have invalidated.
+  const decisionDraftsRef = useRef<QuestionDraft[]>(questionDrafts);
+  const decisionPresetIdRef = useRef<string>(presetId);
+  const localePresetsRef = useRef(localePresets);
+  const liveCriteriaRef = useRef<LiveCriteriaSource | null>(null);
+  const previewProfileRef = useRef<CriteriaProfile | null>(null);
+  useEffect(() => {
+    decisionDraftsRef.current = questionDrafts;
+    decisionPresetIdRef.current = presetId;
+    localePresetsRef.current = localePresets;
+    liveCriteriaRef.current = liveCriteria;
+    previewProfileRef.current = previewProfile;
+  }, [questionDrafts, presetId, localePresets, liveCriteria, previewProfile]);
+
+  /** Read the judge's criteria (ADR-0001 §4a) — once per activation, so a
+   *  `routing.auto.workProfile` change made on /auto previews here on return.
+   *  Drafts the operator has NOT touched are re-seeded with the live questions;
+   *  an edited ladder is never clobbered. A preview override survives the read:
+   *  the operator picked it, and the note under the picker says when it differs
+   *  from what this install routes with. */
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    api.getDeciderCriteria()
+      .then((res) => {
+        if (cancelled) return;
+        const read: LiveCriteriaSource | null = criteriaUsable(res.criteria)
+          ? { criteria: res.criteria, workProfile: res.workProfile }
+          : null;
+        const override = previewProfileRef.current;
+        const next: LiveCriteriaSource | null = read && override ? { ...read, profile: override } : read;
+        const reseeded = next
+          ? reseedDrafts(
+              decisionDraftsRef.current,
+              localePresetsRef.current,
+              decisionPresetIdRef.current,
+              liveCriteriaRef.current,
+              next,
+            )
+          : undefined;
+        if (read) setCriteriaRead(read);
+        setCriteriaReadFailed(next === null);
+        if (reseeded) setQuestionDrafts(reseeded);
+      })
+      .catch(() => {
+        if (!cancelled) setCriteriaReadFailed(true);
+      });
+    return () => { cancelled = true; };
+  }, [active]);
 
   // Auto-save: decision conversations.
   useEffect(() => {
@@ -2359,9 +2448,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     decisionAbortRef.current = null;
     setDecisionBusy(false);
     setActiveDecisionId(conv.id);
-    setPresetId(conv.presetId);
+    setPresetId(knownPresetId(conv.presetId));
     setStateInput(conv.stateInput);
-    setQuestionDrafts(cloneDrafts(conv.questionDrafts));
+    setQuestionDrafts(cloneQuestions(conv.questionDrafts));
     setDecision(null);
     setDecisionError(undefined);
   };
@@ -2591,6 +2680,15 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [turns]);
+
+  // A new decision answer (or error) pins the builder to the answer — the
+  // transcript idiom: the reply renders at the bottom of the SAME scroller,
+  // so the operator never hunts for what they just asked for. Fires only on
+  // a new answer/error (state identity changes), not on a tab switch.
+  useEffect(() => {
+    const el = decisionScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [decision, decisionError]);
 
   // Esc restores the expanded chat (mirrors every fullscreen surface).
   useEffect(() => {
@@ -3402,9 +3500,61 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
     if (!preset) return;
     setPresetId(preset.id);
     setStateInput(preset.state);
-    setQuestionDrafts(cloneDrafts(preset.questions));
+    setQuestionDrafts(cloneQuestions(preset.questions));
     setDecisionError(undefined);
   };
+
+  /** Preview another criteria variant (ADR-0001 §4a). The gateway keeps routing
+   *  with the CONFIGURED profile — this only swaps which ladder the live
+   *  questions are built from, and an edited draft is never clobbered (the
+   *  reseed keeps it and the note says the ladder no longer matches). */
+  const applyCriteriaProfile = (profile: CriteriaProfile) => {
+    if (!liveCriteria) return;
+    const next: LiveCriteriaSource = { ...liveCriteria, profile };
+    const reseeded = reseedDrafts(questionDrafts, localePresets, presetId, liveCriteria, next);
+    const defaultVariant = previewCriteriaProfile(liveCriteria.workProfile);
+    setPreviewProfile(profile === defaultVariant ? null : profile);
+    if (reseeded) setQuestionDrafts(reseeded);
+  };
+
+  /** What the line under the preset row says. The routing presets own no
+   *  criteria text of their own, so the console must never imply a ladder the
+   *  judge does not read: an edited (or stale) draft says so, a preview that
+   *  differs from the configured variant says so too, and a failed read says
+   *  why the preset is empty. The all-clear case renders NOTHING: the static
+   *  explanation (criteria live from the gateway, edits here never change
+   *  what routes) lives in the picker's and the variant selector's InfoTips,
+   *  while these three are STATE — a hover must never be able to hide them. */
+  const selectedPreset = presets.find((p) => p.id === presetId);
+  const criteriaProfileLabel: Record<CriteriaProfile, string> = {
+    balanced: t('decision.criteriaProfileBalanced'),
+    coding: t('decision.criteriaProfileCoding'),
+    general: t('decision.criteriaProfileGeneral'),
+  };
+  /** What is on screen, and what this install would actually read. */
+  const renderedVariant: CriteriaProfile | null = liveCriteria ? renderedProfile(liveCriteria) : null;
+  const configuredVariant: CriteriaProfile | null = liveCriteria
+    ? previewCriteriaProfile(liveCriteria.workProfile)
+    : null;
+  const liveCriteriaNote: { text: string; tone: 'warn' | 'error' } | undefined = (() => {
+    if (!selectedPreset?.live) return undefined;
+    if (!liveCriteria) {
+      return criteriaReadFailed ? { text: t('decision.liveCriteriaFailed'), tone: 'error' } : undefined;
+    }
+    if (!draftsMatch(questionDrafts, selectedPreset.questions)) {
+      return { text: t('decision.liveCriteriaEdited'), tone: 'warn' };
+    }
+    if (renderedVariant && configuredVariant && renderedVariant !== configuredVariant) {
+      return {
+        text: t('decision.liveCriteriaPreviewOther', {
+          variant: criteriaProfileLabel[renderedVariant],
+          configured: criteriaProfileLabel[configuredVariant],
+        }),
+        tone: 'warn',
+      };
+    }
+    return undefined;
+  })();
 
   /** The ONE place the decision body is assembled — the send path and the cURL
    *  copy read it, so what you copy is exactly what would be sent. */
@@ -3707,9 +3857,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
   // Layout: the tab row is page chrome and sits outside the scroll region. In
   // chat mode that region is `overflow: hidden`, so the chat card owns the
   // viewport and the transcript is the only scroller (same idiom as
-  // LogsPage/CombosPage). In decision mode it scrolls, because the builder
-  // (state + N question cards) is naturally tall — the result pane keeps its
-  // natural height instead of being squeezed to a viewport-relative box.
+  // LogsPage/CombosPage). Decision mode now matches: the answer renders at
+  // the bottom of the builder card's own scroller (one scrollbar per mode,
+  // never two).
   return (
     <div
       style={{
@@ -3775,10 +3925,12 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         </button>
       </div>
 
-      {/* Everything below the tabs scrolls in ITS OWN box: the mode switch is
-          page chrome, not content, so it must stay out of the scroll region —
-          no sticky needed. Chat keeps `overflow: hidden` here so its card fills
-          the viewport and only the transcript scrolls. */}
+      {/* Everything below the tabs is a flex column, `overflow: hidden` in BOTH
+          modes: the mode switch is page chrome, not content, so it stays out
+          of the scroller — no sticky needed. Each mode owns exactly ONE
+          scroller inside its card (the transcript, the builder body); the
+          answer arrives at the bottom of the builder's scroller, so the
+          region never needs to scroll. */}
       <div
         style={{
           flex: 1,
@@ -3786,12 +3938,28 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
           display: 'flex',
           flexDirection: 'column',
           gap: 16,
-          overflowY: mode === 'chat' ? 'hidden' : 'auto',
-          paddingRight: 4,
+          overflow: 'hidden',
         }}
       >
-        <div className="card" style={{ flexShrink: 0, width: '100%', maxWidth: chatMaxWidth, margin: '0 auto' }}>
-          <div className="card-header">
+        <div
+          className="card"
+          style={{
+            flexShrink: 0,
+            width: '100%',
+            maxWidth: chatMaxWidth,
+            margin: '0 auto',
+            /* Decision only: the builder is a bounded flex column — header /
+             * history / setup row fixed, form body `flex: 1` with `minHeight: 0`
+             * scrolling (the answer lands INSIDE it, at the bottom), send
+             * footer pinned (the chat card's transcript/composer idiom).
+             * `maxHeight: '100%'` caps it at the region's definite height while
+             * a SHORT form still gets its natural height — no dead stretch.
+             * Chat mode stays a plain block: this card is the setup card
+             * there and the transcript card below fills the region. */
+            ...(mode === 'decision' ? { display: 'flex', flexDirection: 'column' as const, maxHeight: '100%' } : {}),
+          }}
+        >
+          <div className="card-header" style={{ flexShrink: 0 }}>
             <div className="card-title">
               <MessagesSquare size={18} color="var(--accent)" />
               <span>{mode === 'chat' ? t('chat.title') : t('decision.title')}</span>
@@ -3909,7 +4077,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
             return (
               <div style={{
                 border: '1px solid var(--border)', borderRadius: 6, background: 'var(--surface)',
-                padding: '6px 0', marginBottom: 10, maxHeight: 220, overflowY: 'auto',
+                padding: '6px 0', marginBottom: 10, maxHeight: 220, overflowY: 'auto', flexShrink: 0,
               }}>
                 {decisionConversations.length === 0 && (
                   <div style={{ padding: '8px 12px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
@@ -4000,9 +4168,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
 
 
           {/* Collapsed chat setup hides this row entirely; the decision tab has no
-            collapse (its controls are always visible). */}
+            collapse (its controls are always visible). Pinned head of the
+            decision form card (flexShrink 0): the scroll belongs to the form
+            body below, not to the setup row. */}
           {(mode !== 'chat' || setupOpen) && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-end' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-end', flexShrink: 0 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 260, flex: '1 1 260px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <label style={labelStyle}>{t('chat.keyLabel')}</label>
@@ -4414,8 +4584,26 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
             </Drawer>
           )}
           {mode === 'decision' && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 14 }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-end' }}>
+            <>
+            {/* The form BODY: the only scroller of the builder card. `flex: 1`
+                + `minHeight: 0` let it shrink inside the capped card instead of
+                pushing the footer out — the classic flex overflow trap the
+                chat transcript documents. The answer renders at its BOTTOM,
+                so one scrollbar serves the whole mode. */}
+            <div
+              ref={decisionScrollRef}
+              style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 14, flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 4 }}
+            >
+              {/* `stretch`, not `center` or `flex-start`: the columns each hold
+                a label row + a control, and the controls have different
+                intrinsic heights (`.input` 37px vs a squat sm SegGroup).
+                `flex-start` left the SegGroup's bottom edge ~9px above the
+                Combobox's; `center` would trade that for ~5px of label-row
+                drift. Stretch hands the line's tallest box to every column,
+                so the SegGroup matches the Combobox edge to edge and the two
+                label rows stay on one line (the band pattern IngressLogPage
+                and `.filter-toolbar` use). */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'stretch' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5, width: 460, maxWidth: '100%' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <label style={labelStyle}>{t('decision.presetLabel')}</label>
@@ -4426,22 +4614,69 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   <Combobox
                     value={presetId}
                     onChange={applyPreset}
-                    // A preset is a whole scenario (state + N questions of MIXED
-                    // types), so the tag is a type COMBINATION, not one type:
-                    // reads as the scenario's shape and explains why presets
-                    // cannot be filtered by type.
-                    options={presets.map((p) => {
-                      const counts = new Map<string, number>();
-                      p.questions.forEach((q) => counts.set(q.type, (counts.get(q.type) ?? 0) + 1));
-                      const shape = [...counts].map(([type, n]) => `${type}×${n}`).join(' · ');
-                      return { value: p.id, label: p.label, meta: shape };
-                    })}
+                    // A preset is a whole scenario (state + N questions, which
+                    // may mix types), so the tag is the scenario's SHAPE rather
+                    // than one type. Derived from the DECLARATION, so a routing
+                    // preset's tag does not change when the gateway's criteria
+                    // land.
+                    options={presets.map((p) => ({ value: p.id, label: p.label, meta: presetShape(p) }))}
                     forceFilter={presets.length > 8}
                   />
                 </div>
+                {/* Which ladder the live tier question is built from. Only a
+                    preset that declares the live TIER question can show it —
+                    the effort ladder is the same for every variant — and it is
+                    PREVIEW only: `routing.auto.workProfile` stays the Auto
+                    page's knob, so nothing here can change what routes. */}
+                {(selectedPreset?.live === 'tier' || selectedPreset?.live === 'tier+effort') && liveCriteria && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <label style={labelStyle}>{t('decision.criteriaProfileLabel')}</label>
+                      <InfoTip text={t('decision.criteriaProfileHint')} />
+                    </div>
+                    {/* The wrapper is the stretch relay: the row stretches this
+                      column to the Combobox's height, `flex: 1` hands the space
+                      below the label to the wrapper, and SegGroup (inline-flex,
+                      default `align-self: stretch`) fills it — edge-to-edge with
+                      the Combobox, no pinned number to drift (SegGroup's own
+                      doc: never pin `height` next to a padding-derived box). */}
+                    <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+                      <SegGroup
+                        size="sm"
+                        value={renderedVariant ?? 'balanced'}
+                        onChange={(v) => applyCriteriaProfile(v as CriteriaProfile)}
+                        options={CRITERIA_PROFILES.map((p) => ({ value: p, label: criteriaProfileLabel[p] }))}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
+              {/* STATE, not reference text: it can only be a warning or an
+                error now (the all-clear renders nothing), so it stays inline —
+                full-width under the row, where a long sentence wraps without
+                pushing the variant selector out of the label line. */}
+              {liveCriteriaNote && (
+                <div
+                  style={{
+                    /* A full sentence, not a numeric badge: body copy
+                       never renders at the 10px badge size. */
+                    fontSize: 'var(--text-xs)',
+                    lineHeight: 'var(--leading-normal)',
+                    color: liveCriteriaNote.tone === 'error' ? 'var(--accent-rose)' : 'var(--accent-amber)',
+                  }}
+                >
+                  {liveCriteriaNote.text}
+                </div>
+              )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <label style={labelStyle}>{t('decision.stateLabel')}</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label style={labelStyle}>{t('decision.stateLabel')}</label>
+                  {/* The wire contract (what a state may be, sent as-is) is
+                    reference text, so it belongs behind the glyph like the
+                    other two rows — the placeholder only reminds while the
+                    field is still empty. */}
+                  <InfoTip text={t('decision.stateHint')} />
+                </div>
                 <textarea
                   className="input"
                   value={stateInput}
@@ -4470,12 +4705,72 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   maxHeight={220}
                 />
               </div>
-              {/* Submit sits where the form ends: it commits state + questions,
-                so a header-corner button made the user hunt for it. */}
-              {/* Left-aligned: every other control in this column (the add-
+              {/* The ANSWER, at the bottom of the same scroller — the chat
+                  transcript's contract: a single-shot reply renders right
+                  after the request that produced it (a separate result card
+                  below the builder needed a SECOND scrollbar to reach, and
+                  with the region hidden it would have been unreachable).
+                  Arrival pins the scroller to it (the effect above). */}
+              {decisionError ? (
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    background: 'color-mix(in srgb, var(--accent-rose) 12%, transparent)',
+                    border: '1px solid color-mix(in srgb, var(--accent-rose) 45%, transparent)',
+                    color: 'var(--accent-rose)',
+                    fontFamily: FONT_MONO,
+                    fontSize: 'var(--text-xs)',
+                    whiteSpace: 'pre-wrap',
+                  }}
+                >
+                  {decisionError}
+                </pre>
+              ) : decision ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    <FactChip label={t('decision.factStatus')} value={String(decision.status)} />
+                    {decision.facts.model && <FactChip label={t('chat.factModel')} value={decision.facts.model} />}
+                    {decision.upstream && (
+                      <FactChip
+                        label={t('decision.factUpstream')}
+                        value={decision.upstream === 'native' ? t('decision.upstreamNative') : t('decision.upstreamConverted')}
+                      />
+                    )}
+                    {decision.facts.latencyMs && <FactChip label={t('chat.factLatency')} value={`${decision.facts.latencyMs} ms`} />}
+                    {decision.facts.requestId && <FactChip label={t('chat.factRequest')} value={decision.facts.requestId} />}
+                  </div>
+                  <div>
+                    <JsonBlock label={t('chat.reqLabel')} text={JSON.stringify(decision.requestJson, null, 2)} maxHeight={180} />
+                  </div>
+                  <div>
+                    <JsonBlock
+                      label={t('chat.respLabel')}
+                      text={decision.body !== undefined ? JSON.stringify(decision.body, null, 2) : (decision.raw ?? '')}
+                      maxHeight={520}
+                    />
+                  </div>
+                </div>
+              ) : (
+                /* No answer yet: a compact signpost at the end of the form —
+                   the field labels above already carry the how-to. */
+                <div style={{ textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-loose)', padding: '6px 0 2px' }}>
+                  <div style={{ color: 'var(--text-main)' }}>{t('decision.emptyTitle')}</div>
+                  <div>{t('decision.emptyHint')}</div>
+                </div>
+              )}
+            </div>
+            {/* Send pinned at the card's foot — the chat-composer idiom: the
+                builder above scrolls on its own, so the primary action never
+                falls below the fold no matter how many question cards are
+                open (the form-end placement it replaces made the user scroll
+                the whole builder to reach it; a header-corner placement made
+                them hunt — this is the third option that beats both).
+                Left-aligned: every other control in this column (the add-
                 question button, the question rows) starts at the left edge,
                 so the primary action lands where the eye already is. */}
-              <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-start', flexShrink: 0, marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--card-border)' }}>
                 {decisionBusy ? (
                   // Same contract as the chat composer: while the wire is
                   // waiting the action becomes a stop, so a hung upstream is
@@ -4495,7 +4790,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   </button>
                 )}
               </div>
-            </div>
+            </>
           )}
         </div>
 
@@ -4514,7 +4809,10 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
           />
         )}
 
-        {mode === 'chat' ? (
+        {/* The chat card fills the region in chat mode (the transcript is the
+            one scroller); decision mode renders nothing here — the builder
+            card above carries its own scroller and the answer inside it. */}
+        {mode === 'chat' && (
           <div
             className="card"
             style={chatExpanded ? {
@@ -4846,63 +5144,6 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   </button>
                 )}
               </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            className="card"
-            // Natural height: a long answers payload is never clipped to a
-            // viewport-relative box — the page scrolls, not this card.
-            style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: chatMaxWidth, margin: '0 auto' }}
-          >
-            <div>
-              {decisionError ? (
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: '8px 10px',
-                    borderRadius: 6,
-                    background: 'color-mix(in srgb, var(--accent-rose) 12%, transparent)',
-                    border: '1px solid color-mix(in srgb, var(--accent-rose) 45%, transparent)',
-                    color: 'var(--accent-rose)',
-                    fontFamily: FONT_MONO,
-                    fontSize: 'var(--text-xs)',
-                    whiteSpace: 'pre-wrap',
-                  }}
-                >
-                  {decisionError}
-                </pre>
-              ) : !decision ? (
-                <div style={{ minHeight: 180, display: 'flex', flexDirection: 'column', justifyContent: 'center', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-loose)' }}>
-                  <div style={{ fontSize: 'var(--text-md)', color: 'var(--text-main)', marginBottom: 4 }}>{t('decision.emptyTitle')}</div>
-                  <div>{t('decision.emptyHint')}</div>
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    <FactChip label={t('decision.factStatus')} value={String(decision.status)} />
-                    {decision.facts.model && <FactChip label={t('chat.factModel')} value={decision.facts.model} />}
-                    {decision.upstream && (
-                      <FactChip
-                        label={t('decision.factUpstream')}
-                        value={decision.upstream === 'native' ? t('decision.upstreamNative') : t('decision.upstreamConverted')}
-                      />
-                    )}
-                    {decision.facts.latencyMs && <FactChip label={t('chat.factLatency')} value={`${decision.facts.latencyMs} ms`} />}
-                    {decision.facts.requestId && <FactChip label={t('chat.factRequest')} value={decision.facts.requestId} />}
-                  </div>
-                  <div>
-                    <JsonBlock label={t('chat.reqLabel')} text={JSON.stringify(decision.requestJson, null, 2)} maxHeight={180} />
-                  </div>
-                  <div>
-                    <JsonBlock
-                      label={t('chat.respLabel')}
-                      text={decision.body !== undefined ? JSON.stringify(decision.body, null, 2) : (decision.raw ?? '')}
-                      maxHeight={520}
-                    />
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         )}

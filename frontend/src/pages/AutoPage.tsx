@@ -1,31 +1,91 @@
 import React, { useState, useEffect } from 'react';
-import { BrainCircuit, Save, Check, Scale, Network, TriangleAlert, TableProperties, Gavel, ShieldCheck, ChevronRight } from 'lucide-react';
-import { api } from '../lib/api';
+import { BrainCircuit, Save, Check, Network, TriangleAlert, TableProperties, Gavel, ShieldCheck, ChevronRight, Database, History, Archive } from 'lucide-react';
+import { api, WORK_PROFILES, type WorkProfile } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { Switch } from '../components/Switch';
+import { InfoTip } from '../components/InfoTip';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { sortModelOptions, modelOption } from '../lib/model-options';
 import { formatBytes } from '../lib/playground-protocols';
-import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION } from '../lib/defaults';
+import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION, DEFAULT_ROUTING_WORK_PROFILE } from '../lib/defaults';
 
 /**
  * /auto — Auto virtual-model routing (routing judge).
  * Aggregates: routing.mode, routing judge + decision cache.
+ *
+ * Layout mirrors the decision-chain evaluation order (ADR-0001): ONE column,
+ * numbered sections — 01 mode, 02 judge, 03 distillation dataset, 04 decision
+ * cache. 03/04 are low-frequency side concerns rendered as collapsible
+ * details.sub-card; 03 stays expanded while collecting or holding data (the
+ * capacity warning must stay visible, and surfaces in the summary even when
+ * collapsed). Section 02 separates editable controls from a read-only status
+ * strip (effective model / last failure) so "what can I change" never mixes
+ * with "what is happening now".
  */
+/** Numbered section header — the number matches the decision-chain legend
+ * under the card header, so "the section I'm editing" maps 1:1 to "the
+ * chain link I'm tuning". The hairline under the header comes from
+ * .auto-cards > .sub-card > :first-child (index.css). `trailing` sits at the
+ * row's right edge (status badges on collapsed summaries). `tip` carries the
+ * section's explanation (house rule: hints ride InfoTips beside what they
+ * explain, never as gray text lines under controls — EngineProfileFields). */
+const SectionTitle: React.FC<{
+  num: string;
+  icon: React.ElementType;
+  color: string;
+  summary?: boolean;
+  trailing?: React.ReactNode;
+  tip?: string;
+  children: React.ReactNode;
+}> = ({ num, icon: Icon, color, summary, trailing, tip, children }) => {
+  const inner = (
+    <>
+      {summary && <ChevronRight size={14} className="auto-chev" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />}
+      <span style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-bold)', fontVariantNumeric: 'tabular-nums', color }}>{num}</span>
+      <Icon size={14} style={{ flexShrink: 0 }} />
+      <span>{children}</span>
+      {tip && <InfoTip text={tip} />}
+      {trailing}
+    </>
+  );
+  const style: React.CSSProperties = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    fontWeight: 'var(--font-bold)',
+    fontSize: 'var(--text-md)',
+    color,
+    ...(summary ? { cursor: 'pointer', userSelect: 'none' } : {}),
+  };
+  return summary
+    ? <summary style={style}>{inner}</summary>
+    : <div style={style}>{inner}</div>;
+};
+
 export const AutoPage: React.FC = () => {
   const { t } = useI18n();
   const toast = useToast();
   const [config, setConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [savedNotice, setSavedNotice] = useState(false);
+  /** JSON snapshot of the last persisted config — drives the dirty dot on the
+   * Save button (the column is long; the operator must always see at the top
+   * whether a scrolled-down edit is still unsaved). */
+  const [savedSnapshot, setSavedSnapshot] = useState<string | null>(null);
   const [modelOptions, setModelOptions] = useState<ComboboxOption[]>([]);
   const [decisionOutcome, setDecisionOutcome] = useState<{ ts: number; modelId: string; ok: boolean; error?: string } | null>(null);
   const [datasetStats, setDatasetStats] = useState<{ enabled: boolean; path: string; sizeBytes: number; capBytes: number; paused: boolean } | null>(null);
+  /** details open state is user-controlled after the first toggle (null =
+   * derive from runtime state), so the 30s polls / re-renders never re-open a
+   * section the operator just collapsed. */
+  const [collectOpenOverride, setCollectOpenOverride] = useState<boolean | null>(null);
+  const [cacheOpenOverride, setCacheOpenOverride] = useState<boolean | null>(null);
 
   useEffect(() => {
     api.getConfig().then(data => {
       setConfig(data);
+      setSavedSnapshot(JSON.stringify(data));
       setLoading(false);
     }).catch(console.error);
     // Registered physical models only (kind 'model') — the routing judge resolves ids
@@ -48,6 +108,7 @@ export const AutoPage: React.FC = () => {
   const handleSave = async () => {
     try {
       await api.saveConfig(config);
+      setSavedSnapshot(JSON.stringify(config));
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 5000);
     } catch (err: any) {
@@ -69,6 +130,28 @@ export const AutoPage: React.FC = () => {
   // — read-only here). Both unset = the routing judge never answers (warns once,
   // every auto request serves the default plus tier).
   const effectiveDecisionModel: string = (judge.model || config.systemone?.defaultModel || '').trim();
+  /** `routing.auto.workProfile` (ADR-0001 §4a) — WHICH criteria variant the
+   *  judge reads. Inert unless the judge actually answers, so it renders dimmed
+   *  under any other mode / a disabled judge; the value is still writable so an
+   *  operator can pre-configure it. */
+  const workProfile: WorkProfile = config.routing?.auto?.workProfile ?? DEFAULT_ROUTING_WORK_PROFILE;
+  const workProfileApplies = judge.enabled === true && (config.routing?.mode ?? 'smart') === 'smart';
+  const setWorkProfile = (v: WorkProfile) =>
+    setConfig({
+      ...config,
+      routing: { ...(config.routing || {}), auto: { ...(config.routing?.auto || {}), workProfile: v } },
+    });
+  const workProfileLabel: Record<WorkProfile, string> = {
+    auto: t('auto.workProfileAuto'),
+    coding: t('auto.workProfileCoding'),
+    general: t('auto.workProfileGeneral'),
+  };
+  const dirty = savedSnapshot !== null && JSON.stringify(config) !== savedSnapshot;
+  // Dataset section auto-opens while collecting or holding data — the capacity
+  // pause warning must never hide behind a collapsed section.
+  const collectActive = (judge.collectEnabled ?? false) || (datasetStats?.sizeBytes ?? 0) > 0;
+  const collectOpen = collectOpenOverride ?? collectActive;
+  const cacheOpen = cacheOpenOverride ?? true;
   const archiveDataset = async () => {
     if (!window.confirm(t('auto.judgeCollectArchiveConfirm'))) return;
     try {
@@ -87,15 +170,14 @@ export const AutoPage: React.FC = () => {
     flexDirection: 'column',
     gap: '12px',
   };
+  const sectionBodyStyle: React.CSSProperties = {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '12px',
+    marginTop: '12px',
+  };
   const rowStyle: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' };
   const labelStyle: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' };
-  // The three decision producers on the auto path, in evaluation order. The
-  // judge cell is muted while judge.enabled is off (its answer never applies).
-  const decisionPath = [
-    { label: t('auto.flowRoute'), hint: t('auto.flowRouteHint'), icon: TableProperties, color: 'var(--accent)', dim: false },
-    { label: t('auto.flowJudge'), hint: t('auto.flowJudgeHint'), icon: Gavel, color: 'var(--accent-violet)', dim: judge.enabled !== true },
-    { label: t('auto.flowFallback'), hint: t('auto.flowFallbackHint'), icon: ShieldCheck, color: 'var(--accent-emerald)', dim: false },
-  ];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -108,6 +190,18 @@ export const AutoPage: React.FC = () => {
           <button className="btn btn-primary" onClick={handleSave}>
             <Save size={14} />
             <span>{t('settings.saveBtn')}</span>
+            {dirty && (
+              <>
+                <span
+                  aria-hidden="true"
+                  title={t('auto.saveDirty')}
+                  style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--accent-amber)', flexShrink: 0 }}
+                />
+                {/* The dot is sighted-only; the button's accessible name must say it too. */}
+                {' '}
+                <span className="sr-only">{t('auto.saveDirty')}</span>
+              </>
+            )}
           </button>
         </div>
 
@@ -118,74 +212,54 @@ export const AutoPage: React.FC = () => {
           </div>
         )}
 
-        {/* Decision path: route table -> judge adoption -> plus fallback. */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'stretch',
-            marginBottom: '20px',
-            border: '1px solid var(--card-border)',
-            borderRadius: '12px',
-            background: 'linear-gradient(180deg, color-mix(in srgb, var(--accent) 4%, transparent), transparent)',
-            overflow: 'hidden',
-          }}
-        >
-          {decisionPath.map((step, i) => (
-            <React.Fragment key={step.label}>
-              {i > 0 && (
-                <div aria-hidden="true" style={{ alignSelf: 'center', color: 'var(--text-dim)', opacity: 0.6 }}>
-                  <ChevronRight size={15} />
-                </div>
-              )}
-              <div
-                style={{
-                  flex: '1 1 0',
-                  minWidth: 0,
-                  display: 'flex',
-                  alignItems: 'flex-start',
-                  gap: '10px',
-                  padding: '13px 14px',
-                  opacity: step.dim ? 0.5 : 1,
-                  transition: 'opacity 150ms ease',
-                }}
-              >
-                <div
+        {/* Decision-chain strip — the page's one diagram, sized to read as a
+            header element (not a caption): pill per stop, 14px icons, dimmed
+            only for inert stops. Section numbers below mirror the stop
+            order. Each stop carries its full hint as a native tooltip. */}
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '16px' }}>
+          {([
+            { label: t('auto.flowRoute'), hint: t('auto.flowRouteHint'), icon: TableProperties },
+            { label: t('auto.flowJudge'), hint: t('auto.flowJudgeHint'), icon: Gavel },
+            { label: t('auto.flowFallback'), hint: t('auto.flowFallbackHint'), icon: ShieldCheck },
+          ] as const).map((stop, i) => {
+            const dim = i === 1 && judge.enabled !== true;
+            return (
+              <React.Fragment key={stop.label}>
+                {i > 0 && <ChevronRight size={14} style={{ opacity: 0.6 }} />}
+                <span
+                  title={stop.hint}
                   style={{
-                    flexShrink: 0,
-                    width: 30,
-                    height: 30,
-                    borderRadius: 9,
-                    display: 'flex',
+                    display: 'inline-flex',
                     alignItems: 'center',
-                    justifyContent: 'center',
-                    background: `color-mix(in srgb, ${step.color} 13%, transparent)`,
-                    border: `1px solid color-mix(in srgb, ${step.color} 28%, transparent)`,
-                    color: step.color,
+                    gap: '6px',
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    border: '1px solid var(--card-border)',
+                    background: 'var(--bg-elev)',
+                    opacity: dim ? 0.5 : 1,
+                    transition: 'opacity 150ms ease',
                   }}
                 >
-                  <step.icon size={15} />
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-                  <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-                    <span style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-bold)', fontVariantNumeric: 'tabular-nums', color: step.color }}>
-                      {String(i + 1).padStart(2, '0')}
-                    </span>
-                    <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)' }}>{step.label}</span>
-                  </div>
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{step.hint}</div>
-                </div>
-              </div>
-            </React.Fragment>
-          ))}
+                  <stop.icon size={14} />
+                  {stop.label}
+                </span>
+              </React.Fragment>
+            );
+          })}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
-          {/* Card A: Routing mode */}
-          <div className="sub-card" style={cardStyle}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Network size={14} />
-              {t('auto.modeTitle')}
-            </div>
+        {/* Two-pane layout on wide screens (ingress-layout doctrine): a left
+            rail of the three short sections (01 mode / 03 dataset / 04 cache)
+            beside the tall 02 judge card spanning the rail's height. One
+            column under the pane's own width — no viewport breakpoint, so the
+            reflow answers the card, not the window (the nav rail also eats
+            width). DOM order stays 01→02→03→04 for keyboard/tab reading. */}
+        <div className="auto-cards-viewport">
+        <div className="auto-cards">
+          {/* 01 — Routing mode (decision-chain link: mode pins the whole
+              cascade). */}
+          <div className="sub-card auto-sec-mode" style={cardStyle}>
+            <SectionTitle num="01" icon={Network} color="var(--accent)" tip={t('auto.modeHint')}>{t('auto.modeTitle')}</SectionTitle>
             <div style={{ display: 'flex', gap: '8px' }}>
               {(['smart', 'cost', 'quality'] as const).map(m => (
                 <button
@@ -199,14 +273,16 @@ export const AutoPage: React.FC = () => {
                 </button>
               ))}
             </div>
-            <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.modeHint')}</div>
             {/* Cost-mode failure policy (ADR-0001 §2): only meaningful under the
                 cost pin, so it renders only then. The soft default lets a
                 failing Lite answer rise to Plus after the failure — capped at
                 Plus, never preemptively; 'never' is a hard Lite pin. Hot knob. */}
             {(config.routing?.mode ?? 'smart') === 'cost' && (
               <div style={{ marginTop: '4px' }}>
-                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px' }}>{t('auto.costEscalationLabel')}</div>
+                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  {t('auto.costEscalationLabel')}
+                  <InfoTip text={t('auto.costEscalationHint')} />
+                </div>
                 <div style={{ display: 'flex', gap: '8px' }}>
                   {(['to_fallback_tier', 'never'] as const).map(v => (
                     <button
@@ -220,17 +296,14 @@ export const AutoPage: React.FC = () => {
                     </button>
                   ))}
                 </div>
-                <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('auto.costEscalationHint')}</div>
               </div>
             )}
           </div>
 
-          {/* Card B: Routing judge + decision cache */}
-          <div className="sub-card" style={cardStyle}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Scale size={14} />
-              {t('auto.judgeTitle')}
-            </div>
+          {/* 02 — Routing judge (decision-chain link #2). Controls above, the
+              read-only status strip below — never interleaved. */}
+          <div className="sub-card auto-sec-judge" style={cardStyle}>
+            <SectionTitle num="02" icon={Gavel} color="var(--accent-violet)">{t('auto.judgeTitle')}</SectionTitle>
             <label style={rowStyle}>
               <span>{t('auto.judgeEnable')}</span>
               <Switch
@@ -238,6 +311,34 @@ export const AutoPage: React.FC = () => {
                 onChange={v => setJudge({ enabled: v })}
               />
             </label>
+            {/* Field grid (.judge-fields, index.css): stacked on a narrow
+                card; on a wide card the fields flow into auto columns, so the
+                right column's width is filled with real form content instead
+                of a full-span card framing one capped 640px column (a giant
+                mostly-empty frame). */}
+            <div className="judge-fields">
+            {/* Criteria profile (ADR-0001 §4a): which ladder the judge reads.
+                Dimmed while the judge cannot answer, so the knob never reads as
+                live routing policy when nothing consumes it. */}
+            <div style={{ opacity: workProfileApplies ? 1 : 0.5, transition: 'opacity 150ms ease' }}>
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: '4px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                {t('auto.workProfileLabel')}
+                <InfoTip text={t('auto.workProfileHint')} />
+              </div>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                {WORK_PROFILES.map(p => (
+                  <button
+                    key={p}
+                    type="button"
+                    className={workProfile === p ? 'btn btn-primary' : 'btn'}
+                    style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                    onClick={() => setWorkProfile(p)}
+                  >
+                    {workProfileLabel[p]}
+                  </button>
+                ))}
+              </div>
+            </div>
             {/* Decision-model resolution (ADR-0001 judge cascade): a routing judge that
                 names nothing can never answer — judge.model wins,
                 else systemone.defaultModel (configured on the Settings page —
@@ -245,7 +346,12 @@ export const AutoPage: React.FC = () => {
                 else inert with a one-time warn. Surfacing the resolution here
                 is the console-side fix for "enabled but silently dead". */}
             <div>
-              <label style={labelStyle}>{t('auto.judgeModelLabel')}</label>
+              <label style={labelStyle}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  {t('auto.judgeModelLabel')}
+                  <InfoTip text={t('auto.judgeModelHint')} />
+                </span>
+              </label>
               <Combobox
                 value={judge.model ?? ''}
                 onChange={(v: string) => setJudge({ model: v || undefined })}
@@ -253,12 +359,14 @@ export const AutoPage: React.FC = () => {
                 clearable
                 placeholder={t('auto.judgeModelFollow')}
               />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '4px' }}>
-                {t('auto.judgeModelHint')}
-              </div>
             </div>
             <div>
-              <label style={labelStyle}>{t('auto.judgeTimeoutLabel')}</label>
+              <label style={labelStyle}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  {t('auto.judgeTimeoutLabel')}
+                  <InfoTip text={t('auto.judgeTimeoutHint')} />
+                </span>
+              </label>
               <input
                 type="number"
                 min={500}
@@ -268,82 +376,134 @@ export const AutoPage: React.FC = () => {
                 className="input"
                 style={{ width: 140 }}
               />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '4px' }}>
-                {t('auto.judgeTimeoutHint')}
-              </div>
             </div>
             <div>
               <label style={rowStyle}>
-                <span>{t('auto.judgeEffortDecision')}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  {t('auto.judgeEffortDecision')}
+                  <InfoTip text={t('auto.judgeEffortDecisionHint')} />
+                </span>
                 <Switch
                   checked={judge.effortDecision ?? false}
                   onChange={v => setJudge({ effortDecision: v })}
                 />
               </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('auto.judgeEffortDecisionHint')}
-              </div>
             </div>
-            {(judge.enabled ?? false) && effectiveDecisionModel && (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Check size={13} />
-                <span>{t('auto.judgeModelEffective', { model: effectiveDecisionModel })}</span>
-              </div>
-            )}
-            {(judge.enabled ?? false) && !effectiveDecisionModel && (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: '6px', lineHeight: 'var(--leading-normal)' }}>
-                <TriangleAlert size={13} style={{ flexShrink: 0 }} />
-                <span>{t('auto.judgeModelUnset')}</span>
-              </div>
-            )}
-            {(judge.enabled ?? false) && decisionOutcome && !decisionOutcome.ok && (
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)', padding: '6px 8px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)' }}>
-                <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
-                {/* Upstream error bodies are unbroken JSON (request ids, tokens):
-                    break anywhere and drop the flex min-width so they wrap. */}
-                <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-                  {t('auto.decisionLastFail', {
-                    error: decisionOutcome.error || 'unknown',
-                    time: new Date(decisionOutcome.ts).toLocaleTimeString(),
-                  })}
-                </span>
-              </div>
-            )}
-            {/* Distillation dataset — NOT the request-capture audit log (that
-                lives under the single requestCapture.enabled master on the
-                Settings page). Opt-in: the recorded state carries user
-                conversation content. setJudge spreads the full judge node,
-                so model / timeoutMs / decisionCache survive this write (save
-                shallow-merges nodes). */}
-            <div>
-              <label style={rowStyle}>
-                <span>{t('auto.judgeCollectEnable')}</span>
-                <Switch
-                  checked={judge.collectEnabled ?? false}
-                  onChange={v => setJudge({ collectEnabled: v })}
-                />
-              </label>
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', marginTop: '6px' }}>
-                {t('auto.judgeCollectHint')}
-              </div>
-              {datasetStats && (datasetStats.sizeBytes > 0 || (judge.collectEnabled ?? false)) && (
-                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginTop: '6px', fontSize: 'var(--text-xs)', color: datasetStats.paused ? 'var(--accent-amber)' : 'var(--text-dim)' }}>
-                  <span>{t('auto.judgeCollectSize', { size: formatBytes(datasetStats.sizeBytes), cap: formatBytes(datasetStats.capBytes) })}</span>
-                  {datasetStats.paused && (
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                      <TriangleAlert size={12} />
-                      {t('auto.judgeCollectPaused')}
+            {/* Read-only status strip: what the judge is actually doing right
+                now. Separated by a hairline so it never reads as an editable
+                control. */}
+            {/* Rendered whenever the judge is ON: with no decision model and no
+                outcome yet, "enabled but silently dead" is exactly the state the
+                strip exists to surface. */}
+            {(judge.enabled ?? false) && (
+              <div className="judge-status" style={{ borderTop: '1px solid var(--divider)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                {effectiveDecisionModel && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Check size={13} />
+                    <span>{t('auto.judgeModelEffective', { model: effectiveDecisionModel })}</span>
+                  </div>
+                )}
+                {!effectiveDecisionModel && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: '6px', lineHeight: 'var(--leading-normal)' }}>
+                    <TriangleAlert size={13} style={{ flexShrink: 0 }} />
+                    <span>{t('auto.judgeModelUnset')}</span>
+                  </div>
+                )}
+                {decisionOutcome && !decisionOutcome.ok && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)', padding: '6px 8px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)' }}>
+                    <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+                    {/* Upstream error bodies are unbroken JSON (request ids, tokens):
+                        break anywhere and drop the flex min-width so they wrap. */}
+                    <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      {t('auto.decisionLastFail', {
+                        error: decisionOutcome.error || 'unknown',
+                        time: new Date(decisionOutcome.ts).toLocaleTimeString(),
+                      })}
                     </span>
-                  )}
-                  {datasetStats.sizeBytes > 0 && (
-                    <button className="btn" style={{ padding: '2px 8px', fontSize: 'var(--text-xs)' }} onClick={archiveDataset}>
-                      {t('auto.judgeCollectArchive')}
-                    </button>
-                  )}
-                </div>
-              )}
+                  </div>
+                 )}
+               </div>
+             )}
             </div>
-            <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+           </div>
+
+           {/* 03 — Distillation dataset. A side concern (data, not routing
+              policy) and privacy-relevant, so it folds — but the paused
+              warning shows in the summary so it stays visible collapsed.
+              NOT the request-capture audit log (that lives under the single
+              requestCapture.enabled master on the Settings page).
+              setJudge spreads the full judge node, so model / timeoutMs /
+              decisionCache survive this write (save shallow-merges nodes). */}
+          <details
+            className="sub-card auto-sec-collect"
+            open={collectOpen}
+            onToggle={e => {
+              const next = e.currentTarget.open;
+              if (next !== collectOpen) setCollectOpenOverride(next);
+            }}
+          >
+            <SectionTitle
+              num="03"
+              icon={Database}
+              color="var(--accent-emerald)"
+              summary
+              trailing={datasetStats?.paused ? (
+                <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', fontWeight: 'var(--font-normal)', color: 'var(--accent-amber)' }}>
+                  <TriangleAlert size={12} />
+                  {t('auto.judgeCollectPaused')}
+                </span>
+              ) : undefined}
+            >
+              {t('auto.collectTitle')}
+            </SectionTitle>
+            <div style={sectionBodyStyle}>
+              <div>
+                <label style={rowStyle}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    {t('auto.judgeCollectEnable')}
+                    <InfoTip text={t('auto.judgeCollectHint')} />
+                  </span>
+                  <Switch
+                    checked={judge.collectEnabled ?? false}
+                    onChange={v => setJudge({ collectEnabled: v })}
+                  />
+                </label>
+                {datasetStats && (datasetStats.sizeBytes > 0 || (judge.collectEnabled ?? false)) && (
+                  <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--divider)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: 'var(--text-sm)', color: datasetStats.paused ? 'var(--accent-amber)' : 'var(--text-dim)' }}>
+                      <span>{t('auto.judgeCollectSize', { size: formatBytes(datasetStats.sizeBytes), cap: formatBytes(datasetStats.capBytes) })}</span>
+                      {datasetStats.paused && (
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          <TriangleAlert size={13} />
+                          {t('auto.judgeCollectPaused')}
+                        </span>
+                      )}
+                    </div>
+                    {datasetStats.sizeBytes > 0 && (
+                      <button className="btn" style={{ alignSelf: 'flex-start', fontSize: 'var(--text-sm)' }} onClick={archiveDataset}>
+                        <Archive size={14} />
+                        <span>{t('auto.judgeCollectArchive')}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </details>
+
+          {/* 04 — Decision cache. Low-frequency, folds to one line. */}
+          <details
+            className="sub-card auto-sec-cache"
+            open={cacheOpen}
+            onToggle={e => {
+              const next = e.currentTarget.open;
+              if (next !== cacheOpen) setCacheOpenOverride(next);
+            }}
+          >
+            <SectionTitle num="04" icon={History} color="var(--accent)" summary>
+              {t('auto.cacheTitle')}
+            </SectionTitle>
+            <div style={sectionBodyStyle}>
               <label style={rowStyle}>
                 <span>{t('auto.cacheEnable')}</span>
                 <Switch
@@ -351,31 +511,32 @@ export const AutoPage: React.FC = () => {
                   onChange={v => setDecisionCache({ enabled: v })}
                 />
               </label>
-              {(decisionCache.enabled ?? true) && (<>
-              <div style={{ display: 'flex', gap: '12px' }}>
-                <div style={{ flex: 1 }}>
-                  <label style={labelStyle}>{t('auto.cacheTtl')}</label>
-                  <input
-                    type="number"
-                    value={decisionCache.ttlSeconds ?? 1800}
-                    onChange={e => setDecisionCache({ ttlSeconds: parseInt(e.target.value, 10) || 1800 })}
-                    className="input"
-                  />
+              {(decisionCache.enabled ?? true) && (
+                <div style={{ display: 'flex', gap: '12px' }}>
+                  <div style={{ flex: 1 }}>
+                    <label style={labelStyle}>{t('auto.cacheTtl')}</label>
+                    <input
+                      type="number"
+                      value={decisionCache.ttlSeconds ?? 1800}
+                      onChange={e => setDecisionCache({ ttlSeconds: parseInt(e.target.value, 10) || 1800 })}
+                      className="input"
+                    />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <label style={labelStyle}>{t('auto.cacheMax')}</label>
+                    <input
+                      type="number"
+                      value={decisionCache.maxEntries ?? 500}
+                      onChange={e => setDecisionCache({ maxEntries: parseInt(e.target.value, 10) || 500 })}
+                      className="input"
+                    />
+                  </div>
                 </div>
-                <div style={{ flex: 1 }}>
-                  <label style={labelStyle}>{t('auto.cacheMax')}</label>
-                  <input
-                    type="number"
-                    value={decisionCache.maxEntries ?? 500}
-                    onChange={e => setDecisionCache({ maxEntries: parseInt(e.target.value, 10) || 500 })}
-                    className="input"
-                  />
-                </div>
-              </div>
-              </>)}
+              )}
             </div>
-          </div>
+          </details>
 
+        </div>
         </div>
       </div>
     </div>

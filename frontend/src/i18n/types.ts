@@ -18,12 +18,18 @@ export interface PlaygroundPresetQuestion {
 
 /** A ready-to-run System One use case for the playground's decision tab.
  *  Lives in the i18n tables because the operator reads AND edits it in the
- *  form — the payload is user-facing content, not an opaque fixture. */
+ *  form — the payload is user-facing content, not an opaque fixture.
+ *
+ *  `live` declares which of its questions are NOT carried here at all: the
+ *  gateway's routing-judge criteria own them (ADR-0001 §4a), so the table keeps
+ *  no copy that could drift from what actually routes a request. The decision
+ *  tab builds those questions from `GET /api/admin/decider/criteria`. */
 export interface PlaygroundPreset {
   id: string;
   label: string;
   state: string;
   questions: PlaygroundPresetQuestion[];
+  live?: 'tier' | 'effort' | 'tier+effort';
 }
 
 export interface TranslationDict {
@@ -366,6 +372,27 @@ export interface TranslationDict {
     send: string;
     presetLabel: string;
     presetHint: string;
+    /** Tooltip of the state field: the wire contract — what a state may be
+     *  and that it is sent as-is. */
+    stateHint: string;
+    /** Shown when the drafts were edited, so the ladder on screen is no longer
+     *  the one the routing judge reads. */
+    liveCriteriaEdited: string;
+    /** Shown when the criteria could not be read, so a routing preset has no
+     *  questions at all. */
+    liveCriteriaFailed: string;
+    /** Shown while the playground renders a variant OTHER than the one this
+     *  install routes with. `{variant}` = the rendered variant, `{configured}` =
+     *  the configured profile's variant — both localized names. */
+    liveCriteriaPreviewOther: string;
+    /** Label of the preview-variant selector in the decision tab. */
+    criteriaProfileLabel: string;
+    /** Tooltip of that selector: what it switches, and that it is preview-only. */
+    criteriaProfileHint: string;
+    /** The three criteria variants, as the selector names them. */
+    criteriaProfileBalanced: string;
+    criteriaProfileCoding: string;
+    criteriaProfileGeneral: string;
     historyTitle: string;
     historyNew: string;
     historyEmpty: string;
@@ -485,6 +512,9 @@ export interface TranslationDict {
     quotaPeekOff: string;
     quotaPeekNoPairs: string;
     quotaPeekBalanceEmpty: string;
+    /** The chip's word for a FUNDED cash balance: the amount alone would read
+     *  as a bare number, so the visible text always says what it is left of. */
+    quotaPeekBalanceLeft: string;
   };
   header: {
     restart: string;
@@ -892,6 +922,18 @@ export interface TranslationDict {
     detectRetry: string;
     detectNone: string;
     detectUnknown: string;
+    /** Edit dialog: the manual trigger beside the protocol field (never automatic). */
+    detectEditAction: string;
+    /** Edit dialog: protocol field hint — a click probes the SAVED url with the bound credential. */
+    detectEditTip: string;
+    /** Edit dialog: the trigger is disabled because baseURL has unsaved changes. */
+    detectEditSaveFirst: string;
+    /** Edit dialog: the probe could not run — no credential is bound to this provider. */
+    detectEditNoKey: string;
+    /** Edit dialog: the probe could not run — every stored credential is disabled. */
+    detectEditNoCredential: string;
+    /** Edit dialog: the probe could not run — the def has no saved baseURL. */
+    detectEditNoBaseUrl: string;
     /** Operator-uploaded provider logo (provider-logos.ts). */
     fLogo: string;
     fLogoPick: string;
@@ -1704,12 +1746,16 @@ hiddenBadge: string;
      *  caveat, and the CLIENT-side levers (the gateway forwards the prefix
      *  unchanged). */
     prefixShareTip: string;
-    /** Session row label: how many cache breakpoints the served wire dropped
-     *  (never refused) over the traces that dropped at least one. */
+    /** Aria-label of the trailing advisory mark on the tokens cell/tile: how many
+     *  advisories this session triggered. Every definition rides the hover card. */
+    advisoryMark: string;
+    /** Session row label: how many cache controls (breakpoints or a request-level
+     *  key) the served wire dropped (never refused) over the traces that dropped
+     *  at least one. */
     cacheDropped: string;
-    /** Tooltip of that row: which traces dropped, that the wire caches the same
-     *  prefix on its own, and that this row is the only place the drop is
-     *  visible (ADR-0053). */
+    /** Tooltip of that row: how many requests dropped a control, why a wire drops
+     *  it (it caches the same prefix on its own, or has no key-addressed cache),
+     *  and that this row is the only place the drop is visible (ADR-0053). */
     cacheDroppedTip: string;
     /** Session row label: non-text tool-result content parts replaced with
      *  `[<kind> omitted]` placeholders by a text-only served tool slot. */
@@ -2332,6 +2378,18 @@ hiddenBadge: string;
     delete: string;
     gateDisabled: string;
     directiveNote: string;
+    /** Install context above the table: the CONFIGURED work mode plus the fact
+     *  that a learned row is scoped to the variant it was learned under
+     *  (switching modes stops serving other variants' rows) while a human row
+     *  answers every variant. `{profile}` is a localized mode label. */
+    workProfileNote: string;
+    /** Per-row scope of a learned row: `{variant}` is the localized criteria
+     *  variant the row belongs to (it hits only while a request resolves to it). */
+    criteriaScopedTo: string;
+    /** Per-row scope of a human row: applies to every criteria variant. */
+    criteriaHumanScope: string;
+    /** Hover text: a learned row's variant scope; editing turns it human. */
+    criteriaScopeHint: string;
   };
 
   captures: {
@@ -2993,7 +3051,7 @@ hiddenBadge: string;
      *  resolved file and the merge/reopen semantics. */
     workbuddyHint: string;
     zcodeHint: string;
-    /** Codex: one hook for CLI + Desktop (custom BYOK provider + OCR-only catalog, ChatGPT login untouched). */
+    /** Codex: one hook for CLI + Desktop (custom BYOK provider + picker catalog merging OCR ids and routable official models, ChatGPT login untouched). */
     codexHint: string;
     versionOk: string;
     /** Version probe found no such command on this machine. */
@@ -5026,6 +5084,14 @@ hiddenBadge: string;
     costEscalationHint: string;
     judgeTitle: string;
     judgeEnable: string;
+    /** `routing.auto.workProfile` selector — which criteria variant the judge
+     *  reads (ADR-0001 §4a). Criteria TEXT only: it never moves the default
+     *  tier, the adoption floor, the allowed tiers or the cost ceiling. */
+    workProfileLabel: string;
+    workProfileAuto: string;
+    workProfileCoding: string;
+    workProfileGeneral: string;
+    workProfileHint: string;
     judgeModelLabel: string;
     judgeModelFollow: string;
     judgeModelHint: string;
@@ -5043,6 +5109,9 @@ hiddenBadge: string;
     judgeCollectArchive: string;
     judgeCollectArchiveConfirm: string;
     judgeCollectArchived: string;
+    collectTitle: string;
+    cacheTitle: string;
+    saveDirty: string;
     cacheEnable: string;
     cacheTtl: string;
     cacheMax: string;

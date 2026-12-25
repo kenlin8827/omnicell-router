@@ -65,15 +65,26 @@ describe('QuotaPeek — sidebar footer chip', () => {
 
   it('labels the chip as remaining quota and names owner, window and reset', () => {
     renderPeek([
-      pairRow('alpha', [windowWith('weekly', 60, Date.now() + 60_000)], { label: 'Primary key' }),
+      pairRow('alpha', [windowWith('weekly', 12, Date.now() + 60_000)], { label: 'Primary key' }),
       pairRow('beta', [windowWith('weekly', 0, Date.now() + 300_000)], { label: 'Backup key' }),
     ]);
-    const chip = screen.getByRole('button', { name: /Quota — beta · Backup key/ });
-    expect(chip).toHaveProperty('textContent', '0% left');
+    const chip = screen.getByRole('button', { name: /Quota — alpha · Primary key/ });
+    expect(chip).toHaveProperty('textContent', '12% left');
     expect(chip.getAttribute('title')).toContain('Weekly');
-    expect(chip.getAttribute('title')).toContain('0% left');
+    expect(chip.getAttribute('title')).toContain('12% left');
     expect(chip.getAttribute('title')).toContain('resets in');
-    expect(chip.getAttribute('aria-label')).toContain('0% left');
+    expect(chip.getAttribute('aria-label')).toContain('12% left');
+    expect(chip.getAttribute('aria-label')).not.toContain('beta');
+  });
+
+  it('does not let an exhausted pair pin the chip while another pair has quota', () => {
+    renderPeek([
+      pairRow('alpha', [windowWith('weekly', 0, null)], { label: 'Exhausted key' }),
+      pairRow('beta', [windowWith('weekly', 40, null)], { label: 'Usable key' }),
+    ]);
+    const chip = screen.getByRole('button', { name: /Quota — beta · Usable key/ });
+    expect(chip.textContent).toBe('40% left');
+    expect(chip.getAttribute('aria-label')).not.toContain('alpha');
   });
 
   it('keeps the chip independent of the panel status filter', () => {
@@ -95,14 +106,25 @@ describe('QuotaPeek — sidebar footer chip', () => {
     expect(chip.getAttribute('aria-label')).not.toContain('broken');
   });
 
-  it('names an empty cash balance instead of showing a percentage', () => {
+  it('names an empty cash balance when no usable quota remains', () => {
     renderPeek([
       pairRow('cash', [windowWith('balance', 100, null, { used: 10, total: 10 })]),
-      pairRow('credited', [windowWith('weekly', 80, null)]),
+      pairRow('credited', [windowWith('weekly', 0, null)]),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — cash/ });
     expect(chip.textContent).toBe('Balance empty');
     expect(chip.getAttribute('aria-label')).toContain('Balance empty');
+  });
+
+  it('reports a funded cash balance when no percentage window is usable', () => {
+    renderPeek([
+      pairRow('cash', [windowWith('balance', 100, null, { used: 2, total: 12, nameArg: 'USD' })]),
+      pairRow('credited', [windowWith('weekly', 0, null)]),
+    ]);
+    const chip = screen.getByRole('button', { name: /Quota — cash/ });
+    // Never a bare amount: the visible text says what the number is left of.
+    expect(chip.textContent).toBe('10 USD left');
+    expect(chip.getAttribute('aria-label')).toContain('10 USD left');
   });
 
   it('falls back to the panel name without any covered pairs', () => {

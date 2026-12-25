@@ -1,4 +1,5 @@
 import React from 'react';
+import { AlertTriangle, Info } from 'lucide-react';
 import type { SessionRecord } from '../../../../lib/api';
 import type { Translate } from '../../../../lib/reason';
 import { decodeRate, fmtLatency, formatSpeed } from '../../../../lib/format';
@@ -17,11 +18,14 @@ import { compressionTip, droppedToolsTip, fixedPrefixAdvisory, fmtStallRatio, na
  * the 2×2 grid, break the left/right pairing. A number too wide for its half
  * ellipsizes instead (the full value stays in the tooltip).
  */
-export const TokenStatRow: React.FC<{ label: string; value: string; color?: string }> = ({
-  label,
-  value,
-  color,
-}) => (
+export const TokenStatRow: React.FC<{
+  label: string;
+  value: string;
+  color?: string;
+  /** Right-aligned trailing mark (the cell's advisory marker). Zero height cost:
+   *  it rides the row's own line instead of adding a row. */
+  trailing?: React.ReactNode;
+}> = ({ label, value, color, trailing }) => (
   <div
     style={{
       display: 'flex',
@@ -63,150 +67,158 @@ export const TokenStatRow: React.FC<{ label: string; value: string; color?: stri
     >
       {value}
     </span>
+    {trailing !== undefined && <span style={{ marginLeft: 'auto', flexShrink: 0 }}>{trailing}</span>}
   </div>
 );
 
 /**
- * Fixed-prefix overhead row for the tokens cell.
+ * Every advisory this session triggered, as DATA — the single source of truth
+ * for BOTH surfaces that show advisories: the trailing {@link AdvisoryMark}
+ * (count + severity) and the tokens hover card (badge, figure, definition).
  *
- * ADVISORY ONLY, and deliberately a separate row rather than a badge on the hit
- * rate: the gateway relays these bytes unchanged (prompt integrity), so the only
- * honest output is a number plus the CLIENT-side levers — never an action here.
- * Rendered only above {@link PREFIX_ADVISORY_SHARE}, so an ordinary session keeps
- * the 4-row stack the column height was measured against.
+ * The visible cell keeps only the base figures. An advisory is a hover-only
+ * detail, and printing the same list twice is exactly how the two surfaces
+ * drifted apart before (a row here, a chip there, a tooltip in a third place).
  */
-export const FixedPrefixRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
-  const { t } = useI18n();
-  const advisory = fixedPrefixAdvisory(s);
-  if (!advisory) return null;
-  return (
-    <TokenStatRow
-      label={t('sessions.prefixShare')}
-      value={`≈${advisory.pct}%`}
-      color="var(--accent-amber)"
-    />
-  );
-};
+export interface SessionAdvisory {
+  key: string;
+  badge: string;
+  value: string;
+  detail: string;
+  /** A loss or a fail-open skip (amber) vs informational activity (dim). */
+  degraded: boolean;
+}
 
-/**
- * Dropped-cache-marker row.
- *
- * ADR-0053 lets the gate DROP a breakpoint the served wire cannot place, because
- * the wire caches that prefix unprefixed anyway. A drop is the one outcome the
- * client never learns about, so it is counted here — otherwise "my cache markers
- * are being honoured" and "my markers are being silently discarded" read the same
- * on this page. Rendered only when a trace actually dropped one, so a session
- * that never carried a marker keeps the measured cell height.
- */
-export const DroppedCacheRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
-  const { t } = useI18n();
-  if (!s.droppedCacheTurns) return null;
-  return (
-    <TokenStatRow
-      label={t('sessions.cacheDropped')}
-      value={String(s.droppedCacheMarkers)}
-      color="var(--accent-amber)"
-    />
-  );
-};
+export const sessionAdvisories = (s: SessionRecord, t: Translate): SessionAdvisory[] => {
+  const out: SessionAdvisory[] = [];
 
-/**
- * Degraded tool-result attachment row.
- *
- * ADR-0054 §4 lets a text-only tool-result slot (chat-family wires, Gemini)
- * replace a non-text part with a `[<kind> omitted]` placeholder instead of
- * refusing the request. The pair survives but the attachment never reaches the
- * model, so the count is shown here — otherwise a dropped screenshot would look
- * like the model simply ignored it. Rendered only when a trace degraded one.
- */
-export const DegradedToolResultRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
-  const { t } = useI18n();
-  if (!s.degradedToolResultTurns) return null;
-  return (
-    <TokenStatRow
-      label={t('sessions.toolResultDegraded')}
-      value={String(s.degradedToolResultParts)}
-      color="var(--accent-amber)"
-    />
-  );
-};
+  // Fixed-prefix overhead (instructions + tool defs), from the traces' byte
+  // measurement. ADVISORY ONLY: the gateway relays these bytes unchanged
+  // (prompt integrity), so the only honest output is the number plus the
+  // CLIENT-side levers — never an action here.
+  const prefix = fixedPrefixAdvisory(s);
+  if (prefix) {
+    out.push({
+      key: 'prefix',
+      badge: t('sessions.prefixShare'),
+      value: `≈${prefix.pct}%`,
+      detail: t('sessions.prefixShareTip', { pct: prefix.pct, kb: prefix.kb }),
+      degraded: true,
+    });
+  }
 
-/**
- * Dropped tool-definition row.
- *
- * Portable-Chat wires cannot carry builtin/hosted or custom tool definitions,
- * so the boundary drops them while keeping function tools (ADR-0033 amendment).
- * The turn still succeeds, which makes the loss invisible without this row;
- * the tooltip names every dropped definition.
- */
-export const DroppedToolsRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
-  const { t } = useI18n();
-  if (!s.droppedToolTurns) return null;
-  return (
-    <TokenStatRow
-      label={t('sessions.droppedTools')}
-      value={String(s.droppedToolDefs)}
-      color="var(--accent-amber)"
-    />
-  );
-};
+  // ADR-0053: the gate DROPS a breakpoint the served wire cannot place (it
+  // caches that prefix on its own anyway) or a request-level cache key on a
+  // wire with no key-addressed cache. A drop is the one outcome the client
+  // never learns about.
+  if (s.droppedCacheTurns > 0) {
+    out.push({
+      key: 'dropped-cache',
+      badge: t('sessions.cacheDropped'),
+      value: String(s.droppedCacheMarkers),
+      detail: t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns }),
+      degraded: true,
+    });
+  }
 
-/**
- * Stripped-signature row.
- *
- * The chat surface strips signed reasoning / tool-call metadata on the output
- * direction because a chat client can never replay opaque signatures
- * (ADR-0033 amendment). The answer and tool arguments survive, which makes
- * the loss invisible without this row; the tooltip explains the per-request
- * count and the `X-OCR-Stripped-Signatures` header.
- */
-export const StrippedSignatureRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
-  const { t } = useI18n();
-  if (!s.strippedSignatureTurns) return null;
-  return (
-    <TokenStatRow
-      label={t('sessions.signatureStripped')}
-      value={String(s.strippedSignatures)}
-      color="var(--accent-amber)"
-    />
-  );
-};
+  // ADR-0054 §4: a text-only tool-result slot replaces a non-text part with a
+  // `[<kind> omitted]` placeholder instead of refusing the request.
+  if (s.degradedToolResultTurns > 0) {
+    out.push({
+      key: 'degraded-tool-result',
+      badge: t('sessions.toolResultDegraded'),
+      value: String(s.degradedToolResultParts),
+      detail: t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns }),
+      degraded: true,
+    });
+  }
 
-/**
- * Protocol-native chain snapshot row (ADR-0062). Cross-protocol traffic keeps
- * opaque upstream state in a scoped snapshot; the count here is how many
- * requests touched it, and the tooltip carries the outcome/reason breakdown
- * without exposing any opaque payload or credential material.
- */
-export const NativeChainRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
-  const { t } = useI18n();
+  // ADR-0033 amendment: portable-Chat wires cannot carry builtin/hosted or
+  // custom tool definitions, so the boundary drops them and keeps function tools.
+  if (s.droppedToolTurns > 0) {
+    out.push({
+      key: 'dropped-tools',
+      badge: t('sessions.droppedTools'),
+      value: String(s.droppedToolDefs),
+      detail: droppedToolsTip(s, t),
+      degraded: true,
+    });
+  }
+
+  // ADR-0033 amendment: the chat surface strips signed reasoning / tool-call
+  // metadata on the output direction — a chat client can never replay it.
+  if (s.strippedSignatureTurns > 0) {
+    out.push({
+      key: 'stripped-signatures',
+      badge: t('sessions.signatureStripped'),
+      value: String(s.strippedSignatures),
+      detail: t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns }),
+      degraded: true,
+    });
+  }
+
+  // ADR-0062: cross-protocol traffic keeps opaque upstream state in a scoped
+  // snapshot. Healthy activity is informational; a rebase, a failure or a
+  // dropped native item is a loss.
   const nc = s.nativeChain;
-  if (!nc || nc.requests <= 0) return null;
-  const degraded = nc.failed > 0 || nc.rebased > 0 || nc.droppedNativeItems > 0;
-  return (
-    <TokenStatRow
-      label={t('sessions.nativeChain')}
-      value={String(nc.requests)}
-      color={degraded ? 'var(--accent-amber)' : undefined}
-    />
-  );
+  if (nc && nc.requests > 0) {
+    out.push({
+      key: 'native-chain',
+      badge: t('sessions.nativeChain'),
+      value: String(nc.requests),
+      detail: nativeChainTip(s, t),
+      degraded: nc.failed > 0 || nc.rebased > 0 || nc.droppedNativeItems > 0,
+    });
+  }
+
+  // Gateway compression stages (RTK, headroom, caveman). A fail-open headroom
+  // skip is the one outcome that must not hide behind a successful response.
+  const compression = s.compression;
+  if (compression && compression.turns > 0) {
+    out.push({
+      key: 'compression',
+      badge: t('sessions.compression'),
+      value: String(compression.turns),
+      detail: compressionTip(s, t),
+      degraded: compression.skippedTurns > 0,
+    });
+  }
+
+  return out;
 };
 
 /**
- * Compression-stage row: counts requests that ran any gateway compression
- * stage (RTK, headroom, caveman). Amber when a headroom stage failed open so
- * a skip reason is never hidden behind a successful response.
+ * Trailing advisory mark: ONE compact marker instead of a row per advisory.
+ *
+ * The number is how many advisories this session triggered; amber when any of
+ * them reports a loss or a fail-open skip, dim when they are informational
+ * only. It carries no definition of its own — it sits INSIDE the tokens
+ * cell/tile trigger, so hovering it opens the same hover card that lists every
+ * advisory in full (a second card on the mark would stack two bubbles).
  */
-export const CompressionRow: React.FC<{ s: SessionRecord }> = ({ s }) => {
+export const AdvisoryMark: React.FC<{ s: SessionRecord }> = ({ s }) => {
   const { t } = useI18n();
-  const c = s.compression;
-  if (!c || c.turns <= 0) return null;
+  const list = sessionAdvisories(s, t);
+  if (list.length === 0) return null;
+  const degraded = list.some((advisory) => advisory.degraded);
+  const Icon = degraded ? AlertTriangle : Info;
   return (
-    <TokenStatRow
-      label={t('sessions.compression')}
-      value={String(c.turns)}
-      color={c.skippedTurns > 0 ? 'var(--accent-amber)' : undefined}
-    />
+    <span
+      aria-label={t('sessions.advisoryMark', { count: list.length })}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 3,
+        flexShrink: 0,
+        fontFamily: FONT_MONO,
+        fontSize: 'var(--text-2xs)',
+        lineHeight: 'var(--leading-snug)',
+        color: degraded ? 'var(--accent-amber)' : 'var(--text-dim)',
+      }}
+    >
+      <Icon size={11} aria-hidden="true" />
+      {list.length}
+    </span>
   );
 };
 
@@ -453,123 +465,67 @@ export const speedTip = (s: SessionRecord, t: Translate): React.ReactNode | unde
  * Hover-card body for the card view's tokens tile and the list view's tokens
  * cell — ONE body for both views. The visible stack keeps compact figures; the
  * card carries the exact counts (locale-grouped), the hit rate with its
- * decimal, and the full text of every advisory row that the session triggered.
+ * decimal, and every advisory the session triggered with its full definition
+ * (the visible surfaces show only the {@link AdvisoryMark} count).
+ *
+ * Advisories are listed even when the session carries no tokens at all: the
+ * trailing mark is visible in that case, so its explanation must be too.
  */
 export const tokensTip = (s: SessionRecord, t: Translate): React.ReactNode | undefined => {
-  if (s.inputTokens === 0 && s.cachedTokens === 0 && s.outputTokens === 0) return undefined;
-  const sections: React.ReactNode[] = [
-    <TipMetric
-      key="total"
-      badge={t('sessions.thTokensTotal')}
-      value={(s.inputTokens + s.outputTokens).toLocaleString()}
-      detail={t('sessions.tokensTotalTip')}
-    />,
-  ];
+  const advisories = sessionAdvisories(s, t);
+  const hasTokens = s.inputTokens > 0 || s.cachedTokens > 0 || s.outputTokens > 0;
+  if (!hasTokens && advisories.length === 0) return undefined;
+  const sections: React.ReactNode[] = [];
 
-  const base: React.ReactNode[] = [
-    <TipMetric key="in" badge={t('sessions.tokenIn')} value={s.inputTokens.toLocaleString()} />,
-    <TipMetric
-      key="cached"
-      badge={t('sessions.tokenCached')}
-      value={s.cachedTokens.toLocaleString()}
-      valueColor={s.cachedTokens > 0 ? 'var(--accent-emerald)' : undefined}
-    />,
-    <TipMetric key="out" badge={t('sessions.tokenOut')} value={s.outputTokens.toLocaleString()} />,
-  ];
-  if (s.inputTokens > 0) {
-    base.push(
+  if (hasTokens) {
+    sections.push(
       <TipMetric
-        key="hit"
-        badge={t('sessions.tokenHit')}
-        value={`${((s.cachedTokens / s.inputTokens) * 100).toFixed(1)}%`}
+        key="total"
+        badge={t('sessions.thTokensTotal')}
+        value={(s.inputTokens + s.outputTokens).toLocaleString()}
+        detail={t('sessions.tokensTotalTip')}
       />,
     );
-  }
-  sections.push(
-    <div key="base" style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 14 }}>
-      {base}
-    </div>,
-  );
 
-  const advisory = fixedPrefixAdvisory(s);
-  if (advisory) {
-    sections.push(
+    const base: React.ReactNode[] = [
+      <TipMetric key="in" badge={t('sessions.tokenIn')} value={s.inputTokens.toLocaleString()} />,
       <TipMetric
-        key="prefix"
-        badge={t('sessions.prefixShare')}
-        value={`≈${advisory.pct}%`}
-        valueColor="var(--accent-amber)"
-        detail={t('sessions.prefixShareTip', { pct: advisory.pct, kb: advisory.kb })}
+        key="cached"
+        badge={t('sessions.tokenCached')}
+        value={s.cachedTokens.toLocaleString()}
+        valueColor={s.cachedTokens > 0 ? 'var(--accent-emerald)' : undefined}
       />,
+      <TipMetric key="out" badge={t('sessions.tokenOut')} value={s.outputTokens.toLocaleString()} />,
+    ];
+    if (s.inputTokens > 0) {
+      base.push(
+        <TipMetric
+          key="hit"
+          badge={t('sessions.tokenHit')}
+          value={`${((s.cachedTokens / s.inputTokens) * 100).toFixed(1)}%`}
+        />,
+      );
+    }
+    sections.push(
+      <div key="base" style={{ display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', gap: 14 }}>
+        {base}
+      </div>,
     );
   }
-  if (s.droppedCacheTurns > 0) {
+
+  if (advisories.length > 0) {
     sections.push(
-      <TipMetric
-        key="dropped-cache"
-        badge={t('sessions.cacheDropped')}
-        value={String(s.droppedCacheMarkers)}
-        valueColor="var(--accent-amber)"
-        detail={t('sessions.cacheDroppedTip', { count: s.droppedCacheTurns })}
-      />,
-    );
-  }
-  if (s.degradedToolResultTurns > 0) {
-    sections.push(
-      <TipMetric
-        key="degraded-tool-result"
-        badge={t('sessions.toolResultDegraded')}
-        value={String(s.degradedToolResultParts)}
-        valueColor="var(--accent-amber)"
-        detail={t('sessions.toolResultDegradedTip', { count: s.degradedToolResultTurns })}
-      />,
-    );
-  }
-  if (s.droppedToolTurns > 0) {
-    sections.push(
-      <TipMetric
-        key="dropped-tools"
-        badge={t('sessions.droppedTools')}
-        value={String(s.droppedToolDefs)}
-        valueColor="var(--accent-amber)"
-        detail={droppedToolsTip(s, t)}
-      />,
-    );
-  }
-  if (s.strippedSignatureTurns > 0) {
-    sections.push(
-      <TipMetric
-        key="stripped-signatures"
-        badge={t('sessions.signatureStripped')}
-        value={String(s.strippedSignatures)}
-        valueColor="var(--accent-amber)"
-        detail={t('sessions.signatureStrippedTip', { count: s.strippedSignatureTurns })}
-      />,
-    );
-  }
-  const nc = s.nativeChain;
-  if (nc && nc.requests > 0) {
-    const degraded = nc.failed > 0 || nc.rebased > 0 || nc.droppedNativeItems > 0;
-    sections.push(
-      <TipMetric
-        key="native-chain"
-        badge={t('sessions.nativeChain')}
-        value={String(nc.requests)}
-        valueColor={degraded ? 'var(--accent-amber)' : undefined}
-        detail={nativeChainTip(s, t)}
-      />,
-    );
-  }
-  const compression = s.compression;
-  if (compression && compression.turns > 0) {
-    sections.push(
-      <TipMetric
-        key="compression"
-        badge={t('sessions.compression')}
-        value={String(compression.turns)}
-        valueColor={compression.skippedTurns > 0 ? 'var(--accent-amber)' : undefined}
-        detail={compressionTip(s, t)}
-      />,
+      <div key="advisories" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {advisories.map((advisory) => (
+          <TipMetric
+            key={advisory.key}
+            badge={advisory.badge}
+            value={advisory.value}
+            valueColor={advisory.degraded ? 'var(--accent-amber)' : undefined}
+            detail={advisory.detail}
+          />
+        ))}
+      </div>,
     );
   }
 

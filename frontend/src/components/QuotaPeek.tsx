@@ -35,11 +35,14 @@ import { FONT_MONO } from '../lib/fonts';
  * request serve this peek and the /quota page — re-read every 60 s and whenever
  * the panel opens; the header's refresh button runs the same synchronous manual
  * refresh as the quota page (shared lib/useQuotaRefresh), so a stale number
- * never forces a navigation. The chip reports the tightest remaining window
- * across ALL covered, trustworthy pairs (rose <10%, amber <25%) — never the
- * panel's filtered slice — and names an empty cash balance instead of a
- * percentage; its text says "remaining" explicitly and its title/aria-label
- * name the provider, window and reset so the meaning is never colour-only.
+ * never forces a navigation. The chip reports the tightest USABLE remaining
+ * window across ALL covered, trustworthy pairs (rose <10%, amber <25%) — never
+ * the panel's filtered slice — ranking exhausted pairs last so one drained pair
+ * cannot pin the chip while quota is still available elsewhere; it only falls
+ * back to an exhausted state (balance empty, then 0%) when nothing usable
+ * remains. A funded cash balance can lead when no percentage window is usable.
+ * Its text says "remaining" explicitly and its title/aria-label name the
+ * provider, window and reset so the meaning is never colour-only.
  */
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO };
@@ -128,11 +131,11 @@ export const QuotaPeek: React.FC = () => {
     [data, peekFilter]
   );
 
-  // Global scarcity alert for the chip, computed over EVERY covered,
+  // Global availability alert for the chip, computed over EVERY covered,
   // trustworthy pair — never from `rows`, which the panel's status segment
   // filters (the footer chip must not move when the reader flips the panel
-  // filter). The remaining percentage is labelled on the chip; an empty cash
-  // balance is its own state (quotaRank.quotaAlert).
+  // filter). Usable quota (percentage > 0 or funded cash balance) leads;
+  // exhausted pairs rank last (quotaRank.quotaAlert).
   const alert = useMemo(() => quotaAlert(data?.pairs ?? []), [data]);
 
   const winLabel = (w: QuotaWindow): string => {
@@ -153,17 +156,27 @@ export const QuotaPeek: React.FC = () => {
     });
 
   const alertWindow = alert?.kind === 'window' ? alert.window : null;
+  /** A funded balance NEVER renders as a bare amount: the visible text always
+   *  says what the number is left of (the module contract above). */
+  const balanceText = (w: QuotaWindow, remaining: number): string => {
+    const amount = remaining.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    return t('nav.quotaPeekBalanceLeft', { amount: w.nameArg ? `${amount} ${w.nameArg}` : amount });
+  };
   const lamp =
     alert === null
       ? 'var(--text-dim)'
       : alert.kind === 'balance'
-        ? 'var(--accent-rose)'
+        ? alert.remaining <= 0
+          ? 'var(--accent-rose)'
+          : 'var(--accent)'
         : pctColor(alertWindow!.remainingPct);
   const chipText =
     alert === null
       ? t('nav.quotaPeekTitle')
       : alert.kind === 'balance'
-        ? t('nav.quotaPeekBalanceEmpty')
+        ? alert.remaining <= 0
+          ? t('nav.quotaPeekBalanceEmpty')
+          : balanceText(alert.window, alert.remaining)
         : t('quotaPage.windowPctLeft', { pct: Math.round(alertWindow!.remainingPct) });
   // Whole-chip summary: what is tight, whose, and when it resets — the visible
   // text carries "remaining"; this rides title + aria-label so the meaning is
@@ -172,7 +185,9 @@ export const QuotaPeek: React.FC = () => {
     if (alert === null) return t('nav.quotaPeekTitle');
     const owner = `${alert.row.providerId} · ${pairNameOf(alert.row)}`;
     if (alert.kind === 'balance') {
-      return `${owner} · ${winLabel(alert.window)} · ${t('nav.quotaPeekBalanceEmpty')}`;
+      const state =
+        alert.remaining <= 0 ? t('nav.quotaPeekBalanceEmpty') : balanceText(alert.window, alert.remaining);
+      return `${owner} · ${winLabel(alert.window)} · ${state}`;
     }
     const parts = [
       owner,
@@ -211,11 +226,11 @@ export const QuotaPeek: React.FC = () => {
         }}
       >
         <Wallet size={13} color={lamp} style={{ flexShrink: 0 }} />
-        {/* Text readout: tightest remaining window across all trustworthy pairs,
-            an empty cash balance, or the panel name while data is absent
-            (loading, gateway down, or no pairs). The wording names the plane
-            (remaining 0% / balance empty) — never a bare percentage that could read as
-            usage. */}
+        {/* Text readout: tightest usable remaining window across all
+            trustworthy pairs, a funded cash balance, an exhausted fallback
+            (balance empty / remaining 0%), or the panel name while data is
+            absent (loading, gateway down, or no pairs). The wording names the
+            plane — never a bare percentage that could read as usage. */}
         <span style={{ ...MONO, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: lamp, whiteSpace: 'nowrap' }}>
           {chipText}
         </span>

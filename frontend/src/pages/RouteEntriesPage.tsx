@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Waypoints as RouteIcon, RefreshCw, Search, Trash2, Copy, X, Eraser } from 'lucide-react';
-import { api, type RouteEntryRow } from '../lib/api';
+import { api, type CriteriaProfile, type RouteEntryRow, type WorkProfile } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -12,10 +12,13 @@ import { copyToClipboard } from '../lib/clipboard';
 import { EFFORT_LADDER } from '../lib/effort';
 /**
  * Route-entry experience table (ADR-0011) — every prompt the gateway has
- * learned to route. Human edits land as immutable `human` rows (confidence
- * 1.0, immune to automatic rewrite); delete removes the row entirely. The
- * tier/effort editors commit on change; snippets (when captured) are the
- * human-readable aid next to the 16-hex prompt hash.
+ * learned to route. A learned row belongs to the criteria variant that earned
+ * it (ADR-0001 §4a): it is served only while a request resolves to that
+ * variant, so switching the work mode stops serving judgments made under
+ * another ladder. Human edits land as immutable `human` rows (confidence 1.0,
+ * immune to automatic rewrite, applicable to EVERY variant); delete removes
+ * the row. The tier/effort editors commit on change; snippets (when captured)
+ * are the human-readable aid next to the 16-hex prompt hash.
  */
 
 const TIERS = ['lite', 'plus', 'pro', 'ultra'];
@@ -39,6 +42,10 @@ export const RouteEntriesPage: React.FC = () => {
   const [rows, setRows] = useState<RouteEntryRow[]>([]);
   const [total, setTotal] = useState(0);
   const [gate, setGate] = useState<{ enabled?: boolean; snippetEnabled?: boolean } | null>(null);
+  /** The CONFIGURED `routing.auto.workProfile` — each request resolves its
+   *  criteria variant from it (auto resolves per request), so this is context
+   *  for the rows, not a label on them. */
+  const [workProfile, setWorkProfile] = useState<WorkProfile | null>(null);
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<SortKey>('updatedAt');
   const [page, setPage] = useState(1); // 1-based (shared Pagination contract)
@@ -61,6 +68,7 @@ export const RouteEntriesPage: React.FC = () => {
       setRows(res.rows);
       setTotal(res.total);
       setGate(res.gate);
+      setWorkProfile(res.workProfile ?? null);
     } catch (err: any) {
       toast.error(t('routeEntries.loadFailed') + ' ' + err.message);
     } finally {
@@ -75,7 +83,7 @@ export const RouteEntriesPage: React.FC = () => {
 
   const handleTier = async (row: RouteEntryRow, tier: string) => {
     try {
-      await api.updateRouteEntry(row.promptHash, { tier, effort: row.effort ?? null });
+      await api.updateRouteEntry(row.promptHash, { tier, effort: row.effort ?? null }, row.criteriaProfile);
       toast.success(t('routeEntries.savedOk'));
       load();
     } catch (err: any) {
@@ -85,7 +93,7 @@ export const RouteEntriesPage: React.FC = () => {
 
   const handleEffort = async (row: RouteEntryRow, effort: string | null) => {
     try {
-      await api.updateRouteEntry(row.promptHash, { tier: row.tier, effort });
+      await api.updateRouteEntry(row.promptHash, { tier: row.tier, effort }, row.criteriaProfile);
       toast.success(t('routeEntries.savedOk'));
       load();
     } catch (err: any) {
@@ -95,12 +103,20 @@ export const RouteEntriesPage: React.FC = () => {
 
   const handleDelete = async (row: RouteEntryRow) => {
     try {
-      await api.deleteRouteEntry(row.promptHash);
+      await api.deleteRouteEntry(row.promptHash, row.criteriaProfile);
       toast.success(t('routeEntries.deleteOk'));
-      // Optimistic removal; the pager self-heals when the total shrinks below
-      // the current page (Pagination fires onChange(lastPage) on its own).
-      setRows((r) => r.filter((x) => x.promptHash !== row.promptHash));
-      setTotal((n) => Math.max(0, n - 1));
+      // Optimistic removal: a learned row is scoped to (promptHash, criteriaProfile)
+      // while a human row clears every variant for that prompt.
+      setRows((prev) => {
+        const matchesDeleted = (x: RouteEntryRow) =>
+          row.criteriaProfile !== undefined
+            ? x.promptHash === row.promptHash && x.criteriaProfile === row.criteriaProfile
+            : x.promptHash === row.promptHash;
+        const next = prev.filter((x) => !matchesDeleted(x));
+        const removed = prev.length - next.length;
+        setTotal((n) => Math.max(0, n - Math.max(1, removed)));
+        return next;
+      });
     } catch (err: any) {
       toast.error(t('routeEntries.deleteFailed') + ' ' + err.message);
     }
@@ -151,6 +167,19 @@ export const RouteEntriesPage: React.FC = () => {
                     ? t('routeEntries.glossEffortMax')
                     : '';
     return gloss ? `${v} · ${gloss}` : v;
+  };
+  // Two vocabularies, two facts, on purpose: the CONFIGURED profile (what this
+  // install resolves NEW prompts with — `auto` is not a variant) and the
+  // RESOLVED variant a row was LEARNED under (never `auto`).
+  const workProfileLabel: Record<WorkProfile, string> = {
+    auto: t('auto.workProfileAuto'),
+    coding: t('auto.workProfileCoding'),
+    general: t('auto.workProfileGeneral'),
+  };
+  const criteriaProfileLabel: Record<CriteriaProfile, string> = {
+    balanced: t('decision.criteriaProfileBalanced'),
+    coding: t('decision.criteriaProfileCoding'),
+    general: t('decision.criteriaProfileGeneral'),
   };
   const handleClearAll = async () => {
     const ok = await confirmDialog({
@@ -243,6 +272,11 @@ export const RouteEntriesPage: React.FC = () => {
           {t('routeEntries.directiveNote')}
         </div>
       )}
+      {workProfile && (
+        <div style={{ background: 'var(--bg-elev)', border: '1px solid var(--divider)', borderRadius: 8, padding: '10px 14px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', marginBottom: 12 }}>
+          {t('routeEntries.workProfileNote', { profile: workProfileLabel[workProfile] })}
+        </div>
+      )}
 
       {/* Full-height column: this wrapper is the only scroll region — the
           pager below stays pinned to the bottom of the page (Sessions
@@ -275,7 +309,7 @@ export const RouteEntriesPage: React.FC = () => {
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.promptHash}>
+              <tr key={`${row.promptHash}#${row.criteriaProfile ?? 'human'}`}>
                 <td style={{ ...tdStyle, maxWidth: 420 }}>
                   <div style={{ ...MONO, color: 'var(--text-dim)', marginBottom: 2 }}>{row.promptHash}</div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -322,6 +356,16 @@ export const RouteEntriesPage: React.FC = () => {
                       {t(`routeEntries.source_${row.source}`)}
                     </span>
                     <span style={{ ...MONO, color: 'var(--text-dim)' }}>{Math.round((row.confidence ?? 0) * 100)}%</span>
+                  </div>
+                  <div
+                    style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', marginTop: 3, whiteSpace: 'nowrap' }}
+                    title={t('routeEntries.criteriaScopeHint')}
+                  >
+                    {row.criteriaProfile
+                      ? t('routeEntries.criteriaScopedTo', { variant: criteriaProfileLabel[row.criteriaProfile] })
+                      : row.source === 'human'
+                        ? t('routeEntries.criteriaHumanScope')
+                        : null}
                   </div>
                 </td>
                 <td style={{ ...tdStyle, ...MONO }}>{row.hitCount}</td>

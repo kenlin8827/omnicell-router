@@ -2021,11 +2021,12 @@ export interface SessionRecord {
   fixedPrefixTurns: number;
   fixedPrefixInputTokens: number;
   /**
-   * Cache breakpoints the CLIENT sent that the served wire cannot place, summed
-   * over the traces that dropped at least one, plus how many of them there were.
-   * ADR-0053: an unplaceable marker is DROPPED (never a 400) because the
-   * carrier caches that prefix on its own — so this pair is the operator's only
-   * evidence that a marker went nowhere. `0`/`0` means no request dropped any.
+   * Cache controls (breakpoints or a request-level key) the CLIENT sent that the
+   * served wire cannot use, summed over the traces that dropped at least one, plus
+   * how many requests dropped one. ADR-0053: a control is DROPPED (never a 400)
+   * when the carrier caches that prefix on its own or has no key-addressed cache —
+   * so this pair is the operator's only evidence that a control went nowhere.
+   * `0`/`0` means no request dropped any.
    */
   droppedCacheMarkers: number;
   droppedCacheTurns: number;
@@ -2370,6 +2371,12 @@ export interface RouteEntryRow {
   sessionCount: number;
   createdAt: number;
   updatedAt: number;
+  /**
+   * The criteria variant a LEARNED row belongs to — its identity: the row is
+   * served only while a request resolves to this variant (ADR-0001 §4a).
+   * Absent on a human row, which answers every variant.
+   */
+  criteriaProfile?: CriteriaProfile;
 }
 
 export interface RouteEntriesGateState {
@@ -2385,6 +2392,11 @@ export interface RouteEntriesListResponse {
   offset: number;
   limit: number;
   gate: RouteEntriesGateState;
+  /** The CONFIGURED `routing.auto.workProfile` — each request resolves its
+   *  criteria variant from it (`auto` resolves per request). Optional because a
+   *  console can be served by an older gateway that does not send it; the page
+   *  already guards on its presence. */
+  workProfile?: WorkProfile;
 }
 
 /* ─── Environments ("book-sets" — admin API client) ────────────── */
@@ -5094,6 +5106,39 @@ export interface LocalPlanResponse {
   };
 }
 
+/* ─── Routing-judge criteria (ADR-0001 §4a, admin API client) ────────────── */
+
+/**
+ * `routing.auto.workProfile` — WHICH criteria variant the routing judge reads.
+ * It selects criteria TEXT only: it never moves the default tier, the adoption
+ * floor, `allowedTiers`, `forceTier`, the `routing.mode` pin, a combo, a route
+ * entry or the cost ceiling. Mirrors backend `WORK_PROFILES`
+ * (`backend/src/types/router.ts`); update both in the same commit.
+ */
+export const WORK_PROFILES = ['auto', 'coding', 'general'] as const;
+export type WorkProfile = (typeof WORK_PROFILES)[number];
+
+/**
+ * The RESOLVED variant the judge actually reads — `auto` never reaches it
+ * (`router/work-profile.ts` resolves it per request). `balanced` is the neutral
+ * ladder an unclassifiable request gets. Mirrors backend `CRITERIA_PROFILES`.
+ */
+export const CRITERIA_PROFILES = ['balanced', 'coding', 'general'] as const;
+export type CriteriaProfile = (typeof CRITERIA_PROFILES)[number];
+
+/**
+ * The whole criteria surface the gateway would send, every variant included
+ * (`GET /api/admin/decider/criteria`). Mirrors backend `JudgeCriteriaSnapshot`
+ * 1:1 by contract name — the console renders the ladder the judge reads instead
+ * of carrying its own copy of it.
+ */
+export interface JudgeCriteriaSnapshot {
+  tierInstructions: string;
+  tierCriteria: Record<CriteriaProfile, Record<TierName, string>>;
+  effortInstructions: string;
+  effortCriteria: Record<ReasoningEffort, string>;
+}
+
 export const api = {
   async getStatus(): Promise<GatewayStatusResponse> {
     const res = await fetch('/api/admin/status');
@@ -5421,8 +5466,16 @@ export const api = {
     return res.json();
   },
 
-  async updateRouteEntry(hash: string, body: { tier: string; effort?: string | null }): Promise<void> {
-    const res = await fetch(`/api/admin/route-entries/${encodeURIComponent(hash)}`, {
+  /** `profile` addresses one learned row by the variant it was learned under;
+   *  omitted → the prompt's human row (else its learned row). A human edit
+   *  replaces every learned row of the prompt. */
+  async updateRouteEntry(
+    hash: string,
+    body: { tier: string; effort?: string | null },
+    profile?: CriteriaProfile
+  ): Promise<void> {
+    const qs = profile ? `?profile=${encodeURIComponent(profile)}` : '';
+    const res = await fetch(`/api/admin/route-entries/${encodeURIComponent(hash)}${qs}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -5433,8 +5486,11 @@ export const api = {
     }
   },
 
-  async deleteRouteEntry(hash: string): Promise<void> {
-    const res = await fetch(`/api/admin/route-entries/${encodeURIComponent(hash)}`, { method: 'DELETE' });
+  /** `profile` deletes that variant's learned row; omitted → the prompt's
+   *  human row and any learned rows of the prompt. */
+  async deleteRouteEntry(hash: string, profile?: CriteriaProfile): Promise<void> {
+    const qs = profile ? `?profile=${encodeURIComponent(profile)}` : '';
+    const res = await fetch(`/api/admin/route-entries/${encodeURIComponent(hash)}${qs}`, { method: 'DELETE' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
   },
 
@@ -5457,6 +5513,20 @@ export const api = {
     if (!res.ok) return null;
     const json = await res.json();
     return json?.outcome ?? null;
+  },
+
+  /** The routing judge's criteria — the ONE source of the text the judge reads
+   *  (ADR-0001 §4a). `workProfile` is the CONFIGURED value, so the decision
+   *  playground can preview the variant this install resolves to (`auto`
+   *  previews the neutral `balanced` ladder). */
+  async getDeciderCriteria(): Promise<{
+    criteria: JudgeCriteriaSnapshot;
+    workProfile: WorkProfile;
+  }> {
+    const res = await fetch('/api/admin/decider/criteria');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    return { criteria: json?.criteria, workProfile: json?.workProfile };
   },
 
   /** Judge decision-sample sink: bytes against its ceiling + pause state. */
@@ -6087,7 +6157,7 @@ export const api = {
 
   /** OpenCode agent inventory (built-ins + agent/*.md + global config node). */
   async listOpencodeAgents(): Promise<OpenCodeAgentView[]> {
-    const res = await fetch('/api/admin/opencode/agents');
+    const res = await fetch('/api/admin/client/opencode/agents');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
     return json.agents || [];
@@ -9969,7 +10039,7 @@ export interface TestProviderResult {
   provider?: string;
 }
 
-/** One protocol's answer from `POST /api/admin/opencode/protocol-detect`. Mirrors backend
+/** One protocol's answer from `POST /api/admin/protocol-detect`. Mirrors backend
  *  `opencode/probe.ts`: the probe asks each protocol's OWN dial endpoint
  *  (`/chat/completions`, `/responses`, `/v1/messages`, `/models/{m}:generateContent`,
  *  `/systemone`) with an unexecutable body, so a refusal still identifies the host.
@@ -10616,7 +10686,7 @@ function ocJson<T>(res: Response): Promise<T> {
 
 /** Per-credential write path (rename / disconnect share it). */
 function credentialPath(providerId: string, credentialId: string): string {
-  return `/api/admin/opencode/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credentialId)}`;
+  return `/api/admin/providers/${encodeURIComponent(providerId)}/credentials/${encodeURIComponent(credentialId)}`;
 }
 
 /** Provider-level operator takedown response (disable/enable routes). */
@@ -10634,7 +10704,7 @@ export const opencodeApi = {
     configPath: string;
     providers: OpenCodeProviderView[];
   }> {
-    return ocJson(await fetch(`/api/admin/opencode/providers?lang=${encodeURIComponent(api.commentLang())}`));
+    return ocJson(await fetch(`/api/admin/providers?lang=${encodeURIComponent(api.commentLang())}`));
   },
 
   /**
@@ -10644,7 +10714,7 @@ export const opencodeApi = {
    */
   async disableProvider(providerId: string, reason?: string): Promise<ProviderTakedownResponse> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/disable`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(providerId)}/disable`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(reason ? { reason } : {}),
@@ -10656,7 +10726,7 @@ export const opencodeApi = {
    *  (backend, `providerReEnabled`); an idempotent reconnect never does. */
   async enableProvider(providerId: string): Promise<ProviderTakedownResponse> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/enable`, { method: 'POST' })
+      await fetch(`/api/admin/providers/${encodeURIComponent(providerId)}/enable`, { method: 'POST' })
     );
   },
 
@@ -10664,7 +10734,7 @@ export const opencodeApi = {
   async getProtocolVocabulary(): Promise<ProtocolVocabularyEntry[]> {
     if (protocolVocabularyCache) return protocolVocabularyCache;
     const res = await ocJson<{ status: string; entries: ProtocolVocabularyEntry[] }>(
-      await fetch('/api/admin/opencode/protocol-vocabulary')
+      await fetch('/api/admin/protocol-vocabulary')
     );
     protocolVocabularyCache = res.entries;
     return res.entries;
@@ -10716,7 +10786,7 @@ export const opencodeApi = {
    */
   async reorderProviderCredentials(providerId: string, ids: string[]): Promise<CredentialWriteResponse> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/credentials/reorder`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(providerId)}/credentials/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids }),
@@ -11249,7 +11319,7 @@ export const opencodeApi = {
     // Plugin preset name lookup uses the UI Lang short code — the backend maps
     // it to the manifest's BCP-47 locale keys (host.ts LANG_TO_BCP47 mirror).
     const lang = (typeof localStorage !== 'undefined' && localStorage.getItem('ocr_lang')) || 'zh';
-    return ocJson(await fetch(`/api/admin/opencode/catalog?lang=${encodeURIComponent(lang)}${refresh ? '&refresh=1' : ''}`));
+    return ocJson(await fetch(`/api/admin/catalog/providers?lang=${encodeURIComponent(lang)}${refresh ? '&refresh=1' : ''}`));
   },
 
   async catalogSources(): Promise<{
@@ -11369,12 +11439,12 @@ export const opencodeApi = {
     if (params?.maintained) qs.set('maintained', '1');
     if (params?.type) qs.set('type', params.type);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return ocJson(await fetch(`/api/admin/opencode/models${suffix}`));
+    return ocJson(await fetch(`/api/admin/models${suffix}`));
   },
 
   async createProvider(payload: ProviderDefPayload): Promise<{ status: string; success: boolean }> {
     return ocJson(
-      await fetch('/api/admin/opencode/providers', {
+      await fetch('/api/admin/providers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -11384,7 +11454,7 @@ export const opencodeApi = {
 
   async updateProvider(id: string, payload: Partial<ProviderDefPayload>): Promise<{ status: string; success: boolean }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -11399,7 +11469,7 @@ export const opencodeApi = {
    *  never re-fetched), so recognition of an upload path is a PREFIX
    *  match through `isProviderLogoPath`, never string equality. */
   providerLogoUrl(id: string): string {
-    return `/api/admin/opencode/providers/${encodeURIComponent(id)}/logo`;
+    return `/api/admin/providers/${encodeURIComponent(id)}/logo`;
   },
 
   /** True when `v` is (a versioned form of) `id`'s upload URL. */
@@ -11450,7 +11520,7 @@ export const opencodeApi = {
     fillWarning?: string;
   }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/connect-local`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/connect-local`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
@@ -11461,7 +11531,7 @@ export const opencodeApi = {
   /** Is the plugin's own login usable here? Cheap stat, asked before the door. */
   async localLoginStatus(id: string): Promise<{ supported: boolean; available?: boolean; command?: string }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/local-login`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/local-login`, {
         headers: { Accept: 'application/json' },
       })
     );
@@ -11489,7 +11559,7 @@ export const opencodeApi = {
     message?: string;
   }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/connect`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/connect`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ apiKey, baseURL }),
@@ -11500,7 +11570,7 @@ export const opencodeApi = {
   /** Begin a plugin web-login session; returns the vendor authorize URL for
    *  the browser (device flow — plugin-owned protocol). */
   async webLoginStart(providerId: string): Promise<{ authUrl: string }> {
-    const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/start`, {
+    const res = await fetch(`/api/admin/providers/${encodeURIComponent(providerId)}/web-login/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
@@ -11521,7 +11591,7 @@ export const opencodeApi = {
     /** The fresh login token lifted the provider's operator takedown. */
     providerReEnabled?: boolean;
   }> {
-    const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/poll`, {
+    const res = await fetch(`/api/admin/providers/${encodeURIComponent(providerId)}/web-login/poll`, {
       headers: { Accept: 'application/json' },
     });
     const json = (await res.json().catch(() => ({}))) as {
@@ -11553,7 +11623,7 @@ export const opencodeApi = {
     /** The fresh login token lifted the provider's operator takedown. */
     providerReEnabled?: boolean;
   }> {
-    const res = await fetch(`/api/admin/opencode/providers/${encodeURIComponent(providerId)}/web-login/submit`, {
+    const res = await fetch(`/api/admin/providers/${encodeURIComponent(providerId)}/web-login/submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code }),
@@ -11585,10 +11655,31 @@ export const opencodeApi = {
     signal?: AbortSignal
   ): Promise<{ status: string; success: boolean; protocols: ProtocolPresenceMap }> {
     return ocJson(
-      await fetch('/api/admin/opencode/protocol-detect', {
+      await fetch('/api/admin/protocol-detect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal,
+      })
+    );
+  },
+
+  /**
+   * Protocol detection for a SAVED provider — the def edit dialog's manual trigger.
+   * The route pairs the def's own baseURL with the credential already bound to the
+   * provider, so neither a URL nor a key travels from here (a body baseURL is refused:
+   * a stored key must never be aimed at a destination the caller names). `signal`
+   * cancels a probe whose dialog has already been dismissed.
+   */
+  async detectProviderProtocolsFor(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<{ status: string; success: boolean; protocols: ProtocolPresenceMap }> {
+    return ocJson(
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/protocol-detect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
         signal,
       })
     );
@@ -11599,7 +11690,7 @@ export const opencodeApi = {
     payload?: { modelId?: string; apiKey?: string; baseURL?: string; credentialId?: string; protocol?: string }
   ): Promise<TestProviderResult> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/test`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/test`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload ?? {}),
@@ -11616,7 +11707,7 @@ export const opencodeApi = {
     purgeAuth = false
   ): Promise<{ status: string; success: boolean; message?: string; purge?: ProviderPurgeResult; defRemoved?: boolean }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}${purgeAuth ? '?purgeAuth=1' : ''}`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}${purgeAuth ? '?purgeAuth=1' : ''}`, {
         method: 'DELETE',
       })
     );
@@ -11625,7 +11716,7 @@ export const opencodeApi = {
   // -- Per-provider model maintenance (config-defined providers only) ----
 
   async listProviderModels(id: string): Promise<{ status: string; id: string; models: Record<string, any> }> {
-    return ocJson(await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models`));
+    return ocJson(await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models`));
   },
 
   async addProviderModel(
@@ -11653,7 +11744,7 @@ export const opencodeApi = {
     }
   ): Promise<{ status: string; success: boolean; model: string }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(model),
@@ -11687,7 +11778,7 @@ export const opencodeApi = {
     }
   ): Promise<{ status: string; success: boolean; model: string }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
@@ -11697,7 +11788,7 @@ export const opencodeApi = {
 
   async deleteProviderModel(id: string, modelId: string): Promise<{ status: string; success: boolean }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/${encodeURIComponent(modelId)}`, {
         method: 'DELETE',
       })
     );
@@ -11710,7 +11801,7 @@ export const opencodeApi = {
     ids: string[]
   ): Promise<{ status: string; success: boolean; order: string[]; changed: boolean }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models/reorder`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/reorder`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids }),
@@ -11737,7 +11828,7 @@ export const opencodeApi = {
     // Failure bodies (pull_* reasonCodes + machine params) arrive on the
     // thrown OcApiError.body — localized by apiErrorText() in useModelTest.
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models/pull`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/pull`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(opts),
@@ -11747,7 +11838,7 @@ export const opencodeApi = {
 
   async clearProviderModels(id: string, pattern?: string): Promise<{ status: string; success: boolean; removed?: number }> {
     return ocJson(
-      await fetch(`/api/admin/opencode/providers/${encodeURIComponent(id)}/models/clear`, {
+      await fetch(`/api/admin/providers/${encodeURIComponent(id)}/models/clear`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pattern }),

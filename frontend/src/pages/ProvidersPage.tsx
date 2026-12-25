@@ -1700,16 +1700,92 @@ export const ProvidersPage: React.FC = () => {
    *  `logo` mirrors the row's current mark: the upload path when an upload
    *  exists, the sourced path otherwise (the Remove button only offers an
    *  upload for removal). */
-  const [editDef, setEditDef] = useState<{ id: string; name: string; baseURL: string; protocols: string[]; pullPattern: string; headerRows: HeaderRow[]; logo?: string } | null>(null);
+  const [editDef, setEditDef] = useState<{ id: string; name: string; baseURL: string; savedBaseURL: string; protocols: string[]; pullPattern: string; headerRows: HeaderRow[]; logo?: string } | null>(null);
   const [savingDef, setSavingDef] = useState(false);
+  /**
+   * Manual protocol detection for the EDIT dialog. Nothing here runs on its own: the
+   * operator clicks, and the route pairs the def's SAVED baseURL with the credential
+   * already bound to the provider — so a URL still being edited is never probed with a
+   * stored key, which is why the trigger is disabled while the field differs from what
+   * is saved.
+   *
+   * A verdict never writes the declaration: `protocols[0]` is the wire a LIVE provider
+   * dials, so changing it stays a click.
+   */
+  const [editDetect, setEditDetect] = useState<{ url: string; running: boolean; verdicts: ProtocolPresenceMap } | null>(null);
+  /** Why a probe could not answer, as the route's reasonCode. A missing credential must
+   *  never read as "the host speaks nothing". */
+  const [editDetectReason, setEditDetectReason] = useState<'no_key' | 'no_enabled_credential' | 'no_base_url' | null>(null);
+  const editDetectSeq = useRef(0);
+  const editDetectCtrl = useRef<AbortController | null>(null);
+  // A probe in flight when the page unmounts must not resolve into state on a
+  // gone component: closing the dialog aborts it, leaving the page must too.
+  useEffect(() => () => editDetectCtrl.current?.abort(), []);
+  const editDetection = useMemo(() => {
+    const entries = Object.entries(editDetect?.verdicts ?? {});
+    return {
+      present: entries.filter(([, verdict]) => verdict === 'present').map(([protocol]) => protocol),
+      inconclusive: entries.some(([, verdict]) => verdict === 'unknown'),
+    };
+  }, [editDetect]);
+  /** The field belongs to the dialog, the probe to the def: they must agree before a
+   *  verdict can be shown as a statement about what the operator is looking at. */
+  const editUrlDirty = !!editDef && editDef.baseURL.trim() !== editDef.savedBaseURL.trim();
+  const clearEditDetect = () => {
+    editDetectSeq.current += 1;
+    editDetectCtrl.current?.abort();
+    editDetectCtrl.current = null;
+    setEditDetect(null);
+    setEditDetectReason(null);
+  };
+  const runEditDetect = () => {
+    if (!editDef || editUrlDirty) return;
+    const { id } = editDef;
+    const url = editDef.savedBaseURL.trim();
+    const seq = ++editDetectSeq.current;
+    editDetectCtrl.current?.abort();
+    const ctrl = new AbortController();
+    editDetectCtrl.current = ctrl;
+    setEditDetectReason(null);
+    setEditDetect({ url, running: true, verdicts: {} });
+    void opencodeApi
+      .detectProviderProtocolsFor(id, ctrl.signal)
+      .then((res) => {
+        if (seq !== editDetectSeq.current) return;
+        setEditDetect({ url, running: false, verdicts: res.protocols ?? {} });
+      })
+      .catch((err: any) => {
+        if (seq !== editDetectSeq.current || ctrl.signal.aborted) return;
+        setEditDetect(null);
+        const reason = err?.reasonCode;
+        if (reason === 'no_key' || reason === 'no_enabled_credential' || reason === 'no_base_url') {
+          setEditDetectReason(reason);
+        } else {
+          toast.error(reasonError(err));
+        }
+      });
+  };
+  const appendEditDetectedProtocol = (protocol: string) => {
+    if (!editDef || editDef.protocols.includes(protocol)) return;
+    setEditDef({ ...editDef, protocols: [...editDef.protocols, protocol] });
+  };
+  const promoteEditDetectedProtocol = (protocol: string) => {
+    if (!editDef) return;
+    setEditDef({ ...editDef, protocols: [protocol, ...editDef.protocols.filter((p) => p !== protocol)] });
+  };
   /** Every dismissal path of the def edit dialog (×, Escape, backdrop, Cancel)
-   *  goes through here, so none of them can close under an in-flight save. */
-  const closeDefEdit = () => { if (!savingDef) { setEditDef(null); setEditCustomProtocolDraft(''); } };
+   *  goes through here, so none of them can close under an in-flight save. A verdict
+   *  belongs to the dialog it was asked in, so leaving drops it too. */
+  const closeDefEdit = () => { if (!savingDef) { setEditDef(null); setEditCustomProtocolDraft(''); clearEditDetect(); } };
   const openDefEdit = (p: OpenCodeProviderView) => {
     setEditDef({
       id: p.id,
       name: p.name ?? '',
       baseURL: p.baseURL ?? '',
+      // What detection dials, kept beside the editable copy: the probe pairs THIS url
+      // with the bound credential, so a field that has drifted from it must not be
+      // described by a verdict about the old one.
+      savedBaseURL: p.baseURL ?? '',
       // What the def declares, nothing more. An empty list is a faithful display, not
       // a missing fact: it already means openai-chat downstream, and the writer
       // materializes that default on the next save whether the operator touched the
@@ -1720,6 +1796,7 @@ export const ProvidersPage: React.FC = () => {
       logo: p.logo,
     });
     setEditCustomProtocolDraft('');
+    clearEditDetect();
   };
   /** Upload a logo for ANY rendered provider id — a def (edit dialog)
    *  or a catalog-covered row (connect tab). The logo is console
@@ -1792,6 +1869,8 @@ export const ProvidersPage: React.FC = () => {
       });
       showNotice(t('op.saveDefDone'));
       setEditDef(null); setEditCustomProtocolDraft('');
+      // A save can move the URL the verdict was about.
+      clearEditDetect();
       await refreshAll();
     } catch (err: any) {
       toast.error(reasonError(err));
@@ -1982,7 +2061,7 @@ export const ProvidersPage: React.FC = () => {
 
   /**
    * AXIS 2 — does this ID already hold a credential? A credential outlives a def
-   * deleted without `purgeAuth`, and `POST /opencode/providers` accepts an empty body
+   * deleted without `purgeAuth`, and `POST /api/admin/providers` accepts an empty body
    * key in that case (it consults the bound store, exactly as boot resolves
    * `inlineKey || storeCreds[0]?.key || resolved?.key`). Re-connecting the def of a
    * still-keyed provider is therefore a routable record, so the form must not demand a
@@ -4380,7 +4459,7 @@ export const ProvidersPage: React.FC = () => {
             <FormField label={t('op.fBaseUrl')}>
               <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} value={editDef.baseURL} onChange={e => setEditDef({ ...editDef, baseURL: e.target.value })} />
             </FormField>
-            <FormField label={t('op.fNpmLabel')} hint={t('op.fNpmTip')}>
+            <FormField label={t('op.fNpmLabel')} hint={t('op.detectEditTip')}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Combobox
                   multiple
@@ -4412,7 +4491,90 @@ export const ProvidersPage: React.FC = () => {
                 <button type="button" className="btn btn-sm" style={{ flex: 'none' }} title={t('op.fNpmCustom')} onClick={addEditCustomProtocol}>
                   +
                 </button>
+                {/* The ONE trigger: asking the first time and asking again are the same
+                    control, so the verdict row below never grows a second one. A URL
+                    that differs from the saved one disables it — the probe would
+                    describe a host the operator is no longer looking at, and a stored
+                    key is only ever paired with the URL the def already holds. */}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  disabled={savingDef || editUrlDirty || !!editDetect?.running}
+                  title={editUrlDirty ? t('op.detectEditSaveFirst') : undefined}
+                  onClick={runEditDetect}
+                >
+                  <RefreshCw size={12} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                  <span>{editDetect && !editDetect.running ? t('op.detectRetry') : t('op.detectEditAction')}</span>
+                </button>
               </div>
+              {editUrlDirty && (
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                  {t('op.detectEditSaveFirst')}
+                </span>
+              )}
+              {/* Verdict row — only ever shown for the URL the def actually has saved. */}
+              {!editUrlDirty && editDetect && editDetect.url === editDef.savedBaseURL.trim() && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
+                  {editDetect.running ? (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <RefreshCw size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                      {t('op.detectProbing')}
+                    </span>
+                  ) : editDetection.present.length === 0 ? (
+                    // `absent` means the host answered and refused every endpoint;
+                    // `unknown` means nothing usable came back — different problems.
+                    <span>{editDetection.inconclusive ? t('op.detectUnknown') : t('op.detectNone')}</span>
+                  ) : (
+                    <>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {t('op.detectLabel')}
+                      </span>
+                      {editDetection.present.map((protocol) => {
+                        const index = editDef.protocols.indexOf(protocol);
+                        if (index === 0) {
+                          return (
+                            <span key={protocol} style={{ ...detectChipStyle, color: 'var(--accent-emerald)', cursor: 'default' }}>
+                              <Check size={11} />
+                              {protocol}
+                            </span>
+                          );
+                        }
+                        const primary = index > 0;
+                        return (
+                          <button
+                            key={protocol}
+                            type="button"
+                            style={detectChipStyle}
+                            title={primary ? t('op.detectPromote', { protocol }) : t('op.detectAdd', { protocol })}
+                            onClick={() => (primary ? promoteEditDetectedProtocol(protocol) : appendEditDetectedProtocol(protocol))}
+                          >
+                            {protocol}
+                            {primary ? <ArrowUpToLine size={11} /> : <Plus size={11} />}
+                          </button>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+              )}
+              {/* A probe that could not run says WHY. "Nothing answered" would be a
+                  statement about the host; a missing credential is not. */}
+              {!editUrlDirty && editDetectReason === 'no_key' && (
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                  {t('op.detectEditNoKey')}
+                </span>
+              )}
+              {!editUrlDirty && editDetectReason === 'no_enabled_credential' && (
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                  {t('op.detectEditNoCredential')}
+                </span>
+              )}
+              {!editUrlDirty && editDetectReason === 'no_base_url' && (
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                  {t('op.detectEditNoBaseUrl')}
+                </span>
+              )}
             </FormField>
             <FormField label={t('op.fPullPattern')} hint={t('op.fPullPatternTip')}>
               <input className="input" style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }} placeholder={t('op.phPullPattern')} value={editDef.pullPattern} onChange={e => setEditDef({ ...editDef, pullPattern: e.target.value })} />

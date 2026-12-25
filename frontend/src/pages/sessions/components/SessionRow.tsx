@@ -10,13 +10,7 @@ import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
 import {
-  CompressionRow,
-  DroppedCacheRow,
-  DegradedToolResultRow,
-  DroppedToolsRow,
-  FixedPrefixRow,
-  NativeChainRow,
-  StrippedSignatureRow,
+  AdvisoryMark,
   IdSourceBadge,
   LastActiveCell,
   ModelRefCell,
@@ -211,11 +205,15 @@ export const SessionRow: React.FC<{
       </td>
       <td style={{ padding: 0, textAlign: 'left' }}>
         {/* Volume: In / Cached / Out / Hit — 1×4 stack, same shape as the
-            speed cell (see .tokens-stat-grid in index.css). A session whose
-            fixed prefix dominates adds a fifth ADVISORY row. The WHOLE cell
+            speed cell (see .tokens-stat-grid in index.css). The WHOLE cell
             shares the card view's HoverCard + tokensTip body, so both views
             explain the same figures with one component; exact counts and
-            advisory text live in the card, not per-row titles. */}
+            advisory text live in the card, not per-row titles.
+
+            Advisories ride ONE trailing mark on the last row instead of a row
+            each: seven optional rows made a single session's row up to three
+            times taller than its neighbours, and the amber warning they carried
+            is preserved by the mark's own colour. */}
         <HoverCard as="div" content={tokensTip(s, t)} style={{ padding: '10px 10px' }}>
           <div className="tokens-stat-grid">
             <TokenStatRow
@@ -243,22 +241,8 @@ export const SessionRow: React.FC<{
                   : NO_VALUE
               }
               color="var(--text-dim)"
+              trailing={<AdvisoryMark s={s} />}
             />
-            {/* Repeated fixed prefix (instructions + tool defs), from the
-                traces' byte measurement — see fixedPrefixAdvisory. */}
-            <FixedPrefixRow s={s} />
-            {/* Cache breakpoints the served wire dropped (ADR-0053). */}
-            <DroppedCacheRow s={s} />
-            {/* Tool-result attachments degraded to an omitted marker (ADR-0054). */}
-            <DegradedToolResultRow s={s} />
-            {/* Builtin/custom tool definitions dropped at a portable-Chat boundary. */}
-            <DroppedToolsRow s={s} />
-            {/* Signed reasoning / tool-call metadata stripped for chat clients. */}
-            <StrippedSignatureRow s={s} />
-            {/* Protocol-native chain snapshot activity (ADR-0062). */}
-            <NativeChainRow s={s} />
-            {/* Gateway compression stages (RTK, headroom, caveman). */}
-            <CompressionRow s={s} />
           </div>
         </HoverCard>
       </td>

@@ -8,7 +8,7 @@ import { NO_VALUE } from '../constants';
 import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import type { SessionRowActions } from '../types';
-import { IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine, speedTip, tokensTip } from './cells';
+import { AdvisoryMark, IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine, speedTip, tokensTip } from './cells';
 import { SessionActions } from './SessionActions';
 import {
   BoundCredentialChip,
@@ -37,12 +37,19 @@ const CardTile: React.FC<{
   title?: string;
   /** Structured hover card content; replaces the plain `title` when present. */
   tip?: React.ReactNode;
+  /** Trailing mark on the LABEL line (the tile's advisory marker). It must not
+   *  ride the sub-line: that line is clamped to two lines, so a mark at its end
+   *  is the first thing the clamp drops. */
+  mark?: React.ReactNode;
   color?: string;
   subColor?: string;
-}> = ({ label, value, sub, title, tip, color, subColor }) => {
+}> = ({ label, value, sub, title, tip, mark, color, subColor }) => {
   const body = (
     <div className="session-card-tile" title={tip === undefined ? title : undefined}>
-      <span className="session-card-label">{label}</span>
+      <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minWidth: 0 }}>
+        <span className="session-card-label">{label}</span>
+        {mark}
+      </span>
       <span className="session-card-tile-value" style={color ? { color } : undefined}>
         {value}
       </span>
@@ -242,7 +249,7 @@ export const SessionCard: React.FC<{
                     title={t('sessions.prefixShareTip', { pct: prefix.pct, kb: prefix.kb })}
                   >
                     {s.unpricedTurns > 0 && ' · '}
-                    {t('sessions.prefixShare')} {prefix.pct}%
+                    {t('sessions.prefixShare')} ≈{prefix.pct}%
                   </span>
                 )}
               </>
@@ -257,6 +264,7 @@ export const SessionCard: React.FC<{
           value={tokenDisplay(s.inputTokens + s.outputTokens)}
           title={t('sessions.tokensTotalTip')}
           tip={tokensTip(s, t)}
+          mark={<AdvisoryMark s={s} />}
           sub={
             <>
               {t('sessions.tokenIn')} {tokenDisplay(s.inputTokens)} · {t('sessions.tokenOut')}{' '}
@@ -271,57 +279,11 @@ export const SessionCard: React.FC<{
                   {t('sessions.tokenHit')} {Math.round((s.cachedTokens / s.inputTokens) * 100)}%
                 </>
               )}
-              {/* Advisory flags stay on the sub-line so the amber warning is
-                  visible without hovering; the hover card carries their full
-                  definitions (no per-span native titles — they would stack a
-                  second tooltip under the card). */}
-              {s.droppedCacheTurns > 0 && (
-                <span style={{ color: 'var(--accent-amber)' }}>
-                  {' · '}
-                  {t('sessions.cacheDropped')} {s.droppedCacheMarkers}
-                </span>
-              )}
-              {s.degradedToolResultTurns > 0 && (
-                <span style={{ color: 'var(--accent-amber)' }}>
-                  {' · '}
-                  {t('sessions.toolResultDegraded')} {s.degradedToolResultParts}
-                </span>
-              )}
-              {s.droppedToolTurns > 0 && (
-                <span style={{ color: 'var(--accent-amber)' }}>
-                  {' · '}
-                  {t('sessions.droppedTools')} {s.droppedToolDefs}
-                </span>
-              )}
-              {s.strippedSignatureTurns > 0 && (
-                <span style={{ color: 'var(--accent-amber)' }}>
-                  {' · '}
-                  {t('sessions.signatureStripped')} {s.strippedSignatures}
-                </span>
-              )}
-              {s.nativeChain && s.nativeChain.requests > 0 && (
-                <span
-                  style={{
-                    color:
-                      s.nativeChain.failed > 0 ||
-                      s.nativeChain.rebased > 0 ||
-                      s.nativeChain.droppedNativeItems > 0
-                        ? 'var(--accent-amber)'
-                        : undefined,
-                  }}
-                >
-                  {' · '}
-                  {t('sessions.nativeChain')} {s.nativeChain.requests}
-                </span>
-              )}
-              {s.compression && s.compression.turns > 0 && (
-                <span
-                  style={{ color: s.compression.skippedTurns > 0 ? 'var(--accent-amber)' : undefined }}
-                >
-                  {' · '}
-                  {t('sessions.compression')} {s.compression.turns}
-                </span>
-              )}
+              {/* Advisories are NOT spelled out here: six optional amber flags
+                  pushed this line past its two-line clamp, so the flags the
+                  reader most needed were the ones the clamp cut. The trailing
+                  mark on the label line keeps the amber warning visible, and
+                  the hover card carries every definition. */}
             </>
           }
         />

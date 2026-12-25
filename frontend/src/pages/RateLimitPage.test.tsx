@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const getRateLimitEvents = vi.fn();
 const getRateLimitWindows = vi.fn();
@@ -53,6 +53,23 @@ describe('Rate-limit page — toolbar and auto-refresh preference', () => {
   it('styles Clear as a danger action', () => {
     renderPage();
     expect(screen.getByRole('button', { name: 'Clear' }).className).toContain('btn-danger');
+  });
+
+  it('ignores an older response after a newer manual refresh', async () => {
+    let finishOld!: (value: { events: unknown[] }) => void;
+    getRateLimitEvents.mockResolvedValueOnce({ events: [] });
+    getRateLimitEvents.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));
+    getRateLimitEvents.mockResolvedValueOnce({ events: [{
+      id: 'new', subject: 'apikey:new-result', rule: 'rpm', kind: 'denied',
+      direction: 'inbound', lastTs: Date.now(), count: 1,
+    }] });
+    renderPage();
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Refresh' }) as HTMLButtonElement).disabled).toBe(false));
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText('new-result')).toBeTruthy();
+    await act(async () => finishOld({ events: [] }));
+    expect(screen.getByText('new-result')).toBeTruthy();
   });
 
   it('is on by default, persists the preference, and exposes a labelled switch', () => {

@@ -77,7 +77,7 @@ describe('installSessionGuard', () => {
 
   it('stays silent for a wrong console password on a credential endpoint', async () => {
     respondWith(401, JSON.stringify({ success: false, reasonCode: 'invalid_password' }));
-    const res = await fetch('/api/admin/opencode/providers/x/credentials/y/reveal', { method: 'POST' });
+    const res = await fetch('/api/admin/providers/x/credentials/y/reveal', { method: 'POST' });
     expect(res.status).toBe(401);
     expect(dispatch).not.toHaveBeenCalled();
   });

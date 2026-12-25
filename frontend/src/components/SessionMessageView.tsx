@@ -52,18 +52,28 @@ const KIND_COLOR: Record<SessionTreeNode['kind'], string> = {
   other: 'var(--text-dim)',
 };
 
+/** Nested document payloads are bounded in the IR; a hand-edited or imported
+ *  bundle may not be, so a self-referential `source.parts` must not blow the
+ *  stack while rendering. */
+const MAX_NESTED_DEPTH = 8;
+
 /** Flatten a content-part array / string into display text. */
-function textOf(item: Record<string, unknown>): string {
+function textOf(item: Record<string, unknown>, depth = 0): string {
   const content = item.content;
   if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) {
+  if (!Array.isArray(content) || depth > MAX_NESTED_DEPTH) {
     if (typeof item.text === 'string') return item.text;
     if (typeof item.arguments === 'string') return item.arguments;
     return '';
   }
   const out: string[] = [];
   for (const part of content as Array<Record<string, unknown>>) {
-    if (typeof part.text === 'string') out.push(part.text);
+    const source = part.source as { kind?: string; parts?: unknown[] } | undefined;
+    if (part.type === 'file' && source?.kind === 'content') {
+      if (typeof part.context === 'string') out.push(part.context);
+      const nested = textOf({ content: source.parts }, depth + 1);
+      if (nested) out.push(nested);
+    } else if (typeof part.text === 'string') out.push(part.text);
     else if (typeof part.thinking === 'string') out.push(part.thinking);
   }
   return out.join('\n');
@@ -75,12 +85,17 @@ function textOf(item: Record<string, unknown>): string {
  * a thumbnail is a plain `<img src>` against the admin media route — no inline
  * base64 in the transcript (which is what kept the payload small enough to move).
  */
-function mediaPartsOf(item: Record<string, unknown>, sessionId: string): Array<{ key: string; url: string; mimeType: string }> {
+function mediaPartsOf(item: Record<string, unknown>, sessionId: string, depth = 0): Array<{ key: string; url: string; mimeType: string }> {
   const content = item.content;
-  if (!Array.isArray(content)) return [];
+  if (!Array.isArray(content) || depth > MAX_NESTED_DEPTH) return [];
   const out: Array<{ key: string; url: string; mimeType: string }> = [];
   for (const part of content as Array<Record<string, unknown>>) {
-    if (part.type !== 'image' && part.type !== 'file' && part.type !== 'audio') continue;
+    const document = part.source as { kind?: string; parts?: unknown[] } | undefined;
+    if (part.type === 'file' && document?.kind === 'content') {
+      out.push(...mediaPartsOf({ content: document.parts }, sessionId, depth + 1));
+      continue;
+    }
+    if (part.type !== 'image' && part.type !== 'file' && part.type !== 'audio' && part.type !== 'video') continue;
     const source = part.source as { data?: string; mediaType?: string } | undefined;
     const data = typeof source?.data === 'string' ? source.data : undefined;
     if (!data?.startsWith(MEDIA_REF_PREFIX)) continue;

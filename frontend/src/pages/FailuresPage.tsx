@@ -213,7 +213,8 @@ export const FailuresPage: React.FC = () => {
   const [tabVisible, setTabVisible] = useState(() => !document.hidden);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef(0);
+  const requestSeq = useRef(0);
   // Detail drawer holds the row ID, never a snapshot: the 3 s poll may coalesce
   // the row (×N grows, lastTs moves) or drop it (deleted / cleared). Resolving
   // from the live list keeps the panel truthful and closes it when the row is gone.
@@ -227,17 +228,20 @@ export const FailuresPage: React.FC = () => {
   // stacks onto a read already in flight. Manual refreshes own the busy state.
   const loadData = useCallback(async (silent = false) => {
     if (silent && inFlightRef.current) return;
-    inFlightRef.current = true;
+    inFlightRef.current++;
+    const seq = ++requestSeq.current;
     if (!silent) setLoading(true);
     try {
       const ev = await api.getFailureEvents();
-      setEvents(ev.events);
-      setError(null);
+      if (seq === requestSeq.current) {
+        setEvents(ev.events);
+        setError(null);
+      }
     } catch (err: any) {
-      setError(err?.message || String(err));
+      if (seq === requestSeq.current) setError(err?.message || String(err));
     } finally {
-      inFlightRef.current = false;
-      if (!silent) setLoading(false);
+      inFlightRef.current--;
+      if (!silent && seq === requestSeq.current) setLoading(false);
     }
   }, []);
 
@@ -306,7 +310,9 @@ export const FailuresPage: React.FC = () => {
   const handleRemove = useCallback(async (id: string) => {
     try {
       await api.deleteFailureEvent(id);
+      requestSeq.current++;
       setEvents((prev) => prev.filter((e) => e.id !== id));
+      setLoading(false);
     } catch (err: any) {
       toast.error(t('failuresPage.removeFailed') + ' ' + (err?.message || err));
       loadData();

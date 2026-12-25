@@ -1,6 +1,6 @@
 /**
  * Offline fallback for the OCR protocol vocabulary — used ONLY when the
- * `/api/admin/opencode/protocol-vocabulary` fetch fails (the endpoint lives in
+ * `/api/admin/protocol-vocabulary` fetch fails (the endpoint lives in
  * the same gateway process, so this is practically unreachable). Source of
  * truth = backend `providers/vocabulary.ts`; this mirror must list the SAME
  * routable CORE protocol ids in the SAME order (unroutable SDK-side-signing

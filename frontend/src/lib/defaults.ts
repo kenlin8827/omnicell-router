@@ -4,6 +4,7 @@
  * round-trip, so these fallbacks exist for empty-config rendering. When a
  * backend default changes, update the mirror here in the same commit.
  */
+import type { WorkProfile } from './api';
 
 /**
  * The pair identity of a provider's OWN login on the quota page. Mirrors backend
@@ -256,6 +257,12 @@ export const DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH = 'confirm';
 
 /** `routing.capabilityMediaFallback` backend default (ADR-0064). */
 export const DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK = 'placeholder';
+
+/** `routing.auto.workProfile` backend default (ADR-0001 §4a) — `auto` resolves
+ *  the criteria variant per request from the client family + request shape.
+ *  Mirrors backend `DEFAULT_ROUTING_WORK_PROFILE`
+ *  (backend/src/config/defaults.ts). Update both in the same commit. */
+export const DEFAULT_ROUTING_WORK_PROFILE: WorkProfile = 'auto';
 
 /** `judge.timeoutMs` backend default — mirrors
  *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */

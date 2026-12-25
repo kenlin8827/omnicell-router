@@ -102,18 +102,62 @@ describe('quotaAlert', () => {
     ).toBeNull();
   });
 
-  it('reports an empty cash balance ahead of percentage windows', () => {
+  it('ranks exhausted pairs last: a usable window outranks an empty cash balance', () => {
     const alert = quotaAlert([
       pairRow('credited', [windowWith('weekly', 80, 1000)]),
       pairRow('cash', [balance(10, 10)]),
     ]);
-    expect(alert?.kind).toBe('balance');
-    if (alert?.kind === 'balance') expect(alert.row.providerId).toBe('cash');
+    expect(alert?.kind).toBe('window');
+    if (alert?.kind === 'window') {
+      expect(alert.row.providerId).toBe('credited');
+      expect(alert.window.remainingPct).toBe(80);
+    }
+  });
+
+  it('does not let an exhausted pair pin the chip while another pair has quota', () => {
+    const alert = quotaAlert([
+      pairRow('alpha', [windowWith('weekly', 0, 1000)]),
+      pairRow('beta', [windowWith('weekly', 40, 2000)]),
+    ]);
+    expect(alert?.kind).toBe('window');
+    if (alert?.kind === 'window') {
+      expect(alert.row.providerId).toBe('beta');
+      expect(alert.window.remainingPct).toBe(40);
+    }
   });
 
   it('reports a cash-only pair whose balance is gone even with no percent window', () => {
     const alert = quotaAlert([pairRow('cash', [balance(5, 6)])]);
     expect(alert?.kind).toBe('balance');
+    if (alert?.kind === 'balance') expect(alert.remaining).toBe(0);
+  });
+
+  it('falls back to the exhausted tier only when nothing usable remains', () => {
+    const emptyWins = quotaAlert([
+      pairRow('credited', [windowWith('weekly', 0, 2000)]),
+      pairRow('cash', [balance(10, 10)]),
+    ]);
+    expect(emptyWins?.kind).toBe('balance');
+    if (emptyWins?.kind === 'balance') expect(emptyWins.row.providerId).toBe('cash');
+
+    const windowOnly = quotaAlert([
+      pairRow('alpha', [windowWith('weekly', 0, 1000)]),
+      pairRow('beta', [windowWith('weekly', 0, 2000)]),
+    ]);
+    expect(windowOnly?.kind).toBe('window');
+    if (windowOnly?.kind === 'window') expect(windowOnly.row.providerId).toBe('beta');
+  });
+
+  it('reports a funded cash balance when every percentage window is exhausted', () => {
+    const alert = quotaAlert([
+      pairRow('credited', [windowWith('weekly', 0, 1000)]),
+      pairRow('cash', [balance(10, 2)]),
+    ]);
+    expect(alert?.kind).toBe('balance');
+    if (alert?.kind === 'balance') {
+      expect(alert.row.providerId).toBe('cash');
+      expect(alert.remaining).toBe(8);
+    }
   });
 
   it('does not alert on a funded cash balance', () => {
@@ -123,6 +167,26 @@ describe('quotaAlert', () => {
     ]);
     expect(alert?.kind).toBe('window');
     expect(balanceRemaining(balance(10, 2))).toBe(8);
+  });
+
+  it('picks a deterministic funded balance independent of input order across currencies', () => {
+    const usdLarge = pairRow('alpha', [windowWith('balance', 100, null, { used: 0, total: 100, nameArg: 'USD' })]);
+    const cnyMid = pairRow('beta', [windowWith('balance', 100, null, { used: 0, total: 50, nameArg: 'CNY' })]);
+    const usdSmall = pairRow('gamma', [windowWith('balance', 100, null, { used: 0, total: 10, nameArg: 'USD' })]);
+
+    const r1 = quotaAlert([usdLarge, cnyMid, usdSmall]);
+    const r2 = quotaAlert([usdLarge, usdSmall, cnyMid]);
+    const r3 = quotaAlert([usdSmall, cnyMid, usdLarge]);
+
+    expect(r1?.kind).toBe('balance');
+    expect(r2?.kind).toBe('balance');
+    expect(r3?.kind).toBe('balance');
+    if (r1?.kind === 'balance' && r2?.kind === 'balance' && r3?.kind === 'balance') {
+      expect(r1.row.providerId).toBe(r2.row.providerId);
+      expect(r2.row.providerId).toBe(r3.row.providerId);
+      expect(r1.remaining).toBe(r2.remaining);
+      expect(r2.remaining).toBe(r3.remaining);
+    }
   });
 
   it('prefers the later reset on equal percentages, then pair identity', () => {

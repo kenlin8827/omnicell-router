@@ -121,24 +121,28 @@ export const RateLimitPage: React.FC = () => {
   const [tabVisible, setTabVisible] = useState(() => !document.hidden);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef(0);
+  const requestSeq = useRef(0);
 
   // A background poll is silent: it never spins the refresh button and never
   // stacks onto a read already in flight. Manual refreshes own the busy state.
   const loadData = useCallback(async (silent = false) => {
     if (silent && inFlightRef.current) return;
-    inFlightRef.current = true;
+    inFlightRef.current++;
+    const seq = ++requestSeq.current;
     if (!silent) setLoading(true);
     try {
       const [ev, win] = await Promise.all([api.getRateLimitEvents(), api.getRateLimitWindows()]);
-      setEvents(ev.events);
-      setWindows(win.windows);
-      setError(null);
+      if (seq === requestSeq.current) {
+        setEvents(ev.events);
+        setWindows(win.windows);
+        setError(null);
+      }
     } catch (err: any) {
-      setError(err?.message || String(err));
+      if (seq === requestSeq.current) setError(err?.message || String(err));
     } finally {
-      inFlightRef.current = false;
-      if (!silent) setLoading(false);
+      inFlightRef.current--;
+      if (!silent && seq === requestSeq.current) setLoading(false);
     }
   }, []);
 

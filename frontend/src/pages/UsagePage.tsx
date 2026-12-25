@@ -248,6 +248,10 @@ export const UsagePage: React.FC = () => {
   const [heatmapLoading, setHeatmapLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [scopedTraces, setScopedTraces] = useState<TraceRecord[]>([]);
+  const chartSequence = useRef(0);
+  const detailSequence = useRef(0);
+  const heatmapSequence = useRef(0);
+  const tracesSequence = useRef(0);
 
   const scoped = Boolean(sessionFilter || modelFilter);
   const tzOffsetMin = useMemo(() => new Date().getTimezoneOffset(), []);
@@ -262,30 +266,37 @@ export const UsagePage: React.FC = () => {
   );
 
   // Scoped per-request traces (session or model deep link).
-  useEffect(() => {
+  const loadScopedTraces = useCallback(async () => {
+    const sequence = ++tracesSequence.current;
     if (!sessionFilter && !modelFilter) {
       setScopedTraces([]);
       return;
     }
-    let alive = true;
     const sinceMs = sessionFilter ? undefined : windowBounds.sinceMs;
     const fetcher = sessionFilter
       ? api.getSessionTraces(sessionFilter)
       : api.getTracesByModel(modelFilter, sinceMs, MODEL_TRACE_LIMIT);
-    fetcher
-      .then((tr) => {
-        if (!alive) return;
+    try {
+      const tr = await fetcher;
+      if (sequence === tracesSequence.current) {
         setScopedTraces(sinceMs === undefined ? tr : tr.filter((row) => row.timestamp >= sinceMs));
-      })
-      .catch((err) => console.error('[Usage] scoped traces failed:', err));
-    return () => {
-      alive = false;
-    };
+      }
+    } catch (err) {
+      console.error('[Usage] scoped traces failed:', err);
+    }
   }, [sessionFilter, modelFilter, windowBounds.sinceMs]);
+
+  useEffect(() => {
+    void loadScopedTraces();
+    return () => {
+      tracesSequence.current++;
+    };
+  }, [loadScopedTraces]);
 
   // Main window fetch (feeds the stacked bar chart, matrix heatmap, timeline
   // detail rows, and — when no single bar is selected — the KPI cards & summary table).
   const loadChartWindow = useCallback(async () => {
+    const sequence = ++chartSequence.current;
     const sp = new URLSearchParams(searchKey);
     const activeGroupRaw = sp.get('groupBy') || '';
     const activeGroupBy: UsageGroupBy = isUsageGroupBy(activeGroupRaw) ? activeGroupRaw : 'model';
@@ -309,16 +320,17 @@ export const UsagePage: React.FC = () => {
           filters: activeFilters,
         },
       );
-      setChartData(res);
+      if (sequence === chartSequence.current) setChartData(res);
     } catch (err) {
       console.error('[Usage] refresh failed:', err);
     } finally {
-      setLoading(false);
+      if (sequence === chartSequence.current) setLoading(false);
     }
   }, [rangePreset, searchKey, tzOffsetMin]);
 
   // Narrowed detail fetch when a specific bar/slot is selected.
   const loadBucketDetail = useCallback(async () => {
+    const sequence = ++detailSequence.current;
     if (selectedBucketMs === null || scoped) {
       setDetailData(null);
       return;
@@ -336,7 +348,7 @@ export const UsagePage: React.FC = () => {
         tzOffsetMin,
         filters: activeFilters,
       });
-      setDetailData(res);
+      if (sequence === detailSequence.current) setDetailData(res);
     } catch (err) {
       console.error('[Usage] bucket detail failed:', err);
     }
@@ -344,6 +356,7 @@ export const UsagePage: React.FC = () => {
 
   // Independent calendar heatmap fetch (ignores date range, respects all dimension filters).
   const loadHeatmap = useCallback(async () => {
+    const sequence = ++heatmapSequence.current;
     if (scoped) return;
     const sp = new URLSearchParams(searchKey);
     const activeFilters = readFilters(sp);
@@ -353,34 +366,37 @@ export const UsagePage: React.FC = () => {
         tzOffsetMin,
         filters: activeFilters,
       });
-      setHeatmap(res);
+      if (sequence === heatmapSequence.current) setHeatmap(res);
     } catch (err) {
       console.error('[Usage] heatmap refresh failed:', err);
     } finally {
-      setHeatmapLoading(false);
+      if (sequence === heatmapSequence.current) setHeatmapLoading(false);
     }
   }, [scoped, searchKey, tzOffsetMin]);
 
   useEffect(() => {
     loadChartWindow();
+    return () => { chartSequence.current++; };
   }, [loadChartWindow]);
 
   useEffect(() => {
     loadBucketDetail();
+    return () => { detailSequence.current++; };
   }, [loadBucketDetail]);
 
   useEffect(() => {
     loadHeatmap();
+    return () => { heatmapSequence.current++; };
   }, [loadHeatmap]);
 
   const refreshAll = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
-      await Promise.all([loadChartWindow(), loadBucketDetail(), loadHeatmap()]);
+      await Promise.all([loadChartWindow(), loadBucketDetail(), loadHeatmap(), loadScopedTraces()]);
     } finally {
       if (!silent) setRefreshing(false);
     }
-  }, [loadChartWindow, loadBucketDetail, loadHeatmap]);
+  }, [loadChartWindow, loadBucketDetail, loadHeatmap, loadScopedTraces]);
 
   useEffect(() => {
     try {
@@ -408,9 +424,10 @@ export const UsagePage: React.FC = () => {
     const timer = setInterval(() => {
       void loadChartWindow();
       void loadBucketDetail();
+      void loadScopedTraces();
     }, REFRESH_INTERVAL_MS);
     return () => clearInterval(timer);
-  }, [autoRefresh, tabVisible, loadChartWindow, loadBucketDetail]);
+  }, [autoRefresh, tabVisible, loadChartWindow, loadBucketDetail, loadScopedTraces]);
 
   useEffect(() => {
     if (!autoRefresh || !tabVisible) return;

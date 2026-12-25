@@ -105,49 +105,124 @@ export function balanceRemaining(w: QuotaWindow): number | null {
 }
 
 /** The at-a-glance alert the footer chip reports.
- *  - `window`: the tightest remaining-percentage window across trustworthy pairs
- *    (equivalently the highest burn), with its pair and window for the tooltip.
- *  - `balance`: a cash-balance pair is empty (remaining ≤ 0). It outranks a
- *    percentage window because top-up — unlike a period reset — needs the
- *    operator; an empty balance is already the floor of severity. */
+ *  - `window`: a remaining-percentage window, with its pair and window for the
+ *    tooltip. A usable (remainingPct > 0) window outranks every exhausted state;
+ *    among usable windows the tightest one leads.
+ *  - `balance`: a cash-balance window with `remaining` left. A funded balance
+ *    (remaining > 0) is usable quota and outranks exhausted pairs; an empty one
+ *    (remaining ≤ 0) is an exhausted state like a 0% window, and it wins that
+ *    fallback tier because top-up — unlike a period reset — needs the operator. */
 export type QuotaAlert =
   | { kind: 'window'; row: QuotaPairRow; window: QuotaWindow & { remainingPct: number } }
-  | { kind: 'balance'; row: QuotaPairRow; window: QuotaWindow };
+  | { kind: 'balance'; row: QuotaPairRow; window: QuotaWindow; remaining: number };
+
+/** Order two percentage-window candidates: the smallest remaining percentage
+ *  wins, an exhausted (0%) window loses to any usable one; ties prefer the
+ *  later reset (unknown reset = ∞), then the smaller pair identity so the alert
+ *  is deterministic across reloads. */
+function windowBeats(
+  pct: number,
+  resetAt: number | null,
+  row: QuotaPairRow,
+  otherPct: number,
+  otherResetAt: number | null,
+  otherRow: QuotaPairRow
+): boolean {
+  // Both callers compare INSIDE one bucket (usable with usable, exhausted with
+  // exhausted), so no cross-bucket branch belongs here.
+  if (pct !== otherPct) return pct < otherPct;
+  const reset = resetAt ?? Infinity;
+  const otherReset = otherResetAt ?? Infinity;
+  if (reset !== otherReset) return reset > otherReset;
+  return pairIdentity(row) < pairIdentity(otherRow);
+}
 
 /**
  * Aggregate the sidebar chip over ALL covered, trustworthy pairs. Callers must
- * not pre-filter by a panel segment: the chip is a global scarcity signal, so
- * toggling the peek panel's status filter must never move its number.
+ * not pre-filter by a panel segment: the chip is a global availability signal,
+ * so toggling the peek panel's status filter must never move its number.
+ *
+ * Users glance at the chip to learn whether quota is still usable, so exhausted
+ * candidates rank LAST: the chip reports the tightest usable window while any
+ * exists, and only falls back to an exhausted state (empty balance, then a 0%
+ * window) when nothing is left. A pair is usable when its headline window is
+ * above 0% or its cash balance still holds money.
  *
  * Sync-failed pairs are skipped — their numbers are the last good read and the
  * alert would pin on a snapshot that no longer reflects upstream. Coverage
- * without a snapshot contributes nothing. Ties break on pair identity so the
- * alert is deterministic across reloads.
+ * without a snapshot contributes nothing.
  */
 export function quotaAlert(rows: readonly QuotaPairRow[]): QuotaAlert | null {
-  let worst: Extract<QuotaAlert, { kind: 'window' }> | null = null;
+  let usableWindow: Extract<QuotaAlert, { kind: 'window' }> | null = null;
+  let exhaustedWindow: Extract<QuotaAlert, { kind: 'window' }> | null = null;
   let emptyBalance: Extract<QuotaAlert, { kind: 'balance' }> | null = null;
+  const fundedByUnit = new Map<string, Extract<QuotaAlert, { kind: 'balance' }>>();
   for (const row of rows) {
     if (!row.covered || quotaSyncFailed(row.quota)) continue;
     const windows = row.quota?.windows ?? [];
     const headline = headlineWindow(windows);
     if (headline) {
-      const beats =
-        !worst ||
-        headline.remainingPct < worst.window.remainingPct ||
-        (headline.remainingPct === worst.window.remainingPct &&
-          ((headline.resetAt ?? Infinity) > (worst.window.resetAt ?? Infinity) ||
-            ((headline.resetAt ?? Infinity) === (worst.window.resetAt ?? Infinity) &&
-              pairIdentity(row) < pairIdentity(worst.row))));
-      if (beats) worst = { kind: 'window', row, window: headline };
+      const candidate = { kind: 'window' as const, row, window: headline };
+      if (headline.remainingPct > 0) {
+        if (
+          !usableWindow ||
+          windowBeats(
+            headline.remainingPct,
+            headline.resetAt,
+            row,
+            usableWindow.window.remainingPct,
+            usableWindow.window.resetAt,
+            usableWindow.row
+          )
+        ) {
+          usableWindow = candidate;
+        }
+      } else if (
+        !exhaustedWindow ||
+        windowBeats(
+          headline.remainingPct,
+          headline.resetAt,
+          row,
+          exhaustedWindow.window.remainingPct,
+          exhaustedWindow.window.resetAt,
+          exhaustedWindow.row
+        )
+      ) {
+        exhaustedWindow = candidate;
+      }
     }
-    const bal = windows.find((w) => {
+    for (const w of windows) {
       const left = balanceRemaining(w);
-      return left !== null && left <= 0;
-    });
-    if (bal && (!emptyBalance || pairIdentity(row) < pairIdentity(emptyBalance.row))) {
-      emptyBalance = { kind: 'balance', row, window: bal };
+      if (left === null) continue;
+      if (left > 0) {
+        // Amounts are only comparable inside ONE unit: 10 USD and 10 CNY are not
+        // the same scarcity. Pick the tightest funded balance per unit first,
+        // then pick the global winner by pair identity so the order is a strict
+        // weak order (independent of input permutation).
+        const unit = w.nameArg ?? '';
+        const prev = fundedByUnit.get(unit);
+        if (
+          !prev ||
+          left < prev.remaining ||
+          (left === prev.remaining && pairIdentity(row) < pairIdentity(prev.row))
+        ) {
+          fundedByUnit.set(unit, { kind: 'balance', row, window: w, remaining: left });
+        }
+      } else if (!emptyBalance || pairIdentity(row) < pairIdentity(emptyBalance.row)) {
+        emptyBalance = { kind: 'balance', row, window: w, remaining: left };
+      }
     }
   }
-  return emptyBalance ?? worst;
+  let fundedBalance: Extract<QuotaAlert, { kind: 'balance' }> | null = null;
+  for (const candidate of fundedByUnit.values()) {
+    if (
+      !fundedBalance ||
+      pairIdentity(candidate.row) < pairIdentity(fundedBalance.row) ||
+      (pairIdentity(candidate.row) === pairIdentity(fundedBalance.row) &&
+        (candidate.window.nameArg ?? '') < (fundedBalance.window.nameArg ?? ''))
+    ) {
+      fundedBalance = candidate;
+    }
+  }
+  return usableWindow ?? fundedBalance ?? emptyBalance ?? exhaustedWindow;
 }
