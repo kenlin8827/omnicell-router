@@ -153,7 +153,8 @@ function quotedBinary(binary: string): RegExp {
 function assertLaunchShape(line: string, platform: NodeJS.Platform, binary: string): void {
   assert.match(line, quotedBinary(binary), `the binary must be quoted on the launch line: ${line}`);
   assert.match(line, /--proxy-server=http:\/\/127\.0\.0\.1:4555(?!\d)/, `the gateway must be the Chromium proxy: ${line}`);
-  assert.match(line, /--proxy-bypass-list="<-loopback>"/, `Chromium must bypass loopback: ${line}`);
+  assert.match(line, /--proxy-bypass-list="localhost;127\.0\.0\.1;\[::1\]"/, `Chromium must bypass loopback: ${line}`);
+  assert.ok(!line.includes('<-loopback>'), `<-loopback> subtracts the implicit bypass and forces loopback through the proxy: ${line}`);
   assert.match(line, platform === 'win32' ? / %\*$/ : / "\$@"(?: |$)/, `the forwarding suffix must end the launch line: ${line}`);
 }
 
