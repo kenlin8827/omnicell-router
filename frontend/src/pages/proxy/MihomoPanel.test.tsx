@@ -22,6 +22,7 @@ const clearMihomoDnsLogs = vi.fn();
 const queryMihomoDns = vi.fn();
 const queryMihomoIpPurity = vi.fn();
 const getMihomoRules = vi.fn();
+const getMihomoSubscriptionNodes = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -31,6 +32,7 @@ vi.mock('../../lib/api', () => ({
     getMihomoDashboard: (...a: unknown[]) => getMihomoDashboard(...a),
     testMihomoDelay: (...a: unknown[]) => testMihomoDelay(...a),
     getMihomoSubscriptions: vi.fn(async () => ({ subscriptions: [], providers: [] })),
+    getMihomoSubscriptionNodes: (...a: unknown[]) => getMihomoSubscriptionNodes(...a),
     getMihomoRules: (...a: unknown[]) => getMihomoRules(...a),
     getMihomoGeo: vi.fn(async () => ({ downloaded: false, files: [] })),
     getMihomoLogs: vi.fn(async () => ({ lines: [], reset: true })),
@@ -68,6 +70,9 @@ if (!('ResizeObserver' in globalThis)) {
       disconnect() {}
     }
   );
+}
+if (typeof Element.prototype.scrollIntoView !== 'function') {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), writable: true, configurable: true });
 }
 
 const node = (name: string) => ({
@@ -126,6 +131,7 @@ describe('mihomo node table latency order', () => {
     queryMihomoIpPurity.mockReset();
     getMihomoRules.mockReset();
     getMihomoRules.mockResolvedValue([]);
+    getMihomoSubscriptionNodes.mockResolvedValue({ status: 'ok', subscriptions: [] });
     getMihomoDashboard.mockResolvedValue({
       status: 'ok',
       downloadTotal: 4096,
@@ -268,6 +274,16 @@ describe('mihomo node table latency order', () => {
     expect(screen.getByText('2', { selector: '.badge' })).toBeTruthy();
   });
 
+  it('opens proxy groups as their own section and updates the address on click', async () => {
+    renderPanel('/proxy/egress/mihomo/general');
+    const groupsBtn = await screen.findByRole('button', { name: /^Proxy groups$/ });
+    expect(groupsBtn.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(groupsBtn);
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/proxy/egress/mihomo/groups'));
+    expect(screen.getByRole('button', { name: /^Proxy groups$/ }).getAttribute('aria-pressed')).toBe('true');
+    expect(await screen.findByText('Main group')).toBeTruthy();
+  });
   it('drives the active section from the sub-route and updates the address on click', async () => {
     renderPanel('/proxy/egress/mihomo/rules');
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/proxy/egress/mihomo/rules'));
@@ -473,5 +489,76 @@ describe('mihomo node table latency order', () => {
     const testBtn = await screen.findByRole('button', { name: /Test lookup/ });
     expect(testBtn.hasAttribute('disabled')).toBe(true);
     expect(testBtn.getAttribute('title')).toContain('Proxy core is not running');
+  });
+it('adds a custom proxy group and rejects invalid or reserved names before save', async () => {
+    getConfig.mockResolvedValue({
+      proxy: {
+        mode: 'mihomo',
+        mihomo: {
+          selectedGroup: 'PROXY',
+          subscriptions: [{ id: 'sub-a', name: 'Sub A', url: 'https://sub.example/a' }],
+          manualNodes: [{ id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' }],
+          groups: [],
+        },
+      },
+    });
+    renderPanel('/proxy/egress/mihomo/groups');
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add group/ }, { timeout: 3000 }));
+    const input = await screen.findByDisplayValue('GROUP-1') as HTMLInputElement;
+
+    fireEvent.change(input, { target: { value: 'bad name' } });
+    fireEvent.blur(input);
+    expect(await screen.findByText('Use 1-64 letters, digits, "_" or "-".')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'PROXY' } });
+    fireEvent.blur(input);
+    expect(await screen.findByText('That name is already used by another group, a node, a subscription or a built-in route.')).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: 'Asia' } });
+    fireEvent.blur(input);
+    await waitFor(() => expect(screen.getByDisplayValue('Asia')).toBeTruthy());
+  });
+
+  it('picks individual subscription nodes into a custom proxy group', async () => {
+    getConfig.mockResolvedValue({
+      proxy: {
+        mode: 'mihomo',
+        mihomo: {
+          selectedGroup: 'PROXY',
+          subscriptions: [
+            { id: 'sub-a', name: 'Sub A', url: 'https://sub.example/a' },
+            { id: 'sub-off', name: 'Sub Off', url: 'https://sub.example/off', enabled: false },
+          ],
+          manualNodes: [{ id: 'n1', name: 'Manual HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' }],
+          groups: [
+            { name: 'Asia', type: 'select', proxies: ['DIRECT'], subscriptionNodes: { 'sub-a': ['Sub HK', 'Gone Node'], 'sub-off': ['Off SG'] } },
+          ],
+        },
+      },
+    });
+    getMihomoSubscriptionNodes.mockResolvedValue({
+      status: 'ok',
+      subscriptions: [
+        { id: 'sub-a', name: 'Sub A', enabled: true, nodes: [{ name: 'Sub HK', type: 'trojan' }, { name: 'Sub US', type: 'ss' }] },
+        { id: 'sub-off', name: 'Sub Off', enabled: false, nodes: [{ name: 'Off SG', type: 'trojan' }] },
+      ],
+    });
+    renderPanel('/proxy/egress/mihomo/groups');
+
+    const trigger = await screen.findByRole('combobox');
+    await waitFor(() => expect(trigger.textContent).toContain('Sub HK'));
+    expect(trigger.textContent).toContain('Off SG');
+    expect(trigger.textContent).toContain('Gone Node');
+    expect(trigger.textContent).toContain('Direct');
+
+    fireEvent.click(trigger);
+    const usPick = await screen.findByRole('option', { name: /Sub US/ });
+    await waitFor(() => expect(screen.getByRole('option', { name: /Off SG/ }).textContent).toContain('Disabled'));
+    expect(screen.getByRole('option', { name: /Off SG/ }).textContent).toContain('Sub Off');
+    expect(screen.getByRole('option', { name: /Gone Node/ }).textContent).toContain('Node unavailable');
+    fireEvent.click(usPick);
+    await waitFor(() => expect(trigger.textContent).toContain('Sub US'));
+    expect(screen.getByRole('option', { name: /Manual HK/ }).textContent).toContain('trojan');
   });
 });

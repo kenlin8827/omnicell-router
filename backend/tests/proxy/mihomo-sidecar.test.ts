@@ -188,6 +188,99 @@ describe('mihomo sidecar', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  test('restores a remembered node in every select group', async () => {
+    const dir = tempDir();
+    const puts: Array<{ url: string; body?: string }> = [];
+    const fetchImpl = (async (input: any, init?: any) => {
+      const url = String(input);
+      if (url.endsWith('/version')) return new Response(JSON.stringify({ version: 'v1' }), { status: 200 });
+      if (url.endsWith('/proxies')) {
+        return new Response(JSON.stringify({
+          proxies: {
+            PROXY: { name: 'PROXY', type: 'Selector', now: 'node-a', all: ['node-a', 'node-b'] },
+            Asia: { name: 'Asia', type: 'Selector', now: 'node-c', all: ['node-c', 'node-d'] },
+            Backup: { name: 'Backup', type: 'Selector', now: 'node-e', all: ['node-e'] },
+            Auto: { name: 'Auto', type: 'URLTest', now: 'node-a', all: ['node-a', 'node-b'] },
+          },
+        }), { status: 200 });
+      }
+      if (init?.method === 'PUT' && url.includes('/proxies/')) {
+        puts.push({ url, body: init.body });
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const config = baseProxy();
+    config.mihomo = {
+      ...config.mihomo,
+      groups: [
+        { name: 'Asia', type: 'select', subscriptionNodes: { alpha: ['node-a'] } },
+        { name: 'Backup', type: 'select', subscriptionNodes: { alpha: ['node-e'] } },
+        { name: 'Auto', type: 'url-test', subscriptionNodes: { alpha: ['node-a'] } },
+      ],
+      selectedNodes: { PROXY: 'node-b', Asia: 'node-d', Backup: 'node-e', Auto: 'node-b' },
+    };
+
+    const started = await startMihomoSidecar({
+      config,
+      workDir: dir,
+      fetchImpl,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(),
+    });
+    expect(started.ok).toBe(true);
+    const byGroup = Object.fromEntries(puts.map((put) => {
+      const group = put.url.split('/proxies/')[1];
+      return [group, JSON.parse(put.body ?? '{}').name];
+    }));
+    expect(byGroup).toEqual({ PROXY: 'node-b', Asia: 'node-d', Backup: 'node-e' });
+    expect(puts.some((put) => put.url.endsWith('/proxies/Auto'))).toBe(false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a custom select group still restores when the main group is automatic', async () => {
+    const dir = tempDir();
+    const puts: Array<{ url: string; body?: string }> = [];
+    const fetchImpl = (async (input: any, init?: any) => {
+      const url = String(input);
+      if (url.endsWith('/version')) return new Response(JSON.stringify({ version: 'v1' }), { status: 200 });
+      if (url.endsWith('/proxies')) {
+        return new Response(JSON.stringify({
+          proxies: {
+            PROXY: { name: 'PROXY', type: 'URLTest', now: 'node-a', all: ['node-a', 'node-b'] },
+            Asia: { name: 'Asia', type: 'Selector', now: 'node-a', all: ['node-a', 'node-b'] },
+          },
+        }), { status: 200 });
+      }
+      if (init?.method === 'PUT' && url.includes('/proxies/')) {
+        puts.push({ url, body: init.body });
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const config = baseProxy();
+    config.mihomo = {
+      ...config.mihomo,
+      groupType: 'url-test',
+      groups: [{ name: 'Asia', type: 'select', subscriptionNodes: { alpha: ['node-a'] } }],
+      selectedNodes: { PROXY: 'node-b', Asia: 'node-b' },
+    };
+
+    const started = await startMihomoSidecar({
+      config,
+      workDir: dir,
+      fetchImpl,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(),
+    });
+    expect(started.ok).toBe(true);
+    expect(puts.map((put) => put.url)).toEqual([expect.stringMatching(/\/proxies\/Asia$/)]);
+    expect(puts[0].body).toBe(JSON.stringify({ name: 'node-b' }));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   test('adopts a healthy controller without spawning', async () => {
     const dir = tempDir();
     let spawned = false;

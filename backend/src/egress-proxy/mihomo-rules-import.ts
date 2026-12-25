@@ -6,9 +6,10 @@
  * counted so the console can say what was lost:
  *
  * - targets that name the subscription's OWN proxy-groups become `PROXY`, the
- *   gateway's single group. Importing their groups instead would put two
- *   selection sets in one config, and the node picked in the console would then
- *   apply to only half the traffic.
+ *   gateway's main group. Importing their groups instead would put a second
+ *   selection set in one config, and the node picked in the console would then
+ *   apply to only half the traffic. OCR-local custom groups are managed in the
+ *   console; subscription-own groups are still not imported (ADR-0022).
  * - rule types the core cannot evaluate at all — `RULE-SET` (fetches a remote
  *   document at load), logical rules, unknown source-scoped variants — are
  *   dropped and counted. `GEOIP` / `GEOSITE` are importable: they need the geo

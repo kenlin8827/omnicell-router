@@ -114,6 +114,9 @@ export const MIHOMO_GROUP_INTERVAL_MAX_SEC = 86400;
 export const DEFAULT_MIHOMO_GROUP_TOLERANCE_MS = 50;
 export const MIHOMO_GROUP_TOLERANCE_MAX_MS = 5000;
 
+/** Backend cap on operator-authored proxy groups (`proxy.mihomo.groups`). */
+export const MIHOMO_GROUPS_MAX = 32;
+
 /** `proxy.mihomo.testUrl` backend default (mihomo's 204 health-check URL). */
 export const DEFAULT_MIHOMO_TEST_URL = 'https://www.gstatic.com/generate_204';
 

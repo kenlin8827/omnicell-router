@@ -7,9 +7,10 @@ import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
 import { DEFAULT_TEST_PRESET_IDS, EndpointLogo, ProbeStatus, SPIN, TEST_URL_PRESETS, endpointHost, fieldLabel, type ProbeRoute } from './shared';
 import { useMihomoPanel } from './context';
 
-/** Endpoint reachability probe, opened from the nodes header. Kept out of the
- *  side rail: it is a diagnostic about the current node / this machine, the
- *  same family as the node latency test and the IP purity dialog next to it. */
+/** Endpoint reachability probe, opened from the nodes header and the Groups
+ *  probe-URL row. Kept out of the side rail: it is a diagnostic about the
+ *  current node / this machine, the same family as the node latency test and
+ *  the IP purity dialog next to it. */
 export const EndpointTestDialog: React.FC = () => {
   const {
     t, activeTestUrl, closeEndpointTest, coreReady, currentNode, customTestUrl, endpointTestOpen,
@@ -139,7 +140,7 @@ export const EndpointTestDialog: React.FC = () => {
       )}
       {/* One card per site: brand mark, host, its last outcome and the probe
           action. This dialog only probes — the probe URL is a settings field
-          on the general tab. */}
+          on the Groups tab. */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '10px' }}>
         {visiblePresets.length === 0 && (
           <div style={{ gridColumn: '1 / -1', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
