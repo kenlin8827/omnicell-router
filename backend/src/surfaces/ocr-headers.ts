@@ -53,6 +53,11 @@ import type { StreamRoutingFacts } from '../utils/stream-relay.js';
  * @param fallbackModel gate model of the surface (requested model name), used
  *   when the orchestrator reported no `modelUsed` (C-4: modelUsed || gate || 'auto').
  */
+function formatDegradedMediaHeader(parts?: number, kinds?: readonly string[]): string | undefined {
+  if (!parts || parts <= 0) return undefined;
+  return kinds?.length ? `${kinds.join(',')}:${parts}` : parts.toString();
+}
+
 export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: string): Record<string, string> {
   const headers: Record<string, string> = {
     'X-OCR-Tier': `${result.tierUsed ?? ''}${result.fallbackOccurred ? '-escalated' : ''}`,
@@ -103,6 +108,11 @@ export function buildChatOcrHeaders(result: ExecutionResult, fallbackModel: stri
   // Output-direction stripping is a degradation like the siblings: the count
   // rides the header so a silently-stripped signature never goes unreported.
   if (result.strippedSignatures) headers['X-OCR-Stripped-Signatures'] = result.strippedSignatures.toString();
+  // Graceful media placeholder fallback (ADR-0064): never silent.
+  const degradedHeader = formatDegradedMediaHeader(result.degradedMediaParts, result.degradedMediaKinds);
+  if (degradedHeader) {
+    headers['X-OCR-Degraded-Media'] = degradedHeader;
+  }
   // Native-chain snapshot observability (ADR-0062): the outbound chain outcome
   // and restoration counts stay visible next to the strip count they compensate
   // for. Opaque state itself never rides these headers.
@@ -151,6 +161,8 @@ export function buildChatOcrRoutingHeaders(
     headers['X-OCR-Thinking-Requested'] = facts.requestedEffort;
   }
   if (facts.variantUsed) headers['X-OCR-Variant'] = facts.variantUsed;
+  const degradedHeader = formatDegradedMediaHeader(facts.degradedMediaParts, facts.degradedMediaKinds);
+  if (degradedHeader) headers['X-OCR-Degraded-Media'] = degradedHeader;
   return headers;
 }
 

@@ -33,6 +33,8 @@ const CLIENT_PATTERNS: [RegExp, string, string][] = [
   [/^pi(\/|\s|$)/i, 'pi', 'pi'],
   // Coding agents / CLIs
   [/opencode/i, 'opencode', 'OpenCode'],
+  [/antigravity/i, 'antigravity', 'Antigravity'],
+  [/qoder/i, 'qoder', 'Qoder'],
   // omp (oh-my-pi) — `omp/<version>`; its adapter ships in this repo. Anchored
   // so an unrelated token ending in "omp" cannot claim the family.
   [/^omp(\/|\s|$)/i, 'omp', 'OMP'],

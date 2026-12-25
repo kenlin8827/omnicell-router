@@ -252,3 +252,62 @@ it('does not assign a known refusal to an unclassified plugin', () => {
     expect(decision.refusal).toBeUndefined();
   }
 });
+
+describe('pickDialWireDecision — model-gated modalities & lossless tool-result media (ADR-0063)', () => {
+  const imageTurn: InputItem = {
+    type: 'message',
+    role: 'user',
+    content: [
+      { type: 'text', text: 'describe' },
+      { type: 'image', source: { kind: 'url', url: 'https://example.test/a.png' } },
+    ],
+  };
+
+  it('skips a text-only model on image input even when the wire supports images', () => {
+    const decision = pickDialWireDecision(
+      ['openai-chat'],
+      'openai-chat',
+      req([imageTurn]),
+      { modalities: { input: ['text'], output: ['text'] } },
+    );
+    expect(decision.admitted).toBe(false);
+    expect(decision.refusal?.code).toBe('image_part');
+  });
+
+  it('admits a multimodal model declaring image/pdf/audio on Chat and Responses', () => {
+    const pdfReq = req([{
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'file', source: { kind: 'base64', mediaType: 'application/pdf', data: 'JVBERi0=' } }],
+    }]);
+    expect(pickDialWireDecision(['openai-chat'], undefined, pdfReq).admitted).toBe(false);
+    expect(pickDialWireDecision(['openai-chat'], undefined, pdfReq, { modalities: { input: ['text', 'pdf'] } }).admitted).toBe(true);
+
+    const audioReq = req([{
+      type: 'message',
+      role: 'user',
+      content: [{ type: 'audio', source: { kind: 'base64', mediaType: 'audio/wav', data: 'UklGRg==' } }],
+    }]);
+    expect(pickDialWireDecision(['openai-responses'], undefined, audioReq).admitted).toBe(false);
+    expect(pickDialWireDecision(['openai-responses'], undefined, audioReq, { modalities: { input: ['text', 'audio'] } }).admitted).toBe(true);
+  });
+
+  it('prefers a lossless native tool_result wire over a text-only wire on the same model when tool_result carries media', () => {
+    const toolMediaReq = req([
+      userText,
+      { type: 'tool_call', id: 'call_1', callId: 'call_1', name: 'shot', arguments: '{}' },
+      {
+        type: 'tool_result',
+        callId: 'call_1',
+        content: [
+          { type: 'text', text: 'screenshot attached' },
+          { type: 'image', source: { kind: 'url', url: 'https://example.test/shot.png' } },
+        ],
+      },
+    ]);
+    // Plain turn preserves declaration order (openai-chat).
+    expect(pickDialWireDecision(['openai-chat', 'openai-responses'], 'openai-chat', req([userText])).wire).toBe('openai-chat');
+    // Turn carrying tool_result media upgrades to openai-responses instead of degrading to [image omitted].
+    expect(pickDialWireDecision(['openai-chat', 'openai-responses'], 'openai-chat', toolMediaReq).wire).toBe('openai-responses');
+  });
+});

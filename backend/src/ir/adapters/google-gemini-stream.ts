@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
 import type { ContentPart, OutputItem, StreamEvent } from '../types.js';
 import { IrUpstreamError } from '../errors.js';
-import { googleFinishReason, googleUsageFromWire } from './google-gemini.js';
+import { geminiMediaPartFromWire, googleFinishReason, googleUsageFromWire } from './google-gemini.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { normalizeToolArgumentsToString } from './tool-arguments.js';
 
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' ? value as Record<string, any> : {};
@@ -103,7 +104,7 @@ export class GoogleGeminiStreamDecoder {
           const id = upstreamToolCallId(typeof call.id === 'string' ? call.id : undefined);
           const item: OutputItem = {
             type: 'tool_call', id, callId: id,
-            name: String(call.name ?? ''), arguments: JSON.stringify(call.args ?? {}),
+            name: String(call.name ?? ''), arguments: normalizeToolArgumentsToString(call.args),
             ...(typeof part.thoughtSignature === 'string' ? { signature: part.thoughtSignature, issuer: 'google' as const } : {}),
           };
           events.push(
@@ -114,16 +115,9 @@ export class GoogleGeminiStreamDecoder {
           );
           continue;
         }
-        const inline = record(part.inlineData);
-        if (typeof inline.data === 'string') {
-          const mediaType = typeof inline.mimeType === 'string' ? inline.mimeType : 'application/octet-stream';
-          const kind = mediaType.startsWith('image/') ? 'image' : mediaType.startsWith('audio/') ? 'audio' : 'file';
-          const content = {
-            type: kind,
-            source: { kind: 'base64', mediaType, data: inline.data },
-            ...(typeof part.thoughtSignature === 'string' ? { signature: part.thoughtSignature } : {}),
-          } as ContentPart;
-          this.completeMessagePart(candidateIndex, state, content, events);
+        const media = geminiMediaPartFromWire(rawPart);
+        if (media) {
+          this.completeMessagePart(candidateIndex, state, media, events);
           continue;
         }
         const item: OutputItem = { type: 'extension', protocol: 'google-gemini', payload: rawPart };

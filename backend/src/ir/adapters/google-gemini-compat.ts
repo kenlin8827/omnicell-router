@@ -21,7 +21,11 @@ import type {
   ToolDef,
   Usage,
 } from '../types.js';
-import { fail, parseToolArguments, partToWire, record } from './google-gemini.js';
+import { fail, geminiMediaPartFromWire, partToWire, record } from './google-gemini.js';
+import {
+  normalizeToolArgumentsToString,
+  toolCallArgumentsForResponseObject,
+} from './tool-arguments.js';
 
 const PROTOCOL = 'google-gemini' as const;
 type Wire = Record<string, any>;
@@ -145,8 +149,7 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
         const call = record(functionCall);
         const name = typeof call.name === 'string' ? call.name : '';
         if (!name) fail('function_call', 'Gemini functionCall requires a name.');
-        const args = call.args && typeof call.args === 'object' && !Array.isArray(call.args) ? call.args : {};
-        const argumentsJson = JSON.stringify(args);
+        const argumentsJson = normalizeToolArgumentsToString(call.args);
         const key = `${name}\u0000${canonicalToolArgs(argumentsJson)}`;
         const ordinal = callOrdinals.get(key) ?? 0;
         callOrdinals.set(key, ordinal + 1);
@@ -193,10 +196,28 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
           callId = geminiDeterministicCallId(key, ordinal);
         }
         const result = geminiToolResultText(response.response);
+        const toolContent: ContentPart[] = [];
+        const rawResponseParts = Array.isArray(response.parts) ? response.parts : [];
+        if (result.text.length > 0 || rawResponseParts.length === 0) {
+          toolContent.push({ type: 'text', text: result.text });
+        }
+        for (const rawResponsePart of rawResponseParts) {
+          const media = geminiMediaPartFromWire(rawResponsePart);
+          if (media) {
+            toolContent.push(media);
+            continue;
+          }
+          const partObj = record(rawResponsePart);
+          if (typeof partObj.text === 'string') {
+            toolContent.push({ type: 'text', text: partObj.text });
+            continue;
+          }
+          toolContent.push({ type: 'extension', protocol: PROTOCOL, payload: rawResponsePart });
+        }
         input.push({
           type: 'tool_result',
           callId,
-          content: [{ type: 'text', text: result.text }],
+          content: toolContent,
           ...(result.isError ? { isError: true } : {}),
         });
         continue;
@@ -209,44 +230,10 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
         });
         continue;
       }
-      if (part.inlineData || part.inline_data) {
-        const inline = record(part.inlineData ?? part.inline_data);
-        if (typeof inline.data === 'string') {
-          const mediaType = typeof inline.mimeType === 'string' ? inline.mimeType
-            : typeof inline.mime_type === 'string' ? inline.mime_type : 'application/octet-stream';
-          const kind = mediaType.startsWith('image/') ? 'image' : mediaType.startsWith('audio/') ? 'audio' : 'file';
-          appendPart(role === 'assistant' ? 'assistant' : 'user', {
-            type: kind,
-            source: { kind: 'base64', mediaType, data: inline.data },
-            ...(thoughtSignature ? { signature: thoughtSignature } : {}),
-          } as ContentPart);
-          continue;
-        }
-      }
-      if (part.fileData || part.file_data) {
-        const file = record(part.fileData ?? part.file_data);
-        const fileUri = typeof file.fileUri === 'string' ? file.fileUri
-          : typeof file.file_uri === 'string' ? file.file_uri : undefined;
-        if (fileUri) {
-          const mediaType = typeof file.mimeType === 'string' ? file.mimeType
-            : typeof file.mime_type === 'string' ? file.mime_type : '';
-          const kind = mediaType.startsWith('image/') ? 'image' : mediaType.startsWith('audio/') ? 'audio' : 'file';
-          const targetRole = role === 'assistant' ? 'assistant' : 'user';
-          if (kind === 'audio') {
-            appendPart(targetRole, {
-              type: 'audio',
-              source: { kind: 'url', url: fileUri },
-              ...(thoughtSignature ? { signature: thoughtSignature } : {}),
-            });
-          } else {
-            appendPart(targetRole, {
-              type: kind,
-              source: { kind: 'url', url: fileUri },
-              ...(thoughtSignature ? { signature: thoughtSignature } : {}),
-            } as ContentPart);
-          }
-          continue;
-        }
+      const media = geminiMediaPartFromWire(rawPart);
+      if (media) {
+        appendPart(role === 'assistant' ? 'assistant' : 'user', media);
+        continue;
       }
       appendPart(role === 'assistant' ? 'assistant' : 'user', {
         type: 'extension',
@@ -392,6 +379,34 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
   const nRaw = gen.candidateCount ?? gen.candidate_count;
   const n = typeof nRaw === 'number' && Number.isInteger(nRaw) && nRaw >= 1 ? nRaw : undefined;
 
+  const rawModalities = gen.responseModalities ?? gen.response_modalities;
+  let outputModalities: CanonicalRequest['outputModalities'];
+  if (Array.isArray(rawModalities)) {
+    const parsed = rawModalities
+      .filter((m): m is string => typeof m === 'string')
+      .map((m) => m.toLowerCase())
+      .filter((m): m is 'text' | 'image' | 'audio' => m === 'text' || m === 'image' || m === 'audio');
+    if (parsed.length > 0) outputModalities = parsed;
+  }
+  const speechConfig = gen.speechConfig ?? gen.speech_config;
+  const imageConfig = gen.imageConfig ?? gen.image_config;
+  let audioOutput: CanonicalRequest['audioOutput'];
+  if (speechConfig && typeof speechConfig === 'object' && !Array.isArray(speechConfig)) {
+    const voiceConfig = record(record(speechConfig).voiceConfig ?? record(speechConfig).voice_config);
+    const prebuilt = record(voiceConfig.prebuiltVoiceConfig ?? voiceConfig.prebuilt_voice_config);
+    const voiceName = typeof prebuilt.voiceName === 'string' ? prebuilt.voiceName
+      : typeof prebuilt.voice_name === 'string' ? prebuilt.voice_name : undefined;
+    if (voiceName) audioOutput = { voice: voiceName };
+  }
+  const googleVendor = (speechConfig !== undefined || imageConfig !== undefined)
+    ? {
+      [PROTOCOL]: {
+        ...(speechConfig !== undefined ? { speechConfig } : {}),
+        ...(imageConfig !== undefined ? { imageConfig } : {}),
+      },
+    }
+    : undefined;
+
   return {
     model,
     stream,
@@ -401,8 +416,11 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
     ...(toolChoice ? { toolChoice } : {}),
     ...(Object.keys(generation).length > 0 ? { generation } : {}),
     ...(text ? { text } : {}),
+    ...(outputModalities ? { outputModalities } : {}),
+    ...(audioOutput ? { audioOutput } : {}),
     ...(Object.keys(reasoning).length > 0 ? { reasoning } : {}),
     ...(n !== undefined ? { n } : {}),
+    ...(googleVendor ? { vendor: googleVendor } : {}),
   };
 }
 
@@ -452,7 +470,7 @@ function geminiOutputItemToWire(item: OutputItem): { parts: Wire[]; metadata: Wi
     if (hasForeignSignature(item, PROTOCOL)) fail('tool_call_signature', foreignSignatureMessage(item, PROTOCOL));
     return {
       parts: [{
-        functionCall: { name: item.name, args: parseToolArguments(item.arguments) },
+        functionCall: { name: item.name, args: toolCallArgumentsForResponseObject(item.arguments, PROTOCOL) },
         ...(item.signature ? { thoughtSignature: item.signature } : {}),
       }],
       metadata: {},
@@ -460,8 +478,18 @@ function geminiOutputItemToWire(item: OutputItem): { parts: Wire[]; metadata: Wi
     };
   }
   if (item.type === 'extension') {
-    if (item.protocol !== PROTOCOL) fail('output_item', `Cannot convert ${item.protocol} extension output to Gemini.`);
     const payload = record(item.payload);
+    if (item.protocol === 'openai-responses' && payload.type === 'image_generation_call') {
+      if (typeof payload.result === 'string' && payload.result.length > 0) {
+        return {
+          parts: [{ inlineData: { mimeType: 'image/png', data: payload.result } }],
+          metadata: {},
+          sawToolCall: false,
+        };
+      }
+      return { parts: [], metadata: {}, sawToolCall: false };
+    }
+    if (item.protocol !== PROTOCOL) fail('output_item', `Cannot convert ${item.protocol} extension output to Gemini.`);
     if (payload.type === 'candidate_metadata') {
       const metadata: Wire = {};
       if (payload.groundingMetadata !== undefined) metadata.groundingMetadata = payload.groundingMetadata;
@@ -568,6 +596,9 @@ export class GoogleGeminiEventEncoder {
     if (event.type === 'response.output_item.added') return [];
     if (event.type === 'response.content_part.added') {
       if (event.part.type === 'text') return [];
+      if (event.part.type === 'audio' && event.part.source.kind === 'base64' && event.part.source.data.length === 0) {
+        return [];
+      }
       const key = `${candidateIndex}:${event.index}:${event.partIndex}`;
       this.emittedPartKeys.add(key);
       this.emittedSignatureKeys.add(key);
@@ -579,6 +610,13 @@ export class GoogleGeminiEventEncoder {
         && !this.emittedSignatureKeys.has(key)) {
         this.emittedSignatureKeys.add(key);
         return [geminiChunk(candidateIndex, [{ text: '', thoughtSignature: event.part.signature }], this.model)];
+      }
+      if (event.part.type === 'audio' && !this.emittedPartKeys.has(key)) {
+        if (event.part.source.kind !== 'base64' || event.part.source.data.length > 0) {
+          this.emittedPartKeys.add(key);
+          this.emittedSignatureKeys.add(key);
+          return [geminiChunk(candidateIndex, [partToWire(event.part)], this.model)];
+        }
       }
       this.emittedSignatureKeys.add(key);
       return [];
@@ -644,6 +682,9 @@ export class GoogleGeminiEventEncoder {
           continue;
         }
         if (!this.emittedPartKeys.has(partKey)) {
+          if (part.type === 'audio' && part.source.kind === 'base64' && part.source.data.length === 0) {
+            continue;
+          }
           this.emittedPartKeys.add(partKey);
           parts.push(partToWire(part));
         }
@@ -661,13 +702,19 @@ export class GoogleGeminiEventEncoder {
     if (item.type === 'tool_call') {
       if (hasForeignSignature(item, PROTOCOL)) fail('tool_call_signature', foreignSignatureMessage(item, PROTOCOL));
       return [geminiChunk(candidateIndex, [{
-        functionCall: { name: item.name, args: parseToolArguments(item.arguments) },
+        functionCall: { name: item.name, args: toolCallArgumentsForResponseObject(item.arguments, PROTOCOL) },
         ...(item.signature ? { thoughtSignature: item.signature } : {}),
       }], this.model)];
     }
     if (item.type === 'extension') {
-      if (item.protocol !== PROTOCOL) fail('output_item', `Cannot convert ${item.protocol} extension output to Gemini.`);
       const payload = record(item.payload);
+      if (item.protocol === 'openai-responses' && payload.type === 'image_generation_call') {
+        if (typeof payload.result === 'string' && payload.result.length > 0) {
+          return [geminiChunk(candidateIndex, [{ inlineData: { mimeType: 'image/png', data: payload.result } }], this.model)];
+        }
+        return [];
+      }
+      if (item.protocol !== PROTOCOL) fail('output_item', `Cannot convert ${item.protocol} extension output to Gemini.`);
       if (payload.type !== 'candidate_metadata') {
         fail('output_item', 'Gemini cannot place this extension item on the response wire.');
       }

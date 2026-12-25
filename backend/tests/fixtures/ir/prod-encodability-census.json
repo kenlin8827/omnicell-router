@@ -164,6 +164,26 @@
       }
     },
     {
+      "id": "custom-tool-call-history",
+      "why": "A historical Responses custom_tool_call (e.g. Codex apply_patch freeform text) replayed after switching to a non-Responses model: the gate admitted it while Anthropic and Gemini encoders previously threw tool_arguments (ADR-0054 §4 divergence). Object-typed wires now deterministically wrap freeform custom_tool_call input as { input: raw } so prompt bytes and cache stability survive without deadlocking the session.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
+      "id": "non-object-tool-call-arguments",
+      "why": "A historical tool_call carrying malformed/truncated or non-object JSON arguments paired with an error tool_result (e.g. from a prior Chat/Responses turn): the gate admitted it while Anthropic and Gemini encoders previously threw tool_arguments (ADR-0054 §4 divergence). Object-typed request encoders now losslessly unwrap double-encoded objects and deterministically wrap remaining non-object historical arguments as { raw }.",
+      "expected": {
+        "openai-chat": null,
+        "openai-responses": null,
+        "anthropic-messages": null,
+        "google-gemini": null
+      }
+    },
+    {
       "id": "reasoning-effort",
       "why": "An effort level with no universal ladder.",
       "expected": {

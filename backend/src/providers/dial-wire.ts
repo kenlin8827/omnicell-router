@@ -14,6 +14,7 @@
 import type { CanonicalRequest } from '../ir/types.js';
 import type { ProtocolId } from '../ir/types.js';
 import { assertCanonicalRequestSupported } from '../ir/validate.js';
+import { resolveEffectiveCapabilities, type ModelCapabilityHints } from '../ir/capabilities.js';
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradePortableChatRequest } from '../ir/portable-chat-compat.js';
 import { stripResponsesControlsForNonResponses } from '../ir/responses-controls.js';
@@ -56,7 +57,18 @@ interface Admission {
   droppedCacheMarkers?: number;
 }
 
-function admits(ir: CanonicalRequest, protocol: string): Admission {
+function hasToolResultMedia(ir: CanonicalRequest): boolean {
+  if (!Array.isArray(ir?.input)) return false;
+  for (const item of ir.input) {
+    if (item.type !== 'tool_result') continue;
+    for (const part of item.content) {
+      if (part.type !== 'text') return true;
+    }
+  }
+  return false;
+}
+
+function admits(ir: CanonicalRequest, protocol: string, model?: ModelCapabilityHints): Admission {
   if (!CORE_SURFACE_WIRES.has(protocol) && protocol !== 'google-gemini') {
     // Plugin / decision wires: capability matrix may not list them; keep them
     // eligible only via inbound match or as declaration fallback.
@@ -78,6 +90,7 @@ function admits(ir: CanonicalRequest, protocol: string): Admission {
     // that would in fact have served.
     assertCanonicalRequestSupported(probe, protocol as ProtocolId, {
       stripCarrierExtensions: protocol === 'openai-chat',
+      model,
     });
     const { dropped } = planCacheMarkers(probe, protocol);
     return dropped > 0 ? { admitted: true, droppedCacheMarkers: dropped } : { admitted: true };
@@ -104,7 +117,11 @@ const PORTABLE_PROJECTION_WIRES = new Set<string>([
  * `undefined` when the projection changes nothing, so an unrelated refusal is
  * never re-scanned.
  */
-function admitsAfterPortableProjection(ir: CanonicalRequest, protocol: string): Admission | undefined {
+function admitsAfterPortableProjection(
+  ir: CanonicalRequest,
+  protocol: string,
+  model?: ModelCapabilityHints,
+): Admission | undefined {
   if (!PORTABLE_PROJECTION_WIRES.has(protocol)) return undefined;
   try {
     const normalized = stripForeignOpaqueState(protocol === 'openai-responses' ? ir.input : stripResponsesControlsForNonResponses(ir).input, protocol as ProtocolId);
@@ -113,7 +130,7 @@ function admitsAfterPortableProjection(ir: CanonicalRequest, protocol: string): 
     const projection = degradePortableChatRequest(probe);
     if (projection.request === probe) return undefined;
     const stripCarrierExtensions = protocol === 'openai-chat';
-    assertCanonicalRequestSupported(projection.request, protocol as ProtocolId, { stripCarrierExtensions });
+    assertCanonicalRequestSupported(projection.request, protocol as ProtocolId, { stripCarrierExtensions, model });
     const { dropped } = planCacheMarkers(projection.request, protocol);
     return dropped > 0 ? { admitted: true, droppedCacheMarkers: dropped } : { admitted: true };
   } catch (err) {
@@ -130,18 +147,63 @@ function admitsAfterPortableProjection(ir: CanonicalRequest, protocol: string): 
  * @param protocols ordered dial set (already resolved for the model)
  * @param inboundWire client surface protocol id, when known
  * @param request canonical IR for capability escalate
+ * @param model optional model modality/compatibility hints for dual-axis gating
  */
 export function pickDialWireDecision(
   protocols: readonly string[] | undefined,
   inboundWire: string | undefined,
   request: CanonicalRequest,
+  model?: ModelCapabilityHints,
 ): DialWirePick {
   const list = protocols && protocols.length > 0 ? [...protocols] : [primaryProtocol(undefined)];
   const inbound = inboundWire?.trim();
+  const toolMedia = hasToolResultMedia(request);
+  // Lossless-first override for multimodal tool results: when a single model
+  // declares BOTH a native `tool_result` wire (Responses / Anthropic / Gemini 3+)
+  // and a text-only wire (Chat / legacy Gemini), pick the first admitting native
+  // wire so screenshots/PDFs are not silently replaced with `[<kind> omitted]`.
+  // Ordinary requests without tool-result media keep declaration order & inbound
+  // short-circuit unchanged for prefix-cache stability.
+  if (toolMedia && list.length > 1) {
+    const hasNative = list.some((id) =>
+      (CORE_SURFACE_WIRES.has(id) || id === 'google-gemini') &&
+      resolveEffectiveCapabilities(id as ProtocolId, model).toolResultContent === 'native');
+    const hasTextOnly = list.some((id) =>
+      (CORE_SURFACE_WIRES.has(id) || id === 'google-gemini') &&
+      resolveEffectiveCapabilities(id as ProtocolId, model).toolResultContent === 'text-only');
+    if (hasNative && hasTextOnly) {
+      for (const id of list) {
+        if (!CORE_SURFACE_WIRES.has(id) && id !== 'google-gemini') continue;
+        if (resolveEffectiveCapabilities(id as ProtocolId, model).toolResultContent !== 'native') continue;
+        const admission = admits(request, id, model);
+        if (admission.admitted) {
+          return admission.droppedCacheMarkers === undefined
+            ? { wire: id as WireKind, admitted: true }
+            : { wire: id as WireKind, admitted: true, droppedCacheMarkers: admission.droppedCacheMarkers };
+        }
+      }
+    }
+  }
   if (inbound && list.includes(inbound)) {
-    // No scan runs on this path: answering `true` would be a promise nothing
-    // verified, and `false` would invent a refusal. Unknown is the honest state.
-    return { wire: inbound as WireKind, admitted: undefined };
+    // When model modality/compatibility hints are absent, preserve the legacy
+    // UNKNOWN short-circuit contract. When hints ARE present, verify the model
+    // actually supports the requested modalities before dialing.
+    const hasModelHints = Boolean(
+      model &&
+      (model.modalities ||
+        model.compatibility ||
+        model.toolCall !== undefined ||
+        model.structuredOutput !== undefined),
+    );
+    if (!hasModelHints) {
+      return { wire: inbound as WireKind, admitted: undefined };
+    }
+    const inboundAdmission = admits(request, inbound, model);
+    if (inboundAdmission.admitted !== false) {
+      return inboundAdmission.droppedCacheMarkers === undefined
+        ? { wire: inbound as WireKind, admitted: inboundAdmission.admitted }
+        : { wire: inbound as WireKind, admitted: inboundAdmission.admitted, droppedCacheMarkers: inboundAdmission.droppedCacheMarkers };
+    }
   }
   let refusal: IrUnsupportedError | undefined;
   let unknownWire: WireKind | undefined;
@@ -153,9 +215,16 @@ export function pickDialWireDecision(
   // then not appearing, in the history) cold-starts the prefix cache in both
   // directions for a session that was otherwise hitting it. Fidelity is the
   // request's property, not a tie-breaker over the operator's declared order.
+  const hasModelHints = Boolean(
+    model &&
+    (model.modalities ||
+      model.compatibility ||
+      model.toolCall !== undefined ||
+      model.structuredOutput !== undefined),
+  );
   for (const id of list) {
-    if (inbound && id === inbound) continue;
-    const admission = admits(request, id);
+    if (inbound && id === inbound && !hasModelHints) continue;
+    const admission = admits(request, id, model);
     if (admission.admitted) {
       return admission.droppedCacheMarkers === undefined
         ? { wire: id as WireKind, admitted: true }
@@ -164,7 +233,7 @@ export function pickDialWireDecision(
     if (admission.refusal) {
       refusal ??= admission.refusal;
       if (degraded === undefined) {
-        const viaDegrade = admitsAfterPortableProjection(request, id);
+        const viaDegrade = admitsAfterPortableProjection(request, id, model);
         if (viaDegrade?.admitted) {
           degraded = viaDegrade.droppedCacheMarkers === undefined
             ? { wire: id as WireKind }
@@ -199,13 +268,15 @@ export function pickDialWireDecision(
  * @param protocols ordered dial set (already resolved for the model)
  * @param inboundWire client surface protocol id, when known
  * @param request canonical IR for capability escalate
+ * @param model optional model modality/compatibility hints for dual-axis gating
  */
 export function pickDialWire(
   protocols: readonly string[] | undefined,
   inboundWire: string | undefined,
   request: CanonicalRequest,
+  model?: ModelCapabilityHints,
 ): WireKind {
-  return pickDialWireDecision(protocols, inboundWire, request).wire;
+  return pickDialWireDecision(protocols, inboundWire, request, model).wire;
 }
 
 /**

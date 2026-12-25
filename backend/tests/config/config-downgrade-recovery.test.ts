@@ -130,9 +130,12 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
     expect(asRecord(projected?.disk.client)?.port).toBe(4001);
     expect(asRecord(projected?.disk.routing)?.strategy).toBe('cost');
-    // v22 only adds the nested routing.tiers.<tier>.membershipMode field and
-    // shares v21's top-level section layout, so no top-level path is dropped.
-    expect(projected?.dropped).toEqual([]);
+    // v23 adds the two capability-routing policy rows (ADR-0064), which v22
+    // cannot express, so projecting backward drops exactly those two rows.
+    expect(projected?.dropped).toEqual([
+      'routing.capabilityPinSwitch',
+      'routing.capabilityMediaFallback',
+    ]);
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 

@@ -1,7 +1,10 @@
 import type { ProviderRegistry } from './registry.js';
 import type { ComboConfig, ModelRegistration } from '../config/types.js';
 import type { CatalogCost, CatalogModel, CatalogProviderRecord } from '../opencode/catalog/types.js';
+import type { ModalityInput, ModalityOutput } from '../plugins/catalog-def.js';
 import { catalogDisableable } from '../opencode/catalog/reasoning-declaration.js';
+import { isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
+import type { ModelAccessConfig } from '../config/types.js';
 import { EFFORT_LADDER, type ModelPricing, type TierLevel } from '../types/router.js';
 
 /**
@@ -29,12 +32,17 @@ export interface VirtualEnvelope {
   contextWindow?: number;
   maxTokens?: number;
   imageInput?: boolean;
+  /** Union of declared input modalities across accessible members (ADR-0064). */
+  inputModalities?: ModalityInput[];
+  /** Union of declared output modalities across accessible members (ADR-0064). */
+  outputModalities?: ModalityOutput[];
   /** Leader pricing in the registry vocabulary (camelCase cache fields). */
   pricing?: { input: number; output: number; cacheRead: number; cacheWrite?: number };
   /** Catalog display name of the leader, when the catalog has one. */
   leaderName?: string;
-  /** Intersection flags: claimed only when EVERY member declares the capability. */
+  /** Union capability flags across accessible members (pre-pool capability routing guarantees safe selection). */
   toolCall?: boolean;
+  /** Intersection flag: kept conservative because upstreams may reject `temperature`. */
   temperature?: boolean;
   structuredOutput?: boolean;
 }
@@ -90,14 +98,20 @@ export function modelsDevBlock(cat: CatalogModel): Record<string, unknown> {
  * structured-output flags, and min limits / leader cost from the members.
  */
 export function virtualModelsDevBlock(env: VirtualEnvelope): Record<string, unknown> {
+  const input = env.inputModalities && env.inputModalities.length > 0
+    ? env.inputModalities
+    : env.imageInput ? ['text', 'image'] : ['text'];
+  const output = env.outputModalities && env.outputModalities.length > 0
+    ? env.outputModalities
+    : ['text'];
   return {
-    ...(env.imageInput ? { attachment: true } : {}),
+    ...(env.imageInput || input.includes('image') ? { attachment: true } : {}),
     reasoning: true,
     reasoning_options: [{ type: 'effort', values: [...EFFORT_LADDER] }],
     ...(env.toolCall ? { tool_call: true } : {}),
     ...(env.temperature ? { temperature: true } : {}),
     ...(env.structuredOutput ? { structured_output: true } : {}),
-    modalities: { input: env.imageInput ? ['text', 'image'] : ['text'], output: ['text'] },
+    modalities: { input, output },
     ...((env.contextWindow || env.maxTokens) ? { limit: { ...(env.contextWindow ? { context: env.contextWindow } : {}), ...(env.maxTokens ? { output: env.maxTokens } : {}) } } : {}),
     ...(env.pricing ? { cost: { input: env.pricing.input, output: env.pricing.output, cache_read: env.pricing.cacheRead, ...(env.pricing.cacheWrite !== undefined ? { cache_write: env.pricing.cacheWrite } : {}) } } : {}),
   };
@@ -200,6 +214,9 @@ export function resolvedOutputCap(
 /** Common math: safe-min limits, intersection image, leader pricing/name.
  *  `declaredContextWindow` overrides the safe-min context for refs whose
  *  window is a declaration (tier aliases / `auto`, ADR-0041). */
+const ALL_INPUT_MODALITIES: readonly ModalityInput[] = ['text', 'image', 'audio', 'video', 'pdf'];
+const ALL_OUTPUT_MODALITIES: readonly ModalityOutput[] = ['text', 'image', 'audio'];
+
 function envelopeOf(
   memberCats: CatalogModel[],
   outputCaps: number[],
@@ -210,9 +227,28 @@ function envelopeOf(
 ): VirtualEnvelope {
   const contexts = memberCats.map((c) => c.limit?.context).filter((n): n is number => typeof n === 'number' && n > 0);
   const outputs = outputCaps.filter((n) => typeof n === 'number' && n > 0);
-  const allImage = memberCats.length > 0 && memberCats.every((c) => Array.isArray(c.modalities?.input) && c.modalities!.input!.includes('image'));
-  // Intersection capability flags: a virtual ref may land on ANY member, so a
-  // capability is only claimed when every member declares it.
+  // Pre-pool capability routing (ADR-0064) ensures media/tool/structured-output
+  // requests only route to capable members, so virtual rows advertise the UNION
+  // of their accessible members' declared capabilities (never hiding vision
+  // just because one text-only member shares the pool). `temperature` stays
+  // conservative (intersection) because an unsupported param is stripped per model.
+  const inputModalities = memberCats.length > 0
+    ? ALL_INPUT_MODALITIES.filter((mod) =>
+        mod === 'text' ||
+        memberCats.some(
+          (c) =>
+            (mod === 'image' && c.attachment === true) ||
+            (Array.isArray(c.modalities?.input) && c.modalities!.input!.includes(mod)),
+        ))
+    : [];
+  const outputModalities = memberCats.length > 0
+    ? ALL_OUTPUT_MODALITIES.filter((mod) =>
+        mod === 'text' ||
+        memberCats.some((c) => Array.isArray(c.modalities?.output) && c.modalities!.output!.includes(mod)))
+    : [];
+  const anyImage = inputModalities.includes('image');
+  const some = (pick: (c: CatalogModel) => boolean | undefined) =>
+    memberCats.length > 0 && memberCats.some((c) => pick(c) === true);
   const all = (pick: (c: CatalogModel) => boolean | undefined) =>
     memberCats.length > 0 && memberCats.every((c) => pick(c) === true);
   // Cost fallback and display name bind to the true chain-order LEADER (by
@@ -226,10 +262,12 @@ function envelopeOf(
         ? { contextWindow: Math.min(...contexts) }
         : {}),
     ...(outputs.length > 0 ? { maxTokens: Math.min(...outputs) } : {}),
-    ...(allImage ? { imageInput: true } : {}),
-    ...(all((c) => c.tool_call) ? { toolCall: true } : {}),
+    ...(anyImage ? { imageInput: true } : {}),
+    ...(inputModalities.length > 0 ? { inputModalities } : {}),
+    ...(outputModalities.length > 0 ? { outputModalities } : {}),
+    ...(some((c) => c.tool_call) ? { toolCall: true } : {}),
     ...(all((c) => c.temperature) ? { temperature: true } : {}),
-    ...(all((c) => c.structured_output) ? { structuredOutput: true } : {}),
+    ...(some((c) => c.structured_output) ? { structuredOutput: true } : {}),
     ...(pricing ? { pricing } : {}),
     ...(leaderCat?.name ? { leaderName: leaderCat.name } : {}),
   };
@@ -297,14 +335,28 @@ export async function findMemberCatalogRecords(
 export async function tierAliasEnvelope(
   registry: ProviderRegistry,
   listCatalog: CatalogList,
-  alias: string
+  alias: string,
+  modelAccess?: ModelAccessConfig,
+  allowedTiers?: readonly TierLevel[],
 ): Promise<VirtualEnvelope> {
-  const tiers: TierLevel[] = alias === 'auto' ? [...TIER_LADDER] : [alias as TierLevel];
+  const effectiveAllowed =
+    alias === 'auto'
+      ? allowedTiers ?? (typeof registry.getAutoAllowedTiers === 'function' ? registry.getAutoAllowedTiers() : undefined)
+      : undefined;
+  const tiers: TierLevel[] =
+    alias === 'auto'
+      ? effectiveAllowed
+        ? TIER_LADDER.filter((t) => t === 'plus' || effectiveAllowed.includes(t))
+        : [...TIER_LADDER]
+      : [alias as TierLevel];
   let leaderPricing: ModelRegistration['pricing'] | undefined;
   const memberIds: string[] = [];
   const registrationCaps = new Map<string, number | undefined>();
   for (const tier of tiers) {
-    const pool = registry.getCandidateModelsForTier(tier, false);
+    const rawPool = registry.getCandidateModelsForTier(tier, false);
+    const pool = modelAccess
+      ? rawPool.filter((m) => isModelAllowedInTiers(m.id, modelAccess, registry.tiersOf(m)))
+      : rawPool;
     if (pool.length === 0) continue;
     if (!leaderPricing) leaderPricing = pool[0].pricing;
     for (const model of pool) {
@@ -341,11 +393,18 @@ export async function tierAliasEnvelope(
 export async function comboEnvelope(
   registry: ProviderRegistry,
   listCatalog: CatalogList,
-  combo: ComboConfig
+  combo: ComboConfig,
+  modelAccess?: ModelAccessConfig,
 ): Promise<VirtualEnvelope> {
-  const memberIds = combo.models
+  const rawMemberIds = combo.models
     .map((raw) => (typeof raw === 'string' ? raw : raw?.id))
     .filter((id): id is string => !!id);
+  const memberIds = modelAccess
+    ? rawMemberIds.filter((id) => {
+        const m = registry.getModel(id);
+        return m ? isModelAllowedInTiers(m.id, modelAccess, registry.tiersOf(m)) : isModelAllowed(id, modelAccess);
+      })
+    : rawMemberIds;
   if (memberIds.length === 0) return { memberCount: 0 };
   const leaderReg = registry.getModel(memberIds[0]);
   const { records, lookup } = await findMemberCatalogRecords(memberIds, listCatalog);

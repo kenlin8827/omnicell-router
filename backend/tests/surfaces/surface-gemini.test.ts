@@ -305,11 +305,11 @@ describe('googleRequestToIR — system, thinking, signatures and media', () => {
     });
     assert.deepEqual(content[4], {
       type: 'image',
-      source: { kind: 'url', url: 'https://example.test/a.png' },
+      source: { kind: 'url', url: 'https://example.test/a.png', mediaType: 'image/png' },
     });
     assert.deepEqual(content[5], {
       type: 'audio',
-      source: { kind: 'url', url: 'https://example.test/b.mp3' },
+      source: { kind: 'url', url: 'https://example.test/b.mp3', mediaType: 'audio/mpeg' },
     });
     assert.deepEqual(content[6], {
       type: 'file',
@@ -943,17 +943,17 @@ describe('canonicalToGoogleResponseObject — buffered response encoding', () =>
       'refusal_part',
       /refusal content parts/,
     );
-    expectIrError(
-      () => canonicalToGoogleResponseObject(responseIR('', {
-        output: [{
-          type: 'message',
-          role: 'assistant',
-          content: [{ type: 'image', source: { kind: 'base64', mediaType: 'image/png', data: 'AAA' } }],
-        }],
-      })),
-      'output_part',
-      /image output content/,
-    );
+    // Gemini candidates[].content.parts natively carries image/audio/file output parts.
+    const imageOut = canonicalToGoogleResponseObject(responseIR('', {
+      output: [{
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'image', source: { kind: 'base64', mediaType: 'image/png', data: 'AAA' } }],
+      }],
+    }));
+    assert.deepEqual(imageOut.candidates[0].content.parts, [
+      { inlineData: { mimeType: 'image/png', data: 'AAA' } },
+    ]);
     expectIrError(
       () => canonicalToGoogleResponseObject(responseIR('', {
         output: [{ type: 'reasoning', text: 's', summary: ['headline'] }],

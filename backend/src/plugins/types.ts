@@ -943,6 +943,24 @@ export interface GatewayChatSink {
 }
 
 /**
+ * Display-only client fingerprint a gateway forwards with an OCR-routed turn
+ * (ADR-0002): the inbound User-Agent and/or the self-declared `x-ocr-client`
+ * hint. Never an identity or routing input, and never raw headers wholesale.
+ */
+export interface GatewayClientFingerprint {
+  /** Raw inbound `User-Agent` string. */
+  userAgent?: string;
+  /** Self-declared client id from the `x-ocr-client` header. */
+  clientHint?: string;
+}
+
+/** Optional per-turn hints for `ClientGatewayHost.chat`. */
+export interface GatewayChatOptions {
+  /** Client fingerprint for the synthetic transport the chat surface sees. */
+  clientHeaders?: GatewayClientFingerprint;
+}
+
+/**
  * Capture hooks for a gateway relay — the core access tap's three calls, so a
  * gateway streams bytes into its own feed without owning the transport (and
  * without importing a backend module at runtime).
@@ -1077,8 +1095,15 @@ export interface ClientGatewayHost {
   config(): Record<string, unknown>;
   /** Run one canonical OpenAI-shaped chat completion through the SAME
    *  dispatch pipeline as /v1/chat/completions (model resolution, tiers,
-   *  breakers, captures all apply). `signal` aborts with the client. */
-  chat(body: Record<string, unknown>, sink: GatewayChatSink, signal?: AbortSignal): Promise<void>;
+   *  breakers, captures all apply). `signal` aborts with the client.
+   *  `opts.clientHeaders` carries the display-only client fingerprint
+   *  (ADR-0002) so gateway-driven sessions classify like direct HTTP turns. */
+  chat(
+    body: Record<string, unknown>,
+    sink: GatewayChatSink,
+    signal?: AbortSignal,
+    opts?: GatewayChatOptions
+  ): Promise<void>;
   /** Current routing surface for AvailableModels-style fabrication. */
   catalog(): GatewayCatalog;
   /**

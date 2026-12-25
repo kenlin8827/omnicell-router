@@ -204,6 +204,41 @@ function outputItemToWire(item: OutputItem, anchor?: string): Record<string, unk
   return { ...payload, id: payloadId ?? anchor ?? shortId('item_') };
 }
 
+function outputItemsToWire(item: OutputItem, anchor?: string): Record<string, unknown>[] {
+  if (item.type === 'message') {
+    const images = item.content.filter((p): p is Extract<ContentPart, { type: 'image' }> => p.type === 'image');
+    if (images.length > 0) {
+      const nonImages = item.content.filter((p) => p.type !== 'image');
+      const out: Record<string, unknown>[] = [];
+      if (nonImages.length > 0) {
+        out.push({
+          type: 'message',
+          id: item.id || anchor || shortId('msg_'),
+          status: item.status ?? 'completed',
+          role: 'assistant',
+          ...messageMetadataToWire(item),
+          content: nonImages.map(outputPartToWire),
+        });
+      }
+      for (const img of images) {
+        const result = img.source.kind === 'base64'
+          ? img.source.data
+          : img.source.kind === 'url'
+            ? img.source.url
+            : img.source.fileId;
+        out.push({
+          type: 'image_generation_call',
+          id: shortId('ig_'),
+          status: item.status ?? 'completed',
+          result,
+        });
+      }
+      return out;
+    }
+  }
+  return [outputItemToWire(item, anchor)];
+}
+
 export function canonicalToResponsesObject(
   response: CanonicalResponse,
   ids: { respId: string; messageId?: string; anchorFor?: (index: number) => string | undefined },
@@ -225,7 +260,7 @@ export function canonicalToResponsesObject(
     instructions: echo.instructions,
     metadata: echo.metadata,
     model,
-    output: response.output.map((item, index) => outputItemToWire(
+    output: response.output.flatMap((item, index) => outputItemsToWire(
       item,
       ids.anchorFor?.(index) ?? (index === 0 ? ids.messageId : undefined),
     )),
@@ -258,7 +293,19 @@ export function responsesEventFrame(payload: Record<string, unknown>): string {
 export class OpenAIResponsesEventEncoder {
   private readonly itemIds = new Map<number, string>();
   private readonly customItems = new Set<number>();
+  private readonly emittedImageParts = new Map<string, string>();
+  private nextOutputIndex = 0;
+  private readonly mappedOutputIndex = new Map<number, number>();
   private terminal = false;
+
+  private wireIndexFor(index: number): number {
+    let mapped = this.mappedOutputIndex.get(index);
+    if (mapped === undefined) {
+      mapped = this.nextOutputIndex++;
+      this.mappedOutputIndex.set(index, mapped);
+    }
+    return mapped;
+  }
 
   public constructor(
     private readonly respId: string,
@@ -276,84 +323,109 @@ export class OpenAIResponsesEventEncoder {
       return [this.sequenced({ type: 'response.created', response }), this.sequenced({ type: 'response.in_progress', response })];
     }
     if (event.type === 'response.output_item.added') {
+      const wireIdx = this.wireIndexFor(event.index);
       const item = this.item(event.index, event.item, true);
-      return [this.sequenced({ type: 'response.output_item.added', output_index: event.index, item })];
+      return [this.sequenced({ type: 'response.output_item.added', output_index: wireIdx, item })];
     }
     if (event.type === 'response.content_part.added') {
+      if (event.part.type === 'image') {
+        const result = event.part.source.kind === 'base64'
+          ? event.part.source.data
+          : event.part.source.kind === 'url'
+            ? event.part.source.url
+            : event.part.source.fileId;
+        const partKey = `${event.index}:${event.partIndex}`;
+        const igId = this.emittedImageParts.get(partKey) ?? shortId('ig_');
+        this.emittedImageParts.set(partKey, igId);
+        const igWireIdx = this.nextOutputIndex++;
+        return [
+          this.sequenced({
+            type: 'response.output_item.added',
+            output_index: igWireIdx,
+            item: { type: 'image_generation_call', id: igId, status: 'in_progress', result: null },
+          }),
+          this.sequenced({
+            type: 'response.output_item.done',
+            output_index: igWireIdx,
+            item: { type: 'image_generation_call', id: igId, status: 'completed', result },
+          }),
+        ];
+      }
+      const wireIdx = this.wireIndexFor(event.index);
       const openingPart: ContentPart = event.part.type === 'text'
         ? { ...event.part, text: '', ...(event.part.annotations ? { annotations: [] } : {}) }
         : event.part.type === 'refusal'
           ? { ...event.part, text: '' }
           : event.part;
       return [this.sequenced({
-        type: 'response.content_part.added', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.content_part.added', item_id: this.itemId(event.index), output_index: wireIdx,
         content_index: event.partIndex, part: outputPartToWire(openingPart),
       })];
     }
     if (event.type === 'response.output_text.delta') {
       return [this.sequenced({
-        type: 'response.output_text.delta', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.output_text.delta', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: event.partIndex, delta: event.text,
       })];
     }
     if (event.type === 'response.output_text.done') {
       return [this.sequenced({
-        type: 'response.output_text.done', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.output_text.done', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: event.partIndex, text: event.text,
       })];
     }
     if (event.type === 'response.output_text.annotation.added') {
       const annotations = outputPartToWire({ type: 'text', text: '', annotations: [event.annotation] }).annotations;
       return [this.sequenced({
-        type: 'response.output_text.annotation.added', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.output_text.annotation.added', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: event.partIndex, annotation_index: event.annotationIndex,
         annotation: Array.isArray(annotations) ? annotations[0] : annotations,
       })];
     }
     if (event.type === 'response.refusal.delta') {
       return [this.sequenced({
-        type: 'response.refusal.delta', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.refusal.delta', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: event.partIndex, delta: event.text,
       })];
     }
     if (event.type === 'response.refusal.done') {
       return [this.sequenced({
-        type: 'response.refusal.done', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.refusal.done', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: event.partIndex, refusal: event.text,
       })];
     }
     if (event.type === 'response.reasoning.delta') {
       return [this.sequenced({
-        type: 'response.reasoning_text.delta', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.reasoning_text.delta', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: 0, delta: event.text,
       })];
     }
     if (event.type === 'response.reasoning.done') {
       return [this.sequenced({
-        type: 'response.reasoning_text.done', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.reasoning_text.done', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: 0, text: event.text,
       })];
     }
     if (event.type === 'response.reasoning_summary_part.added') {
       return [this.sequenced({
-        type: 'response.reasoning_summary_part.added', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.reasoning_summary_part.added', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         summary_index: event.summaryIndex, part: { type: 'summary_text', text: '' },
       })];
     }
     if (event.type === 'response.reasoning_summary.delta') {
       return [this.sequenced({
-        type: 'response.reasoning_summary_text.delta', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.reasoning_summary_text.delta', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         summary_index: event.summaryIndex, delta: event.text,
       })];
     }
     if (event.type === 'response.reasoning_summary.done') {
       return [
         this.sequenced({
-          type: 'response.reasoning_summary_text.done', item_id: this.itemId(event.index), output_index: event.index,
+          type: 'response.reasoning_summary_text.done', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
           summary_index: event.summaryIndex, text: event.text,
         }),
         this.sequenced({
-          type: 'response.reasoning_summary_part.done', item_id: this.itemId(event.index), output_index: event.index,
+          type: 'response.reasoning_summary_part.done', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
           summary_index: event.summaryIndex, part: { type: 'summary_text', text: event.text },
         }),
       ];
@@ -362,26 +434,31 @@ export class OpenAIResponsesEventEncoder {
       const custom = this.isCustom(event.index);
       return [this.sequenced({
         type: custom ? 'response.custom_tool_call_input.delta' : 'response.function_call_arguments.delta',
-        item_id: this.itemId(event.index), output_index: event.index, delta: event.argumentsDelta,
+        item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index), delta: event.argumentsDelta,
       })];
     }
     if (event.type === 'response.function_call.arguments.done') {
       const custom = this.isCustom(event.index);
       return [this.sequenced({
         type: custom ? 'response.custom_tool_call_input.done' : 'response.function_call_arguments.done',
-        item_id: this.itemId(event.index), output_index: event.index,
+        item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         ...(custom ? { input: event.arguments } : { arguments: event.arguments }),
       })];
     }
     if (event.type === 'response.content_part.done') {
+      if (event.part.type === 'image') return [];
       return [this.sequenced({
-        type: 'response.content_part.done', item_id: this.itemId(event.index), output_index: event.index,
+        type: 'response.content_part.done', item_id: this.itemId(event.index), output_index: this.wireIndexFor(event.index),
         content_index: event.partIndex, part: outputPartToWire(event.part),
       })];
     }
     if (event.type === 'response.output_item.done') {
+      const wireIdx = this.wireIndexFor(event.index);
+      const source = event.item.type === 'message' && event.item.content.some((p) => p.type === 'image')
+        ? { ...event.item, content: event.item.content.filter((p) => p.type !== 'image') }
+        : event.item;
       return [this.sequenced({
-        type: 'response.output_item.done', output_index: event.index, item: this.item(event.index, event.item, false),
+        type: 'response.output_item.done', output_index: wireIdx, item: this.item(event.index, source, false),
       })];
     }
     if (event.type === 'response.completed' || event.type === 'response.incomplete' || event.type === 'response.failed') {

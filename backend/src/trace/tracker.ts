@@ -198,6 +198,12 @@ export interface ExecutionTrace {
      */
     degradedToolResultParts?: number;
     /**
+     * Media parts degraded to honest placeholders on the outbound copy when no
+     * capable model existed anywhere in allowed pools (ADR-0064).
+     */
+    degradedMediaParts?: number;
+    degradedMediaKinds?: string[];
+    /**
      * Tool definitions the served portable-Chat wire dropped because it cannot
      * carry their kind (hosted/builtin and custom tools, ADR-0033 amendment).
      * Function tools always survive; the count keeps the loss visible on the
@@ -1663,6 +1669,9 @@ export class TraceTracker {
      */
     degradedToolResultParts: number;
     degradedToolResultTurns: number;
+    /** Media parts degraded to honest placeholders when no capable model existed (ADR-0064). */
+    degradedMediaParts: number;
+    degradedMediaTurns: number;
     /**
      * Portable-Chat tool definitions the served wire dropped (builtin/custom,
      * ADR-0033 amendment). Sum/count pair like the degradations above, plus
@@ -1713,6 +1722,8 @@ export class TraceTracker {
     let droppedCacheTurns = 0;
     let degradedToolResultParts = 0;
     let degradedToolResultTurns = 0;
+    let degradedMediaParts = 0;
+    let degradedMediaTurns = 0;
     let droppedToolDefs = 0;
     let droppedToolTurns = 0;
     let strippedSignatures = 0;
@@ -1798,6 +1809,10 @@ export class TraceTracker {
       if (typeof t.request.degradedToolResultParts === 'number' && t.request.degradedToolResultParts > 0) {
         degradedToolResultParts += t.request.degradedToolResultParts;
         degradedToolResultTurns++;
+      }
+      if (typeof t.request.degradedMediaParts === 'number' && t.request.degradedMediaParts > 0) {
+        degradedMediaParts += t.request.degradedMediaParts;
+        degradedMediaTurns++;
       }
       if (typeof t.execution.strippedSignatures === 'number' && t.execution.strippedSignatures > 0) {
         strippedSignatures += t.execution.strippedSignatures;
@@ -1913,6 +1928,8 @@ export class TraceTracker {
       droppedCacheTurns,
       degradedToolResultParts,
       degradedToolResultTurns,
+      degradedMediaParts,
+      degradedMediaTurns,
       droppedToolDefs,
       droppedToolTurns,
       strippedSignatures,

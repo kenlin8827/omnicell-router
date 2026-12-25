@@ -74,7 +74,7 @@ export class ChatStreamDecoder {
           events.push({ type: 'response.reasoning.delta', candidateIndex, index: state.reasoningIndex, text: reasoningDelta });
         }
       }
-      if (delta.role === 'assistant' || typeof delta.content === 'string' || typeof delta.refusal === 'string') {
+      if (delta.role === 'assistant' || typeof delta.content === 'string' || typeof delta.refusal === 'string' || (delta.audio && typeof delta.audio === 'object')) {
         if (state.messageIndex === undefined) {
           state.messageIndex = state.nextItem++;
           state.message = { type: 'message', role: 'assistant', content: [] };
@@ -116,6 +116,42 @@ export class ChatStreamDecoder {
             type: 'response.refusal.delta', candidateIndex, index: state.messageIndex,
             partIndex: refusalPartIndex, text: delta.refusal,
           });
+        }
+        if (delta.audio && typeof delta.audio === 'object') {
+          let audioPartIndex = state.message!.content.findIndex((p) => p.type === 'audio');
+          if (audioPartIndex === -1) {
+            audioPartIndex = state.message!.content.length;
+            const audioShell = {
+              type: 'audio' as const,
+              source: { kind: 'base64' as const, mediaType: 'audio/wav', data: '' },
+            };
+            state.message!.content.push(audioShell);
+            events.push({
+              type: 'response.content_part.added', candidateIndex, index: state.messageIndex,
+              partIndex: audioPartIndex, part: { type: 'audio', source: { kind: 'base64', mediaType: 'audio/wav', data: '' } },
+            });
+          }
+          const part = state.message!.content[audioPartIndex]!;
+          if (part.type === 'audio') {
+            const id = typeof delta.audio.id === 'string' ? delta.audio.id : undefined;
+            const data = typeof delta.audio.data === 'string' ? delta.audio.data : undefined;
+            const transcript = typeof delta.audio.transcript === 'string' ? delta.audio.transcript : undefined;
+            const expiresAt = typeof delta.audio.expires_at === 'number' ? delta.audio.expires_at : undefined;
+            if (id) part.id = id;
+            if (expiresAt !== undefined) part.expiresAt = expiresAt;
+            if (data && part.source.kind === 'base64') part.source.data += data;
+            if (transcript) part.transcript = (part.transcript ?? '') + transcript;
+            events.push({
+              type: 'response.audio.delta',
+              candidateIndex,
+              index: state.messageIndex,
+              partIndex: audioPartIndex,
+              ...(id ? { id } : {}),
+              ...(data ? { data } : {}),
+              ...(transcript ? { transcript } : {}),
+              ...(expiresAt !== undefined ? { expiresAt } : {}),
+            });
+          }
         }
       }
       const fragments = delta.tool_calls as ToolFragment[] | undefined;
@@ -206,6 +242,11 @@ export class ChatStreamDecoder {
               type: 'response.content_part.done', candidateIndex, index: state.messageIndex,
               partIndex, part: { ...part },
             });
+          } else if (part.type === 'audio') {
+            events.push({
+              type: 'response.content_part.done', candidateIndex, index: state.messageIndex,
+              partIndex, part: part.source.kind === 'base64' ? { ...part, source: { ...part.source } } : { ...part },
+            });
           }
         }
         events.push({
@@ -266,6 +307,7 @@ export class ChatEventEncoder {
   private createdAt = 0;
   private systemFingerprint?: string;
   private readonly toolPositions = new Map<string, number>();
+  private readonly streamedAudioParts = new Set<string>();
   private readonly deferUsage: boolean;
   private pendingUsage?: Usage;
 
@@ -311,6 +353,7 @@ export class ChatEventEncoder {
       this.createdAt = event.createdAt ?? 0;
       this.systemFingerprint = event.systemFingerprint;
       this.pendingUsage = undefined;
+      this.streamedAudioParts.clear();
       return null;
     }
     const candidateIndex = event.candidateIndex ?? 0;
@@ -347,6 +390,32 @@ export class ChatEventEncoder {
     }
     if (event.type === 'response.refusal.delta') {
       return { ...this.base(modelOverride), choices: [{ index: candidateIndex, delta: { refusal: event.text } as any, finish_reason: null }] };
+    }
+    if (event.type === 'response.audio.delta') {
+      this.streamedAudioParts.add(`${candidateIndex}:${event.index}:${event.partIndex}`);
+      const audio: NonNullable<ChatCompletionChunk['choices'][number]['delta']['audio']> = {};
+      if (event.id !== undefined) audio.id = event.id;
+      if (event.data !== undefined) audio.data = event.data;
+      if (event.transcript !== undefined) audio.transcript = event.transcript;
+      if (event.expiresAt !== undefined) audio.expires_at = event.expiresAt;
+      return { ...this.base(modelOverride), choices: [{ index: candidateIndex, delta: { audio }, finish_reason: null }] };
+    }
+    if (event.type === 'response.content_part.done' && event.part.type === 'audio') {
+      const key = `${candidateIndex}:${event.index}:${event.partIndex}`;
+      if (!this.streamedAudioParts.has(key)) {
+        this.streamedAudioParts.add(key);
+        const audio: NonNullable<ChatCompletionChunk['choices'][number]['delta']['audio']> = {};
+        if (event.part.id !== undefined) audio.id = event.part.id;
+        if (event.part.source.kind === 'base64' && event.part.source.data.length > 0) {
+          audio.data = event.part.source.data;
+        }
+        if (event.part.transcript !== undefined) audio.transcript = event.part.transcript;
+        if (event.part.expiresAt !== undefined) audio.expires_at = event.part.expiresAt;
+        if (Object.keys(audio).length > 0) {
+          return { ...this.base(modelOverride), choices: [{ index: candidateIndex, delta: { audio }, finish_reason: null }] };
+        }
+      }
+      return null;
     }
     if (event.type === 'response.reasoning.delta') {
       return { ...this.base(modelOverride), choices: [{ index: candidateIndex, delta: { reasoning_content: event.text }, finish_reason: null }] };

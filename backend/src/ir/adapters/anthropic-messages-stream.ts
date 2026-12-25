@@ -2,6 +2,7 @@ import type { ContentPart, OutputItem, StreamEvent, Usage } from '../types.js';
 import { IrUpstreamError } from '../errors.js';
 import { anthropicUsageFromWire } from './anthropic-messages.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { initialStreamToolArguments } from './tool-arguments.js';
 
 function record(value: unknown): Record<string, any> {
   return value && typeof value === 'object' ? value as Record<string, any> : {};
@@ -82,9 +83,7 @@ export class AnthropicMessagesStreamDecoder {
         const item: OutputItem = { type: 'tool_call', id, callId: id, name: String(block.name ?? ''), arguments: '' };
         state = { wireIndex, itemIndex, item, kind: 'tool' };
         events.push({ type: 'response.output_item.added', index: itemIndex, item: { ...item, arguments: '' } });
-        const initial = block.input && typeof block.input === 'object' && Object.keys(block.input).length
-          ? JSON.stringify(block.input)
-          : '';
+        const initial = initialStreamToolArguments(block.input);
         if (initial) {
           item.arguments = initial;
           events.push({ type: 'response.function_call.arguments.delta', index: itemIndex, argumentsDelta: initial });

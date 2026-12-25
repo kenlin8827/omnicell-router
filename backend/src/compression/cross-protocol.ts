@@ -86,24 +86,30 @@ export function withoutNativeContextManagement(request: CanonicalRequest): Canon
 /** Estimate text and tool schema size without relying on the sidecar's tokenizer. */
 function estimateInputTokens(request: CanonicalRequest): number {
   let mediaReserve = 0;
+  const sanitizePart = (part: import('../ir/types.js').ContentPart): unknown => {
+    if (part.type === 'file' && part.source.kind === 'content') {
+      return { ...part, source: { kind: 'content', parts: part.source.parts.map(sanitizePart) } };
+    }
+    if (part.type !== 'image' && part.type !== 'file' && part.type !== 'audio' && part.type !== 'video') return part;
+    // Base64 size is transport overhead, not token usage. Reserve bounded
+    // capacity without fetching a remote payload or decoding bytes.
+    if (part.type === 'image') {
+      mediaReserve += part.detail === 'low' ? 256 : 2_048;
+    } else if (part.type === 'video') {
+      mediaReserve += 4_096;
+    } else if (part.source.kind === 'base64') {
+      // Cap the per-part reserve, scaled from the encoded payload so a tiny
+      // inline attachment cannot consume a small window's whole budget.
+      mediaReserve += Math.min(2_048, Math.ceil(part.source.data.length / 2));
+    } else {
+      return part;
+    }
+    const { source: _mediaSource, ...media } = part;
+    return media;
+  };
   const input = request.input.map(item => {
     if (item.type !== 'message' && item.type !== 'tool_result') return item;
-    return { ...item, content: item.content.map(part => {
-      if (part.type !== 'image' && part.type !== 'file' && part.type !== 'audio') return part;
-      // Base64 size is transport overhead, not token usage. Reserve bounded
-      // capacity without fetching a remote payload or decoding bytes.
-      if (part.type === 'image') {
-        mediaReserve += part.detail === 'low' ? 256 : 2_048;
-      } else if (part.source.kind === 'base64') {
-        // Cap the per-part reserve, scaled from the encoded payload so a tiny
-        // inline attachment cannot consume a small window's whole budget.
-        mediaReserve += Math.min(2_048, Math.ceil(part.source.data.length / 2));
-      } else {
-        return part;
-      }
-      const { source: _mediaSource, ...media } = part;
-      return media;
-    }) };
+    return { ...item, content: item.content.map(sanitizePart) };
   });
   const prompt = JSON.stringify([request.instructions, request.tools, request.toolChoice, request.text, input]);
   return Math.ceil(Buffer.byteLength(prompt, 'utf8') / PROMPT_BYTES_PER_TOKEN) + mediaReserve;

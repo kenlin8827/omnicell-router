@@ -227,7 +227,7 @@ describe('WorkBuddy client adapter — config hook', () => {
       expect(byId['prov/thinker'].supportsImages).toBe(false);
     });
 
-    it('tier alias claims images only when EVERY member is image-capable', async () => {
+    it('tier alias claims images when ANY member is image-capable (ADR-0064 union)', async () => {
       injectDeps({
         tierPools: { pro: [{ id: 'prov/a' }, { id: 'prov/b' }] },
         catalog: [{
@@ -241,19 +241,19 @@ describe('WorkBuddy client adapter — config hook', () => {
         // 'pro' is the main id; the envelope still resolves it as a tier alias.
       });
       const pro = readJson(configPath).models.find((m: any) => m.id === 'pro');
-      expect(pro.supportsImages).toBe(false);
+      expect(pro.supportsImages).toBe(true);
 
-      // All members capable → true.
+      // No members capable → false.
       injectDeps({
         tierPools: { pro: [{ id: 'prov/a' }, { id: 'prov/b' }] },
         catalog: [{
           id: 'prov', custom: false, connected: true, sources: [],
-          models: [catModel('a', true), catModel('b', true)],
+          models: [catModel('a', false), catModel('b', false)],
         }],
       });
       await adapter.setup({ port: 4000, models: { main: 'pro' }, apiKey: 'k', virtualModels: [] });
       const pro2 = readJson(configPath).models.find((m: any) => m.id === 'pro');
-      expect(pro2.supportsImages).toBe(true);
+      expect(pro2.supportsImages).toBe(false);
     });
 
     it('without injected deps every row keeps the conservative false claim', async () => {

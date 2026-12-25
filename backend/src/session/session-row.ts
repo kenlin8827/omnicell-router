@@ -90,6 +90,7 @@ type SessionEntityView = Pick<
   | 'parentSessionId'
   | 'agentId'
   | 'placeholder'
+  | 'requiredCapabilities'
 >;
 
 /** Whitelist projection of a live session entity. Never spread the entity. */
@@ -108,6 +109,7 @@ export function projectSessionEntity(s: ConversationSession): SessionEntityView 
     ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
     ...(s.agentId ? { agentId: s.agentId } : {}),
     ...(s.placeholder ? { placeholder: true } : {}),
+    ...(s.requiredCapabilities?.length ? { requiredCapabilities: s.requiredCapabilities } : {}),
   };
 }
 

@@ -2,13 +2,17 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ModelRegistration } from '../../src/config/types.js';
 import type { CanonicalRequest, InputItem } from '../../src/ir/types.js';
-import { anthropicRequestToIR, AnthropicMessagesEventEncoder, canonicalToAnthropicPayload, canonicalToAnthropicResponse, foldUnsignedThinkingBlocks } from '../../src/ir/adapters/anthropic-messages.js';
-import { chatRequestToIR, irToChatRequest, irToChatResponse } from '../../src/ir/adapters/openai-chat.js';
+import { anthropicRequestToIR, anthropicResponseToIR, AnthropicMessagesEventEncoder, canonicalToAnthropicPayload, canonicalToAnthropicResponse, foldUnsignedThinkingBlocks } from '../../src/ir/adapters/anthropic-messages.js';
+import { AnthropicMessagesStreamDecoder } from '../../src/ir/adapters/anthropic-messages-stream.js';
+import { chatRequestToIR, chatResponseToIR, irToChatRequest, irToChatResponse } from '../../src/ir/adapters/openai-chat.js';
 import { ChatEventEncoder } from '../../src/ir/adapters/openai-chat-stream.js';
 import { canonicalToResponsesPayload, responsesRequestToIR } from '../../src/ir/adapters/openai-responses.js';
 import { canonicalToGooglePayload } from '../../src/ir/adapters/google-gemini.js';
-import { googleRequestToIR } from '../../src/ir/adapters/google-gemini-compat.js';
+import { canonicalToGoogleResponseObject, googleRequestToIR } from '../../src/ir/adapters/google-gemini-compat.js';
+import { degradePortableChatRequest } from '../../src/ir/portable-chat-compat.js';
+import { IrUnsupportedError } from '../../src/ir/errors.js';
 import { stripForeignOpaqueState } from '../../src/ir/opaque-state.js';
+import { normalizeVisibleInput } from '../../src/native-chain/visible.js';
 
 const regModel = {
   id: 'p/m',
@@ -494,5 +498,331 @@ describe('model-switching hardening gaps', () => {
     assert.deepEqual(foldedCache.messages[1].content, [
       { type: 'text', text: 'answer', cache_control: { type: 'ephemeral' } },
     ]);
+  });
+
+  it('non-object historical tool_call arguments (Responses custom_tool_call, malformed/double-encoded Chat/Anthropic history) encode deterministically to Anthropic and Gemini while keeping response validation strict', () => {
+    // 1. Responses inbound custom_tool_call (e.g. Codex apply_patch freeform diff)
+    //    routed to Anthropic and Gemini after portable projection.
+    const patchText = '*** Begin Patch\n*** Update File: src/app.ts\n@@\n-old\n+new\n*** End Patch';
+    const respIr = responsesRequestToIR({
+      model: 'minimax-coding-plan/DeepSeek-Flash',
+      tools: [
+        { type: 'function', name: 'exec_command', parameters: { type: 'object', properties: {} } },
+        { type: 'custom', name: 'apply_patch', format: { type: 'text' } },
+      ],
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'patch it' }] },
+        { type: 'custom_tool_call', id: 'ctc_1', call_id: 'call_patch_1', name: 'apply_patch', input: patchText },
+        { type: 'custom_tool_call_output', call_id: 'call_patch_1', output: 'Success. Updated 1 file.' },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'now check status' }] },
+      ],
+    });
+    const projected = degradePortableChatRequest(respIr).request;
+
+    const anthCustom1 = canonicalToAnthropicPayload(projected, regModel);
+    const anthCustom2 = canonicalToAnthropicPayload(projected, regModel);
+    assert.equal(JSON.stringify(anthCustom1), JSON.stringify(anthCustom2), 'wrapped custom_tool_call must be byte-deterministic for prefix cache');
+    const anthToolUse = (anthCustom1.messages as any[])
+      .flatMap((m) => Array.isArray(m.content) ? m.content : [])
+      .find((b) => b.type === 'tool_use');
+    assert.deepEqual(anthToolUse?.input, { input: patchText });
+
+    const gemCustom = canonicalToGooglePayload(projected, regModel);
+    const gemFnCall = (gemCustom.contents as any[])
+      .flatMap((c) => c.parts ?? [])
+      .find((p) => p.functionCall)?.functionCall;
+    assert.deepEqual(gemFnCall?.args, { input: patchText });
+
+    // Responses outbound still keeps custom_tool_call verbatim with raw string `input`.
+    const respReplay = canonicalToResponsesPayload(respIr, regModel, false);
+    const respCall = (respReplay.input as any[]).find((item) => item.type === 'custom_tool_call');
+    assert.equal(respCall?.input, patchText);
+
+    // Canonical IR is never mutated.
+    const irCall = respIr.input.find((item) => item.type === 'tool_call');
+    assert.equal(irCall?.type === 'tool_call' ? irCall.arguments : '', patchText);
+
+    // 2. Chat inbound history carrying truncated JSON, array JSON, double-encoded JSON,
+    //    null/whitespace, and a non-standard object arguments field.
+    const chatIr = chatRequestToIR({
+      model: 'minimax-coding-plan/DeepSeek-Flash',
+      messages: [
+        { role: 'user', content: 'run tools' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { id: 'call_trunc', type: 'function', function: { name: 'write_file', arguments: '{"path":"a.ts","content":"unterminated' } },
+            { id: 'call_arr', type: 'function', function: { name: 'batch', arguments: '["a","b"]' } },
+            { id: 'call_dbl', type: 'function', function: { name: 'read_file', arguments: JSON.stringify(JSON.stringify({ path: 'b.ts' })) } },
+            { id: 'call_null', type: 'function', function: { name: 'ping', arguments: 'null' } },
+            { id: 'call_obj', type: 'function', function: { name: 'stat', arguments: { path: 'c.ts' } as any } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_trunc', content: 'Error: Invalid JSON arguments' },
+        { role: 'tool', tool_call_id: 'call_arr', content: 'Error: Expected object' },
+        { role: 'tool', tool_call_id: 'call_dbl', content: 'ok' },
+        { role: 'tool', tool_call_id: 'call_null', content: 'pong' },
+        { role: 'tool', tool_call_id: 'call_obj', content: 'exists' },
+      ],
+    } as any);
+    const anthFromChat = canonicalToAnthropicPayload(chatIr, regModel);
+    const anthInputs = new Map<string, unknown>(
+      (anthFromChat.messages as any[])
+        .flatMap((m) => Array.isArray(m.content) ? m.content : [])
+        .filter((b) => b.type === 'tool_use')
+        .map((b) => [b.id, b.input]),
+    );
+    assert.deepEqual(anthInputs.get('call_trunc'), { raw: '{"path":"a.ts","content":"unterminated' });
+    assert.deepEqual(anthInputs.get('call_arr'), { raw: '["a","b"]' });
+    assert.deepEqual(anthInputs.get('call_dbl'), { path: 'b.ts' });
+    assert.deepEqual(anthInputs.get('call_null'), {});
+    assert.deepEqual(anthInputs.get('call_obj'), { path: 'c.ts' });
+
+    const gemFromChat = canonicalToGooglePayload(chatIr, regModel);
+    const gemArgsByName = new Map<string, unknown>(
+      (gemFromChat.contents as any[])
+        .flatMap((c) => c.parts ?? [])
+        .filter((p) => p.functionCall)
+        .map((p) => [p.functionCall.name, p.functionCall.args]),
+    );
+    assert.deepEqual(gemArgsByName.get('write_file'), { raw: '{"path":"a.ts","content":"unterminated' });
+    assert.deepEqual(gemArgsByName.get('batch'), { raw: '["a","b"]' });
+    assert.deepEqual(gemArgsByName.get('read_file'), { path: 'b.ts' });
+    assert.deepEqual(gemArgsByName.get('ping'), {});
+    assert.deepEqual(gemArgsByName.get('stat'), { path: 'c.ts' });
+
+    // 3. Anthropic inbound non-standard string tool_use.input must not be double-encoded.
+    const anthInIr = anthropicRequestToIR({
+      model: 'minimax-coding-plan/DeepSeek-Flash',
+      max_tokens: 64,
+      messages: [
+        { role: 'user', content: 'go' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'tu_empty', name: 'ping', input: '' },
+            { type: 'tool_use', id: 'tu_str_json', name: 'read', input: '{"path":"x.ts"}' },
+            { type: 'tool_use', id: 'tu_raw', name: 'patch', input: 'not json' },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu_empty', content: 'ok' },
+            { type: 'tool_result', tool_use_id: 'tu_str_json', content: 'ok' },
+            { type: 'tool_result', tool_use_id: 'tu_raw', content: 'err' },
+          ],
+        },
+      ],
+    });
+    const anthRoundtrip = canonicalToAnthropicPayload(anthInIr, regModel);
+    const rtInputs = new Map<string, unknown>(
+      (anthRoundtrip.messages as any[])
+        .flatMap((m) => Array.isArray(m.content) ? m.content : [])
+        .filter((b) => b.type === 'tool_use')
+        .map((b) => [b.id, b.input]),
+    );
+    assert.deepEqual(rtInputs.get('tu_empty'), {});
+    assert.deepEqual(rtInputs.get('tu_str_json'), { path: 'x.ts' });
+    assert.deepEqual(rtInputs.get('tu_raw'), { raw: 'not json' });
+
+    // Upstream responses with string/object arguments normalize cleanly without double-encoding.
+    const anthRespIr = anthropicResponseToIR({
+      id: 'msg_1',
+      model: 'm',
+      stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: 'tu_1', name: 'read', input: '{"path":"r.ts"}' }],
+    });
+    assert.equal(anthRespIr.output[0]?.type === 'tool_call' ? anthRespIr.output[0].arguments : '', '{"path":"r.ts"}');
+
+    const chatRespIr = chatResponseToIR({
+      id: 'chatcmpl_1',
+      object: 'chat.completion',
+      created: 1,
+      model: 'm',
+      choices: [{
+        index: 0,
+        finish_reason: 'tool_calls',
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read', arguments: { path: 'r.ts' } as any } }],
+        },
+      }],
+    });
+    assert.equal(chatRespIr.output[0]?.type === 'tool_call' ? chatRespIr.output[0].arguments : '', '{"path":"r.ts"}');
+
+    // 4. Native-chain visible normalization survives non-object history on Anthropic/Gemini wires.
+    assert.ok(normalizeVisibleInput(projected.input, 'anthropic-messages') !== null);
+    assert.ok(normalizeVisibleInput(chatIr.input, 'anthropic-messages') !== null);
+    assert.ok(normalizeVisibleInput(chatIr.input, 'google-gemini') !== null);
+
+    // 5. Response direction stays strict: malformed fresh tool_call output still fails with tool_arguments,
+    //    while whitespace / null / double-encoded objects decode cleanly.
+    const anthCleanResp = canonicalToAnthropicResponse({
+      status: 'completed',
+      reason: 'tool_calls',
+      output: [
+        { type: 'tool_call', id: 'c_ws', callId: 'c_ws', name: 'ping', arguments: '   ' },
+        { type: 'tool_call', id: 'c_dbl', callId: 'c_dbl', name: 'read', arguments: JSON.stringify(JSON.stringify({ path: 'a.ts' })) },
+      ],
+    }, 'm');
+    assert.deepEqual((anthCleanResp.content as any[])[0].input, {});
+    assert.deepEqual((anthCleanResp.content as any[])[1].input, { path: 'a.ts' });
+
+    assert.throws(
+      () => canonicalToAnthropicResponse({
+        status: 'completed',
+        reason: 'tool_calls',
+        output: [{ type: 'tool_call', id: 'c_bad', callId: 'c_bad', name: 'write', arguments: '{"broken' }],
+      }, 'm'),
+      (err: unknown) => err instanceof IrUnsupportedError && err.code === 'tool_arguments',
+    );
+    assert.throws(
+      () => canonicalToGoogleResponseObject({
+        status: 'completed',
+        reason: 'tool_calls',
+        output: [{ type: 'tool_call', id: 'c_bad', callId: 'c_bad', name: 'write', arguments: '{"broken' }],
+      }, 'm'),
+      (err: unknown) => err instanceof IrUnsupportedError && err.code === 'tool_arguments',
+    );
+
+    // 6. Self-audit edge cases:
+    //    (a) Responses custom_tool_call whose freeform text happens to be "null" or JSON-like
+    //        keeps `{ input: raw }` unconditionally without losing bytes or changing shape.
+    const customEdgeIr = responsesRequestToIR({
+      model: 'm',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+        { type: 'custom_tool_call', id: 'ctc_null', call_id: 'call_c_null', name: 'raw_tool', input: 'null' },
+        { type: 'custom_tool_call_output', call_id: 'call_c_null', output: 'ok' },
+        { type: 'custom_tool_call', id: 'ctc_json', call_id: 'call_c_json', name: 'raw_tool', input: '{"a":1}' },
+        { type: 'custom_tool_call_output', call_id: 'call_c_json', output: 'ok' },
+      ],
+    });
+    const anthCustomEdge = canonicalToAnthropicPayload(customEdgeIr, regModel);
+    const customEdgeInputs = (anthCustomEdge.messages as any[])
+      .flatMap((m) => Array.isArray(m.content) ? m.content : [])
+      .filter((b) => b.type === 'tool_use')
+      .map((b) => b.input);
+    assert.deepEqual(customEdgeInputs, [{ input: 'null' }, { input: '{"a":1}' }]);
+
+    const gemCustomEdge = canonicalToGooglePayload(customEdgeIr, regModel);
+    const gemCustomEdgeArgs = (gemCustomEdge.contents as any[])
+      .flatMap((c) => c.parts ?? [])
+      .filter((p) => p.functionCall)
+      .map((p) => p.functionCall.args);
+    assert.deepEqual(gemCustomEdgeArgs, [{ input: 'null' }, { input: '{"a":1}' }]);
+
+    //    (b) Double-encoded literal '"null"' is NOT collapsed to {} (request wraps as { raw }, response refuses).
+    const doubleNullIr = baseReq([
+      { type: 'message', role: 'user', content: [{ type: 'text', text: 'q' }] },
+      { type: 'tool_call', id: 'c_dn', callId: 'c_dn', name: 'fn', arguments: '"null"' },
+      { type: 'tool_result', callId: 'c_dn', content: [{ type: 'text', text: 'err' }] },
+    ]);
+    const anthDoubleNull = canonicalToAnthropicPayload(doubleNullIr, regModel);
+    assert.deepEqual(anthDoubleNull.messages[1].content[0].input, { raw: '"null"' });
+    assert.throws(
+      () => canonicalToAnthropicResponse({
+        status: 'completed',
+        reason: 'tool_calls',
+        output: [{ type: 'tool_call', id: 'c_dn', callId: 'c_dn', name: 'fn', arguments: '"null"' }],
+      }, 'm'),
+      (err: unknown) => err instanceof IrUnsupportedError && err.code === 'tool_arguments',
+    );
+
+    //    (c) Gemini inbound normalizes non-standard string/array functionCall.args without silently blanking to {}.
+    const gemInIr = googleRequestToIR({
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        {
+          role: 'model',
+          parts: [
+            { functionCall: { id: 'g1', name: 'read', args: '{"path":"g.ts"}' } },
+            { functionCall: { id: 'g2', name: 'batch', args: ['x'] } },
+          ],
+        },
+        {
+          role: 'user',
+          parts: [
+            { functionResponse: { id: 'g1', name: 'read', response: { result: 'ok' } } },
+            { functionResponse: { id: 'g2', name: 'batch', response: { result: 'err' } } },
+          ],
+        },
+      ],
+    }, { model: 'm', stream: false });
+    const anthFromGem = canonicalToAnthropicPayload(gemInIr, regModel);
+    const gemToAnthInputs = (anthFromGem.messages as any[])
+      .flatMap((m) => Array.isArray(m.content) ? m.content : [])
+      .filter((b) => b.type === 'tool_use')
+      .map((b) => b.input);
+    assert.deepEqual(gemToAnthInputs, [{ path: 'g.ts' }, { raw: '["x"]' }]);
+
+    //    (d) Anthropic streaming decoder matches buffered reader when content_block_start carries a string input.
+    const anthDec = new AnthropicMessagesStreamDecoder();
+    const decEvents = [
+      ...anthDec.push({ type: 'message_start', message: { id: 'msg_s', model: 'm', usage: { input_tokens: 1, output_tokens: 0 } } }),
+      ...anthDec.push({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu_s', name: 'read', input: '{"path":"s.ts"}' } }),
+      ...anthDec.push({ type: 'content_block_stop', index: 0 }),
+      ...anthDec.push({ type: 'message_stop' }),
+    ];
+    const doneTool = decEvents.find((e) => e.type === 'response.output_item.done' && e.item.type === 'tool_call');
+    assert.equal(doneTool?.type === 'response.output_item.done' && doneTool.item.type === 'tool_call' ? doneTool.item.arguments : '', '{"path":"s.ts"}');
+
+    //    (e) Full 4x4 normal-path matrix: valid JSON object arguments remain byte/object-exact across every pair.
+    const normalArgs = { path: 'src/index.ts', line: 42 };
+    const normalJson = JSON.stringify(normalArgs);
+    const inboundNormal: CanonicalRequest[] = [
+      chatRequestToIR({
+        model: 'm',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: '', tool_calls: [{ id: 'call_n', type: 'function', function: { name: 'read', arguments: normalJson } }] },
+          { role: 'tool', tool_call_id: 'call_n', content: 'ok' },
+        ],
+      } as any),
+      responsesRequestToIR({
+        model: 'm',
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+          { type: 'function_call', id: 'fc_n', call_id: 'call_n', name: 'read', arguments: normalJson },
+          { type: 'function_call_output', call_id: 'call_n', output: 'ok' },
+        ],
+      }),
+      anthropicRequestToIR({
+        model: 'm',
+        max_tokens: 64,
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'call_n', name: 'read', input: normalArgs }] },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call_n', content: 'ok' }] },
+        ],
+      }),
+      googleRequestToIR({
+        contents: [
+          { role: 'user', parts: [{ text: 'hi' }] },
+          { role: 'model', parts: [{ functionCall: { id: 'call_n', name: 'read', args: normalArgs } }] },
+          { role: 'user', parts: [{ functionResponse: { id: 'call_n', name: 'read', response: { result: 'ok' } } }] },
+        ],
+      }, { model: 'm', stream: false }),
+    ];
+    for (const ir of inboundNormal) {
+      const chatWire = irToChatRequest(ir, 'm', { carrierExtensions: false });
+      const chatCall = (chatWire.messages as any[]).find((m) => m.role === 'assistant')?.tool_calls?.[0];
+      assert.deepEqual(JSON.parse(chatCall.function.arguments), normalArgs);
+
+      const respWire = canonicalToResponsesPayload(ir, regModel, false);
+      const respCallItem = (respWire.input as any[]).find((i) => i.type === 'function_call');
+      assert.deepEqual(JSON.parse(respCallItem.arguments), normalArgs);
+
+      const anthWire = canonicalToAnthropicPayload(ir, regModel);
+      const anthCallBlock = (anthWire.messages as any[]).flatMap((m) => Array.isArray(m.content) ? m.content : []).find((b) => b.type === 'tool_use');
+      assert.deepEqual(anthCallBlock.input, normalArgs);
+
+      const gemWire = canonicalToGooglePayload(ir, regModel);
+      const gemCallPart = (gemWire.contents as any[]).flatMap((c) => c.parts ?? []).find((p) => p.functionCall);
+      assert.deepEqual(gemCallPart.functionCall.args, normalArgs);
+    }
   });
 });

@@ -489,6 +489,7 @@ function localContextWindow(model: InstalledModel): number | undefined {
 
 function registrationFor(model: InstalledModel): ModelRegistration {
   const contextWindow = localContextWindow(model);
+  const hasProjector = Boolean(model.companions?.some((c) => c.role === 'projector'));
   return {
     id: localModelId(model),
     provider: LOCAL_PROVIDER_ID,
@@ -501,5 +502,9 @@ function registrationFor(model: InstalledModel): ModelRegistration {
     pricing: { input: 0, output: 0, cacheRead: 0 },
     wire: 'openai-chat',
     ...(contextWindow !== undefined ? { contextWindow } : {}),
+    // Only declare vision explicitly when a projector companion is installed;
+    // leave other local models undeclared (`unknown`) so externally discovered
+    // projectors are never falsely excluded.
+    ...(hasProjector ? { modalities: { input: ['text', 'image'], output: ['text'] } } : {}),
   };
 }

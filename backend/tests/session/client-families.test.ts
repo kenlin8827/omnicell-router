@@ -23,6 +23,8 @@ describe('clientFamilyOf (console client filter — client fingerprint)', () => 
     ['Anthropic/1.0 (Python 3.12)', 'anthropic-sdk', 'Anthropic SDK'],
     ['anthropic-sdk-typescript/0.30.1', 'anthropic-sdk', 'Anthropic SDK'],
     ['opencode/0.4.2', 'opencode', 'OpenCode'],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Antigravity/1.2.3', 'antigravity', 'Antigravity'],
+    ['qoder/0.2.5', 'qoder', 'Qoder'],
     ['claude-cli/1.0.0 (external, cli)', 'claude-code', 'Claude Code'],
     ['omp/19.4.9', 'omp', 'OMP'],
     ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0', UNKNOWN_CLIENT_FAMILY_ID, 'Mozilla/5.0'],
@@ -100,5 +102,16 @@ describe('clientFamiliesOf (per-session distinct families)', () => {
     const list = clientFamiliesOf([{ hint: 'my-homegrown-tool/1.0' }]);
     assert.deepEqual(list.map(f => f.id), [UNKNOWN_CLIENT_FAMILY_ID]);
     assert.deepEqual(list[0].fingerprints, ['my-homegrown-tool/1.0']);
+  });
+
+  it('each gateway plugin product hint resolves to its known family', () => {
+    const list = clientFamiliesOf([
+      { hint: 'Cursor' },
+      { hint: 'Antigravity' },
+      { hint: 'JetBrains' },
+      { hint: 'OpenCode' },
+      { hint: 'Qoder' },
+    ]);
+    assert.deepEqual(list.map(f => f.id), ['cursor', 'antigravity', 'jetbrains', 'opencode', 'qoder']);
   });
 });

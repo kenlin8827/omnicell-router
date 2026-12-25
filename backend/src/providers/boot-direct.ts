@@ -282,15 +282,48 @@ function isPlainObj(v: unknown): v is Record<string, unknown> {
  */
 function normalizeCompatibility(
   raw: unknown
-): { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean } | undefined {
+): import('../config/types.js').ModelCompatibility | undefined {
   if (!isPlainObj(raw)) return undefined;
-  const out: { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean } = {};
+  const out: import('../config/types.js').ModelCompatibility = {};
   if (typeof raw.reasoningField === 'string' && raw.reasoningField.trim()) {
     out.reasoningField = raw.reasoningField.trim();
   }
   if (raw.suppressReasoningEffort === true) out.suppressReasoningEffort = true;
   if (raw.foldMidConversationSystem === true) out.foldMidConversationSystem = true;
+  for (const key of ['multimodalToolResult', 'chatFileInput', 'chatAudioInput', 'chatAudioOutput'] as const) {
+    if (typeof raw[key] === 'boolean') out[key] = raw[key];
+  }
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const VALID_INPUT_MODALITIES = new Set(['text', 'image', 'audio', 'video', 'pdf']);
+const VALID_OUTPUT_MODALITIES = new Set(['text', 'image', 'audio']);
+
+function normalizeModalities(
+  raw: unknown,
+  fallbackAttachment?: boolean,
+): import('../config/types.js').ModelModalities | undefined {
+  const out: import('../config/types.js').ModelModalities = {};
+  if (isPlainObj(raw)) {
+    if (Array.isArray(raw.input)) {
+      const input = raw.input.filter(
+        (v): v is import('../plugins/catalog-def.js').ModalityInput =>
+          typeof v === 'string' && VALID_INPUT_MODALITIES.has(v),
+      );
+      if (input.length > 0) out.input = [...new Set(input)];
+    }
+    if (Array.isArray(raw.output)) {
+      const output = raw.output.filter(
+        (v): v is import('../plugins/catalog-def.js').ModalityOutput =>
+          typeof v === 'string' && VALID_OUTPUT_MODALITIES.has(v),
+      );
+      if (output.length > 0) out.output = [...new Set(output)];
+    }
+  }
+  if (!out.input && fallbackAttachment === true) {
+    out.input = ['text', 'image'];
+  }
+  return out.input || out.output ? out : undefined;
 }
 
 export async function buildDirectPool(): Promise<DirectBootResult> {
@@ -539,12 +572,32 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // Catalog wins; the provider def's own limit is the fallback for
       // definitions outside the aggregated catalog.
       const maxOutputTokens = catModel?.limit?.output ?? (d as any)?.limit?.output;
+      const upstreamModel = (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid);
+      const declaredModalities =
+        normalizeModalities((d as any)?.modalities) ??
+        normalizeModalities(catModel?.modalities, catModel?.attachment);
+      const declaredToolCall =
+        typeof d?.capabilities?.tools === 'boolean' ? d.capabilities.tools : catModel?.tool_call;
+      const declaredStructuredOutput =
+        typeof d?.capabilities?.structuredOutput === 'boolean' ? d.capabilities.structuredOutput : catModel?.structured_output;
+      const compat = normalizeCompatibility(d?.compatibility);
+      const effectiveCompat = (() => {
+        const speaksGemini = wire === 'google-gemini' || modelProtocols.includes('google-gemini');
+        const isGemini3 = /(?:^|\/)gemini-3(?:$|[.-])/i.test(upstreamModel);
+        if (speaksGemini && isGemini3 && compat?.multimodalToolResult === undefined) {
+          return { ...compat, multimodalToolResult: true };
+        }
+        return compat;
+      })();
       models.push({
         id: `${rec.id}/${mid}`,
         provider: rec.id,
-        upstreamModel: (d && typeof d === 'object' && d.modelID ? String(d.modelID) : mid),
+        upstreamModel,
         contextWindow: catModel?.limit?.context,
         ...(typeof maxOutputTokens === 'number' && maxOutputTokens > 0 ? { maxOutputTokens } : {}),
+        ...(declaredModalities ? { modalities: declaredModalities } : {}),
+        ...(declaredToolCall !== undefined ? { toolCall: declaredToolCall } : {}),
+        ...(declaredStructuredOutput !== undefined ? { structuredOutput: declaredStructuredOutput } : {}),
         // Absent for machine-derived models: the claim loop at the end of this
         // function assigns the home tier from the member lists.
         tier: configTier,
@@ -569,10 +622,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
         // read HERE, off `d`, to become wire behaviour — reading them off the
         // provider node was the write-only dead-field bug.
         ...(isPlainObj(d?.body) && Object.keys(d.body).length > 0 ? { body: d.body as Record<string, unknown> } : {}),
-        ...(() => {
-          const compat = normalizeCompatibility(d?.compatibility);
-          return compat ? { compatibility: compat } : {};
-        })(),
+        ...(effectiveCompat ? { compatibility: effectiveCompat } : {}),
         // Tri-state developer-role capability flag (override-only; default =
         // the openai wire rewrites `developer` → `system`).
         supportsDeveloperRole: catModel?.supportsDeveloperRole,

@@ -1110,6 +1110,140 @@ describe('Monotonic Session Ratchet & Zero-Header Fingerprinting', () => {
     assert.strictEqual(again.sessionId, resolved.sessionId, 'class-marked child stays sticky');
   });
 
+  it('links a plugin subagent to its parent gateway session via router_options.parent_client_ref', () => {
+    const mainReq: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'main cursor task' }],
+      router_options: { client_ref: { kind: 'cursor', id: 'cursor-conv-main' } },
+    };
+    const main = resolveIR(sessionManager, mainReq, { keyId: 'cursor-key' });
+    sessionManager.applyRatchet(main.sessionId, {
+      targetTier: 'pro',
+      confidence: 0.9,
+      reason: 'main turn',
+      needsSchemaValidation: false,
+    }, mockModelFinder, {
+      keyId: main.keyId,
+      rootSessionId: main.rootSessionId,
+      agentRole: main.agentRole,
+    });
+    assert.strictEqual(main.agentRole, 'main');
+
+    const subReq: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'explore subagent task' }],
+      router_options: {
+        client_ref: { kind: 'cursor', id: 'cursor-conv-sub' },
+        parent_client_ref: { kind: 'cursor', id: 'cursor-conv-main' },
+        agent_role: 'subagent',
+        subagent_id: 'explore',
+      },
+    };
+    const sub = resolveIR(sessionManager, subReq, { keyId: 'cursor-key' });
+    sessionManager.applyRatchet(sub.sessionId, {
+      targetTier: 'plus',
+      confidence: 0.9,
+      reason: 'subagent turn',
+      needsSchemaValidation: false,
+    }, mockModelFinder, {
+      keyId: sub.keyId,
+      parentSessionId: sub.parentSessionId,
+      rootSessionId: sub.rootSessionId,
+      agentId: sub.agentId,
+      agentRole: sub.agentRole,
+    });
+    assert.strictEqual(sub.agentRole, 'subagent');
+    assert.strictEqual(sub.parentSessionId, main.sessionId, 'parent_client_ref resolves to the gateway main session id');
+    assert.strictEqual(sub.rootSessionId, main.sessionId);
+    assert.strictEqual(sub.agentId, 'explore');
+    assert.notStrictEqual(sub.sessionId, main.sessionId);
+    // No bogus placeholder minted under the raw client UUID.
+    assert.strictEqual(sessionManager.getSession('cursor-conv-main', 'cursor-key'), undefined);
+
+    // Follow-up turn on the same child stays attached to the same subagent session.
+    const subTurn2 = resolveIR(sessionManager, subReq, { keyId: 'cursor-key' });
+    assert.strictEqual(subTurn2.sessionId, sub.sessionId);
+    assert.strictEqual(subTurn2.parentSessionId, main.sessionId);
+    assert.strictEqual(subTurn2.agentRole, 'subagent');
+  });
+
+  it('marks a plugin subagent via router_options.agent_role without inventing a fake parent when parent is unknown', () => {
+    const orphanSubReq: ChatCompletionRequest = {
+      model: 'auto',
+      messages: [{ role: 'user', content: 'subagent whose parent relayed upstream' }],
+      router_options: {
+        client_ref: { kind: 'cursor', id: 'cursor-conv-orphan-sub' },
+        parent_client_ref: { kind: 'cursor', id: 'cursor-conv-unseen-parent' },
+        agent_role: 'subagent',
+        subagent_id: 'generalPurpose',
+      },
+    };
+    const sub = resolveIR(sessionManager, orphanSubReq, { keyId: 'cursor-key' });
+    assert.strictEqual(sub.agentRole, 'subagent');
+    assert.strictEqual(sub.agentId, 'generalPurpose');
+    assert.strictEqual(sub.parentSessionId, undefined, 'unseen parent_client_ref must not create a fake parent');
+    assert.strictEqual(sub.rootSessionId, sub.sessionId);
+    assert.strictEqual(sessionManager.getSession('cursor-conv-unseen-parent', 'cursor-key'), undefined);
+  });
+
+  it('attaches post-restart helper requests (compaction/title) for a linked plugin subagent without minting placeholders', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-sub-helper-'));
+    const file = path.join(dir, 'sessions.json');
+    try {
+      const mgr1 = new SessionManager({ enabled: true, strategy: 'monotonic' }, file);
+      const main = resolveIR(
+        mgr1,
+        {
+          model: 'auto',
+          messages: [{ role: 'user', content: 'main task' }],
+          router_options: { client_ref: { kind: 'cursor', id: 'conv-main-h' } },
+        },
+        { keyId: 'cursor-key' },
+      );
+      const sub = resolveIR(
+        mgr1,
+        {
+          model: 'auto',
+          messages: [{ role: 'user', content: 'subagent task' }],
+          router_options: {
+            client_ref: { kind: 'cursor', id: 'conv-sub-h' },
+            parent_client_ref: { kind: 'cursor', id: 'conv-main-h' },
+            agent_role: 'subagent',
+            subagent_id: 'generalPurpose',
+          },
+        },
+        { keyId: 'cursor-key' },
+      );
+      assert.strictEqual(sub.parentSessionId, main.sessionId);
+      mgr1.flushPersist();
+
+      // Simulate restart: in-memory sessions map is empty; only persisted clientRefs survived.
+      const mgr2 = new SessionManager({ enabled: true, strategy: 'monotonic' }, file);
+      const helperReq: ChatCompletionRequest = {
+        model: 'auto',
+        messages: [{ role: 'user', content: 'Summarize this conversation' }],
+        router_options: {
+          client_ref: { kind: 'cursor', id: 'conv-sub-h' },
+          parent_client_ref: { kind: 'cursor', id: 'conv-main-h' },
+          agent_role: 'subagent',
+          subagent_id: 'generalPurpose',
+          purpose: 'compaction',
+        },
+      };
+      const attached = mgr2.resolveExistingSessionId(toIR(helperReq), { keyId: 'cursor-key' });
+      assert.ok(attached, 'helper request must attach to the persisted subagent session');
+      assert.strictEqual(attached.sessionId, sub.sessionId);
+      assert.strictEqual(attached.parentSessionId, main.sessionId);
+      assert.strictEqual(attached.agentRole, 'subagent');
+      assert.strictEqual(attached.agentId, 'generalPurpose');
+      // allowMint=false must never mint placeholder entities in memory.
+      assert.strictEqual(mgr2.getSession(main.sessionId, 'cursor-key'), undefined);
+      assert.strictEqual(mgr2.getSession(sub.sessionId, 'cursor-key'), undefined);
+    } finally {
+      rmrf(dir);
+    }
+  });
+
   it('treats Grok session and conv as one conversation, with no false parent link', () => {
     const request: ChatCompletionRequest = { model: 'auto', messages: [{ role: 'user', content: 'grok turn' }] };
     // A Grok turn sends session and conv alike, plus a per-request agent id.

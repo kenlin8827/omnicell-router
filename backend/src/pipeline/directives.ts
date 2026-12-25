@@ -54,6 +54,11 @@ const TIER_LEVELS: readonly TierLevel[] = ['lite', 'plus', 'pro', 'ultra'];
  *         level. Exists so "just keep going" is expressible without borrowing
  *         an axis token's side effect.
  *
+ * One session-migration confirmation form:
+ *   `switch` — approves migrating the pinned session model when a newly
+ *         introduced capability (image/audio/video/pdf/tools/structured_output)
+ *         is unsupported by the current pin (ADR-0064).
+ *
  * The pinned payload is carried inside the action string (`tier_set:ultra`),
  * so both forms flow through the same array and every consumer stays total.
  */
@@ -63,16 +68,18 @@ export type DirectiveAction =
   | 'effort_up'
   | 'effort_down'
   | 'continue'
+  | 'switch'
   | `tier_set:${TierLevel}`
   | `effort_set:${ReasoningEffort}`;
 
 export const DIRECTIVE_STEP_SUFFIXES = ['tier-up', 'tier-down', 'effort-up', 'effort-down'] as const;
 
-/** Every suffix the namespace reserves: 4 steps + continue + 4 tier pins + 6 effort pins. */
+/** Every suffix the namespace reserves: 4 steps + continue + switch + 4 tier pins + 7 effort pins. */
 export function directiveSuffixes(): string[] {
   return [
     ...DIRECTIVE_STEP_SUFFIXES,
     'continue',
+    'switch',
     ...TIER_LEVELS.map((t) => `tier-${t}`),
     ...EFFORT_LADDER.map((e) => `effort-${e}`),
   ];
@@ -84,6 +91,7 @@ const ACTION_OF_SUFFIX: Record<string, DirectiveAction> = {
   'effort-up': 'effort_up',
   'effort-down': 'effort_down',
   'continue': 'continue',
+  'switch': 'switch',
 };
 
 /** Suffix → action, steps first, then pins; `undefined` = unknown token. */

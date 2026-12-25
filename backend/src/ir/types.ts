@@ -127,10 +127,10 @@ export interface TextPart {
 export interface ImagePart {
   type: 'image';
   source:
-    | { kind: 'url'; url: string }
+    | { kind: 'url'; url: string; mediaType?: string }
     | { kind: 'base64'; mediaType: string; data: string }
-    | { kind: 'file'; fileId: string };
-  detail?: 'low' | 'high' | 'auto';
+    | { kind: 'file'; fileId: string; mediaType?: string; issuer?: SignatureIssuer };
+  detail?: 'low' | 'high' | 'auto' | 'original';
   signature?: string;
   cache?: CacheBreakpoint;
 }
@@ -138,12 +138,16 @@ export interface ImagePart {
 export interface FilePart {
   type: 'file';
   source:
-    | { kind: 'url'; url: string }
+    | { kind: 'url'; url: string; mediaType?: string }
     | { kind: 'base64'; mediaType: string; data: string }
-    | { kind: 'file'; fileId: string };
+    | { kind: 'file'; fileId: string; mediaType?: string; issuer?: SignatureIssuer }
+    | { kind: 'content'; parts: ContentPart[] };
   filename?: string;
+  /** Prompt-bearing supplemental context describing the document (e.g. Anthropic `document.context`). */
+  context?: string;
   signature?: string;
   cache?: CacheBreakpoint;
+  vendor?: VendorBag;
 }
 
 export interface AudioPart {
@@ -152,8 +156,29 @@ export interface AudioPart {
   id?: string;
   source:
     | { kind: 'base64'; mediaType: string; data: string }
-    | { kind: 'url'; url: string };
+    | { kind: 'url'; url: string; mediaType?: string }
+    | { kind: 'file'; fileId: string; mediaType?: string; issuer?: SignatureIssuer }
+    | { kind: 'id'; id: string };
   transcript?: string;
+  /** Unix timestamp (seconds) after which a carrier-hosted audio item expires. */
+  expiresAt?: number;
+  signature?: string;
+  cache?: CacheBreakpoint;
+}
+
+export interface VideoMetadata {
+  startOffset?: string;
+  endOffset?: string;
+  fps?: number;
+}
+
+export interface VideoPart {
+  type: 'video';
+  source:
+    | { kind: 'url'; url: string; mediaType?: string }
+    | { kind: 'base64'; mediaType: string; data: string }
+    | { kind: 'file'; fileId: string; mediaType?: string; issuer?: SignatureIssuer };
+  videoMetadata?: VideoMetadata;
   signature?: string;
   cache?: CacheBreakpoint;
 }
@@ -171,7 +196,7 @@ export interface ExtensionPart {
   payload: unknown;
 }
 
-export type ContentPart = TextPart | ImagePart | FilePart | AudioPart | RefusalPart | ExtensionPart;
+export type ContentPart = TextPart | ImagePart | FilePart | AudioPart | VideoPart | RefusalPart | ExtensionPart;
 
 export type Role = 'system' | 'developer' | 'user' | 'assistant';
 
@@ -334,6 +359,10 @@ export interface RouterOptions {
   failover?: boolean;
   sessionId?: string;
   clientRef?: { kind?: string; id?: string };
+  /** Client-minted ref of the spawning parent conversation (resolved against clientRefs). */
+  parentClientRef?: { kind?: string; id?: string };
+  /** Declared branch class on in-process plugin channels (`subagent` marks a child branch). */
+  agentRole?: 'main' | 'subagent';
   /** `gen_ai.agent.id` when the client carries one. A request WITH an agent id
    *  is a subagent session: its own routing state, linked to the parent. */
   agentId?: string;
@@ -370,6 +399,10 @@ export interface CanonicalRequest {
   generation?: GenerationParams;
   /** Output policy: structured-output format and verbosity. */
   text?: TextConfig;
+  /** Requested output modalities (Chat `modalities`, Gemini `generationConfig.responseModalities`). */
+  outputModalities?: ('text' | 'image' | 'audio')[];
+  /** Requested audio output configuration (Chat `audio`, Gemini `speechConfig`). */
+  audioOutput?: { voice?: string; format?: string };
   reasoning?: ReasoningParams;
   cache?: CacheParams;
   /** Ask the carrier to retain the response for `previousResponseId`. */
@@ -491,6 +524,7 @@ export type StreamEvent = (
   | { type: 'response.output_text.annotation.added'; index: number; partIndex: number; annotationIndex: number; annotation: Annotation }
   | { type: 'response.refusal.delta'; index: number; partIndex: number; text: string }
   | { type: 'response.refusal.done'; index: number; partIndex: number; text: string }
+  | { type: 'response.audio.delta'; index: number; partIndex: number; id?: string; data?: string; transcript?: string; expiresAt?: number }
   | { type: 'response.reasoning.delta'; index: number; text: string }
   | { type: 'response.reasoning.done'; index: number; text: string }
   | { type: 'response.reasoning_summary_part.added'; index: number; summaryIndex: number }

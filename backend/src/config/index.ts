@@ -42,6 +42,8 @@ import {
   BODY_LIMIT_MAX_BYTES,
   DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
   DEFAULT_ROUTE_ENTRIES_MAX,
+  DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
+  DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
   DEFAULT_ROUTING_EFFORT_FALLBACK,
   DEFAULT_GATEWAY_PORT,
   DEFAULT_MIHOMO_CONTROLLER_PORT,
@@ -105,6 +107,16 @@ function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
     mode: raw.mode === 'cost' || raw.mode === 'quality' ? raw.mode : 'smart',
     costEscalation: raw.costEscalation === 'never' ? 'never' : 'to_fallback_tier',
     effortFallback: normalizeEffortFallback(raw.effortFallback ?? DEFAULT_ROUTING_EFFORT_FALLBACK),
+    capabilityPinSwitch:
+      raw.capabilityPinSwitch === 'auto' || raw.capabilityPinSwitch === 'confirm'
+        ? raw.capabilityPinSwitch
+        : DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
+    capabilityMediaFallback:
+      raw.capabilityMediaFallback === 'placeholder' ||
+      raw.capabilityMediaFallback === 'history_only' ||
+      raw.capabilityMediaFallback === 'refuse'
+        ? raw.capabilityMediaFallback
+        : DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
     auto: {
       // Preserve an EXPLICIT empty list: it means "no judge adoption", which
       // is different from omitting the key ("all four").
@@ -173,6 +185,8 @@ const DEFAULT_CONFIG: RouterConfig = {
   routing: {
     mode: 'smart',
     costEscalation: 'to_fallback_tier',
+    capabilityPinSwitch: DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
+    capabilityMediaFallback: DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
     auto: {},
   },
   fallback: {

@@ -6,8 +6,10 @@ import type {
   Tool as ChatTool,
 } from '../../types/openai.js';
 import { TOOL_RESULT_ERROR_MARKER, toolResultOmittedMarker } from './tool-error.js';
+import { normalizeToolArgumentsToString } from './tool-arguments.js';
 import { IrUnsupportedError } from '../errors.js';
-import { DATA_URL_RE } from '../media.js';
+import type { ModelCapabilityHints } from '../capabilities.js';
+import { audioFormatFromMime, documentContextText, parseBareBase64Payload, parseBase64DataUrl } from '../media.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
 import { upstreamToolCallId, projectCarrierCallId } from '../tool-identity.js';
 import { planSystemPlacement, systemItemCache, systemItemText, systemPlacementFor } from '../system-placement.js';
@@ -34,6 +36,8 @@ import type {
 export interface ChatAdapterOptions {
   /** Keep Anthropic/Responses-only cache markers. Generic chat wires disable this. */
   carrierExtensions?: boolean;
+  /** Optional model modality & compatibility hints for dual-axis capability gating. */
+  model?: ModelCapabilityHints;
   /**
    * How this upstream expresses "don't think" / a thinking level. When set, a
    * `reasoning_effort` value is TRANSLATED into the declared request field
@@ -90,16 +94,55 @@ export function partsFromChat(content: ChatMessage['content'] | null): ContentPa
         ...(cache ? { cache } : {}),
       };
     }
-    if (p.type === 'image_url' && p.image_url?.url) {
-      const inline = DATA_URL_RE.exec(p.image_url.url);
-      return {
-        type: 'image',
-        source: inline
-          ? { kind: 'base64', mediaType: inline[1], data: inline[2] }
-          : { kind: 'url', url: p.image_url.url },
-        ...(p.image_url.detail ? { detail: p.image_url.detail } : {}),
+    if (p.type === 'image_url') {
+      const rawUrl = typeof p.image_url === 'string' ? p.image_url : p.image_url?.url;
+      const detail = typeof p.image_url === 'object' && p.image_url !== null ? p.image_url.detail : undefined;
+      if (typeof rawUrl === 'string' && rawUrl) {
+        const inline = parseBase64DataUrl(rawUrl);
+        return {
+          type: 'image',
+          source: inline
+            ? { kind: 'base64', mediaType: inline.mediaType, data: inline.data }
+            : { kind: 'url', url: rawUrl },
+          ...(detail ? { detail } : {}),
+          ...(cache ? { cache } : {}),
+        };
+      }
+      return unsupported('content_part', 'Invalid chat image_url part: requires a non-empty url.');
+    }
+    if (p.type === 'file' && p.file && typeof p.file === 'object') {
+      const filename = typeof p.file.filename === 'string' ? p.file.filename : undefined;
+      const common = {
+        ...(filename ? { filename } : {}),
         ...(cache ? { cache } : {}),
       };
+      if (typeof p.file.file_id === 'string' && p.file.file_id) {
+        return { type: 'file', source: { kind: 'file', fileId: p.file.file_id, issuer: 'openai' }, ...common };
+      }
+      if (typeof p.file.file_data === 'string' && p.file.file_data) {
+        const parsed = parseBase64DataUrl(p.file.file_data) ?? parseBareBase64Payload(p.file.file_data, filename);
+        if (parsed) {
+          return {
+            type: 'file',
+            source: { kind: 'base64', mediaType: parsed.mediaType, data: parsed.data },
+            ...common,
+          };
+        }
+      }
+      return unsupported('content_part', 'Invalid chat file part: requires file_id or base64 file_data.');
+    }
+    if (p.type === 'input_audio' && p.input_audio && typeof p.input_audio === 'object') {
+      const data = typeof p.input_audio.data === 'string' ? p.input_audio.data.replace(/\s+/g, '') : '';
+      const format = typeof p.input_audio.format === 'string' ? p.input_audio.format.trim().toLowerCase() : '';
+      if (data && format) {
+        const mediaType = format.includes('/') ? format : `audio/${format}`;
+        return {
+          type: 'audio',
+          source: { kind: 'base64', mediaType, data },
+          ...(cache ? { cache } : {}),
+        };
+      }
+      return unsupported('content_part', 'Invalid chat input_audio part: requires data and format.');
     }
     return unsupported('content_part', `Unsupported chat content part: ${String((p as { type?: string }).type)}`);
   });
@@ -115,28 +158,90 @@ export function chatContentFromParts(
   if (parts.every((p) => p.type === 'text' && (!p.cache || !carrierExtensions))) {
     return parts.map((p) => (p.type === 'text' ? p.text : '')).join('\n\n');
   }
-  return parts.map((p): ChatMessageContentPart => {
+  const cacheFields = (cache: CacheBreakpoint | undefined): Record<string, unknown> => ({
+    ...(carrierExtensions && cache?.type ? { cache_control: cacheControlOf(cache) } : {}),
+    ...(carrierExtensions && cache?.raw ? { prompt_cache_breakpoint: cache.raw } : {}),
+  });
+  const encoded: ChatMessageContentPart[] = [];
+  for (const p of parts) {
     if (p.type === 'text') {
-      return {
+      encoded.push({
         type: 'text',
         text: p.text,
-        ...(carrierExtensions && p.cache?.type ? { cache_control: cacheControlOf(p.cache) } : {}),
-        ...(carrierExtensions && p.cache?.raw ? { prompt_cache_breakpoint: p.cache.raw } : {}),
-      };
+        ...cacheFields(p.cache),
+      });
+      continue;
     }
     if (p.type === 'image' && p.source.kind !== 'file') {
       const url = p.source.kind === 'base64'
         ? `data:${p.source.mediaType};base64,${p.source.data}`
         : p.source.url;
-      return {
+      // Chat Completions image_url.detail accepts low | high | auto; map Responses 'original' to 'high'.
+      const detail = p.detail === 'original' ? 'high' : p.detail;
+      encoded.push({
         type: 'image_url',
-        image_url: { url, ...(p.detail ? { detail: p.detail } : {}) },
-        ...(carrierExtensions && p.cache?.type ? { cache_control: cacheControlOf(p.cache) } : {}),
-        ...(carrierExtensions && p.cache?.raw ? { prompt_cache_breakpoint: p.cache.raw } : {}),
-      };
+        image_url: { url, ...(detail ? { detail } : {}) },
+        ...cacheFields(p.cache),
+      });
+      continue;
+    }
+    if (p.type === 'file' && p.source.kind === 'content') {
+      // Expand Anthropic custom content documents deterministically so portable
+      // Chat serves text + image without dropping context or throwing 400.
+      const before = encoded.length;
+      if (p.context) {
+        encoded.push({ type: 'text', text: documentContextText(p.context, p.filename) });
+      }
+      const nested = chatContentFromParts(p.source.parts, protocol, options);
+      if (typeof nested === 'string') {
+        if (nested) encoded.push({ type: 'text', text: nested });
+      } else if (Array.isArray(nested)) {
+        encoded.push(...nested);
+      }
+      if (carrierExtensions && p.cache && encoded.length > before) {
+        const last = encoded[encoded.length - 1]!;
+        encoded[encoded.length - 1] = { ...last, ...cacheFields(p.cache) };
+      }
+      continue;
+    }
+    if (p.type === 'file' && (p.source.kind === 'base64' || p.source.kind === 'file')) {
+      if (p.context) {
+        encoded.push({ type: 'text', text: documentContextText(p.context, p.filename) });
+      }
+      const file = p.source.kind === 'base64'
+        ? {
+          file_data: `data:${p.source.mediaType};base64,${p.source.data}`,
+          ...(p.filename ? { filename: p.filename } : {}),
+        }
+        : {
+          file_id: p.source.fileId,
+          ...(p.filename ? { filename: p.filename } : {}),
+        };
+      encoded.push({
+        type: 'file',
+        file,
+        ...cacheFields(p.cache),
+      });
+      continue;
+    }
+    if (p.type === 'audio' && p.source.kind === 'base64') {
+      encoded.push({
+        type: 'input_audio',
+        input_audio: {
+          data: p.source.data,
+          format: audioFormatFromMime(p.source.mediaType),
+        },
+        ...cacheFields(p.cache),
+      });
+      continue;
+    }
+    if (p.type === 'audio' && p.source.kind === 'id') {
+      // Multi-turn assistant audio reference is placed on `message.audio`, not inside `content`.
+      continue;
     }
     throw new IrUnsupportedError('content_part', `Chat cannot carry a ${p.type} part`, protocol);
-  });
+  }
+  return encoded.length > 0 ? encoded : null;
 }
 
 function generationFromChat(req: ChatCompletionRequest): GenerationParams | undefined {
@@ -231,6 +336,13 @@ export function chatRequestToIR(req: ChatCompletionRequest): CanonicalRequest {
     if (msg.role === 'assistant' && msg.refusal) {
       input.push({ type: 'message', role: 'assistant', content: [{ type: 'refusal', text: msg.refusal }] });
     }
+    if (msg.role === 'assistant' && msg.audio && typeof msg.audio.id === 'string' && msg.audio.id) {
+      input.push({
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'audio', id: msg.audio.id, source: { kind: 'id', id: msg.audio.id } }],
+      });
+    }
     if (msg.role === 'assistant' && msg.tool_calls?.length) {
       const msgCache = !assistantMessageEmitted && msg.cache_control ? cacheOf(msg.cache_control) : undefined;
       msg.tool_calls.forEach((call, idx) => {
@@ -240,7 +352,7 @@ export function chatRequestToIR(req: ChatCompletionRequest): CanonicalRequest {
           id: call.id,
           callId: call.id,
           name: call.function.name,
-          arguments: call.function.arguments ?? '{}',
+          arguments: normalizeToolArgumentsToString(call.function.arguments),
           ...(isLast && msgCache ? { cache: msgCache } : {}),
         });
       });
@@ -286,7 +398,13 @@ export function chatRequestToIR(req: ChatCompletionRequest): CanonicalRequest {
         ...(req.router_options.failover !== undefined ? { failover: req.router_options.failover } : {}),
         ...(req.router_options.session_id ? { sessionId: req.router_options.session_id } : {}),
         ...(req.router_options.client_ref ? { clientRef: req.router_options.client_ref } : {}),
-        ...(req.router_options.agent_id ? { agentId: req.router_options.agent_id } : {}),
+        ...(req.router_options.parent_client_ref ? { parentClientRef: req.router_options.parent_client_ref } : {}),
+        ...(req.router_options.agent_role === 'main' || req.router_options.agent_role === 'subagent'
+          ? { agentRole: req.router_options.agent_role }
+          : {}),
+        ...(req.router_options.agent_id ?? req.router_options.subagent_id
+          ? { agentId: req.router_options.agent_id ?? req.router_options.subagent_id }
+          : {}),
         ...(req.router_options.parent_session_id ? { parentSessionId: req.router_options.parent_session_id } : {}),
         ...(req.router_options.parent_agent_id ? { parentAgentId: req.router_options.parent_agent_id } : {}),
         ...(req.router_options.purpose ? { purpose: req.router_options.purpose } : {}),
@@ -325,6 +443,17 @@ export function chatRequestToIR(req: ChatCompletionRequest): CanonicalRequest {
       }
       : {}),
     ...(req.n !== undefined ? { n: req.n } : {}),
+    ...(Array.isArray(req.modalities) && req.modalities.length > 0
+      ? { outputModalities: req.modalities.filter((m): m is 'text' | 'audio' => m === 'text' || m === 'audio') }
+      : {}),
+    ...(req.audio && typeof req.audio === 'object'
+      ? {
+        audioOutput: {
+          ...(typeof req.audio.voice === 'string' ? { voice: req.audio.voice } : {}),
+          ...(typeof req.audio.format === 'string' ? { format: req.audio.format } : {}),
+        },
+      }
+      : {}),
     ...(req.user !== undefined ? { user: req.user } : {}),
     ...(req.service_tier !== undefined ? { serviceTier: req.service_tier } : {}),
     ...(req.safety_identifier !== undefined ? { safetyIdentifier: req.safety_identifier } : {}),
@@ -396,6 +525,7 @@ export function irToChatRequest(
 ): ChatCompletionRequest {
   assertCanonicalRequestSupported(ir, 'openai-chat', {
     stripCarrierExtensions: options.carrierExtensions === false,
+    model: options.model,
   });
   const messages: ChatMessage[] = [];
   let assistant: ChatMessage | undefined;
@@ -458,9 +588,13 @@ export function irToChatRequest(
     if (item.type === 'message' && item.role === 'assistant') {
       const msg = ensureAssistant();
       const refusals = item.content.filter((p): p is Extract<ContentPart, { type: 'refusal' }> => p.type === 'refusal');
-      const visible = item.content.filter((p) => p.type !== 'refusal');
+      const audioRef = item.content.find(
+        (p): p is Extract<ContentPart, { type: 'audio' }> => p.type === 'audio' && p.source.kind === 'id',
+      );
+      const visible = item.content.filter((p) => p.type !== 'refusal' && !(p.type === 'audio' && p.source.kind === 'id'));
       appendAssistantContent(msg, chatContentFromParts(visible, 'openai-chat', options));
       if (refusals.length) msg.refusal = [msg.refusal, ...refusals.map((r) => r.text)].filter(Boolean).join('\n');
+      if (audioRef && audioRef.source.kind === 'id') msg.audio = { id: audioRef.source.id };
       if (item.name) msg.name = item.name;
       if (options.carrierExtensions !== false && item.cache) msg.cache_control = cacheControlOf(item.cache);
       continue;
@@ -589,6 +723,10 @@ export function irToChatRequest(
     ...(gen?.presencePenalty !== undefined ? { presence_penalty: gen.presencePenalty } : {}),
     ...(gen?.frequencyPenalty !== undefined ? { frequency_penalty: gen.frequencyPenalty } : {}),
     ...(ir.n !== undefined ? { n: ir.n } : {}),
+    ...(ir.outputModalities?.length
+      ? { modalities: ir.outputModalities.filter((m): m is 'text' | 'audio' => m === 'text' || m === 'audio') }
+      : {}),
+    ...(ir.audioOutput ? { audio: { ...ir.audioOutput } } : {}),
     ...(ir.logitBias !== undefined ? { logit_bias: ir.logitBias } : {}),
     ...(ir.logprobs !== undefined ? { logprobs: ir.logprobs } : {}),
     ...(ir.topLogprobs !== undefined ? { top_logprobs: ir.topLogprobs } : {}),
@@ -674,6 +812,30 @@ function choiceToCandidate(choice: ChatCompletionResponse['choices'][number]): C
   if (choice.message.refusal) {
     output.push({ type: 'message', role: 'assistant', content: [{ type: 'refusal', text: choice.message.refusal }] });
   }
+  if (choice.message.audio && typeof choice.message.audio === 'object') {
+    const audio = choice.message.audio;
+    const data = typeof audio.data === 'string' ? audio.data : '';
+    const id = typeof audio.id === 'string' ? audio.id : undefined;
+    const transcript = typeof audio.transcript === 'string' ? audio.transcript : undefined;
+    const expiresAt = typeof audio.expires_at === 'number' ? audio.expires_at : undefined;
+    if (data || id || transcript) {
+      output.push({
+        type: 'message',
+        role: 'assistant',
+        content: [{
+          type: 'audio',
+          ...(id ? { id } : {}),
+          source: data
+            ? { kind: 'base64', mediaType: 'audio/wav', data }
+            : id
+              ? { kind: 'id', id }
+              : { kind: 'base64', mediaType: 'audio/wav', data: '' },
+          ...(transcript !== undefined ? { transcript } : {}),
+          ...(expiresAt !== undefined ? { expiresAt } : {}),
+        }],
+      });
+    }
+  }
   for (const call of choice.message.tool_calls ?? []) {
     // A lenient OpenAI-compatible server can return `tool_calls[]` with NO id. Mint it HERE, in canonical
     // state, so the session store, capture and every carrier see one name for one call.
@@ -683,7 +845,7 @@ function choiceToCandidate(choice: ChatCompletionResponse['choices'][number]): C
       id,
       callId: id,
       name: call.function.name,
-      arguments: call.function.arguments ?? '{}',
+      arguments: normalizeToolArgumentsToString(call.function.arguments),
     });
   }
   const reason = choice.finish_reason;
@@ -737,9 +899,20 @@ function candidateToChatChoice(
     }
     if (item.type === 'message') {
       const refusals = item.content.filter((p): p is Extract<ContentPart, { type: 'refusal' }> => p.type === 'refusal');
-      const visible = item.content.filter((p) => p.type !== 'refusal');
+      const audios = item.content.filter((p): p is Extract<ContentPart, { type: 'audio' }> => p.type === 'audio');
+      const visible = item.content.filter((p) => p.type !== 'refusal' && p.type !== 'audio');
       appendAssistantContent(message, chatContentFromParts(visible) ?? '');
       if (refusals.length) message.refusal = [message.refusal, ...refusals.map((r) => r.text)].filter(Boolean).join('\n');
+      if (audios.length > 0) {
+        const audio = audios[audios.length - 1]!;
+        const wireAudio: NonNullable<ChatCompletionResponse['choices'][number]['message']['audio']> = {};
+        if (audio.id) wireAudio.id = audio.id;
+        else if (audio.source.kind === 'id') wireAudio.id = audio.source.id;
+        if (audio.source.kind === 'base64' && audio.source.data) wireAudio.data = audio.source.data;
+        if (audio.transcript !== undefined) wireAudio.transcript = audio.transcript;
+        if (audio.expiresAt !== undefined) wireAudio.expires_at = audio.expiresAt;
+        message.audio = wireAudio;
+      }
       continue;
     }
     unsupported('output_item', `Chat cannot carry an extension output item (${item.type}).`);

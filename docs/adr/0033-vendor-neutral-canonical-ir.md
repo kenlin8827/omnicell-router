@@ -29,8 +29,15 @@ semantic model. The model must sit above all of them.
      breakpoints;
    - tools are a typed union: `function`, `custom`, `builtin` and `extension`;
      `tool_choice` includes Responses `allowed_tools`;
-   - tool calls keep both item `id` and correlation `callId`; malformed argument
-     JSON fails at a target that requires an object instead of being rewritten.
+   - tool calls keep both item `id` and correlation `callId`; on the response
+     plane, malformed argument JSON fails at a target that requires an object
+     (`anthropic-messages`, `google-gemini`) instead of being rewritten into
+     fabricated executable arguments, while historical request-plane replay on
+     object-typed wires (`ir/adapters/tool-arguments.ts`) losslessly unwraps
+     double-encoded JSON objects and deterministically wraps remaining
+     non-object payloads (`{ input: raw }` for Responses `custom_tool_call`,
+     `{ raw }` otherwise) so cross-model switching and error-recovery histories
+     stay cache-stable and never deadlock with a gate/encoder divergence (ADR-0054 §4).
      Carriers without item ids (Chat, Anthropic, Gemini) put the tool-call id in
      both slots, and the Responses wire rejects a `function_call` / `custom_tool_call`
      item id that does not start with `fc_` / `ctc_` ("Expected an ID that begins

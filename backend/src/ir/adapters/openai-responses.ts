@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 import { RESPONSES_CALL_ID_MAX_LEN, RESPONSES_TOOL_ITEM_ID_MAX_LEN } from '../../config/defaults.js';
 import type { ModelRegistration } from '../../config/types.js';
 import { IrUnsupportedError } from '../errors.js';
-import { DATA_URL_RE } from '../media.js';
+import type { ModelCapabilityHints } from '../capabilities.js';
+import { audioFormatFromMime, documentContextText, parseBareBase64Payload, parseBase64DataUrl } from '../media.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
 import { planSystemPlacement, systemPlacementFor } from '../system-placement.js';
 import { TOOL_RESULT_ERROR_MARKER } from './tool-error.js';
+import { normalizeToolArgumentsToString } from './tool-arguments.js';
 import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import type {
   Annotation,
@@ -138,40 +140,73 @@ function partFromWire(raw: unknown): ContentPart {
   }
   if (p.type === 'refusal' && typeof p.refusal === 'string') return { type: 'refusal', text: p.refusal };
   if (p.type === 'input_image') {
+    const cache = p.prompt_cache_breakpoint ? { cache: { raw: p.prompt_cache_breakpoint } } : {};
+    const detail = p.detail === 'low' || p.detail === 'high' || p.detail === 'auto' || p.detail === 'original'
+      ? { detail: p.detail }
+      : {};
     if (typeof p.file_id === 'string' && p.file_id) {
       return {
-        type: 'image', source: { kind: 'file', fileId: p.file_id },
-        ...(p.detail && p.detail !== 'original' ? { detail: p.detail } : {}),
+        type: 'image', source: { kind: 'file', fileId: p.file_id, issuer: 'openai' },
+        ...detail,
+        ...cache,
       };
     }
     if (typeof p.image_url === 'string' && p.image_url) {
-      const match = DATA_URL_RE.exec(p.image_url);
+      const match = parseBase64DataUrl(p.image_url);
       return {
         type: 'image',
-        source: match ? { kind: 'base64', mediaType: match[1]!, data: match[2]! } : { kind: 'url', url: p.image_url },
-        ...(p.detail && p.detail !== 'original' ? { detail: p.detail } : {}),
+        source: match ? { kind: 'base64', mediaType: match.mediaType, data: match.data } : { kind: 'url', url: p.image_url },
+        ...detail,
+        ...cache,
       };
     }
   }
   if (p.type === 'input_file') {
-    const common = { ...(typeof p.filename === 'string' ? { filename: p.filename } : {}) };
+    const filename = typeof p.filename === 'string' ? p.filename : undefined;
+    const common = {
+      ...(filename ? { filename } : {}),
+      ...(p.prompt_cache_breakpoint ? { cache: { raw: p.prompt_cache_breakpoint } } : {}),
+    };
     if (typeof p.file_id === 'string' && p.file_id) {
-      return { type: 'file', source: { kind: 'file', fileId: p.file_id }, ...common };
+      return { type: 'file', source: { kind: 'file', fileId: p.file_id, issuer: 'openai' }, ...common };
     }
     if (typeof p.file_url === 'string' && p.file_url) {
       return { type: 'file', source: { kind: 'url', url: p.file_url }, ...common };
     }
     if (typeof p.file_data === 'string' && p.file_data) {
-      const match = DATA_URL_RE.exec(p.file_data);
+      const match = parseBase64DataUrl(p.file_data) ?? parseBareBase64Payload(p.file_data, filename);
       if (match) {
         return {
-          type: 'file', source: { kind: 'base64', mediaType: match[1]!, data: match[2]! },
+          type: 'file', source: { kind: 'base64', mediaType: match.mediaType, data: match.data },
           ...common,
         };
       }
     }
   }
-  if (p.type === 'input_image' || p.type === 'input_file') {
+  if (p.type === 'input_audio') {
+    const cache = p.prompt_cache_breakpoint ? { cache: { raw: p.prompt_cache_breakpoint } } : {};
+    if (typeof p.file_id === 'string' && p.file_id) {
+      return { type: 'audio', source: { kind: 'file', fileId: p.file_id, issuer: 'openai' }, ...cache };
+    }
+    if (typeof p.audio_url === 'string' && p.audio_url) {
+      const match = parseBase64DataUrl(p.audio_url);
+      return {
+        type: 'audio',
+        source: match ? { kind: 'base64', mediaType: match.mediaType, data: match.data } : { kind: 'url', url: p.audio_url },
+        ...cache,
+      };
+    }
+    const nested = p.input_audio && typeof p.input_audio === 'object' ? record(p.input_audio) : p;
+    if (typeof nested.data === 'string' && nested.data) {
+      const data = nested.data.replace(/\s+/g, '');
+      const format = typeof nested.format === 'string' && nested.format.trim()
+        ? nested.format.trim().toLowerCase()
+        : 'wav';
+      const mediaType = format.includes('/') ? format : `audio/${format}`;
+      return { type: 'audio', source: { kind: 'base64', mediaType, data }, ...cache };
+    }
+  }
+  if (p.type === 'input_image' || p.type === 'input_file' || p.type === 'input_audio') {
     fail('content_part', `Invalid ${p.type}: no supported source was provided.`);
   }
   return { type: 'extension', protocol: PROTOCOL, payload: raw };
@@ -218,24 +253,88 @@ export function responsesPartToWire(part: ContentPart, role: 'user' | 'assistant
   }
   if (part.type === 'refusal') return { type: 'refusal', refusal: part.text };
   if (part.type === 'image') {
+    const breakpoint = responsesBreakpoint(part.cache);
     return {
       type: 'input_image',
       ...(part.source.kind === 'url' ? { image_url: part.source.url } : {}),
       ...(part.source.kind === 'base64' ? { image_url: dataUrl(part.source.mediaType, part.source.data) } : {}),
       ...(part.source.kind === 'file' ? { file_id: part.source.fileId } : {}),
       ...(part.detail ? { detail: part.detail } : {}),
+      ...(breakpoint ? { prompt_cache_breakpoint: breakpoint } : {}),
     };
   }
   if (part.type === 'file') {
+    const breakpoint = responsesBreakpoint(part.cache);
     return {
       type: 'input_file',
       ...(part.source.kind === 'url' ? { file_url: part.source.url } : {}),
       ...(part.source.kind === 'base64' ? { file_data: dataUrl(part.source.mediaType, part.source.data) } : {}),
       ...(part.source.kind === 'file' ? { file_id: part.source.fileId } : {}),
       ...(part.filename ? { filename: part.filename } : {}),
+      ...(breakpoint ? { prompt_cache_breakpoint: breakpoint } : {}),
     };
   }
-  throw new IrUnsupportedError('audio_part', 'Responses adapter cannot carry input audio.', PROTOCOL);
+  if (part.type === 'audio') {
+    const breakpoint = responsesBreakpoint(part.cache);
+    if (part.source.kind === 'base64') {
+      return {
+        type: 'input_audio',
+        input_audio: {
+          data: part.source.data,
+          format: audioFormatFromMime(part.source.mediaType),
+        },
+        ...(breakpoint ? { prompt_cache_breakpoint: breakpoint } : {}),
+      };
+    }
+    if (part.source.kind === 'url') {
+      return {
+        type: 'input_audio',
+        audio_url: part.source.url,
+        ...(breakpoint ? { prompt_cache_breakpoint: breakpoint } : {}),
+      };
+    }
+    if (part.source.kind === 'file') {
+      return {
+        type: 'input_audio',
+        file_id: part.source.fileId,
+        ...(breakpoint ? { prompt_cache_breakpoint: breakpoint } : {}),
+      };
+    }
+  }
+  if (part.type === 'video') {
+    throw new IrUnsupportedError('video_part', 'Responses adapter cannot carry video content.', PROTOCOL);
+  }
+  throw new IrUnsupportedError('audio_part', 'Responses adapter cannot carry this audio source.', PROTOCOL);
+}
+
+function responsesPartsToWire(parts: readonly ContentPart[], role: 'user' | 'assistant'): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const part of parts) {
+    if (part.type === 'file' && part.source.kind === 'content') {
+      const before = out.length;
+      if (part.context) {
+        out.push({
+          type: role === 'assistant' ? 'output_text' : 'input_text',
+          text: documentContextText(part.context, part.filename),
+        });
+      }
+      out.push(...responsesPartsToWire(part.source.parts, role));
+      const breakpoint = responsesBreakpoint(part.cache);
+      if (breakpoint && out.length > before) {
+        const last = out[out.length - 1]!;
+        last.prompt_cache_breakpoint ??= breakpoint;
+      }
+      continue;
+    }
+    if (part.type === 'file' && part.context) {
+      out.push({
+        type: role === 'assistant' ? 'output_text' : 'input_text',
+        text: documentContextText(part.context, part.filename),
+      });
+    }
+    out.push(responsesPartToWire(part, role));
+  }
+  return out;
 }
 
 export function responsesToolToWire(tool: ToolDef): Record<string, unknown> {
@@ -489,7 +588,7 @@ function itemToWire(
     };
   }
   if (item.type === 'tool_result') {
-    const parts = item.content.map((p) => responsesPartToWire(p, 'user'));
+    const parts = responsesPartsToWire(item.content, 'user');
     const textOnly = parts.every((p) => p.type === 'input_text' && p.prompt_cache_breakpoint === undefined);
     // Responses has no `is_error` field and no vendor convention, so the status is
     // re-encoded INTO the rendered output — the same in-band tier the chat wires use
@@ -524,7 +623,7 @@ function itemToWire(
       ...(item.id ? { id: item.id } : {}),
       ...(item.status ? { status: item.status } : {}),
       ...messageMetadataToWire(item),
-      content: item.content.map((p) => responsesPartToWire(p, 'user')),
+      content: responsesPartsToWire(item.content, 'user'),
     };
   }
   const role = item.role === 'assistant' ? 'assistant' : 'user';
@@ -533,7 +632,7 @@ function itemToWire(
     ...(item.id ? { id: item.id } : {}),
     ...(item.status ? { status: item.status } : {}),
     ...messageMetadataToWire(item),
-    content: item.content.map((p) => responsesPartToWire(p, role)),
+    content: responsesPartsToWire(item.content, role),
   };
 }
 
@@ -544,7 +643,7 @@ export function canonicalToResponsesPayload(
   stream = false,
   compatibility?: { foldMidConversationSystem?: boolean },
 ): Record<string, any> {
-  assertCanonicalRequestSupported(ir, PROTOCOL);
+  assertCanonicalRequestSupported(ir, PROTOCOL, { model: model as ModelCapabilityHints });
   // Position is part of the prompt: only the LEADING run folds into `instructions` and a mid
   // turn instruction keeps its own `input` message item at its own index. `systemPlacementFor`
   // owns that decision (capability table + the declared `compatibility.foldMidConversationSystem`
@@ -842,7 +941,7 @@ export function responsesInputToIR(raw: unknown): InputItem[] {
       return [{
         type: 'tool_call', id, callId,
         name: String(item.name ?? ''),
-        arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+        arguments: normalizeToolArgumentsToString(args),
         ...(typeof item.status === 'string' ? { status: item.status as 'in_progress' | 'completed' | 'incomplete' } : {}),
         ...itemLevelCache,
         ...(type === 'custom_tool_call' ? { vendor: { [PROTOCOL]: { itemType: type } } } : {}),
@@ -1020,7 +1119,7 @@ export function responsesResponseToIR(data: unknown): CanonicalResponse {
       output.push({
         type: 'tool_call', id: typeof item.id === 'string' && item.id ? item.id : callId, callId,
         name: String(item.name ?? ''),
-        arguments: typeof args === 'string' ? args : JSON.stringify(args ?? {}),
+        arguments: normalizeToolArgumentsToString(args),
         ...(item.status ? { status: item.status } : {}),
         ...(item.type === 'custom_tool_call' ? { vendor: { [PROTOCOL]: { itemType: item.type } } } : {}),
       });

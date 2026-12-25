@@ -55,8 +55,25 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-function hasImage(parts: readonly ContentPart[]): boolean {
-  return parts.some((part) => part.type === 'image');
+type JudgeMediaKind = 'image' | 'audio' | 'video' | 'file';
+
+const JUDGE_MEDIA_ORDER: readonly JudgeMediaKind[] = ['image', 'audio', 'video', 'file'];
+
+function collectMediaKinds(parts: readonly ContentPart[], out: Set<JudgeMediaKind>): void {
+  for (const part of parts) {
+    if (part.type === 'image' || part.type === 'audio' || part.type === 'video') {
+      out.add(part.type);
+    } else if (part.type === 'file') {
+      if (part.source.kind === 'content') collectMediaKinds(part.source.parts, out);
+      else out.add('file');
+    }
+  }
+}
+
+function mediaMarkers(parts: readonly ContentPart[]): string[] {
+  const kinds = new Set<JudgeMediaKind>();
+  collectMediaKinds(parts, kinds);
+  return JUDGE_MEDIA_ORDER.filter((k) => kinds.has(k)).map((k) => `[${k} attached]`);
 }
 
 function truncateHead(text: string, max: number): string {
@@ -138,7 +155,8 @@ function toolNamesByCall(input: readonly InputItem[]): Map<string, string> {
 function renderMessage(item: MessageItem, maxChars: number): string {
   const text = oneLine(textOf(item.content));
   if (text) return `${item.role}: ${truncateHead(text, maxChars)}`;
-  return hasImage(item.content) ? `${item.role}: [image attached]` : '';
+  const markers = mediaMarkers(item.content);
+  return markers.length > 0 ? `${item.role}: ${markers.join(' ')}` : '';
 }
 
 function renderToolResult(item: ToolResultItem, names: Map<string, string>): string {
@@ -206,19 +224,25 @@ export function buildJudgeInput(request: CanonicalRequest): JudgeInput {
   const currentItem = currentIndex >= 0 ? request.input[currentIndex] : undefined;
   const priorItems = currentIndex >= 0 ? request.input.slice(0, currentIndex) : request.input;
   const currentText = currentItem && currentItem.type === 'message' ? textOf(currentItem.content) : '';
-  const currentImage = currentItem && currentItem.type === 'message' && hasImage(currentItem.content);
+  const currentMarkers = currentItem && currentItem.type === 'message' ? mediaMarkers(currentItem.content) : [];
   const renderedCurrent = currentText
     ? `user: ${truncateMiddle(currentText, CURRENT_PROMPT_CHARS)}`
-    : currentImage
-      ? 'user: [image attached]'
+    : currentMarkers.length > 0
+      ? `user: ${currentMarkers.join(' ')}`
       : '';
+
+  const allMedia = new Set<JudgeMediaKind>();
+  for (const item of request.input) {
+    if (item.type === 'message' || item.type === 'tool_result') {
+      collectMediaKinds(item.content, allMedia);
+    }
+  }
+  const headerMediaMarkers = JUDGE_MEDIA_ORDER.filter((k) => allMedia.has(k)).map((k) => `[${k} attached]`);
 
   const digest = systemDigest(request);
   const headerParts = [
     ...toolRoster(request.tools),
-    ...(request.input.some((item) =>
-      item.type === 'message' ? hasImage(item.content) : item.type === 'tool_result' && hasImage(item.content)
-    ) ? ['[image attached]'] : []),
+    ...headerMediaMarkers,
     ...(digest ? [`system: ${digest}`] : []),
   ];
   const header = truncateHead(headerParts.join('\n'), HEADER_CHARS);
@@ -231,7 +255,7 @@ export function buildJudgeInput(request: CanonicalRequest): JudgeInput {
   // The raw current ask is appended to the cache material so two requests that
   // render the same (possibly truncated) digest never share a decision when
   // their actual prompts differ.
-  const currentMarker = currentImage ? '\n[image attached]' : '';
+  const currentMarker = currentMarkers.length > 0 ? `\n${currentMarkers.join(' ')}` : '';
   return {
     state,
     cacheIdentity: `${state}\n---\n${currentText}${currentMarker}`,

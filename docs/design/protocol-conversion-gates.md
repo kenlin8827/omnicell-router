@@ -66,7 +66,14 @@ Tool definitions (`name`, `description`, `parameters`, `strict`), `tool_choice`,
 `parallel_tool_calls`, assistant `tool_calls`, tool results, and streamed
 tool-call deltas (including markup recovery) survive in both directions. Call and
 result ids stay paired end to end; an id or schema the target cannot express is
-refused or explicitly mapped, never silently dropped.
+refused or explicitly mapped, never silently dropped. Historical non-object
+`tool_call.arguments` (such as Responses `custom_tool_call` freeform input or
+malformed/double-encoded arguments from a prior turn) are normalized on inbound
+without double-encoding and projected onto object-typed outbound wires
+(`anthropic-messages`, `google-gemini`) via `ir/adapters/tool-arguments.ts`
+(lossless unwrap for double-encoded objects; deterministic `{ input: raw }` /
+`{ raw }` wrapper otherwise), while fresh response-plane tool calls keep strict
+`tool_arguments` validation (ADR-0054 §4).
 
 ## 5. Streaming lifecycle matches the buffered path
 
@@ -92,10 +99,16 @@ Two request-shape clauses refine the prompt-integrity bullets in
   `temperature`, `top_p`, effort / thinking budget per
   [`ir/generation-limit.ts`](../../backend/src/ir/generation-limit.ts)) map
   faithfully or are refused.
-- Multimodal content parts (text, image, audio, document, inline data URLs,
-  citations) survive in order with their types; a part the target cannot carry is
-  refused, never dropped, and base64/media offload uses the ONE table in
+- Multimodal content parts (text, image, audio, video, document/file, inline data URLs,
+  citations, `document.context`, `source.type: "content"`) survive in order with their types;
+  model-level capabilities (`ModelRegistration.modalities` and `compatibility`) gate wire features
+  via `resolveEffectiveCapabilities` (ADR-0063), cross-vendor `file_id` references refuse with
+  `foreign_file_id`, Anthropic document citation configuration refuses on foreign wires with
+  `document_citations`, base64 media payloads count toward stream accumulator limits, and
+  base64/media offload uses the ONE table in
   [`ir/media.ts`](../../backend/src/ir/media.ts).
+- Gemini native tool-result conversion refuses text following media with `tool_result_order`,
+  because its response object precedes its media-only parts and cannot preserve that ordering.
 
 ## Server-side state mapping
 
@@ -182,7 +195,9 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`provider-tools.test.ts`](../../backend/tests/providers/provider-tools.test.ts),
   [`tool-identity.test.ts`](../../backend/tests/ir/tool-identity.test.ts),
   [`tool-pairing.test.ts`](../../backend/tests/pipeline/tool-pairing.test.ts),
-  [`ir-conformance.test.ts`](../../backend/tests/ir/ir-conformance.test.ts)
+  [`ir-conformance.test.ts`](../../backend/tests/ir/ir-conformance.test.ts),
+  [`encodability-census.test.ts`](../../backend/tests/ir/encodability-census.test.ts),
+  [`model-switch-hardening.test.ts`](../../backend/tests/ir/model-switch-hardening.test.ts)
 - **Streaming**:
   [`streaming-end-to-end.test.ts`](../../backend/tests/surfaces/streaming-end-to-end.test.ts),
   [`streaming-relay.test.ts`](../../backend/tests/surfaces/streaming-relay.test.ts)
@@ -191,7 +206,10 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`system-placement.test.ts`](../../backend/tests/ir/system-placement.test.ts),
   [`generation-limit.test.ts`](../../backend/tests/ir/generation-limit.test.ts),
   [`portable-chat-compat.test.ts`](../../backend/tests/ir/portable-chat-compat.test.ts),
-  [`chat-compat.test.ts`](../../backend/tests/ir/chat-compat.test.ts)
+  [`chat-compat.test.ts`](../../backend/tests/ir/chat-compat.test.ts),
+  [`multimodal-integrity.test.ts`](../../backend/tests/ir/multimodal-integrity.test.ts),
+  [`capability-match.test.ts`](../../backend/tests/router/capability-match.test.ts),
+  [`capability-routing.test.ts`](../../backend/tests/pipeline/capability-routing.test.ts)
 
 ## Before touching protocol conversion
 

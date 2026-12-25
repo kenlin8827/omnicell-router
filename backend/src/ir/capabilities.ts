@@ -1,7 +1,9 @@
 import type { GenerationParams, ProtocolId } from './types.js';
+import type { ModelCompatibility, ModelModalities } from '../config/types.js';
 
-export type PartKind = 'text' | 'image' | 'file' | 'audio' | 'refusal';
-export type SourceKind = 'url' | 'base64' | 'file';
+export type PartKind = 'text' | 'image' | 'file' | 'audio' | 'video' | 'refusal';
+export type SourceKind = 'url' | 'base64' | 'file' | 'content' | 'id';
+export type OutputModality = 'text' | 'image' | 'audio';
 export type ResponseFormatKind = 'json_object' | 'json_schema';
 // `system_breakpoint` is the client's marker on the system prompt as a whole (Anthropic's
 // `system[].cache_control`). It rides no part and no item: a carrier either has a slot for it
@@ -16,6 +18,10 @@ export type GenerationKind = keyof GenerationParams;
 /** Declarative, executable contract of one southbound protocol adapter. */
 export interface ProtocolCapabilities {
   parts: Readonly<Partial<Record<PartKind, true>>>;
+  /** Content part kinds the outbound RESPONSE wire (buffered + streaming) can natively carry. */
+  outputParts: Readonly<Partial<Record<PartKind, true>>>;
+  /** Output modalities the protocol request schema can request (`modalities` / `responseModalities`). */
+  outputModalities: Readonly<Partial<Record<OutputModality, true>>>;
   sources: Readonly<Partial<Record<PartKind, readonly SourceKind[]>>>;
   toolKinds: Readonly<Partial<Record<ToolKind, true>>>;
   /**
@@ -116,7 +122,9 @@ const CHAT_GENERATION: Readonly<Partial<Record<GenerationKind, true>>> = {
 
 const OPENAI_CHAT: ProtocolCapabilities = {
   parts: { text: true, image: true, refusal: true },
-  sources: { image: ['url', 'base64'] },
+  outputParts: { text: true, refusal: true, audio: true },
+  outputModalities: { text: true, audio: true },
+  sources: { image: ['url', 'base64'], audio: ['base64', 'id'] },
   // function only: this id is the portable OpenAI-compatible Chat contract.
   // OpenAI Platform's 2025-08 Chat `custom` tools stay off the global matrix —
   // most compat upstreams reject them; enabling here would forward OpenAI-only
@@ -159,7 +167,13 @@ const OPENAI_CHAT: ProtocolCapabilities = {
 
 const OPENAI_RESPONSES: ProtocolCapabilities = {
   parts: { text: true, image: true, file: true, refusal: true },
-  sources: { image: ['url', 'base64', 'file'], file: ['url', 'base64', 'file'] },
+  outputParts: { text: true, refusal: true, image: true },
+  outputModalities: { text: true, image: true },
+  sources: {
+    image: ['url', 'base64', 'file'],
+    file: ['url', 'base64', 'file', 'content'],
+    audio: ['base64', 'url', 'file'],
+  },
   toolKinds: { function: true, custom: true, builtin: true },
   reasoningSignature: true,
   reasoningBudget: true,
@@ -208,7 +222,9 @@ const OPENAI_RESPONSES: ProtocolCapabilities = {
 
 const ANTHROPIC: ProtocolCapabilities = {
   parts: { text: true, image: true, file: true },
-  sources: { image: ['url', 'base64', 'file'], file: ['url', 'base64', 'file'] },
+  outputParts: { text: true },
+  outputModalities: { text: true },
+  sources: { image: ['url', 'base64', 'file'], file: ['url', 'base64', 'file', 'content'] },
   toolKinds: { function: true },
   reasoningSignature: true,
   reasoningBudget: true,
@@ -243,9 +259,14 @@ const ANTHROPIC: ProtocolCapabilities = {
 };
 
 const GOOGLE: ProtocolCapabilities = {
-  parts: { text: true, image: true, file: true, audio: true },
+  parts: { text: true, image: true, file: true, audio: true, video: true },
+  outputParts: { text: true, image: true, file: true, audio: true },
+  outputModalities: { text: true, image: true, audio: true },
   sources: {
-    image: ['url', 'base64', 'file'], file: ['url', 'base64', 'file'], audio: ['url', 'base64'],
+    image: ['url', 'base64', 'file'],
+    file: ['url', 'base64', 'file', 'content'],
+    audio: ['url', 'base64', 'file'],
+    video: ['url', 'base64', 'file'],
   },
   toolKinds: { function: true },
   reasoningSignature: true,
@@ -305,6 +326,94 @@ const GOOGLE: ProtocolCapabilities = {
 
 /** Plugin-native wires currently expose the chat-compatible executor contract. */
 const PLUGIN_CHAT: ProtocolCapabilities = OPENAI_CHAT;
+
+export interface ModelCapabilityHints {
+  modalities?: ModelModalities;
+  compatibility?: ModelCompatibility;
+  toolCall?: boolean;
+  structuredOutput?: boolean;
+}
+
+/**
+ * Dual-axis capability resolver: `ProtocolCapabilities(wire) ∩ ModelCapabilities(model)`.
+ * When `model` is absent (e.g. un-modeled census / unit tests), returns the
+ * conservative baseline protocol contract unchanged.
+ */
+export function resolveEffectiveCapabilities(
+  protocol: ProtocolId,
+  model?: ModelCapabilityHints,
+): ProtocolCapabilities {
+  const base = capabilitiesFor(protocol);
+  if (
+    !model ||
+    (!model.modalities &&
+      !model.compatibility &&
+      model.toolCall === undefined &&
+      model.structuredOutput === undefined)
+  ) {
+    return base;
+  }
+
+  const parts: Partial<Record<PartKind, true>> = { ...base.parts };
+  const sources: Partial<Record<PartKind, readonly SourceKind[]>> = { ...base.sources };
+  const outputModalities: Partial<Record<OutputModality, true>> = { ...base.outputModalities };
+  let toolResultContent = base.toolResultContent;
+
+  const inputMods = model.modalities?.input;
+  const outputMods = model.modalities?.output;
+  const compat = model.compatibility;
+
+  // Unlocks: protocol schema supports the feature, model explicitly enables it.
+  if (protocol === 'openai-chat') {
+    const fileOn = compat?.chatFileInput === true
+      || (compat?.chatFileInput !== false && inputMods?.includes('pdf') === true);
+    if (fileOn) {
+      parts.file = true;
+      sources.file = ['base64', 'file', 'content'];
+    }
+    const audioInOn = compat?.chatAudioInput === true
+      || (compat?.chatAudioInput !== false && inputMods?.includes('audio') === true);
+    if (audioInOn) {
+      parts.audio = true;
+      sources.audio = ['base64', 'id'];
+    }
+    if (compat?.chatAudioOutput === false) {
+      delete outputModalities.audio;
+    }
+  } else if (protocol === 'openai-responses') {
+    if (inputMods?.includes('audio') === true) {
+      parts.audio = true;
+    }
+  } else if (protocol === 'google-gemini') {
+    if (compat?.multimodalToolResult === true) {
+      toolResultContent = 'native';
+    }
+  }
+
+  // Model input modality restrictions (when the model explicitly declares input[]).
+  if (Array.isArray(inputMods) && inputMods.length > 0) {
+    if (!inputMods.includes('image')) delete parts.image;
+    if (!inputMods.includes('pdf') && compat?.chatFileInput !== true) delete parts.file;
+    if (!inputMods.includes('audio') && compat?.chatAudioInput !== true) delete parts.audio;
+    if (!inputMods.includes('video')) delete parts.video;
+  }
+
+  // Model output modality restrictions (when the model explicitly declares output[]).
+  if (Array.isArray(outputMods) && outputMods.length > 0) {
+    if (!outputMods.includes('image')) delete outputModalities.image;
+    if (!outputMods.includes('audio') && compat?.chatAudioOutput !== true) delete outputModalities.audio;
+  }
+
+  return {
+    ...base,
+    parts,
+    sources,
+    outputModalities,
+    toolResultContent,
+    ...(model.toolCall === false ? { toolKinds: {} } : {}),
+    ...(model.structuredOutput === false ? { responseFormat: {} } : {}),
+  };
+}
 
 export function capabilitiesFor(protocol: ProtocolId): ProtocolCapabilities {
   switch (protocol) {

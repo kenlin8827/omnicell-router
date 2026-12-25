@@ -1,5 +1,7 @@
 import type { EffortFallback, ReasoningEffort } from '../types/router.js';
 import type {
+  CapabilityMediaFallbackPolicy,
+  CapabilityPinSwitchPolicy,
   IngressForwardTcpMode,
   IngressForwardUdpMode,
   IngressProxyRule,
@@ -685,6 +687,10 @@ export const DEFAULT_JUDGE_EFFORT_FLOOR: ReasoningEffort = 'low';
  * is never raised.
  */
 export const DEFAULT_ROUTING_EFFORT_FALLBACK: EffortFallback = 'down';
+
+export const DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH: CapabilityPinSwitchPolicy = 'confirm';
+
+export const DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK: CapabilityMediaFallbackPolicy = 'placeholder';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;

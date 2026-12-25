@@ -231,7 +231,7 @@ describe('Pi client adapter — model metadata', () => {
     expect(entryOf(cfg, 'prov/toggle-xhigh').reasoning).toBe(false);
   });
 
-  it('combos aggregate member capabilities: min limits, leader cost, intersection image input', async () => {
+  it('combos aggregate member capabilities: min limits, leader cost, union image input (ADR-0064)', async () => {
     injectDeps({
       combos: [{ id: 'my-combo', models: ['prov/leader', 'prov/follower'] }],
       catalog: [
@@ -253,7 +253,7 @@ describe('Pi client adapter — model metadata', () => {
     const e = entryOf(readJson(configPath), 'my-combo');
     expect(e.contextWindow).toBe(128000); // min across members — compaction-safe
     expect(e.maxTokens).toBe(16000);
-    expect(e.input).toBeUndefined(); // follower lacks image — no image claim
+    expect(e.input).toEqual(['text', 'image']); // ADR-0064 union: leader supports image and routing selects capable members
     expect(e.cost).toEqual({ input: 2, output: 8, cacheRead: 0.5, cacheWrite: 1 }); // leader pricing
     expect(e.reasoning).toBe(true); // ladder stays permissive
     expect(e.thinkingLevelMap.off).toBe('none');
@@ -293,7 +293,7 @@ describe('Pi client adapter — model metadata', () => {
     // 200K — member sizes are a catalog fact, the rung is a contract.
     expect(entryOf(cfg, 'pro').contextWindow).toBe(400000);
     expect(auto.maxTokens).toBe(16000);
-    expect(auto.input).toBeUndefined(); // lite-a lacks image — no claim
+    expect(auto.input).toEqual(['text', 'image']); // ADR-0064 union: pro members support image and routing selects capable members
     expect(auto.cost.input).toBe(1); // first tier in ladder order (lite) leads
     // static alias names survive the aggregation
     expect(auto.name).toBe('Auto');

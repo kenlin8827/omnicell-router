@@ -17,6 +17,9 @@ export interface StreamRoutingFacts {
    *  of the candidate's wire) — the stream's X-OCR-Protocol, staged with the
    *  rest of the routing facts. */
   protocolUsed?: string;
+  /** Graceful media placeholder degradation decided before upstream dial (ADR-0064). */
+  degradedMediaParts?: number;
+  degradedMediaKinds?: string[];
 }
 
 /**

@@ -50,6 +50,7 @@ export class OpenAIChatProvider implements LLMProvider {
     const chat = irToChatRequest(degradePortableChatRequest(request).request, model.upstreamModel, {
       carrierExtensions: false,
       compatibility: compat,
+      model,
     });
     if (model.temperature === false) delete chat.temperature;
     if (!stream) delete chat.stream_options;

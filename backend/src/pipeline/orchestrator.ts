@@ -9,6 +9,18 @@ import { compactCrossProtocolContext, crossProtocolContextBudget, usesGatewayCon
 import { RouterEngine, routingModeForceTier } from '../router/index.js';
 import { declaresJsonContract, hasToolsOrSchema, prefixBytesOf } from '../router/request-traits.js';
 import {
+  capabilitySkipCode,
+  degradeUnsupportedMediaForModel,
+  evaluateModelCapability,
+  extractRequestCapabilities,
+  filterCapableModels,
+  formatCapabilityList,
+  isMediaOnlyMismatch,
+  mergeCapabilities,
+  type CapabilityAtom,
+  type RequestCapabilities,
+} from '../router/capability-match.js';
+import {
   getRouteEntryStore,
   routeEntriesGate,
   promptHashOf,
@@ -18,13 +30,20 @@ import {
 import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDirectives, type DirectiveScan } from './directives.js';
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
-import { DEFAULT_JUDGE_EFFORT_FLOOR, DEFAULT_ROUTING_EFFORT_FALLBACK, TRACE_RING_CAPACITY } from '../config/defaults.js';
+import {
+  DEFAULT_JUDGE_EFFORT_FLOOR,
+  DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
+  DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
+  DEFAULT_ROUTING_EFFORT_FALLBACK,
+  TRACE_RING_CAPACITY,
+} from '../config/defaults.js';
 import { appendRoutingLedger } from '../router/routing-ledger.js';
 import { SchemaAssertion } from '../validator/schema-assertion.js';
 import { FallbackContextBuilder } from '../validator/parser.js';
 import { ProviderRegistry, type AttemptEgress } from '../providers/registry.js';
 import { resolveModel } from '../providers/model-resolution.js';
 import { pickDialWire, pickDialWireDecision, type StructuralSkip } from '../providers/dial-wire.js';
+import type { WireKind } from '../providers/wire.js';
 import { applyEffortMap } from '../providers/member-match.js';
 import { comparePriceBucket } from '../providers/price-order.js';
 import { FinOpsTracker } from '../metrics/finops-tracker.js';
@@ -1138,10 +1157,29 @@ export class PipelineOrchestrator {
         : explicitModel || normalizedRequest.routerOptions?.forceTier || modeTier
           ? 'explicit'
           : 'ratchet';
-    const shouldResetRatchet =
-      sessionMode === 'ratchet' &&
+    const isCapabilityEpochReset =
+      purpose.stateful &&
+      !comboId &&
+      !explicitModel &&
       canTriggerEpochReset &&
       this.sessionManager.isContentEpochNew(sessionId, epochItems, sessionKeyId);
+    const shouldResetRatchet = sessionMode === 'ratchet' && isCapabilityEpochReset;
+    const turnCaps = extractRequestCapabilities(normalizedRequest);
+    const priorEpochCaps: readonly CapabilityAtom[] | undefined =
+      purpose.stateful && !comboId && !explicitModel && !isCapabilityEpochReset
+        ? this.sessionManager.getSession(sessionId, sessionKeyId)?.requiredCapabilities
+        : undefined;
+    const effectiveCaps = mergeCapabilities(turnCaps, priorEpochCaps);
+    const capabilityEscalationAllowed =
+      !explicitModel &&
+      !comboId &&
+      !normalizedRequest.routerOptions?.forceTier &&
+      (modeTier === undefined || (modeTier === 'lite' && costEscalation !== 'never')) &&
+      (this.config.retry?.failover?.tierCrossPolicy ?? 'allow_escalate') === 'allow_escalate';
+    const capabilityMaxTier: TierLevel | undefined =
+      modeTier === 'lite' ? COST_MODE_TIER_CEILING : undefined;
+    const capabilityAllowedTiers: readonly TierLevel[] | undefined =
+      this.config.routing?.auto?.allowedTiers;
     const compactionHandoverPrompt =
       requestTurn.turnDecision === 'compaction_handover' ||
       (shouldResetRatchet && isCompactionHandover(normalizedRequest.input));
@@ -1380,13 +1418,27 @@ export class PipelineOrchestrator {
         // what every later turn follows by KV affinity (ADR-0001 §2).
         (tier) => {
           if (explicitModel) return explicitModel;
+          const found = effectiveCaps.hasHardRequirements
+            ? this.registry.findCapableModelsAcrossTiers(tier, effectiveCaps, {
+                healthyOnly: true,
+                costOrder,
+                maxTier: capabilityMaxTier,
+                allowedTiers: capabilityAllowedTiers,
+                sameTierOnly: !capabilityEscalationAllowed,
+                modelAccess: context?.modelAccess,
+              })
+            : null;
+          if (found) {
+            if (!ratchetConsumesPick) return found.primaryPool[0];
+            return this.registry.pickLeader(found.tier, found.primaryPool, costOrder, effectiveCaps.fingerprint);
+          }
           if (!ratchetConsumesPick) {
-            const pool = this.registry.getCandidateModelsForTier(tier, true, { costOrder });
+            const pool = this.registry.getCandidateModelsForTier(tier, true, { costOrder, capabilities: effectiveCaps });
             if (pool.length > 0) return pool[0];
-            const anyPool = this.registry.getCandidateModelsForTier(tier, false, { costOrder });
+            const anyPool = this.registry.getCandidateModelsForTier(tier, false, { costOrder, capabilities: effectiveCaps });
             if (anyPool.length > 0) return anyPool[0];
           }
-          return this.registry.getModelForTier(tier, true, costOrder);
+          return this.registry.getModelForTier(tier, true, costOrder, effectiveCaps);
         },
         {
           allowIntercept: sessionMode === 'ratchet',
@@ -1398,6 +1450,7 @@ export class PipelineOrchestrator {
           agentId: preResolvedSession.agentId,
           parentAgentId: preResolvedSession.parentAgentId,
           agentRole: preResolvedSession.agentRole,
+          ...(shouldResetRatchet ? { requiredCapabilities: undefined } : {}),
         }
       );
       decision = ratchetResult.finalDecision;
@@ -1426,6 +1479,12 @@ export class PipelineOrchestrator {
               : {}),
             ...(ratchetResult.finalDecision.reasonParams?.toModel
               ? { toModel: ratchetResult.finalDecision.reasonParams.toModel }
+              : {}),
+            ...(ratchetResult.finalDecision.reasonParams?.fromCapabilities !== undefined
+              ? { fromCapabilities: ratchetResult.finalDecision.reasonParams.fromCapabilities }
+              : {}),
+            ...(ratchetResult.finalDecision.reasonParams?.toCapabilities !== undefined
+              ? { toCapabilities: ratchetResult.finalDecision.reasonParams.toCapabilities }
               : {}),
           },
         });
@@ -1522,12 +1581,21 @@ export class PipelineOrchestrator {
       !comboId &&
       normalizedRequest.routerOptions?.forceTier === undefined;
     const directivesApplicable = sessionMode === 'ratchet' || modePinnedTurn;
-    if (!directivesApplicable && directiveScan.effective.length > 0) {
+    const switchDirectiveApplicable =
+      directivesApplicable ||
+      (sessionMode === 'explicit' &&
+        !explicitModel &&
+        !comboId &&
+        Boolean(normalizedRequest.routerOptions?.forceTier));
+    const ignoredTokens = directiveScan.effective
+      .filter((h) => !directivesApplicable && !(switchDirectiveApplicable && h.action === 'switch'))
+      .map((h) => h.token);
+    if (ignoredTokens.length > 0) {
       appendRoutingLedger({
         kind: 'directive_ignored',
         sessionId,
         promptHash,
-        detail: { cause: 'explicit_choice', sessionMode, tokens: directiveScan.effective.map((h) => h.token) },
+        detail: { cause: 'explicit_choice', sessionMode, tokens: ignoredTokens },
       });
     }
     // `@ocr-continue` (ADR-0011 §4): a content-level directive with NO axis
@@ -1540,6 +1608,18 @@ export class PipelineOrchestrator {
         sessionId,
         promptHash,
         detail: { axis: 'continue', token: `${directivePrefix}continue`, changed: false },
+      });
+    }
+    // `@ocr-switch` (ADR-0064): approves migrating a pinned session model when
+    // newly introduced capabilities are unsupported by the current pin — applies
+    // to every stateful pool pin (smart, global cost/quality, and forceTier).
+    const switchApproved = switchDirectiveApplicable && directiveActions.includes('switch');
+    if (switchApproved) {
+      appendRoutingLedger({
+        kind: 'directive_applied',
+        sessionId,
+        promptHash,
+        detail: { axis: 'capability', token: `${directivePrefix}switch`, changed: true },
       });
     }
     let tierDirectiveChanged = false;
@@ -1599,6 +1679,7 @@ export class PipelineOrchestrator {
     // (with write-back). Two orthogonal forces — see the inline contract.
     const cbManager = this.registry.getCircuitBreakerManager();
     let preferredModel: ModelRegistration | null = null;
+    let capabilityMigrationPending = false;
     // A tier directive moves THIS turn off the session pin on purpose: the pin
     // belongs to the session's baseline (and to the ratchet, which this
     // overlay bypasses), while the directive asks for a different tier right
@@ -1649,40 +1730,106 @@ export class PipelineOrchestrator {
         (preferredModel === null ||
           !this.poolOfHomedModel(preferredModel).some((m) => m.id === pinnedId));
       const healthEvicted = preferredModel !== null && this.registry.modelHealthView(preferredModel) === 'unavailable';
-      if (pinnedId && (configEvicted || healthEvicted)) {
-        const healthyReplacement = this.registry.getModelForTier(actualTier, true, costOrder);
-        // Guard: getModelForTier degrades across tiers when the whole tier is
-        // down — a cross-tier landing is legitimate (the registry logs it with
-        // reason=empty-pool) and repinModel moves the model pin only, never
-        // maxTier; landing onto a known-unhealthy model never is. When no
-        // healthy landing exists the session keeps serving on the evicted pin
-        // — safe fail: an emptied tier must not strand every bound session —
-        // and the eviction is re-evaluated (and retried) next turn.
-        if (
-          healthyReplacement &&
-          healthyReplacement.id !== pinnedId &&
-          this.registry.modelAvailable(healthyReplacement).available
-        ) {
-          this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
-          preferredModel = healthyReplacement;
-          // Observability: repin attribution rides in reasonParams — this
-          // turn's reasonCode belongs to applyRatchet's session.* vocabulary
-          // and must not be overwritten. `repin` names the force (config vs
-          // health) and from/to let the trace attribute the KV-cache burn.
-          decision.reasonParams = {
-            ...(decision.reasonParams ?? {}),
-            repin: configEvicted ? 'config' : 'health',
-            repinFrom: pinnedId,
-            repinTo: healthyReplacement.id,
-          };
-          // Credential continuity rides here rather than mutating the binding:
-          // the repinned model flows into executeCandidatePool, whose per-
-          // candidate selection KEEPS the session binding when the bound
-          // prefix exists in the new provider's chain (prefer continuity —
-          // same key material, same cache economics), and otherwise treats it
-          // as stale and re-spreads with a FORCED rebind persisted after the
-          // first success. Explicitly rebinding here to the new default credential
-          // would pick an credential the model was never verified against.
+      const pinCapVerdict =
+        preferredModel !== null && effectiveCaps.hasHardRequirements
+          ? evaluateModelCapability(preferredModel, effectiveCaps)
+          : null;
+      const capabilityEvicted = pinCapVerdict?.status === 'unsupported';
+      if (pinnedId && (configEvicted || healthEvicted || capabilityEvicted)) {
+        const capableFound = effectiveCaps.hasHardRequirements
+          ? this.registry.findCapableModelsAcrossTiers(actualTier, effectiveCaps, {
+              healthyOnly: true,
+              costOrder,
+              maxTier: capabilityMaxTier,
+              allowedTiers: capabilityAllowedTiers,
+              sameTierOnly: !capabilityEscalationAllowed,
+              modelAccess: context?.modelAccess,
+              admits: (model) => pickDialWireDecision(
+                model.protocols ?? (model.wire ? [model.wire] : undefined), context?.wire, normalizedRequest, model,
+              ).admitted !== false,
+            })
+          : null;
+        if (!configEvicted && !healthEvicted && capabilityEvicted) {
+          // Pure capability mismatch: if no capable model exists anywhere in the
+          // allowed pools, keep the current pin so media placeholder fallback
+          // (or clean 400 refusal) applies without falsely asking for @ocr-switch.
+          if (capableFound && capableFound.primaryPool.length > 0) {
+            const pinSwitchPolicy =
+              this.config.routing?.capabilityPinSwitch ?? DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH;
+            const requiresConfirm =
+              pinSwitchPolicy === 'confirm' && isPrimaryTurn && !switchApproved;
+            if (requiresConfirm) {
+              const missingLabel = formatCapabilityList(pinCapVerdict!.missing);
+              const suggestions = capableFound.primaryPool.slice(0, 3).map((m) => m.id).join(', ');
+              const wireForErr = pickDialWire(
+                preferredModel!.protocols ?? (preferredModel!.wire ? [preferredModel!.wire] : undefined),
+                context?.wire,
+                normalizedRequest,
+                preferredModel!,
+              );
+              throw new IrUnsupportedError(
+                'capability_switch_required',
+                `Pinned session model '${pinnedId}' does not support ${missingLabel}. Available capable model(s): ${suggestions}. Switching will reset the prompt cache — resend with '${directivePrefix}switch' to migrate this session, or remove the unsupported attachment to continue on '${pinnedId}'.`,
+                wireForErr,
+              );
+            }
+            const replacement = this.registry.pickLeader(
+              capableFound.tier,
+              capableFound.primaryPool,
+              costOrder,
+              effectiveCaps.fingerprint,
+            );
+            if (
+              replacement &&
+              replacement.id !== pinnedId &&
+              this.registry.modelAvailable(replacement).available
+            ) {
+              capabilityMigrationPending = true;
+              preferredModel = replacement;
+              actualTier = capableFound.tier;
+              decision.reasonParams = {
+                ...(decision.reasonParams ?? {}),
+                repin: 'capability',
+                repinFrom: pinnedId,
+                repinTo: replacement.id,
+                repinMissing: pinCapVerdict!.missing.join(','),
+                ...(switchApproved ? { directive: 'switch', token: `${directivePrefix}switch` } : {}),
+              };
+            }
+          }
+        } else {
+          const healthyReplacement = capableFound
+            ? this.registry.pickLeader(capableFound.tier, capableFound.primaryPool, costOrder, effectiveCaps.fingerprint)
+            : this.registry.getModelForTier(actualTier, true, costOrder, effectiveCaps);
+          // Guard: getModelForTier degrades across tiers when the whole tier is
+          // down — a cross-tier landing is legitimate (the registry logs it with
+          // reason=empty-pool) and repinModel moves the model pin only, never
+          // maxTier; landing onto a known-unhealthy model never is. When no
+          // healthy landing exists the session keeps serving on the evicted pin
+          // — safe fail: an emptied tier must not strand every bound session —
+          // and the eviction is re-evaluated (and retried) next turn.
+          if (
+            healthyReplacement &&
+            healthyReplacement.id !== pinnedId &&
+            this.registry.modelAvailable(healthyReplacement).available
+          ) {
+            this.sessionManager.repinModel(
+              sessionId,
+              healthyReplacement,
+              sessionKeyId,
+            );
+            if (capableFound?.escalated) {
+              capabilityMigrationPending = true;
+              actualTier = capableFound.tier;
+            }
+            preferredModel = healthyReplacement;
+            decision.reasonParams = {
+              ...(decision.reasonParams ?? {}),
+              repin: configEvicted ? 'config' : 'health',
+              repinFrom: pinnedId,
+              repinTo: healthyReplacement.id,
+            };
+          }
         }
       }
     } else if (sessionMode === 'explicit' && !explicitModel && (normalizedRequest.routerOptions?.forceTier || modeTier)) {
@@ -1722,21 +1869,75 @@ export class PipelineOrchestrator {
           !this.poolOfHomedModel(preferredModel).some((m) => m.id === pinnedId);
         const healthEvicted =
           preferredModel !== null && this.registry.modelHealthView(preferredModel) === 'unavailable';
-        if (configEvicted || healthEvicted) {
-          const healthyReplacement = this.registry.getModelForTier(actualTier, true, costOrder);
-          if (
-            healthyReplacement &&
-            healthyReplacement.id !== pinnedId &&
-            this.registry.modelAvailable(healthyReplacement).available
-          ) {
-            this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
-            preferredModel = healthyReplacement;
-            decision.reasonParams = {
-              ...(decision.reasonParams ?? {}),
-              repin: configEvicted ? 'config' : 'health',
-              repinFrom: pinnedId,
-              repinTo: healthyReplacement.id,
-            };
+        const pinCapVerdict =
+          preferredModel !== null && effectiveCaps.hasHardRequirements
+            ? evaluateModelCapability(preferredModel, effectiveCaps)
+            : null;
+        const capabilityEvicted = pinCapVerdict?.status === 'unsupported';
+        if (configEvicted || healthEvicted || capabilityEvicted) {
+          const sameTierFound = effectiveCaps.hasHardRequirements
+            ? this.registry.findCapableModelsAcrossTiers(actualTier, effectiveCaps, {
+                healthyOnly: true,
+                costOrder,
+                sameTierOnly: true,
+                modelAccess: context?.modelAccess,
+                admits: (model) => pickDialWireDecision(
+                  model.protocols ?? (model.wire ? [model.wire] : undefined), context?.wire, normalizedRequest, model,
+                ).admitted !== false,
+              })
+            : null;
+          // Forced-tier contracts never escape their tier: if no capable model
+          // lives in this tier on a pure capability mismatch, keep the pin so
+          // media fallback / 400 handles it honestly.
+          if (!configEvicted && !healthEvicted && capabilityEvicted && sameTierFound) {
+            const pinSwitchPolicy =
+              this.config.routing?.capabilityPinSwitch ?? DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH;
+            const requiresConfirm =
+              pinSwitchPolicy === 'confirm' && isPrimaryTurn && !switchApproved;
+            if (requiresConfirm) {
+              const missingLabel = formatCapabilityList(pinCapVerdict!.missing);
+              const suggestions = sameTierFound.primaryPool.slice(0, 3).map((m) => m.id).join(', ');
+              const wireForErr = pickDialWire(
+                preferredModel!.protocols ?? (preferredModel!.wire ? [preferredModel!.wire] : undefined),
+                context?.wire,
+                normalizedRequest,
+                preferredModel!,
+              );
+              throw new IrUnsupportedError(
+                'capability_switch_required',
+                `Pinned session model '${pinnedId}' does not support ${missingLabel}. Available capable model(s): ${suggestions}. Switching will reset the prompt cache — resend with '${directivePrefix}switch' to migrate this session, or remove the unsupported attachment to continue on '${pinnedId}'.`,
+                wireForErr,
+              );
+            }
+          }
+          if (configEvicted || healthEvicted || sameTierFound) {
+            const healthyReplacement = sameTierFound
+              ? this.registry.pickLeader(actualTier, sameTierFound.primaryPool, costOrder, effectiveCaps.fingerprint)
+              : this.registry.getModelForTier(actualTier, true, costOrder, effectiveCaps);
+            if (
+              healthyReplacement &&
+              healthyReplacement.id !== pinnedId &&
+              this.registry.modelAvailable(healthyReplacement).available
+            ) {
+              if (configEvicted || healthEvicted) {
+                this.sessionManager.repinModel(sessionId, healthyReplacement, sessionKeyId);
+              } else {
+                capabilityMigrationPending = true;
+              }
+              preferredModel = healthyReplacement;
+              decision.reasonParams = {
+                ...(decision.reasonParams ?? {}),
+                repin: configEvicted ? 'config' : healthEvicted ? 'health' : 'capability',
+                repinFrom: pinnedId,
+                repinTo: healthyReplacement.id,
+                ...(!configEvicted && !healthEvicted && pinCapVerdict
+                  ? { repinMissing: pinCapVerdict.missing.join(',') }
+                  : {}),
+                ...(!configEvicted && !healthEvicted && switchApproved
+                  ? { directive: 'switch', token: `${directivePrefix}switch` }
+                  : {}),
+              };
+            }
           }
         }
       } else {
@@ -1783,24 +1984,31 @@ export class PipelineOrchestrator {
     const autoLeader: ModelRegistration | null =
       preferredModel || comboId || explicitModel || cascadeEligible
         ? null
-        : this.registry.getModelForTier(actualTier, true, costOrder);
+        : (() => {
+            if (effectiveCaps.hasHardRequirements) {
+              const found = this.registry.findCapableModelsAcrossTiers(actualTier, effectiveCaps, {
+                healthyOnly: true,
+                costOrder,
+                maxTier: capabilityMaxTier,
+                allowedTiers: capabilityAllowedTiers,
+                sameTierOnly: !capabilityEscalationAllowed,
+                modelAccess: context?.modelAccess,
+              });
+              if (found) {
+                actualTier = found.tier;
+                return this.registry.pickLeader(found.tier, found.primaryPool, costOrder, effectiveCaps.fingerprint);
+              }
+            }
+            return this.registry.getModelForTier(actualTier, true, costOrder, effectiveCaps);
+          })();
     let actualModel: ModelRegistration =
       preferredModel ||
       (comboId ? this.registry.resolveCombo(comboId)[0] : undefined) ||
       explicitModel ||
       autoLeader ||
-      // Cascade-eligible placeholder: the cascade executes its own leaders, so
-      // this only feeds the pre-execution effort preview and the directive
-      // ledger — take a pool head WITHOUT a rotation draw. Healthy head first,
-      // then the all-health head: `getModelForTier` is only reached when the
-      // tier pool is empty at every health level, where it resolves a cross-tier
-      // representative without touching a cursor. Reaching a `pickPrimary` draw
-      // here would advance the same projection cursor (`${tier}:${strategy}`,
-      // `:cost`-suffixed under a price projection) the cascade then draws on
-      // (double advance for one request).
-      this.registry.getCandidateModelsForTier(actualTier, true, { costOrder })[0] ||
-      this.registry.getCandidateModelsForTier(actualTier, false, { costOrder })[0] ||
-      this.registry.getModelForTier(actualTier, true, costOrder);
+      this.registry.getCandidateModelsForTier(actualTier, true, { costOrder, capabilities: effectiveCaps })[0] ||
+      this.registry.getCandidateModelsForTier(actualTier, false, { costOrder, capabilities: effectiveCaps })[0] ||
+      this.registry.getModelForTier(actualTier, true, costOrder, effectiveCaps);
 
     // Reasoning-effort matching. `requestedEffort` is the
     // literal value the client sent (undefined if the field was omitted —
@@ -1964,7 +2172,8 @@ export class PipelineOrchestrator {
           true,
           costOrder,
           modeTier === 'lite' ? COST_MODE_TIER_CEILING : undefined,
-          sameTierEffortPick
+          sameTierEffortPick,
+          effectiveCaps,
         );
         return mapped && mapped.actualEffort !== 'none' ? mapped : null;
       }
@@ -1974,7 +2183,8 @@ export class PipelineOrchestrator {
         true,
         costOrder,
         modeTier === 'lite' ? COST_MODE_TIER_CEILING : undefined,
-        sameTierEffortPick
+        sameTierEffortPick,
+        effectiveCaps,
       );
     })();
     if (effortPick) {
@@ -2049,6 +2259,8 @@ export class PipelineOrchestrator {
     // pair wire × request shape, never a failed attempt): reported on the trace
     // so a chain member that stood down is explained, ADR-0033 amendment.
     let structuralSkips: StructuralSkip[] = [];
+    let degradedMediaParts = 0;
+    let degradedMediaKinds: string[] = [];
     // the credential (keyHash prefix) that actually served;
     // undefined = legacy no-prefix path (chain-less provider or single key).
     let servedCredentialPrefix: string | undefined = undefined;
@@ -2098,18 +2310,39 @@ export class PipelineOrchestrator {
 
     if (cascadeEligible) {
       // 5A: Lite Tier lead - Deploy Lite Tier first with resilience
-      const litePool = this.registry.getCandidateModelsForTier('lite', true, { costOrder });
-      const liteCandidates =
-        litePool.length > 0 ? litePool : this.registry.getCandidateModelsForTier('lite', false, { costOrder });
+      const rawLitePool = this.registry.getCandidateModelsForTier('lite', true, { costOrder });
+      const rawLiteAll =
+        rawLitePool.length > 0 ? rawLitePool : this.registry.getCandidateModelsForTier('lite', false, { costOrder });
+      const liteFiltered = filterCapableModels(rawLiteAll, effectiveCaps);
+      const litePreSkips: StructuralSkip[] = liteFiltered.skipped.map(({ model: m, missing }) => ({
+        model: m.id,
+        wire: m.wire ?? 'openai-chat',
+        code: capabilitySkipCode(missing),
+        message: `Model '${m.id}' does not support ${formatCapabilityList(missing)}.`,
+      }));
+      const liteChainInput = liteFiltered.eligible.length > 0 ? liteFiltered.eligible : rawLiteAll;
       const liteResult = await this.executeCandidatePool(
         normalizedRequest,
         {
-          chain: this.registry.orderChain('lite', liteCandidates, costOrder),
+          chain: this.registry.orderChain(
+            'lite',
+            liteChainInput,
+            costOrder,
+            effectiveCaps.fingerprint || undefined,
+          ),
           tier: 'lite',
           allowEscalate: tierCrossPolicy === 'allow_escalate',
           escalateTier,
           attemptCap: maxFailoverCandidates,
           modelAccess: context?.modelAccess,
+          capabilities: turnCaps,
+          capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
+            ? { requirements: effectiveCaps, maxTier: capabilityMaxTier, allowedTiers: capabilityAllowedTiers }
+            : undefined,
+          prePoolSkips: litePreSkips,
+          // 5A is a probe: never placeholder-degrade media here, so 5B can
+          // escalate to a genuinely capable model in `escalateTier`.
+          disableMediaFallback: true,
           requestedEffort,
           sessionId,
           sessionKeyId,
@@ -2140,7 +2373,7 @@ export class PipelineOrchestrator {
         if (validation.valid) {
           assertionPassed = true;
           finalResponse = liteRes;
-          actualTier = 'lite';
+          actualTier = liteResult.tierUsed ?? 'lite';
           actualModel = liteResult.modelUsed!;
           // Same post-execution recompute as the direct path — lite failover
           // may have served a model whose translation/capability differs from
@@ -2154,6 +2387,8 @@ export class PipelineOrchestrator {
           failoverAttempts = liteResult.failoverAttempts;
           failoverPath = liteResult.failoverPath;
           structuralSkips = liteResult.structuralSkips ?? [];
+          degradedMediaParts = liteResult.degradedMediaParts ?? 0;
+          degradedMediaKinds = liteResult.degradedMediaKinds ?? [];
           inplaceRetries += liteResult.inplaceRetries;
           servedCredentialPrefix = liteResult.servedCredentialPrefix;
           upstreamStream = liteResult.transport;
@@ -2187,18 +2422,34 @@ export class PipelineOrchestrator {
           escalateTier
         );
 
+        const plusRaw = this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder });
+        const plusFiltered = filterCapableModels(plusRaw, effectiveCaps);
+        const plusPreSkips: StructuralSkip[] = plusFiltered.skipped.map(({ model: m, missing }) => ({
+          model: m.id,
+          wire: m.wire ?? 'openai-chat',
+          code: capabilitySkipCode(missing),
+          message: `Model '${m.id}' does not support ${formatCapabilityList(missing)}.`,
+        }));
         const plusResult = await this.executeCandidatePool(
           fallbackReq,
           {
             chain: this.registry.orderChain(
               escalateTier,
-              this.registry.getCandidateModelsForTier(escalateTier, true, { costOrder }),
-              costOrder
+              plusFiltered.eligible.length > 0
+                ? [...plusFiltered.eligible, ...plusFiltered.skipped.filter(({ missing }) => isMediaOnlyMismatch(missing)).map(({ model }) => model)]
+                : plusRaw,
+              costOrder,
+              effectiveCaps.fingerprint || undefined,
             ),
             tier: escalateTier,
             allowEscalate: false,
             attemptCap: maxFailoverCandidates,
             modelAccess: context?.modelAccess,
+            capabilities: turnCaps,
+            capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
+              ? { requirements: effectiveCaps, maxTier: capabilityMaxTier, allowedTiers: capabilityAllowedTiers }
+              : undefined,
+            prePoolSkips: plusPreSkips,
             requestedEffort,
             sessionId,
             sessionKeyId,
@@ -2256,7 +2507,7 @@ export class PipelineOrchestrator {
         }
 
         finalResponse = plusResult.response;
-        actualTier = escalateTier;
+        actualTier = plusResult.tierUsed ?? escalateTier;
         actualModel = plusResult.modelUsed!;
         // Recompute effort against the actually-served model (same contract
         // as the direct path).
@@ -2269,6 +2520,8 @@ export class PipelineOrchestrator {
         failoverAttempts = plusResult.failoverAttempts;
         failoverPath = plusResult.failoverPath;
         structuralSkips = plusResult.structuralSkips ?? [];
+        degradedMediaParts = plusResult.degradedMediaParts ?? 0;
+        degradedMediaKinds = plusResult.degradedMediaKinds ?? [];
         inplaceRetries += plusResult.inplaceRetries;
         servedCredentialPrefix = plusResult.servedCredentialPrefix;
         poolTiming = plusResult.timing;
@@ -2286,6 +2539,7 @@ export class PipelineOrchestrator {
       let allowEscalate: boolean;
       let poolLabel: string | undefined;
       let accessTierMode: 'pool' | 'member-home' = 'pool';
+      let prePoolSkips: StructuralSkip[] = [];
 
       if (comboId) {
         // Combo: the configured member list IS the chain — leader chosen by
@@ -2294,8 +2548,22 @@ export class PipelineOrchestrator {
         // user's composition is authoritative. Cap = full chain length so
         // long combos are never truncated by retry.failover.maxAttempts.
         const members = this.registry.resolveCombo(comboId);
-        const leader = members.length > 0 ? this.registry.pickComboLeader(comboId, members) : undefined;
-        chain = leader ? [leader, ...members.filter(m => m.id !== leader.id)] : members;
+        const comboFiltered = filterCapableModels(members, effectiveCaps);
+        prePoolSkips = comboFiltered.skipped.map(({ model: m, missing }) => ({
+          model: m.id,
+          wire: m.wire ?? 'openai-chat',
+          code: capabilitySkipCode(missing),
+          message: `Model '${m.id}' does not support ${formatCapabilityList(missing)}.`,
+        }));
+        const usable = comboFiltered.eligible.length > 0
+          ? [...comboFiltered.eligible, ...comboFiltered.skipped.filter(({ missing }) => isMediaOnlyMismatch(missing)).map(({ model }) => model)]
+          : members;
+        const primarySlice = comboFiltered.primaryPool.length > 0 ? comboFiltered.primaryPool : usable;
+        const leader =
+          primarySlice.length > 0
+            ? this.registry.pickComboLeader(comboId, primarySlice, effectiveCaps.fingerprint || undefined)
+            : undefined;
+        chain = leader ? [leader, ...usable.filter(m => m.id !== leader.id)] : usable;
         attemptCap = Math.max(1, chain.length);
         allowEscalate = false;
         poolLabel = `combo '${comboId}'`;
@@ -2323,8 +2591,33 @@ export class PipelineOrchestrator {
           // to the full pool when everything is tripped — the loop force-tries
           // the last candidate) follows the head, so KV-cache affinity is
           // preserved on the first candidate.
-          let pool = this.registry.getCandidateModelsForTier(actualTier, true, { costOrder });
-          if (pool.length === 0) pool = this.registry.getCandidateModelsForTier(actualTier, false, { costOrder });
+          let rawPool = this.registry.getCandidateModelsForTier(actualTier, true, { costOrder });
+          if (rawPool.length === 0) rawPool = this.registry.getCandidateModelsForTier(actualTier, false, { costOrder });
+          let poolFiltered = filterCapableModels(rawPool, effectiveCaps);
+          if (poolFiltered.eligible.length === 0 && capabilityEscalationAllowed && !explicitModel) {
+            const found = this.registry.findCapableModelsAcrossTiers(actualTier, effectiveCaps, {
+              healthyOnly: true,
+              costOrder,
+              maxTier: capabilityMaxTier,
+              allowedTiers: capabilityAllowedTiers,
+              sameTierOnly: false,
+              modelAccess: context?.modelAccess,
+            });
+            if (found) {
+              actualTier = found.tier;
+              rawPool = found.pool;
+              poolFiltered = filterCapableModels(rawPool, effectiveCaps);
+            }
+          }
+          prePoolSkips = poolFiltered.skipped.map(({ model: m, missing }) => ({
+            model: m.id,
+            wire: m.wire ?? 'openai-chat',
+            code: capabilitySkipCode(missing),
+            message: `Model '${m.id}' does not support ${formatCapabilityList(missing)}.`,
+          }));
+          let pool = poolFiltered.eligible.length > 0
+            ? [...poolFiltered.eligible, ...poolFiltered.skipped.filter(({ missing }) => isMediaOnlyMismatch(missing)).map(({ model }) => model)]
+            : rawPool;
           // Bare-auto under a model-access policy: the judge may land in a
           // tier that holds no admissible model (allow: none whitelisted in that
           // tier; deny: every model of that tier tier-denied) — widen the pool
@@ -2355,34 +2648,34 @@ export class PipelineOrchestrator {
                   Math.abs(rankOf(a) - (rank[actualTier] ?? 9)) - Math.abs(rankOf(b) - (rank[actualTier] ?? 9)) ||
                   rankOf(a) - rankOf(b)
               );
-            if (widened.length > 0) pool = widened;
+            if (widened.length > 0) {
+              const wf = filterCapableModels(widened, effectiveCaps);
+              pool = wf.eligible.length > 0
+                ? [...wf.eligible, ...wf.skipped.filter(({ missing }) => isMediaOnlyMismatch(missing)).map(({ model }) => model)]
+                : widened;
+              prePoolSkips = wf.skipped.map(({ model: m, missing }) => ({
+                model: m.id,
+                wire: m.wire ?? 'openai-chat',
+                code: capabilitySkipCode(missing),
+                message: `Model '${m.id}' does not support ${formatCapabilityList(missing)}.`,
+              }));
+            }
           }
           if (head) {
             chain = [head, ...pool.filter(m => m.id !== head.id)];
           } else if (pool.length === 0) {
             chain = pool;
           } else {
-            // No pin and no explicit model (stateless / disabled sessions):
-            // the early strategy pick IS this request's leader and already
-            // advanced the cursor once. Keep it when the (possibly widened)
-            // pool still holds it; otherwise draw exactly one replacement
-            // from the pool this chain will actually walk.
             const early = autoLeader;
-            // The effort-aware pick OUTRANKS the tier leader. `pickModelForEffort`
-            // already resolved (and, in cost mode, ceiling-clamped) the model that
-            // can serve the requested level — it may live in another tier than the
-            // one this chain is built for. Leading with the tier leader would send
-            // the request to a model that cannot serve the level at all and throw
-            // the pick away (the pick is metadata until a candidate actually runs).
-            // A pick that matches the early leader adds nothing, so keep the
-            // early leader then (it already advanced the rotation cursor once).
             const effortHead =
               effortPick && effortPick.model.id !== early?.id ? effortPick.model : undefined;
+            const primaryCandidates = filterCapableModels(pool, effectiveCaps).primaryPool;
+            const leaderSlice = primaryCandidates.length > 0 ? primaryCandidates : pool;
             const leader =
               effortHead ??
-              (early && pool.some(m => m.id === early.id)
+              (early && leaderSlice.some(m => m.id === early.id)
                 ? early
-                : this.registry.pickLeader(actualTier, pool, costOrder));
+                : this.registry.pickLeader(actualTier, leaderSlice, costOrder, effectiveCaps.fingerprint || undefined));
             chain = [leader, ...pool.filter(m => m.id !== leader.id)];
           }
           // Auto keeps the configured failover budget; an explicit opt-in is
@@ -2413,6 +2706,11 @@ export class PipelineOrchestrator {
           attemptCap,
           label: poolLabel,
           modelAccess: context?.modelAccess,
+          capabilities: turnCaps,
+          capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
+            ? { requirements: effectiveCaps, maxTier: capabilityMaxTier, allowedTiers: capabilityAllowedTiers }
+            : undefined,
+          prePoolSkips,
           requestedEffort,
           sessionId,
           sessionKeyId,
@@ -2538,6 +2836,8 @@ export class PipelineOrchestrator {
       failoverAttempts = execResult.failoverAttempts;
       failoverPath = execResult.failoverPath;
       structuralSkips = execResult.structuralSkips ?? [];
+      degradedMediaParts = execResult.degradedMediaParts ?? 0;
+      degradedMediaKinds = execResult.degradedMediaKinds ?? [];
       inplaceRetries = execResult.inplaceRetries;
       servedCredentialPrefix = execResult.servedCredentialPrefix;
       servedNativeChainPlan = execResult.nativeChainPlan;
@@ -2571,6 +2871,25 @@ export class PipelineOrchestrator {
     // would only ever see a still-unbound session when no multi-credential chain
     // was in play — nothing to bind).
     if (purpose.stateful) {
+      if (capabilityMigrationPending && degradedMediaParts === 0 &&
+          evaluateModelCapability(actualModel, effectiveCaps).status !== 'unsupported') {
+        this.sessionManager.migrateSessionForCapability(
+          sessionId, actualModel, actualTier, [], sessionKeyId,
+        );
+      }
+      if (!comboId && !explicitModel) {
+        const degradedSet = new Set<string>(degradedMediaKinds);
+        const satisfiedTurnCaps = turnCaps.all.filter((cap) => !degradedSet.has(cap));
+        if (isCapabilityEpochReset) {
+          this.sessionManager.setSessionCapabilities(sessionId, satisfiedTurnCaps, sessionKeyId);
+        } else if (degradedSet.size > 0) {
+          const existingCaps = this.sessionManager.getSession(sessionId, sessionKeyId)?.requiredCapabilities ?? [];
+          const reconciled = [...existingCaps, ...satisfiedTurnCaps].filter((cap) => !degradedSet.has(cap));
+          this.sessionManager.setSessionCapabilities(sessionId, reconciled, sessionKeyId);
+        } else if (satisfiedTurnCaps.length > 0) {
+          this.sessionManager.updateSessionCapabilities(sessionId, satisfiedTurnCaps, sessionKeyId);
+        }
+      }
       this.sessionManager.registerCompletedTurn(
         sessionId,
         fingerprintItems,
@@ -2919,7 +3238,8 @@ export class PipelineOrchestrator {
         // ADR-0054 §4: non-text tool_result parts the served wire's text-only tool
         // slot replaced with a `[<kind> omitted]` placeholder, on the same IR the
         // encoder received, so a lossy degradation is countable and never silent.
-        degradedToolResultParts: degradedToolResultParts(normalizedRequest, servedWire),
+        degradedToolResultParts: degradedToolResultParts(normalizedRequest, servedWire, actualModel),
+        ...(degradedMediaParts > 0 ? { degradedMediaParts, degradedMediaKinds } : {}),
         // Portable Chat wires drop hosted/builtin and custom tool definitions they
         // cannot carry; count and names are stamped on the served wire so the loss
         // is visible on the trace and the session console.
@@ -3070,6 +3390,7 @@ export class PipelineOrchestrator {
       failoverAttempts,
       failoverPath,
       ...(structuralSkips.length > 0 ? { structuralSkips } : {}),
+      ...(degradedMediaParts > 0 ? { degradedMediaParts, degradedMediaKinds } : {}),
       inplaceRetries,
       breakerState,
       servedCredentialPrefix,
@@ -3256,6 +3577,14 @@ export class PipelineOrchestrator {
       label?: string;
       /** Per-key model access policy — candidates outside it are dropped before the loop. */
       modelAccess?: ModelAccessConfig;
+      /** Pre-extracted capability requirements (wire-agnostic gate, ADR-0064). */
+      capabilities?: RequestCapabilities;
+      /** Search higher permitted tiers after structural refusals, before media fallback. */
+      capabilitySearch?: { requirements: RequestCapabilities; maxTier?: TierLevel; allowedTiers?: readonly TierLevel[] };
+      /** Candidates already excluded during pool construction, merged into trace `structuralSkips`. */
+      prePoolSkips?: StructuralSkip[];
+      /** Disable pass-2 media placeholder fallback (used by 5A cascade probe so 5B runs first). */
+      disableMediaFallback?: boolean;
       /**
        * The client's ORIGINAL effort ask (undefined = omitted).
        * Each candidate serves through its own effortMap translated from this
@@ -3325,6 +3654,10 @@ export class PipelineOrchestrator {
      * them from the "still available" set.
      */
     structuralSkips?: StructuralSkip[];
+    /** Media parts replaced with honest placeholders when no capable model existed (ADR-0064). */
+    degradedMediaParts?: number;
+    /** Capability atoms degraded to placeholders (e.g. `input:image`, `input:pdf`). */
+    degradedMediaKinds?: string[];
     /**
      * The turn ended because the CLIENT aborted: the upstream was cancelled for
      * cost safety, no breaker record was made and no retry/failover ran. The
@@ -3403,7 +3736,9 @@ export class PipelineOrchestrator {
       // tier's translation.
       effortMap: opts.comboEffortMaps?.get(m.id) ?? this.registry.effortMapFor(m, accessTierOf(m)),
     }));
-    if (allowEscalate) {
+    if (allowEscalate && (!opts.capabilities?.hasHardRequirements ||
+        ((!opts.capabilitySearch?.allowedTiers || opts.capabilitySearch.allowedTiers.includes(opts.escalateTier ?? COST_MODE_TIER_CEILING)) &&
+         (!opts.capabilitySearch?.maxTier || TIER_RANK[opts.escalateTier ?? COST_MODE_TIER_CEILING] <= TIER_RANK[opts.capabilitySearch.maxTier])))) {
       // The escalation target is resolved by the caller (`fallback.escalateTier`
       // in smart/quality, clamped to COST_MODE_TIER_CEILING in cost mode); the
       // ceiling is only the default. `accessTier` and the effort translation
@@ -3412,6 +3747,20 @@ export class PipelineOrchestrator {
       for (const m of this.registry.getCandidateModelsForTier(tailTier, true, { costOrder: opts.costOrder === true })) {
         if (!candidateList.some(c => c.model.id === m.id))
           candidateList.push({ model: m, accessTier: tailTier, effortMap: this.registry.effortMapFor(m, tailTier) });
+      }
+    }
+    const capabilitySearchIds = new Set<string>();
+    if (opts.capabilitySearch) {
+      for (const nextTier of ['lite', 'plus', 'pro', 'ultra'] as const) {
+        if (TIER_RANK[nextTier] <= TIER_RANK[tier]) continue;
+        if (opts.capabilitySearch.maxTier && TIER_RANK[nextTier] > TIER_RANK[opts.capabilitySearch.maxTier]) continue;
+        if (opts.capabilitySearch.allowedTiers && !opts.capabilitySearch.allowedTiers.includes(nextTier)) continue;
+        const models = this.registry.getCandidateModelsForTier(nextTier, true, { costOrder: opts.costOrder === true });
+        for (const m of filterCapableModels(models, opts.capabilitySearch.requirements).eligible) {
+          if (candidateList.some((entry) => entry.model.id === m.id)) continue;
+          capabilitySearchIds.add(m.id);
+          candidateList.push({ model: m, accessTier: nextTier, effortMap: this.registry.effortMapFor(m, nextTier) });
+        }
       }
     }
     if (opts.modelAccess) {
@@ -3436,7 +3785,30 @@ export class PipelineOrchestrator {
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;
     const failoverPath: string[] = [];
-    const structuralSkips: StructuralSkip[] = [];
+    const structuralSkips: StructuralSkip[] = [...(opts.prePoolSkips ?? [])];
+    const pushStructuralSkip = (skip: StructuralSkip): void => {
+      if (!structuralSkips.some((existing) => existing.model === skip.model)) {
+        structuralSkips.push(skip);
+      }
+    };
+    const mediaSkipCandidates: Array<{
+      candidate: ModelRegistration;
+      dialWire: WireKind;
+      candidateAccessTier: TierLevel;
+      candidateEffortMap?: EffortMap;
+    }> = [];
+    const pushMediaSkipCandidate = (entry: {
+      candidate: ModelRegistration;
+      dialWire: WireKind;
+      candidateAccessTier: TierLevel;
+      candidateEffortMap?: EffortMap;
+    }): void => {
+      if (!mediaSkipCandidates.some((existing) => existing.candidate.id === entry.candidate.id)) {
+        mediaSkipCandidates.push(entry);
+      }
+    };
+    let degradedMediaParts = 0;
+    let degradedMediaKinds: string[] = [];
 
     // the affinity session is resolved once (live map
     // object; a bind persisted by THIS call only happens right before the
@@ -3458,9 +3830,42 @@ export class PipelineOrchestrator {
       lastServedDeployment = typeof sess?.lastServedDeployment === 'string' ? sess.lastServedDeployment : undefined;
     }
     let firstCandidateDeployment: string | undefined;
+    const MEDIA_REFUSAL_CODES = new Set([
+      'image_part',
+      'audio_part',
+      'video_part',
+      'file_part',
+      'output_modality',
+      'audio_output',
+    ]);
+    const mediaFallbackPolicy =
+      this.config.routing?.capabilityMediaFallback ?? DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK;
 
-    for (let ci = 0; ci < candidateList.length; ci++) {
-      const { model: candidate, accessTier: candidateAccessTier, effortMap: candidateEffortMap } = candidateList[ci];
+    for (let pass = 0; pass < 2; pass++) {
+      const allowMediaDegrade = pass === 1;
+      if (allowMediaDegrade) {
+        if (
+          opts.disableMediaFallback === true ||
+          failoverAttempts > 0 ||
+          mediaFallbackPolicy === 'refuse' ||
+          mediaSkipCandidates.length === 0
+        ) {
+          break;
+        }
+      }
+      const passList = allowMediaDegrade
+        ? mediaSkipCandidates.map((entry) => ({
+            model: entry.candidate,
+            accessTier: entry.candidateAccessTier,
+            effortMap: entry.candidateEffortMap,
+          }))
+        : candidateList;
+
+      for (let ci = 0; ci < passList.length; ci++) {
+      const { model: candidate, accessTier: candidateAccessTier, effortMap: candidateEffortMap } = passList[ci];
+      if (!allowMediaDegrade && capabilitySearchIds.has(candidate.id) && failoverAttempts > 0) continue;
+      degradedMediaParts = 0;
+      degradedMediaKinds = [];
 
       if (failoverAttempts >= attemptCap) {
         break;
@@ -3494,11 +3899,46 @@ export class PipelineOrchestrator {
       // checks the ORIGINAL request first; transformations below only shape
       // this candidate's private copy, never re-negotiating the wire.
       const protocols = candidate.protocols ?? (candidate.wire ? [candidate.wire] : undefined);
-      const dialPick = pickDialWireDecision(protocols, opts.inboundWire, request);
+      const dialPick = pickDialWireDecision(protocols, opts.inboundWire, request, candidate);
       const dialWire = dialPick.wire;
+      let effectiveBaseReq = request;
+
+      if (allowMediaDegrade) {
+        const degraded = degradeUnsupportedMediaForModel(request, candidate, dialWire, mediaFallbackPolicy);
+        if (!degraded.canServe || degraded.degradedParts === 0) {
+          continue;
+        }
+        const recheck = pickDialWireDecision([dialWire], undefined, degraded.request, candidate);
+        if (recheck.admitted === false && recheck.refusal) {
+          lastError ??= withDialContext(recheck.refusal, { modelId: candidate.id, dialWire, protocols });
+          continue;
+        }
+        effectiveBaseReq = degraded.request;
+        degradedMediaParts = degraded.degradedParts;
+        degradedMediaKinds = degraded.degradedKinds;
+      } else if (!this.registry.isMockMode && opts.capabilities?.hasHardRequirements) {
+        // Wire-agnostic model capability gate (covers plugin wires too, ADR-0064).
+        const verdict = evaluateModelCapability(candidate, opts.capabilities);
+        if (verdict.status === 'unsupported') {
+          const code = capabilitySkipCode(verdict.missing);
+          const msg = `Model '${candidate.id}' does not support ${formatCapabilityList(verdict.missing)}.`;
+          const refusal = withDialContext(new IrUnsupportedError(code, msg, dialWire), {
+            modelId: candidate.id,
+            dialWire,
+            protocols,
+          });
+          pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          if (isMediaOnlyMismatch(verdict.missing)) {
+            pushMediaSkipCandidate({ candidate, dialWire, candidateAccessTier, candidateEffortMap });
+          }
+          lastError ??= refusal;
+          continue;
+        }
+      }
+
       const dialCandidate: ModelRegistration =
         dialWire === candidate.wire ? candidate : { ...candidate, wire: dialWire };
-      const compactionOrigin = request.responsesCompactionOrigin;
+      const compactionOrigin = effectiveBaseReq.responsesCompactionOrigin;
       if (compactionOrigin && (dialWire !== 'openai-responses' ||
         candidate.id !== compactionOrigin.model || candidate.provider !== compactionOrigin.provider ||
         candidate.upstreamModel !== compactionOrigin.upstreamModel ||
@@ -3509,7 +3949,7 @@ export class PipelineOrchestrator {
       }
 
       // Every transformation below mutates only this candidate's clone.
-      let candidateReq = structuredClone(request);
+      let candidateReq = structuredClone(effectiveBaseReq);
       candidateReq = clampMaxOutputTokens(candidateReq, candidate.maxOutputTokens).request;
 
       if (dialWire !== 'openai-responses') {
@@ -3644,7 +4084,7 @@ export class PipelineOrchestrator {
         } catch (error) {
           if (!(error instanceof IrUnsupportedError)) throw error;
           const refusal = withDialContext(error, { modelId: candidate.id, dialWire, protocols });
-          structuralSkips.push({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
           lastError ??= refusal;
           continue;
         }
@@ -3663,10 +4103,13 @@ export class PipelineOrchestrator {
       // Structural check before native attachment: a candidate this wire can
       // never encode is skipped without spending an attempt or attaching state.
       if (!this.registry.isMockMode) {
-        const preAttachScan = pickDialWireDecision([dialWire], undefined, candidateReq);
+        const preAttachScan = pickDialWireDecision([dialWire], undefined, candidateReq, candidate);
         if (preAttachScan.admitted === false && preAttachScan.refusal) {
           const refusal = withDialContext(preAttachScan.refusal, { modelId: candidate.id, dialWire, protocols });
-          structuralSkips.push({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          if (!allowMediaDegrade && MEDIA_REFUSAL_CODES.has(refusal.code)) {
+            pushMediaSkipCandidate({ candidate, dialWire, candidateAccessTier, candidateEffortMap });
+          }
           lastError ??= refusal;
           continue;
         }
@@ -3737,10 +4180,13 @@ export class PipelineOrchestrator {
       // final payload including restored opaque state. A refusal is a
       // structural skip, never a model failure.
       if (!this.registry.isMockMode) {
-        const strictScan = pickDialWireDecision([dialWire], undefined, candidateReq);
+        const strictScan = pickDialWireDecision([dialWire], undefined, candidateReq, candidate);
         if (strictScan.admitted === false && strictScan.refusal) {
           const refusal = withDialContext(strictScan.refusal, { modelId: candidate.id, dialWire, protocols });
-          structuralSkips.push({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          pushStructuralSkip({ model: candidate.id, wire: dialWire, code: refusal.code, message: refusal.message });
+          if (!allowMediaDegrade && MEDIA_REFUSAL_CODES.has(refusal.code)) {
+            pushMediaSkipCandidate({ candidate, dialWire, candidateAccessTier, candidateEffortMap });
+          }
           lastError ??= refusal;
           continue;
         }
@@ -3755,7 +4201,7 @@ export class PipelineOrchestrator {
       if (limitSubject) {
         const cap = getRateLimiter().peek(limitSubject);
         const keepBound = selection.credential !== undefined && selection.bind === undefined;
-        if (!cap.allowed && !keepBound && ci < candidateList.length - 1) {
+        if (!cap.allowed && !keepBound && ci < passList.length - 1) {
           recordRateLimitEvent({
             direction: 'outbound',
             kind: 'skipped',
@@ -3790,7 +4236,7 @@ export class PipelineOrchestrator {
       // Execution gate — drop an unavailable candidate while an untried one
       // remains after it; the last candidate is always attempted.
       const check = cbManager.canExecuteScoped(candidate.id, credentialPrefix);
-      if (!check.allowed && ci < candidateList.length - 1) {
+      if (!check.allowed && ci < passList.length - 1) {
         continue;
       }
 
@@ -3866,6 +4312,7 @@ export class PipelineOrchestrator {
           modelUsed: dialCandidate.id,
           tierUsed: candidateAccessTier,
           protocolUsed: protocolForWire(dialCandidate.wire ?? 'openai-chat'),
+          ...(degradedMediaParts > 0 ? { degradedMediaParts, degradedMediaKinds } : {}),
         });
       }
 
@@ -4155,6 +4602,9 @@ export class PipelineOrchestrator {
         // The provider published its real wire body through the capture sink
         // before returning — captureOut.upstreamRequest holds the SUCCESSFUL
         // attempt's payload (last write wins across retries).
+        const finalSkips = allowMediaDegrade
+          ? structuralSkips.filter((skip) => skip.model !== candidate.id)
+          : structuralSkips;
         return {
           success: true,
           response: candidateResponse,
@@ -4164,7 +4614,8 @@ export class PipelineOrchestrator {
           failoverAttempts,
           failoverPath,
           inplaceRetries: totalInplaceRetries,
-          structuralSkips,
+          structuralSkips: finalSkips,
+          ...(degradedMediaParts > 0 ? { degradedMediaParts, degradedMediaKinds } : {}),
           servedCredentialPrefix: credentialPrefix,
           timing:
             firstChunkAt !== undefined && streamEndAt !== undefined
@@ -4180,6 +4631,7 @@ export class PipelineOrchestrator {
           ...(candidateNativeChainPlan ? { nativeChainPlan: candidateNativeChainPlan } : {}),
           ...(candidateCompression ? { compression: candidateCompression } : {}),
         };
+      }
       }
     }
 

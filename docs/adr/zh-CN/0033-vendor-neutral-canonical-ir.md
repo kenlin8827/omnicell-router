@@ -17,7 +17,12 @@ ADR-0008 曾把所有转换统一到 `ChatCompletionRequest`。那是务实的�
    - typed `input[]` / `output[]`（`message`、`tool_call`、`tool_result`、`reasoning`、`item_reference`、`extension`）保留 item id、状态与顺序；
    - typed content parts（`text`、`image`、`file`、`audio`、`refusal`、`extension`）保留媒体来源、引用、签名与缓存断点；
    - 工具是 typed union：`function`、`custom`、`builtin`、`extension`；`tool_choice` 包含 Responses `allowed_tools`；
-   - tool call 同时保留 item `id` 与关联 `callId`；目标要求对象时，非法参数 JSON 显式失败，不改写成别的含义。
+   - tool call 同时保留 item `id` 与关联 `callId`；在响应平面上，目标要求对象（`anthropic-messages`、
+     `google-gemini`）时非法参数 JSON 仍显式失败（`tool_arguments`），绝不编造可执行参数；在请求平面的
+     历史回放上，对象型 wire 经 `ir/adapters/tool-arguments.ts` 无损解包双重编码的 JSON 对象，并对剩余
+     非对象历史参数（如 Responses `custom_tool_call` 自由文本或上一轮截断/畸形 JSON）做确定性包装
+     （`custom_tool_call` 为 `{ input: raw }`，其余为 `{ raw }`），既保留全部字节与前缀缓存稳定，又关闭
+     准入/编码器分裂（ADR-0054 §4）。
      没有 item id 的载体（Chat、Anthropic、Gemini）把 tool-call id 同时填进两个槽位，而 Responses wire
      拒绝不以 `fc_` / `ctc_` 开头的 `function_call` / `custom_tool_call` item id（“Expected an ID that
      begins with 'fc'”，参数 `input[n].id`）。因此 Responses 适配器由传入的 tool-call id 确定性派生 item id

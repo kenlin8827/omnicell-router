@@ -6,11 +6,13 @@ import { loadConfig } from '../../src/config/index.js';
 import type { SessionRow } from '../../src/session/session-row.js';
 
 /**
- * Parent-only view on GET /api/admin/sessions (`hasChildren=1`).
+ * Subagent-tree view on GET /api/admin/sessions (`hasChildren=1`).
  *
  * Contract under test:
- *   • only sessions that own at least one subagent branch survive;
- *   • the parent set comes from the whole session list, so it does not depend
+ *   • sessions that own at least one subagent branch survive together with
+ *     their whole descendant branch (children and cascaded grandchildren alike);
+ *   • a session without children is dropped;
+ *   • the owner set comes from the whole session list, so it does not depend
  *     on which child rows happen to pass the other filters;
  *   • the filter runs BEFORE pagination (`total` stays truthful);
  *   • it composes with `hideSubagents=1` (roots with branches stay, their
@@ -27,7 +29,7 @@ interface SessionsListBody {
   total: number;
 }
 
-describe('parent-only session filter (hasChildren)', () => {
+describe('subagent-tree session filter (hasChildren)', () => {
   const rootId = 'sess_haschildren_root';
   const standaloneId = 'sess_haschildren_standalone';
   const grandchildId = 'sess_haschildren_note';
@@ -65,7 +67,8 @@ describe('parent-only session filter (hasChildren)', () => {
     childId = String(childRes.headers['x-ocr-session-id']);
     assert.notStrictEqual(childId, rootId);
 
-    // A grandchild makes `childId` a parent too: both levels qualify.
+    // A grandchild makes `childId` a parent too and must come back with the
+    // branch: cascaded children stay visible under the qualifying tree.
     await turn(
       { 'x-session-id': grandchildId, 'x-parent-session-id': childId, 'x-agent-id': 'note-taker' },
       'Write the grandchild note.'
@@ -90,14 +93,14 @@ describe('parent-only session filter (hasChildren)', () => {
     }
   });
 
-  it('hasChildren=1 keeps only sessions that own a child branch', async () => {
+  it('hasChildren=1 keeps every qualifying tree with its whole branch', async () => {
     const body = await list('?hasChildren=1');
     const ids = body.data.map(s => s.id);
     assert.ok(ids.includes(rootId), 'root with a child stays');
     assert.ok(ids.includes(childId), 'child that owns a grandchild stays');
-    assert.ok(!ids.includes(grandchildId), 'leaf branch is dropped');
+    assert.ok(ids.includes(grandchildId), 'cascaded grandchild stays with its branch');
     assert.ok(!ids.includes(standaloneId), 'session without children is dropped');
-    assert.ok(body.data.every(s => s.id === rootId || s.id === childId));
+    assert.ok(body.data.every(s => s.id === rootId || s.id === childId || s.id === grandchildId));
     assert.strictEqual(body.total, body.data.length);
   });
 
@@ -106,7 +109,9 @@ describe('parent-only session filter (hasChildren)', () => {
     const page = await list('?hasChildren=1&limit=1&offset=0');
     assert.strictEqual(page.total, filtered.total);
     assert.strictEqual(page.data.length, 1);
-    assert.ok(page.data[0]!.id === rootId || page.data[0]!.id === childId);
+    assert.ok(
+      page.data[0]!.id === rootId || page.data[0]!.id === childId || page.data[0]!.id === grandchildId
+    );
 
     const bare = await list();
     const explicit = await list('?hasChildren=0');

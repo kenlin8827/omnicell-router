@@ -25,6 +25,16 @@ const PROJECTION_MODEL = {
   provider: 'native-chain',
   wire: 'openai-chat',
   upstreamModel: 'native-chain-projection',
+  modalities: {
+    input: ['text', 'image', 'audio', 'video', 'pdf'],
+    output: ['text', 'image', 'audio'],
+  },
+  compatibility: {
+    multimodalToolResult: true,
+    chatFileInput: true,
+    chatAudioInput: true,
+    chatAudioOutput: true,
+  },
 } as unknown as ModelRegistration;
 
 function isSystemItem(item: InputItem): boolean {
@@ -58,7 +68,7 @@ function normalizeThroughSurface(input: InputItem[], wire: NativeChainWire): Inp
       const wireReq = irToChatRequest(
         { model: 'proj', stream: false, input: clean },
         'proj',
-        { carrierExtensions: false },
+        { carrierExtensions: false, model: PROJECTION_MODEL },
       );
       return withoutSystemItems(chatRequestToIR(wireReq).input);
     }
@@ -169,16 +179,28 @@ function visibleInputFromOutput(output: OutputItem[], inboundWire: string): Inpu
 }
 
 /** Output items → canonical input items preserving every opaque field for the target wire. */
-function nativeInputFromOutput(output: OutputItem[]): InputItem[] {
+function nativeInputFromOutput(output: OutputItem[], targetWire?: string): InputItem[] {
+  const mergeAdjacentAssistantMessages = targetWire !== 'openai-responses';
   const out: InputItem[] = [];
   for (const item of output) {
     if (item.type === 'message') {
+      const prev = out[out.length - 1];
+      if (
+        mergeAdjacentAssistantMessages &&
+        prev?.type === 'message' &&
+        prev.role === 'assistant' &&
+        !prev.vendor &&
+        !item.vendor
+      ) {
+        prev.content = [...prev.content, ...item.content];
+        continue;
+      }
       out.push({
         type: 'message',
         role: 'assistant',
         ...(item.id ? { id: item.id } : {}),
         ...(item.status ? { status: item.status } : {}),
-        content: item.content,
+        content: [...item.content],
         ...(item.vendor ? { vendor: item.vendor } : {}),
       });
     } else if (item.type === 'reasoning') {
@@ -518,7 +540,7 @@ export function draftFromResponse(
   const replayable = targetWire === 'google-gemini'
     ? output.filter((item) => item.type !== 'extension')
     : output;
-  const native = nativeInputFromOutput(replayable);
+  const native = nativeInputFromOutput(replayable, targetWire);
   const visible = visibleInputFromOutput(replayable, inboundWire);
   if (visible === null) return null;
   return {

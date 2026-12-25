@@ -5,9 +5,28 @@
  * `ir/adapters/openai-chat-stream.ts` — they are an explicit Chat boundary (ADR-0033),
  * not part of this neutral core.
  */
-import type { CanonicalCandidate, CanonicalResponse, OutputItem, StreamEvent, Usage } from './types.js';
+import type { CanonicalCandidate, CanonicalResponse, ContentPart, OutputItem, StreamEvent, Usage } from './types.js';
 
 const ACCUMULATE_MAX_CHARS = 32 * 1024 * 1024;
+
+function contentPartChars(part: ContentPart): number {
+  if (part.type === 'text' || part.type === 'refusal') return part.text.length;
+  if (part.type === 'image' || part.type === 'video') {
+    return part.source.kind === 'base64' ? part.source.data.length : 0;
+  }
+  if (part.type === 'audio') {
+    return (part.source.kind === 'base64' ? part.source.data.length : 0) + (part.transcript?.length ?? 0);
+  }
+  if (part.type === 'file') {
+    const base = part.source.kind === 'base64'
+      ? part.source.data.length
+      : part.source.kind === 'content'
+        ? part.source.parts.reduce((sum, child) => sum + contentPartChars(child), 0)
+        : 0;
+    return base + (part.context?.length ?? 0);
+  }
+  return 0;
+}
 
 /** Accumulate canonical events for accounting while relaying the same objects. */
 export function createEventAccumulator(options: { maxChars?: number } = {}): {
@@ -79,9 +98,7 @@ export function createEventAccumulator(options: { maxChars?: number } = {}): {
         if (event.type === 'response.output_item.done') {
           let doneChars = 0;
           if (stored.type === 'message') {
-            for (const p of stored.content) {
-              if (p.type === 'text' || p.type === 'refusal') doneChars += p.text.length;
-            }
+            for (const p of stored.content) doneChars += contentPartChars(p);
           } else if (stored.type === 'reasoning') {
             if (stored.text) doneChars += stored.text.length;
             for (const s of stored.summary ?? []) doneChars += s.length;
@@ -106,7 +123,33 @@ export function createEventAccumulator(options: { maxChars?: number } = {}): {
         );
       }
       if (event.type === 'response.content_part.added' && item.type === 'message') {
-        item.content[event.partIndex] = { ...event.part };
+        const storedPart: ContentPart = event.part.type === 'audio' && event.part.source.kind === 'base64'
+          ? { ...event.part, source: { ...event.part.source } }
+          : { ...event.part };
+        item.content[event.partIndex] = storedPart;
+        const size = contentPartChars(storedPart);
+        if (size > 0) {
+          chargedByItem.set(itemKey, (chargedByItem.get(itemKey) ?? 0) + size);
+          chargeCount(size);
+        }
+      } else if (event.type === 'response.audio.delta' && item.type === 'message') {
+        const part = item.content[event.partIndex];
+        if (part?.type === 'audio') {
+          if (event.id !== undefined) part.id = event.id;
+          if (event.expiresAt !== undefined) part.expiresAt = event.expiresAt;
+          if (event.data) {
+            if (part.source.kind === 'base64') {
+              part.source.data += event.data;
+            } else {
+              part.source = { kind: 'base64', mediaType: 'audio/wav', data: event.data };
+            }
+            chargeItem(itemKey, event.data);
+          }
+          if (event.transcript) {
+            part.transcript = (part.transcript ?? '') + event.transcript;
+            chargeItem(itemKey, event.transcript);
+          }
+        }
       } else if (event.type === 'response.output_text.annotation.added' && item.type === 'message') {
         const part = item.content[event.partIndex];
         if (part?.type === 'text') {
@@ -178,11 +221,19 @@ export function canonicalResponseToEvents(response: CanonicalResponse): StreamEv
       if (item.type === 'message') {
         for (let partIndex = 0; partIndex < item.content.length; partIndex++) {
           const part = item.content[partIndex]!;
-          const addedPart = part.type === 'text'
+          const addedPart: ContentPart = part.type === 'text'
             ? { ...part, text: '', ...(part.annotations ? { annotations: [] } : {}) }
             : part.type === 'refusal'
               ? { ...part, text: '' }
-              : part;
+              : part.type === 'audio'
+                ? {
+                  type: 'audio',
+                  ...(part.id ? { id: part.id } : {}),
+                  source: part.source.kind === 'base64'
+                    ? { kind: 'base64', mediaType: part.source.mediaType, data: '' }
+                    : part.source,
+                }
+                : part;
           events.push({ type: 'response.content_part.added', candidateIndex: candidate.index, index, partIndex, part: addedPart });
           if (part.type === 'text') {
             if (part.text) events.push({ type: 'response.output_text.delta', candidateIndex: candidate.index, index, partIndex, text: part.text });
@@ -197,6 +248,21 @@ export function canonicalResponseToEvents(response: CanonicalResponse): StreamEv
           if (part.type === 'refusal') {
             if (part.text) events.push({ type: 'response.refusal.delta', candidateIndex: candidate.index, index, partIndex, text: part.text });
             events.push({ type: 'response.refusal.done', candidateIndex: candidate.index, index, partIndex, text: part.text });
+          }
+          if (part.type === 'audio') {
+            const data = part.source.kind === 'base64' ? part.source.data : undefined;
+            if (data || part.transcript || part.id || part.expiresAt !== undefined) {
+              events.push({
+                type: 'response.audio.delta',
+                candidateIndex: candidate.index,
+                index,
+                partIndex,
+                ...(part.id ? { id: part.id } : {}),
+                ...(data ? { data } : {}),
+                ...(part.transcript ? { transcript: part.transcript } : {}),
+                ...(part.expiresAt !== undefined ? { expiresAt: part.expiresAt } : {}),
+              });
+            }
           }
           events.push({ type: 'response.content_part.done', candidateIndex: candidate.index, index, partIndex, part });
         }

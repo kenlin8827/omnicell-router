@@ -585,12 +585,24 @@ describe('canonical IR conformance', () => {
     assert.equal(result.usage.audioOutputTokens, 2);
   });
 
-  it('rejects malformed tool arguments instead of changing them into a result object', () => {
+  it('wraps non-object historical tool arguments deterministically on object-typed request wires while keeping response encoding strict', () => {
     const input: CanonicalRequest['input'] = [{
       type: 'tool_call', id: 'call_1', callId: 'call_1', name: 'read', arguments: '{broken',
     }];
-    assert.throws(() => canonicalToAnthropicPayload({ model: 'auto', stream: false, input }, model), IrUnsupportedError);
-    assert.throws(() => canonicalToGooglePayload({ model: 'auto', stream: false, input }, model), IrUnsupportedError);
+    const anth = canonicalToAnthropicPayload({ model: 'auto', stream: false, input }, model);
+    assert.deepEqual(anth.messages[0].content[0].input, { raw: '{broken' });
+    const gem = canonicalToGooglePayload({ model: 'auto', stream: false, input }, model);
+    assert.deepEqual(gem.contents[0].parts[0].functionCall.args, { raw: '{broken' });
+
+    // Fresh response-plane tool calls stay strict on object-typed surfaces.
+    assert.throws(
+      () => canonicalToAnthropicResponse({
+        status: 'completed',
+        reason: 'tool_calls',
+        output: [{ type: 'tool_call', id: 'call_1', callId: 'call_1', name: 'read', arguments: '{broken' }],
+      }, 'm'),
+      (err: unknown) => err instanceof IrUnsupportedError && err.code === 'tool_arguments',
+    );
   });
 
   it('fails cross-carrier opaque items instead of silently dropping them', () => {

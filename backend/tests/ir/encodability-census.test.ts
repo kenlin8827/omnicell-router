@@ -300,6 +300,30 @@ const CASES: Record<string, () => CanonicalRequest> = {
     tools: [{ type: 'custom', name: 'grammar', format: { type: 'grammar', syntax: 'lark', definition: 'start: x' } }],
   }),
 
+  'custom-tool-call-history': () => request({
+    input: [
+      user('patch the file'),
+      {
+        ...toolCall('call_patch_1', 'apply_patch', '*** Begin Patch\n*** Update File: a.ts\n*** End Patch'),
+        vendor: { 'openai-responses': { itemType: 'custom_tool_call' } },
+      },
+      {
+        ...toolResult('call_patch_1', 'Success'),
+        vendor: { 'openai-responses': { itemType: 'custom_tool_call_output' } },
+      },
+      user('continue'),
+    ],
+  }),
+
+  'non-object-tool-call-arguments': () => request({
+    input: [
+      user('run the tool'),
+      toolCall('call_bad_1', 'write_file', '{"path":"a.ts","content":"unterminated'),
+      toolResult('call_bad_1', 'Error: Invalid JSON arguments', true),
+      user('try again'),
+    ],
+  }),
+
   'reasoning-effort': () => request({
     input: [user('hello')],
     reasoning: { effort: 'high' },

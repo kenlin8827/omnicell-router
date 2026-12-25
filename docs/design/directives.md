@@ -16,6 +16,7 @@ Operator/user reference for the explicit escalation surface defined by
 | `@ocr-tier-lite` / `plus` / `pro` / `ultra` | pin the turn to that tier |
 | `@ocr-effort-none` … `@ocr-effort-max` | pin the turn to that thinking level |
 | `@ocr-continue` | no axis effect — continue the previous reply (the directive-only message is dropped) |
+| `@ocr-switch` | approve migrating the pinned session model when newly introduced capabilities are unsupported by the current pin (ADR-0064) |
 
 - Namespace: `<prefix><suffix>`, where `prefix` is `directives.prefix` (default `@ocr-`) and
   `suffix` is one of the reserved words — the four steps, `continue`, the tier pins
@@ -83,6 +84,7 @@ ledger records `directive_ignored { cause: 'explicit_choice' }`.
 
 ## 4. Scope: the turn, not the session
 
+- **Scope of `@ocr-switch`**: unlike turn-scoped tier/effort directives, `@ocr-switch` approves a **session-level** capability repin (and latches `requiredCapabilities` for the current content epoch) when `routing.capabilityPinSwitch` is `'confirm'` (default), because the new attachment remains in subsequent conversation history until client compaction resets the epoch.
 - **Tier** is applied AFTER the monotonic ratchet, so it never raises `session.maxTier`, never
   re-pins the session, and never leaks into later turns. On a tier-directive turn the session pin
   is deliberately not followed — otherwise the directive would be a no-op for every established

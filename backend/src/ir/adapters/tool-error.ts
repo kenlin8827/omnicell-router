@@ -36,7 +36,7 @@
  * Single-sourced here — never inline the literals.
  */
 
-import { capabilitiesFor } from '../capabilities.js';
+import { resolveEffectiveCapabilities, type ModelCapabilityHints } from '../capabilities.js';
 import type { CanonicalRequest, ContentPart } from '../types.js';
 
 export const TOOL_RESULT_ERROR_MARKER = '[tool error] ';
@@ -60,8 +60,12 @@ export function toolResultOmittedMarker(part: Exclude<ContentPart, { type: 'text
  * as ADR-0053's dropped cache markers) so a lossy degradation is visible to
  * the operator instead of vanishing inside an adapter.
  */
-export function degradedToolResultParts(ir: CanonicalRequest, protocol: string): number {
-  if (capabilitiesFor(protocol).toolResultContent !== 'text-only') return 0;
+export function degradedToolResultParts(
+  ir: CanonicalRequest,
+  protocol: string,
+  model?: ModelCapabilityHints,
+): number {
+  if (resolveEffectiveCapabilities(protocol, model).toolResultContent !== 'text-only') return 0;
   let count = 0;
   for (const item of ir.input) {
     if (item.type !== 'tool_result') continue;

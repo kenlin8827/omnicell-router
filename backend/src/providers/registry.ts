@@ -27,6 +27,13 @@ import { CircuitBreakerManager, ClientAbortedError, UpstreamError, type ModelAva
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
 import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
+import {
+  evaluateModelCapability,
+  filterCapableModels,
+  type RequestCapabilities,
+} from '../router/capability-match.js';
+import { isModelAllowedInTiers } from '../auth/model-access.js';
+import type { ModelAccessConfig } from '../config/types.js';
 import { resolveEgress, type EgressDirectReason } from '../utils/proxy.js';
 import { resolveTierMembers, claimModel, claimInTier, matchingTiers, applyEffortMap, markExactFullIds, MEMBER_TIER_ORDER, TIER_DESCENDING_ORDER, comboMemberRefsOf, expandComboRefs, RESERVED_IDS, type ComboRefHit, type ExpandedMembers } from './member-match.js';
 import {
@@ -564,7 +571,12 @@ export class ProviderRegistry {
    * The failover chain order is strategy-independent (buildTierPoolEntries:
    * rule weight desc, then rule list order).
    */
-  private pickPrimary(models: ModelRegistration[], tier: TierLevel, costOrder = false): ModelRegistration {
+  private pickPrimary(
+    models: ModelRegistration[],
+    tier: TierLevel,
+    costOrder = false,
+    capabilityKey?: string,
+  ): ModelRegistration {
     const strategy = this.selectionStrategy(tier);
     // Cost mode (ADR-0001 §2): restrict the pool to the CHEAPEST price bucket
     // BEFORE the strategy runs, so a pricier member is never selected ahead of
@@ -585,11 +597,10 @@ export class ProviderRegistry {
     // credit accumulated before it).
     if (strategy === 'priority') return pool[0];
     const weightOf = strategy === 'weighted_round_robin' ? (m: ModelRegistration) => this.weightFor(tier, m.id) : () => 1;
-    // The price projection keeps its OWN cursor: `routing.mode` is hot-reloaded
-    // (config/runtime.ts `syncRuntimeAuthView`), so a cost bucket draw and a
-    // full-pool draw of this tier can alternate inside one process. A shared
-    // key would reset the other projection's credit vector on every toggle.
-    return this.tierRr.pick(`${tier}:${strategy}${costOrder ? ':cost' : ''}`, pool, (m) => m.id, weightOf);
+    // Separate cursors per price projection AND capability slice so alternating
+    // multimodal and text-only traffic never resets the other pool's rotation.
+    const capSuffix = capabilityKey ? `:cap=${capabilityKey}` : '';
+    return this.tierRr.pick(`${tier}:${strategy}${costOrder ? ':cost' : ''}${capSuffix}`, pool, (m) => m.id, weightOf);
   }
 
   /**
@@ -598,8 +609,13 @@ export class ProviderRegistry {
    * this is the pure pick for a chain whose pool was filtered elsewhere
    * (model access, widening) — the serving chain must lead with this model.
    */
-  public pickLeader(tier: TierLevel, candidates: ModelRegistration[], costOrder = false): ModelRegistration {
-    return this.pickPrimary(candidates, tier, costOrder);
+  public pickLeader(
+    tier: TierLevel,
+    candidates: ModelRegistration[],
+    costOrder = false,
+    capabilityKey?: string,
+  ): ModelRegistration {
+    return this.pickPrimary(candidates, tier, costOrder, capabilityKey);
   }
 
   /**
@@ -608,9 +624,14 @@ export class ProviderRegistry {
    * list untouched (its head already leads); only the rotation strategies
    * reorder, and the failover walk after the head is unchanged.
    */
-  public orderChain(tier: TierLevel, candidates: ModelRegistration[], costOrder = false): ModelRegistration[] {
+  public orderChain(
+    tier: TierLevel,
+    candidates: ModelRegistration[],
+    costOrder = false,
+    capabilityKey?: string,
+  ): ModelRegistration[] {
     if (candidates.length === 0) return candidates;
-    const leader = this.pickPrimary(candidates, tier, costOrder);
+    const leader = this.pickPrimary(candidates, tier, costOrder, capabilityKey);
     return [leader, ...candidates.filter((m) => m.id !== leader.id)];
   }
 
@@ -723,6 +744,12 @@ export class ProviderRegistry {
   /** Latest committed `tiers` config (snapshot; updated by applyTierConfigNow / maybeRefreshMembers). */
   public getTierPolicies(): TiersConfig {
     return this.tierPolicies;
+  }
+
+  /** Configured `routing.auto.allowedTiers` list (undefined = all four rungs). */
+  public getAutoAllowedTiers(): TierLevel[] | undefined {
+    const allowed = this.config.routing?.auto?.allowedTiers;
+    return Array.isArray(allowed) ? [...allowed] : undefined;
   }
 
   /** Test hook: silence the lazy config re-read (explicit reclassifyTiers still works). */
@@ -881,10 +908,68 @@ export class ProviderRegistry {
   public getCandidateModelsForTier(
     tier: TierLevel,
     healthyOnly = true,
-    opts?: { decisionSurface?: boolean; costOrder?: boolean }
+    opts?: { decisionSurface?: boolean; costOrder?: boolean; capabilities?: RequestCapabilities }
   ): ModelRegistration[] {
     this.maybeRefreshMembers();
-    return this.tierPoolEntries(tier, healthyOnly, opts).map(({ model }) => model);
+    const models = this.tierPoolEntries(tier, healthyOnly, opts).map(({ model }) => model);
+    if (!opts?.capabilities) return models;
+    return filterCapableModels(models, opts.capabilities).eligible;
+  }
+
+  /**
+   * Search `startTier` and — when allowed — strictly HIGHER tiers ascending
+   * (`lite -> plus -> pro -> ultra`) for models satisfying `capabilities`.
+   * Never steps down automatically (ADR-0011 section 6).
+   */
+  public findCapableModelsAcrossTiers(
+    startTier: TierLevel,
+    capabilities: RequestCapabilities,
+    opts?: {
+      healthyOnly?: boolean;
+      costOrder?: boolean;
+      maxTier?: TierLevel;
+      allowedTiers?: readonly TierLevel[];
+      sameTierOnly?: boolean;
+      modelAccess?: ModelAccessConfig;
+      admits?: (model: ModelRegistration) => boolean;
+    },
+  ): {
+    tier: TierLevel;
+    pool: ModelRegistration[];
+    primaryPool: ModelRegistration[];
+    escalated: boolean;
+  } | null {
+    this.maybeRefreshMembers();
+    const healthyOnly = opts?.healthyOnly ?? true;
+    const costOrder = opts?.costOrder ?? false;
+    const allowedSet = opts?.allowedTiers ? new Set<TierLevel>(opts.allowedTiers) : undefined;
+    const order: TierLevel[] = [startTier];
+    if (!opts?.sameTierOnly) {
+      for (const t of MEMBER_TIER_ORDER) {
+        if (TIER_RANK[t] <= TIER_RANK[startTier]) continue;
+        if (opts?.maxTier !== undefined && TIER_RANK[t] > TIER_RANK[opts.maxTier]) continue;
+        if (allowedSet && !allowedSet.has(t)) continue;
+        order.push(t);
+      }
+    }
+    for (const tier of order) {
+      const raw = this.tierPoolEntries(tier, healthyOnly, { costOrder }).map(({ model }) => model);
+      let accessible = opts?.modelAccess
+        ? raw.filter((m) => isModelAllowedInTiers(m.id, opts.modelAccess, this.tiersOf(m)))
+        : raw;
+      if (opts?.admits) accessible = accessible.filter(opts.admits);
+      if (accessible.length === 0) continue;
+      const filtered = filterCapableModels(accessible, capabilities);
+      if (filtered.eligible.length > 0) {
+        return {
+          tier,
+          pool: filtered.eligible,
+          primaryPool: filtered.primaryPool,
+          escalated: tier !== startTier,
+        };
+      }
+    }
+    return null;
   }
 
   /**
@@ -928,14 +1013,35 @@ export class ProviderRegistry {
     costOrder = false,
     maxTier?: TierLevel,
     sameTierOnly = false,
+    capabilities?: RequestCapabilities,
   ): { model: ModelRegistration; actualEffort: ReasoningEffort; degraded: boolean } | null {
+    const filterEntries = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>) => {
+      if (!capabilities?.hasHardRequirements) return { confirmed: entries, unknown: [] as typeof entries };
+      const confirmed: typeof entries = [];
+      const unknown: typeof entries = [];
+      for (const e of entries) {
+        const verdict = evaluateModelCapability(e.model, capabilities);
+        if (verdict.status === 'supported') confirmed.push(e);
+        else if (verdict.status === 'unknown') unknown.push(e);
+      }
+      return { confirmed, unknown };
+    };
+    const matchEntries = (entries: ReturnType<ProviderRegistry['tierPoolEntries']>) => {
+      if (!capabilities?.hasHardRequirements) return this.bestEffortMatch(entries, requested);
+      const { confirmed, unknown } = filterEntries(entries);
+      // Prefer confirmed-capable models over unknown ones when matching effort.
+      return this.bestEffortMatch(confirmed, requested) ?? this.bestEffortMatch(unknown, requested);
+    };
+
     if (requested === 'none') {
       // No thinking requested. Legacy pass-through (any model) UNLESS a
       // member rule maps `none` to a real level (e.g. none→high):
       // then the mapped candidates compete and the mapped level is served.
       const entries = this.tierPoolEntries(tier, healthyOnly, { costOrder });
-      if (entries.some((e) => applyEffortMap(e.effortMap, 'none') !== 'none')) {
-        const mapped = this.bestEffortMatch(entries, requested);
+      const { confirmed, unknown } = filterEntries(entries);
+      const eligible = capabilities?.hasHardRequirements ? [...confirmed, ...unknown] : entries;
+      if (eligible.some((e) => applyEffortMap(e.effortMap, 'none') !== 'none')) {
+        const mapped = matchEntries(entries);
         if (mapped) return mapped;
       }
       // Pass-through head is NOT a selection: the caller's per-request chain
@@ -944,22 +1050,20 @@ export class ProviderRegistry {
       // head (all health levels, never drawn) is the same model the chain
       // would lead with.
       const head =
-        entries[0]?.model ?? this.getCandidateModelsForTier(tier, false, { costOrder })[0];
+        (confirmed[0] ?? unknown[0] ?? eligible[0])?.model ??
+        this.getCandidateModelsForTier(tier, false, { costOrder, capabilities })[0];
       if (head) return { model: head, actualEffort: 'none', degraded: false };
       // Pool empty at every health level: keep the getter's cross-tier /
       // throw contract. No rotation draw can happen here — a pool with no
       // candidate has nothing for pickPrimary to advance.
-      const m = this.getModelForTier(tier, healthyOnly, costOrder);
+      const m = this.getModelForTier(tier, healthyOnly, costOrder, capabilities);
       if (m) return { model: m, actualEffort: 'none', degraded: false };
       return null;
     }
 
     // Pass 1: pick from the requested tier (each candidate is first translated
     // by ITS pool's effortMap, then capability-clamped — see bestEffortMatch).
-    const tierPick = this.bestEffortMatch(
-      this.tierPoolEntries(tier, healthyOnly, { costOrder }),
-      requested
-    );
+    const tierPick = matchEntries(this.tierPoolEntries(tier, healthyOnly, { costOrder }));
     if (tierPick) return tierPick;
 
     // Pass 2: cross-tier fallback — search all tiers in tier-rank order
@@ -974,10 +1078,7 @@ export class ProviderRegistry {
     for (const t of tierOrder) {
       if (t === tier) continue;
       if (maxTier !== undefined && TIER_RANK[t] > TIER_RANK[maxTier]) continue;
-      const pick = this.bestEffortMatch(
-        this.tierPoolEntries(t, healthyOnly, { costOrder }),
-        requested
-      );
+      const pick = matchEntries(this.tierPoolEntries(t, healthyOnly, { costOrder }));
       if (pick) return pick;
     }
     return null;
@@ -1058,16 +1159,41 @@ export class ProviderRegistry {
     };
   }
 
-  public getModelForTier(tier: TierLevel, healthyOnly = true, costOrder = false): ModelRegistration {
-    const candidates = this.getCandidateModelsForTier(tier, healthyOnly, { costOrder });
-    if (candidates.length > 0) {
-      return this.pickPrimary(candidates, tier, costOrder);
+  public getModelForTier(
+    tier: TierLevel,
+    healthyOnly = true,
+    costOrder = false,
+    capabilities?: RequestCapabilities,
+  ): ModelRegistration {
+    const capKey = capabilities?.fingerprint || undefined;
+    const rawHealthy = this.getCandidateModelsForTier(tier, healthyOnly, { costOrder });
+    if (rawHealthy.length > 0) {
+      const filtered = filterCapableModels(rawHealthy, capabilities);
+      if (filtered.primaryPool.length > 0) {
+        return this.pickPrimary(filtered.primaryPool, tier, costOrder, capKey);
+      }
+      if (!capabilities?.hasHardRequirements) {
+        return this.pickPrimary(rawHealthy, tier, costOrder, capKey);
+      }
     }
-    // If healthyOnly was true and no healthy models found, fallback to any model in tier
+    // If healthyOnly was true and no healthy capable models found, try all-health in tier
     if (healthyOnly) {
-      const anyCandidate = this.getCandidateModelsForTier(tier, false, { costOrder });
-      if (anyCandidate.length > 0) {
-        return this.pickPrimary(anyCandidate, tier, costOrder);
+      const rawAny = this.getCandidateModelsForTier(tier, false, { costOrder });
+      if (rawAny.length > 0) {
+        const filtered = filterCapableModels(rawAny, capabilities);
+        if (filtered.primaryPool.length > 0) {
+          return this.pickPrimary(filtered.primaryPool, tier, costOrder, capKey);
+        }
+      }
+    }
+    // If this tier HAS members but every one explicitly lacks the required
+    // capability, return the tier head so downstream cross-tier escalation or
+    // media placeholder fallback handles it cleanly instead of throwing.
+    if (capabilities?.hasHardRequirements) {
+      const rawAny = this.getCandidateModelsForTier(tier, healthyOnly, { costOrder });
+      const fallbackRaw = rawAny.length > 0 ? rawAny : this.getCandidateModelsForTier(tier, false, { costOrder });
+      if (fallbackRaw.length > 0) {
+        return this.pickPrimary(fallbackRaw, tier, costOrder, undefined);
       }
     }
     // the requested tier is EMPTY (a real possibility now that there
@@ -1096,9 +1222,10 @@ export class ProviderRegistry {
       // rotation draw) over the declared-order representative, so the degraded
       // landing honours the price axis the rest of the cost-mode primitives
       // sort by (the tierDefaults table is built in declared order).
+      const stepCandidates = this.getCandidateModelsForTier(step, true, { costOrder, capabilities });
       const rep = costOrder
-        ? this.getCandidateModelsForTier(step, true, { costOrder })[0] ?? this.tierDefaults.get(step)
-        : this.tierDefaults.get(step);
+        ? stepCandidates[0] ?? this.tierDefaults.get(step)
+        : (capabilities?.hasHardRequirements ? stepCandidates[0] : undefined) ?? this.tierDefaults.get(step);
       if (rep && rep.tier !== undefined) {
         console.warn(`[Registry] Tier '${tier}' has no candidate model — falling back to '${step}' (${rep.id}), reason=empty-pool`);
         return rep;
@@ -1282,7 +1409,11 @@ export class ProviderRegistry {
    * core. Callers check `resolveCombo(...)` first; `undefined` from the old
    * `members[0]` return was never part of this signature.
    */
-  public pickComboLeader(comboId: string, members: ModelRegistration[]): ModelRegistration {
+  public pickComboLeader(
+    comboId: string,
+    members: ModelRegistration[],
+    capabilityKey?: string,
+  ): ModelRegistration {
     if (members.length === 0) {
       throw new Error(`pickComboLeader: combo '${comboId}' has no resolved members`);
     }
@@ -1302,7 +1433,8 @@ export class ProviderRegistry {
     if (strategy === 'priority') return pool[0];
     const weightOf =
       strategy === 'weighted_round_robin' ? (m: ModelRegistration) => weights.get(m.id) ?? 1 : () => 1;
-    return this.comboRr.pick(`${comboId}:${strategy}`, pool, (m) => m.id, weightOf);
+    const capSuffix = capabilityKey ? `:cap=${capabilityKey}` : '';
+    return this.comboRr.pick(`${comboId}:${strategy}${capSuffix}`, pool, (m) => m.id, weightOf);
   }
 
   /**
@@ -1429,7 +1561,7 @@ export class ProviderRegistry {
     }
     const provider = this.providers.get(model.provider);
     if (!provider) throw new Error(`Provider '${model.provider}' not found for model '${model.id}'`);
-    const dialWire = pickDialWire(model.protocols ?? (model.wire ? [model.wire] : undefined), inboundWire, request);
+    const dialWire = pickDialWire(model.protocols ?? (model.wire ? [model.wire] : undefined), inboundWire, request, model);
     if (inboundWire === 'systemone' && usesGatewayContextBudget(request, dialWire)) {
       request = await compactCrossProtocolContext(request, crossProtocolContextBudget(request, model),
         this.config.compression, model.upstreamModel, dialWire);

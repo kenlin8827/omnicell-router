@@ -448,7 +448,7 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
     ocrHome: () => getOcrHomeDir(),
     config: () => mergedPluginConfig(manifest.id, manifest.configSchema),
     pluginDir: () => dir,
-    chat: (body, sink, signal) => {
+    chat: (body, sink, signal, opts) => {
       const svc = getGatewayChatServices();
       if (!svc) return Promise.reject(new Error('gateway chat services not wired (ingress proxy disabled?)'));
       // Identity (ADR-0008 §3 / ADR-0017): the plugin's own console-picked
@@ -457,7 +457,10 @@ export function buildGatewayHostSdk(manifest: PluginManifest, dir: string): Clie
       // turn (401). Vendor-native requests never reach this seam.
       const bound = mergedPluginConfig(manifest.id, manifest.configSchema).accountKeyId;
       const keyId = typeof bound === 'string' ? bound : '';
-      return svc.run(body, sink, signal, { keyId });
+      return svc.run(body, sink, signal, {
+        keyId,
+        ...(opts?.clientHeaders ? { clientHeaders: opts.clientHeaders } : {}),
+      });
     },
     catalog: () => getGatewayChatServices()?.catalog() ?? { virtualModels: [], models: [] },
     resolveModel: (modelId) =>

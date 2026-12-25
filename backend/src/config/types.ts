@@ -8,6 +8,27 @@ import type { QuotaProbeConfigEntry } from '../quota/types.js';
 
 import type { ClientIdentityConfig } from '../utils/client-identity.js';
 
+import type { ModalityInput, ModalityOutput } from '../plugins/catalog-def.js';
+
+export interface ModelCompatibility {
+  reasoningField?: string;
+  suppressReasoningEffort?: boolean;
+  foldMidConversationSystem?: boolean;
+  /** Gemini 3+ native `functionResponse.parts` multimodal tool results. */
+  multimodalToolResult?: boolean;
+  /** Model-level opt-in/out for OpenAI Chat `type: "file"` input parts. */
+  chatFileInput?: boolean;
+  /** Model-level opt-in/out for OpenAI Chat `type: "input_audio"` input parts. */
+  chatAudioInput?: boolean;
+  /** Model-level opt-in/out for OpenAI Chat `modalities: ["audio"]` / `message.audio` output. */
+  chatAudioOutput?: boolean;
+}
+
+export interface ModelModalities {
+  input?: ModalityInput[];
+  output?: ModalityOutput[];
+}
+
 /**
  * Chat/decision provider connection record — the INTERNAL construction shape
  * handed to the per-wire provider classes and DispatchingProvider. Never a
@@ -76,11 +97,7 @@ export interface ProviderConfig {
    *    silently misreads) a mid-list `system` message; default OFF, because
    *    relocating one promotes a per-turn rule to a permanent one.
    */
-  compatibility?: {
-    reasoningField?: string;
-    suppressReasoningEffort?: boolean;
-    foldMidConversationSystem?: boolean;
-  };
+  compatibility?: ModelCompatibility;
 }
 
 export interface ModelRegistration {
@@ -91,6 +108,12 @@ export interface ModelRegistration {
   contextWindow?: number;
   /** Catalog-declared maximum output tokens (`limit.output`); a larger ask is clamped to this. */
   maxOutputTokens?: number;
+  /** Catalog- or operator-declared input/output modalities used by dual-axis routing gates. */
+  modalities?: ModelModalities;
+  /** Tri-state tool-calling capability flag (true = supported, false = unsupported, undefined = unknown). */
+  toolCall?: boolean;
+  /** Tri-state structured-output (json_object/json_schema) capability flag. */
+  structuredOutput?: boolean;
   /**
    * DERIVED home tier — the first claim in tier order lite→plus→pro→ultra
    * over `tiers[t].members` (recomputed on every commit; hand-configured
@@ -181,7 +204,7 @@ export interface ModelRegistration {
    * A per-provider `ProviderConfig.compatibility` is the fallback when the model
    * carries none.
    */
-  compatibility?: { reasoningField?: string; suppressReasoningEffort?: boolean; foldMidConversationSystem?: boolean };
+  compatibility?: ModelCompatibility;
   /**
    * Developer-role capability flag, retained for config forward-compatibility.
    * The OpenAI `developer` role (o1 series) is accepted by OpenAI official
@@ -410,6 +433,28 @@ export interface RoutingAutoConfig {
   allowedTiers?: TierLevel[];
 }
 
+/**
+ * Policy when a pinned session model lacks a newly introduced capability and
+ * capable models exist in the pool:
+ *   `confirm` — protect KV cache by refusing with 400 instructing the user to
+ *               resend with `<prefix>switch` (default `@ocr-switch`);
+ *   `auto`    — immediately repin the session onto a capable model.
+ */
+export type CapabilityPinSwitchPolicy = 'confirm' | 'auto';
+
+/**
+ * Policy when NO capable model exists anywhere in the allowed pools for a
+ * media-bearing request (image / audio / video / pdf / output audio|image):
+ *   `placeholder`  — degrade unsupported media parts on the outbound clone to
+ *                    honest `[<kind> omitted: ...]` placeholders (default);
+ *   `history_only` — degrade media in prior turns only, refusing current-turn
+ *                    unsupported media with 400;
+ *   `refuse`       — always refuse unsupported media with 400.
+ * Non-media hard capabilities (`tool_call`, `structured_output`) are never
+ * degraded to placeholders and always return 400.
+ */
+export type CapabilityMediaFallbackPolicy = 'placeholder' | 'history_only' | 'refuse';
+
 export interface RoutingConfig {
   mode: RoutingMode; // smart = rules/judge cascade (default); cost = cheapest priced model in the lite tier (escalation capped at plus); quality = always pro
   costEscalation?: CostEscalation; // cost-mode failure escalation; missing = 'to_fallback_tier'
@@ -421,6 +466,10 @@ export interface RoutingConfig {
    * raised. Missing = `down`.
    */
   effortFallback?: EffortFallback;
+  /** Mid-conversation session pin switch policy when new capabilities appear. Missing = 'confirm'. */
+  capabilityPinSwitch?: CapabilityPinSwitchPolicy;
+  /** Media degradation fallback policy when no capable model exists. Missing = 'placeholder'. */
+  capabilityMediaFallback?: CapabilityMediaFallbackPolicy;
   auto?: RoutingAutoConfig;
 }
 

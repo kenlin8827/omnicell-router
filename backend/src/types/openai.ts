@@ -25,6 +25,8 @@ export interface ChatMessage {
    * `refusal` content part, so the converters move it between the two shapes.
    */
   refusal?: string;
+  /** Multi-turn reference to a previously generated assistant audio item. */
+  audio?: { id: string };
 }
 
 export interface CacheControl {
@@ -34,11 +36,20 @@ export interface CacheControl {
 }
 
 export interface ChatMessageContentPart {
-  type: 'text' | 'image_url';
+  type: 'text' | 'image_url' | 'file' | 'input_audio';
   text?: string;
   image_url?: {
     url: string;
     detail?: 'low' | 'high' | 'auto';
+  };
+  file?: {
+    file_id?: string;
+    file_data?: string;
+    filename?: string;
+  };
+  input_audio?: {
+    data: string;
+    format: string;
   };
   /** Anthropic prompt-cache breakpoint (ignored by every other carrier). */
   cache_control?: CacheControl;
@@ -116,6 +127,10 @@ export interface ChatCompletionRequest {
    */
   prompt_cache_retention?: string;
   prompt_cache_options?: Record<string, unknown>;
+  /** Output modalities requested on audio-capable Chat models (e.g. `['text', 'audio']`). */
+  modalities?: ('text' | 'audio')[];
+  /** Audio output parameters (`voice`, `format`) when `modalities` includes `'audio'`. */
+  audio?: { voice?: string; format?: string };
   response_format?: ResponseFormat;
   tools?: Tool[];
   tool_choice?: 'none' | 'auto' | 'required' | { type: 'function'; function: { name: string } };
@@ -160,6 +175,17 @@ export interface ChatCompletionRequest {
      * upstream request (like every router_options field).
      */
     client_ref?: { kind?: string; id?: string };
+    /** Client-minted conversation ref of the spawning parent (resolved via clientRefs). */
+    parent_client_ref?: { kind?: string; id?: string };
+    /** Declared branch class for in-process plugin channels (mirrors dsh session-type header). */
+    agent_role?: 'main' | 'subagent';
+    /**
+     * Subagent label for plugin channels that own a distinct child session
+     * (paired with `agent_role` / `parent_client_ref`). Distinct from
+     * `agent_id` so an updated plugin running against an older backend cannot
+     * trigger legacy shared-session-id placeholder derivation.
+     */
+    subagent_id?: string;
     /** `gen_ai.agent.id` for a subagent session (own routing state). */
     agent_id?: string;
     /** The parent conversation a branch was spawned from, when named separately. */
@@ -204,6 +230,8 @@ export interface ChatCompletionChoice {
     reasoning_content?: string;
     /** Refusal text (sibling of content), mirroring the Responses `refusal` part. */
     refusal?: string;
+    /** Audio output payload returned by audio-capable Chat models. */
+    audio?: { id?: string; data?: string; transcript?: string; expires_at?: number } | null;
   };
   finish_reason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | null;
 }
@@ -225,6 +253,7 @@ export interface ChatCompletionChunkChoice {
     content?: string | null;
     tool_calls?: ToolCall[];
     reasoning_content?: string;
+    audio?: { id?: string; data?: string; transcript?: string; expires_at?: number } | null;
   };
   finish_reason: 'stop' | 'length' | 'tool_calls' | 'content_filter' | null;
 }

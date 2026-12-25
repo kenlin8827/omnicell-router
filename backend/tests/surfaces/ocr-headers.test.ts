@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ExecutionResult } from '../../src/types/router.js';
-import { buildChatOcrHeaders, buildChatOcrCompletionFacts, buildSystemoneOcrHeaders } from '../../src/surfaces/ocr-headers.js';
+import { buildChatOcrHeaders, buildChatOcrRoutingHeaders, buildChatOcrCompletionFacts, buildSystemoneOcrHeaders } from '../../src/surfaces/ocr-headers.js';
 
 /**
  * Unit coverage for the frozen X-OCR header sink (ProtocolSurface contract
@@ -293,5 +293,24 @@ describe('buildSystemoneOcrHeaders', () => {
     ]);
     assert.equal(converted['X-OCR-Systemone-Upstream'], 'converted');
     assert.equal(converted['X-OCR-Latency-MS'], '0');
+  });
+});
+
+describe('X-OCR-Degraded-Media header parity (ADR-0064)', () => {
+  it('emits on buffered and SSE routing headers, deduplicates completion facts, and omits when zero', () => {
+    const degraded = chatResult({ degradedMediaParts: 2, degradedMediaKinds: ['input:audio', 'input:image'] });
+    const buffered = buildChatOcrHeaders(degraded, 'auto');
+    assert.equal(buffered['X-OCR-Degraded-Media'], 'input:audio,input:image:2');
+
+    const routing = buildChatOcrRoutingHeaders(degraded, 'auto');
+    assert.equal(routing['X-OCR-Degraded-Media'], 'input:audio,input:image:2');
+
+    const completion = buildChatOcrCompletionFacts(degraded);
+    assert.equal('X-OCR-Degraded-Media' in completion, false);
+
+    const clean = chatResult({ degradedMediaParts: 0, degradedMediaKinds: [] });
+    assert.equal('X-OCR-Degraded-Media' in buildChatOcrHeaders(clean, 'auto'), false);
+    assert.equal('X-OCR-Degraded-Media' in buildChatOcrRoutingHeaders(clean, 'auto'), false);
+    assert.equal('X-OCR-Degraded-Media' in buildChatOcrCompletionFacts(clean), false);
   });
 });

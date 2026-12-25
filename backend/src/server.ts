@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { registerConsoleRoutes, validateApiKey } from './routes/console.js';
 import { isWebAuthActive, isAdminAuthEndpoint, parseSessionCookie, verifySessionToken } from './auth/web-auth.js';
 import { getModelAccessPolicy, isModelAllowed, isAutoEntryUsable } from './auth/model-access.js';
@@ -88,11 +89,86 @@ let graceSleepers = 0;
  * routing state itself (pin/ratchet) starts fresh by design, so the row is the
  * execution view (`currentModel`), never a fabricated pin (ADR-0002 §3).
  */
+/** Merge sessionTree facts across a session's traces so a later turn that
+ *  carried `parentSessionId` or `agentId` is never masked by an earlier trace
+ *  that only declared `agentRole: 'subagent'`. */
+function mergedSessionTree(traces: ExecutionTrace[]): ExecutionTrace['sessionTree'] | undefined {
+  let merged: ExecutionTrace['sessionTree'] | undefined;
+  for (const t of traces) {
+    const tree = t.sessionTree;
+    if (!tree) continue;
+    if (!merged) {
+      merged = { ...tree };
+      continue;
+    }
+    if (!merged.parentSessionId && tree.parentSessionId) merged.parentSessionId = tree.parentSessionId;
+    if (!merged.agentId && tree.agentId) merged.agentId = tree.agentId;
+    if (!merged.rootSessionId && tree.rootSessionId) merged.rootSessionId = tree.rootSessionId;
+    if (tree.agentRole === 'subagent') merged.agentRole = 'subagent';
+  }
+  return merged;
+}
+
+// Admin archives are addressed by external id. Never infer a tree edge from
+// different applications or conflicting parent claims for that id.
+function sessionForest(orchestrator: PipelineOrchestrator) {
+  const tracker = orchestrator.getTraceTracker();
+  const owners = new Map<string, string>();
+  const parents = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  const blocked = new Set<string>();
+  const observe = (id: string, key = '', parent?: string) => {
+    if (owners.has(id) && owners.get(id) !== key) ambiguous.add(id);
+    owners.set(id, key);
+    if (!parent || parent === id) return;
+    if (parents.has(id) && parents.get(id) !== parent) {
+      blocked.add(parents.get(id)!);
+      ambiguous.add(id);
+    }
+    parents.set(id, parent);
+  };
+  for (const s of orchestrator.getSessionManager()?.getAllSessions() ?? []) {
+    observe(s.id, s.keyId, s.parentSessionId);
+  }
+  for (const id of tracker.getSessionIds()) {
+    for (const t of tracker.getTracesBySession(id)) observe(id, t.apiKey?.id, t.sessionTree?.parentSessionId);
+  }
+  const children = new Map<string, string[]>();
+  for (const [id, parent] of parents) {
+    if (ambiguous.has(parent) || ambiguous.has(id) || (owners.has(parent) && owners.get(parent) !== owners.get(id))) {
+      if (ambiguous.has(id)) blocked.add(parent);
+      parents.delete(id);
+      continue;
+    }
+    // A placeholder parent may have no trace after restart. Preserve its
+    // display name without authorizing traversal from an unowned id.
+    if (!owners.has(parent)) continue;
+    const list = children.get(parent) ?? [];
+    list.push(id);
+    children.set(parent, list);
+  }
+  const branch = (roots: string[]) => {
+    const ids = new Set(roots);
+    for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child);
+    return ids;
+  };
+  return { branch, parents, ambiguous, blocked, owners };
+}
+
+function deletionPlan(orchestrator: PipelineOrchestrator, id: string) {
+  const forest = sessionForest(orchestrator);
+  const ids = [...forest.branch([id])].sort();
+  const revision = createHash('sha256').update(JSON.stringify([id, ids.map(i => [i, forest.owners.get(i), forest.parents.get(i)])])).digest('hex');
+  const parent = forest.parents.get(id);
+  const cycle = parent !== undefined && ids.includes(parent);
+  return { ids, revision, conflict: cycle || ids.some(i => forest.ambiguous.has(i) || forest.blocked.has(i)) };
+}
+
 function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): SessionRow {
   const traces = traceTracker.getTracesBySession(id);
   const first = traces[0];
   const last = traces[traces.length - 1];
-  const tree = traces.find(t => t.sessionTree)?.sessionTree;
+  const tree = mergedSessionTree(traces);
 
   const maxTier = traces.reduce<ExecutionTrace['routing']['targetTier']>(
     (acc, t) => ((TIER_RANK[t.routing.targetTier] ?? 0) > (TIER_RANK[acc] ?? 0) ? t.routing.targetTier : acc),
@@ -1206,7 +1282,7 @@ export function createServer(
     };
     const [autoM, liteM, plusM, proM, ultraM] = await Promise.all(
       ['auto', 'lite', 'plus', 'pro', 'ultra'].map((alias) =>
-        virtualModel(tierAliasEnvelope(registry, listCatalogOnce, alias), {
+        virtualModel(tierAliasEnvelope(registry, listCatalogOnce, alias, policy), {
           kind: alias === 'auto' ? 'auto' : 'tier',
           ...(alias !== 'auto' ? { tier: alias } : {}),
         })
@@ -1230,7 +1306,7 @@ export function createServer(
       virtualModels[c.id] = {
         id: c.id,
         description: `Custom model combo (${c.models.length} members, ${normalizeSelectionStrategy(c.selection)} selection)`,
-        ...(await virtualModel(comboEnvelope(registry, listCatalogOnce, c), {
+        ...(await virtualModel(comboEnvelope(registry, listCatalogOnce, c, policy), {
           kind: 'combo',
           selection: normalizeSelectionStrategy(c.selection),
           members: c.models.map((raw) => (typeof raw === 'string' ? raw : raw?.id)).filter(Boolean),
@@ -1482,10 +1558,13 @@ export function createServer(
     // Root-only view: drop subagent branches, not their parent. Useful when
     // the operator is scanning conversations rather than one agent run.
     const hideSubagents = firstStr(query.hideSubagents) === '1';
-    // Parent-only view: keep sessions that own at least one subagent branch.
-    // Computed over the whole session set before any other filter so the
-    // answer to "does this session have children?" never depends on which
-    // sibling rows happen to survive the current view.
+    // Subagent-tree view: keep sessions that own at least one subagent branch
+    // together with their whole descendant branch, so a qualifying parent and
+    // every cascaded child stay visible as an intact tree (same cascade
+    // contract as search and delete). Ownership is computed over the whole
+    // session set before any other filter so the answer to "does this session
+    // have children?" never depends on which sibling rows happen to survive
+    // the current view.
     const hasChildren = firstStr(query.hasChildren) === '1';
     // Recency window (console date chips): an epoch-ms cutoff so only sessions
     // active at or after it are listed. Filtered BEFORE pagination so `total`
@@ -1506,12 +1585,49 @@ export function createServer(
       const uaList = distinctTraceUserAgents(sessTraces);
       const famList = clientFamiliesOf(distinctTraceClientFingerprints(sessTraces));
       const refList = distinctTraceClientRefs(sessTraces);
+      const projected = projectSessionEntity(s);
+      // Merge persisted trace sessionTree facts onto live rows too: after a
+      // restart, if a resumed child turn attaches without re-sending parent
+      // hints, its newly minted live entity must not erase the parent link or
+      // subagent role recorded on earlier traces.
+      const traceTree = mergedSessionTree(sessTraces);
+      const treeBackfill = traceTree
+        ? {
+            ...(projected.parentSessionId ? {} : traceTree.parentSessionId ? { parentSessionId: traceTree.parentSessionId } : {}),
+            ...(projected.agentId ? {} : traceTree.agentId ? { agentId: traceTree.agentId } : {}),
+            ...(projected.agentRole === 'subagent'
+              ? {}
+              : traceTree.agentRole === 'subagent' || traceTree.parentSessionId
+                ? { agentRole: 'subagent' as const }
+                : {}),
+            ...(projected.rootSessionId === s.id && traceTree.rootSessionId && traceTree.rootSessionId !== s.id
+              ? { rootSessionId: traceTree.rootSessionId }
+              : {}),
+          }
+        : undefined;
+      // A placeholder entity can be minted when a subagent links to a parent
+      // whose own turns bypassed applyRatchet (explicit model selection). Keep
+      // the parent's trace-observed tier/history instead of overwriting them
+      // with the placeholder's empty `lite` shell.
+      const placeholderBackfill = s.placeholder && sessTraces.length > 0
+        ? {
+            maxTier: sessTraces.reduce<ExecutionTrace['routing']['targetTier']>(
+              (acc, t) => ((TIER_RANK[t.routing.targetTier] ?? 0) > (TIER_RANK[acc] ?? 0) ? t.routing.targetTier : acc),
+              'lite',
+            ),
+            historyTiers: sessTraces.map(t => t.routing.targetTier),
+            createdAt: sessTraces[0]?.timestamp ?? projected.createdAt,
+            lastActiveAt: sessTraces[sessTraces.length - 1]?.timestamp ?? projected.lastActiveAt,
+          }
+        : undefined;
       const row: SessionRow = {
         // Whitelisted entity projection (session-row.ts): the entity's
         // pinnedModel/pinnedProvider are routing-internal (ADR-0002) and are
         // deliberately NOT surfaced, so live and trace-reconstructed rows
         // report the same execution view instead of an anchor.
-        ...projectSessionEntity(s),
+        ...projected,
+        ...(treeBackfill ?? {}),
+        ...(placeholderBackfill ?? {}),
         // Title: the birth-time entity value wins; a live entity created
         // before the field existed falls back to the same trace derivation the
         // reconstructed rows use, so the two shapes cannot disagree.
@@ -1554,39 +1670,67 @@ export function createServer(
       .getSessionIds()
       .filter(id => !liveIds.has(id) && !isUtilitySessionId(id))
       .map(id => reconstructSessionFromTraces(traceTracker, id));
-    const allRows = [...live, ...reconstructed];
+    // Traces and archives share one admin row per external id.
+    const allRows = [...new Map([...live, ...reconstructed].map(row => [row.id, row])).values()];
+    const forest = sessionForest(orchestrator);
+    for (const row of allRows) {
+      if (row.parentSessionId && !forest.parents.has(row.id)) delete row.parentSessionId;
+      if (row.rootSessionId && row.rootSessionId !== row.id) {
+        const visited = new Set<string>();
+        let current = row.id;
+        while (forest.parents.has(current) && !visited.has(current)) {
+          visited.add(current);
+          current = forest.parents.get(current)!;
+        }
+        row.rootSessionId = current;
+      }
+    }
     const parentIds = new Set<string>();
     for (const s of allRows) if (s.parentSessionId) parentIds.add(s.parentSessionId);
-    // Most recently active first — stable ordering for pagination. `q`
-    // filters (case-insensitive substring) across session id, current model AND
-    // its provider (both are rendered in that column), first user message,
-    // every app name, every client FAMILY (id and label — never the raw UA,
-    // which is forgeable) and every client-minted conversation id (the alias
-    // half of the ADR-0002 §1 pair), applied BEFORE pagination.
+    // `hasChildren=1` selects whole subagent trees: every owner plus all of
+    // its descendants (recursively), never the owner rows alone. A bare leaf
+    // branch or a session without children is excluded.
+    const branchIds = hasChildren ? forest.branch([...parentIds]) : null;
+    // Most recently active first — stable ordering for pagination. Every
+    // selector below is applied BEFORE pagination so `total` stays truthful.
     // `apiKey` (ak) selects by membership in the session's distinct key set;
     // `client` selects by membership in its distinct client-family set;
     // `tier` selects the exact maxTier value.
-    const all = allRows
-      .filter(s => {
-        if (hideInternal && (s as { internal?: boolean }).internal) return false;
-        // `traceCount` is the row's own request count (session aggregates for
-        // live rows, recorded traces for reconstructed ones) — never the
-        // entity's `requestCount`, which the whitelist projection drops.
-        if (hideOneShot && s.traceCount <= 1 && !s.parentSessionId) return false;
-        if (hideSubagents && s.parentSessionId) return false;
-        if (hasChildren && !parentIds.has(s.id)) return false;
-        // Inverted guard: a row that ever lacks `lastActiveAt` stays visible
-        // (undefined >= N is false) rather than being silently filtered out.
-        if (activeAfter && !(s.lastActiveAt >= activeAfter)) return false;
+    const eligible = allRows.filter(s => {
+      if (hideInternal && (s as { internal?: boolean }).internal) return false;
+      // `traceCount` is the row's own request count (session aggregates for
+      // live rows, recorded traces for reconstructed ones) — never the
+      // entity's `requestCount`, which the whitelist projection drops.
+      const isSubagent = s.agentRole === 'subagent' || Boolean(s.parentSessionId);
+      // Never hide a 1-request parent that already spawned subagents (e.g. a
+      // main turn waiting on parallel Task subagents): hiding it orphans its
+      // children in the forest view.
+      if (hideOneShot && s.traceCount <= 1 && !isSubagent && !parentIds.has(s.id)) return false;
+      if (hideSubagents && isSubagent) return false;
+      if (branchIds && !branchIds.has(s.id)) return false;
+      // Inverted guard: a row that ever lacks `lastActiveAt` stays visible
+      // (undefined >= N is false) rather than being silently filtered out.
+      if (activeAfter && !(s.lastActiveAt >= activeAfter)) return false;
+      const keys = s.apiKeys ?? [];
+      if (ak && !keys.some(k => k.id === ak || k.name.toLowerCase().includes(ak.toLowerCase()))) return false;
+      // Client-family membership. An empty selector means "every client".
+      if (client && !(s.clientFamilies ?? []).some(f => f.id.toLowerCase() === client)) return false;
+      if (tier && String(s.maxTier ?? '').toLowerCase() !== tier) return false;
+      return true;
+    });
+    // `q` filters (case-insensitive substring) across session id, current model
+    // AND its provider (both are rendered in that column), first user message,
+    // every app name, every client FAMILY (id and label — never the raw UA,
+    // which is forgeable), every client-minted conversation id (the alias
+    // half of the ADR-0002 §1 pair) and the session's tree facts
+    // (`parentSessionId`, `rootSessionId`, `agentId`).
+    let filtered: SessionRow[];
+    if (!q) {
+      filtered = eligible;
+    } else {
+      const matchesQuery = (s: SessionRow): boolean => {
         const keys = s.apiKeys ?? [];
-        if (ak && !keys.some(k => k.id === ak || k.name.toLowerCase().includes(ak.toLowerCase()))) return false;
-        // Client-family membership, applied BEFORE pagination so `total` stays
-        // truthful. An empty selector means "every client".
-        if (client && !(s.clientFamilies ?? []).some(f => f.id.toLowerCase() === client)) return false;
-        // Exact tier selector, also applied BEFORE pagination.
-        if (tier && String(s.maxTier ?? '').toLowerCase() !== tier) return false;
         return (
-          !q ||
           s.id.toLowerCase().includes(q) ||
           String(s.currentModel || '')
             .toLowerCase()
@@ -1603,10 +1747,20 @@ export function createServer(
           ) ||
           (s.clientRefs ?? []).some(r => r.id.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) ||
           String(s.parentSessionId || '').toLowerCase().includes(q) ||
+          String(s.rootSessionId || '').toLowerCase().includes(q) ||
           String(s.agentId || '').toLowerCase().includes(q)
         );
-      })
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+      };
+      const matched = eligible.filter(matchesQuery);
+      // Cascade: a hit carries its whole subagent branch, so searching a
+      // parent id displays its descendants (recursively, same contract as the
+      // delete cascade) instead of leaving them off the result set. Walk the
+      // full row set for the links but include only rows that pass the active
+      // filters — an explicit hideSubagents/activeAfter still wins.
+      const included = forest.branch(matched.map(s => s.id));
+      filtered = eligible.filter(s => included.has(s.id));
+    }
+    const all = filtered.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
     const data = limit === undefined ? all.slice(offset) : all.slice(offset, offset + limit);
 
     return {
@@ -1659,32 +1813,101 @@ export function createServer(
     };
   });
 
+  app.get('/api/admin/sessions/:id/deletion-plan', async req =>
+    deletionPlan(orchestrator, (req.params as { id: string }).id));
+
   // 3E. Delete / Reset Single Session
   app.delete('/api/admin/sessions/:id', async (req, reply) => {
     const { id } = req.params as { id: string };
     const sessionMgr = orchestrator.getSessionManager();
-    const existed = sessionMgr?.deleteSession(id) ?? false;
     const tracker = orchestrator.getTraceTracker();
-    // The session may exist only as reconstructed trace history (e.g. after a
-    // gateway restart) — deleting its traces is still a successful delete.
-    const hadTraces = tracker.getSessionIds().includes(id);
-    tracker.deleteBySession(id);
-
-    // Cascade: drop this session's Responses chain nodes. Without it the
-    // delete is undone by the client's next `previous_response_id` turn — the
-    // surviving parent rebuilds the input AND rebinds this sessionId, so the
-    // row comes straight back — and the purged conversation text would sit in
-    // `responses-chain.jsonl` after the capture archives above were removed.
-    // A chain-only session (no entity, no traces) still counts as found.
-    // Fails soft: a broken store must not turn a successful delete into a 500.
-    let chainNodesDeleted = 0;
-    try {
-      chainNodesDeleted = purgeResponseChainForSession(id);
-    } catch (err) {
-      req.log.warn(err, 'responses chain cascade delete errored');
+    // Cascade the whole subagent branch: a child session is a branch of its
+    // parent conversation (ADR-0002), not an independent one. Leaving children
+    // behind turns each into an orphan root row in the console forest.
+    const plan = deletionPlan(orchestrator, id);
+    const descendants = plan.ids.filter(child => child !== id);
+    const revision = req.headers['x-ocr-deletion-revision'];
+    if (plan.conflict || ((descendants.length || revision !== undefined) && revision !== plan.revision)) {
+      return reply.code(409).send({ status: 'error', message: 'Ambiguous session or changed branch. Review the deletion plan.' });
     }
 
-    if (!existed && !hadTraces && chainNodesDeleted === 0) {
+    const deleteOneSession = (sessionId: string) => {
+      const sessionExisted = sessionMgr?.deleteSession(sessionId) ?? false;
+      // The session may exist only as reconstructed trace history (e.g. after a
+      // gateway restart) — deleting its traces is still a successful delete.
+      const hadTraces = tracker.getSessionIds().includes(sessionId);
+      tracker.deleteBySession(sessionId);
+
+      // Cascade: drop this session's Responses chain nodes. Without it the
+      // delete is undone by the client's next `previous_response_id` turn — the
+      // surviving parent rebuilds the input AND rebinds this sessionId, so the
+      // row comes straight back — and the purged conversation text would sit in
+      // `responses-chain.jsonl` after the capture archives above were removed.
+      // A chain-only session (no entity, no traces) still counts as found.
+      // Fails soft: a broken store must not turn a successful delete into a 500.
+      let chainNodesDeleted = 0;
+      try {
+        chainNodesDeleted = purgeResponseChainForSession(sessionId);
+      } catch (err) {
+        req.log.warn(err, 'responses chain cascade delete errored');
+      }
+
+      const found = sessionExisted || hadTraces || chainNodesDeleted > 0;
+      let capturesDeleted = 0;
+      let snapshotDeleted = false;
+      if (!found) {
+        return { found, chainNodesDeleted, capturesDeleted, snapshotDeleted };
+      }
+
+      // Cascade: remove this session's request-capture archives (disk JSONL,
+      // possibly spread over several date dirs) so a deleted session leaves no
+      // orphan files until the retention sweep. Fails soft — a locked or
+      // vanished archive must not turn a successful delete into a 500; warn
+      // and let the daily sweep backstop the leftover. No enablement gate:
+      // findBySession is a name-only readdir scan that fails open ([] when
+      // capture is disabled and the archive dir is absent), and archives left
+      // from a since-disabled capture are exactly the orphans this cascade
+      // must remove.
+      try {
+        const recorder = orchestrator.getCaptureRecorder();
+        for (const match of recorder.findBySession(sessionId)) {
+          if (recorder.deleteSession(match.date, match.file)) {
+            capturesDeleted++;
+          } else {
+            req.log.warn(
+              { sessionId, date: match.date, file: match.file },
+              'capture archive not deleted (locked or vanished) — left to retention sweep'
+            );
+          }
+        }
+      } catch (err) {
+        req.log.warn(err, 'capture cascade delete errored — left to retention sweep');
+      }
+
+      // Cascade: drop this session's snapshot transcript (ADR-0038). The store
+      // keys by session id, so one file covers the whole conversation; its
+      // content-addressed media is SHARED by digest across sessions, so it is
+      // left to the retention sweep rather than deleted here (another live
+      // session may reference the same payload). Fails soft — a locked file must
+      // not turn a successful delete into a 500.
+      try {
+        snapshotDeleted = orchestrator.getSnapshotStore().deleteSession(sessionId);
+      } catch (err) {
+        req.log.warn(err, 'snapshot cascade delete errored — left to retention sweep');
+      }
+
+      // Cascade: drop this session's native-chain snapshots for every principal.
+      try {
+        orchestrator.getNativeChainStore().deleteSession(sessionId);
+      } catch (err) {
+        req.log.warn(err, 'native-chain cascade delete errored — left to retention sweep');
+      }
+
+      return { found, chainNodesDeleted, capturesDeleted, snapshotDeleted };
+    };
+
+    const root = deleteOneSession(id);
+    if (!root.found && descendants.length === 0) {
       return reply.status(404).send({
         error: {
           message: `Session '${id}' not found`,
@@ -1692,51 +1915,14 @@ export function createServer(
         },
       });
     }
-
-    // Cascade: remove this session's request-capture archives (disk JSONL,
-    // possibly spread over several date dirs) so a deleted session leaves no
-    // orphan files until the retention sweep. Fails soft — a locked or
-    // vanished archive must not turn a successful delete into a 500; warn
-    // and let the daily sweep backstop the leftover. No enablement gate:
-    // findBySession is a name-only readdir scan that fails open ([] when
-    // capture is disabled and the archive dir is absent), and archives left
-    // from a since-disabled capture are exactly the orphans this cascade
-    // must remove.
-    let capturesDeleted = 0;
-    try {
-      const recorder = orchestrator.getCaptureRecorder();
-      for (const match of recorder.findBySession(id)) {
-        if (recorder.deleteSession(match.date, match.file)) {
-          capturesDeleted++;
-        } else {
-          req.log.warn(
-            { sessionId: id, date: match.date, file: match.file },
-            'capture archive not deleted (locked or vanished) — left to retention sweep'
-          );
-        }
-      }
-    } catch (err) {
-      req.log.warn(err, 'capture cascade delete errored — left to retention sweep');
-    }
-
-    // Cascade: drop this session's snapshot transcript (ADR-0038). The store
-    // keys by session id, so one file covers the whole conversation; its
-    // content-addressed media is SHARED by digest across sessions, so it is
-    // left to the retention sweep rather than deleted here (another live
-    // session may reference the same payload). Fails soft — a locked file must
-    // not turn a successful delete into a 500.
-    let snapshotDeleted = false;
-    try {
-      snapshotDeleted = orchestrator.getSnapshotStore().deleteSession(id);
-    } catch (err) {
-      req.log.warn(err, 'snapshot cascade delete errored — left to retention sweep');
-    }
-
-    // Cascade: drop this session's native-chain snapshots for every principal.
-    try {
-      orchestrator.getNativeChainStore().deleteSession(id);
-    } catch (err) {
-      req.log.warn(err, 'native-chain cascade delete errored — left to retention sweep');
+    let capturesDeleted = root.capturesDeleted;
+    let chainNodesDeleted = root.chainNodesDeleted;
+    let snapshotDeleted = root.snapshotDeleted;
+    for (const childId of descendants) {
+      const child = deleteOneSession(childId);
+      capturesDeleted += child.capturesDeleted;
+      chainNodesDeleted += child.chainNodesDeleted;
+      snapshotDeleted = snapshotDeleted || child.snapshotDeleted;
     }
 
     return {
@@ -1745,6 +1931,7 @@ export function createServer(
       capturesDeleted,
       chainNodesDeleted,
       snapshotDeleted,
+      cascadedSessions: descendants.length,
     };
   });
 

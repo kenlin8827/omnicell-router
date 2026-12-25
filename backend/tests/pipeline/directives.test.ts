@@ -344,20 +344,21 @@ describe('configurable namespace (ADR-0011 §4)', () => {
   });
 
   it('exposes the whole vocabulary for the resolved prefix', () => {
-    // 4 steps + continue + 4 tier pins + 7 effort pins.
-    assert.equal(directiveTokens().length, 16);
+    // 4 steps + continue + switch + 4 tier pins + 7 effort pins.
+    assert.equal(directiveTokens().length, 17);
     assert.deepEqual(directiveTokens().slice(0, 4), [
       '@ocr-tier-up', '@ocr-tier-down', '@ocr-effort-up', '@ocr-effort-down',
     ]);
     assert.equal(directiveTokens()[4], '@ocr-continue');
-    assert.deepEqual(directiveTokens().slice(5, 9), [
+    assert.equal(directiveTokens()[5], '@ocr-switch');
+    assert.deepEqual(directiveTokens().slice(6, 10), [
       '@ocr-tier-lite', '@ocr-tier-plus', '@ocr-tier-pro', '@ocr-tier-ultra',
     ]);
-    assert.deepEqual(directiveTokens().slice(9), [
+    assert.deepEqual(directiveTokens().slice(10), [
       '@ocr-effort-none', '@ocr-effort-minimal', '@ocr-effort-low', '@ocr-effort-medium',
       '@ocr-effort-high', '@ocr-effort-xhigh', '@ocr-effort-max',
     ]);
-    assert.equal(directiveTokens('@omnicell-')[5], '@omnicell-tier-lite');
+    assert.equal(directiveTokens('@omnicell-')[6], '@omnicell-tier-lite');
   });
 
   it('a relocated prefix makes the OLD namespace ordinary text — untouched, no effect', () => {

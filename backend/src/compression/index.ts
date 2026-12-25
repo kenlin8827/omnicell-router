@@ -16,7 +16,13 @@ function projectContentPart(part: ContentPart): ChatMessageContentPart {
     const url = part.source.kind === 'base64'
       ? `data:${part.source.mediaType};base64,${part.source.data}`
       : part.source.url;
-    return { type: 'image_url', image_url: { url, ...(part.detail ? { detail: part.detail } : {}) } };
+    const detail = part.detail === 'original' ? 'high' : part.detail;
+    return { type: 'image_url', image_url: { url, ...(detail ? { detail } : {}) } };
+  }
+  if (part.type === 'file' && part.source.kind === 'content') {
+    const text = part.source.parts.map((child) =>
+      child.type === 'text' ? child.text : toolResultOmittedMarker(child)).join('\n\n');
+    return { type: 'text', text: part.context ? `${part.context}\n\n${text}` : text };
   }
   if (part.type === 'refusal') return { type: 'text', text: part.text };
   return { type: 'text', text: toolResultOmittedMarker(part) };

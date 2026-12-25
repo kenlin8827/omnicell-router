@@ -1,7 +1,7 @@
-import { capabilitiesFor, type ProtocolCapabilities } from './capabilities.js';
+import { capabilitiesFor, resolveEffectiveCapabilities, type ModelCapabilityHints, type ProtocolCapabilities } from './capabilities.js';
 import { cacheTierFor, systemCacheMarkers, type CacheTier } from './cache-markers.js';
 import { IrUnsupportedError } from './errors.js';
-import { foreignSignatureMessage, hasForeignSignature } from './signature-issuer.js';
+import { fileIssuerOf, foreignSignatureMessage, hasForeignSignature } from './signature-issuer.js';
 import type {
   CacheBreakpoint,
   CanonicalRequest,
@@ -22,6 +22,8 @@ export type ValidationDirection = 'request' | 'response';
 export interface RequestValidationOptions {
   /** Generic OpenAI wires deliberately strip foreign carrier cache extensions. */
   stripCarrierExtensions?: boolean;
+  /** Optional model modality & compatibility hints for dual-axis capability gating. */
+  model?: ModelCapabilityHints;
 }
 
 /** Default fix when a capability is simply missing on the dialed wire. */
@@ -136,15 +138,62 @@ function validateCache(
   }
 }
 
+function validateDocumentCitations(part: ContentPart, protocol: ProtocolId): void {
+  if (part.type !== 'file') return;
+  if (protocol !== 'anthropic-messages' && part.vendor?.['anthropic-messages']?.citations !== undefined) {
+    fail(protocol, 'document_citations', 'Anthropic document citation configuration');
+  }
+  if (part.source.kind === 'content') {
+    for (const nested of part.source.parts) validateDocumentCitations(nested, protocol);
+  }
+}
+
+/** Gemini functionResponse has a text response followed by media-only parts. */
+function validateGeminiToolResultOrder(parts: readonly ContentPart[], protocol: ProtocolId): void {
+  let sawMedia = false;
+  const text = (): void => {
+    if (sawMedia) fail(protocol, 'tool_result_order', 'Text following media in a Gemini tool result');
+  };
+  const visit = (part: ContentPart): void => {
+    if (part.type === 'file' && part.source.kind === 'content') {
+      if (part.context) text();
+      for (const child of part.source.parts) visit(child);
+    } else if (part.type === 'image' || part.type === 'file' || part.type === 'audio' || part.type === 'video') {
+      if (part.type === 'file' && part.context) text();
+      if (part.source.kind === 'id') text();
+      else sawMedia = true;
+    } else {
+      text();
+    }
+  };
+  for (const part of parts) visit(part);
+}
+
 function validatePart(
   part: ContentPart,
   protocol: ProtocolId,
   caps: ProtocolCapabilities,
   stripCarrierExtensions = false,
 ): void {
+  validateDocumentCitations(part, protocol);
   if (part.type === 'extension') {
     if (part.protocol !== protocol) {
       fail(protocol, 'extension_part', `${part.protocol} extension content`, 'Keep same-carrier extensions only');
+    }
+    return;
+  }
+  // A document with `source.kind === 'content'` (Anthropic custom content doc)
+  // expands deterministically into its nested parts on wires without a native
+  // content-document wrapper (including portable Chat). Validate recursively.
+  if (part.type === 'file' && part.source.kind === 'content') {
+    if (part.cache) {
+      validateCache(
+        part.cache, protocol, cacheTierFor(caps, 'part_breakpoint'),
+        'cache_part_breakpoint', 'Content cache breakpoints', stripCarrierExtensions,
+      );
+    }
+    for (const nested of part.source.parts) {
+      validatePart(nested, protocol, caps, stripCarrierExtensions);
     }
     return;
   }
@@ -160,8 +209,19 @@ function validatePart(
     if (!allowed.includes(part.source.kind)) {
       fail(protocol, `${part.type}_source`, `${part.source.kind} ${part.type} sources`);
     }
+    if (part.source.kind === 'file' && part.source.issuer) {
+      const targetIssuer = fileIssuerOf(protocol);
+      if (targetIssuer !== undefined && part.source.issuer !== targetIssuer) {
+        fail(
+          protocol,
+          'foreign_file_id',
+          `${part.source.issuer} file_id references`,
+          `Use a ${targetIssuer} file_id or inline base64/URL content`,
+        );
+      }
+    }
   }
-  if ((part.type === 'text' || part.type === 'image' || part.type === 'file' || part.type === 'audio') && part.signature) {
+  if ((part.type === 'text' || part.type === 'image' || part.type === 'file' || part.type === 'audio' || part.type === 'video') && part.signature) {
     if (!caps.reasoningSignature) fail(protocol, 'content_signature', 'Signed content replay');
   }
   if (part.type === 'text' && part.annotations?.length && !caps.annotations) {
@@ -192,8 +252,18 @@ export function assertCanonicalRequestSupported(
   protocol: ProtocolId,
   options: RequestValidationOptions = {},
 ): void {
-  const caps = capabilitiesFor(protocol);
+  const caps = resolveEffectiveCapabilities(protocol, options.model);
   const strip = options.stripCarrierExtensions === true;
+  if (ir.outputModalities?.length) {
+    for (const modality of ir.outputModalities) {
+      if (!caps.outputModalities[modality]) {
+        fail(protocol, 'output_modality', `${modality} output modality`);
+      }
+    }
+  }
+  if (ir.audioOutput && !caps.outputModalities.audio) {
+    fail(protocol, 'audio_output', 'Audio output configuration');
+  }
   if (ir.responsesCompact && protocol !== 'openai-responses') {
     fail(protocol, 'responses_compact', 'Responses compact operation');
   }
@@ -382,6 +452,9 @@ function validateItem(
   if (item.type === 'tool_result' && item.isError && caps.toolResultError === 'none') {
     fail(protocol, 'tool_result_error', 'Tool-result error markers');
   }
+  if (item.type === 'tool_result' && protocol === 'google-gemini' && caps.toolResultContent === 'native') {
+    validateGeminiToolResultOrder(item.content, protocol);
+  }
   if ('cache' in item && item.cache) {
     validateCache(
       item.cache, protocol, cacheTierFor(caps, 'item_breakpoint'),
@@ -389,6 +462,7 @@ function validateItem(
     );
   }
   for (const part of item.content) {
+    validateDocumentCitations(part, protocol);
     // ADR-0054 §4: on a text-only tool-result slot every non-text part has a
     // decided in-band representation (`[<kind> omitted]`, adapters/tool-error.ts),
     // so the wire-level part table (`parts` / `sources` / `extension`) must not
@@ -404,16 +478,53 @@ function validateItem(
       }
       continue;
     }
+    // Fault tolerance on Gemini's native `functionResponse.parts` slot: refusal
+    // and foreign extension parts are encoded in-band inside `functionResponse.response`
+    // text rather than aborting the whole agent loop.
+    if (
+      item.type === 'tool_result' &&
+      caps.toolResultContent === 'native' &&
+      protocol === 'google-gemini' &&
+      (part.type === 'refusal' || (part.type === 'extension' && part.protocol !== protocol))
+    ) {
+      continue;
+    }
     validatePart(part, protocol, caps, stripCarrierExtensions);
   }
 }
 
+function isResponsesImageGenerationCall(item: OutputItem): boolean {
+  if (item.type !== 'extension' || item.protocol !== 'openai-responses') return false;
+  const payload = item.payload as Record<string, unknown> | null | undefined;
+  return Boolean(
+    payload &&
+    typeof payload === 'object' &&
+    payload.type === 'image_generation_call' &&
+    (payload.result === undefined || payload.result === null || typeof payload.result === 'string'),
+  );
+}
+
 function validateOutputPart(part: ContentPart, protocol: ProtocolId, caps: ProtocolCapabilities): void {
-  validatePart(part, protocol, caps);
-  if (part.type !== 'extension' && part.type !== 'text' && part.type !== 'refusal') {
+  if (part.type !== 'extension' && !caps.outputParts[part.type]) {
+    if (!caps.parts[part.type]) fail(protocol, `${part.type}_part`, `${part.type} content parts`);
     fail(protocol, 'output_part', `${part.type} output content`);
   }
+  if (part.type === 'extension') {
+    if (part.protocol !== protocol) {
+      fail(protocol, 'extension_part', `${part.protocol} extension content`, 'Keep same-carrier extensions only');
+    }
+    return;
+  }
+  if ('signature' in part && part.signature && !caps.reasoningSignature) {
+    fail(protocol, 'content_signature', 'Signed content replay');
+  }
   if (part.type !== 'text') return;
+  if (part.annotations?.length && !caps.annotations) {
+    fail(protocol, 'annotations', 'Text annotations');
+  }
+  if (part.logprobs?.length && !caps.logprobs) {
+    fail(protocol, 'logprobs', 'Token log probabilities on content');
+  }
   for (const annotation of part.annotations ?? []) {
     if (annotation.type === 'extension' && annotation.protocol !== protocol) {
       fail(protocol, 'annotation', `${annotation.protocol} annotations`);
@@ -435,10 +546,14 @@ function validateOutputPart(part: ContentPart, protocol: ProtocolId, caps: Proto
 }
 
 function validateOutputItem(item: OutputItem, protocol: ProtocolId, caps: ProtocolCapabilities): void {
-  validateItem(item, protocol, caps, false, 'response');
+  if (protocol === 'google-gemini' && caps.outputParts.image && isResponsesImageGenerationCall(item)) {
+    return;
+  }
   if (item.type === 'message') {
     for (const part of item.content) validateOutputPart(part, protocol, caps);
+    return;
   }
+  validateItem(item, protocol, caps, false, 'response');
 }
 
 /** Validate every candidate before a buffered northbound encoder emits anything. */
@@ -475,6 +590,10 @@ export function assertCanonicalStreamEventSupported(event: StreamEvent, protocol
   }
   if (event.type === 'response.output_text.done' && event.annotations?.length) {
     validateOutputPart({ type: 'text', text: event.text, annotations: event.annotations }, protocol, caps);
+    return;
+  }
+  if (event.type === 'response.audio.delta' && !caps.outputParts.audio) {
+    fail(protocol, 'output_part', 'Streaming audio output content');
     return;
   }
   if ((event.type === 'response.refusal.delta' || event.type === 'response.refusal.done') && !caps.parts.refusal) {

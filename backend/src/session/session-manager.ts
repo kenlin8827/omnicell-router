@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CanonicalRequest, InputItem, MessageItem, OutputItem } from '../ir/types.js';
+import type { CapabilityAtom } from '../router/capability-match.js';
 import { RoutingDecision, SessionLookupType, TierLevel, TierModelConfig, TIER_RANK } from '../types/router.js';
 import { SessionConfig } from '../config/types.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
@@ -86,6 +87,13 @@ export interface ConversationSession {
   recentPrefixes?: string[];
   /** Native-chain scopeId of the deployment that served the last completed turn. */
   lastServedDeployment?: string;
+  /**
+   * Capabilities latched for the current content epoch (ADR-0064), symmetric
+   * with `maxTier`. Prevents health/config evictions or tier upgrades from
+   * silently dropping back to an incapable model while images/audio/etc. remain
+   * in the conversation; resets on client compaction (`resetRatchet === true`).
+   */
+  requiredCapabilities?: CapabilityAtom[];
 }
 
 export interface SessionResolveResult {
@@ -791,12 +799,17 @@ export class SessionManager {
      * its parent explicitly; pi's affinity is its only id (fallback below).
      */
     const declaredParent = SessionManager.parentSessionOf(request, identity?.headers);
+    const parentClientRef = SessionManager.parentClientRefOf(request);
+    const resolvedParentRef = !declaredParent && parentClientRef
+      ? this.clientRefs.get(SessionManager.clientRefKey(parentClientRef, keyId))
+      : undefined;
     // dsh names the branch CLASS on its own header even when it has no creator
-    // id to send. That is a role fact, not a session name, so it never becomes
-    // an agent id (which would derive a second child id).
-    const declaredSubagent = SessionManager.declaredSubagentOf(identity?.headers);
+    // id to send; in-process gateway plugins declare the same fact through
+    // `router_options.agent_role: 'subagent'`. That is a role fact, not a
+    // session name, so it never invents a fake parent placeholder.
+    const declaredSubagent = SessionManager.declaredSubagentOf(request, identity?.headers);
     const affinity = SessionManager.affinityOf(identity?.headers);
-    const parentSessionId = declaredParent;
+    const parentSessionId = declaredParent ?? (resolvedParentRef ? SessionManager.externalIdOf(resolvedParentRef) : undefined);
     const vendorHeader = SessionManager.vendorSessionHeader(identity?.headers);
     const branch = (base: SessionResolveResult): SessionResolveResult | null =>
       this.withAgent(base, agentId, allowMint, parentSessionId, parentAgentId, declaredSubagent);
@@ -989,23 +1002,47 @@ export class SessionManager {
     const parentHint = parentSessionId && parentSessionId !== base.sessionId ? parentSessionId : undefined;
     if (!agentId && !parentHint && !declaredSubagent) return base;
     if (!allowMint) {
-      if (declaredSubagent && !parentHint && !agentId) {
-        return this.findSession(base.sessionId, base.keyId) ? { ...base, agentRole: 'subagent' } : null;
+      const baseExists =
+        Boolean(this.findSession(base.sessionId, base.keyId)) ||
+        base.lookupType === 'client_ref' ||
+        base.lookupType === 'prefix_chain' ||
+        base.lookupType === 'tail_anchor' ||
+        base.lookupType === 'conversation_key';
+      if (parentHint) {
+        if (!baseExists) return null;
+        const parent = this.findSession(parentHint, base.keyId);
+        return {
+          ...base,
+          parentSessionId: parentHint,
+          rootSessionId: parent?.rootSessionId ?? parentHint,
+          ...(agentId ? { agentId } : {}),
+          ...(parent?.agentId ?? parentAgentId ? { parentAgentId: parent?.agentId ?? parentAgentId } : {}),
+          agentRole: 'subagent',
+        };
+      }
+      if (declaredSubagent) {
+        return baseExists
+          ? { ...base, agentRole: 'subagent', ...(agentId ? { agentId } : {}) }
+          : null;
       }
       // A helper may still ATTACH to a branch that already exists: the
       // derivation is deterministic, so a lookup never invents an id.
-      if (parentHint || !agentId) return null;
+      if (!agentId) return null;
       const derived = SessionManager.subagentSessionId(base.sessionId, agentId, base.keyId);
       const existing = this.findSession(derived, base.keyId);
       return existing
         ? this.resultFromScoped(SessionManager.scopedSessionKey(existing.keyId, existing.id), 'agent_scope')
         : null;
     }
-    if (!agentId && !parentHint) {
-      // The client named the child session itself and sent only its class.
+    if (declaredSubagent && !parentHint) {
+      // The client already owns a distinct child session and declared its
+      // subagent role, but no known parent session exists in this gateway
+      // (e.g. parent relayed upstream). Mark it as a subagent directly — never
+      // treat the child's own id as a parent placeholder and derive a second id.
       return {
         ...base,
         rootSessionId: base.rootSessionId ?? base.sessionId,
+        ...(agentId ? { agentId } : {}),
         agentRole: 'subagent',
       };
     }
@@ -1162,10 +1199,17 @@ export class SessionManager {
     return undefined;
   }
 
-  /** Branch class declared without a creator id (dsh subagents). */
+  /** Client-minted ref of a spawning parent conversation (`router_options.parent_client_ref`). */
+  private static parentClientRefOf(request: CanonicalRequest): ClientConversationRef | null {
+    return SessionManager.normalizeClientRef(request.routerOptions?.parentClientRef);
+  }
+
+  /** Branch class declared without requiring a creator id (dsh header or plugin `router_options.agent_role`). */
   private static declaredSubagentOf(
+    request: CanonicalRequest,
     headers?: Record<string, string | string[] | undefined>
   ): boolean {
+    if (request.routerOptions?.agentRole === 'subagent') return true;
     if (!headers) return false;
     return SessionManager.headerValue(
       headers['x-deepseek-harness-session-type']
@@ -1421,6 +1465,12 @@ export class SessionManager {
    * - Downgrade (T_proposed <= T_session): Blocked. Enforces historical peak tier and reuses pinned model.
    * - New content epoch (`resetRatchet` in monotonic mode): Releases the ceiling and re-pins to the proposed tier.
    */
+  private static normalizeCapList(list?: readonly CapabilityAtom[]): CapabilityAtom[] | undefined {
+    if (!list || list.length === 0) return undefined;
+    const unique = [...new Set(list)].sort();
+    return unique.length > 0 ? unique : undefined;
+  }
+
   public applyRatchet(
     sessionId: string,
     proposedDecision: RoutingDecision,
@@ -1435,6 +1485,7 @@ export class SessionManager {
       agentId?: string;
       parentAgentId?: string;
       agentRole?: SessionAgentRole;
+      requiredCapabilities?: readonly CapabilityAtom[];
     }
   ): {
     finalDecision: RoutingDecision;
@@ -1487,6 +1538,7 @@ export class SessionManager {
     if (!session || session.placeholder) {
       const initialModel = resolveModelForTier(proposedDecision.targetTier);
       const createdAt = session?.createdAt ?? now;
+      const initialCaps = SessionManager.normalizeCapList(opts?.requiredCapabilities);
       session = {
         id: sessionId,
         ...tree,
@@ -1497,6 +1549,7 @@ export class SessionManager {
         lastActiveAt: now,
         requestCount: 1,
         historyTiers: [proposedDecision.targetTier],
+        ...(initialCaps ? { requiredCapabilities: initialCaps } : {}),
       };
       this.recordEpochPrefix(session, opts?.epochRequestDigest);
       this.sessions.set(scopedKey, session);
@@ -1544,18 +1597,30 @@ export class SessionManager {
       };
     }
 
-    // 3. Monotonic Ratchet strategy — release ceiling on new content epoch
+    // 3. Monotonic Ratchet strategy — release ceiling & capability latch on new content epoch
     if (intercept && opts?.resetRatchet === true) {
       const oldTier = session.maxTier;
       const oldModel = session.pinnedModel;
+      const oldCaps = SessionManager.normalizeCapList(session.requiredCapabilities) ?? [];
+      const nextCaps = SessionManager.normalizeCapList(opts?.requiredCapabilities);
+      const capsChanged = oldCaps.join(',') !== (nextCaps ?? []).join(',');
       const freshModel = resolveModelForTier(proposedDecision.targetTier);
       session.maxTier = proposedDecision.targetTier;
       session.pinnedModel = freshModel.id;
       session.pinnedProvider = freshModel.provider;
+      if (nextCaps) session.requiredCapabilities = nextCaps;
+      else delete session.requiredCapabilities;
       session.requestCount++;
       session.lastActiveAt = now;
       session.historyTiers.push(session.maxTier);
       this.recordEpochPrefix(session, opts.epochRequestDigest);
+
+      const capParams: Record<string, string> = capsChanged
+        ? {
+            fromCapabilities: oldCaps.join(','),
+            toCapabilities: (nextCaps ?? []).join(','),
+          }
+        : {};
 
       if (proposedRank > currentMaxRank) {
         return {
@@ -1563,14 +1628,14 @@ export class SessionManager {
             ...proposedDecision,
             reason: `[Session Escalated: ${oldTier} -> ${session.maxTier}] ${proposedDecision.reason}`,
             reasonCode: 'session.escalated',
-            reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: session.maxTier },
+            reasonParams: { ...(proposedDecision.reasonParams ?? {}), from: oldTier, to: session.maxTier, ...capParams },
           },
           session,
           ratchetApplied: true,
           ratchetReset: false,
         };
       }
-      if (proposedRank < currentMaxRank || freshModel.id !== oldModel) {
+      if (proposedRank < currentMaxRank || freshModel.id !== oldModel || capsChanged) {
         return {
           finalDecision: {
             ...proposedDecision,
@@ -1581,6 +1646,7 @@ export class SessionManager {
               from: oldTier,
               to: session.maxTier,
               ...(freshModel.id !== oldModel ? { fromModel: oldModel, toModel: freshModel.id } : {}),
+              ...capParams,
             },
           },
           session,
@@ -1921,11 +1987,97 @@ export class SessionManager {
    * pinned model is evicted (Session-Pin Eviction: circuit-breaker outage or
    * config removal — see the orchestrator 4B seam).
    */
-  public repinModel(sessionId: string, newModel: TierModelConfig, keyId?: string): boolean {
+  public repinModel(
+    sessionId: string,
+    newModel: TierModelConfig,
+    keyId?: string,
+    requiredCapabilities?: readonly CapabilityAtom[],
+  ): boolean {
     const session = this.getSession(sessionId, keyId);
     if (!session) return false;
     session.pinnedModel = newModel.id;
     session.pinnedProvider = newModel.provider;
+    if (requiredCapabilities !== undefined) {
+      const next = SessionManager.normalizeCapList(requiredCapabilities);
+      const prevKey = (session.requiredCapabilities ?? []).join(',');
+      const nextKey = (next ?? []).join(',');
+      if (next) session.requiredCapabilities = next;
+      else delete session.requiredCapabilities;
+      if (prevKey !== nextKey) this.markDirty();
+    }
+    return true;
+  }
+
+  /**
+   * Replace (or clear) the session's current-epoch capability latch after a
+   * turn is actually served (used on epoch resets and degraded-media cleanup).
+   */
+  public setSessionCapabilities(
+    sessionId: string,
+    capabilities: readonly CapabilityAtom[] | undefined,
+    keyId?: string,
+  ): boolean {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return false;
+    const next = SessionManager.normalizeCapList(capabilities);
+    const prevKey = (session.requiredCapabilities ?? []).join(',');
+    const nextKey = (next ?? []).join(',');
+    if (prevKey === nextKey) return true;
+    if (next) session.requiredCapabilities = next;
+    else delete session.requiredCapabilities;
+    this.markDirty();
+    return true;
+  }
+
+  /**
+   * Union newly served capabilities into the session's current-epoch latch
+   * (called only after a turn is approved/executed, never on a rejected 400).
+   */
+  public updateSessionCapabilities(
+    sessionId: string,
+    capabilities: readonly CapabilityAtom[],
+    keyId?: string,
+  ): boolean {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return false;
+    const prevKey = (session.requiredCapabilities ?? []).join(',');
+    const merged = SessionManager.normalizeCapList([
+      ...(session.requiredCapabilities ?? []),
+      ...capabilities,
+    ]);
+    const nextKey = (merged ?? []).join(',');
+    if (merged) session.requiredCapabilities = merged;
+    if (prevKey !== nextKey) this.markDirty();
+    return true;
+  }
+
+  /**
+   * Migrate a pinned session after capability incompatibility is resolved
+   * (auto mode, `@ocr-switch` approval, or unattended agent continuation).
+   * Raises `maxTier` only when the replacement lives in a higher tier.
+   */
+  public migrateSessionForCapability(
+    sessionId: string,
+    newModel: TierModelConfig,
+    newTier: TierLevel | undefined,
+    requiredCapabilities: readonly CapabilityAtom[],
+    keyId?: string,
+  ): boolean {
+    const session = this.getSession(sessionId, keyId);
+    if (!session) return false;
+    session.pinnedModel = newModel.id;
+    session.pinnedProvider = newModel.provider;
+    if (newTier && (TIER_RANK[newTier] ?? 0) > (TIER_RANK[session.maxTier] ?? 0)) {
+      session.maxTier = newTier;
+    }
+    const prevKey = (session.requiredCapabilities ?? []).join(',');
+    const next = SessionManager.normalizeCapList([
+      ...(session.requiredCapabilities ?? []),
+      ...requiredCapabilities,
+    ]);
+    const nextKey = (next ?? []).join(',');
+    if (next) session.requiredCapabilities = next;
+    if (prevKey !== nextKey) this.markDirty();
     return true;
   }
 

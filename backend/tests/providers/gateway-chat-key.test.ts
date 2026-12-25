@@ -54,10 +54,12 @@ function harness(keys: ApiKeyConfig[]) {
   setRateLimiterForTests(limiter);
 
   let dispatched = 0;
+  let dispatchHeaders: Record<string, string | string[] | undefined> | undefined;
   const orchestrator = {
     getRegistry: registry,
-    process: async () => {
+    process: async (_request: unknown, context: { headers?: Record<string, string | string[] | undefined> }) => {
       dispatched++;
+      dispatchHeaders = context?.headers;
       throw new Error('sentinel: dispatch reached');
     },
   } as unknown as PipelineOrchestrator;
@@ -71,7 +73,14 @@ function harness(keys: ApiKeyConfig[]) {
     onEnd: () => {},
   };
   const service = buildGatewayChatServices(orchestrator, (id) => keys.find((k) => k.id === id));
-  return { service, sink, events, dispatched: () => dispatched, limiter };
+  return {
+    service,
+    sink,
+    events,
+    dispatched: () => dispatched,
+    headers: () => dispatchHeaders,
+    limiter,
+  };
 }
 
 const body = (model: string) => ({
@@ -127,5 +136,36 @@ describe('gateway chat key binding', () => {
     const h = harness([key]);
     await h.service.run(body('allowed/model'), h.sink, undefined, { keyId: KEY_ID });
     expect(h.dispatched()).toBe(1);
+  });
+
+  it('forwards only the display-only client fingerprint into the dispatch transport', async () => {
+    const key = apiKey();
+    const h = harness([key]);
+    await h.service.run(body('allowed/model'), h.sink, undefined, {
+      keyId: KEY_ID,
+      clientHeaders: {
+        userAgent: 'Cursor/1.7.0 (Windows NT 10.0; x64)',
+        clientHint: 'Cursor',
+      },
+    });
+    expect(h.dispatched()).toBe(1);
+    expect(h.headers()).toEqual({
+      'user-agent': 'Cursor/1.7.0 (Windows NT 10.0; x64)',
+      'x-ocr-client': 'Cursor',
+    });
+  });
+
+  it('sanitizes client fingerprint headers and omits them when absent', async () => {
+    const key = apiKey();
+    const h = harness([key]);
+    await h.service.run(body('allowed/model'), h.sink, undefined, {
+      keyId: KEY_ID,
+      clientHeaders: { userAgent: '  Cursor/1.7.0\r\nX-Evil: 1  ', clientHint: '   ' },
+    });
+    expect(h.headers()).toEqual({ 'user-agent': 'Cursor/1.7.0 X-Evil: 1' });
+
+    const empty = harness([key]);
+    await empty.service.run(body('allowed/model'), empty.sink, undefined, { keyId: KEY_ID });
+    expect(empty.headers()).toEqual({});
   });
 });

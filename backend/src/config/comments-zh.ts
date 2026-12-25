@@ -36,6 +36,8 @@ export const YAML_FIELD_COMMENTS_ZH: Record<string, string> = {
   'routing.mode': '路由模式：smart=plus 默认兜底梯队 + judge 采纳（默认）/ cost=lite 梯队内按价格选最便宜，失败升档上限 plus / quality=始终 pro',
   'routing.costEscalation': 'cost 模式的失败升档策略：to_fallback_tier（默认）= lite 失败后允许升档、上限 plus（绝不升到 pro/ultra，绝不预先升档）/ never = 硬钉 lite',
   'routing.effortFallback': '服务模型未声明请求的思考档位时如何取档：down（默认）取不高于请求的最高已声明档，请求即上限；up 取高于请求的最近已声明档，只有上方无档时才回落到下方最高档；nearest 取绝对距离最近的档，平局取低档。显式 `none` 永不被抬高（ADR-0011）',
+  'routing.capabilityPinSwitch': '对话中途出现新能力需求且当前绑定模型不支持（同时池内存在可用匹配模型）时的策略：confirm（默认）= 返回 400 提示携带 @ocr-switch 重发以迁移会话绑定并保护提示缓存 / auto = 直接自动重绑（无人值守的 Agent 续轮始终自动迁移）（ADR-0064）',
+  'routing.capabilityMediaFallback': '当允许池内完全没有支持某媒体能力（image / audio / video / pdf / 输出 audio|image）的模型时的兜底策略：placeholder（默认）= 仅在上行副本将不支持的媒体替换为诚实占位符并标注 X-OCR-Degraded-Media / history_only = 仅降级历史轮次旧媒体，当前轮次主媒体返回 400 / refuse = 始终返回 400。非媒体硬能力（tool_call、structured_output）永不降级（ADR-0064）',
   'routing.auto': 'Auto 策略：没有 judge 采纳的 auto 轮次一律服务 plus 默认兜底梯队（ADR-0001 §1）',
   'routing.auto.allowedTiers': 'judge 采纳可考虑的梯队；缺省为全部四个。在此排除的梯队永不被 judge 答案采纳（plus 默认兜底仍然生效）',
   fallback: '失败兜底：重试耗尽后按梯队升级重试',

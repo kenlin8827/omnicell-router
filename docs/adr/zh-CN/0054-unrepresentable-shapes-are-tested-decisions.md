@@ -106,6 +106,23 @@ tool-RESULT 形状早已给出的同一个 `tool_call_id` 拒绝。之所以不�
 都关掉它的投影点。由 `backend/tests/ir/ir-conformance.test.ts`
 （「derives an absent tool-call item id from the correlation id instead of crashing」）钉住。
 
+**§4 修订案 — 对象型请求 wire 上的历史非对象 `tool_call` 参数确定性包装（2026-12-25）。**
+历史回放中可能合法地带有非 JSON 对象的 `tool_call.arguments`：例如 `degradePortableChatTools`
+降级移除 `custom` 工具定义后历史里仍保留的 Responses `custom_tool_call`（如 Codex `apply_patch`
+自由文本 diff）、上一轮模型输出截断/畸形或非对象 JSON 并附带报错 `tool_result` 的记录、或非严格客户端
+在 `tool_use.input` 中传入的已序列化字符串。能力闸门对此全部准入，而 Anthropic 与 Gemini 请求编码器
+却抛 `tool_arguments`（「Anthropic tool_use input requires a JSON object string」），构成典型的 §4
+准入/编码器分裂并导致会话切模型后永久 400 死锁。现由共享模块 `ir/adapters/tool-arguments.ts` 统一收敛：
+入站读取器规范化为字符串且不再对字符串双重编码；出站请求侧 `toolCallArgumentsForRequestObject` 对
+Responses `custom_tool_call` 自由文本无条件包装为 `{ input: raw }`，对普通 `function_call` 的合法
+JSON 对象字节原样透传（并无损解包双重编码的 JSON 对象与空/`null` 负载），对剩余非对象历史参数确定性包装为
+`{ raw }`，保证 prompt 字节零丢失且前缀缓存字节稳定。
+canonical IR 不变，字符串型 wire（`openai-chat`、`openai-responses`）字节不变；响应平面编码器
+（`canonicalToAnthropicResponse`、`canonicalToGoogleResponseObject`、`GoogleGeminiEventEncoder`）继续对
+畸形新工具调用保持严格的 `tool_arguments` 拒绝。由 `custom-tool-call-history` 与
+`non-object-tool-call-arguments` 普查用例（四条线均为 `null`）、`tests/ir/model-switch-hardening.test.ts`
+与 `tests/ir/ir-conformance.test.ts` 钉住。
+
 ## §5 为什么这不是 golden 字节快照
 
 `ir-golden-fixtures.test.ts` 钉的是**字节**（一小份消毒语料），让渲染变化可见。本普查钉的是

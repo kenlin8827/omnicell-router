@@ -27,9 +27,24 @@ const PROTOCOL_ISSUER: Readonly<Record<string, SignatureIssuer>> = {
   'google-gemini': 'google',
 };
 
+const FILE_ISSUER: Readonly<Record<string, SignatureIssuer>> = {
+  'openai-chat': 'openai',
+  'openai-responses': 'openai',
+  'anthropic-messages': 'anthropic',
+  'google-gemini': 'google',
+};
+
 /** The issuer a carrier mints its own opaque fields for; undefined = it mints none. */
 function signatureIssuerOf(protocol: ProtocolId): SignatureIssuer | undefined {
   return PROTOCOL_ISSUER[protocol];
+}
+
+/**
+ * The Files API issuer namespace for a protocol. OpenAI Chat and Responses share
+ * the `'openai'` Files API; Anthropic and Google own separate namespaces.
+ */
+export function fileIssuerOf(protocol: ProtocolId): SignatureIssuer | undefined {
+  return FILE_ISSUER[protocol];
 }
 
 /** The opaque-signature surface shared by `ReasoningItem` and `ToolCallItem`. */
@@ -86,11 +101,24 @@ export function stripContentPartSignatures(content: readonly ContentPart[]): Con
   let stripped = 0;
   let changed = false;
   const out = content.map((part) => {
-    if (!('signature' in part) || part.signature === undefined) return part;
-    changed = true;
-    stripped++;
-    const { signature: _signature, ...rest } = part;
-    return rest as ContentPart;
+    let next: ContentPart = part;
+    let partChanged = false;
+    if (part.type === 'file' && part.source.kind === 'content') {
+      const nested = stripContentPartSignatures(part.source.parts);
+      if (nested.stripped > 0) {
+        stripped += nested.stripped;
+        partChanged = true;
+        next = { ...next, source: { kind: 'content', parts: nested.content } } as ContentPart;
+      }
+    }
+    if ('signature' in next && next.signature !== undefined) {
+      partChanged = true;
+      stripped++;
+      const { signature: _signature, ...rest } = next;
+      next = rest as ContentPart;
+    }
+    if (partChanged) changed = true;
+    return next;
   });
   return { content: changed ? out : (content as ContentPart[]), stripped };
 }

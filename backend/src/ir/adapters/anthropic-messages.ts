@@ -4,10 +4,16 @@ import type { ModelRegistration } from '../../config/types.js';
 import { EFFORT_LADDER, type ReasoningEffort } from '../../types/router.js';
 import { fitAnthropicMaxTokens } from '../generation-limit.js';
 import { IrUnsupportedError } from '../errors.js';
-import { DATA_URL_RE } from '../media.js';
+import type { ModelCapabilityHints } from '../capabilities.js';
+import { baseMimeType, isTextLikeMime, parseBase64DataUrl } from '../media.js';
 import { foreignSignatureMessage, hasForeignSignature } from '../signature-issuer.js';
 import { openCodeBalanceCost } from './opencode-cost.js';
 import { upstreamToolCallId, projectCarrierCallId } from '../tool-identity.js';
+import {
+  normalizeToolArgumentsToString,
+  toolCallArgumentsForRequestObject,
+  toolCallArgumentsForResponseObject,
+} from './tool-arguments.js';
 import { CLEAR_AT_NEXT_USER_MESSAGE, planSystemPlacement, systemItemCache, systemPlacementFor } from '../system-placement.js';
 import type {
   CacheBreakpoint,
@@ -47,18 +53,6 @@ function cacheToWire(cache: CacheBreakpoint | undefined): Wire | undefined {
   return undefined;
 }
 
-function parseObject(raw: unknown): Record<string, any> {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
-  if (typeof raw !== 'string' || !raw.trim()) return {};
-  try {
-    const value = JSON.parse(raw);
-    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
-  } catch {
-    // The explicit error below is the tool-call contract, not a fallback shape.
-  }
-  return fail('tool_arguments', 'Anthropic tool_use input requires a JSON object string.');
-}
-
 function sourceFromWire(raw: unknown): ContentPart | undefined {
   const source = record(raw);
   if (source.type === 'base64' && typeof source.data === 'string' && typeof source.media_type === 'string') {
@@ -68,16 +62,16 @@ function sourceFromWire(raw: unknown): ContentPart | undefined {
     };
   }
   if (source.type === 'url' && typeof source.url === 'string') {
-    const inline = DATA_URL_RE.exec(source.url);
+    const inline = parseBase64DataUrl(source.url);
     return {
       type: 'image',
       source: inline
-        ? { kind: 'base64', mediaType: inline[1]!, data: inline[2]! }
+        ? { kind: 'base64', mediaType: inline.mediaType, data: inline.data }
         : { kind: 'url', url: source.url },
     };
   }
   if (source.type === 'file' && typeof source.file_id === 'string') {
-    return { type: 'image', source: { kind: 'file', fileId: source.file_id } };
+    return { type: 'image', source: { kind: 'file', fileId: source.file_id, issuer: 'anthropic' } };
   }
   return undefined;
 }
@@ -102,7 +96,9 @@ function partFromWire(raw: unknown): ContentPart {
     const source = record(block.source);
     const common = {
       ...(typeof block.title === 'string' ? { filename: block.title } : {}),
+      ...(typeof block.context === 'string' ? { context: block.context } : {}),
       ...(cache ? { cache } : {}),
+      ...(block.citations !== undefined ? { vendor: { [PROTOCOL]: { citations: block.citations } } } : {}),
     };
     if (source.type === 'base64' && typeof source.data === 'string') {
       return {
@@ -116,17 +112,17 @@ function partFromWire(raw: unknown): ContentPart {
       };
     }
     if (source.type === 'url' && typeof source.url === 'string') {
-      const inline = DATA_URL_RE.exec(source.url);
+      const inline = parseBase64DataUrl(source.url);
       return {
         type: 'file',
         source: inline
-          ? { kind: 'base64', mediaType: inline[1]!, data: inline[2]! }
+          ? { kind: 'base64', mediaType: inline.mediaType, data: inline.data }
           : { kind: 'url', url: source.url },
         ...common,
       };
     }
     if (source.type === 'file' && typeof source.file_id === 'string') {
-      return { type: 'file', source: { kind: 'file', fileId: source.file_id }, ...common };
+      return { type: 'file', source: { kind: 'file', fileId: source.file_id, issuer: 'anthropic' }, ...common };
     }
     if (source.type === 'text' && typeof source.data === 'string') {
       return {
@@ -135,6 +131,16 @@ function partFromWire(raw: unknown): ContentPart {
           kind: 'base64',
           mediaType: typeof source.media_type === 'string' ? source.media_type : 'text/plain',
           data: Buffer.from(source.data, 'utf8').toString('base64'),
+        },
+        ...common,
+      };
+    }
+    if (source.type === 'content' && Array.isArray(source.content)) {
+      return {
+        type: 'file',
+        source: {
+          kind: 'content',
+          parts: source.content.map(partFromWire),
         },
         ...common,
       };
@@ -166,7 +172,7 @@ function partToWire(part: ContentPart): Wire {
   }
   if (part.type === 'image') {
     const source = part.source.kind === 'base64'
-      ? { type: 'base64', media_type: part.source.mediaType, data: part.source.data }
+      ? { type: 'base64', media_type: baseMimeType(part.source.mediaType), data: part.source.data }
       : part.source.kind === 'url'
         ? { type: 'url', url: part.source.url }
         : { type: 'file', file_id: part.source.fileId };
@@ -174,13 +180,31 @@ function partToWire(part: ContentPart): Wire {
   }
   if (part.type === 'file') {
     const source = part.source.kind === 'base64'
-      ? { type: 'base64', media_type: part.source.mediaType, data: part.source.data }
+      ? (() => {
+        const mime = baseMimeType(part.source.mediaType);
+        // Anthropic document blocks only accept `application/pdf` under source.type "base64";
+        // UTF-8 text-like documents (plain text, markdown, csv, json, etc.) must be rendered
+        // as source.type "text" so cross-protocol text files never trigger upstream 400.
+        if (isTextLikeMime(mime)) {
+          return {
+            type: 'text',
+            media_type: 'text/plain',
+            data: Buffer.from(part.source.data, 'base64').toString('utf8'),
+          };
+        }
+        return { type: 'base64', media_type: mime, data: part.source.data };
+      })()
       : part.source.kind === 'url'
         ? { type: 'url', url: part.source.url }
-        : { type: 'file', file_id: part.source.fileId };
+        : part.source.kind === 'content'
+          ? { type: 'content', content: part.source.parts.map(partToWire) }
+          : { type: 'file', file_id: part.source.fileId };
+    const citations = part.vendor?.[PROTOCOL]?.citations;
     return {
       type: 'document', source,
       ...(part.filename ? { title: part.filename } : {}),
+      ...(part.context !== undefined ? { context: part.context } : {}),
+      ...(citations !== undefined ? { citations } : {}),
       ...(cache ? { cache_control: cache } : {}),
     };
   }
@@ -214,7 +238,7 @@ function itemsFromMessage(
         id: callId,
         callId,
         name: String(block.name ?? ''),
-        arguments: JSON.stringify(block.input ?? {}),
+        arguments: normalizeToolArgumentsToString(block.input),
         ...(cacheOf(block.cache_control) ? { cache: cacheOf(block.cache_control) } : {}),
       });
       continue;
@@ -443,7 +467,7 @@ export function canonicalToAnthropicPayload(
   model: ModelRegistration,
   compatibility?: ModelRegistration['compatibility'],
 ): Wire {
-  assertCanonicalRequestSupported(ir, PROTOCOL);
+  assertCanonicalRequestSupported(ir, PROTOCOL, { model: model as ModelCapabilityHints });
   const messages: Wire[] = [];
   // Only items BEFORE the first user turn belong in the top-level `system` field. An
   // instruction the client sent later is a per-turn instruction and the Messages wire
@@ -493,7 +517,10 @@ export function canonicalToAnthropicPayload(
     }
     if (item.type === 'tool_call') {
       appendMessage(messages, 'assistant', [{
-        type: 'tool_use', id: projectCarrierCallId(item.callId ?? item.id, 64), name: item.name, input: parseObject(item.arguments),
+        type: 'tool_use',
+        id: projectCarrierCallId(item.callId ?? item.id, 64),
+        name: item.name,
+        input: toolCallArgumentsForRequestObject(item),
         ...(cacheToWire(item.cache) ? { cache_control: cacheToWire(item.cache) } : {}),
       }]);
       continue;
@@ -502,7 +529,7 @@ export function canonicalToAnthropicPayload(
       const content = item.content.map((part) => partToWire(part));
       appendMessage(messages, 'user', [{
         type: 'tool_result', tool_use_id: projectCarrierCallId(item.callId, 64),
-        content: content.every((part) => part.type === 'text')
+        content: content.every((part) => part.type === 'text' && part.cache_control === undefined && part.citations === undefined)
           ? content.map((part) => part.text).join('\n')
           : content,
         ...(item.isError ? { is_error: true } : {}),
@@ -829,7 +856,7 @@ export function anthropicResponseToIR(data: unknown): CanonicalResponse {
       const callId = upstreamToolCallId(block.id);
       output.push({
         type: 'tool_call', id: callId, callId,
-        name: String(block.name ?? ''), arguments: JSON.stringify(block.input ?? {}),
+        name: String(block.name ?? ''), arguments: normalizeToolArgumentsToString(block.input),
       });
     } else if (block.type === 'thinking' || block.type === 'redacted_thinking') {
       output.push({
@@ -896,19 +923,6 @@ function usageToAnthropic(usage: Usage, opening = false): Wire {
   };
 }
 
-function toolArgumentsToWire(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw || '{}');
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      fail('tool_arguments', 'Anthropic tool_use input must be a JSON object.');
-    }
-    return parsed as Record<string, unknown>;
-  } catch (err) {
-    if (err instanceof IrUnsupportedError) throw err;
-    fail('tool_arguments', 'Cannot emit malformed tool-call arguments as an Anthropic tool_use block.');
-  }
-}
-
 /** Canonical IR → Anthropic Messages JSON, without a Chat response projection. */
 export function canonicalToAnthropicResponse(response: CanonicalResponse, model: string): Wire {
   assertCanonicalResponseSupported(response, PROTOCOL);
@@ -923,7 +937,7 @@ export function canonicalToAnthropicResponse(response: CanonicalResponse, model:
         type: 'tool_use',
         id: projectCarrierCallId(item.callId ?? item.id, 64),
         name: item.name,
-        input: toolArgumentsToWire(item.arguments),
+        input: toolCallArgumentsForResponseObject(item.arguments, PROTOCOL),
       });
     } else if (item.type === 'compaction') {
       // ADR-0050 §7: first-class compaction is a compile-time obligation — this

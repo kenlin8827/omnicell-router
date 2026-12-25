@@ -185,6 +185,33 @@ slot-scoped gate while a plain-message `file_part` still refuses) and
 Anthropic-protocol ingress routed to a Chat member serves with `[image omitted]`
 / `[file omitted]` on the upstream body and the trace records the count).
 
+**§4 amendment — historical non-object tool-call arguments wrap deterministically
+on object-typed request wires (2026-12-25).** A replayed history can legitimately
+carry a `tool_call.arguments` string that is not a JSON object — a Responses
+`custom_tool_call` (such as Codex `apply_patch` freeform diff text) after
+`degradePortableChatTools` dropped the `custom` tool definition, a prior turn's
+truncated/malformed or non-object JSON call kept beside its error `tool_result`,
+or a non-strict client that sent a serialized string inside `tool_use.input`. The
+capability gate admitted all of these while the Anthropic and Gemini request
+encoders threw `tool_arguments` ("Anthropic tool_use input requires a JSON object
+string"), creating a live §4 gate/encoder divergence that permanently deadlocked
+the session on model switch. One shared adapter module
+(`ir/adapters/tool-arguments.ts`) closes the gap: inbound readers normalize tool
+arguments to strings without double-encoding pre-serialized strings,
+`toolCallArgumentsForRequestObject` unconditionally wraps Responses
+`custom_tool_call` freeform input as `{ input: raw }`, passes ordinary
+`function_call` JSON objects through byte-identically (unwrapping
+double-encoded JSON objects and empty/`null` payloads losslessly), and
+deterministically wraps remaining non-object historical payloads as `{ raw }` so
+zero prompt bytes are lost and prefix cache bytes remain stable. Canonical IR is
+untouched, string-typed wires (`openai-chat`, `openai-responses`) remain
+byte-identical, and response-direction encoders (`canonicalToAnthropicResponse`,
+`canonicalToGoogleResponseObject`, `GoogleGeminiEventEncoder`) keep strict
+`tool_arguments` refusal for malformed fresh tool calls. Pinned by the
+`custom-tool-call-history` and `non-object-tool-call-arguments` census cases (all
+four wires `null`), `tests/ir/model-switch-hardening.test.ts`, and
+`tests/ir/ir-conformance.test.ts`.
+
 ## §5 Why this is not a golden-byte snapshot
 
 `ir-golden-fixtures.test.ts` pins BYTES for a small sanitized corpus, so a render

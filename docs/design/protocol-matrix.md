@@ -27,12 +27,12 @@ The common fixtures contain semantics every target can express: instructions, or
 | --- | --- | --- | --- | --- |
 | Native upstream SSE | Yes | Yes | Yes | Yes |
 | Buffered JSON / stream-request JSON fallback | Yes | Yes | Yes | Yes |
-| Content parts | text, image, refusal | text, image, file, refusal | text, image, file | text, image, file, audio |
+| Content parts | text, image, refusal (model-gated `file`, `input_audio`, `audio` output; `VideoPart`/foreign `file_id` skipped) | text, image, file, refusal (model-gated `input_audio`; cross-protocol `image_generation_call`) | text, image, file (`document.context`, `citations`, `source.type: "content"` expanded cross-protocol) | text, image, file, audio, video (inbound + output `inlineData`/`fileData`; `functionResponse.parts` gated by `multimodalToolResult`) |
 | Tool definitions | function only (portable) | function, custom, builtin | function | function |
 | Structured output | JSON object/schema | JSON object/schema | JSON schema mapping | JSON object/schema |
 | Reasoning controls | effort mapping | effort, budget, summary, signatures | budget, signatures | budget, thought signatures |
 | Tool-result error status | in-band text prefix (`[tool error] `) | in-band text prefix (`[tool error] `) | `is_error` field | `error` key in `functionResponse` |
-| Tool-result content parts | text-only slot: non-text parts degrade in band to `[<kind> omitted]` | native (`input_text` / `input_image` / `input_file`) | native (content blocks) | text-only slot: non-text parts degrade in band to `[<kind> omitted]` |
+| Tool-result content parts | text-only slot: non-text parts degrade in band to `[<kind> omitted]` (lossless-first dial prefers native wire on same model) | native (`input_text` / `input_image` / `input_file`) | native (content blocks) | text-only on legacy models; native `functionResponse.parts` when `compatibility.multimodalToolResult` is true (auto-inferred for `gemini-3*`) |
 | Multiple candidates | Yes | No | No | Yes |
 | Response annotations | No | Yes | Yes | opaque carrier extension only |
 | Request cache controls | key plus carrier-owned breakpoints; generic upstream strips foreign markers | key, retention, options, part/item breakpoint | system/part/tool/item `cache_control`; per-marker `ttl`; request-level retention refused | none advertised |

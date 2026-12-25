@@ -441,6 +441,12 @@ export interface ExecutionResult {
    * `failoverPath` because nothing was dialed on them (ADR-0033 amendment).
    */
   structuralSkips?: StructuralSkip[];
+  /**
+   * Non-text media parts replaced with honest placeholders when no capable
+   * model existed in allowed pools (ADR-0064). Rides `X-OCR-Degraded-Media`.
+   */
+  degradedMediaParts?: number;
+  degradedMediaKinds?: string[];
   inplaceRetries?: number;
   breakerState?: string;
   /**

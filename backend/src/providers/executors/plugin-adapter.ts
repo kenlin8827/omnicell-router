@@ -67,6 +67,7 @@ export function createPluginProvider(
         irToChatRequest(toPluginChatRequest(request), model.upstreamModel, {
           carrierExtensions: false,
           compatibility: compatibility(model),
+          model,
         }),
         model,
         upstreamEventContext,
@@ -89,6 +90,7 @@ export function createPluginProvider(
         irToChatRequest(toPluginChatRequest(request), model.upstreamModel, {
           carrierExtensions: false,
           compatibility: compatibility(model),
+          model,
         }),
         model,
         upstreamEventContext,

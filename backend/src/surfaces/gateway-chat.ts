@@ -2,7 +2,14 @@ import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { dispatchSurface } from './dispatch.js';
 import { chatSurface } from './chat.js';
 import type { ModelAccessGate, TransportContext } from './types.js';
-import type { GatewayCatalog, GatewayChatSink, GatewayModelResolution } from '../plugins/types.js';
+import type {
+  GatewayCatalog,
+  GatewayChatOptions,
+  GatewayChatSink,
+  GatewayClientFingerprint,
+  GatewayModelResolution,
+} from '../plugins/types.js';
+import { CLIENT_HINT_HEADER } from '../utils/client-families.js';
 import { resolveModel } from '../providers/model-resolution.js';
 import { GatewayCatalogProjection } from './gateway-catalog.js';
 import { loadConfig } from '../config/index.js';
@@ -37,9 +44,36 @@ import { recordRateLimitEvent } from '../ratelimit/event-log.js';
  * pipeline records the turn with key attribution but no synthetic HTTP exchange.
  */
 
-export interface GatewayChatRunOptions {
+export interface GatewayChatRunOptions extends GatewayChatOptions {
   /** Console-picked `apiKeys[].id` the OCR-routed turn is charged to. */
   keyId?: string;
+}
+
+/** Max characters kept from one display-only client fingerprint field. */
+const MAX_CLIENT_FINGERPRINT_CHARS = 512;
+
+function fingerprintHeaderValue(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > MAX_CLIENT_FINGERPRINT_CHARS
+    ? cleaned.slice(0, MAX_CLIENT_FINGERPRINT_CHARS)
+    : cleaned;
+}
+
+/**
+ * Turn the plugin-supplied fingerprint into the ONLY headers the synthetic
+ * gateway transport carries. Both are display-only inputs to trace/session
+ * classification (ADR-0002), never identities; nothing else from the inbound
+ * request is forwarded.
+ */
+function clientFingerprintHeaders(fp: GatewayClientFingerprint | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const userAgent = fingerprintHeaderValue(fp?.userAgent);
+  if (userAgent) headers['user-agent'] = userAgent;
+  const clientHint = fingerprintHeaderValue(fp?.clientHint);
+  if (clientHint) headers[CLIENT_HINT_HEADER] = clientHint;
+  return headers;
 }
 
 export interface GatewayChatServices {
@@ -268,7 +302,7 @@ export function buildGatewayChatServices(
       const t: TransportContext = {
         method: 'POST',
         url: '/gateway-chat',
-        headers: {},
+        headers: clientFingerprintHeaders(opts?.clientHeaders),
         clientIp: undefined,
         access,
         captureProcessContext: () => (key ? { clientKey: { id: key.id, name: key.name } } : {}),
