@@ -105,3 +105,9 @@ frontend/.vite/
 /shots/
 /.bun-cache/
 /.github/extensions/
+
+# Assistant working artifacts: chat image drops and pre-edit config backups.
+# The backups hold LIVE SECRETS in plaintext (a config yaml with an api key),
+# so they must never reach the repository.
+/.qwenwork-backup/
+/.qoder-input-images/
