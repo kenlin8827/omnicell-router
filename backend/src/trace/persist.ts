@@ -533,12 +533,16 @@ export async function openFinOpsStore(dir: string): Promise<FinOpsStore | null> 
  * One hourly rollup delta/row keyed by `(hourTs, apiKeyId, model, provider,
  * tier, effort, wire, clientId, egress)`. All dimension ids are non-null
  * normalized strings (`''` for anonymous API key, `'unknown'` for absent
- * dimensions), matching `TraceTracker`'s live grouping vocabulary.
+ * dimensions), matching `TraceTracker`'s live grouping vocabulary — except
+ * `model`, which stores the raw registered id (`provider/model`) and is
+ * normalized to the provider-less model-axis id at READ time, so no stored
+ * rollup row needs rewriting.
  */
 export interface UsageRollupRow {
   hourTs: number;
   apiKeyId: string;
   apiKeyName: string;
+  /** Raw registered model id (`provider/model` or a bare hand-configured id). */
   model: string;
   provider: string;
   tier: string;

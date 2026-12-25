@@ -189,8 +189,10 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
   const GAP = 4;
   const numCols = Math.max(1, columns.length);
   // Compute exact cell size to align the right edge flush with the legend & switcher.
+  // Floor to 0.1px: rounding up can push svgW a fraction past containerW and raise
+  // a horizontal scrollbar over the calendar for a sub-pixel overflow.
   const fitCell = (containerW - LABEL_W - (numCols - 1) * GAP) / numCols;
-  const CELL = Math.max(11, Math.min(22, Math.round(fitCell * 10) / 10));
+  const CELL = Math.max(11, Math.min(22, Math.floor(fitCell * 10) / 10));
   const STEP = CELL + GAP;
   const svgW = LABEL_W + numCols * STEP - GAP;
   const svgH = HEADER_H + 7 * STEP - GAP;
@@ -363,21 +365,21 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
           </div>
 
           {/* Summary KPI strip sits naturally below the heatmap — no stretched gap */}
-          <div className="usage-heatmap-summary">
-            <div className="usage-heatmap-stat">
-              <div className="usage-heatmap-stat-val" title={(heatmap?.totalTokens ?? 0).toLocaleString()}>
+          <div className="usage-pane-footer">
+            <div className="usage-pane-stat">
+              <div className="usage-pane-stat-val" title={(heatmap?.totalTokens ?? 0).toLocaleString()}>
                 {formatCompactTokens(heatmap?.totalTokens ?? 0)}
               </div>
-              <div className="usage-heatmap-stat-label">{t('usage.heatmapTotalTokens')}</div>
+              <div className="usage-pane-stat-label">{t('usage.heatmapTotalTokens')}</div>
               {heatmap && heatmap.totalRequests > 0 && (
-                <div className="usage-heatmap-stat-sub">
+                <div className="usage-pane-stat-sub">
                   {t('usage.heatmapTotalRequestsSub', { n: heatmap.totalRequests.toLocaleString() })}
                 </div>
               )}
             </div>
-            <div className="usage-heatmap-stat">
+            <div className="usage-pane-stat">
               <div
-                className="usage-heatmap-stat-val"
+                className="usage-pane-stat-val"
                 title={
                   heatmap?.dailyPeakDate
                     ? `${heatmap.dailyPeakDate}: ${heatmap.dailyPeakTokens.toLocaleString()}`
@@ -386,20 +388,20 @@ export const ActivityHeatmap: React.FC<ActivityHeatmapProps> = ({
               >
                 {formatCompactTokens(heatmap?.dailyPeakTokens ?? 0)}
               </div>
-              <div className="usage-heatmap-stat-label">{t('usage.heatmapDailyPeak')}</div>
+              <div className="usage-pane-stat-label">{t('usage.heatmapDailyPeak')}</div>
               {heatmap?.dailyPeakDate && (
-                <div className="usage-heatmap-stat-sub" style={{ fontFamily: FONT_MONO }}>
+                <div className="usage-pane-stat-sub" style={{ fontFamily: FONT_MONO }}>
                   {heatmap.dailyPeakDate.slice(5)}
                 </div>
               )}
             </div>
-            <div className="usage-heatmap-stat">
-              <div className="usage-heatmap-stat-val">
+            <div className="usage-pane-stat">
+              <div className="usage-pane-stat-val">
                 {(heatmap?.activeDays ?? 0).toLocaleString()}
               </div>
-              <div className="usage-heatmap-stat-label">{t('usage.heatmapActiveDays')}</div>
+              <div className="usage-pane-stat-label">{t('usage.heatmapActiveDays')}</div>
               {avgPerActiveDay > 0 && (
-                <div className="usage-heatmap-stat-sub">
+                <div className="usage-pane-stat-sub">
                   {t('usage.heatmapAvgPerActiveDay', { val: formatCompactTokens(avgPerActiveDay) })}
                 </div>
               )}

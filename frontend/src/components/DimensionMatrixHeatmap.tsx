@@ -331,20 +331,20 @@ export const DimensionMatrixHeatmap: React.FC<DimensionMatrixHeatmapProps> = ({
         <span>{t('usage.heatmapMore')}</span>
       </div>
 
-      <div className="usage-heatmap-summary">
-        <div className="usage-heatmap-stat">
-          <div className="usage-heatmap-stat-val">{series.length.toLocaleString()}</div>
-          <div className="usage-heatmap-stat-label">{t('usage.matrixActiveItems')}</div>
+      <div className="usage-pane-footer">
+        <div className="usage-pane-stat">
+          <div className="usage-pane-stat-val">{series.length.toLocaleString()}</div>
+          <div className="usage-pane-stat-label">{t('usage.matrixActiveItems')}</div>
         </div>
-        <div className="usage-heatmap-stat">
-          <div className="usage-heatmap-stat-val" title={peakCell.toLocaleString()}>
+        <div className="usage-pane-stat">
+          <div className="usage-pane-stat-val" title={peakCell.toLocaleString()}>
             {formatCompactTokens(peakCell)}
           </div>
-          <div className="usage-heatmap-stat-label">{t('usage.matrixPeakSlot')}</div>
+          <div className="usage-pane-stat-label">{t('usage.matrixPeakSlot')}</div>
         </div>
-        <div className="usage-heatmap-stat">
-          <div className="usage-heatmap-stat-val">{activeCells.toLocaleString()}</div>
-          <div className="usage-heatmap-stat-label">{t('usage.matrixHotCells')}</div>
+        <div className="usage-pane-stat">
+          <div className="usage-pane-stat-val">{activeCells.toLocaleString()}</div>
+          <div className="usage-pane-stat-label">{t('usage.matrixHotCells')}</div>
         </div>
       </div>
     </div>

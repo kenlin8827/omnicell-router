@@ -41,8 +41,13 @@ export interface UsageStackedBarChartProps {
   onSelectBucket?: (bucket: UsageBucketRow) => void;
   /** Chart SVG height in px. */
   height?: number;
-  /** Whether to show the model legend strip above the bars. */
+  /** Whether to show the model legend strip. */
   showLegend?: boolean;
+  /**
+   * Where the legend strip renders: `above` the plot (default) or pinned to the
+   * card footer (`footer`) so it aligns with a sibling pane's KPI strip.
+   */
+  legendPlacement?: 'above' | 'footer';
   /** Optional footer note; pass `null` to omit the footer line completely. */
   footerHint?: string | null;
   /** Optional empty-state overlay rendered when every bucket is zero. */
@@ -138,8 +143,10 @@ function formatRangeLabel(startMs: number, bucketMs: number): string {
 
 /**
  * Responsive inline-SVG stacked bar chart for hourly/daily usage.
- * Measures its container width via ResizeObserver so coordinates map 1:1 to
- * CSS pixels — crisp typography, edge-to-edge fill, and zero letterboxing.
+ * Measures its container via ResizeObserver so coordinates map 1:1 to CSS
+ * pixels — crisp typography, edge-to-edge fill, and zero letterboxing. When
+ * the parent flex column gives the canvas wrap extra height (footer-legend
+ * placement), the plot grows to consume it instead of leaving dead space.
  */
 export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
   buckets,
@@ -150,6 +157,7 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
   onSelectBucket,
   height = 220,
   showLegend = true,
+  legendPlacement = 'above',
   footerHint,
   emptyOverlay,
   labelFor,
@@ -159,6 +167,7 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
   const { t } = useI18n();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [containerW, setContainerW] = useState(640);
+  const [containerH, setContainerH] = useState<number | null>(null);
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   // Hysteresis latch for tooltip side so hovering near the flip threshold never
   // ping-pongs left and right as the pointer moves between adjacent bars.
@@ -168,8 +177,11 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
     const el = wrapRef.current;
     if (!el) return;
     const measure = () => {
-      const w = Math.floor(el.getBoundingClientRect().width);
+      const rect = el.getBoundingClientRect();
+      const w = Math.floor(rect.width);
       if (w >= 200) setContainerW(w);
+      const h = Math.floor(rect.height);
+      if (h >= 120) setContainerH(h);
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
@@ -208,7 +220,7 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
 
   // 1:1 CSS-pixel geometry so text stays razor-sharp and fills 100% width.
   const VB_W = containerW;
-  const VB_H = height;
+  const VB_H = containerH ?? height;
   const PAD_L = isEmpty ? 28 : 48;
   const PAD_R = 10;
   const PAD_T = 10;
@@ -272,35 +284,41 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
 
   const tzLabel = formatTzLabel(new Date().getTimezoneOffset());
 
+  const legendStrip = showLegend && legend.length > 0 ? (
+    <div
+      className={`usage-chart-legend${legendPlacement === 'footer' ? ' usage-chart-legend--footer' : ''}`}
+      role="list"
+      aria-label={t('usage.chartLegendAria')}
+    >
+      {legend.map((item) => {
+        const clickable = Boolean(onSelectSeriesItem) && item.id !== OTHER_KEY;
+        const isActive = activeSeriesId !== null && activeSeriesId === item.id;
+        return clickable ? (
+          <button
+            key={item.id || 'anonymous'}
+            type="button"
+            role="listitem"
+            aria-pressed={isActive}
+            className={`usage-chart-legend-item usage-chart-legend-btn${isActive ? ' is-active' : ''}`}
+            title={item.name}
+            onClick={() => onSelectSeriesItem?.(item.id)}
+          >
+            <span className="usage-chart-swatch" style={{ background: item.color }} />
+            <span className="usage-chart-legend-name">{item.name}</span>
+          </button>
+        ) : (
+          <span key={item.id || 'anonymous'} className="usage-chart-legend-item" role="listitem" title={item.name}>
+            <span className="usage-chart-swatch" style={{ background: item.color }} />
+            <span className="usage-chart-legend-name">{item.name}</span>
+          </span>
+        );
+      })}
+    </div>
+  ) : null;
+
   return (
-    <div className="usage-stacked-chart">
-      {showLegend && legend.length > 0 && (
-        <div className="usage-chart-legend" role="list" aria-label={t('usage.chartLegendAria')}>
-          {legend.map((item) => {
-            const clickable = Boolean(onSelectSeriesItem) && item.id !== OTHER_KEY;
-            const isActive = activeSeriesId !== null && activeSeriesId === item.id;
-            return clickable ? (
-              <button
-                key={item.id || 'anonymous'}
-                type="button"
-                role="listitem"
-                aria-pressed={isActive}
-                className={`usage-chart-legend-item usage-chart-legend-btn${isActive ? ' is-active' : ''}`}
-                title={item.name}
-                onClick={() => onSelectSeriesItem?.(item.id)}
-              >
-                <span className="usage-chart-swatch" style={{ background: item.color }} />
-                <span className="usage-chart-legend-name">{item.name}</span>
-              </button>
-            ) : (
-              <span key={item.id || 'anonymous'} className="usage-chart-legend-item" role="listitem" title={item.name}>
-                <span className="usage-chart-swatch" style={{ background: item.color }} />
-                <span className="usage-chart-legend-name">{item.name}</span>
-              </span>
-            );
-          })}
-        </div>
-      )}
+    <div className={`usage-stacked-chart${legendPlacement === 'footer' ? ' usage-stacked-chart--footer-legend' : ''}`}>
+      {legendPlacement === 'above' && legendStrip}
 
       <div
         ref={wrapRef}
@@ -559,6 +577,8 @@ export const UsageStackedBarChart: React.FC<UsageStackedBarChartProps> = ({
           </div>
         )}
       </div>
+
+      {legendPlacement === 'footer' && legendStrip}
 
       {footerHint !== null && (
         <div className="usage-chart-footer">

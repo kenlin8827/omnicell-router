@@ -268,4 +268,207 @@ describe('Usage analytics: stacked series, untilTs bounds, heatmap & durable rol
       await cleanup(dir, opened);
     }
   });
+
+  it('merges the same model across providers on the model axis while keeping provider split and full-id filters', () => {
+    const tracker = new TraceTracker(100);
+    const hourStart = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS;
+
+    tracker.record(
+      mkTrace({
+        sessionId: 's1',
+        timestamp: hourStart + 10_000,
+        execution: { modelUsed: 'opencode/deepseek-v4.1-flash', provider: 'opencode', tierUsed: 'pro', latencyMs: 100, fallbackOccurred: false },
+        finops: { inputTokens: 1000, outputTokens: 200, cachedTokens: 0, costUsd: 0.01 },
+      }),
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 's2',
+        timestamp: hourStart + 20_000,
+        execution: { modelUsed: 'workbuddy-cn/deepseek-v4.1-flash', provider: 'workbuddy-cn', tierUsed: 'pro', latencyMs: 120, fallbackOccurred: false },
+        finops: { inputTokens: 500, outputTokens: 100, cachedTokens: 0, costUsd: 0.005 },
+      }),
+    );
+    // Model key itself contains '/' — only the provider segment is stripped.
+    tracker.record(
+      mkTrace({
+        sessionId: 's3',
+        timestamp: hourStart + 30_000,
+        execution: { modelUsed: 'openrouter/anthropic/claude-sonnet', provider: 'openrouter', tierUsed: 'pro', latencyMs: 80, fallbackOccurred: false },
+        finops: { inputTokens: 300, outputTokens: 50, cachedTokens: 0, costUsd: 0.002 },
+      }),
+    );
+
+    const byModel = tracker.getUsageStats({ groupBy: 'model', seriesBy: 'model', bucketMs: HOUR_MS });
+    assert.deepEqual(
+      byModel.rows.map((r) => r.id).sort(),
+      ['anthropic/claude-sonnet', 'deepseek-v4.1-flash'],
+      'same upstream model merges across providers; namespaced model key keeps its own namespace',
+    );
+    const merged = byModel.rows.find((r) => r.id === 'deepseek-v4.1-flash');
+    assert.ok(merged);
+    assert.equal(merged.name, 'deepseek-v4.1-flash');
+    assert.equal(merged.requests, 2);
+    assert.equal(merged.inputTokens, 1500);
+    assert.equal(byModel.dimensionCounts.model, 2);
+    assert.equal(byModel.dimensionCounts.provider, 3, 'provider axis stays split');
+    assert.deepEqual(
+      byModel.series?.map((s) => s.id).sort(),
+      ['anthropic/claude-sonnet', 'deepseek-v4.1-flash'],
+    );
+    const bucket = byModel.buckets?.find((b) => b.bucketStartMs === hourStart);
+    assert.ok(bucket?.breakdown);
+    assert.deepEqual(
+      bucket!.breakdown!.map((s) => s.id).sort(),
+      ['anthropic/claude-sonnet', 'deepseek-v4.1-flash'],
+    );
+
+    const byProvider = tracker.getUsageStats({ groupBy: 'provider' });
+    assert.equal(byProvider.rows.find((r) => r.id === 'opencode')?.requests, 1);
+    assert.equal(byProvider.rows.find((r) => r.id === 'workbuddy-cn')?.requests, 1);
+
+    // Bare model-axis filter spans every provider serving that model.
+    const bare = tracker.getUsageStats({ groupBy: 'model', filters: { model: 'deepseek-v4.1-flash' } });
+    assert.equal(bare.totals.requests, 2);
+    assert.equal(bare.rows.length, 1);
+
+    // A full registered id in a legacy link pins that provider's model only.
+    const full = tracker.getUsageStats({ groupBy: 'model', filters: { model: 'opencode/deepseek-v4.1-flash' } });
+    assert.equal(full.totals.requests, 1);
+    assert.equal(full.rows[0].id, 'deepseek-v4.1-flash');
+
+    const combined = tracker.getUsageStats({
+      groupBy: 'model',
+      filters: { provider: 'workbuddy-cn', model: 'deepseek-v4.1-flash' },
+    });
+    assert.equal(combined.totals.requests, 1);
+    assert.equal(combined.totals.inputTokens, 500);
+  });
+
+  it('keeps bare, mismatched-provider and providerless model ids unchanged', () => {
+    const tracker = new TraceTracker(100);
+    const bucketStart = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - HOUR_MS;
+
+    tracker.record(
+      mkTrace({
+        sessionId: 's1',
+        timestamp: bucketStart + 10_000,
+        execution: { modelUsed: 'glm-5.2', provider: 'mintcn', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+      }),
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 's2',
+        timestamp: bucketStart + 20_000,
+        execution: { modelUsed: 'foo/bar', provider: '', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+      }),
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 's3',
+        timestamp: bucketStart + 30_000,
+        execution: { modelUsed: 'x/y', provider: 'z', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+      }),
+    );
+    tracker.record(
+      mkTrace({
+        sessionId: 's4',
+        timestamp: bucketStart + 40_000,
+        execution: { modelUsed: '', provider: 'p', tierUsed: 'pro', latencyMs: 10, fallbackOccurred: false },
+      }),
+    );
+
+    const byModel = tracker.getUsageStats({ groupBy: 'model' });
+    assert.deepEqual(byModel.rows.map((r) => r.id).sort(), ['foo/bar', 'glm-5.2', 'unknown', 'x/y']);
+  });
+
+  it('normalizes the model axis on read from the durable rollup without rewriting stored ids', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-usage-model-axis-'));
+    const opened: TraceTracker[] = [];
+    try {
+      const hourStart = Math.floor(Date.now() / HOUR_MS) * HOUR_MS - 2 * HOUR_MS;
+      const a = new TraceTracker(10, { enabled: true, dir, retentionDays: 7, maxTotalMB: 50 });
+      opened.push(a);
+      await a.whenReady;
+      if (!a.isPersisted()) return;
+
+      a.record(
+        mkTrace({
+          sessionId: 'r1',
+          timestamp: hourStart + 10_000,
+          execution: { modelUsed: 'opencode/deepseek-v4.1-flash', provider: 'opencode', tierUsed: 'pro', latencyMs: 100, fallbackOccurred: false },
+          finops: { inputTokens: 1000, outputTokens: 200, cachedTokens: 0, costUsd: 0.01 },
+        }),
+      );
+      a.record(
+        mkTrace({
+          sessionId: 'r2',
+          timestamp: hourStart + 20_000,
+          execution: { modelUsed: 'workbuddy-cn/deepseek-v4.1-flash', provider: 'workbuddy-cn', tierUsed: 'pro', latencyMs: 120, fallbackOccurred: false },
+          finops: { inputTokens: 500, outputTokens: 100, cachedTokens: 0, costUsd: 0.005 },
+        }),
+      );
+      a.close();
+
+      const b = new TraceTracker(10, { enabled: true, dir, retentionDays: 7, maxTotalMB: 50 });
+      opened.push(b);
+      await b.whenReady;
+
+      const stats = b.getUsageStats({
+        sinceTs: hourStart,
+        untilTs: hourStart + HOUR_MS,
+        groupBy: 'model',
+        seriesBy: 'model',
+      });
+      assert.equal(stats.totals.requests, 2);
+      assert.equal(stats.rows.length, 1);
+      assert.equal(stats.rows[0].id, 'deepseek-v4.1-flash');
+      assert.equal(stats.rows[0].requests, 2);
+      assert.equal(stats.series?.[0].id, 'deepseek-v4.1-flash');
+      assert.equal(stats.dimensionCounts.model, 1, 'rollup-path dimension count uses the normalized axis');
+      assert.equal(stats.dimensionCounts.provider, 2);
+
+      const bare = b.getUsageStats({
+        sinceTs: hourStart,
+        untilTs: hourStart + HOUR_MS,
+        groupBy: 'model',
+        filters: { model: 'deepseek-v4.1-flash' },
+      });
+      assert.equal(bare.totals.requests, 2);
+
+      const full = b.getUsageStats({
+        sinceTs: hourStart,
+        untilTs: hourStart + HOUR_MS,
+        groupBy: 'model',
+        filters: { model: 'workbuddy-cn/deepseek-v4.1-flash' },
+      });
+      assert.equal(full.totals.requests, 1);
+
+      const hm = b.getUsageHeatmap({
+        days: 7,
+        tzOffsetMin: 0,
+        nowMs: hourStart + 3 * HOUR_MS,
+        filters: { model: 'deepseek-v4.1-flash' },
+      });
+      assert.equal(hm.totalRequests, 2);
+      const hmFull = b.getUsageHeatmap({
+        days: 7,
+        tzOffsetMin: 0,
+        nowMs: hourStart + 3 * HOUR_MS,
+        filters: { model: 'opencode/deepseek-v4.1-flash' },
+      });
+      assert.equal(hmFull.totalRequests, 1);
+
+      // The stored rollup rows still carry the raw registered ids.
+      const db = new Database(path.join(dir, 'traces.db'), { readonly: true, create: false });
+      const stored = db.query('SELECT DISTINCT model FROM usage_hourly_rollup ORDER BY model').all() as { model: string }[];
+      db.close();
+      assert.deepEqual(
+        stored.map((r) => r.model),
+        ['opencode/deepseek-v4.1-flash', 'workbuddy-cn/deepseek-v4.1-flash'],
+      );
+    } finally {
+      await cleanup(dir, opened);
+    }
+  });
 });

@@ -2105,6 +2105,7 @@ export type UsageGroupBy =
 
 export interface UsageFilters {
   key?: string;
+  /** Provider-less model-axis id; a full `provider/model` id is also accepted for legacy links and pins that provider. */
   model?: string;
   provider?: string;
   tier?: string;
@@ -2134,7 +2135,11 @@ export interface KeyUsageRow {
   degradedRequests: number;
 }
 
-/** Generic group row returned under `rows` for every grouping axis. */
+/**
+ * Generic group row returned under `rows` for every grouping axis. For the
+ * `model` axis, `id`/`name` are the registered model key WITHOUT the provider
+ * prefix (same model across providers merges into one row).
+ */
 export type UsageRow = KeyUsageRow;
 
 /** Per-series slice inside one time bucket (for stacked bar charts). */

@@ -891,12 +891,14 @@ export const UsagePage: React.FC = () => {
               </>
             )}
           </div>
-          <p>{t('usage.windowHint')}</p>
+          <p>{t('usage.pageSubtitle')}</p>
         </div>
         <div className="page-intro-actions">
           {scoped && !sessionFilter && (
             <>
-              <span className="page-control-label">{t('overview.rangeLabel')}</span>
+              <span className="page-control-label" title={t('usage.windowRetentionTip')}>
+                {t('overview.rangeLabel')}
+              </span>
               <Combobox
                 value={rangePreset}
                 onChange={handleRangeChange}
@@ -939,7 +941,7 @@ export const UsagePage: React.FC = () => {
       {!scoped && (
         <div className="usage-toolbar">
           <div
-            className="usage-dim-tabs"
+            className="seg-toggle usage-dim-tabs"
             role="tablist"
             aria-label={t('usage.dimensionBarLabel')}
             onKeyDown={(e) => {
@@ -1043,8 +1045,8 @@ export const UsagePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="usage-toolbar-range">
-            <div className="usage-metric-toggle" role="group" aria-label={t('overview.rangeLabel')}>
+          <div className="usage-toolbar-range" title={t('usage.windowRetentionTip')}>
+            <div className="seg-toggle" role="group" aria-label={t('overview.rangeLabel')}>
               {TIME_RANGE_OPTIONS.map((o) => {
                 const active = !selectedDay && rangePreset === o.value;
                 return (
@@ -1097,7 +1099,7 @@ export const UsagePage: React.FC = () => {
                   </span>
                 </div>
                 <div className="usage-chart-controls">
-                  <div className="usage-metric-toggle" role="group" aria-label={t('usage.chartMetricLabel')}>
+                  <div className="seg-toggle" role="group" aria-label={t('usage.chartMetricLabel')}>
                     <button
                       type="button"
                       aria-pressed={chartMetric === 'tokens'}
@@ -1133,6 +1135,7 @@ export const UsagePage: React.FC = () => {
                 activeSeriesId={activeDimFilterId}
                 onSelectSeriesItem={(id) => toggleFilter(groupBy, id)}
                 height={208}
+                legendPlacement="footer"
                 footerHint={null}
                 emptyOverlay={
                   <>
@@ -1164,7 +1167,7 @@ export const UsagePage: React.FC = () => {
                     : t('usage.matrixDesc', { dim: activeDimLabel })}
                 </div>
               </div>
-              <div className="usage-metric-toggle" role="group" aria-label={t('usage.heatmapTitle')}>
+              <div className="seg-toggle" role="group" aria-label={t('usage.heatmapTitle')}>
                 <button
                   type="button"
                   aria-pressed={heatmapMode === 'calendar'}
@@ -1351,7 +1354,7 @@ export const UsagePage: React.FC = () => {
         <div className="card usage-details-card" style={{ padding: 0 }}>
           <div className="usage-panel-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <div className="usage-metric-toggle" role="tablist">
+              <div className="seg-toggle" role="tablist">
                 <button
                   type="button"
                   role="tab"
@@ -1463,8 +1466,17 @@ export const UsagePage: React.FC = () => {
                               aria-pressed={selected}
                               onClick={() => toggleFilter(groupBy, r.id)}
                             >
-                              <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <span style={{ fontWeight: 'var(--font-semibold)', fontFamily: mono ? FONT_MONO : undefined, wordBreak: 'break-all' }}>
+                              <span style={{ display: 'flex', alignItems: 'center', gap: '6px', maxWidth: '320px' }}>
+                                <span
+                                  title={r.name}
+                                  style={{
+                                    fontFamily: mono ? FONT_MONO : undefined,
+                                    minWidth: 0,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
                                   {r.name}
                                 </span>
                                 <span aria-hidden="true" className="usage-row-chev">›</span>
@@ -1507,7 +1519,7 @@ export const UsagePage: React.FC = () => {
                     <th style={NUM_TH}>{t('sessions.thTokensIn')}</th>
                     <th style={NUM_TH}>{t('sessions.thTokensOut')}</th>
                     <th style={NUM_TH}>{t('sessions.thTokensCached')}</th>
-                    <th style={NUM_TH}>{t('sessions.thCost')}</th>
+                    <th style={NUM_TH} title={t('usage.costHint')}>{t('sessions.thCost')}</th>
                     <th style={NUM_TH}>{t('usage.thAvgMs')}</th>
                     <th style={NUM_TH} title={t('usage.toksTip')}>{t('usage.thToks')}</th>
                     <th style={NUM_TH} title={t('usage.degradedTip')}>{t('usage.thDegraded')}</th>
@@ -1521,6 +1533,7 @@ export const UsagePage: React.FC = () => {
                     const degPct = r.requests > 0 ? (r.degradedRequests / r.requests) * 100 : 0;
                     const degColor = degPct >= 2 ? 'var(--accent-rose)' : degPct >= 1 ? 'var(--accent-amber)' : 'var(--text-dim)';
                     const mono = DIMENSION_BY_ID[groupBy].mono;
+                    const name = rowName(groupBy, r);
                     return (
                       <tr
                         key={r.id || 'anonymous'}
@@ -1536,14 +1549,34 @@ export const UsagePage: React.FC = () => {
                             aria-pressed={selected}
                             onClick={() => toggleFilter(groupBy, r.id)}
                           >
-                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                              <span style={{ fontWeight: 'var(--font-semibold)', fontFamily: mono ? FONT_MONO : undefined, whiteSpace: 'nowrap' }}>
-                                {rowName(groupBy, r)}
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', maxWidth: '320px' }}>
+                              <span
+                                title={name}
+                                style={{
+                                  fontFamily: mono ? FONT_MONO : undefined,
+                                  minWidth: 0,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {name}
                               </span>
                               <span aria-hidden="true" className="usage-row-chev">›</span>
                             </span>
                             {sub && (
-                              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, whiteSpace: 'nowrap' }}>
+                              <span
+                                title={sub}
+                                style={{
+                                  maxWidth: '320px',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  fontSize: 'var(--text-xs)',
+                                  color: 'var(--text-dim)',
+                                  fontFamily: FONT_MONO,
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
                                 {sub}
                               </span>
                             )}

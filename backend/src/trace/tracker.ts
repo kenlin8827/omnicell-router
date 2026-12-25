@@ -484,6 +484,9 @@ export const USAGE_ANONYMOUS_FILTER = '__anonymous__';
  * rows, keys, buckets) describes the same filtered population. Dimension
  * filters match the dimension's group id (the id on a returned row); missing
  * trace fields live in the explicit unknown group rather than being dropped.
+ * `model` matches the provider-less model-axis id (merged across providers);
+ * a full registered `provider/model` id is also accepted for legacy links and
+ * pins that provider's model only.
  */
 export interface UsageFilters {
   key?: string;
@@ -802,6 +805,22 @@ const nonEmptyTraceValue = (value: string | undefined): string | undefined => {
   return trimmed.length > 0 ? trimmed : undefined;
 };
 
+/**
+ * Model-axis id: the registered model key without the `${provider}/` prefix the
+ * registry stamps on `execution.modelUsed`, so one upstream model served by
+ * several providers aggregates into one model row while `provider` stays a
+ * separate axis. Only the known provider segment is cut — model keys may
+ * themselves contain '/' (e.g. `openrouter/anthropic/claude-sonnet` →
+ * `anthropic/claude-sonnet`). Bare ids, mismatched prefixes and absent
+ * providers pass through unchanged.
+ */
+function modelAxisId(model: string, provider: string | undefined): string {
+  const p = nonEmptyTraceValue(provider);
+  if (!p || p === UNKNOWN_USAGE_GROUP_ID) return model;
+  const prefix = `${p}/`;
+  return model.startsWith(prefix) ? model.slice(prefix.length) : model;
+}
+
 /** Resolve one trace to its (id, display name) pair on the selected axis. */
 function usageGroupOf(t: ExecutionTrace, groupBy: UsageGroupBy): { id: string; name: string } {
   if (groupBy === 'key') {
@@ -825,7 +844,11 @@ function usageGroupOf(t: ExecutionTrace, groupBy: UsageGroupBy): { id: string; n
   else if (groupBy === 'effort') raw = t.execution.actualEffort ?? t.execution.requestedEffort;
   else if (groupBy === 'wire') raw = t.request?.inboundWire;
   else if (groupBy === 'egress') raw = t.execution.egress;
-  const id = nonEmptyTraceValue(raw) ?? UNKNOWN_USAGE_GROUP_ID;
+  const rawId = nonEmptyTraceValue(raw) ?? UNKNOWN_USAGE_GROUP_ID;
+  const id =
+    groupBy === 'model' && rawId !== UNKNOWN_USAGE_GROUP_ID
+      ? modelAxisId(rawId, t.execution.provider)
+      : rawId;
   return { id, name: id === UNKNOWN_USAGE_GROUP_ID ? UNKNOWN_USAGE_GROUP_NAME : id };
 }
 
@@ -851,7 +874,14 @@ function usageTraceMatchesFilters(t: ExecutionTrace, filters: UsageFilters | und
   for (const [param, dim] of USAGE_DIMENSION_FILTERS) {
     const wanted = filters[param];
     if (wanted === undefined || wanted === '') continue;
-    if (usageGroupOf(t, dim).id !== wanted) return false;
+    if (usageGroupOf(t, dim).id === wanted) continue;
+    // Back-compat: a full registered id (`provider/model`) in a legacy link or
+    // `modelId` deep link pins that provider's model instead of the merged axis.
+    if (param === 'model') {
+      const rawModel = nonEmptyTraceValue(t.execution.modelUsed) ?? UNKNOWN_USAGE_GROUP_ID;
+      if (rawModel === wanted) continue;
+    }
+    return false;
   }
   return true;
 }
@@ -866,7 +896,9 @@ function traceToRollupRow(t: ExecutionTrace): UsageRollupRow {
     hourTs: Math.floor(t.timestamp / HOUR_MS) * HOUR_MS,
     apiKeyId: key.id,
     apiKeyName: key.name,
-    model: usageGroupOf(t, 'model').id,
+    // Persist the raw registered id; the model AXIS is normalized at read time
+    // so historical rows and newly written rows share one grouping vocabulary.
+    model: nonEmptyTraceValue(t.execution.modelUsed) ?? UNKNOWN_USAGE_GROUP_ID,
     provider: usageGroupOf(t, 'provider').id,
     tier: usageGroupOf(t, 'tier').id,
     effort: usageGroupOf(t, 'effort').id,
@@ -895,13 +927,17 @@ function rollupGroupOf(row: UsageRollupRow, groupBy: UsageGroupBy): { id: string
       name: row.clientId === UNKNOWN_USAGE_GROUP_ID ? UNKNOWN_USAGE_GROUP_NAME : (row.clientName || row.clientId),
     };
   }
-  const id =
+  const rawId =
     groupBy === 'model' ? row.model
     : groupBy === 'provider' ? row.provider
     : groupBy === 'tier' ? row.tier
     : groupBy === 'effort' ? row.effort
     : groupBy === 'wire' ? row.wire
     : row.egress;
+  const id =
+    groupBy === 'model' && rawId !== UNKNOWN_USAGE_GROUP_ID
+      ? modelAxisId(rawId, row.provider)
+      : rawId;
   return { id, name: id === UNKNOWN_USAGE_GROUP_ID ? UNKNOWN_USAGE_GROUP_NAME : id };
 }
 
@@ -915,7 +951,10 @@ function rollupRowMatchesFilters(row: UsageRollupRow, filters: UsageFilters | un
   for (const [param, dim] of USAGE_DIMENSION_FILTERS) {
     const wanted = filters[param];
     if (wanted === undefined || wanted === '') continue;
-    if (rollupGroupOf(row, dim).id !== wanted) return false;
+    if (rollupGroupOf(row, dim).id === wanted) continue;
+    // Same back-compat as the trace path: a legacy full id pins one provider.
+    if (param === 'model' && row.model === wanted) continue;
+    return false;
   }
   return true;
 }
@@ -1105,7 +1144,10 @@ export class TraceTracker {
    * rollup when querying hour-aligned windows without a session filter).
    * `sinceTs` (inclusive) and `untilTs` (exclusive) narrow the window;
    * `bucketMs` adds a zero-filled time-series; `seriesBy` adds per-bucket
-   * breakdowns and a sorted window legend for stacked bar charts.
+   * breakdowns and a sorted window legend for stacked bar charts. The `model`
+   * axis id is the registered model key without its provider prefix, so the
+   * same upstream model served by several providers merges into one model row
+   * (the rollup's raw `model` column is normalized on read, never rewritten).
    */
   public getUsageStats(options?: {
     sinceTs?: number;
@@ -1224,7 +1266,7 @@ export class TraceTracker {
       for (const row of rollupRows) {
         if (!rollupRowMatchesFilters(row, filters)) continue;
         dimSets.key.add(row.apiKeyId);
-        dimSets.model.add(row.model);
+        dimSets.model.add(modelAxisId(row.model, row.provider));
         dimSets.provider.add(row.provider);
         dimSets.tier.add(row.tier);
         dimSets.effort.add(row.effort);

@@ -12,7 +12,6 @@ import {
   BarChart3,
   ArrowUpRight,
   RefreshCw,
-  FolderCog,
 } from 'lucide-react';
 import { api, type ClientStatus, type GatewayStatusResponse, type UsageStatsResponse, type UsageBucketRow, type UsageGroupBy } from '../lib/api';
 import { decodeRate, formatRate, fmtLatency, formatCompactTokens } from '../lib/format';
@@ -255,17 +254,6 @@ export const OverviewPage: React.FC = () => {
         <div className="overview-title-block">
           <h1>{t('nav.overview')}</h1>
           <div className="overview-meta-strip">
-            {status && (
-              <Link
-                to="/environments"
-                className="overview-meta-pill is-mono"
-                title={status.env?.configPath}
-              >
-                <FolderCog size={12} style={{ color: 'var(--accent)' }} />
-                <span>{status.env?.name ?? 'default'}</span>
-                <strong>:{status.port}</strong>
-              </Link>
-            )}
             {clients.length > 0 && (
               <Link to="/clients/config" className="overview-meta-pill">
                 <Terminal size={12} style={{ color: hookedCount > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)' }} />
@@ -287,7 +275,7 @@ export const OverviewPage: React.FC = () => {
           </div>
         </div>
         <div className="overview-controls">
-          <div className="overview-range-switch" role="group" aria-label={t('overview.rangeLabel')}>
+          <div className="seg-toggle" role="group" aria-label={t('overview.rangeLabel')}>
             {RANGE_OPTIONS.map((o) => (
               <button
                 key={o.value}
@@ -315,9 +303,10 @@ export const OverviewPage: React.FC = () => {
           localStorage dismissal flag (see the component header). */}
       <StarReminder requestCount={metrics?.totalRequests ?? 0} />
 
-      {/* Primary throughput trio with a consistent accent and smooth area sparklines. */}
+      {/* Primary throughput trio keyed to the theme accent (tone = text-grade
+          accent token, sparkline = fill-grade chart token of the same hue). */}
       <div className="overview-kpi-primary">
-        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-blue)' } as React.CSSProperties}>
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.requests')}</span>
             <span className="overview-kpi-icon"><Activity size={16} /></span>
@@ -332,8 +321,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkRequests}
                   width={124}
                   height={42}
-                  color="var(--chart-1)"
-                  dotColor="var(--chart-1)"
+                  color="var(--chart-2)"
+                  dotColor="var(--chart-2)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.requests') })}
@@ -348,7 +337,7 @@ export const OverviewPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-blue)' } as React.CSSProperties}>
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.tokensIn')}</span>
             <span className="overview-kpi-icon"><Cpu size={16} /></span>
@@ -363,8 +352,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkIn}
                   width={124}
                   height={42}
-                  color="var(--chart-1)"
-                  dotColor="var(--chart-1)"
+                  color="var(--chart-2)"
+                  dotColor="var(--chart-2)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.tokensIn') })}
@@ -384,7 +373,7 @@ export const OverviewPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent-blue)' } as React.CSSProperties}>
+        <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.tokensOut')}</span>
             <span className="overview-kpi-icon"><Zap size={16} /></span>
@@ -399,8 +388,8 @@ export const OverviewPage: React.FC = () => {
                   values={sparkOut}
                   width={124}
                   height={42}
-                  color="var(--chart-1)"
-                  dotColor="var(--chart-1)"
+                  color="var(--chart-2)"
+                  dotColor="var(--chart-2)"
                   fill
                   smooth
                   ariaLabel={t('overview.trendAria', { metric: t('overview.tokensOut') })}
@@ -554,7 +543,7 @@ export const OverviewPage: React.FC = () => {
                 {activeBucketMs >= DAY_MS ? t('usage.chartDailyAvg') : t('usage.chartHourlyAvg')}
               </span>
             </div>
-            <div className="usage-metric-toggle" role="group" aria-label={t('usage.dimensionBarLabel')}>
+            <div className="seg-toggle" role="group" aria-label={t('usage.dimensionBarLabel')}>
               {OVERVIEW_TIMELINE_DIMS.map((d) => (
                 <button
                   key={d.value}
@@ -648,7 +637,7 @@ export const OverviewPage: React.FC = () => {
           style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))',
-            gap: '8px',
+            gap: '10px',
           }}
         >
           {roster.map(c => (
@@ -660,7 +649,7 @@ export const OverviewPage: React.FC = () => {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '8px',
-                padding: '8px 11px',
+                padding: '11px 13px',
                 borderRadius: '8px',
                 background: 'var(--well-bg)',
                 border: '1px solid var(--card-border)',

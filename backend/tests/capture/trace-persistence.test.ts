@@ -457,7 +457,7 @@ describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggreg
     );
 
     const byModel = tracker.getUsageStats({ groupBy: 'model' });
-    const claude = byModel.rows.find((r) => r.id === 'anthropic/claude-sonnet');
+    const claude = byModel.rows.find((r) => r.id === 'claude-sonnet');
     assert.ok(claude);
     assert.equal(claude.requests, 2);
     assert.equal(claude.inputTokens, 150);
@@ -500,7 +500,7 @@ describe('TraceTracker.getUsageStats / getSessionAggregates — raw token aggreg
     });
     assert.equal(providerScoped.totals.requests, 2);
     assert.equal(providerScoped.rows.length, 1);
-    assert.equal(providerScoped.rows[0].id, 'anthropic/claude-sonnet');
+    assert.equal(providerScoped.rows[0].id, 'claude-sonnet');
     assert.equal(providerScoped.totals.degradedRequests, 1);
 
     const sessionScoped = tracker.getUsageStats({ filters: { session: 's2' } });
