@@ -104,7 +104,9 @@ export const COL_W = {
   // Model + tier in one cell (badge rides the provider line): the former
   // standalone tier column's 82px moved here.
   model: 186,
-  switches: 60,
+  // Decision-mode icon sits inline before the switch count; 68 covers the
+  // 12px icon + gap + GitBranch icon + ×N on one line.
+  switches: 68,
   turns: 54,
   requests: 58,
   tokens: 150,

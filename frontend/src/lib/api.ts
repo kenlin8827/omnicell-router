@@ -1899,6 +1899,13 @@ export interface SessionRecord {
    */
   entryMode: 'auto' | 'explicit' | 'combo' | 'mixed';
   /**
+   * Trace-derived routing authority for the session's primary turns: 'manual'
+   * (client pinned model/tier, combo, global mode pin or directive), 'auto'
+   * (experience table, judge or default tier), 'mixed', or null when no primary
+   * decision trace survives.
+   */
+  decisionMode: 'manual' | 'auto' | 'mixed' | null;
+  /**
    * Which side minted `id`. 'client' = the id was adopted verbatim from the
    * client (explicit session header, embedded metadata.user_id, request.user or
    * a vendor x-<app>-session-id header); 'gateway' = the gateway minted it

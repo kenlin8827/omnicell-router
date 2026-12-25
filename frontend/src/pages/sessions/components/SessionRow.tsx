@@ -23,6 +23,7 @@ import { SessionActions } from './SessionActions';
 import {
   BoundCredentialChip,
   ClientRefChips,
+  DecisionModeIcon,
   InternalBadge,
   OriginChips,
   CapabilityLatchChips,
@@ -196,8 +197,11 @@ export const SessionRow: React.FC<{
         <ModelRefCell model={s.currentModel} provider={s.currentProvider} tier={<TierBadge s={s} />} />
         <BoundCredentialChip s={s} />
       </td>
-      <td style={{ padding: '10px 14px', textAlign: 'center' }}>
-        <SwitchCountButton s={s} onView={actions.onViewSwitches} />
+      <td style={{ padding: '10px 8px', textAlign: 'center' }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
+          <DecisionModeIcon mode={s.decisionMode} />
+          <SwitchCountButton s={s} onView={actions.onViewSwitches} />
+        </div>
       </td>
       <td style={{ padding: '10px 14px', textAlign: 'center' }}>{s.turnCount}</td>
       <td style={{ padding: '10px 14px', fontFamily: FONT_MONO, textAlign: 'center' }}>

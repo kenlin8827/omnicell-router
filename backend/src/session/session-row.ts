@@ -62,6 +62,72 @@ export function deriveSessionEntryMode(traces: ExecutionTrace[]): SessionEntryMo
 }
 
 /**
+ * Whether routing for a session's primary turns was manual or automatic,
+ * derived from persisted traces (observability classification — never routing
+ * state):
+ * - 'manual': the client explicitly pinned a model/tier, picked a combo, a
+ *             global mode pinned the tier, or a directive overrode the decision.
+ * - 'auto'  : the experience table, routing judge or default tier answered.
+ * - 'mixed' : the session has both kinds of primary turns.
+ * - null    : no primary decision trace survived (e.g. only continuations).
+ */
+export type SessionDecisionMode = 'manual' | 'auto' | 'mixed';
+
+const MANUAL_DECISION_SOURCES = new Set(['forced', 'combo', 'mode']);
+const AUTO_DECISION_SOURCES = new Set(['route_entry', 'judge_prior', 'default']);
+const MANUAL_REASON_CODES = new Set(['forced', 'combo', 'mode', 'explicit.model']);
+const AUTO_REASON_CODES = new Set([
+  'entry.hit',
+  'auto.default',
+  'default',
+  'judge.adopted',
+  'judge.system_one',
+  'judge.system_one_uncalibrated',
+  'l2.system_one',
+  'l2.system_one_uncalibrated',
+]);
+
+/**
+ * Classify one trace's routing decision. Continuations (`session_pinned` or
+ * `isPrimary === false`) are skipped — they merely reuse a previous primary
+ * decision. A directive that actually changed tier/effort is a manual client
+ * override even when the base decision came from the automatic policy.
+ */
+export function traceDecisionMode(
+  routing: ExecutionTrace['routing'] | undefined
+): 'manual' | 'auto' | null {
+  if (!routing) return null;
+  const code = routing.reasonCode;
+  if (code?.startsWith('directive.')) return 'manual';
+  const source = routing.decisionSource;
+  if (routing.isPrimary === false || source === 'session_pinned') return null;
+  if (source) {
+    if (MANUAL_DECISION_SOURCES.has(source)) return 'manual';
+    if (AUTO_DECISION_SOURCES.has(source)) return 'auto';
+  }
+  // Legacy traces written before `decisionSource` existed: infer only when
+  // the reason code unambiguously names the decision source.
+  if (!code || code === 'session.continuation') return null;
+  if (MANUAL_REASON_CODES.has(code)) return 'manual';
+  if (AUTO_REASON_CODES.has(code) || code.startsWith('judge.') || code.startsWith('l2.')) return 'auto';
+  return null;
+}
+
+/** Classify a session from its traces (chronological order irrelevant). */
+export function deriveSessionDecisionMode(traces: ExecutionTrace[]): SessionDecisionMode | null {
+  let sawManual = false;
+  let sawAuto = false;
+  for (const t of traces) {
+    if (t.turnIndex === null) continue;
+    const mode = traceDecisionMode(t.routing);
+    if (mode === 'manual') sawManual = true;
+    else if (mode === 'auto') sawAuto = true;
+    if (sawManual && sawAuto) return 'mixed';
+  }
+  return sawManual ? 'manual' : sawAuto ? 'auto' : null;
+}
+
+/**
  * The trace-derived half of a row, reused verbatim by both builders so a live
  * row and a reconstructed row can never aggregate differently.
  */
@@ -219,6 +285,8 @@ export interface SessionRow extends SessionEntityView, SessionAggregates {
   /** Gateway-internal loopback row — derived from the id, never stored. */
   internal: boolean;
   entryMode: SessionEntryMode;
+  /** Manual vs automatic routing for the session's primary turns (see SessionDecisionMode). */
+  decisionMode: SessionDecisionMode | null;
   /**
    * Which side minted `id` (see SessionIdSource). Both row shapes derive it the
    * same way, so a restart cannot flip the marker. Null when no trace carries a

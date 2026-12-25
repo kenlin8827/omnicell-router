@@ -43,6 +43,7 @@ const session = (over: Partial<SessionRecord> = {}): SessionRecord =>
     currentProvider: null,
     maxTier: 'lite',
     entryMode: 'auto',
+    decisionMode: null,
     firstUserMessage: null,
     traceCount: 0,
     turnCount: 0,

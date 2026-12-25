@@ -2,12 +2,16 @@ import type { TraceRecord } from '../../../lib/api';
 import { formatReason, type Translate } from '../../../lib/reason';
 
 export type SwitchKind = 'first' | 'ratchet' | 'reset' | 'fallback' | 'switch';
+export type TraceDecisionMode = 'manual' | 'auto';
 
 export interface SwitchEvent {
   at: number;
   from: string | null;
   to: string;
   kind: SwitchKind;
+  /** Manual vs automatic decision for the trace that produced this event.
+   *  Absent on continuations (`session_pinned` / non-primary) and legacy rows. */
+  decisionMode?: TraceDecisionMode;
   detail?: string;
   /** When the reason template carries a `{tier}` slot: the localized text
    *  around it, plus the raw tier id for badge lookup (TIER_BADGE/TIER_LABEL).
@@ -16,6 +20,43 @@ export interface SwitchEvent {
    *  tooltip as a suffix line — never inline. */
   tieredDetail?: { tier: string; pre: string; post: string; model?: string };
 }
+
+const MANUAL_DECISION_SOURCES = new Set(['forced', 'combo', 'mode']);
+const AUTO_DECISION_SOURCES = new Set(['route_entry', 'judge_prior', 'default']);
+const MANUAL_REASON_CODES = new Set(['forced', 'combo', 'mode', 'explicit.model']);
+const AUTO_REASON_CODES = new Set([
+  'entry.hit',
+  'auto.default',
+  'default',
+  'judge.adopted',
+  'judge.system_one',
+  'judge.system_one_uncalibrated',
+  'l2.system_one',
+  'l2.system_one_uncalibrated',
+]);
+
+/**
+ * Mirror of the backend `traceDecisionMode` (session-row.ts): one trace's
+ * manual/auto authority. Continuations reuse a prior primary decision and stay
+ * unlabelled; directive-bearing turns are manual client overrides.
+ */
+export const traceDecisionModeOf = (
+  routing: TraceRecord['routing'] | undefined
+): TraceDecisionMode | null => {
+  if (!routing) return null;
+  const code = routing.reasonCode;
+  if (code?.startsWith('directive.')) return 'manual';
+  const source = routing.decisionSource;
+  if (routing.isPrimary === false || source === 'session_pinned') return null;
+  if (source) {
+    if (MANUAL_DECISION_SOURCES.has(source)) return 'manual';
+    if (AUTO_DECISION_SOURCES.has(source)) return 'auto';
+  }
+  if (!code || code === 'session.continuation') return null;
+  if (MANUAL_REASON_CODES.has(code)) return 'manual';
+  if (AUTO_REASON_CODES.has(code) || code.startsWith('judge.') || code.startsWith('l2.')) return 'auto';
+  return null;
+};
 
 export const SWITCH_BADGE: Record<SwitchKind, string> = {
   first: 'badge-info',
@@ -128,6 +169,7 @@ export const buildSwitchTimeline = (traces: TraceRecord[], t: Translate): Switch
     // every helper/main pair into a fabricated conversation model change.
     if (tr.turnIndex === null) continue;
     const model = tr.execution.modelUsed;
+    const decisionMode = traceDecisionModeOf(tr.routing) ?? undefined;
     // Merge decision confidence (0-100) into the params so the judge templates'
     // {confidence} slot renders on this path too — the backend reasonParams
     // carry only {model, tier} (+{effort}). Other templates have no
@@ -144,6 +186,7 @@ export const buildSwitchTimeline = (traces: TraceRecord[], t: Translate): Switch
         from: null,
         to: model,
         kind: 'first',
+        decisionMode,
         detail: routingDetail,
         tieredDetail: tieredDetailOf(tr, t),
       });
@@ -175,6 +218,7 @@ export const buildSwitchTimeline = (traces: TraceRecord[], t: Translate): Switch
         from: prev,
         to: model,
         kind,
+        decisionMode,
         detail,
         // A badge only matches when the displayed text IS the reason template
         // — a fallbackReason / failover story has no {tier} slot to cut into.

@@ -1,5 +1,5 @@
 import React from 'react';
-import { GitBranch } from 'lucide-react';
+import { Bot, GitBranch, Hand, Shuffle } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { credentialDisplayName } from '../../../lib/credential-name';
 import { formatSessionId } from '../../../lib/format';
@@ -271,6 +271,57 @@ export const CapabilityLatchChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
         </span>
       ))}
     </>
+  );
+};
+
+const DECISION_MODE_META: Record<
+  'manual' | 'auto' | 'mixed',
+  { label: string; hint: string; icon: typeof Hand; color: string }
+> = {
+  manual: {
+    label: 'sessions.decisionModeManual',
+    hint: 'sessions.decisionModeManualHint',
+    icon: Hand,
+    color: 'var(--accent)',
+  },
+  auto: {
+    label: 'sessions.decisionModeAuto',
+    hint: 'sessions.decisionModeAutoHint',
+    icon: Bot,
+    color: 'var(--accent-emerald)',
+  },
+  mixed: {
+    label: 'sessions.decisionModeMixed',
+    hint: 'sessions.decisionModeMixedHint',
+    icon: Shuffle,
+    color: 'var(--accent-amber)',
+  },
+};
+
+/**
+ * Manual vs automatic routing micro-icon (shared by the table/card rows and
+ * the switch-trail dialog). Text lives in the tooltip/aria-label so the row
+ * stays quiet; `null` renders nothing — a session with no primary decision
+ * trace gets no guess.
+ */
+export const DecisionModeIcon: React.FC<{
+  mode?: 'manual' | 'auto' | 'mixed' | null;
+  style?: React.CSSProperties;
+}> = ({ mode, style }) => {
+  const { t } = useI18n();
+  if (!mode) return null;
+  const meta = DECISION_MODE_META[mode];
+  const Icon = meta.icon;
+  const label = t(meta.label);
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={t(meta.hint)}
+      style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: meta.color, lineHeight: 0, ...style }}
+    >
+      <Icon size={12} />
+    </span>
   );
 };
 

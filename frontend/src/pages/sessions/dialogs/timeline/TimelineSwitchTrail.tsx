@@ -6,6 +6,7 @@ import { useI18n } from '../../../../i18n/I18nContext';
 import { TIER_BADGE, TIER_LABEL } from '../../constants';
 import { SWITCH_BADGE, SWITCH_DOT, SWITCH_LABEL, commonProviderOf, type SwitchEvent } from '../../domain';
 import { ProviderNsChip } from '../../components/cells';
+import { DecisionModeIcon } from '../../components/SessionChips';
 
 /** Model-switch trail card inside the request-detail dialog. */
 export const TimelineSwitchTrail: React.FC<{
@@ -56,6 +57,7 @@ export const TimelineSwitchTrail: React.FC<{
       >
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
         <span>{t('sessions.switchTitle')}</span>
+        <DecisionModeIcon mode={session.decisionMode} />
         <span
           style={{
             marginLeft: 'auto',
@@ -153,6 +155,7 @@ export const TimelineSwitchTrail: React.FC<{
               <span className={'badge' + (SWITCH_BADGE[ev.kind] ? ` ${SWITCH_BADGE[ev.kind]}` : '')}>
                 {t(SWITCH_LABEL[ev.kind])}
               </span>
+              <DecisionModeIcon mode={ev.decisionMode} />
               <span
                 title={providerNs ? (ev.from ? `${ev.from} → ${ev.to}` : ev.to) : undefined}
                 style={{ fontWeight: 'var(--font-semibold)', fontFamily: FONT_MONO }}

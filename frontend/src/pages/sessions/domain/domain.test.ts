@@ -19,6 +19,7 @@ import {
   nativeChainTip,
   nativeChainTraceTip,
   tokenDisplay,
+  traceDecisionModeOf,
 } from './index';
 
 const session = (id: string, over: Partial<SessionRecord> = {}): SessionRecord =>
@@ -40,6 +41,8 @@ interface TraceFixture {
   reasonCode?: string;
   reason?: string;
   ratchetApplied?: boolean;
+  decisionSource?: 'forced' | 'mode' | 'route_entry' | 'combo' | 'judge_prior' | 'default' | 'session_pinned';
+  isPrimary?: boolean;
 }
 
 const trace = (o: TraceFixture): TraceRecord =>
@@ -55,11 +58,13 @@ const trace = (o: TraceFixture): TraceRecord =>
       fallbackReason: o.fallbackReason,
     },
     routing:
-      o.reasonCode || o.reason || o.ratchetApplied
+      o.reasonCode || o.reason || o.ratchetApplied || o.decisionSource || o.isPrimary !== undefined
         ? {
             reasonCode: o.reasonCode,
             reason: o.reason,
             sessionRatchetApplied: o.ratchetApplied,
+            decisionSource: o.decisionSource,
+            isPrimary: o.isPrimary,
             reasonParams: undefined,
             confidence: undefined,
           }
@@ -396,5 +401,41 @@ describe('session metrics', () => {
       (key, params) => `${key}:${params?.reason ?? ''}`,
     );
     expect(skipTip).toBe('sessions.compressionSkipped:sidecar unavailable');
+  });
+});
+
+
+describe('traceDecisionModeOf (manual vs automatic routing)', () => {
+  it('classifies explicit/manual sources and directive overrides', () => {
+    expect(traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'forced' }).routing)).toBe('manual');
+    expect(traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'combo' }).routing)).toBe('manual');
+    expect(traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'mode' }).routing)).toBe('manual');
+    expect(
+      traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'default', reasonCode: 'directive.tier_up' }).routing),
+    ).toBe('manual');
+  });
+
+  it('classifies automatic sources and skips continuations', () => {
+    expect(traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'judge_prior' }).routing)).toBe('auto');
+    expect(traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'route_entry' }).routing)).toBe('auto');
+    expect(traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'default' }).routing)).toBe('auto');
+    expect(
+      traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'session_pinned', isPrimary: false }).routing),
+    ).toBeNull();
+    expect(
+      traceDecisionModeOf(trace({ timestamp: 1, turnIndex: 0, decisionSource: 'forced', isPrimary: false }).routing),
+    ).toBeNull();
+  });
+
+  it('carries the per-trace mode onto switch timeline events', () => {
+    const events = buildSwitchTimeline(
+      [
+        trace({ timestamp: 100, turnIndex: 0, model: 'p/a', decisionSource: 'forced' }),
+        trace({ timestamp: 200, turnIndex: 1, model: 'p/b', decisionSource: 'judge_prior' }),
+        trace({ timestamp: 300, turnIndex: 2, model: 'p/c', decisionSource: 'session_pinned', isPrimary: false }),
+      ],
+      t,
+    );
+    expect(events.map((e) => e.decisionMode)).toEqual(['manual', 'auto', undefined]);
   });
 });

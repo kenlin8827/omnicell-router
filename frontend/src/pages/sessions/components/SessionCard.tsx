@@ -13,6 +13,7 @@ import { SessionActions } from './SessionActions';
 import {
   BoundCredentialChip,
   ClientRefChips,
+  DecisionModeIcon,
   InternalBadge,
   OriginChips,
   CapabilityLatchChips,
@@ -207,6 +208,7 @@ export const SessionCard: React.FC<{
           <BoundCredentialChip s={s} inline />
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <DecisionModeIcon mode={s.decisionMode} />
           <CardMetaLabel>{t('sessions.thSwitches')}</CardMetaLabel>
           <SwitchCountButton s={s} onView={actions.onViewSwitches} />
         </span>

@@ -61,6 +61,7 @@ import { isInternalSessionId, isUtilitySessionId, type ClientConversationRef } f
 import {
   currentModelOf,
   deriveSessionEntryMode,
+  deriveSessionDecisionMode,
   projectSessionEntity,
   promptTurnsOf,
   sessionIdSourceOf,
@@ -287,6 +288,7 @@ function reconstructSessionFromTraces(traceTracker: TraceTracker, id: string): S
     internal: isInternalSessionId(id),
     maxTier,
     entryMode: deriveSessionEntryMode(traces),
+    decisionMode: deriveSessionDecisionMode(traces),
     // Birth trace, not the latest: later turns re-resolve the SAME id through
     // content anchors, which would mislabel a client-named id as gateway.
     idSource: sessionIdSourceOf(traces) ?? null,
@@ -1755,6 +1757,7 @@ export function createServer(
         // Entry mode is trace-derived for live rows too: the session entity
         // itself does not record how the client addressed its turns.
         entryMode: deriveSessionEntryMode(sessTraces),
+        decisionMode: deriveSessionDecisionMode(sessTraces),
         // The entity's birth lookup type is the exact answer (the trace ring can
         // evict the birth trace); the earliest surviving trace is the fallback,
         // so a live row and its post-restart reconstruction still agree.

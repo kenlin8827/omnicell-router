@@ -1939,6 +1939,13 @@ hiddenBadge: string;
     tierNameUltra: string;
     entryModeCombo: string;
     entryModeComboHint: string;
+    /** Manual vs automatic routing badge in the sessions list and switch dialog. */
+    decisionModeManual: string;
+    decisionModeAuto: string;
+    decisionModeMixed: string;
+    decisionModeManualHint: string;
+    decisionModeAutoHint: string;
+    decisionModeMixedHint: string;
     /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
     tierAll: string;
     daysAll: string;
