@@ -15,8 +15,8 @@ import { renameWithRetry } from '../utils/atomic-write.js';
  * Two contracts the stores rely on and this module guarantees:
  *   - a persist failure NEVER reaches the caller: it is reported through
  *     `onPersistError` / a warn line, and a pending debounced snapshot is
- *     re-armed so the next flush retries (a transient AV/ENOSPC lock must not
- *     cost the state machine its last write).
+ *     re-scheduled so the next flush retries (a transient AV/ENOSPC lock must
+ *     not cost the state machine its last write).
  *   - an unreadable/unparseable/malformed file is quarantined aside
  *     (`<file>.corrupt.<ts>`) BEFORE the first write can clobber it, and the
  *     quarantine flag clears only once that rename actually landed.
@@ -84,7 +84,7 @@ export class JsonStore {
   /**
    * Read the document once. Never throws: an absent file is `absent`, and
    * anything present but unusable (unreadable, unparseable, or rejected by
-   * `validate`) is `corrupt` — which arms the quarantine for the next write.
+   * `validate`) is `corrupt` — which marks the file for quarantine on the next write.
    */
   public load<T>(validate: (parsed: unknown) => T | null): JsonStoreLoad<T> {
     const file = this.filePath;
@@ -130,11 +130,16 @@ export class JsonStore {
           // Cleared only after the aside really landed.
           this.preserveCorrupt = false;
         } catch (error) {
-          // The quarantine exists to protect the corrupt original; if it cannot be
-          // moved aside, do NOT clobber it with live state (ADR-0061 quarantine-before-
-          // clobber). Keep the flag armed so a later write retries the quarantine.
-          this.report(error, file);
-          return false;
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            // The corrupt file was already removed externally; nothing left to protect.
+            this.preserveCorrupt = false;
+          } else {
+            // The quarantine exists to protect the corrupt original; if it cannot be
+            // moved aside, do NOT clobber it with live state (ADR-0061 quarantine-before-
+            // clobber). Keep the flag set so a later write retries the quarantine.
+            this.report(error, file);
+            return false;
+          }
         }
       }
       const content = `${JSON.stringify(payload, null, 2)}\n`;
@@ -191,7 +196,7 @@ export class JsonStore {
     if (!build) return false;
     this.pendingBuild = undefined;
     const ok = this.write(build());
-    // The failure may be transient: re-arm so the next flush retries rather
+    // The failure may be transient: re-schedule so the next flush retries rather
     // than leaving the last mutation permanently lost.
     if (!ok) this.pendingBuild = this.pendingBuild ?? build;
     return ok;

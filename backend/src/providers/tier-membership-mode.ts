@@ -56,7 +56,7 @@ export function hasCommittedMembers(tiers: TiersConfig | undefined): boolean {
   return false;
 }
 
-function legacyGlobalMode(tiers: TiersConfig | undefined): TierMembershipMode | undefined {
+function preSplitGlobalMode(tiers: TiersConfig | undefined): TierMembershipMode | undefined {
   return isTierMembershipMode(tiers?.membershipMode) ? tiers.membershipMode : undefined;
 }
 
@@ -79,8 +79,8 @@ export function resolveTierMembershipMode(
   // A present but unknown spelling must not fall through to auto. Manual
   // keeps the last curated list until the operator corrects the file.
   if (explicit !== undefined) return 'manual';
-  const legacy = legacyGlobalMode(tiers);
-  if (legacy) return legacy;
+  const topLevelMode = preSplitGlobalMode(tiers);
+  if (topLevelMode) return topLevelMode;
   if (tiers?.membershipMode !== undefined && !isTierMembershipMode(tiers.membershipMode)) return 'manual';
   if (isExplicitEmptyTiers(tiers)) return 'manual';
   if (hasCommittedMembers(tiers)) return 'manual';

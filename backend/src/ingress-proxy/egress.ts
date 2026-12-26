@@ -407,7 +407,8 @@ function proxyTransport(p: ParsedProxyUrl): net.Socket {
  * Resolves with the tunneled socket (paused — consumers must splice/pipe,
  * which resumes it; Bun drops listener-less early data, hence the pause).
  */
-export function openViaProxy(proxyUrl: string, host: string, port: number): Promise<net.Socket> {
+export function openViaProxy(proxyUrl: string, host: string, port: number, timeoutMs = 15_000): Promise<net.Socket> {
+  const connectTimeoutMs = Math.max(1, timeoutMs);
   const protectedEndpoint = resolveTunProxyEndpoint(proxyUrl);
   if (protectedEndpoint.mode === 'blocked') {
     return Promise.reject(new Error(egressBlockedMessage(protectedEndpoint.reason)));
@@ -419,6 +420,7 @@ export function openViaProxy(proxyUrl: string, host: string, port: number): Prom
       { host: p.host, port: p.port, ...(p.username ? { username: p.username } : {}), ...(p.password ? { password: p.password } : {}) },
       host,
       port,
+      connectTimeoutMs,
     ).then((sock) => {
       sock.pause();
       return sock;
@@ -433,7 +435,7 @@ export function openViaProxy(proxyUrl: string, host: string, port: number): Prom
         sock.destroy();
         reject(new Error('outbound proxy connect timeout'));
       }
-    }, 15000);
+    }, connectTimeoutMs);
     let buf = '';
     const onData = (d: Buffer): void => {
       buf += d.toString('latin1');

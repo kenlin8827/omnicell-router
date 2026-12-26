@@ -537,6 +537,9 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
   } else if (effort && effort !== 'none') {
     generation.thinkingConfig = { thinkingBudget: EFFORT_TO_BUDGET[effort], includeThoughts: true };
   }
+  if (googleVendor?.includeThoughts !== undefined) {
+    generation.thinkingConfig = { ...generation.thinkingConfig, includeThoughts: googleVendor.includeThoughts };
+  }
   const declarations = ir.tools?.map((tool) => {
     if (tool.type !== 'function') fail('tool_type', `Gemini carries function declarations only, not ${tool.type}.`);
     return {
@@ -559,6 +562,7 @@ export function canonicalToGooglePayload(ir: CanonicalRequest, model: ModelRegis
     : allowedNames?.length ? allowedNames : undefined;
   return {
     contents,
+    ...(googleVendor?.safetySettings !== undefined ? { safetySettings: googleVendor.safetySettings } : {}),
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
     ...(Object.keys(generation).length ? { generationConfig: generation } : {}),
     ...(declarations?.length ? { tools: [{ functionDeclarations: declarations }] } : {}),
@@ -666,9 +670,9 @@ export function googleFinishReason(
   finishReason: string | undefined,
   hasToolCall: boolean,
 ): 'tool_calls' | 'length' | 'content_filter' | 'stop' {
-  if (hasToolCall) return 'tool_calls';
   if (finishReason === 'MAX_TOKENS') return 'length';
   if (finishReason && GOOGLE_CONTENT_FILTER_REASONS[finishReason] === true) return 'content_filter';
+  if (hasToolCall) return 'tool_calls';
   return 'stop';
 }
 

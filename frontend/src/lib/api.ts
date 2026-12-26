@@ -6759,10 +6759,11 @@ export const api = {
    * trace's `execution.modelUsed`), optionally narrowed to a time window.
    * Backs the usage page's per-model call list.
    */
-  async getTracesByModel(modelId: string, sinceMs?: number, limit = 500): Promise<TraceRecord[]> {
+  async getTracesByModel(modelId: string, sinceMs?: number, limit = 500, untilMs?: number): Promise<TraceRecord[]> {
     const qs = new URLSearchParams();
     qs.set('model', modelId);
     if (sinceMs !== undefined) qs.set('since', String(sinceMs));
+    if (untilMs !== undefined) qs.set('until', String(untilMs));
     qs.set('limit', String(limit));
     const res = await fetch(`/api/admin/traces?${qs.toString()}`);
     if (!res.ok) return [];

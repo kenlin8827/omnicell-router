@@ -583,14 +583,24 @@ async function fetchUpstreamBuffered(init: {
   const proxyUrl = egress.via === 'proxy' ? egress.url : egress.via === 'direct' ? egress.bypassUrl : undefined;
   const upstreamTls = resolveUpstreamTls().opts;
   const method = init.method ?? 'GET';
-  const headers: Record<string, string> = { ...(init.headers ?? {}) };
+  const headers: Record<string, string> = {};
+  for (const [key, value] of Object.entries(init.headers ?? {})) {
+    const lower = key.toLowerCase();
+    // Strip caller Host (and Content-Length when we send a body) case-insensitively
+    // so Node/Bun never emit duplicate conflicting headers.
+    if (lower === 'host') continue;
+    if (init.body?.length && lower === 'content-length') continue;
+    headers[key] = value;
+  }
   if (init.body?.length) headers['content-length'] = String(init.body.length);
   // The dial host is the origin identity. On the proxied path the
   // request is written to a loopback relay, and https.request would
   // otherwise compute `Host: 127.0.0.1` — an edge that routes on Host
   // answers 404 (observed on api2.cursor.sh) even though SNI was
-  // correct. Always state the real host.
-  headers['host'] = host;
+  // correct. Always state the real host (and non-default port).
+  const isDefaultPort = (secure && port === 443) || (!secure && port === 80);
+  const hostLiteral = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+  headers['host'] = isDefaultPort ? hostLiteral : `${hostLiteral}:${port}`;
 
   /** Collect one ClientRequest's reply into a Buffer. Transport
    *  failures resolve with the refusal class; an origin answer
@@ -655,18 +665,36 @@ async function fetchUpstreamBuffered(init: {
     });
 
   if (proxyUrl) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) return deny(504, 'upstream timeout');
     let pipeSock: net.Socket;
     try {
-      pipeSock = await openViaProxy(proxyUrl, host, port);
+      pipeSock = await openViaProxy(proxyUrl, host, port, remainingMs);
     } catch (err) {
       const code = (err as { code?: string })?.code;
+      const msg = (err as Error)?.message ?? '';
+      if (Date.now() >= deadlineAt || /timeout/i.test(msg)) {
+        return deny(504, 'upstream timeout');
+      }
       return deny(502, `outbound proxy tunnel failed${code ? ` (${code})` : ''}`);
     }
+    if (pipeSock.destroyed) return deny(502, 'outbound proxy tunnel closed');
     // The loopback relay — the SAME proven Bun pattern
     // `forwardSecureViaProxy` uses: https.request talks to 127.0.0.1
     // while SNI/cert identity stay the real host.
     const relay = net.createServer((c) => {
-      c.on('error', () => c.destroy());
+      if (pipeSock.destroyed) {
+        c.destroy();
+        return;
+      }
+      const tearDown = () => {
+        c.destroy();
+        pipeSock.destroy();
+      };
+      c.on('error', tearDown);
+      c.on('close', () => pipeSock.destroy());
+      pipeSock.on('error', tearDown);
+      pipeSock.on('close', () => c.destroy());
       c.pipe(pipeSock);
       pipeSock.pipe(c);
     });

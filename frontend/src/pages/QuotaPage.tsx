@@ -58,10 +58,6 @@ import { ICON_SIZE } from '../lib/icon-size';
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO, fontSize: 'var(--text-sm)' };
 
-// Auto-refresh is a persisted preference, so a reader who pauses it keeps it
-// paused across reloads (same convention as the failures and rate-limit pages).
-const AUTO_REFRESH_KEY = 'ocr.quota.autoRefresh';
-
 /** Pretty-print a captured probe body: parsed JSON → indented, text → verbatim. */
 function prettyBody(b: unknown): string {
   if (b === undefined || b === null) return '—';
@@ -293,23 +289,8 @@ export const QuotaPage: React.FC = () => {
   // Shared snapshot source (also feeds the sidebar peek): stale data paints
   // immediately and the one 60 s poller revalidates it, so a number that moved
   // while the page was open lands here without any action.
-  // Auto-refresh is a persisted preference, so a reader who pauses it keeps it
-  // paused across reloads (same convention as the failures and rate-limit pages).
-  const [autoRefresh, setAutoRefresh] = useState(() => {
-    try {
-      return localStorage.getItem(AUTO_REFRESH_KEY) !== '0';
-    } catch {
-      return true;
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem(AUTO_REFRESH_KEY, autoRefresh ? '1' : '0');
-    } catch {
-      /* storage unavailable — the switch just won't persist */
-    }
-  }, [autoRefresh]);
-  const overview = useQuotaOverview({ autoRefresh });
+  const overview = useQuotaOverview();
+  const { autoRefresh, setAutoRefresh } = overview;
   const data = overview.data ?? null;
   const error = overview.error ? overview.error.message : null;
   const [q, setQ] = useState('');

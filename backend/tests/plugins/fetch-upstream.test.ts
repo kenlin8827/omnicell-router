@@ -140,4 +140,115 @@ describe('ClientGatewayHost.fetchUpstream', () => {
       origin.stop(true);
     }
   });
+
+  it('fails fast with 502 when the egress proxy tunnel resets mid-request', async () => {
+    const proxy = net.createServer((client) => {
+      let head = '';
+      const onData = (chunk: Buffer) => {
+        head += chunk.toString('latin1');
+        const end = head.indexOf('\r\n\r\n');
+        if (end === -1) return;
+        client.off('data', onData);
+        client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        client.once('data', () => {
+          setTimeout(() => client.destroy(), 30);
+        });
+      };
+      client.on('data', onData);
+      client.on('error', () => {});
+    });
+    const listening = Promise.withResolvers<void>();
+    proxy.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const proxyPort = (proxy.address() as net.AddressInfo).port;
+    const prevRules = currentRules();
+    const prevPosture = currentInterceptPosture();
+    setBootRules([{ match: 'reset-upstream.test', ingress: 'passthrough', egress: 'proxy' }], 'claims');
+    initProxyConfig({ enabled: true, url: `http://127.0.0.1:${proxyPort}` } as unknown as ProxyConfig);
+    const startedAt = Date.now();
+    try {
+      const result = await gateway.fetchUpstream!({
+        host: 'reset-upstream.test',
+        port: 80,
+        path: '/reset',
+        secure: false,
+        timeoutMs: 3_000,
+      });
+      const elapsed = Date.now() - startedAt;
+      expect(elapsed).toBeLessThan(1_000);
+      expect(result.status).toBe(502);
+      expect(result.via).toBe('proxy');
+      expect(result.error).toBeTruthy();
+    } finally {
+      initProxyConfig(undefined);
+      setBootRules(prevRules, prevPosture);
+      proxy.close();
+    }
+  });
+
+  it('replaces caller Host header case-insensitively and keeps non-default port', async () => {
+    const server = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        return new Response(req.headers.get('host') ?? '', { headers: { 'content-type': 'text/plain' } });
+      },
+    });
+    try {
+      const result = await gateway.fetchUpstream!({
+        host: '127.0.0.1',
+        port: server.port,
+        path: '/echo-host',
+        headers: { Host: 'spoofed.example' },
+        secure: false,
+        timeoutMs: 3_000,
+      });
+      expect(result.status).toBe(200);
+      expect(result.body.toString()).toBe(`127.0.0.1:${server.port}`);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  it('bounds proxy CONNECT handshake by remaining timeoutMs', async () => {
+    const sockets = new Set<net.Socket>();
+    const blackholeProxy = net.createServer((client) => {
+      sockets.add(client);
+      client.on('close', () => sockets.delete(client));
+      client.on('error', () => {});
+      // Accept connection and never respond to CONNECT.
+    });
+    const listening = Promise.withResolvers<void>();
+    blackholeProxy.listen(0, '127.0.0.1', () => listening.resolve());
+    await listening.promise;
+    const proxyPort = (blackholeProxy.address() as net.AddressInfo).port;
+    const prevRules = currentRules();
+    const prevPosture = currentInterceptPosture();
+    setBootRules([{ match: 'blackhole-upstream.test', ingress: 'passthrough', egress: 'proxy' }], 'claims');
+    initProxyConfig({ enabled: true, url: `http://127.0.0.1:${proxyPort}` } as unknown as ProxyConfig);
+    const startedAt = Date.now();
+    try {
+      const result = await Promise.race([
+        gateway.fetchUpstream!({
+          host: 'blackhole-upstream.test',
+          port: 443,
+          path: '/hang',
+          secure: true,
+          timeoutMs: 150,
+        }),
+        new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 2_000)),
+      ]);
+      const elapsed = Date.now() - startedAt;
+      expect(result).not.toBe('hung');
+      if (result === 'hung') return;
+      expect(elapsed).toBeLessThan(1_500);
+      expect([502, 504]).toContain(result.status);
+      expect(result.error).toBeTruthy();
+    } finally {
+      initProxyConfig(undefined);
+      setBootRules(prevRules, prevPosture);
+      for (const s of sockets) s.destroy();
+      blackholeProxy.close();
+    }
+  });
 });

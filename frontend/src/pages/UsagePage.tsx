@@ -109,7 +109,7 @@ function parseLocalDayBounds(dateStr: string): { sinceMs: number; untilMs: numbe
   const [y, m, d] = dateStr.split('-').map(Number);
   const start = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
   if (!Number.isFinite(start)) return null;
-  return { sinceMs: start, untilMs: start + DAY_MS };
+  return { sinceMs: start, untilMs: new Date(y, m - 1, d + 1).getTime() };
 }
 
 function formatLocalYmd(ms: number): string {
@@ -140,7 +140,8 @@ function computeWindowBounds(
   }
   const now = Date.now();
   const nextHour = Math.floor(now / HOUR_MS) * HOUR_MS + HOUR_MS;
-  const todayStart = new Date(new Date(now).getFullYear(), new Date(now).getMonth(), new Date(now).getDate()).getTime();
+  const today = new Date(now);
+  const midnight = (daysFromToday: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + daysFromToday).getTime();
   if (preset === '5') {
     return { sinceMs: nextHour - 5 * HOUR_MS, untilMs: nextHour, bucketMs: HOUR_MS };
   }
@@ -148,12 +149,12 @@ function computeWindowBounds(
     return { sinceMs: nextHour - 24 * HOUR_MS, untilMs: nextHour, bucketMs: HOUR_MS };
   }
   if (preset === 'today') {
-    return { sinceMs: todayStart, untilMs: todayStart + DAY_MS, bucketMs: HOUR_MS };
+    return { sinceMs: midnight(0), untilMs: midnight(1), bucketMs: HOUR_MS };
   }
   if (preset === '168') {
-    return { sinceMs: todayStart - 6 * DAY_MS, untilMs: todayStart + DAY_MS, bucketMs: DAY_MS };
+    return { sinceMs: midnight(-6), untilMs: midnight(1), bucketMs: DAY_MS };
   }
-  return { sinceMs: todayStart - 29 * DAY_MS, untilMs: todayStart + DAY_MS, bucketMs: DAY_MS };
+  return { sinceMs: midnight(-29), untilMs: midnight(1), bucketMs: DAY_MS };
 }
 
 function escapeCsvCell(value: string | number): string {
@@ -272,19 +273,18 @@ export const UsagePage: React.FC = () => {
       setScopedTraces([]);
       return;
     }
-    const sinceMs = sessionFilter ? undefined : windowBounds.sinceMs;
-    const fetcher = sessionFilter
-      ? api.getSessionTraces(sessionFilter)
-      : api.getTracesByModel(modelFilter, sinceMs, MODEL_TRACE_LIMIT);
     try {
-      const tr = await fetcher;
+      const bounds = computeWindowBounds(rangePreset, selectedDay);
+      const tr = sessionFilter
+        ? await api.getSessionTraces(sessionFilter)
+        : await api.getTracesByModel(modelFilter, bounds.sinceMs, MODEL_TRACE_LIMIT, bounds.untilMs);
       if (sequence === tracesSequence.current) {
-        setScopedTraces(sinceMs === undefined ? tr : tr.filter((row) => row.timestamp >= sinceMs));
+        setScopedTraces(tr);
       }
     } catch (err) {
       console.error('[Usage] scoped traces failed:', err);
     }
-  }, [sessionFilter, modelFilter, windowBounds.sinceMs]);
+  }, [sessionFilter, modelFilter, rangePreset, selectedDay]);
 
   useEffect(() => {
     void loadScopedTraces();

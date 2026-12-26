@@ -284,7 +284,7 @@ export class RouteEntryStore {
     this.ensureLoaded();
     const entry = this.entries.get(promptHash)
       ?? this.entries.get(entryKeyOf(promptHash, criteriaProfile))
-      ?? (criteriaProfile === 'balanced' ? undefined : this.legacyRow(promptHash));
+      ?? (criteriaProfile === 'balanced' ? undefined : this.preVariantRow(promptHash));
     if (!entry) return undefined;
     entry.hitCount += 1;
     entry.updatedAt = Date.now();
@@ -296,7 +296,7 @@ export class RouteEntryStore {
   }
 
   /** The prompt's pre-variant learned row, if it still exists. */
-  private legacyRow(promptHash: string): RouteEntry | undefined {
+  private preVariantRow(promptHash: string): RouteEntry | undefined {
     const balanced = this.entries.get(entryKeyOf(promptHash, 'balanced'));
     return balanced?.legacyVariant ? balanced : undefined;
   }

@@ -2,10 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
-const { getSessionTraces, getUsageStats, getUsageHeatmap } = vi.hoisted(() => ({
-  getSessionTraces: vi.fn(), getUsageStats: vi.fn(), getUsageHeatmap: vi.fn(),
+const { getSessionTraces, getTracesByModel, getUsageStats, getUsageHeatmap } = vi.hoisted(() => ({
+  getSessionTraces: vi.fn(), getTracesByModel: vi.fn(), getUsageStats: vi.fn(), getUsageHeatmap: vi.fn(),
 }));
-vi.mock('../lib/api', () => ({ api: { getSessionTraces, getUsageStats, getUsageHeatmap } }));
+vi.mock('../lib/api', () => ({ api: { getSessionTraces, getTracesByModel, getUsageStats, getUsageHeatmap } }));
 
 import { UsagePage } from './UsagePage';
 import { I18nProvider } from '../i18n/I18nContext';
@@ -14,6 +14,7 @@ describe('usage refresh', () => {
   beforeEach(() => {
     localStorage.setItem('ocr_lang', 'en');
     getSessionTraces.mockReset().mockResolvedValue([]);
+    getTracesByModel.mockReset().mockResolvedValue([]);
     getUsageStats.mockReset().mockImplementation(() => new Promise(() => {}));
     getUsageHeatmap.mockReset();
   });
@@ -24,6 +25,14 @@ describe('usage refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await waitFor(() => expect(getSessionTraces).toHaveBeenCalledTimes(2));
     expect(getUsageStats).toHaveBeenCalledTimes(2);
+  });
+
+  it('requests the same historical day for model traces and usage totals', async () => {
+    render(<I18nProvider><MemoryRouter initialEntries={['/usage?modelId=p%2Fm&day=2026-03-08']}><UsagePage /></MemoryRouter></I18nProvider>);
+    const since = new Date(2026, 2, 8).getTime();
+    const until = new Date(2026, 2, 9).getTime();
+    await waitFor(() => expect(getTracesByModel).toHaveBeenCalledWith('p/m', since, 500, until));
+    expect(getUsageStats).toHaveBeenCalledWith(since, 3_600_000, expect.objectContaining({ untilMs: until }));
   });
 
   it('does not replace newer usage data with an older response', async () => {

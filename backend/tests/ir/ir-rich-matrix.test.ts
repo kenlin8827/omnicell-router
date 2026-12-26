@@ -1211,7 +1211,7 @@ describe('Round 1 adversarial red-team regression suite', () => {
       }),
       gemini: googleRequestToIR({
         systemInstruction: { parts: [{ text: 'Lead' }] },
-        generationConfig: { temperature: 0.2, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 1500, includeThoughts: true } },
+        generationConfig: { temperature: 0.2, maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 1500 } },
         contents: [
           { role: 'user', parts: [{ text: 'Hi' }] },
           { role: 'model', parts: [{ text: 'Plan', thought: true }, { functionCall: { id: 'gc_1', name: 'search', args: { q: 'a' } } }] },

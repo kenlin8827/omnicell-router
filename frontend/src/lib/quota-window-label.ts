@@ -6,7 +6,7 @@
  *
  * `nameArg` is the window's upstream argument and its meaning depends on the
  * code: for `balance` it is a UNIT token (`credits`, `USD`, `CNY`) and goes
- * through `quotaUnitLabel` so the label reads "余额（积分）" like the amount
+ * through `quotaUnitLabel` so the label reads "Balance (credits)" like the amount
  * beside it; for `limit` / `sessionHours` it is a NUMBER and for
  * `modelSession` / `modelWeekly` a model name — those are upstream facts and
  * are passed through verbatim, never translated.

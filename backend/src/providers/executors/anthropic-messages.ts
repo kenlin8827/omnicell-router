@@ -50,7 +50,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const payload = canonicalToAnthropicPayload(
@@ -78,7 +78,7 @@ export class AnthropicMessagesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     const payload = canonicalToAnthropicPayload(

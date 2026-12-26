@@ -41,7 +41,7 @@ export class GoogleGeminiProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const data = await postProviderJson({
@@ -63,7 +63,7 @@ export class GoogleGeminiProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     return postProviderStream({

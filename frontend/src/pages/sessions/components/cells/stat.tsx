@@ -265,9 +265,9 @@ export const SummarySeries: React.FC<{ items: { key: string; node: React.ReactNo
 /**
  * Speed sub-line for a card tile: ONLY the parts a trace actually measured.
  *
- * `TTFT — · 卡顿率 —` is not information — it draws the ABSENCE of numbers as
- * if they were there, so an unmeasured session reads as broken data instead of
- * "nothing was measured". Unmeasured parts are dropped; when nothing was
+ * Drawing placeholders for both TTFT and stall ratio is not information — it
+ * draws the ABSENCE of numbers as if they were there, so an unmeasured session
+ * reads as broken data instead of "nothing was measured". Unmeasured parts are dropped; when nothing was
  * measured the sub-line is `undefined` and the tile keeps just its figure (a
  * tile without a sub-line still stretches to the band height).
  *
@@ -312,7 +312,7 @@ export const speedSubLine = (s: SessionRecord, t: Translate): React.ReactNode | 
   ));
 };
 
-/** Micro-badge for one row of a metric hover card (`P50`, `P95`, `卡顿率`). */
+/** Micro-badge for one row of a metric hover card (`P50`, `P95`, stall ratio). */
 const TipBadge: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <span
     style={{

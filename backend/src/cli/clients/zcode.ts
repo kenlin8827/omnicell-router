@@ -562,7 +562,7 @@ export class ZCodeClientAdapter implements ClientAdapter {
     const modelConfig = asRecord(config.modelConfigRules) ?? {};
     config.modelConfigRules = modelConfig;
 
-    const { main, virtuals, extras, ids } = composeHookModelIds(options?.models?.main, options);
+    const { main, ids } = composeHookModelIds(options?.models?.main, options);
     const contextOverride =
       options?.contextWindow && options.contextWindow > 0 ? Math.floor(options.contextWindow) : undefined;
     const meta = await resolveClientModelMeta(ids);

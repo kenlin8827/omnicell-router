@@ -190,6 +190,9 @@ computes from the same snapshot.
 - **Compact balance chip.** The peek chip shows the wallet icon, the amount
   and the localized unit; the leading "Balance" word is dropped for space and
   kept in the chip's tooltip and accessible title.
+- **Automatic console refresh.** The sidebar and Quota page share the persisted
+  refresh preference and a single snapshot timer. Pausing the page pauses the
+  timer across both views. Opening the peek and explicit refresh still read on demand.
 - **Badge tooltip.** It leads with the headline window, then the remaining
   windows in window-class order. Each window appears once — the earlier
   identity filter against the headline copy never matched and printed the

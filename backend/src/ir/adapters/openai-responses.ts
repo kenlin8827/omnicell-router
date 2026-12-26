@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { RESPONSES_CALL_ID_MAX_LEN, RESPONSES_TOOL_ITEM_ID_MAX_LEN } from '../../config/defaults.js';
 import type { ModelRegistration } from '../../config/types.js';
 import { IrUnsupportedError } from '../errors.js';

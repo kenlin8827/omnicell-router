@@ -225,7 +225,7 @@ bun run build
 
 在对外进行新版本发布时，建议按照如下步骤逐一确认：
 
-- [ ] 本地测试套件全绿：`bun run test`（121 个测试套件，1600+ 用例通过）。
+- [ ] 本地测试套件全绿：`bun run test`（后端隔离套件）与 `cd frontend && bun run test`。
 - [ ] TypeScript 类型检查无误：`bun run typecheck`。
 - [ ] 版本号只改根 `package.json` 并运行 `npm version <patch|minor|major>`（钩子自动同步其余副本；`bun scripts/version-sync.ts --check` 应全绿）。
 - [ ] 提交代码变更：`git commit -m "chore: release vX.Y.Z"`。

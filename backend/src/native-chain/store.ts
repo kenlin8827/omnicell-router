@@ -508,16 +508,9 @@ export class NativeChainStore {
    * unattributable and never blocks. Fails CLOSED on an unreadable store.
    */
   public hasOtherOwner(sessionId: string, keyId: string): boolean {
-    const session = sha256Hex(`session:${sessionId}`);
     const owner = sha256Hex(`principal:${keyId || 'anonymous'}`);
-    const anonymous = sha256Hex('principal:anonymous');
-    const other = (principal: string) => principal !== owner && principal !== anonymous;
     try {
-      for (const state of this.sessions.values()) {
-        if (state.sessionHash === session && other(state.principalHash)) return true;
-      }
-      return fs.existsSync(this.rootDir) && fs.readdirSync(this.rootDir, { withFileTypes: true })
-        .some(entry => entry.isDirectory() && other(entry.name) && fs.existsSync(path.join(this.rootDir, entry.name, session)));
+      return [...this.distinctPrincipalHashes(sessionId)].some(hash => hash !== owner);
     } catch {
       return true;
     }
@@ -531,10 +524,10 @@ export class NativeChainStore {
     for (const state of this.sessions.values()) {
       if (state.sessionHash === session && state.principalHash !== anonymous) hashes.add(state.principalHash);
     }
-    if (fs.existsSync(this.rootDir)) {
+    if (fs.statSync(this.rootDir, { throwIfNoEntry: false })) {
       for (const entry of fs.readdirSync(this.rootDir, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name === anonymous) continue;
-        if (fs.existsSync(path.join(this.rootDir, entry.name, session))) hashes.add(entry.name);
+        if (fs.lstatSync(path.join(this.rootDir, entry.name, session), { throwIfNoEntry: false })) hashes.add(entry.name);
       }
     }
     return hashes;
@@ -918,7 +911,10 @@ export class NativeChainStore {
     scopeState.nodes = nodes;
     scopeState.nodeCount = nodes.length;
     scopeState.bytes = validBytes;
-    if (!truncated) {
+    if (truncated) {
+      // Reconcile the repaired nodeCount and bytes back into manifest.json.
+      this.markDirty(state);
+    } else {
       scopeState.persistedFiles = verifiedFiles;
     }
     scopeState.persistedIndex = cleanNewlineTerminated ? verifiedIndex : undefined;

@@ -392,6 +392,15 @@ describe('native-chain store failure tolerance and housekeeping', () => {
     const partial = makeStore(root, { now: () => 3_000 });
     const partialRead = partial.read({ principalHash, sessionId: 's1', scopeId: scope.scopeId });
     expect(partialRead.snapshot?.nodes.map((node) => node.seq)).toEqual([1]);
+    await partial.flush();
+    const manifestPath = path.join(root, principalHash, sha256Hex('session:s1'), 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      scopes: Array<{ scope: { scopeId: string }; nodeCount: number; bytes: number }>;
+    };
+    const scopeEntry = manifest.scopes.find((entry) => entry.scope.scopeId === scope.scopeId)!;
+    const expectedBytes = Buffer.byteLength(JSON.stringify(partialRead.snapshot!.nodes[0]), 'utf8');
+    expect(scopeEntry.nodeCount).toBe(1);
+    expect(scopeEntry.bytes).toBe(expectedBytes);
     await partial.close();
   });
 

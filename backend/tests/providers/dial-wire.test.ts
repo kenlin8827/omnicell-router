@@ -332,4 +332,28 @@ describe('pickDialWireDecision — model-gated modalities & lossless tool-result
     // Turn carrying tool_result media upgrades to openai-responses instead of degrading to [image omitted].
     expect(pickDialWireDecision(['openai-chat', 'openai-responses'], 'openai-chat', toolMediaReq).wire).toBe('openai-responses');
   });
+
+  it('prefers a lossless native tool_result wire via portable projection when reasoning summary is present', () => {
+    const reqWithSummaryAndMedia = req([
+      userText,
+      { type: 'reasoning', summary: ['thought summary'] },
+      { type: 'tool_call', id: 'call_1', callId: 'call_1', name: 'shot', arguments: '{}' },
+      {
+        type: 'tool_result',
+        callId: 'call_1',
+        content: [
+          { type: 'text', text: 'screenshot attached' },
+          { type: 'image', source: { kind: 'url', url: 'https://example.test/shot.png' } },
+        ],
+      },
+    ]);
+    const decision = pickDialWireDecision(
+      ['openai-chat', 'anthropic-messages'],
+      'openai-chat',
+      reqWithSummaryAndMedia,
+      { modalities: { input: ['text', 'image'] } },
+    );
+    expect(decision.wire).toBe('anthropic-messages');
+    expect(decision.admitted).toBe(true);
+  });
 });

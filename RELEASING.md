@@ -234,7 +234,7 @@ console's Plugins page (ADR-0032).
 
 Follow this checklist for a unified public release:
 
-- [ ] All test suites pass: `bun run test` (121 suites, 1600+ test cases).
+- [ ] All test suites pass: `bun run test` (backend isolated suite) and `cd frontend && bun run test`.
 - [ ] TypeScript type checks pass: `bun run typecheck`.
 - [ ] Bump the version only in the root `package.json` via `npm version <patch|minor|major>` (the hook syncs every copy; `bun scripts/version-sync.ts --check` must pass).
 - [ ] Commit changes: `git commit -m "chore: release vX.Y.Z"`.

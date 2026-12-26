@@ -140,7 +140,7 @@ describe('JsonStore — failure semantics', () => {
     expect(() => store.write({ version: 1, data: 'x' })).toThrow();
   });
 
-  it('re-arms a failed debounced snapshot so the next flush retries it', async () => {
+  it('retries a failed debounced snapshot on the next flush', async () => {
     let fail = true;
     const store = openJsonStore({
       filePath: file,
@@ -197,5 +197,14 @@ describe('JsonStore — one file per store, no shared state', () => {
     const b = new JsonStore({ filePath: file });
     const outcome = b.load(validate);
     expect(outcome.status === 'ok' ? outcome.value.data : undefined).toBe('from-a');
+  });
+
+  it('recovers from ENOENT on quarantine rename when the corrupt file was deleted externally', () => {
+    fs.writeFileSync(file, '{corrupt', 'utf8');
+    const store = openJsonStore({ filePath: file, onPersistError: () => {} });
+    expect(store.load(validate).status).toBe('corrupt');
+    fs.unlinkSync(file);
+    expect(store.write({ version: 1, data: 'recovered' })).toBe(true);
+    expect(read().data).toBe('recovered');
   });
 });

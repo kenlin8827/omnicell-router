@@ -116,6 +116,14 @@ Two request-shape clauses refine the prompt-integrity bullets in
   [`ir/media.ts`](../../backend/src/ir/media.ts).
 - Gemini native tool-result conversion refuses text following media with `tool_result_order`,
   because its response object precedes its media-only parts and cannot preserve that ordering.
+- Gemini request controls stay complete across wires: `safetySettings`, `includeThoughts`,
+  `imageConfig`, and non-trivial `speechConfig` refuse on foreign wires (only a bare
+  `prebuiltVoiceConfig.voiceName` bridges via `audioOutput.voice`), unknown
+  `responseModalities` refuse with `output_modality`, and `responseLogprobs` / `logprobs`
+  map onto canonical `logprobs` / `topLogprobs`. On output (buffered and streaming alike),
+  `MAX_TOKENS` / content-filter stop reasons outrank `tool_calls`, encrypted reasoning is
+  refused on both paths, and `blockReason` preserves `responseId` while omitting `candidates`
+  only when every candidate output is empty.
 
 ## Server-side state mapping
 
@@ -144,6 +152,10 @@ Current homes are:
   tool-call signatures at lossy cross-protocol boundaries through deterministic
   visible-chain alignment; fail-closed alignment, fail-open storage, LRU + TTL +
   byte caps, cascade-deleted with the session; ADR-0062).
+
+Session deletion checks the recovery index and reconciles cold transcript and native-chain
+ownership before removing data from these stores. The preview and delete endpoints share
+the regression cases in `backend/tests/session/subagent-delete-cascade.test.ts`.
 
 The first and third homes never overlap for one request: a `previous_response_id`
 request is carried by the Responses tree (which stores raw, issuer-tagged upstream
@@ -196,6 +208,7 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`compression-integrity.test.ts`](../../backend/tests/ir/compression-integrity.test.ts),
   [`context-budget.test.ts`](../../backend/tests/pipeline/context-budget.test.ts)
 - **Reasoning**:
+  [`surface-gemini.test.ts`](../../backend/tests/surfaces/surface-gemini.test.ts) (explicit safety settings and thought visibility across wires),
   [`signature-issuer.test.ts`](../../backend/tests/ir/signature-issuer.test.ts),
   [`native-chain.test.ts`](../../backend/tests/native-chain/native-chain.test.ts),
   [`native-chain-store.test.ts`](../../backend/tests/native-chain/native-chain-store.test.ts),

@@ -6,7 +6,6 @@ import { canonicalResponseToEvents } from '../ir/stream.js';
 import { ChatEventEncoder } from '../ir/adapters/openai-chat-stream.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { createReasoningSummaryFoldState, foldReasoningSummaryEvent, foldReasoningSummaryResponse, stripSignedEventForChat, stripSignedResponseForChat, type ReasoningSummaryFoldState } from '../ir/portable-chat-compat.js';
-import type { StreamEvent } from '../ir/types.js';
 import { buildChatOcrSummaryFrame } from './ocr-headers.js';
 import type { ChatSurface, SurfaceParseResult } from './types.js';
 

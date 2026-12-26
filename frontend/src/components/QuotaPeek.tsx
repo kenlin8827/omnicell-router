@@ -45,7 +45,7 @@ import { ICON_SIZE } from '../lib/icon-size';
  * back to an exhausted state (balance empty, then 0%) when nothing usable
  * remains. A funded cash balance can lead when no percentage window is usable:
  * the chip shows the wallet icon + amount + localized unit (the footer slot is
- * 196px and also carries the status dot + port chip; a leading "余额" word is
+ * 196px and also carries the status dot + port chip; a leading "Balance" word is
  * omitted there), while its title/aria-label and the hover panel state it
  * explicitly as a balance.
  */
@@ -167,10 +167,10 @@ export const QuotaPeek: React.FC = () => {
           ? 'var(--accent-rose)'
           : 'var(--accent)'
         : pctColor(alertWindow!.remainingPct);
-  // A funded cash balance is the wallet icon + "505.05 积分" — no leading
-  // "余额" word: the wallet icon already names the plane and the footer slot is
+  // A funded cash balance is the wallet icon + amount and unit — no leading
+  // "Balance" word: the wallet icon already names the plane and the footer slot is
   // 196px. The amount is the shrinkable part and the unit never truncates; the
-  // full "余额：505.05 积分" stays in the title/aria-label and the hover panel.
+  // full "Balance: <amount> <unit>" stays in the title/aria-label and the hover panel.
   const chipBalance =
     alert?.kind === 'balance' && alert.remaining > 0
       ? { amount: alert.remaining.toLocaleString(undefined, { maximumFractionDigits: 2 }), unit: quotaUnitLabel(alert.window.nameArg, t) }

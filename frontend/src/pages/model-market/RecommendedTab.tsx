@@ -41,7 +41,6 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
     setCat,
     fitOnly,
     setFitOnly,
-    vramBudget,
     fitAvailable,
     tabLoading,
     visibleFiles,

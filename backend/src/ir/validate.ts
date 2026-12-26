@@ -248,6 +248,33 @@ function validateToolChoice(choice: ToolChoice | undefined, protocol: ProtocolId
  * southbound wire runs the SAME checks before it builds its payload, so adding
  * a new protocol cannot reintroduce silent field loss in a peripheral builder.
  */
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+/** True only when a Gemini speechConfig carries solely a prebuilt voice name
+ *  that `ir.audioOutput.voice` represents losslessly on non-Gemini wires. */
+function isLosslessAudioSpeechConfig(speechConfig: unknown): boolean {
+  if (!isPlainObj(speechConfig)) return false;
+  const topKeys = Object.keys(speechConfig);
+  if (topKeys.length !== 1) return false;
+  const voiceKey = topKeys[0]!;
+  if (voiceKey !== 'voiceConfig' && voiceKey !== 'voice_config') return false;
+  const voiceConfig = speechConfig[voiceKey];
+  if (!isPlainObj(voiceConfig)) return false;
+  const voiceKeys = Object.keys(voiceConfig);
+  if (voiceKeys.length !== 1) return false;
+  const prebuiltKey = voiceKeys[0]!;
+  if (prebuiltKey !== 'prebuiltVoiceConfig' && prebuiltKey !== 'prebuilt_voice_config') return false;
+  const prebuilt = voiceConfig[prebuiltKey];
+  if (!isPlainObj(prebuilt)) return false;
+  const prebuiltKeys = Object.keys(prebuilt);
+  if (prebuiltKeys.length !== 1) return false;
+  const nameKey = prebuiltKeys[0]!;
+  if (nameKey !== 'voiceName' && nameKey !== 'voice_name') return false;
+  return typeof prebuilt[nameKey] === 'string' && prebuilt[nameKey].length > 0;
+}
+
 export function assertCanonicalRequestSupported(
   ir: CanonicalRequest,
   protocol: ProtocolId,
@@ -255,6 +282,15 @@ export function assertCanonicalRequestSupported(
 ): void {
   const caps = resolveEffectiveCapabilities(protocol, options.model);
   const strip = options.stripCarrierExtensions === true;
+  if (protocol !== 'google-gemini') {
+    const gemini = ir.vendor?.['google-gemini'];
+    if (gemini?.safetySettings !== undefined) fail(protocol, 'safety_settings', 'Gemini safetySettings');
+    if (gemini?.includeThoughts !== undefined) fail(protocol, 'include_thoughts', 'Gemini includeThoughts');
+    if (gemini?.imageConfig !== undefined) fail(protocol, 'image_config', 'Gemini imageConfig');
+    if (gemini?.speechConfig !== undefined && !isLosslessAudioSpeechConfig(gemini.speechConfig)) {
+      fail(protocol, 'speech_config', 'Gemini speechConfig');
+    }
+  }
   if (ir.outputModalities?.length) {
     for (const modality of ir.outputModalities) {
       if (!caps.outputModalities[modality]) {
@@ -419,7 +455,7 @@ function validateItem(
         'Strip signatures before dialing Responses, or stay on the signing carrier',
       );
     }
-    if (direction === 'request' && protocol === 'google-gemini' && item.encrypted) {
+    if (protocol === 'google-gemini' && item.encrypted) {
       fail(
         protocol,
         'reasoning_signature',

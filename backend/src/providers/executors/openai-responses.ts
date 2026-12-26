@@ -67,7 +67,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const headers = this.headers(credential);
@@ -117,7 +117,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     const headers = this.headers(credential);

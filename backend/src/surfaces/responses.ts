@@ -25,6 +25,7 @@ let retentionTimer: ReturnType<typeof setInterval> | undefined;
 const RESPONSE_CHAIN_SWEEP_MS = 10 * 60 * 1000;
 const RESPONSE_CHAIN_FLUSH_TIMEOUT_MS = 2_000;
 let storeConfigured = false;
+let recoveryIndexReadable = false;
 
 export function ensureResponsesStoreConfigured(): void {
   if (storeConfigured) return;
@@ -38,6 +39,7 @@ export function ensureResponsesStoreConfigured(): void {
       maxMemoryMB: chainCfg?.maxMemoryMB,
       maxPinnedChains: chainCfg?.maxPinnedChains,
     });
+    recoveryIndexReadable = !stats.recoveryDisabled;
     retentionTimer = setInterval(() => respStore.purgeExpired(), RESPONSE_CHAIN_SWEEP_MS);
     retentionTimer.unref?.();
     if (stats.recoveryDisabled) {
@@ -62,7 +64,7 @@ export function __resetResponsesSurfaceForTests(filePath?: string): void {
   // Mark configured so `onReady` cannot re-enable persistence at the sandbox
   // env's dataDir behind a test's back; the test opts in via `filePath`.
   storeConfigured = true;
-  if (filePath) respStore.enablePersistence({ filePath });
+  recoveryIndexReadable = !filePath || !respStore.enablePersistence({ filePath }).recoveryDisabled;
 }
 
 /** Bound restarts on a stalled disk without losing queued writes on normal exits. */
@@ -98,6 +100,7 @@ export function hasResponseChainForAnyOwner(sessionId: string): boolean {
 /** Distinct named gateway key IDs recorded on Responses chain nodes for this session. */
 export function responseChainOwners(sessionId: string): Set<string> {
   ensureResponsesStoreConfigured();
+  if (!recoveryIndexReadable) throw new Error('Responses recovery index is unavailable.');
   const keyIds = new Set<string>();
   for (const owner of respStore.sessionOwners(sessionId)) {
     if (owner.startsWith('key:')) keyIds.add(owner.slice(4));
@@ -112,7 +115,7 @@ export function responseChainOwners(sessionId: string): Set<string> {
  */
 export function hasOtherResponseChainOwner(sessionId: string, apiKeyId?: string): boolean {
   ensureResponsesStoreConfigured();
-  return respStore.hasSessionForOtherOwner(sessionId, responseOwner(apiKeyId));
+  return !recoveryIndexReadable || respStore.hasSessionForOtherOwner(sessionId, responseOwner(apiKeyId));
 }
 
 /**

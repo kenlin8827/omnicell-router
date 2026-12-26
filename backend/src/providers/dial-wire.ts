@@ -183,6 +183,16 @@ export function pickDialWireDecision(
             : { wire: id as WireKind, admitted: true, droppedCacheMarkers: admission.droppedCacheMarkers };
         }
       }
+      for (const id of list) {
+        if (!CORE_SURFACE_WIRES.has(id) && id !== 'google-gemini') continue;
+        if (resolveEffectiveCapabilities(id as ProtocolId, model).toolResultContent !== 'native') continue;
+        const viaDegrade = admitsAfterPortableProjection(request, id, model);
+        if (viaDegrade?.admitted) {
+          return viaDegrade.droppedCacheMarkers === undefined
+            ? { wire: id as WireKind, admitted: true }
+            : { wire: id as WireKind, admitted: true, droppedCacheMarkers: viaDegrade.droppedCacheMarkers };
+        }
+      }
     }
   }
   if (inbound && list.includes(inbound)) {

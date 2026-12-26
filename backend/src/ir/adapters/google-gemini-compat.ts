@@ -381,15 +381,58 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
 
   const rawModalities = gen.responseModalities ?? gen.response_modalities;
   let outputModalities: CanonicalRequest['outputModalities'];
-  if (Array.isArray(rawModalities)) {
-    const parsed = rawModalities
-      .filter((m): m is string => typeof m === 'string')
-      .map((m) => m.toLowerCase())
-      .filter((m): m is 'text' | 'image' | 'audio' => m === 'text' || m === 'image' || m === 'audio');
+  if (rawModalities !== undefined) {
+    if (!Array.isArray(rawModalities)) {
+      fail('output_modality', 'Gemini responseModalities must be an array.');
+    }
+    const parsed: Array<'text' | 'image' | 'audio'> = [];
+    for (const m of rawModalities) {
+      if (typeof m !== 'string') {
+        fail('output_modality', `Unsupported Gemini responseModality '${String(m)}'.`);
+      }
+      const lower = m.toLowerCase();
+      if (lower === 'modality_unspecified') continue;
+      if (lower === 'text' || lower === 'image' || lower === 'audio') parsed.push(lower);
+      else fail('output_modality', `Unsupported Gemini responseModality '${m}'.`);
+    }
     if (parsed.length > 0) outputModalities = parsed;
   }
+  const responseLogprobs = gen.responseLogprobs !== undefined ? gen.responseLogprobs : gen.response_logprobs;
+  let logprobs: boolean | undefined;
+  if (responseLogprobs !== undefined) {
+    if (typeof responseLogprobs !== 'boolean') {
+      fail('logprobs', 'Gemini responseLogprobs must be a boolean.');
+    }
+    if (responseLogprobs === true) logprobs = true;
+  }
+  const topLogprobsRaw = gen.logprobs;
+  let topLogprobs: number | undefined;
+  if (topLogprobsRaw !== undefined) {
+    if (typeof topLogprobsRaw !== 'number' || !Number.isInteger(topLogprobsRaw) || topLogprobsRaw < 0) {
+      fail('logprobs', 'Gemini logprobs must be a non-negative integer.');
+    }
+    // Protobuf JSON defaults serialize `{ responseLogprobs: false, logprobs: 0 }`;
+    // only treat logprobs as requested when explicitly enabled or > 0 (and not disabled).
+    if (responseLogprobs === true || (responseLogprobs !== false && topLogprobsRaw > 0)) {
+      topLogprobs = topLogprobsRaw;
+    }
+  }
   const speechConfig = gen.speechConfig ?? gen.speech_config;
+  if (speechConfig !== undefined && (!speechConfig || typeof speechConfig !== 'object' || Array.isArray(speechConfig))) {
+    fail('speech_config', 'Gemini speechConfig must be an object.');
+  }
   const imageConfig = gen.imageConfig ?? gen.image_config;
+  if (imageConfig !== undefined && (!imageConfig || typeof imageConfig !== 'object' || Array.isArray(imageConfig))) {
+    fail('image_config', 'Gemini imageConfig must be an object.');
+  }
+  const safetySettings = body.safetySettings !== undefined ? body.safetySettings : body.safety_settings;
+  if (safetySettings !== undefined && !Array.isArray(safetySettings)) {
+    fail('safety_settings', 'Gemini safetySettings must be an array.');
+  }
+  const includeThoughts = thinking.includeThoughts !== undefined ? thinking.includeThoughts : thinking.include_thoughts;
+  if (includeThoughts !== undefined && typeof includeThoughts !== 'boolean') {
+    fail('include_thoughts', 'Gemini includeThoughts must be a boolean.');
+  }
   let audioOutput: CanonicalRequest['audioOutput'];
   if (speechConfig && typeof speechConfig === 'object' && !Array.isArray(speechConfig)) {
     const voiceConfig = record(record(speechConfig).voiceConfig ?? record(speechConfig).voice_config);
@@ -398,14 +441,14 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
       : typeof prebuilt.voice_name === 'string' ? prebuilt.voice_name : undefined;
     if (voiceName) audioOutput = { voice: voiceName };
   }
-  const googleVendor = (speechConfig !== undefined || imageConfig !== undefined)
-    ? {
-      [PROTOCOL]: {
-        ...(speechConfig !== undefined ? { speechConfig } : {}),
-        ...(imageConfig !== undefined ? { imageConfig } : {}),
-      },
-    }
-    : undefined;
+  const hasSpeechConfig = speechConfig !== undefined && Object.keys(speechConfig as Record<string, unknown>).length > 0;
+  const hasImageConfig = imageConfig !== undefined && Object.keys(imageConfig as Record<string, unknown>).length > 0;
+  const googleVendor = {
+    ...(hasSpeechConfig ? { speechConfig } : {}),
+    ...(hasImageConfig ? { imageConfig } : {}),
+    ...(safetySettings !== undefined ? { safetySettings } : {}),
+    ...(includeThoughts !== undefined ? { includeThoughts } : {}),
+  };
 
   return {
     model,
@@ -418,9 +461,11 @@ export function googleRequestToIR(data: unknown, context: GoogleRequestParseCont
     ...(text ? { text } : {}),
     ...(outputModalities ? { outputModalities } : {}),
     ...(audioOutput ? { audioOutput } : {}),
+    ...(logprobs ? { logprobs } : {}),
+    ...(topLogprobs !== undefined ? { topLogprobs } : {}),
     ...(Object.keys(reasoning).length > 0 ? { reasoning } : {}),
     ...(n !== undefined ? { n } : {}),
-    ...(googleVendor ? { vendor: googleVendor } : {}),
+    ...(Object.keys(googleVendor).length ? { vendor: { [PROTOCOL]: googleVendor } } : {}),
   };
 }
 
@@ -652,9 +697,10 @@ export class GoogleGeminiEventEncoder {
     const usage = googleUsageToWire(response.usage);
     const blockReason = record(response.vendor?.google).blockReason;
     const modelVersion = this.model || model;
-    if (typeof blockReason === 'string') {
+    if (typeof blockReason === 'string' && sourceCandidates.every((candidate) => candidate.output.length === 0)) {
       return [{
         ...(modelVersion ? { modelVersion } : {}),
+        ...(response.id ? { responseId: response.id } : {}),
         ...(usage ? { usageMetadata: usage } : {}),
         promptFeedback: { blockReason },
       }];
@@ -694,6 +740,7 @@ export class GoogleGeminiEventEncoder {
     if (this.emittedItemKeys.has(itemKey)) return [];
     this.emittedItemKeys.add(itemKey);
     if (item.type === 'reasoning') {
+      if (item.encrypted) fail('reasoning_signature', 'Gemini reasoning cannot carry encrypted OpenAI/Anthropic thought blobs.');
       if (hasForeignSignature(item, PROTOCOL)) fail('reasoning_signature', foreignSignatureMessage(item, PROTOCOL));
       return item.signature
         ? [geminiChunk(candidateIndex, [{ text: '', thought: true, thoughtSignature: item.signature }], this.model)]

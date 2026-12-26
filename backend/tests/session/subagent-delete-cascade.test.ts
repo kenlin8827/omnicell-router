@@ -1,5 +1,11 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getEnvPaths } from '../../src/config/env.js';
+import { sha256Hex } from '../../src/native-chain/scope.js';
+import { snapshotOwnerHash } from '../../src/session/archive-ownership.js';
+import { __resetResponsesSurfaceForTests } from '../../src/surfaces/responses.js';
 import type { FastifyInstance } from 'fastify';
 import { createServer } from '../../src/server.js';
 import { loadConfig } from '../../src/config/index.js';
@@ -103,6 +109,47 @@ describe('subagent branch delete cascade', () => {
 
   after(async () => {
     await app.close();
+  });
+
+  it('refuses deletion when the Responses recovery index could not be read', async () => {
+    const id = 'recovery-index-unavailable';
+    await createRoot(app, id);
+    const directory = path.join(getEnvPaths().dataDir, 'unreadable-log-fixture');
+    fs.mkdirSync(directory, { recursive: true });
+    __resetResponsesSurfaceForTests(directory);
+    try {
+      for (const sessionId of [id, 'cold-only']) {
+        assert.equal((await plan(app, sessionId)).conflict, true);
+        assert.equal((await remove(app, sessionId)).statusCode, 409);
+      }
+      assert.equal(await traceTotal(app, id), 1);
+    } finally {
+      __resetResponsesSurfaceForTests();
+    }
+  });
+
+  it('reconciles cold snapshot and native owners before deleting either archive', async () => {
+    const { app: coldApp, orchestrator } = createServer(withAuthConfig(), true);
+    try {
+      await coldApp.ready();
+      for (const [id, snapshotKey, nativeKey, conflict] of [
+        ['matching-cold-owners', 'second-key', 'second-key', false],
+        ['different-cold-owners', 'second-key', 'another-key', true],
+        ['unknown-cold-owners', 'removed-key', 'another-key', true],
+      ] as const) {
+        const transcript = orchestrator.getSnapshotStore().transcriptFile(id);
+        fs.mkdirSync(path.dirname(transcript), { recursive: true });
+        fs.writeFileSync(transcript, JSON.stringify({ kind: 'turn', sessionId: id, ownerHash: snapshotOwnerHash(snapshotKey) }) + '\n');
+        const chain = path.join(getEnvPaths().dataDir, 'native-chain', sha256Hex('principal:' + nativeKey), sha256Hex('session:' + id));
+        fs.mkdirSync(chain, { recursive: true });
+        assert.equal((await plan(coldApp, id)).conflict, conflict);
+        assert.equal((await remove(coldApp, id)).statusCode, conflict ? 409 : 200);
+        assert.equal(fs.existsSync(chain), conflict);
+        assert.equal(fs.existsSync(transcript), conflict);
+      }
+    } finally {
+      await coldApp.close();
+    }
   });
 
   it('rejects stale plans and shared child ids before deleting anything', async () => {

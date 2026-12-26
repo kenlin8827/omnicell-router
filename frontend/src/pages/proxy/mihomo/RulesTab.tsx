@@ -8,16 +8,16 @@ import { ScrollTable } from '../../../components/ScrollTable';
 import { SegGroup } from '../../../components/SegGroup';
 import { cancelTransfer, resumeTransfer } from '../../../lib/transferStore';
 import type { MihomoRuleTarget, MihomoRuleType } from '../../../lib/api';
-import { MANUAL_RULE_SOURCE, RULE_CELL, RULE_PAYLOADS, RULE_TARGET_OPTIONS, RULE_TYPE_OPTIONS, RULES_CARD_HEADER, SPIN, fieldLabel } from './shared';
+import { RULE_CELL, RULE_PAYLOADS, RULE_TARGET_OPTIONS, RULE_TYPE_OPTIONS, RULES_CARD_HEADER, SPIN, fieldLabel } from './shared';
 import { useMihomoPanel } from './context';
 
 export const RulesTab: React.FC = () => {
   const {
     t, addRule, allRulesSelected, applyPresets, batchMove, batchRemove, batchSetTarget, busy, commitImport,
-    coreReady, currentNode, customRules, customRulesDirty, customRulesValid, editRule, geo, group, groupType,
+    coreReady, currentNode, customRules, customRulesDirty, customRulesValid, editRule, group, groupType,
     importBusy, importFilter, importMap, importOpen, importPicked, importPreview, importResult, importSource,
-    importSubId, importText, importVisible, mihomo, moveRule, openPresets, presetBusy, presetGeoPresent,
-    presetOpen, presetPaused, presetPickCn, presetPickDefaults, presetRows, presetRun, proxy, refreshRules,
+    importSubId, importText, importVisible, moveRule, openPresets, presetBusy, presetGeoPresent,
+    presetOpen, presetPaused, presetPickCn, presetPickDefaults, presetRows, presetRun, refreshRules,
     removeRule, ruleRows, ruleSel, ruleSourceFilter, ruleSourceLabel, ruleSourceOptions, rules, rulesError,
     rulesView, runImport, saveCustomRules, setImportFilter, setImportMap, setImportOpen, setImportPicked,
     setImportResult, setImportSource, setImportSubId, setImportText, setPresetOpen, setPresetPickCn,

@@ -126,6 +126,17 @@ semantic model. The model must sit above all of them.
    `400 unsupported_parameter`; it is never blanked or JSON-stringified into a
    different meaning. Gemini grounding/logprob response metadata is retained as
    opaque extension output until a faithful target mapping exists.
+   Explicit Gemini `safetySettings`, `thinkingConfig.includeThoughts`,
+   `imageConfig`, and non-trivial `speechConfig` travel in the request's Gemini
+   vendor data. The Gemini wire replays them for buffered and streaming requests,
+   including a thought-output choice supplied without a thinking budget. Other
+   wires refuse these controls (`safety_settings`, `include_thoughts`,
+   `image_config`, `speech_config`); only a bare
+   `speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName` bridges losslessly
+   through `audioOutput.voice` to audio-capable Chat. Unknown
+   `responseModalities` entries refuse with `output_modality`, and
+   `responseLogprobs` / `logprobs` map onto canonical `logprobs` / `topLogprobs`
+   (refused where the target wire has no slot).
 
 5. **One capability gate runs before payload rendering.** Each southbound
    adapter calls `assertCanonicalRequestSupported` against the executable

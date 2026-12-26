@@ -319,6 +319,18 @@ describe('Session Details & Trajectory Trace Observability Endpoints', () => {
     assert.ok(pastBody.total >= 1, 'since=past must include the freshly recorded trace');
     assert.ok(pastBody.data.every((t: any) => t.timestamp >= now - 60_000), 'every returned trace must respect since');
 
+    const until = Math.min(...pastBody.data.map((trace: { timestamp: number }) => trace.timestamp));
+    const bounded = await app.inject({
+      headers: authHeaders(),
+      method: 'GET',
+      url: `/api/admin/traces?session_id=${sessId}&since=${now - 60_000}&until=${until}&limit=1`,
+    });
+    assert.equal(bounded.statusCode, 200);
+    const boundedBody = bounded.json();
+    assert.equal(boundedBody.until, until);
+    assert.equal(boundedBody.total, 0);
+    assert.deepEqual(boundedBody.data, []);
+
     // (3) Garbage value — must NOT 4xx; must NOT echo `since`; must fall
     // back to the no-window behavior (entire ring).
     const garbageRes = await app.inject({

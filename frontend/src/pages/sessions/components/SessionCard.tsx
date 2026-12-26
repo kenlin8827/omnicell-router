@@ -74,7 +74,7 @@ const CardTile: React.FC<{
   );
 };
 
-/** Dim label prefixing one fact on the card's meta row ("应用", "当前模型"). */
+/** Dim label prefixing one fact on the card's meta row (e.g. client app, current model). */
 const CardMetaLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <span className="session-card-label">{children}</span>
 );

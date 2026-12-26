@@ -1098,10 +1098,12 @@ export class TraceTracker {
     limit?: number;
     offset?: number;
     sinceTs?: number;
+    untilTs?: number;
   }): { total: number; data: ExecutionTrace[] } {
     const limit = options?.limit ?? 50;
     const offset = options?.offset ?? 0;
     const sinceTs = options?.sinceTs;
+    const untilTs = options?.untilTs;
 
     let recordIds: string[];
     if (options?.sessionId) {
@@ -1113,10 +1115,10 @@ export class TraceTracker {
 
     // Window filter: apply BEFORE pagination so `total` matches the
     // filtered set. `t.timestamp` is set by the orchestrator at record time.
-    if (typeof sinceTs === 'number') {
+    if (sinceTs !== undefined || untilTs !== undefined) {
       recordIds = recordIds.filter(id => {
         const t = this.traces.get(id);
-        return t ? t.timestamp >= sinceTs : false;
+        return t && (sinceTs === undefined || t.timestamp >= sinceTs) && (untilTs === undefined || t.timestamp < untilTs);
       });
     }
 

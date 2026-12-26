@@ -50,11 +50,11 @@ import { migrationV13ToV14, SECTION_MOVES_V14 } from './migrations/v13-to-v14.js
 import { migrationV14ToV15, SECTION_MOVES_V15 } from './migrations/v14-to-v15.js';
 import { migrationV15ToV16, SECTION_MOVES_V16 } from './migrations/v15-to-v16.js';
 import { migrationV16ToV17, SECTION_MOVES_V17 } from './migrations/v16-to-v17.js';
-import { migrationV17ToV18, SECTION_MOVES_V18, type DiskConfigV18 } from './migrations/v17-to-v18.js';
-import { migrationV18ToV19, SECTION_MOVES_V19, type DiskConfigV19 } from './migrations/v18-to-v19.js';
-import { migrationV19ToV20, SECTION_MOVES_V20, type DiskConfigV20 } from './migrations/v19-to-v20.js';
-import { migrationV20ToV21, SECTION_MOVES_V21, type DiskConfigV21 } from './migrations/v20-to-v21.js';
-import { migrationV21ToV22, SECTION_MOVES_V22, type DiskConfigV22 } from './migrations/v21-to-v22.js';
+import { migrationV17ToV18, SECTION_MOVES_V18 } from './migrations/v17-to-v18.js';
+import { migrationV18ToV19, SECTION_MOVES_V19 } from './migrations/v18-to-v19.js';
+import { migrationV19ToV20, SECTION_MOVES_V20 } from './migrations/v19-to-v20.js';
+import { migrationV20ToV21, SECTION_MOVES_V21 } from './migrations/v20-to-v21.js';
+import { migrationV21ToV22, SECTION_MOVES_V22 } from './migrations/v21-to-v22.js';
 import { migrationV22ToV23, SECTION_MOVES_V23 } from './migrations/v22-to-v23.js';
 import { migrationV23ToV24, SECTION_MOVES_V24, type DiskConfigV24 } from './migrations/v23-to-v24.js';
 import {

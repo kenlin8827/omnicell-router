@@ -25,6 +25,7 @@ Object.defineProperty(document, 'hidden', {
 describe('useQuotaOverview', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    localStorage.setItem('ocr.quota.autoRefresh', '1');
     invalidateSwr();
     getQuotaOverview.mockClear();
     visibility.state = 'visible';
@@ -49,28 +50,28 @@ describe('useQuotaOverview', () => {
   });
 
   it('stops polling while auto-refresh is off and resumes when switched back on', async () => {
-    const { rerender, unmount } = renderHook(
-      ({ autoRefresh }) => useQuotaOverview({ autoRefresh }),
-      { initialProps: { autoRefresh: true } },
-    );
+    const { result, unmount } = renderHook(() => useQuotaOverview());
+    const peek = renderHook(() => useQuotaOverview());
     expect(getQuotaOverview).toHaveBeenCalledTimes(1);
 
-    rerender({ autoRefresh: false });
+    act(() => result.current.setAutoRefresh(false));
+    expect(peek.result.current.autoRefresh).toBe(false);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(QUOTA_SNAPSHOT_POLL_MS * 3);
     });
     expect(getQuotaOverview).toHaveBeenCalledTimes(1);
 
-    rerender({ autoRefresh: true });
+    act(() => result.current.setAutoRefresh(true));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(QUOTA_SNAPSHOT_POLL_MS);
     });
     expect(getQuotaOverview).toHaveBeenCalledTimes(2);
+    peek.unmount();
     unmount();
   });
 
   it('keeps polling while any subscriber still wants it', async () => {
-    const page = renderHook(() => useQuotaOverview({ autoRefresh: true }));
+    const page = renderHook(() => useQuotaOverview());
     const peek = renderHook(() => useQuotaOverview());
     expect(getQuotaOverview).toHaveBeenCalledTimes(1);
 

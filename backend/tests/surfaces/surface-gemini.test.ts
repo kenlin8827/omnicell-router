@@ -8,6 +8,13 @@ import type { TransportContext } from '../../src/surfaces/types.js';
 import type { CanonicalRequest, CanonicalResponse, StreamEvent } from '../../src/ir/types.js';
 import type { ExecutionResult } from '../../src/types/router.js';
 import { IrUnsupportedError } from '../../src/ir/errors.js';
+import { canonicalToGooglePayload, googleResponseToIR } from '../../src/ir/adapters/google-gemini.js';
+import { GoogleGeminiStreamDecoder } from '../../src/ir/adapters/google-gemini-stream.js';
+import { assertCanonicalRequestSupported } from '../../src/ir/validate.js';
+import { canonicalToAnthropicPayload } from '../../src/ir/adapters/anthropic-messages.js';
+import { canonicalToResponsesPayload } from '../../src/ir/adapters/openai-responses.js';
+import { irToChatRequest } from '../../src/ir/adapters/openai-chat.js';
+import { toPluginChatRequest } from '../../src/providers/executors/plugin-adapter.js';
 import {
   GoogleGeminiEventEncoder,
   canonicalToGoogleResponseObject,
@@ -697,6 +704,49 @@ describe('googleRequestToIR — tools, tool config and generation parameters', (
     );
   });
 
+  it('replays explicit Gemini safety and reasoning output controls or refuses an incompatible wire', () => {
+    const model = { id: 'm', provider: 'p', upstreamModel: 'm' };
+    const settings = [{ category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_LOW_AND_ABOVE' }];
+    for (const action of ['generateContent', 'streamGenerateContent']) {
+      const context = { path: '/v1beta/models/m:' + action, query: '' };
+      for (const key of ['safetySettings', 'safety_settings']) {
+        const { request } = geminiSurface.parse(geminiBody({ [key]: settings }), context);
+        assert.ok(request);
+        assert.deepEqual(canonicalToGooglePayload(request, model).safetySettings, settings);
+        assertForeignRefusal(request, 'safety_settings');
+      }
+      for (const includeThoughts of [true, false]) {
+        for (const key of ['includeThoughts', 'include_thoughts']) {
+          for (const budget of [{}, { thinkingBudget: 1024 }]) {
+            const generationConfig = { thinkingConfig: { ...budget, [key]: includeThoughts } };
+            const { request } = geminiSurface.parse(geminiBody({ generationConfig }), context);
+            assert.ok(request);
+            assert.deepEqual(canonicalToGooglePayload(request, model).generationConfig.thinkingConfig,
+              { ...budget, includeThoughts });
+            assertForeignRefusal(request, 'include_thoughts');
+          }
+        }
+      }
+    }
+
+    function assertForeignRefusal(request: CanonicalRequest, code: string): void {
+      expectIrError(() => irToChatRequest(request, model.id), code);
+      expectIrError(() => canonicalToResponsesPayload(request, model), code);
+      expectIrError(() => canonicalToAnthropicPayload(request, model), code);
+      expectIrError(() => irToChatRequest(toPluginChatRequest(request), model.id, { carrierExtensions: false }), code);
+    }
+  });
+
+  it('rejects malformed Gemini safety and reasoning output controls at ingress', () => {
+    const invalid = [
+      { safetySettings: {} },
+      { generationConfig: { thinkingConfig: { includeThoughts: 'false' } } },
+    ];
+    for (const fields of invalid) {
+      assert.equal(geminiSurface.parse(geminiBody(fields)).errorCode, 'unsupported_parameter');
+    }
+  });
+
   it('rejects cachedContent because context caching has no canonical equivalent', () => {
     expectIrError(
       () => googleRequestToIR({
@@ -879,7 +929,7 @@ describe('canonicalToGoogleResponseObject — buffered response encoding', () =>
         output: [{ type: 'reasoning', encrypted: 'blob-oai' }],
       })),
       'reasoning_signature',
-      /cannot carry encrypted OpenAI\/Anthropic thought blobs/,
+      /Encrypted OpenAI\/Anthropic thought blobs/,
     );
     expectIrError(
       () => canonicalToGoogleResponseObject(responseIR('', {
@@ -1770,5 +1820,193 @@ describe('gemini surface — pipeline execution', () => {
       const payload = framePayload(frame);
       return payload.candidates?.[0]?.finishReason === 'STOP';
     }));
+  });
+});
+
+describe('complete-contract Gemini validation and streaming parity', () => {
+  it('refuses imageConfig and non-trivial speechConfig on foreign wires while keeping simple voice bridging', () => {
+    const imgReq = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'draw a cat' }] }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'IMAGE'],
+        imageConfig: { aspectRatio: '16:9' },
+      },
+    });
+    expectIrError(() => assertCanonicalRequestSupported(imgReq, 'openai-responses'), 'image_config');
+    expectIrError(() => assertCanonicalRequestSupported(imgReq, 'openai-chat'), 'image_config');
+    expectIrError(() => assertCanonicalRequestSupported(imgReq, 'anthropic-messages'), 'image_config');
+    const googleImg = canonicalToGooglePayload(imgReq, {
+      id: 'g', provider: 'google', upstreamModel: 'gemini-2.5-flash', wire: 'google-gemini',
+      modalities: { output: ['text', 'image'] },
+    } as any);
+    assert.deepEqual(googleImg.generationConfig.imageConfig, { aspectRatio: '16:9' });
+
+    const multiSpeakerReq = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'read aloud' }] }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'AUDIO'],
+        speechConfig: {
+          multiSpeakerVoiceConfig: {
+            speakerVoiceConfigs: [{ speaker: 'A', voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } }],
+          },
+        },
+      },
+    });
+    expectIrError(
+      () => assertCanonicalRequestSupported(multiSpeakerReq, 'openai-chat', { model: { modalities: { output: ['text', 'audio'] } } }),
+      'speech_config',
+    );
+
+    const langSpeechReq = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'read aloud' }] }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'AUDIO'],
+        speechConfig: {
+          languageCode: 'en-US',
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } },
+        },
+      },
+    });
+    expectIrError(
+      () => assertCanonicalRequestSupported(langSpeechReq, 'openai-chat', { model: { modalities: { output: ['text', 'audio'] } } }),
+      'speech_config',
+    );
+
+    // Pure voiceConfig.prebuiltVoiceConfig.voiceName still bridges cleanly to audio-capable Chat.
+    const simpleVoiceReq = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'say hi' }] }],
+      generationConfig: {
+        responseModalities: ['TEXT', 'AUDIO'],
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'alloy' } } },
+      },
+    });
+    assert.doesNotThrow(() =>
+      assertCanonicalRequestSupported(simpleVoiceReq, 'openai-chat', { model: { modalities: { output: ['text', 'audio'] } } }),
+    );
+  });
+
+  it('rejects unknown responseModalities and preserves responseLogprobs/logprobs', () => {
+    expectIrError(
+      () => googleRequestToIR({
+        contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+        generationConfig: { responseModalities: ['TEXT', 'VIDEO'] },
+      }),
+      'output_modality',
+    );
+
+    const logprobReq = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { responseLogprobs: true, logprobs: 5 },
+    });
+    assert.equal(logprobReq.logprobs, true);
+    assert.equal(logprobReq.topLogprobs, 5);
+    assert.doesNotThrow(() => assertCanonicalRequestSupported(logprobReq, 'openai-chat'));
+    assert.doesNotThrow(() => assertCanonicalRequestSupported(logprobReq, 'openai-responses'));
+    expectIrError(() => assertCanonicalRequestSupported(logprobReq, 'anthropic-messages'), 'logprobs');
+    expectIrError(() => assertCanonicalRequestSupported(logprobReq, 'google-gemini'), 'logprobs');
+  });
+
+  it('keeps buffered and streaming parity for blockReason, encrypted reasoning and truncated tool calls', () => {
+    // 1) blockReason with non-empty candidate output keeps candidates and responseId on both paths.
+    const blockedWithContent: CanonicalResponse = {
+      id: 'resp-blk-1',
+      status: 'incomplete',
+      reason: 'content_filter',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: 'partial' }] }],
+      vendor: { google: { blockReason: 'SAFETY' } },
+    };
+    const bufBlocked = canonicalToGoogleResponseObject(blockedWithContent, 'gemini-2.5-flash');
+    const enc = new GoogleGeminiEventEncoder();
+    const streamBlocked = enc.encodeTerminal(blockedWithContent, 'gemini-2.5-flash')[0]!;
+    assert.equal(streamBlocked.responseId, bufBlocked.responseId);
+    assert.ok(Array.isArray(bufBlocked.candidates));
+    assert.ok(Array.isArray(streamBlocked.candidates));
+    assert.equal(streamBlocked.promptFeedback, undefined);
+
+    // Empty blocked response carries responseId and promptFeedback on both paths.
+    const blockedEmpty: CanonicalResponse = {
+      id: 'resp-blk-2',
+      status: 'incomplete',
+      reason: 'content_filter',
+      output: [],
+      vendor: { google: { blockReason: 'SAFETY' } },
+    };
+    const bufEmpty = canonicalToGoogleResponseObject(blockedEmpty, 'gemini-2.5-flash');
+    const streamEmpty = new GoogleGeminiEventEncoder().encodeTerminal(blockedEmpty, 'gemini-2.5-flash')[0]!;
+    assert.equal(streamEmpty.responseId, bufEmpty.responseId);
+    assert.deepEqual(streamEmpty.promptFeedback, bufEmpty.promptFeedback);
+    assert.equal(streamEmpty.candidates, undefined);
+
+    // 2) Encrypted reasoning throws on streaming encoder just like buffered encoder.
+    const enc2 = new GoogleGeminiEventEncoder();
+    expectIrError(
+      () => enc2.encode({
+        type: 'response.output_item.done',
+        index: 0,
+        item: { type: 'reasoning', encrypted: 'enc_blob' },
+      }, 'gemini-2.5-flash'),
+      'reasoning_signature',
+    );
+
+    // 3) MAX_TOKENS with a functionCall reports incomplete/length on both buffered and streamed readers.
+    const truncatedChunk = {
+      candidates: [{
+        index: 0,
+        content: { role: 'model', parts: [{ functionCall: { name: 'Read', args: { path: 'a' } } }] },
+        finishReason: 'MAX_TOKENS',
+      }],
+    };
+    const bufTrunc = googleResponseToIR(truncatedChunk);
+    assert.equal(bufTrunc.status, 'incomplete');
+    assert.equal(bufTrunc.reason, 'length');
+
+    const decoder = new GoogleGeminiStreamDecoder();
+    const events = [...decoder.push(truncatedChunk), ...decoder.finish()];
+    const terminal = events.find((e) => e.type === 'response.incomplete' || e.type === 'response.completed');
+    assert.deepEqual(terminal, { type: 'response.incomplete', reason: 'length' });
+
+    // Normal STOP with a functionCall still reports tool_calls.
+    const normalChunk = {
+      candidates: [{
+        index: 0,
+        content: { role: 'model', parts: [{ functionCall: { name: 'Read', args: { path: 'a' } } }] },
+        finishReason: 'STOP',
+      }],
+    };
+    const bufNormal = googleResponseToIR(normalChunk);
+    assert.equal(bufNormal.status, 'completed');
+    assert.equal(bufNormal.reason, 'tool_calls');
+  });
+
+  it('tolerates Protobuf zero-value defaults without false 400s', () => {
+    const disabledLogprobs = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { responseLogprobs: false, logprobs: 0 },
+    });
+    assert.equal(disabledLogprobs.logprobs, undefined);
+    assert.equal(disabledLogprobs.topLogprobs, undefined);
+    assert.doesNotThrow(() => assertCanonicalRequestSupported(disabledLogprobs, 'google-gemini'));
+    assert.doesNotThrow(() => assertCanonicalRequestSupported(disabledLogprobs, 'anthropic-messages'));
+
+    const bareZeroLogprobs = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { logprobs: 0 },
+    });
+    assert.equal(bareZeroLogprobs.logprobs, undefined);
+    assert.equal(bareZeroLogprobs.topLogprobs, undefined);
+
+    const unspecifiedMod = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { responseModalities: ['TEXT', 'MODALITY_UNSPECIFIED'] },
+    });
+    assert.deepEqual(unspecifiedMod.outputModalities, ['text']);
+
+    const emptyConfigs = googleRequestToIR({
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { speechConfig: {}, imageConfig: {} },
+    });
+    assert.equal(emptyConfigs.vendor, undefined);
+    assert.doesNotThrow(() => assertCanonicalRequestSupported(emptyConfigs, 'openai-chat'));
+    assert.doesNotThrow(() => assertCanonicalRequestSupported(emptyConfigs, 'openai-responses'));
   });
 });

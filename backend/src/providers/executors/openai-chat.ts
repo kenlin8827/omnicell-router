@@ -92,7 +92,7 @@ export class OpenAIChatProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<CanonicalResponse> {
     const payload = this.payload(request, model, false);
@@ -115,7 +115,7 @@ export class OpenAIChatProvider implements LLMProvider {
     model: ModelRegistration,
     upstreamEventContext?: UpstreamEventContext,
     credential?: CallCredential,
-    sessionId?: string,
+    _sessionId?: string,
     signal?: AbortSignal,
   ): Promise<AsyncIterable<StreamEvent>> {
     return postProviderStream({

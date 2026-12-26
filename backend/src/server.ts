@@ -185,7 +185,7 @@ function deletionPlan(orchestrator: PipelineOrchestrator, id: string) {
  * shows the session as not deletable instead of an admin route 500ing or, worse,
  * deleting another principal's rows.
  */
-async function checkDeletion(orchestrator: PipelineOrchestrator, id: string) {
+async function checkDeletion(orchestrator: PipelineOrchestrator, id: string, keys: RouterConfig['apiKeys']) {
   const plan = deletionPlan(orchestrator, id);
   if (plan.conflict) return plan;
   try {
@@ -243,6 +243,9 @@ async function checkDeletion(orchestrator: PipelineOrchestrator, id: string) {
       plan.conflict = true;
       return plan;
     }
+    if (!plan.keyId && snapshotHashes.size === 1) {
+      plan.keyId = keys?.find(key => snapshotHashes.has(snapshotOwnerHash(key.id)))?.id ?? '';
+    }
     const current = deletionPlan(orchestrator, id);
     let hasConflict: boolean;
     if (plan.keyId) {
@@ -256,7 +259,9 @@ async function checkDeletion(orchestrator: PipelineOrchestrator, id: string) {
       for (const sessionId of plan.ids) {
         for (const h of nativeChains.distinctPrincipalHashes(sessionId)) allNativeHashes.add(h);
       }
-      hasConflict = allNativeHashes.size > 1;
+      // The two stores use different hash namespaces. Without a matching key ID
+      // a named transcript and a named native chain cannot prove common ownership.
+      hasConflict = allNativeHashes.size > 1 || (snapshotHashes.size > 0 && allNativeHashes.size > 0);
     }
     plan.conflict = current.conflict || current.revision !== plan.revision ||
       inspections.some(ins => !ins.unchanged()) || hasConflict;
@@ -1919,7 +1924,7 @@ export function createServer(
   });
 
   app.get('/api/admin/sessions/:id/deletion-plan', async req => {
-    const { ids, revision, conflict } = await checkDeletion(orchestrator, (req.params as { id: string }).id);
+    const { ids, revision, conflict } = await checkDeletion(orchestrator, (req.params as { id: string }).id, resolveActiveAuthConfig().activeKeys);
     return { ids, revision, conflict };
   });
 
@@ -1931,7 +1936,7 @@ export function createServer(
     // Cascade the whole subagent branch: a child session is a branch of its
     // parent conversation (ADR-0002), not an independent one. Leaving children
     // behind turns each into an orphan root row in the console forest.
-    const plan = await checkDeletion(orchestrator, id);
+    const plan = await checkDeletion(orchestrator, id, resolveActiveAuthConfig().activeKeys);
     const descendants = plan.ids.filter(child => child !== id);
     const revision = req.headers['x-ocr-deletion-revision'];
     if (plan.conflict || ((descendants.length || revision !== undefined) && revision !== plan.revision)) {
@@ -2327,16 +2332,15 @@ export function createServer(
   // filter, time-window & pagination). `model` is an exact match on the
   // resolved physical model id recorded in each trace.
   app.get('/api/admin/traces', async (req) => {
-    const query = req.query as { session_id?: string; model?: string; limit?: string; offset?: string; since?: string };
+    const query = req.query as { session_id?: string; model?: string; limit?: string; offset?: string; since?: string; until?: string };
     const limit = query.limit ? parseInt(query.limit, 10) : 50;
     const offset = query.offset ? parseInt(query.offset, 10) : 0;
     const modelId = query.model && query.model.trim() ? query.model.trim() : undefined;
-    // `since` is an inclusive lower-bound epoch-ms timestamp. Garbage /
-    // negative / future values are clamped to undefined so the tracker
-    // returns the whole in-memory window instead of an empty list — same
-    // default behavior as before this parameter existed.
+    // The half-open window matches the usage summary for the same period.
     const sinceRaw = query.since ? Number(query.since) : NaN;
     const sinceTs = Number.isFinite(sinceRaw) && sinceRaw > 0 ? sinceRaw : undefined;
+    const untilRaw = query.until ? Number(query.until) : NaN;
+    const untilTs = Number.isFinite(untilRaw) && untilRaw > 0 ? untilRaw : undefined;
 
     const result = orchestrator.getTraceTracker().getRecentTraces({
       sessionId: query.session_id,
@@ -2344,6 +2348,7 @@ export function createServer(
       limit,
       offset,
       sinceTs,
+      untilTs,
     });
 
     return {
@@ -2353,6 +2358,7 @@ export function createServer(
       offset,
       ...(modelId !== undefined ? { model: modelId } : {}),
       ...(sinceTs !== undefined ? { since: sinceTs } : {}),
+      ...(untilTs !== undefined ? { until: untilTs } : {}),
       data: result.data,
     };
   });

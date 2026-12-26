@@ -6308,7 +6308,15 @@ export function registerConsoleRoutes(
       if (!file) return reply.code(404).send({ success: false, error: 'no logo' });
       const mime = logoMimeForFile(file);
       if (!mime) return reply.code(415).send({ success: false, error: 'unsupported logo format' });
-      const body = await fs.promises.readFile(file);
+      let body: Buffer;
+      try {
+        body = await fs.promises.readFile(file);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          return reply.code(404).send({ success: false, error: 'no logo' });
+        }
+        throw err;
+      }
       const etag = `"${createHash('sha1').update(body).digest('base64url')}"`;
       const inm = req.headers['if-none-match'];
       if (inm && (Array.isArray(inm) ? inm : [inm]).join(',').split(',').some((tag) => {

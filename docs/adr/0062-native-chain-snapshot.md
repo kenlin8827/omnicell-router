@@ -238,6 +238,11 @@ request:
 
 Responses tree nodes and standalone compaction provenance are scoped to the authenticated API key id (or the anonymous principal when authentication is absent). Every node traversed by `previous_response_id` and `/responses/compact` must match that principal, with one migration allowance: a record that names NOBODY (written before ownership existed, or by a transport without a key) is unattributable, so it still answers a scoped read and still leaves with its session. Ownership is EVIDENCE, never a requirement — a record that positively names a DIFFERENT principal is what is refused, for continuation, for a compaction origin and for a session delete. The alternative (treating an unattributable row as foreign) would have made every pre-upgrade conversation uncontinuable at upgrade and every pre-upgrade session permanently undeletable, which is not a security gain: that data was written with no isolation at all. Console-wide administration remains global. Session-scoped deletion checks every archive for another positively-named owner — snapshot transcript, capture archives, traces, native chains, response nodes — and every check FAILS CLOSED when its store cannot be read, so an unreadable archive reads as "not deletable" rather than as permission. Ownership persists in the recovery log and its cold index; secrets are never stored there.
 
+If the Responses recovery index could not be loaded, the deletion preview reports a conflict
+and deletion returns 409. Inference continues using resident nodes. For a cold transcript
+and native chain with attributed owners, deletion must reconcile their different hash
+namespaces through a known key ID. An unresolved pair also returns 409.
+
 A `previous_response_id` request never opens a snapshot (`nativeDisabledReason =
 'previous_response_id'`). The tree already stores the RAW upstream output of every
 turn, opaque fields and issuer tags included, and the candidate stage strips

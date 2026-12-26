@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { api, type QuotaOverview } from './api';
 import { useSwr } from './swr-store';
 
@@ -18,13 +18,42 @@ import { useSwr } from './swr-store';
 export const QUOTA_SNAPSHOT_POLL_MS = 60_000;
 
 const QUOTA_OVERVIEW_KEY = 'quota-overview';
+const AUTO_REFRESH_KEY = 'ocr.quota.autoRefresh';
+const preferenceListeners = new Set<() => void>();
+let autoRefreshFallback = true;
+
+function readAutoRefresh(): boolean {
+  try {
+    return (localStorage.getItem(AUTO_REFRESH_KEY) ?? (autoRefreshFallback ? '1' : '0')) !== '0';
+  } catch {
+    return autoRefreshFallback;
+  }
+}
+
+function setAutoRefresh(enabled: boolean): void {
+  autoRefreshFallback = enabled;
+  try {
+    localStorage.setItem(AUTO_REFRESH_KEY, enabled ? '1' : '0');
+  } catch {
+    // Keep the preference for the current tab when storage is unavailable.
+  }
+  for (const listener of preferenceListeners) listener();
+}
+
+function subscribePreference(listener: () => void): () => void {
+  preferenceListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === AUTO_REFRESH_KEY || event.key === null) listener();
+  };
+  window.addEventListener('storage', onStorage);
+  return () => {
+    preferenceListeners.delete(listener);
+    window.removeEventListener('storage', onStorage);
+  };
+}
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-/** Subscribers that want the poller running. A caller whose auto-refresh is
- *  switched off unregisters; the timer stops once none remain, so pausing on
- *  the quota page also pauses the sidebar peek's poll. */
-let activeSubscribers = 0;
-let refreshNow: (() => Promise<void>) | null = null;
+const subscribers = new Set<() => Promise<void>>();
 
 /**
  * A hidden tab or an open dialog has no reader for the numbers, so a poll tick
@@ -42,7 +71,8 @@ function startPolling(): void {
   if (pollTimer !== null) return;
   pollTimer = setInterval(() => {
     if (pollingSuspended()) return;
-    void refreshNow?.();
+    const refresh = subscribers.values().next().value;
+    if (refresh) void refresh();
   }, QUOTA_SNAPSHOT_POLL_MS);
 }
 
@@ -52,39 +82,18 @@ function stopPolling(): void {
   pollTimer = null;
 }
 
-export function useQuotaOverview(options?: { autoRefresh?: boolean }) {
-  const autoRefresh = options?.autoRefresh ?? true;
+export function useQuotaOverview() {
+  const autoRefresh = useSyncExternalStore(subscribePreference, readAutoRefresh, () => true);
   const feed = useSwr<QuotaOverview>(QUOTA_OVERVIEW_KEY, (signal) => api.getQuotaOverview(signal));
   const { refresh } = feed;
-  const subscribed = useRef(false);
-  const release = () => {
-    if (!subscribed.current) return;
-    subscribed.current = false;
-    activeSubscribers -= 1;
-    if (activeSubscribers === 0) {
-      stopPolling();
-      refreshNow = null;
-    }
-  };
   useEffect(() => {
-    // The interval is module-level, not per component: two mounted quota
-    // surfaces must not poll on two phases. Every caller registers the same
-    // stable `refresh` (one key), so the last writer is also the correct one.
-    refreshNow = refresh;
-    return release;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refresh]);
-  useEffect(() => {
-    if (autoRefresh) {
-      if (subscribed.current) return;
-      subscribed.current = true;
-      activeSubscribers += 1;
-      refreshNow = refresh;
-      startPolling();
-    } else {
-      release();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefresh]);
-  return feed;
+    if (!autoRefresh) return;
+    subscribers.add(refresh);
+    startPolling();
+    return () => {
+      subscribers.delete(refresh);
+      if (subscribers.size === 0) stopPolling();
+    };
+  }, [autoRefresh, refresh]);
+  return { ...feed, autoRefresh, setAutoRefresh };
 }
