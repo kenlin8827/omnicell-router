@@ -35,6 +35,7 @@ import {
   reconcileMihomoSidecar,
   restartMihomoSidecar,
   scrubTunFromGeneratedConfig,
+  stopMihomoSidecar,
   type MihomoOpResult,
   type MihomoSidecarDeps,
 } from '../egress-proxy/mihomo-sidecar.js';
@@ -215,23 +216,31 @@ async function resolveTunPorts(
   return { directPort, upstreamPort };
 }
 
-async function ensureUpstreamPort(state: TunCaptureState, proxy: ProxyConfig, socksPort: number): Promise<TunCaptureState> {
-  const { mixedPort, controllerPort } = mihomoConfig(proxy);
-  const reserved = new Set<number>([
-    mixedPort,
-    controllerPort,
-    state.ingressPort,
-    state.directPort,
-    socksPort,
-  ]);
-  if (state.upstreamPort !== undefined && !reserved.has(state.upstreamPort)) return state;
-  const upstreamPort = await allocateLoopbackPort([...reserved]);
-  if (upstreamPort == null) {
-    throw new TunCaptureError('port-alloc-failed', 'could not allocate a loopback port for the TUN upstream listener');
+async function refreshTunStatePorts(
+  existing: TunCaptureState,
+  opts: {
+    ingressPort: number;
+    socksPort: number;
+    proxy: ProxyConfig;
+    ownedListenerPorts: ReadonlySet<number>;
+  },
+): Promise<TunCaptureState> {
+  const ports = await resolveTunPorts(existing, opts);
+  if (
+    existing.ingressPort === opts.ingressPort
+    && existing.directPort === ports.directPort
+    && existing.upstreamPort === ports.upstreamPort
+  ) {
+    return existing;
   }
-  const upgraded = { ...state, upstreamPort };
-  writeTunCaptureState(upgraded);
-  return upgraded;
+  const updated: TunCaptureState = {
+    ...existing,
+    ingressPort: opts.ingressPort,
+    directPort: ports.directPort,
+    upstreamPort: ports.upstreamPort,
+  };
+  writeTunCaptureState(updated);
+  return updated;
 }
 
 async function probeTunRuntime(proxy: ProxyConfig): Promise<{ reachable: boolean; enabled: boolean }> {
@@ -281,9 +290,19 @@ async function disarmRuntimeTun(proxy: ProxyConfig): Promise<boolean> {
         if (attempt < TUN_DISARM_VERIFY_ATTEMPTS - 1) await sleep(TUN_DISARM_VERIFY_DELAY_MS);
       }
     } catch {
-      // Fall through to positive process proof. An unreachable controller by
-      // itself says nothing about whether an orphan still owns the routes.
+      // Fall through to positive proof. An unreachable controller by itself
+      // says nothing about whether an orphan still owns the routes.
     }
+  }
+  // The controller could not confirm TUN off (wedged, ignored, or unreachable).
+  // An OCR-owned child must not keep the machine captured: terminate OUR core
+  // and then prove it is gone. An operator-owned core is never killed here.
+  try {
+    if (mihomoCoreIsSpawnedOwned({ config: proxy })) {
+      await stopMihomoSidecar({ config: proxy });
+    }
+  } catch {
+    // Fall through to the positive proof below (fail-closed if still alive).
   }
   try {
     return await confirmSpawnedMihomoCoreStopped({ config: proxy });
@@ -594,10 +613,6 @@ async function resumeTunUnlocked(proxyOverride?: ProxyConfig): Promise<void> {
   // Apply now can move the bind after the marker was written. Follow the
   // live listener instead of treating the previous port as a reason to drop
   // capture — the sidecar already dials the bound SOCKS port.
-  if (existing.ingressPort !== livePorts.port) {
-    existing = { ...existing, ingressPort: livePorts.port };
-    writeTunCaptureState(existing);
-  }
   const availability = await checkTunAvailability();
   if (!availability.available) {
     await disarmAndClear(proxy);
@@ -606,7 +621,24 @@ async function resumeTunUnlocked(proxyOverride?: ProxyConfig): Promise<void> {
     console.warn(`[GlobalTun] TUN capture could not resume (${availability.reason ?? 'unavailable'})`);
     return;
   }
-  const state = await ensureUpstreamPort(existing, proxy, livePorts.socksPort);
+  const statusBefore = await getMihomoStatus(sidecarDepsFor(proxyOverride));
+  const runtimeBefore = statusBefore.running
+    ? await probeTunRuntime(proxy)
+    : { reachable: false, enabled: false };
+  const ownedListenerPorts = new Set<number>();
+  if (statusBefore.running && runtimeBefore.enabled) {
+    ownedListenerPorts.add(existing.directPort);
+    if (existing.upstreamPort !== undefined) ownedListenerPorts.add(existing.upstreamPort);
+  }
+  // Reuse persisted ports only while they are still ours or bindable: after a
+  // reboot another process may hold the old loopback port, and retrying a dead
+  // port forever would leave capture down. Fresh ports are allocated instead.
+  const state = await refreshTunStatePorts(existing, {
+    ingressPort: livePorts.port,
+    socksPort: livePorts.socksPort,
+    proxy,
+    ownedListenerPorts,
+  });
   const sidecarDeps: MihomoSidecarDeps = {
     ...(proxyOverride ? { config: proxyOverride } : {}),
     tunState: state,
@@ -615,17 +647,15 @@ async function resumeTunUnlocked(proxyOverride?: ProxyConfig): Promise<void> {
   let result: MihomoOpResult;
   if (mihomoCoreIsSpawnedOwned(sidecarDepsFor(proxyOverride))) {
     result = await reconcileMihomoSidecar(undefined, sidecarDeps);
+  } else if (statusBefore.running && !statusBefore.managed) {
+    const disarmed = await disarmAndClear(proxy);
+    await scrubGeneratedTun(proxyOverride);
+    resetHealing();
+    console.warn(disarmed
+      ? '[GlobalTun] TUN capture not resumed: the running proxy core is operator-owned'
+      : '[GlobalTun] operator-owned core could not be disarmed; keeping the TUN marker fail-closed');
+    return;
   } else {
-    const currentCore = await getMihomoStatus(sidecarDepsFor(proxyOverride));
-    if (currentCore.running && !currentCore.managed) {
-      const disarmed = await disarmAndClear(proxy);
-      await scrubGeneratedTun(proxyOverride);
-      resetHealing();
-      console.warn(disarmed
-        ? '[GlobalTun] TUN capture not resumed: the running proxy core is operator-owned'
-        : '[GlobalTun] operator-owned core could not be disarmed; keeping the TUN marker fail-closed');
-      return;
-    }
     result = await restartMihomoSidecar(sidecarDeps);
   }
   if (result.ok && !(await verifyTunRuntime(proxy))) {
@@ -689,7 +719,7 @@ export function quarantineTunCaptureOnIngressFailure(reason = 'the ingress proxy
 /* ── runtime self-healing watchdog ─────────────────────────────────────── */
 
 async function healTunCaptureUnlocked(proxy: ProxyConfig): Promise<void> {
-  let existing = readTunCaptureState();
+  const existing = readTunCaptureState();
   if (!existing) return;
   const fp = getRuntimeConfigRef()?.ingressProxy;
   if (fp?.enabled !== true) {
@@ -701,11 +731,29 @@ async function healTunCaptureUnlocked(proxy: ProxyConfig): Promise<void> {
     }
     return;
   }
-  if (!getIngressProxyStatus().running) return; // ingress boot/retry is still working; do not race it
-  const livePorts = liveIngressListenPorts(fp);
-  if (existing.ingressPort !== livePorts.port) {
-    existing = { ...existing, ingressPort: livePorts.port };
-    writeTunCaptureState(existing);
+  if (!getIngressProxyStatus().running) {
+    // A dead ingress while TUN still captures routes traffic into a black
+    // hole. Disarm immediately when the runtime may still be capturing (or
+    // when the ingress start failed with no retry scheduled); a marker with
+    // capture confirmed off simply waits for the ingress-ready resume.
+    const coreStatus = await getMihomoStatus();
+    const runtime = coreStatus.running
+      ? await probeTunRuntime(proxy)
+      : { reachable: false, enabled: false };
+    const captureMayBeLive = coreStatus.running && (runtime.enabled || !runtime.reachable);
+    const ingressStatus = getIngressProxyStatus();
+    const stranded = ingressStatus.error !== undefined && ingressStatus.nextRetryAt === undefined;
+    if (captureMayBeLive || stranded) {
+      const disarmed = await disarmAndClear(proxy);
+      if (disarmed) {
+        await settleCoreAfterTunTeardown();
+        resetHealing();
+        console.warn('[GlobalTun] TUN capture cleared: the ingress proxy is not running');
+      } else {
+        console.warn('[GlobalTun] TUN capture could not be disarmed while the ingress proxy is down; keeping the marker fail-closed');
+      }
+    }
+    return;
   }
   const availability = await checkTunAvailability();
   if (!availability.available) {
@@ -717,8 +765,11 @@ async function healTunCaptureUnlocked(proxy: ProxyConfig): Promise<void> {
     }
     return;
   }
-  const state = await ensureUpstreamPort(existing, proxy, livePorts.socksPort);
+  const livePorts = liveIngressListenPorts(fp);
   const status = await getMihomoStatus();
+  const runtime = status.running
+    ? await probeTunRuntime(proxy)
+    : { reachable: false, enabled: false };
   if (status.running && !status.managed) {
     const disarmed = await disarmAndClear(proxy);
     if (disarmed) {
@@ -730,6 +781,17 @@ async function healTunCaptureUnlocked(proxy: ProxyConfig): Promise<void> {
     }
     return;
   }
+  const ownedListenerPorts = new Set<number>();
+  if (status.running && runtime.enabled) {
+    ownedListenerPorts.add(existing.directPort);
+    if (existing.upstreamPort !== undefined) ownedListenerPorts.add(existing.upstreamPort);
+  }
+  const state = await refreshTunStatePorts(existing, {
+    ingressPort: livePorts.port,
+    socksPort: livePorts.socksPort,
+    proxy,
+    ownedListenerPorts,
+  });
   const sidecarDeps: MihomoSidecarDeps = {
     tunState: state,
     ingressRunning: () => true,
@@ -766,7 +828,8 @@ async function healTunCaptureUnlocked(proxy: ProxyConfig): Promise<void> {
   );
 }
 
-/** One watchdog beat; exported for deterministic tests. */
+/** One watchdog beat; exported for deterministic tests. Never rejects: a
+ *  watchdog must not take the gateway down (an unhandled rejection can). */
 export async function runTunCaptureWatchdogTick(): Promise<void> {
   if (watchdogTickInFlight || recoveryPauseCount > 0) return;
   watchdogTickInFlight = true;
@@ -776,13 +839,22 @@ export async function runTunCaptureWatchdogTick(): Promise<void> {
       const state = readTunCaptureState();
       if (!state) {
         resetHealing();
+        // Without a marker a residual TUN config still captures the machine
+        // with no ownership record (and gateway egress would dial raw sockets
+        // into it). Clean that residue on the quiet path too.
+        try {
+          if (generatedMihomoConfigHasTun()) await disableTunCaptureUnlocked();
+        } catch (err) {
+          console.warn(`[GlobalTun] residue cleanup without a marker failed: ${safeLogError(err)}`);
+        }
         return;
       }
       const proxy = currentProxy();
       const fp = getRuntimeConfigRef()?.ingressProxy;
       const status = await getMihomoStatus();
       const runtime = status.running ? await probeTunRuntime(proxy) : { reachable: false, enabled: false };
-      if (status.running && runtime.enabled && fp?.enabled === true) {
+      const ingressReady = getIngressProxyStatus().running;
+      if (status.running && runtime.enabled && fp?.enabled === true && ingressReady) {
         const livePorts = liveIngressListenPorts(fp);
         if (state.ingressPort !== livePorts.port) {
           writeTunCaptureState({ ...state, ingressPort: livePorts.port });
@@ -810,6 +882,8 @@ export async function runTunCaptureWatchdogTick(): Promise<void> {
         );
       }
     });
+  } catch (err) {
+    console.warn(`[GlobalTun] TUN watchdog tick failed: ${safeLogError(err)}`);
   } finally {
     watchdogTickInFlight = false;
   }
@@ -822,7 +896,9 @@ export async function runTunCaptureWatchdogTick(): Promise<void> {
 export function startTunCaptureWatchdog(intervalMs = TUN_WATCHDOG_INTERVAL_MS): () => void {
   if (watchdogTimer) clearInterval(watchdogTimer);
   const timer = setInterval(() => {
-    void runTunCaptureWatchdogTick();
+    void runTunCaptureWatchdogTick().catch((err: unknown) => {
+      console.warn(`[GlobalTun] TUN watchdog tick threw: ${safeLogError(err)}`);
+    });
   }, intervalMs);
   timer.unref?.();
   watchdogTimer = timer;
@@ -832,12 +908,16 @@ export function startTunCaptureWatchdog(intervalMs = TUN_WATCHDOG_INTERVAL_MS): 
   };
 }
 
-/** Pause the watchdog around a deliberate core stop/teardown to avoid fighting it. */
+/**
+ * Pause the watchdog AND run the operation on the TUN controller's queue, so
+ * a direct core stop/restart cannot interleave with an in-flight heal tick
+ * (which could otherwise re-arm TUN right after the stop). The pause flag is
+ * raised before queueing, so a tick queued behind us skips itself.
+ */
 export function withTunAutoRecoveryPaused<T>(operation: () => Promise<T>): Promise<T> {
   recoveryPauseCount += 1;
-  return Promise.resolve()
-    .then(operation)
-    .finally(() => {
-      recoveryPauseCount = Math.max(0, recoveryPauseCount - 1);
-    });
+  const run = enqueue(operation);
+  return run.finally(() => {
+    recoveryPauseCount = Math.max(0, recoveryPauseCount - 1);
+  });
 }

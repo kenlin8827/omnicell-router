@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -33,6 +34,7 @@ import {
   resumeTunAfterIngressReady,
   runTunCaptureWatchdogTick,
   setGlobalTunControllerFetchForTests,
+  withTunAutoRecoveryPaused,
 } from '../../src/ingress-proxy/global-tun-controller.js';
 import { mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { setMihomoSidecarDepsForTests } from '../../src/egress-proxy/mihomo-sidecar.js';
@@ -140,6 +142,7 @@ function fakeCore(opts: {
     originalFetch,
     tunState: () => tun,
     setTun: (value: boolean) => { tun = value; },
+    stop: () => { running = false; tun = false; },
     reloadCount: () => reloads,
     running: () => running,
   };
@@ -615,8 +618,37 @@ describe('global TUN controller', () => {
     await expect(disableTunCapture()).rejects.toMatchObject({ code: 'tun-stop-failed' });
     expect(readTunCaptureState()).not.toBeNull();
     expect(sticky.tunState()).toBe(true);
-    // The failing core is still alive, so the fail-closed marker must survive.
-    expect(sticky.killed).toEqual([]);
+    // The controller ignored the patch, so the gateway tries to stop its own
+    // child; this fake keeps answering /version, so capture is not yet proven
+    // off and the fail-closed marker must survive.
+    expect(sticky.killed).toEqual([process.pid]);
+  });
+
+  test('disable force-stops an owned core that ignores the TUN patch and clears the marker', async () => {
+    const stubborn = fakeCore({ pid: process.pid, ignoreTunPatch: true });
+    wireCore(stubborn, process.pid, workDir);
+    setMihomoSidecarDepsForTests({
+      config: baseProxy(),
+      workDir,
+      fetchImpl: stubborn.fetchImpl,
+      spawnImpl: stubborn.spawnImpl,
+      pidByPortImpl: () => stubborn.running() ? process.pid : null,
+      killTreeImpl: (pid) => {
+        stubborn.killed.push(pid);
+        stubborn.stop();
+        return true;
+      },
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      persistSecret: () => {},
+      readyTimeoutMs: 1000,
+      pollIntervalMs: 10,
+    });
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    const result = await disableTunCapture();
+    expect(result.stopped).toBe(true);
+    expect(readTunCaptureState()).toBeNull();
+    expect(stubborn.killed).toEqual([process.pid]);
+    expect(stubborn.tunState()).toBe(false);
   });
 
   test('disable clears residual runtime and generated TUN config even without a marker', async () => {
@@ -688,5 +720,74 @@ describe('global TUN controller', () => {
     expect(result.stopped).toBe(true);
     expect(result.state?.ingressPort).toBe(INGRESS_PORT);
     expect(readTunCaptureState()).toBeNull();
+  });
+
+  test('watchdog disarms immediately when TUN is still active but the ingress stopped', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    setIngressProxyStatus({ running: false, error: 'listener crashed', errorCode: 'start_failed' });
+    await runTunCaptureWatchdogTick();
+    expect(live.tunState()).toBe(false);
+    expect(readTunCaptureState()).toBeNull();
+    const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.tun).toBeUndefined();
+  });
+
+  test('watchdog cleans a residual TUN config when the ownership marker is lost', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    clearTunCaptureState();
+    expect(live.tunState()).toBe(true);
+    await runTunCaptureWatchdogTick();
+    expect(live.tunState()).toBe(false);
+    const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.tun).toBeUndefined();
+  });
+
+  test('resume reallocates persisted ports that another process now holds', async () => {
+    const occupied = net.createServer();
+    await new Promise<void>((resolve) => occupied.listen({ host: '127.0.0.1', port: 0, exclusive: true }, resolve));
+    const held = (occupied.address() as { port: number }).port;
+    const occupied2 = net.createServer();
+    await new Promise<void>((resolve) => occupied2.listen({ host: '127.0.0.1', port: 0, exclusive: true }, resolve));
+    const held2 = (occupied2.address() as { port: number }).port;
+    try {
+      writeTunCaptureState(marker({ directPort: held, upstreamPort: held2 }));
+      await resumeTunAfterIngressReady();
+      const state = readTunCaptureState();
+      expect(state).not.toBeNull();
+      expect(state!.directPort).not.toBe(held);
+      expect(state!.upstreamPort).not.toBe(held2);
+      expect(core.tunState()).toBe(true);
+      const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
+      const listenerPorts = doc.listeners.map((listener: any) => listener.port);
+      expect(listenerPorts).toContain(state!.directPort);
+      expect(listenerPorts).not.toContain(held);
+      expect(listenerPorts).not.toContain(held2);
+    } finally {
+      await new Promise<void>((resolve) => occupied.close(() => resolve()));
+      await new Promise<void>((resolve) => occupied2.close(() => resolve()));
+    }
+  });
+
+  test('a paused watchdog does not heal and resumes only after the operation settles', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    live.setTun(false);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const paused = withTunAutoRecoveryPaused(async () => {
+      await gate;
+      return 'stopped';
+    });
+    await runTunCaptureWatchdogTick();
+    expect(live.tunState()).toBe(false);
+    release();
+    await expect(paused).resolves.toBe('stopped');
+    await runTunCaptureWatchdogTick();
+    expect(live.tunState()).toBe(true);
   });
 });

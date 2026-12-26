@@ -951,14 +951,21 @@ bypass list even when its egress was "via proxy".
 > enabling against a healthy owned core hot-reloads it (`PUT /configs`) instead
 > of killing and restarting the core, and only a missing or dead core is
 > spawned. Deactivation is confirmed by reading the controller's TUN state
-> back (a `204` on the patch is not proof), retries the read-back, and treats a
-> core that already exited and removed its own markers as stopped. A runtime
-> watchdog probes the marker and controller state every five seconds: a healthy
-> core that lost TUN (or whose configuration lost it) is healed by hot reload,
-> falling back to a controlled restart, with exponential backoff and at most
-> three consecutive attempts before the marker is rolled back and cleared.
-> The watchdog is paused during an explicit stop/exit so it cannot race the
-> operator.
+> back (a `204` on the patch is not proof), retries the read-back, and when the
+> controller is wedged or ignores the patch, force-stops the gateway-owned core
+> (never an operator-owned one) before accepting that TUN is off. A runtime
+> watchdog probes the marker and controller state every five seconds and never
+> rejects (an unhandled rejection could take the gateway down): a healthy owned
+> core that lost TUN is healed by hot reload, falling back to a controlled
+> restart, with exponential backoff and at most three consecutive attempts
+> before the marker is rolled back and cleared. If the ingress proxy stops
+> while capture may still be live (or failed with no retry scheduled), the
+> watchdog disarms capture immediately instead of leaving the machine routed
+> into a dead port; resume and each heal re-validate persisted ports and
+> allocate fresh ones when another process now holds an old loopback port.
+> A lost marker with a residual TUN config is cleaned by the same tick. The
+> watchdog is serialized with, and paused during, an explicit core stop/exit so
+> a queued heal can never re-arm TUN after the operator's stop.
 > Mutual exclusion clears the other mode's residue in both directions: before
 > enabling TUN the gateway-owned OS proxy snapshot and pointer are cleared
 > (refusing with `system-proxy-clear-failed` if the pointer still targets the
