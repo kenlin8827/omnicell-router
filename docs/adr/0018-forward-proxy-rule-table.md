@@ -945,6 +945,37 @@ bypass list even when its egress was "via proxy".
 > is one click from a dead network. TUN capture follows the same gate and the
 > ownership, activation-verification and rollback rules above.
 
+> **Amendment (2026-12) — TUN capture must survive, and must not leak into the
+> other mode.** Activation reuses the persisted capture ports whenever they
+> still bind, so the marker never points at a listener the core does not own;
+> enabling against a healthy owned core hot-reloads it (`PUT /configs`) instead
+> of killing and restarting the core, and only a missing or dead core is
+> spawned. Deactivation is confirmed by reading the controller's TUN state
+> back (a `204` on the patch is not proof), retries the read-back, and when the
+> controller is wedged or ignores the patch, force-stops the gateway-owned core
+> (never an operator-owned one) before accepting that TUN is off. A runtime
+> watchdog probes the marker and controller state every five seconds and never
+> rejects (an unhandled rejection could take the gateway down): a healthy owned
+> core that lost TUN is healed by hot reload, falling back to a controlled
+> restart, with exponential backoff and at most three consecutive attempts
+> before the marker is rolled back and cleared. If the ingress proxy stops
+> while capture may still be live (or failed with no retry scheduled), the
+> watchdog disarms capture immediately instead of leaving the machine routed
+> into a dead port; resume and each heal re-validate persisted ports and
+> allocate fresh ones when another process now holds an old loopback port.
+> A lost marker with a residual TUN config is cleaned by the same tick. The
+> watchdog is serialized with, and paused during, an explicit core stop/exit so
+> a queued heal can never re-arm TUN after the operator's stop.
+> Mutual exclusion clears the other mode's residue in both directions: before
+> enabling TUN the gateway-owned OS proxy snapshot and pointer are cleared
+> (refusing with `system-proxy-clear-failed` if the pointer still targets the
+> ingress after the clear), and exiting TUN clears runtime TUN and scrubs the
+> generated core config even when no marker remains, because a generated
+> config that still carries TUN would resurrect capture on the next reconcile.
+> Stopping the core (`POST /api/admin/proxy/mihomo/stop`) clears the marker and
+> scrubs TUN from the generated config as part of the stop, and an
+> operator-owned core is refused and left untouched.
+
 ## Consequences
 
 - Two concepts replace four mechanisms: per host, "where do the bytes go" and "is

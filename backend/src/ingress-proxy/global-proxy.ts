@@ -1455,3 +1455,36 @@ export async function disableGlobalProxy(targetPort: number, bypassList: string[
   clearSnapshot();
   return getGlobalProxyStatus(targetPort, bypassList);
 }
+
+/**
+ * Remove every residue of the system-proxy capture mode before TUN takes
+ * over. An ownership snapshot (including the legacy `system-proxy.json`) is
+ * cleared through the verified disable path; a still-set OS pointer to our
+ * ingress raises so TUN is never armed while the machine is captured twice.
+ * Without an ownership snapshot OCR never armed the OS proxy, so an external
+ * proxy is deliberately left untouched.
+ */
+export async function clearSystemProxyResidueBeforeTun(targetPort: number, bypassList: string[]): Promise<void> {
+  const snapshot = readSnapshot();
+  if (!snapshot) return;
+  await disableGlobalProxy(targetPort, bypassList);
+  if (readSnapshot()) {
+    throw new Error('the OS proxy ownership snapshot could not be cleared');
+  }
+  if (!platformSupported(process.platform)) return;
+  const livePorts = liveIngressListenPorts({
+    ...(getRuntimeConfigRef()?.ingressProxy ?? {}),
+    port: targetPort,
+  });
+  const targetServer = `127.0.0.1:${livePorts.port}`;
+  let current: string | undefined;
+  let readable = true;
+  try {
+    current = await readCurrentServer(process.platform);
+  } catch {
+    readable = false;
+  }
+  if (readable && current === targetServer) {
+    throw new Error(`the OS proxy still points at ${targetServer} after clearing the system-proxy mode`);
+  }
+}
