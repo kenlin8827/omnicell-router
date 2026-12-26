@@ -601,17 +601,22 @@ td, th {
   min-width: 0;
 }
 /* The first user prompt is the card's TITLE, not a field below the chrome:
-   it leads the card at the title weight step (16px / 600) and main-text
-   colour, so the wall of stacked cards reads as a list of conversations (what
-   was asked) instead of a column of identical machine ids. The id band below
-   it stays mono and dim — a lookup key, not a headline. NO accent bar and NO
-   indent: a left rule read as a quote block and broke the shared left edge
-   every other row keeps. */
+   it leads the card by POSITION, SIZE (body 14px vs 12px metadata) and
+   main-text colour, NOT by weight. The prompt is running prose — often long,
+   mixed CJK/Latin with file paths — so any bolding turns two lines into a
+   slab beside the 12px metadata and the 400-weight KPI figures (600 read as
+   a paragraph of bold text, 500 still stood out on real prompts). Regular
+   weight keeps the wall of cards calm while the title is still the first
+   thing read. Letter spacing stays normal too: negative tracking is for
+   short display headings and packs identifiers/code paths together. The id
+   band below stays mono and dim — a lookup key, not a headline. NO accent
+   bar and NO indent: a left rule read as a quote block and broke the shared
+   left edge every other row keeps. */
 .session-card-title {
-  font-size: var(--text-lg);
-  font-weight: var(--font-semibold);
+  font-size: var(--text-md);
+  font-weight: var(--font-regular);
   line-height: var(--leading-tight);
-  letter-spacing: var(--tracking-tight);
+  letter-spacing: var(--tracking-normal);
   color: var(--text-main);
   cursor: copy;
   display: -webkit-box;

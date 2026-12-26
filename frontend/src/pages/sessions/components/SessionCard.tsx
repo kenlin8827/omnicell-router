@@ -157,6 +157,7 @@ export const SessionCard: React.FC<{
           onClick={() => void copy(s.id, 'sessions.copiedSessionId')}
           style={{
             fontFamily: FONT_MONO,
+            fontSize: 'var(--text-xs)',
             color: 'var(--text-dim)',
             cursor: 'copy',
             flex: '1 1 auto',
