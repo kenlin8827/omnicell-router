@@ -478,6 +478,7 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: denied.fetchImpl,
       spawnImpl: denied.spawnImpl,
+      pidByPortImpl: () => 5555,
       killTreeImpl: (pid) => {
         denied.killed.push(pid);
         return true;
@@ -514,6 +515,7 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: stalled.fetchImpl,
       spawnImpl: stalled.spawnImpl,
+      pidByPortImpl: () => 5555,
       killTreeImpl: (pid) => {
         stalled.killed.push(pid);
         return true;
