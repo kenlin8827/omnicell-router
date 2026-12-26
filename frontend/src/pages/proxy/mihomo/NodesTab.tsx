@@ -151,7 +151,13 @@ export const NodesTab: React.FC = () => {
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
                     </div>
                   </td>
-                  <td style={{ padding: '8px 10px', color: 'var(--text-dim)' }}>{node.name === 'DIRECT' ? t('proxy.direct') : node.type}</td>
+                  <td style={{ padding: '8px 10px', color: 'var(--text-dim)' }}>
+                    {node.name === 'DIRECT'
+                      ? t('proxy.direct')
+                      : node.source.kind === 'group' && node.now
+                        ? `${node.type} · ${node.now}`
+                        : node.type}
+                  </td>
                   <td style={{ padding: '8px 10px', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sourceLabel(node.source)}</td>
                   <td style={{ padding: '8px 10px' }}>
                     <span style={{

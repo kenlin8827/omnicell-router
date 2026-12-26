@@ -22,6 +22,16 @@ let active = false;
 let expiresAt: number | null = null;
 let client: MihomoClient | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
+let infoLeaseCount = 0;
+let infoLeaseClient: MihomoClient | null = null;
+let infoLeaseInflight: Promise<void> | null = null;
+let leaseGeneration = 0;
+
+function desiredLogLevel(): 'debug' | 'info' | 'warning' {
+  if (active) return 'debug';
+  if (infoLeaseCount > 0) return 'info';
+  return 'warning';
+}
 
 function clearTimer(): void {
   if (timer) {
@@ -82,7 +92,7 @@ export async function stopMihomoDnsCapture(): Promise<MihomoDnsCaptureState> {
   clearMihomoDnsLogs();
   if (wasActive && owner) {
     try {
-      await owner.setLogLevel('warning');
+      await owner.setLogLevel(desiredLogLevel());
     } catch {
       // best effort
     }
@@ -90,36 +100,99 @@ export async function stopMihomoDnsCapture(): Promise<MihomoDnsCaptureState> {
   return mihomoDnsCaptureState();
 }
 
+/**
+ * Acquire a reference-counted `info` log-level lease (used by rule probe to
+ * capture `match ... using ...` lines without disturbing DNS `debug` capture).
+ * Best-effort: controller failures are swallowed so probes can still rely on
+ * `/connections`. Returns an idempotent release function.
+ */
+export async function acquireMihomoInfoLogLease(next: MihomoClient): Promise<() => Promise<void>> {
+  const gen = leaseGeneration;
+  infoLeaseCount += 1;
+  infoLeaseClient = next;
+  if (!active && infoLeaseCount === 1) {
+    const task = (async () => {
+      try {
+        await next.setLogLevel('info');
+      } catch {
+        // best effort
+      }
+      if (gen === leaseGeneration) {
+        const wanted = desiredLogLevel();
+        if (wanted !== 'info') {
+          try {
+            await next.setLogLevel(wanted);
+          } catch {
+            // best effort
+          }
+        }
+      }
+    })();
+    infoLeaseInflight = task;
+    try {
+      await task;
+    } finally {
+      if (infoLeaseInflight === task) infoLeaseInflight = null;
+    }
+  } else if (infoLeaseInflight) {
+    await infoLeaseInflight;
+  }
+  let released = false;
+  return async () => {
+    if (released) return;
+    released = true;
+    if (gen !== leaseGeneration) return;
+    infoLeaseCount = Math.max(0, infoLeaseCount - 1);
+    if (infoLeaseCount === 0) {
+      const owner = infoLeaseClient ?? next;
+      infoLeaseClient = null;
+      if (!active) {
+        try {
+          await owner.setLogLevel(desiredLogLevel());
+        } catch {
+          // best effort
+        }
+      }
+    }
+  };
+}
+
 /** A config reload resets the live core's log level to the generated config's
- *  `warning`; restore `debug` for an active capture session, or drop the lease
- *  so the console's next poll re-arms a fresh capture session. */
+ *  `warning`; restore the active lease's desired level (`debug` or `info`), or
+ *  drop the DNS lease so the console's next poll starts a fresh capture. */
 export async function reapplyMihomoDnsCaptureLevel(next: MihomoClient): Promise<void> {
-  if (!active) return;
+  const level = desiredLogLevel();
+  if (level === 'warning') return;
   try {
-    await next.setLogLevel('debug');
+    await next.setLogLevel(level);
   } catch {
-    resetMihomoDnsCaptureState();
+    if (active) resetMihomoDnsCaptureState();
     return;
   }
-  if (!active) {
-    // The lease ended (stop/expiry/sidecar reset) while the call was in flight;
-    // undo the level it just restored.
+  const after = desiredLogLevel();
+  if (after !== level) {
+    // A lease changed while the call was in flight; align with the new target.
     try {
-      await next.setLogLevel('warning');
+      await next.setLogLevel(after);
     } catch {
       // best effort
     }
     return;
   }
-  client = next;
+  if (active) client = next;
+  if (infoLeaseCount > 0) infoLeaseClient = next;
 }
 
-/** Drop the lease without a controller call — the core exited or is being
+/** Drop all leases without a controller call — the core exited or is being
  *  restarted, so the next process boots at the config's `warning` level. */
 export function resetMihomoDnsCaptureState(): void {
+  leaseGeneration += 1;
   clearTimer();
   active = false;
   expiresAt = null;
   client = null;
+  infoLeaseCount = 0;
+  infoLeaseClient = null;
+  infoLeaseInflight = null;
   clearMihomoDnsLogs();
 }

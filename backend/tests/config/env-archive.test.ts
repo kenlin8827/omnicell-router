@@ -446,18 +446,30 @@ describe('buildEnvelope — redaction completeness', () => {
         '        - id: sub1',
         '          name: Example',
         '          url: https://sub.example/feed?token=abcdef',
+        '      ruleProviders:',
+        '        - id: custom-rules',
+        '          name: Custom Rules',
+        '          behavior: domain',
+        '          format: yaml',
+        '          url: https://rules.example/list.yaml?token=secret-rule',
       ].join('\n') + '\n',
     );
     const env = buildEnvelope('mihomo', { includeSecrets: false });
     expect(env.redactedPaths.sort()).toEqual(
-      ['upstream.proxy.mihomo.controllerSecret', 'upstream.proxy.mihomo.subscriptions[0].url'].sort(),
+      [
+        'upstream.proxy.mihomo.controllerSecret',
+        'upstream.proxy.mihomo.ruleProviders[0].url',
+        'upstream.proxy.mihomo.subscriptions[0].url',
+      ].sort(),
     );
     expect(env.config).not.toContain('super-secret-token');
     expect(env.config).not.toContain('abcdef');
+    expect(env.config).not.toContain('secret-rule');
     const cfg = parse(env.config) as any;
     expect(cfg.upstream.proxy.mihomo.controllerSecret).toBe('__REDACTED__');
     expect(cfg.upstream.proxy.mihomo.subscriptions[0].url).toBe('__REDACTED__');
     expect(cfg.upstream.proxy.mihomo.subscriptions[0].name).toBe('Example');
+    expect(cfg.upstream.proxy.mihomo.ruleProviders[0].url).toBe('__REDACTED__');
   });
 
   it('opencode.password is redacted', async () => {

@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
-import { defaultConfigYaml, ensureDefaultConfigFile, getConfigPath, upgradeConfigFile } from '../../src/config/index.js';
+import { defaultConfigYaml, ensureDefaultConfigFile, getConfigPath, mergeProxyConfig, upgradeConfigFile } from '../../src/config/index.js';
 import { SCHEMA_VERSION } from '../../src/config/schema.js';
 
 const cfgPath = getConfigPath();
@@ -73,5 +73,34 @@ describe('Clash DNS defaults are materialised on disk', () => {
     upgradeConfigFile();
 
     expect(dnsOnDisk()).toEqual({ viaProxy: false, nameservers: ['223.5.5.5'] });
+  });
+
+  it('clears a previously stored directCountry when incoming dns sets it to empty string', () => {
+    const merged = mergeProxyConfig(
+      {
+        mode: 'mihomo',
+        mihomo: {
+          dns: {
+            viaProxy: true,
+            nameservers: ['https://1.1.1.1/dns-query'],
+            splitMode: 'rules',
+            directCountry: 'CN',
+          },
+        },
+      },
+      {
+        mihomo: {
+          dns: {
+            viaProxy: true,
+            nameservers: ['https://1.1.1.1/dns-query'],
+            splitMode: 'rules',
+            directCountry: '',
+          },
+        },
+      },
+    );
+
+    expect(merged.mihomo?.dns?.splitMode).toBe('rules');
+    expect(merged.mihomo?.dns?.directCountry).toBeUndefined();
   });
 });

@@ -510,19 +510,33 @@ export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
 /**
  * How the generated proxy group picks its member (ADR-0022): `select` is the
  * manual picker, `url-test` follows the lowest measured delay, `fallback`
- * keeps the first member that answers.
+ * keeps the first member that answers, and `load-balance` distributes across
+ * healthy members.
  */
-export type MihomoGroupType = 'select' | 'url-test' | 'fallback';
+export type MihomoGroupType = 'select' | 'url-test' | 'fallback' | 'load-balance';
 
-/** One operator-authored proxy group (ADR-0022 amendment 2026-12-25). */
+/** Strategy for `load-balance` proxy groups. */
+export type MihomoLoadBalanceStrategy = 'consistent-hashing' | 'round-robin';
+
+/** One operator-authored proxy group (ADR-0022 amendment 2026-12-25 / 2026-12-26). */
 export interface MihomoProxyGroupConfig {
   /** Unique group name, `[A-Za-z0-9_-]{1,64}`; rules target it by this name. */
   name: string;
   type: MihomoGroupType;
-  /** Manual-node names (and `DIRECT` for `select` groups) in this group. */
+  /** Load-balancing strategy (used only when `type === 'load-balance'`). */
+  strategy?: MihomoLoadBalanceStrategy;
+  /** Manual-node names, nested custom group names (DAG, cycle-checked), plus
+   *  `DIRECT`, `REJECT`, and symbolic `PROXY` for `select` groups. Automatic
+   *  groups may only nest other automatic groups and never built-ins. */
   proxies?: string[];
+  /** Whole-subscription provider ids included in this group. */
+  use?: string[];
+  /** Optional Go/mihomo regex filter applied to whole-subscription `use`. */
+  filter?: string;
+  /** Optional Go/mihomo exclude-filter regex applied to whole-subscription `use`. */
+  excludeFilter?: string;
   /** Individual subscription node names picked into this group, keyed by
-   *  subscription provider id. Rendered as `use` + an exact-name `filter`;
+   *  subscription id. Rendered as provider `use` + an exact-name `filter`;
    *  a disabled subscription keeps its picks in config but contributes no
    *  provider while disabled. */
   subscriptionNodes?: Record<string, string[]>;
@@ -644,10 +658,10 @@ export interface MihomoManualNode {
  * operator secrets: redacted in env archives, never written to logs.
  */
 /** Rule kinds the generated config can carry. Everything except `GEOIP` /
- *  `GEOSITE` is data-free — one payload, no database. The geo types are
- *  evaluated from the core's geo files (downloaded through the console, never
- *  at boot); a geo-rule config without those files is refused before the core
- *  parses it. `RULE-SET` stays out: it fetches a remote document at load. */
+ *  `GEOSITE` / `RULE-SET` is data-free — one payload, no database. Geo types
+ *  are evaluated from the core's downloaded geo files; `RULE-SET` references an
+ *  offline-managed `ruleProviders` entry rendered as `type: file`. A config
+ *  referencing missing geo or rule-set files is refused before the core parses it. */
 export type MihomoRuleType =
   | 'DOMAIN'
   | 'DOMAIN-SUFFIX'
@@ -656,16 +670,33 @@ export type MihomoRuleType =
   | 'IP-CIDR6'
   | 'GEOIP'
   | 'GEOSITE'
+  | 'RULE-SET'
   | 'DST-PORT'
   | 'SRC-PORT'
   | 'PROCESS-NAME'
   | 'PROCESS-PATH';
 
+export type MihomoDnsSplitMode = 'off' | 'rules' | 'geo-fallback';
+export type MihomoRuleProviderBehavior = 'domain' | 'ipcidr' | 'classical';
+export type MihomoRuleProviderFormat = 'mrs' | 'yaml' | 'text';
+
+/** One offline-managed rule-set provider (ADR-0022). Always downloaded by OCR
+ *  as an explicit action and rendered to mihomo as `type: file`. */
+export interface MihomoRuleProvider {
+  id: string;
+  name: string;
+  behavior: MihomoRuleProviderBehavior;
+  format: MihomoRuleProviderFormat;
+  url: string;
+  enabled?: boolean;
+}
+
 /**
  * Where a custom rule sends the match. `PROXY` is a symbolic alias for the
  * main group (`selectedGroup`) and is resolved at render time, so renaming the
  * main group cannot orphan the rules. `DIRECT` / `REJECT` are mihomo built-ins,
- * and any other value names a configured custom proxy group (ADR-0022).
+ * and any other value names a configured custom proxy group or manual node
+ * (ADR-0022).
  */
 export type MihomoRuleTarget = string;
 
@@ -733,17 +764,25 @@ export interface MihomoConfig {
   selectedGroup?: string;
   /**
    * How the main group picks a node. Default `select` (the console's node picker).
-   * `url-test`/`fallback` hand the choice to mihomo, so the console's picker is
-   * disabled — and the generated group carries no `DIRECT` member, because a
-   * 0 ms direct route would win every test and silently bypass the tunnel.
+   * Automatic modes (`url-test`/`fallback`/`load-balance`) hand the choice to
+   * mihomo, so the console's picker is disabled — and the generated group
+   * carries no `DIRECT` member or `select` sub-group, because a 0 ms direct
+   * route would win every test and silently bypass the tunnel.
    */
   groupType?: MihomoGroupType;
+  /** Load-balance strategy for the main group when `groupType === 'load-balance'`. */
+  groupStrategy?: MihomoLoadBalanceStrategy;
+  /** Custom proxy group names included inside the main group (DAG, cycle-checked). */
+  mainGroupGroups?: string[];
   /**
    * Operator-authored proxy groups beyond the main group (`selectedGroup`).
-   * Each group draws members from enabled subscriptions (`use`) and/or manual
-   * nodes (`proxies`); groups do not nest. A `select` group may include
-   * `DIRECT`; automatic groups must not, because a 0 ms direct route would win
-   * every test and bypass the tunnel. Rules may target a custom group by name.
+   * Each group draws members from whole subscriptions (`use` with optional
+   * regex `filter`/`excludeFilter`), individual subscription nodes
+   * (`subscriptionNodes`), manual nodes, and other custom groups (`proxies`,
+   * acyclic DAG). A `select` group may include `PROXY`, `DIRECT`, and
+   * `REJECT`; automatic groups may only nest other automatic groups and never
+   * built-ins. Rules and `matchTarget` may target custom groups or manual
+   * nodes by name.
    */
   groups?: MihomoProxyGroupConfig[];
   /** Delay-test cadence in seconds for automatic groups (30..86400). Absent =
@@ -758,13 +797,19 @@ export interface MihomoConfig {
    */
   testUrl?: string;
   /**
-   * Operator-authored rules, matched in order BEFORE the final `MATCH,<group>`.
+   * Operator-authored rules, matched in order BEFORE the final `MATCH,<target>`.
    * They are the only rule source the console accepts: a subscription's own
    * `rules:`/`proxy-groups:` stay out (ADR-0022), because importing them means
    * importing a second, conflicting set of groups. Absent = the shipped LAN
    * direct baseline is seeded; an explicit list (even empty) is authoritative.
    */
   rules?: MihomoCustomRule[];
+  /** Target for the final `MATCH` fallback rule (default `'PROXY'`, resolved
+   *  to `selectedGroup`). May be `'PROXY'`, `'DIRECT'`, `'REJECT'`, a
+   *  configured custom proxy group name, or a configured manual node name. */
+  matchTarget?: MihomoRuleTarget;
+  /** Offline-managed rule-set providers referenced by `RULE-SET` rows. */
+  ruleProviders?: MihomoRuleProvider[];
   /** group name → node name. Restored via the controller after start. */
   selectedNodes?: Record<string, string>;
   /** Upstream DNS + leak policy written into the generated config. */
@@ -791,6 +836,17 @@ export interface MihomoDnsConfig {
    * resolver before the resolver exists. Absent = the shipped encrypted set.
    */
   nameservers?: string[];
+  /** Global DNS split policy (default `'off'`):
+   *  - `'off'`          → all public DNS via `nameservers` (strictest anti-leak default)
+   *  - `'rules'`        → `respect-rules: true` + `direct-nameserver` (region-neutral; optional `directCountry` adds geosite policy)
+   *  - `'geo-fallback'` → `direct-nameserver` primary with overseas `fallback` + `fallback-filter` for `directCountry` */
+  splitMode?: MihomoDnsSplitMode;
+  /** Direct resolvers used when `splitMode` is enabled. Default `['system']`
+   *  (region-neutral); non-`system` entries are rendered with `#DIRECT`. */
+  directNameservers?: string[];
+  /** Optional ISO 3166-1 alpha-2 country code (e.g. `'CN'`, `'JP'`, `'DE'`)
+   *  for geo-based DNS split/fallback policy. */
+  directCountry?: string;
 }
 
 /**

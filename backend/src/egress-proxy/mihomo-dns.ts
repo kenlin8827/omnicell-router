@@ -1,5 +1,10 @@
 import net from 'node:net';
-import { DEFAULT_MIHOMO_DNS_NAMESERVERS, MIHOMO_DNS_NAMESERVERS_MAX } from '../config/defaults.js';
+import {
+  DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS,
+  DEFAULT_MIHOMO_DNS_NAMESERVERS,
+  MIHOMO_DNS_NAMESERVERS_MAX,
+} from '../config/defaults.js';
+import type { MihomoDnsSplitMode } from '../config/types.js';
 
 const DNS_SCHEMES = new Set(['udp:', 'tcp:', 'tls:', 'https:', 'quic:']);
 
@@ -31,10 +36,8 @@ export function normalizeMihomoDnsNameserver(raw: unknown): string | null {
   return net.isIP(host) ? value : null;
 }
 
-/** Deduped, capped, validated resolver list; empty/absent falls back to the
- *  shipped encrypted defaults so a save can never erase leak protection. */
-export function sanitizeMihomoDnsNameservers(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [...DEFAULT_MIHOMO_DNS_NAMESERVERS];
+function sanitizeResolverList(raw: unknown, fallback: readonly string[]): string[] {
+  if (!Array.isArray(raw)) return [...fallback];
   const out: string[] = [];
   for (const item of raw) {
     const value = normalizeMihomoDnsNameserver(item);
@@ -42,5 +45,30 @@ export function sanitizeMihomoDnsNameservers(raw: unknown): string[] {
     out.push(value);
     if (out.length >= MIHOMO_DNS_NAMESERVERS_MAX) break;
   }
-  return out.length ? out : [...DEFAULT_MIHOMO_DNS_NAMESERVERS];
+  return out.length ? out : [...fallback];
+}
+
+/** Deduped, capped, validated resolver list; empty/absent falls back to the
+ *  shipped encrypted defaults so a save can never erase leak protection. */
+export function sanitizeMihomoDnsNameservers(raw: unknown): string[] {
+  return sanitizeResolverList(raw, DEFAULT_MIHOMO_DNS_NAMESERVERS);
+}
+
+/** Validated direct resolver list for split DNS mode (region-neutral fallback: `system`). */
+export function sanitizeMihomoDnsDirectNameservers(raw: unknown): string[] {
+  return sanitizeResolverList(raw, DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS);
+}
+
+/** Whitelist DNS split policy; normalizes retired `cn-direct` / `cn-fallback` aliases. */
+export function sanitizeMihomoDnsSplitMode(raw: unknown): MihomoDnsSplitMode {
+  if (raw === 'rules' || raw === 'cn-direct') return 'rules';
+  if (raw === 'geo-fallback' || raw === 'cn-fallback') return 'geo-fallback';
+  return 'off';
+}
+
+/** Validate an optional ISO 3166-1 alpha-2 country code (e.g. `CN`, `JP`, `DE`). */
+export function sanitizeMihomoDnsDirectCountry(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const code = raw.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : undefined;
 }

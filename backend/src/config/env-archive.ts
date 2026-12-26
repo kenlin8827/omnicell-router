@@ -234,6 +234,12 @@ export function buildEnvelope(
         list.forEach((item: any, i: number) => redact(item, 'url', `${listPath}[${i}].url`));
       }
     }
+    for (const listPath of ['proxy.mihomo.ruleProviders', 'upstream.proxy.mihomo.ruleProviders']) {
+      const list = at(parsed, listPath);
+      if (Array.isArray(list)) {
+        list.forEach((item: any, i: number) => redact(item, 'url', `${listPath}[${i}].url`));
+      }
+    }
     // Manual nodes carry a password (ss/trojan/hysteria2/http/socks5) or a
     // uuid (vmess/vless) — both are credentials, neither belongs in an archive.
     // A raw pasted mapping holds the same secrets inside YAML text, so the

@@ -127,6 +127,20 @@ export const DEFAULT_MIHOMO_DNS_NAMESERVERS = [
   'https://8.8.8.8/dns-query',
 ];
 
+/** `proxy.mihomo.dns.directNameservers` backend default — region-neutral direct
+ *  resolver when DNS split mode is enabled. */
+export const DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS = ['system'];
+
+/** Optional encrypted Mainland China DoH resolvers offered as a regional
+ *  preset for `dns.directNameservers` (mirrors the backend constant). */
+export const MIHOMO_CN_DNS_DIRECT_NAMESERVERS = [
+  'https://223.5.5.5/dns-query',
+  'https://1.12.12.12/dns-query',
+];
+
+/** Cap on operator-configured rule-set providers (mirrors the backend cap). */
+export const MIHOMO_RULE_PROVIDERS_MAX = 64;
+
 /** `directives.prefix` backend default (`@ocr-*` reserved namespace). */
 export const DEFAULT_DIRECTIVE_PREFIX = '@ocr-';
 

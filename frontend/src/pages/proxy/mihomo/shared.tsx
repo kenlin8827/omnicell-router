@@ -3,13 +3,13 @@ import React from 'react';
 import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
 import { BrandIcon } from '../../../components/BrandIcons';
 import { InfoTip } from '../../../components/InfoTip';
-import { ICON_SIZE } from '../../../lib/icon-size';
 import { ProviderLogo } from '../../../components/ProviderLogo';
 import { logoPlateStyle } from '../../../lib/logo-plate';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoNodeSource, MihomoProxyGroupConfig, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
+import type { MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoLoadBalanceStrategy, MihomoManualNode, MihomoNodeSource, MihomoProxyGroupConfig, MihomoRuleProvider, MihomoRoutingMode, MihomoSubscription } from '../../../lib/api';
 import { delayColor } from '../../../lib/delay';
 import { useI18n } from '../../../i18n/I18nContext';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 export type ProxyMode = 'manual' | 'mihomo';
 export type Tab = 'dashboard' | 'general' | 'groups' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
@@ -71,6 +71,7 @@ export const RULE_TYPE_OPTIONS: { value: string; label: string }[] = [
   { value: 'IP-CIDR6', label: 'IP-CIDR6' },
   { value: 'GEOIP', label: 'GEOIP' },
   { value: 'GEOSITE', label: 'GEOSITE' },
+  { value: 'RULE-SET', label: 'RULE-SET' },
   { value: 'DST-PORT', label: 'DST-PORT' },
   { value: 'SRC-PORT', label: 'SRC-PORT' },
   { value: 'PROCESS-NAME', label: 'PROCESS-NAME' },
@@ -86,6 +87,7 @@ export const RULE_PAYLOADS: Record<string, string> = {
   'IP-CIDR6': '2001:db8::/32',
   GEOIP: 'CN',
   GEOSITE: 'cn',
+  'RULE-SET': 'provider-id',
   'DST-PORT': '443',
   'SRC-PORT': '1024-65535',
   'PROCESS-NAME': 'chrome.exe',
@@ -114,19 +116,22 @@ export interface ProxyShape {
     groups?: MihomoProxyGroupConfig[];
     routingMode?: MihomoRoutingMode;
     groupType?: MihomoGroupType;
+    groupStrategy?: MihomoLoadBalanceStrategy;
+    mainGroupGroups?: string[];
     groupInterval?: number;
     groupTolerance?: number;
     /** Health-check / delay-test URL; absent = the factory default. */
     testUrl?: string;
     /** Operator-authored rules, rendered ahead of the final MATCH. */
     rules?: MihomoCustomRule[];
+    /** Fallback target for the final MATCH rule (default `'PROXY'`). */
+    matchTarget?: string;
+    /** Offline-managed rule-set providers referenced by RULE-SET rows. */
+    ruleProviders?: MihomoRuleProvider[];
     /** Hand-authored nodes written into the generated config (ADR-0022). */
     manualNodes?: MihomoManualNode[];
     /** Upstream DNS + leak policy written into the generated config. */
-    dns?: {
-      viaProxy?: boolean;
-      nameservers?: string[];
-    };
+    dns?: MihomoDnsConfig;
   };
 }
 
@@ -276,7 +281,7 @@ export const sectionTitle: React.CSSProperties = {
   alignItems: 'center',
   gap: '6px',
   fontSize: 'var(--text-md)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
 };
 
 /** Backend mihomo codes → localized copy. The sidecar/binary layers speak
@@ -296,6 +301,16 @@ export const CORE_ERROR_KEYS: Record<string, string> = {
   'geo-missing': 'proxy.errGeoMissing',
   'geo-download-failed': 'proxy.errGeoDownload',
   'geo-download-too-large': 'proxy.errGeoDownload',
+  'ruleset-missing': 'proxy.errRuleSetMissing',
+  'ruleset-in-use': 'proxy.errRuleSetInUse',
+  'ruleset-download-failed': 'proxy.errRuleSetDownload',
+  'ruleset-download-too-large': 'proxy.errRuleSetDownload',
+  'ruleset-invalid-content': 'proxy.errRuleSetInvalidContent',
+  'dns-country-required': 'proxy.dnsDirectCountryRequired',
+  'group-empty': 'proxy.errGroupEmpty',
+  'group-cycle': 'proxy.errGroupCycle',
+  'group-mixed-subscription': 'proxy.errGroupMixedSub',
+  'group-invalid': 'proxy.errGroupInvalid',
   'binary-missing': 'proxy.errBinaryMissing',
   'spawn-failed': 'proxy.errStart',
   'reload-failed': 'proxy.errReload',
@@ -329,3 +344,10 @@ export const CORE_ERROR_KEYS: Record<string, string> = {
 export function nodeSourceKey(source: MihomoNodeSource): string {
   return source.kind === 'subscription' ? `sub:${source.id ?? ''}` : source.kind;
 }
+
+/** Rule-set byte size for provider rows, catalog entries and content pages. */
+export const formatSize = (bytes: number): string => {
+  if (bytes >= 1_048_576) return `${(bytes / 1_048_576).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+};
