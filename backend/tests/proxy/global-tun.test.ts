@@ -31,6 +31,7 @@ import {
   enableTunCapture,
   reconcileGlobalTunAtBoot,
   resumeTunAfterIngressReady,
+  runTunCaptureWatchdogTick,
   setGlobalTunControllerFetchForTests,
 } from '../../src/ingress-proxy/global-tun-controller.js';
 import { mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
@@ -70,9 +71,16 @@ function marker(over: Partial<TunCaptureState> = {}): TunCaptureState {
   };
 }
 
-function fakeCore(opts: { tunEverEnabled?: boolean; failTunPatch?: boolean; capturedLines?: string[] } = {}) {
+function fakeCore(opts: {
+  tunEverEnabled?: boolean;
+  failTunPatch?: boolean;
+  ignoreTunPatch?: boolean;
+  pid?: number;
+  capturedLines?: string[];
+} = {}) {
   let running = false;
   let tun = false;
+  let reloads = 0;
   const spawned: Array<{ cmd: string; args: string[] }> = [];
   const killed: number[] = [];
   const originalFetch = globalThis.fetch;
@@ -83,6 +91,7 @@ function fakeCore(opts: { tunEverEnabled?: boolean; failTunPatch?: boolean; capt
     if (url.endsWith('/version')) return new Response(JSON.stringify({ version: 'v1.19.34' }), { status: 200 });
     if (url.includes('/configs?')) {
       if (method === 'PUT') {
+        reloads += 1;
         const body = JSON.parse(String(init?.body ?? '{}'));
         const doc = parse(fs.readFileSync(body.path, 'utf8')) as any;
         tun = doc?.tun?.enable === true;
@@ -92,7 +101,7 @@ function fakeCore(opts: { tunEverEnabled?: boolean; failTunPatch?: boolean; capt
     if (url.endsWith('/configs') && method === 'PATCH') {
       if (opts.failTunPatch) throw new Error('controller stalled');
       const body = JSON.parse(String(init?.body ?? '{}'));
-      if (typeof body?.tun?.enable === 'boolean') tun = body.tun.enable;
+      if (!opts.ignoreTunPatch && typeof body?.tun?.enable === 'boolean') tun = body.tun.enable;
       return new Response(null, { status: 204 });
     }
     if (url.endsWith('/configs') && method === 'GET') {
@@ -116,14 +125,44 @@ function fakeCore(opts: { tunEverEnabled?: boolean; failTunPatch?: boolean; capt
       }
     }
     return {
-      pid: 5555,
+      pid: opts.pid ?? 5555,
       on: () => {},
       unref: () => {},
       stdout: { on: () => {} },
       stderr: { on: () => {} },
     };
   };
-  return { fetchImpl, spawnImpl, spawned, killed, originalFetch, tunState: () => tun, running: () => running };
+  return {
+    fetchImpl,
+    spawnImpl,
+    spawned,
+    killed,
+    originalFetch,
+    tunState: () => tun,
+    setTun: (value: boolean) => { tun = value; },
+    reloadCount: () => reloads,
+    running: () => running,
+  };
+}
+
+function wireCore(target: ReturnType<typeof fakeCore>, pid: number, workDir: string): void {
+  globalThis.fetch = target.fetchImpl;
+  setGlobalTunControllerFetchForTests((input, init) => globalThis.fetch(input, init));
+  setMihomoSidecarDepsForTests({
+    config: baseProxy(),
+    workDir,
+    fetchImpl: target.fetchImpl,
+    spawnImpl: target.spawnImpl,
+    pidByPortImpl: () => pid,
+    killTreeImpl: (p) => {
+      target.killed.push(p);
+      return true;
+    },
+    binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+    persistSecret: () => {},
+    readyTimeoutMs: 1000,
+    pollIntervalMs: 10,
+  });
 }
 
 function setupRuntime(proxy = baseProxy()): void {
@@ -547,5 +586,107 @@ describe('global TUN controller', () => {
     });
     await quarantineTunCaptureOnIngressFailure();
     expect(readTunCaptureState()).not.toBeNull();
+  });
+
+  test('enable reuses persisted ports and hot-reloads a healthy owned core without killing it', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    const first = await enableTunCapture({ ingressPort: INGRESS_PORT });
+    expect(live.spawned).toHaveLength(1);
+    expect(first.upstreamPort).toBeGreaterThan(0);
+    // Simulate a core whose runtime lost the TUN captures (e.g. a manual
+    // PATCH /configs tun.enable=false) while the marker and ports survive.
+    live.setTun(false);
+    const second = await enableTunCapture({ ingressPort: INGRESS_PORT });
+    expect(second.directPort).toBe(first.directPort);
+    expect(second.upstreamPort).toBe(first.upstreamPort);
+    expect(second.ingressPort).toBe(INGRESS_PORT);
+    expect(live.spawned).toHaveLength(1);
+    expect(live.killed).toEqual([]);
+    expect(live.reloadCount()).toBeGreaterThanOrEqual(1);
+    expect(live.tunState()).toBe(true);
+    expect(readTunCaptureState()).toEqual(second);
+  });
+
+  test('disable verifies the TUN read-back instead of trusting PATCH 204', async () => {
+    const sticky = fakeCore({ pid: process.pid, ignoreTunPatch: true });
+    wireCore(sticky, process.pid, workDir);
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    await expect(disableTunCapture()).rejects.toMatchObject({ code: 'tun-stop-failed' });
+    expect(readTunCaptureState()).not.toBeNull();
+    expect(sticky.tunState()).toBe(true);
+    // The failing core is still alive, so the fail-closed marker must survive.
+    expect(sticky.killed).toEqual([]);
+  });
+
+  test('disable clears residual runtime and generated TUN config even without a marker', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    clearTunCaptureState();
+    expect(readTunCaptureState()).toBeNull();
+    expect(live.tunState()).toBe(true);
+    const result = await disableTunCapture();
+    expect(result).toEqual({ stopped: true, state: null });
+    expect(live.tunState()).toBe(false);
+    const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.tun).toBeUndefined();
+    expect(doc.listeners).toBeUndefined();
+  });
+
+  test('watchdog restores TUN when a healthy core loses the capture layer', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    const state = await enableTunCapture({ ingressPort: INGRESS_PORT });
+    live.setTun(false);
+    await runTunCaptureWatchdogTick();
+    expect(live.tunState()).toBe(true);
+    expect(readTunCaptureState()).toEqual(state);
+    expect(live.spawned).toHaveLength(1);
+    expect(live.killed).toEqual([]);
+    expect(live.reloadCount()).toBeGreaterThanOrEqual(1);
+  });
+
+  test('watchdog clears TUN when the ingress describing the marker becomes disabled', async () => {
+    const live = fakeCore({ pid: process.pid });
+    wireCore(live, process.pid, workDir);
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    registerRuntimeConfigRef({
+      proxy: baseProxy(),
+      ingressProxy: { enabled: false, port: INGRESS_PORT },
+    } as any);
+    await runTunCaptureWatchdogTick();
+    expect(readTunCaptureState()).toBeNull();
+    expect(live.tunState()).toBe(false);
+    const doc = parse(fs.readFileSync(path.join(workDir, 'config.yaml'), 'utf8')) as any;
+    expect(doc.tun).toBeUndefined();
+  });
+
+  test('disable clears a marker when the spawned core already exited and removed its own markers', async () => {
+    writeTunCaptureState(marker());
+    // A core that exits on its own runs the sidecar exit handler, which removes
+    // mihomo.pid and owner; the positive spawned-pid proof is gone.
+    fs.rmSync(path.join(workDir, 'mihomo.pid'), { force: true });
+    fs.rmSync(path.join(workDir, 'owner'), { force: true });
+    setMihomoSidecarDepsForTests({
+      config: baseProxy(),
+      workDir,
+      fetchImpl: core.fetchImpl,
+      spawnImpl: core.spawnImpl,
+      portProbeImpl: () => false,
+      pidByPortImpl: () => 5555,
+      killTreeImpl: (pid) => {
+        core.killed.push(pid);
+        return true;
+      },
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      persistSecret: () => {},
+      readyTimeoutMs: 1000,
+      pollIntervalMs: 10,
+    });
+    const result = await disableTunCapture();
+    expect(result.stopped).toBe(true);
+    expect(result.state?.ingressPort).toBe(INGRESS_PORT);
+    expect(readTunCaptureState()).toBeNull();
   });
 });

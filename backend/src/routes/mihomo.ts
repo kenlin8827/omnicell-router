@@ -16,6 +16,7 @@ import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig } from '../config/index.js';
 import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { checkTunAvailability, clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
+import { withTunAutoRecoveryPaused } from '../ingress-proxy/global-tun-controller.js';
 import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
 import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoSubscription, ProxyConfig } from '../config/types.js';
@@ -37,10 +38,12 @@ import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
 import { MANUAL_NODE_FORM_KEYS, isGatewayTunRule, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
 import { fetchSubscriptionYaml, importRulesFromText, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
 import {
+  generatedMihomoConfigHasTun,
   getMihomoStatus,
   mihomoWorkDir,
   reconcileMihomoSidecar,
   restartMihomoSidecar,
+  scrubTunFromGeneratedConfig,
   startMihomoSidecar,
   stopMihomoSidecar,
   type MihomoOpResult,
@@ -429,16 +432,22 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     return opBody(result);
   });
   app.post('/api/admin/proxy/mihomo/stop', async () => {
-    const result = await stopMihomoSidecar();
-    // Only persist after the process is actually down: a failed stop that
-    // marked the core as not-wanted would silently disarm auto-start.
-    if (result.ok) {
-      // Stopping the core tears down its TUN device; drop the capture marker
-      // with it so the next reconcile does not resurrect the core.
-      if (readTunCaptureState()) clearTunCaptureState();
-      persistProxy({ mihomo: { autoStart: false } });
-    }
-    return opBody(result);
+    return withTunAutoRecoveryPaused(async () => {
+      const result = await stopMihomoSidecar();
+      // Only persist after the process is actually down: a failed stop that
+      // marked the core as not-wanted would silently disarm auto-start.
+      if (result.ok) {
+        // Stopping the core tears down its TUN device; drop the capture marker
+        // and scrub any stale TUN section from the generated config with it, so
+        // the next reconcile/start never resurrects capture from disk.
+        if (readTunCaptureState() !== null || generatedMihomoConfigHasTun()) {
+          clearTunCaptureState();
+          await scrubTunFromGeneratedConfig();
+        }
+        persistProxy({ mihomo: { autoStart: false } });
+      }
+      return opBody(result);
+    });
   });
   app.post('/api/admin/proxy/mihomo/restart', async () => {
     const marked = persistProxy({ mihomo: { autoStart: true } });

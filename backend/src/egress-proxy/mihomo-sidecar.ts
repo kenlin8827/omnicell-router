@@ -26,6 +26,7 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { getEnvRootDir } from '../config/env.js';
 import { renameWithRetry } from '../utils/atomic-write.js';
 import { pidByPort } from '../utils/port-holder.js';
@@ -883,11 +884,29 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
  */
 export async function confirmSpawnedMihomoCoreStopped(extra?: MihomoSidecarDeps): Promise<boolean> {
   const deps = merged(extra);
+  const proxy = proxyOf(deps);
+  const { controller, secret } = portsOf(proxy);
   const dir = mihomoWorkDir(deps);
   const recorded = readPid(path.join(dir, 'mihomo.pid'));
-  if (ownerOf(dir) !== 'spawned' || recorded == null || pidAlive(recorded)) return false;
+  const owner = ownerOf(dir);
   const status = await getMihomoStatus(deps);
-  return !status.running && !status.managed && !status.adopted && status.pid === null;
+  if (status.running || status.managed || status.adopted || status.pid !== null) return false;
+  // The classic proof: the gateway recorded a spawned pid and that pid is dead.
+  if (owner === 'spawned' && recorded != null && !pidAlive(recorded)) return true;
+  // A core that exited on its own removes its pid/owner markers in the exit
+  // handler (`removeMarkers`), so the proof above disappears exactly when a
+  // crash most needs recovery. With the controller secret configured (so the
+  // probe was meaningful) and NOTHING listening on the controller port, no
+  // mihomo core can still own the TUN device from our generated config.
+  if (owner === null && recorded === null && secret.length > 0) {
+    const portProbe = deps.portProbeImpl ?? loopbackPortListening;
+    try {
+      if (!(await portProbe(controller))) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function startMihomoSidecar(extra?: MihomoSidecarDeps): Promise<MihomoOpResult> {
@@ -932,6 +951,52 @@ export function mihomoCoreIsSpawnedOwned(extra?: MihomoSidecarDeps): boolean {
   if (ownerOf(dir) !== 'spawned') return false;
   const recorded = readPid(path.join(dir, 'mihomo.pid'));
   return recorded != null && pidAlive(recorded);
+}
+
+/**
+ * True when the generated core config still carries a TUN capture layer
+ * (`tun.enable: true` or the OCR-owned TUN listeners). Used to detect and
+ * scrub residue after the TUN marker has been cleared or lost.
+ */
+export function generatedMihomoConfigHasTun(extra?: MihomoSidecarDeps): boolean {
+  const deps = merged(extra);
+  const yamlPath = path.join(mihomoWorkDir(deps), 'config.yaml');
+  try {
+    const doc = parseYaml(fs.readFileSync(yamlPath, 'utf8')) as {
+      tun?: { enable?: unknown };
+      listeners?: Array<{ name?: unknown }>;
+    };
+    if (doc?.tun?.enable === true) return true;
+    return Array.isArray(doc?.listeners)
+      && doc.listeners.some((listener) => listener?.name === 'ocr-direct' || listener?.name === 'ocr-upstream');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rewrite the generated core config WITHOUT the TUN capture layer, without
+ * starting or reloading the core. Called after a TUN mode teardown so a stopped
+ * core can never reload stale TUN listeners from disk on its next start.
+ * Returns whether the file changed.
+ */
+export function scrubTunFromGeneratedConfig(extra?: MihomoSidecarDeps): Promise<boolean> {
+  const deps = merged(extra);
+  return enqueue(async () => {
+    const dir = mihomoWorkDir(deps);
+    const yamlPath = path.join(dir, 'config.yaml');
+    if (!fs.existsSync(yamlPath)) return false;
+    const proxy = proxyOf(deps);
+    const secret = (proxy.mihomo?.controllerSecret || '').trim();
+    if (!secret) return false;
+    try {
+      return writeGeneratedConfig(dir, proxy, secret, null).changed;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'config rewrite failed';
+      console.warn(`[Mihomo] could not scrub TUN from the generated config (${message})`);
+      return false;
+    }
+  });
 }
 
 /** Test-only: the last log-safe failure, so suites can assert the secret stayed out of it. */

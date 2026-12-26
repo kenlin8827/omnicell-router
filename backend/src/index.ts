@@ -14,6 +14,7 @@ import { configureGitHubMirrors } from './utils/github.js';
 import { reconcileMihomoSidecar, stopSpawnedMihomoSync } from './egress-proxy/mihomo-sidecar.js';
 import {
   reconcileGlobalTunAtBoot,
+  startTunCaptureWatchdog,
 } from './ingress-proxy/global-tun-controller.js';
 import { stopSpawnedLocalRunsSync } from './local/runner.js';
 import { backfillModelSources, migrateLegacyModelFields, migrateModelNames, rescanInstalledModels } from './local/model-store.js';
@@ -166,6 +167,10 @@ async function main() {
     const message = err instanceof Error ? err.message : String(err);
     console.warn(`[OCR] mihomo sidecar auto-start threw: ${message}`);
   });
+  // Keep a selected TUN capture mode effective: re-arms it after a core crash
+  // or a reload that lost the capture layer, with bounded retries. Unref'd and
+  // idempotent; a no-op while no TUN marker exists or recovery is paused.
+  startTunCaptureWatchdog();
 
   // Headroom sidecar association (opt-in compression.headroom.autoStart):
   // probe <url>/health → adopt a running instance, else detached-spawn one.
