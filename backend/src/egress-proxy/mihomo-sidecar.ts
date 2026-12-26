@@ -46,7 +46,8 @@ import { resolveMihomoBinary } from './mihomo-binary.js';
 import { loopbackFetch, loopbackPortListening } from './loopback-http.js';
 import { MihomoClient } from './mihomo-client.js';
 import { mihomoConfigSummary, renderMihomoConfig } from './mihomo-config.js';
-import { geoAssetsPresent, rulesNeedGeo } from './mihomo-geo.js';
+import { geoAssetsPresent, mihomoConfigNeedsGeo, mihomoDnsSplitValidationError } from './mihomo-geo.js';
+import { missingRuleSets } from './mihomo-rulesets.js';
 import { appendMihomoCoreLog, attachMihomoCoreLog, clearMihomoCoreLogs, clearMihomoDnsLogs } from './mihomo-logs.js';
 import { reapplyMihomoDnsCaptureLevel, resetMihomoDnsCaptureState } from './mihomo-dns-capture.js';
 
@@ -55,7 +56,9 @@ export type MihomoSidecarCode =
   | 'port-collision'
   | 'port-in-use'
   | 'binary-missing'
+  | 'dns-country-required'
   | 'geo-missing'
+  | 'ruleset-missing'
   | 'spawn-failed'
   | 'spawn-exited'
   | 'not-ready'
@@ -95,6 +98,8 @@ export interface MihomoSidecarDeps {
   ingressRunning?: () => boolean;
   readyTimeoutMs?: number;
   pollIntervalMs?: number;
+  /** Force a controller config reload even when the generated YAML bytes did not change (e.g. synced rule-set file update). */
+  forceReload?: boolean;
 }
 
 export interface MihomoStatus {
@@ -326,11 +331,15 @@ function writeGeneratedConfig(
     group,
     routingMode: proxy.mihomo?.routingMode,
     groupType: proxy.mihomo?.groupType,
+    groupStrategy: proxy.mihomo?.groupStrategy,
+    mainGroupGroups: proxy.mihomo?.mainGroupGroups,
     groupInterval: proxy.mihomo?.groupInterval,
     groupTolerance: proxy.mihomo?.groupTolerance,
     testUrl: proxy.mihomo?.testUrl,
     dns: proxy.mihomo?.dns,
     rules: proxy.mihomo?.rules ?? [],
+    matchTarget: proxy.mihomo?.matchTarget,
+    ruleProviders: proxy.mihomo?.ruleProviders ?? [],
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
     groups: proxy.mihomo?.groups ?? [],
@@ -547,6 +556,22 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   initProxyConfig(proxy);
   await cleanupRetiredClashProxy(deps);
   const dir = mihomoWorkDir(deps);
+  // GEOIP / GEOSITE rules or CN DNS split directives require the downloaded geo
+  // databases before mihomo parses the config, and RULE-SET rows require their
+  // offline-managed local files. Refuse BEFORE writing config.yaml so a failed
+  // pre-flight never leaves an un-loadable file on disk that later makes
+  // `written.changed` report false and skip reload once assets arrive.
+  const dnsError = mihomoDnsSplitValidationError(proxy.mihomo?.dns);
+  if (dnsError) {
+    return fail('dns-country-required', dnsError);
+  }
+  if (mihomoConfigNeedsGeo(proxy.mihomo) && !geoAssetsPresent(dir)) {
+    return fail('geo-missing', 'GEOIP/GEOSITE rules or geo-based DNS split need the geo databases — download them in the proxy core panel first');
+  }
+  const missingSets = missingRuleSets(dir, proxy.mihomo?.ruleProviders, proxy.mihomo?.rules);
+  if (missingSets.length > 0) {
+    return fail('ruleset-missing', `RULE-SET rules need local rule-set files (${missingSets.join(', ')}) — download them in the proxy core panel first`);
+  }
   let written: { yamlPath: string; summary: string; changed: boolean };
   try {
     written = writeGeneratedConfig(dir, proxy, secret, tunState);
@@ -557,13 +582,6 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   }
   const fetchImpl = deps.fetchImpl ?? loopbackFetch;
   const pidFile = path.join(dir, 'mihomo.pid');
-  // GEOIP / GEOSITE rows make the core download its geo databases while parsing
-  // the config, and a failed download is fatal ("can't download MMDB"). The
-  // files are an explicit console action, so a missing pair stops the start /
-  // reload here with a code the console can explain, instead of a dead core.
-  if (rulesNeedGeo(proxy.mihomo?.rules) && !geoAssetsPresent(dir)) {
-    return fail('geo-missing', 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first');
-  }
   const health = await probe(fetchImpl, controller, secret);
   if (health.ok) {
     if (tunState && ownerOf(dir) !== 'spawned') {
@@ -574,7 +592,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     }
     const client = clientFor(controller, secret, fetchImpl);
     let reloaded = false;
-    if (written.changed) {
+    if (written.changed || deps.forceReload) {
       try {
         await client.reloadConfig(written.yamlPath);
         reloaded = true;

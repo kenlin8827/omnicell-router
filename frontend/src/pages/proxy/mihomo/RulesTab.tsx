@@ -1,33 +1,37 @@
-import React, { useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Download, Loader2, Plus, RefreshCw, Save, Sparkles, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Crosshair, Download, Loader2, Plus, RefreshCw, RotateCcw, Save, Sparkles, Trash2 } from 'lucide-react';
 import { Combobox } from '../../../components/Combobox';
 import { Dialog } from '../../../components/Dialog';
-import { ICON_SIZE } from '../../../lib/icon-size';
 import { InfoTip } from '../../../components/InfoTip';
 import { ScrollTable } from '../../../components/ScrollTable';
 import { SegGroup } from '../../../components/SegGroup';
 import { cancelTransfer, resumeTransfer } from '../../../lib/transferStore';
-import type { MihomoRuleTarget, MihomoRuleType } from '../../../lib/api';
-import { MANUAL_RULE_SOURCE, RULE_CELL, RULE_PAYLOADS, RULE_TYPE_OPTIONS, RULES_CARD_HEADER, SPIN, fieldLabel } from './shared';
+import type { MihomoGeoRoute, MihomoRuleTarget, MihomoRuleType } from '../../../lib/api';
+import { RULE_CELL, RULE_PAYLOADS, RULE_TYPE_OPTIONS, RULES_CARD_HEADER, SPIN, fieldLabel } from './shared';
 import { useMihomoPanel } from './context';
+import { RuleSetsView } from './RuleSetsView';
+import { RuleProbeDialog } from './RuleProbeDialog';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const RulesTab: React.FC = () => {
   const {
-    t, addRule, allRulesSelected, applyPresets, batchMove, batchRemove, batchSetTarget, busy, commitImport,
-    coreReady, currentNode, customRules, customRulesDirty, customRulesValid, editRule, geo, group, groupType,
-    importBusy, importFilter, importMap, importOpen, importPicked, importPreview, importResult, importSource,
-    importSubId, importText, importVisible, mihomo, moveRule, openPresets, presetBusy, presetGeoPresent,
-    presetOpen, presetPaused, presetPickCn, presetPickDefaults, presetRows, presetRun, proxy, refreshRules,
-    removeRule, ruleRows, ruleSel, ruleSourceFilter, ruleSourceLabel, ruleSourceOptions, ruleTargetOptions, rules, rulesError,
-    rulesView, runImport, saveCustomRules, setImportFilter, setImportMap, setImportOpen, setImportPicked,
-    setImportResult, setImportSource, setImportSubId, setImportText, setPresetOpen, setPresetPickCn,
-    setPresetPickDefaults, setRuleSel, setRuleSourceFilter, setRulesView, subs, toastFailure, toggleAllRules,
-    toggleImportPick, toggleRuleSel,
+    t, addRule, allRulesSelected, applyPresets, batchMove, batchRemove, batchSetTarget, busy, changeMatchTarget, commitImport,
+    coreReady, currentNode, customRules, customRulesDirty, customRulesValid, editRule, group, groupType,
+    highlightedLiveRuleIndex, importApplyMatch, importBusy, importFilter, importMap, importOpen, importPicked, importPreview, importResult, importSource,
+    importSubId, importText, importVisible, matchTarget, mihomo, moveRule, openPresets, openRuleProbe, presetBusy, presetCountry,
+    presetCountries, presetGeoPresent, presetGeoRoute, presetMode, presetOpen, presetPaused, presetPickCreateFinal, presetPickDefaults,
+    presetPickDnsSplit, presetRows, presetRun, refreshRules, reloadPresets, resetCustomRules,
+    removeRule, ruleProviders, ruleRows, ruleSel, ruleSourceFilter, ruleSourceLabel, ruleSourceOptions, ruleTargetOptions, rules, rulesError,
+    rulesView, runImport, saveCustomRules, setImportApplyMatch, setImportFilter, setImportMap, setImportOpen, setImportPicked,
+    setImportResult, setImportSource, setImportSubId, setImportText, setPresetCountry, setPresetGeoRoute, setPresetMode, setPresetOpen,
+    setPresetPickCreateFinal, setPresetPickDefaults, setPresetPickDnsSplit, setRuleSel, setRuleSourceFilter, setRulesView, subs,
+    toastFailure, toggleAllRules, toggleImportPick, toggleRuleSel,
   } = useMihomoPanel();
   /** The live table's gateway-injected TUN rules sit in a foldable band: they
    *  are the answer to "why did traffic reach the ingress", not rules the
    *  operator can edit, and unfolded they buried the operator's own rows. */
   const [systemCollapsed, setSystemCollapsed] = useState(true);
+  const highlightedRowRef = useRef<HTMLTableRowElement | null>(null);
   const [addRuleOpen, setAddRuleOpen] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<{ type: MihomoRuleType; payload: string; target: MihomoRuleTarget }>({
     type: 'DOMAIN-SUFFIX',
@@ -35,6 +39,24 @@ export const RulesTab: React.FC = () => {
     target: 'PROXY',
   });
   const ruleDraftValid = ruleDraft.payload.trim().length > 0;
+  const ruleSetOptions = ruleProviders.map(provider => ({
+    value: provider.id,
+    label: provider.name || provider.id,
+    meta: `${provider.behavior} · ${provider.format}`,
+  }));
+  const presetCountryUpper = presetCountry.trim().toUpperCase();
+  const presetGroup = presetRows
+    ? (presetMode === 'region'
+      ? (presetRows.region && presetRows.region.country === presetCountryUpper ? presetRows.region : null)
+      : presetMode === 'cn-whitelist'
+        ? presetRows.whitelist
+        : { rules: [], matchTarget: 'PROXY' as MihomoRuleTarget })
+    : null;
+  const presetGroupRules = presetMode === 'lan' ? [] : (presetGroup?.rules ?? []);
+  const presetNeedsGeo = presetGroupRules.some(rule => rule.type === 'GEOIP' || rule.type === 'GEOSITE');
+  const presetNeedsGeoDownload = presetNeedsGeo && !presetGeoPresent;
+  const presetRouteNeedsCore = presetNeedsGeoDownload && presetGeoRoute === 'node' && !coreReady;
+  const presetCanApply = presetPickDefaults || presetGroupRules.length > 0;
   const openAddRule = () => {
     setRuleDraft({ type: 'DOMAIN-SUFFIX', payload: '', target: 'PROXY' });
     setAddRuleOpen(true);
@@ -44,22 +66,60 @@ export const RulesTab: React.FC = () => {
     addRule({ type: ruleDraft.type, payload: ruleDraft.payload.trim(), target: ruleDraft.target });
     setAddRuleOpen(false);
   };
-  const systemRules = rules.filter(rule => rule.system === true);
-  const operatorRules = rules.filter(rule => rule.system !== true);
+  const systemRules = useMemo(() => (
+    rules
+      .map((rule, i) => ({ rule, liveIndex: i + 1 }))
+      .filter(({ rule }) => rule.system === true)
+  ), [rules]);
+  const operatorRules = useMemo(() => (
+    rules
+      .map((rule, i) => ({ rule, liveIndex: i + 1 }))
+      .filter(({ rule }) => rule.system !== true)
+  ), [rules]);
+
+  const lastScrolledHighlightRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (highlightedLiveRuleIndex == null) {
+      lastScrolledHighlightRef.current = null;
+      return;
+    }
+    if (rulesView !== 'live') return;
+    if (lastScrolledHighlightRef.current === highlightedLiveRuleIndex) return;
+    const isSystemTarget = systemRules.some(({ liveIndex }) => liveIndex === highlightedLiveRuleIndex);
+    if (isSystemTarget && systemCollapsed) {
+      setSystemCollapsed(false);
+      return;
+    }
+    lastScrolledHighlightRef.current = highlightedLiveRuleIndex;
+    highlightedRowRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  }, [highlightedLiveRuleIndex, rulesView, systemCollapsed, systemRules]);
   const batchTargets = ruleTargetOptions.filter(option =>
     option.value === 'PROXY' || option.value === 'DIRECT' || option.value === 'REJECT'
-    || (mihomo.groups ?? []).some(group => group.name === option.value));
+    || (mihomo.groups ?? []).some(group => group.name === option.value)
+    || (mihomo.manualNodes ?? []).some(node => node.name === option.value));
   return (
           <>
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '0 0 auto' }}>
             <SegGroup
               value={rulesView}
-              onChange={v => setRulesView(v as 'edit' | 'live')}
+              onChange={v => setRulesView(v as 'edit' | 'live' | 'ruleSets')}
               options={[
                 { value: 'live', label: t('proxy.rulesViewLive') },
                 { value: 'edit', label: t('proxy.rulesViewEdit') },
+                { value: 'ruleSets', label: t('proxy.rulesViewRuleSets') },
               ]}
             />
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ marginLeft: 'auto' }}
+              disabled={busy !== null || !coreReady}
+              title={coreReady ? undefined : t('proxy.notRunning')}
+              onClick={openRuleProbe}
+            >
+              <Crosshair size={ICON_SIZE['sm']} />
+              <span>{t('proxy.ruleProbeBtn')}</span>
+            </button>
           </div>
           {/* The editable list. Saving writes the whole ordered list into the
               generated config and reconciles the core; the table below stays
@@ -71,7 +131,15 @@ export const RulesTab: React.FC = () => {
                 {customRules.length > 0 && <span className="badge">{customRules.length}</span>}
                 {customRulesDirty && <span className="badge badge-warning">{t('proxy.unsaved')}</span>}
               </div>
-              <div style={{ display: 'flex', gap: '6px' }}>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-sm"
+                  disabled={busy !== null || !customRulesDirty}
+                  onClick={resetCustomRules}
+                >
+                  <RotateCcw size={ICON_SIZE['sm']} />
+                  <span>{t('proxy.rulesReset')}</span>
+                </button>
                 <button className="btn btn-sm" disabled={busy !== null} onClick={() => void openPresets()}>
                   <Sparkles size={ICON_SIZE['sm']} />
                   <span>{t('proxy.rulesPreset')}</span>
@@ -81,6 +149,7 @@ export const RulesTab: React.FC = () => {
                   disabled={busy !== null}
                   onClick={() => {
                     setImportResult(null);
+                    setImportApplyMatch(false);
                     setImportOpen(true);
                   }}
                 >
@@ -93,7 +162,7 @@ export const RulesTab: React.FC = () => {
                 </button>
               </div>
             </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('proxy.rulesCustomHint')}
             </div>
             {customRules.length === 0 ? (
@@ -125,6 +194,9 @@ export const RulesTab: React.FC = () => {
                     { key: 'idx', label: '#', width: 36 },
                     {
                       key: 'sel',
+                      // 15px checkbox + 10px head padding on each side = 35px;
+                      // 44 keeps the control centered in its track like the
+                      // body checkbox cell below.
                       label: (
                         <input
                           type="checkbox"
@@ -135,7 +207,8 @@ export const RulesTab: React.FC = () => {
                           style={{ accentColor: 'var(--accent)', margin: 0 }}
                         />
                       ),
-                      width: 34,
+                      width: 44,
+                      align: 'center',
                     },
                     { key: 'type', label: t('proxy.rulesType'), width: 168 },
                     { key: 'payload', label: t('proxy.rulesPayload') },
@@ -148,7 +221,7 @@ export const RulesTab: React.FC = () => {
                   {ruleRows.map(({ rule, index }) => (
                     <tr key={index}>
                       <td style={{ ...RULE_CELL, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{index + 1}</td>
-                      <td style={RULE_CELL}>
+                      <td style={{ ...RULE_CELL, textAlign: 'center' }}>
                         <input
                           type="checkbox"
                           checked={ruleSel.has(index)}
@@ -165,19 +238,33 @@ export const RulesTab: React.FC = () => {
                         />
                       </td>
                       <td style={RULE_CELL}>
-                        <input
-                          className="input"
-                          style={{ minWidth: 0, ...(rule.payload.trim() ? null : { borderColor: 'var(--accent-amber)' }) }}
-                          value={rule.payload}
-                          placeholder={RULE_PAYLOADS[rule.type] ?? ''}
-                          onChange={e => editRule(index, { payload: e.target.value })}
-                        />
+                        {rule.type === 'RULE-SET' ? (
+                          <Combobox
+                            value={rule.payload}
+                            onChange={v => editRule(index, { payload: v })}
+                            options={ruleSetOptions}
+                            placeholder={t('proxy.rulesViewRuleSets')}
+                            clearable
+                          />
+                        ) : (
+                          <input
+                            className="input"
+                            style={{ minWidth: 0, ...(rule.payload.trim() ? null : { borderColor: 'var(--accent-amber)' }) }}
+                            value={rule.payload}
+                            placeholder={RULE_PAYLOADS[rule.type] ?? ''}
+                            onChange={e => editRule(index, { payload: e.target.value })}
+                          />
+                        )}
                       </td>
                       <td style={RULE_CELL}>
+                        {/* 120px track: the meta is for the panel, where the
+                            target being explained is the point. In the closed
+                            cell it would clip the token, which is the value. */}
                         <Combobox
                           value={rule.target}
                           onChange={v => editRule(index, { target: v as MihomoRuleTarget })}
                           options={ruleTargetOptions}
+                          hideMetaInTrigger
                         />
                       </td>
                       <td
@@ -223,7 +310,7 @@ export const RulesTab: React.FC = () => {
             )}
             {ruleSel.size > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', padding: '8px 10px', borderRadius: 8, background: 'color-mix(in srgb, var(--accent) 8%, transparent)' }}>
-                <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('proxy.rulesSelected', { n: ruleSel.size })}</span>
+                <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>{t('proxy.rulesSelected', { n: ruleSel.size })}</span>
                 <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.rulesSetTarget')}</span>
                 {batchTargets.map(option => (
                   <button key={option.value} className="btn btn-sm" onClick={() => batchSetTarget(option.value)}>{option.label}</button>
@@ -241,6 +328,15 @@ export const RulesTab: React.FC = () => {
               </div>
             )}
             <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '0 0 auto', paddingTop: '10px', borderTop: '1px solid var(--card-border)' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
+                <span style={{ fontFamily: 'var(--font-mono)' }}>MATCH</span>
+                <InfoTip text={t('proxy.rulesMatchHint')} />
+              </span>
+              <Combobox
+                value={matchTarget}
+                onChange={v => changeMatchTarget(v as MihomoRuleTarget)}
+                options={ruleTargetOptions}
+              />
               <button
                 className="btn btn-primary"
                 disabled={busy !== null || !customRulesDirty || !customRulesValid}
@@ -281,14 +377,24 @@ export const RulesTab: React.FC = () => {
                 </div>
                 <div>
                   <label style={fieldLabel}>{t('proxy.rulesPayload')}</label>
-                  <input
-                    className="input"
-                    autoFocus
-                    value={ruleDraft.payload}
-                    placeholder={RULE_PAYLOADS[ruleDraft.type] ?? ''}
-                    onChange={e => setRuleDraft(prev => ({ ...prev, payload: e.target.value }))}
-                    onKeyDown={e => { if (e.key === 'Enter' && ruleDraftValid) submitAddRule(); }}
-                  />
+                  {ruleDraft.type === 'RULE-SET' ? (
+                    <Combobox
+                      value={ruleDraft.payload}
+                      onChange={v => setRuleDraft(prev => ({ ...prev, payload: v }))}
+                      options={ruleSetOptions}
+                      placeholder={t('proxy.rulesViewRuleSets')}
+                      clearable
+                    />
+                  ) : (
+                    <input
+                      className="input"
+                      autoFocus
+                      value={ruleDraft.payload}
+                      placeholder={RULE_PAYLOADS[ruleDraft.type] ?? ''}
+                      onChange={e => setRuleDraft(prev => ({ ...prev, payload: e.target.value }))}
+                      onKeyDown={e => { if (e.key === 'Enter' && ruleDraftValid) submitAddRule(); }}
+                    />
+                  )}
                 </div>
                 <div>
                   <label style={fieldLabel}>{t('proxy.rulesTarget')}</label>
@@ -314,7 +420,8 @@ export const RulesTab: React.FC = () => {
                   <button className="btn" disabled={presetBusy} onClick={() => setPresetOpen(false)}>{t('common.cancel')}</button>
                   <button
                     className="btn btn-primary"
-                    disabled={presetBusy || !presetRows || (!presetPickDefaults && !presetPickCn)}
+                    disabled={presetBusy || !presetRows || !presetCanApply || presetRouteNeedsCore}
+                    title={presetRouteNeedsCore ? t('proxy.geoSyncNodeNeedsCore') : undefined}
                     onClick={() => void applyPresets()}
                   >
                     {presetBusy ? t('common.loading') : t('proxy.rulesPresetApply')}
@@ -329,6 +436,62 @@ export const RulesTab: React.FC = () => {
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    <span style={fieldLabel}>{t('proxy.rulesPresetModeLabel')}</span>
+                    <SegGroup
+                      size="sm"
+                      value={presetMode}
+                      onChange={v => {
+                        const next = v as 'region' | 'cn-whitelist' | 'lan';
+                        setPresetMode(next);
+                        void reloadPresets(next, presetCountry);
+                      }}
+                      options={[
+                        { value: 'region', label: t('proxy.rulesPresetModeRegion') },
+                        { value: 'cn-whitelist', label: t('proxy.rulesPresetModeCnWhitelist') },
+                        { value: 'lan', label: t('proxy.rulesPresetModeLan') },
+                      ]}
+                    />
+                  </div>
+                  {presetMode === 'region' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      {presetCountries.map(code => (
+                        <button
+                          key={code}
+                          type="button"
+                          className={presetCountryUpper === code ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                          onClick={() => {
+                            setPresetCountry(code);
+                            void reloadPresets('region', code);
+                          }}
+                        >
+                          {code}
+                        </button>
+                      ))}
+                      <input
+                        className="input"
+                        style={{ width: 72, textTransform: 'uppercase', fontFamily: 'var(--font-mono)' }}
+                        maxLength={2}
+                        spellCheck={false}
+                        value={presetCountry}
+                        placeholder="ISO"
+                        aria-label={t('proxy.dnsDirectCountry')}
+                        title={t('proxy.dnsDirectCountry')}
+                        onChange={e => {
+                          const code = e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2);
+                          setPresetCountry(code);
+                          if (code.length === 2) void reloadPresets('region', code);
+                        }}
+                      />
+                    </div>
+                  )}
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    {presetMode === 'region'
+                      ? t('proxy.rulesPresetRegionHint')
+                      : presetMode === 'cn-whitelist'
+                        ? t('proxy.rulesPresetWhitelistHint')
+                        : t('proxy.rulesPresetLanHint')}
+                  </span>
                   <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
@@ -345,32 +508,85 @@ export const RulesTab: React.FC = () => {
                       </span>
                     </span>
                   </label>
-                  <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={presetPickCn}
-                      onChange={e => setPresetPickCn(e.target.checked)}
-                      style={{ accentColor: 'var(--accent)', marginTop: 2 }}
-                    />
-                    <span style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
-                        {t('proxy.rulesPresetCn')} <span className="badge">{presetRows.cn.length}</span>
+                  {presetMode !== 'lan' && (
+                    <div style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
+                      <span style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
+                          {presetMode === 'region'
+                            ? t('proxy.rulesPresetModeRegion')
+                            : t('proxy.rulesPresetModeCnWhitelist')}
+                          {' '}
+                          <span className="badge">{presetGroupRules.length}</span>
+                        </span>
+                        <span style={{ fontSize: 'var(--text-xs)', color: presetGeoPresent || !presetNeedsGeo ? 'var(--text-dim)' : 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
+                          {!presetNeedsGeo || presetGeoPresent
+                            ? t('proxy.rulesPresetGeoReady')
+                            : t('proxy.rulesPresetGeoMissing')}
+                        </span>
+                        {presetNeedsGeoDownload && (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: 4 }}>
+                            <SegGroup
+                              size="sm"
+                              value={presetGeoRoute}
+                              onChange={v => setPresetGeoRoute(v as MihomoGeoRoute)}
+                              options={[
+                                { value: 'machine', label: t('proxy.geoSyncRouteMachine') },
+                                {
+                                  value: 'node',
+                                  label: t('proxy.geoSyncRouteNode'),
+                                  title: coreReady ? undefined : t('proxy.geoSyncNodeNeedsCore'),
+                                },
+                              ]}
+                            />
+                          </div>
+                        )}
                       </span>
-                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
-                        {t('proxy.rulesPresetCnHint')}
-                      </span>
-                      <span style={{ fontSize: 'var(--text-xs)', color: presetGeoPresent ? 'var(--text-dim)' : 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
-                        {presetGeoPresent
-                          ? t('proxy.rulesPresetGeoReady')
-                          : t('proxy.rulesPresetGeoMissing')}
-                      </span>
-                    </span>
-                  </label>
+                    </div>
+                  )}
+                  {presetMode !== 'lan' && (
+                    <>
+                      <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={presetPickCreateFinal}
+                          onChange={e => setPresetPickCreateFinal(e.target.checked)}
+                          style={{ accentColor: 'var(--accent)', marginTop: 2 }}
+                        />
+                        <span style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
+                            {t('proxy.rulesPresetCreateFinal')}
+                          </span>
+                          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                            {t('proxy.rulesPresetCreateFinalHint')}
+                          </span>
+                        </span>
+                      </label>
+                      <label style={{ display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={presetPickDnsSplit}
+                          onChange={e => setPresetPickDnsSplit(e.target.checked)}
+                          style={{ accentColor: 'var(--accent)', marginTop: 2 }}
+                        />
+                        <span style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
+                            {t('proxy.rulesPresetEnableDnsSplit')}
+                          </span>
+                          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                            {t('proxy.rulesPresetEnableDnsSplitHint')}
+                          </span>
+                        </span>
+                      </label>
+                    </>
+                  )}
                   {presetRun && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                       {!presetPaused && <Loader2 size={ICON_SIZE['sm']} style={SPIN} />}
                       {presetPaused ? (
-                        <span>{t('localModels.modelDownloadPaused')}</span>
+                        <>
+                          <span>{t('localModels.modelDownloadPaused')}</span>
+                          <button className="btn btn-sm" onClick={() => resumeTransfer(`mihomo:geo:${presetGeoRoute}`)}>{t('localModels.modelDownloadResume')}</button>
+                        </>
                       ) : (
                         <span>
                           {t('proxy.rulesPresetDownloading', { file: presetRun.asset })}
@@ -380,13 +596,7 @@ export const RulesTab: React.FC = () => {
                             : `${(presetRun.downloaded / 1_048_576).toFixed(1)} MB`}
                         </span>
                       )}
-                      {presetPaused && (
-                        <>
-                          <span>{t('localModels.modelDownloadPaused')}</span>
-                          <button className="btn btn-sm" onClick={() => resumeTransfer('mihomo:geo:machine')}>{t('localModels.modelDownloadResume')}</button>
-                        </>
-                      )}
-                      <button className="btn btn-sm" onClick={() => cancelTransfer('mihomo:geo:machine')}>{t('common.cancel')}</button>
+                      <button className="btn btn-sm" onClick={() => cancelTransfer(`mihomo:geo:${presetGeoRoute}`)}>{t('common.cancel')}</button>
                     </div>
                   )}
                 </div>
@@ -397,7 +607,7 @@ export const RulesTab: React.FC = () => {
             <Dialog
               title={t('proxy.rulesImportTitle')}
               subtitle={<span>{t('proxy.rulesImportSubtitle')}</span>}
-              onClose={() => setImportOpen(false)}
+              onClose={() => { setImportOpen(false); setImportApplyMatch(false); }}
               closeLabel={t('common.close')}
               width={640}
               footerLeft={
@@ -417,11 +627,11 @@ export const RulesTab: React.FC = () => {
               }
               footerRight={
                 <>
-                  <button className="btn" onClick={() => setImportOpen(false)}>{t('common.cancel')}</button>
+                  <button className="btn" onClick={() => { setImportOpen(false); setImportApplyMatch(false); }}>{t('common.cancel')}</button>
                   {importResult ? (
                     <button
                       className="btn btn-primary"
-                      disabled={importBusy || importPicked.size === 0}
+                      disabled={importBusy || (importPicked.size === 0 && !(importApplyMatch && Boolean(importResult.matchTarget)))}
                       onClick={commitImport}
                     >
                       {t('proxy.rulesImportCommit', { n: importPicked.size })}
@@ -451,6 +661,7 @@ export const RulesTab: React.FC = () => {
                       onClick={() => {
                         setImportResult(null);
                         setImportPicked(new Set());
+                        setImportApplyMatch(false);
                       }}
                     >
                       {t('proxy.rulesImportBack')}
@@ -512,7 +723,7 @@ export const RulesTab: React.FC = () => {
                 {importResult && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
+                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>
                         {t('proxy.rulesImportPreview', { n: importPreview.length })}
                       </span>
                       {importPreview.length > 0 && (
@@ -580,6 +791,17 @@ export const RulesTab: React.FC = () => {
                       </div>
                     )}
                   </div>
+                )}
+                {importResult && importResult.matchTarget && (
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', cursor: 'pointer', padding: '6px 8px', borderRadius: 8, background: 'color-mix(in srgb, var(--accent) 8%, transparent)' }}>
+                    <input
+                      type="checkbox"
+                      checked={importApplyMatch}
+                      onChange={e => setImportApplyMatch(e.target.checked)}
+                      style={{ accentColor: 'var(--accent)' }}
+                    />
+                    <span>{t('proxy.rulesImportApplyMatch', { target: importResult.matchTarget })}</span>
+                  </label>
                 )}
                 {importResult && importResult.skipped.length > 0 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -662,7 +884,7 @@ export const RulesTab: React.FC = () => {
                           transition: 'transform 0.15s ease',
                         }}
                       />
-                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
+                      <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>
                         {t('proxy.rulesSystemTitle')}
                       </span>
                       <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -673,24 +895,48 @@ export const RulesTab: React.FC = () => {
                   </td>
                 </tr>
               )}
-              {!(systemRules.length > 0 && systemCollapsed) && systemRules.map((rule, index) => (
-                <tr key={`system-${rule.type}-${rule.payload}-${index}`}>
-                  <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{rule.type}</td>
-                  <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{rule.payload || '—'}</td>
-                  <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{rule.proxy || '—'}</td>
-                </tr>
-              ))}
-              {operatorRules.map((rule, index) => (
-                <tr key={`${rule.type}-${rule.payload}-${index}`}>
-                  <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>{rule.type}</td>
-                  <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>{rule.payload || '—'}</td>
-                  <td style={{ padding: '8px 10px', color: rule.proxy === 'DIRECT' || rule.proxy === 'REJECT' ? 'var(--text-dim)' : 'var(--accent)' }}>
-                    {rule.proxy || '—'}
-                  </td>
-                </tr>
-              ))}
+              {!(systemRules.length > 0 && systemCollapsed) && systemRules.map(({ rule, liveIndex }, index) => {
+                const isHighlighted = highlightedLiveRuleIndex === liveIndex;
+                return (
+                  <tr
+                    key={`system-${rule.type}-${rule.payload}-${index}`}
+                    ref={isHighlighted ? highlightedRowRef : undefined}
+                    data-highlighted={isHighlighted ? 'true' : undefined}
+                    style={isHighlighted ? {
+                      background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                      outline: '1px solid color-mix(in srgb, var(--accent) 55%, transparent)',
+                    } : undefined}
+                  >
+                    <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{rule.type}</td>
+                    <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{rule.payload || '—'}</td>
+                    <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{rule.proxy || '—'}</td>
+                  </tr>
+                );
+              })}
+              {operatorRules.map(({ rule, liveIndex }, index) => {
+                const isHighlighted = highlightedLiveRuleIndex === liveIndex;
+                return (
+                  <tr
+                    key={`${rule.type}-${rule.payload}-${index}`}
+                    ref={isHighlighted ? highlightedRowRef : undefined}
+                    data-highlighted={isHighlighted ? 'true' : undefined}
+                    style={isHighlighted ? {
+                      background: 'color-mix(in srgb, var(--accent) 14%, transparent)',
+                      outline: '1px solid color-mix(in srgb, var(--accent) 55%, transparent)',
+                    } : undefined}
+                  >
+                    <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>{rule.type}</td>
+                    <td style={{ padding: '8px 10px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}>{rule.payload || '—'}</td>
+                    <td style={{ padding: '8px 10px', color: rule.proxy === 'DIRECT' || rule.proxy === 'REJECT' ? 'var(--text-dim)' : 'var(--accent)' }}>
+                      {rule.proxy || '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </ScrollTable>
           </div>
+          <RuleProbeDialog />
+          <RuleSetsView active={rulesView === 'ruleSets'} />
           </>
   );
 };

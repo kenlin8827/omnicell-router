@@ -1,11 +1,11 @@
 import React from 'react';
 import { Loader2, Play, SlidersHorizontal } from 'lucide-react';
+import { ActionSegGroup } from '../../../components/ActionSegGroup';
 import { Dialog } from '../../../components/Dialog';
-import { SegGroup } from '../../../components/SegGroup';
-import { ICON_SIZE } from '../../../lib/icon-size';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
 import { DEFAULT_TEST_PRESET_IDS, EndpointLogo, ProbeStatus, SPIN, TEST_URL_PRESETS, endpointHost, fieldLabel, type ProbeRoute } from './shared';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 /** Endpoint reachability probe, opened from the nodes header and the Groups
  *  probe-URL row. Kept out of the side rail: it is a diagnostic about the
@@ -32,33 +32,28 @@ export const EndpointTestDialog: React.FC = () => {
         {/* The route switch is the diagnostic axis: `tunnel` proves node + URL
             together, `machine` shows what this machine's own egress (OS system
             proxy when set) makes of the same URL. Answers are kept per route,
-            so switching back is free. */}
-        <SegGroup
-          size="sm"
+            so switching back is free. It sits joined to the batch probe it
+            selects the route for — the route changes nothing until a probe
+            reads it. */}
+        <ActionSegGroup
+          ariaLabel={t('proxy.testRouteGroup')}
           value={probeRoute}
           onChange={v => setProbeRoute(v as ProbeRoute)}
           options={[
             { value: 'tunnel', label: t('proxy.testRouteTunnel') },
             { value: 'machine', label: t('proxy.testRouteMachine') },
           ]}
+          actionLabel={urlBatch.running
+            ? t('proxy.testUrlBatchRunning', { done: urlBatch.done, n: urlBatch.total })
+            : t('proxy.testUrlBatch')}
+          actionIcon={urlBatch.running ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
+          onAction={() => void probeEveryUrl()}
+          actionDisabled={(probeRoute === 'tunnel' && !coreReady) || urlBatch.running}
+          actionTitle={probeRoute === 'tunnel' && !coreReady ? t('proxy.testNeedsCore') : undefined}
         />
-        <button className="btn btn-sm" onClick={openPresetManager}>
+        <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={openPresetManager}>
           <SlidersHorizontal size={ICON_SIZE['xs']} />
           <span>{t('proxy.testManagePresets')}</span>
-        </button>
-        <button
-          className="btn btn-sm"
-          style={{ marginLeft: 'auto' }}
-          disabled={(probeRoute === 'tunnel' && !coreReady) || urlBatch.running}
-          title={probeRoute === 'tunnel' && !coreReady ? t('proxy.testNeedsCore') : undefined}
-          onClick={() => void probeEveryUrl()}
-        >
-          {urlBatch.running ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
-          <span>
-            {urlBatch.running
-              ? t('proxy.testUrlBatchRunning', { done: urlBatch.done, n: urlBatch.total })
-              : t('proxy.testUrlBatch')}
-          </span>
         </button>
       </div>
       {probeRoute === 'tunnel' && (
@@ -119,7 +114,7 @@ export const EndpointTestDialog: React.FC = () => {
                 />
                 <EndpointLogo mark={preset.logo} size={30} />
                 <span style={{ minWidth: 0, flex: 1 }}>
-                  <span style={{ display: 'block', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>{preset.label}</span>
+                  <span style={{ display: 'block', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)'}}>{preset.label}</span>
                   <span
                     title={preset.url}
                     style={{

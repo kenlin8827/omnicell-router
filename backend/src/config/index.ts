@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoProxyGroupConfig, MihomoRoutingMode, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TiersConfig, TracePersistConfig, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleProvider, MihomoRuleProviderBehavior, MihomoRuleProviderFormat, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TiersConfig, TracePersistConfig, WebAuthConfig } from './types.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
@@ -13,8 +13,18 @@ import { canonicalizeSelectionValues } from '../providers/selection.js';
 import { MEMBER_TIER_ORDER, sanitizeEffortMap } from '../providers/member-match.js';
 import { completeTiersForWrite, invalidMembershipModeError, withResolvedMembershipMode } from '../providers/tier-membership-mode.js';
 import { missingNodeCredential, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
-import { sanitizeMihomoDnsNameservers } from '../egress-proxy/mihomo-dns.js';
-import { cleanSubscriptionNodeName } from '../egress-proxy/mihomo-subscription-nodes.js';
+import {
+  sanitizeMihomoDnsDirectCountry,
+  sanitizeMihomoDnsDirectNameservers,
+  sanitizeMihomoDnsNameservers,
+  sanitizeMihomoDnsSplitMode,
+} from '../egress-proxy/mihomo-dns.js';
+import {
+  isAutoGroupType,
+  resolveMihomoGroupGraph,
+  sanitizeGroupType,
+  sanitizeLoadBalanceStrategy,
+} from '../egress-proxy/mihomo-groups.js';
 import { ensureEnvScaffold, getEnvPaths, resolveEnvName } from './env.js';
 import {
   DEFAULT_INGRESS_PROXY_PORT,
@@ -58,7 +68,7 @@ import {
   MIHOMO_GROUP_INTERVAL_MIN_SEC,
   DEFAULT_MIHOMO_GROUP_TOLERANCE_MS,
   MIHOMO_GROUP_TOLERANCE_MAX_MS,
-  MIHOMO_GROUPS_MAX,
+  MIHOMO_RULE_PROVIDERS_MAX,
   DEFAULT_MIHOMO_TEST_URL,
   DEFAULT_MIHOMO_DNS_NAMESERVERS,
   DEFAULT_RETENTION_DAYS,
@@ -1107,16 +1117,15 @@ const CUSTOM_RULE_SOURCE_MAX = 40;
 /** The one rule-type whitelist: the sanitizer validates against it, the
  *  subscription importer maps against it, and the console offers exactly it.
  *
- *  `GEOIP` / `GEOSITE` are allowed because mihomo evaluates them from data
- *  files it can use offline once present. They are NOT data-free like the
- *  other types: the core exits fatally when the data is missing, so the geo
- *  files are an explicit download and both the rule save and the core start
- *  refuse a geo-rule config without them (ADR-0022). `RULE-SET` stays out: it
- *  fetches a remote document at load time, which cannot be made offline-safe. */
+ *  `GEOIP` / `GEOSITE` read the downloaded geo databases, and `RULE-SET`
+ *  references an offline-managed `ruleProviders` entry rendered as `type: file`.
+ *  Save routes and the sidecar refuse missing geo or rule-set files before
+ *  mihomo parses the config (ADR-0022). */
 export const MIHOMO_CUSTOM_RULE_TYPES = [
   'DOMAIN', 'DOMAIN-SUFFIX', 'DOMAIN-KEYWORD',
   'IP-CIDR', 'IP-CIDR6',
   'GEOIP', 'GEOSITE',
+  'RULE-SET',
   'DST-PORT', 'SRC-PORT',
   'PROCESS-NAME', 'PROCESS-PATH',
 ] as const;
@@ -1128,12 +1137,6 @@ const CUSTOM_RULE_TYPES = new Set<string>(MIHOMO_CUSTOM_RULE_TYPES);
 /** Built-in mihomo proxy names a rule may always target. `PROXY` resolves to
  *  the main group (`selectedGroup`) at render time. */
 const BUILTIN_RULE_TARGETS = new Set<string>(['PROXY', 'DIRECT', 'REJECT']);
-
-/** Names mihomo (or the symbolic `PROXY` alias) already owns; a custom group
- *  may not shadow one. */
-const MIHOMO_GROUP_RESERVED_NAMES = new Set<string>([
-  'PROXY', 'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'GLOBAL', 'COMPATIBLE',
-]);
 
 /**
  * Whitelist custom rules on every read.
@@ -1150,27 +1153,44 @@ const MIHOMO_GROUP_RESERVED_NAMES = new Set<string>([
  * missing (ADR-0022), so a valid row can never reach a core that would exit on
  * it.
  */
-function canonicalRuleTarget(raw: unknown, customGroupNames: readonly string[]): MihomoRuleTarget {
+function canonicalRuleTarget(
+  raw: unknown,
+  customGroupNames: readonly string[],
+  manualNodeNames: readonly string[] = [],
+): MihomoRuleTarget {
   if (typeof raw !== 'string') return 'PROXY';
   const value = raw.trim();
   if (!value) return 'PROXY';
   const upper = value.toUpperCase();
   if (BUILTIN_RULE_TARGETS.has(upper)) return upper;
-  // Custom group names keep their configured casing; match case-insensitively
-  // and write the canonical spelling back so a hand-edited file cannot drift.
-  const match = customGroupNames.find((name) => name.toLowerCase() === value.toLowerCase());
-  return match ?? 'PROXY';
+  const lower = value.toLowerCase();
+  // Custom group and manual node names keep their configured casing; match
+  // case-insensitively and write the canonical spelling back so a hand-edited
+  // file cannot drift.
+  const groupMatch = customGroupNames.find((name) => name.toLowerCase() === lower);
+  if (groupMatch) return groupMatch;
+  const nodeMatch = manualNodeNames.find((name) => name.toLowerCase() === lower);
+  return nodeMatch ?? 'PROXY';
 }
 
-function sanitizeCustomRules(raw: unknown, customGroupNames: readonly string[]): MihomoCustomRule[] {
+function sanitizeCustomRules(
+  raw: unknown,
+  customGroupNames: readonly string[],
+  manualNodeNames: readonly string[] = [],
+  ruleProviderIds: readonly string[] = [],
+): MihomoCustomRule[] {
   if (!Array.isArray(raw)) return [];
+  const providerByKey = new Map(ruleProviderIds.map((id) => [id.toLowerCase(), id]));
   const out: MihomoCustomRule[] = [];
   for (const item of raw) {
     if (out.length >= CUSTOM_RULES_MAX) break;
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const type = typeof rec.type === 'string' ? rec.type.trim().toUpperCase() : '';
-    const payload = typeof rec.payload === 'string' ? rec.payload.trim() : '';
+    const rawPayload = typeof rec.payload === 'string' ? rec.payload.trim() : '';
+    const payload = type === 'RULE-SET'
+      ? (providerByKey.get(rawPayload.toLowerCase()) ?? rawPayload)
+      : rawPayload;
     if (!CUSTOM_RULE_TYPES.has(type)) continue;
     if (!payload || payload.length > CUSTOM_RULE_PAYLOAD_MAX) continue;
     // One line, no separators: the payload becomes a single YAML list entry.
@@ -1182,7 +1202,7 @@ function sanitizeCustomRules(raw: unknown, customGroupNames: readonly string[]):
     out.push({
       type: type as MihomoRuleType,
       payload,
-      target: canonicalRuleTarget(rec.target, customGroupNames),
+      target: canonicalRuleTarget(rec.target, customGroupNames, manualNodeNames),
       ...(sourceRaw ? { source: sourceRaw.slice(0, CUSTOM_RULE_SOURCE_MAX) } : null),
     });
   }
@@ -1222,108 +1242,6 @@ function sanitizeSubscriptions(raw: unknown): MihomoSubscription[] {
       interval,
       ...(proxy ? { proxy } : {}),
       enabled: rec.enabled !== false,
-    });
-  }
-  return out;
-}
-
-interface RawMihomoGroup {
-  name: string;
-  rec: Record<string, unknown>;
-}
-
-/**
- * First pass over `mihomo.groups`: keep group names that are valid and unique
- * among themselves, the main group, mihomo's built-ins and subscription ids.
- * The member lists need the sanitized manual nodes, so they are validated in
- * `sanitizeProxyGroups` after nodes are collected.
- */
-function collectProxyGroupCandidates(
-  raw: unknown,
-  mainGroup: string,
-  subscriptions: readonly MihomoSubscription[],
-): RawMihomoGroup[] {
-  if (!Array.isArray(raw)) return [];
-  const reserved = new Set<string>([
-    mainGroup.toLowerCase(),
-    ...[...MIHOMO_GROUP_RESERVED_NAMES].map((name) => name.toLowerCase()),
-    ...subscriptions.map((sub) => sub.id.toLowerCase()),
-  ]);
-  const seen = new Set<string>();
-  const out: RawMihomoGroup[] = [];
-  for (const item of raw) {
-    if (out.length >= MIHOMO_GROUPS_MAX) break;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-    if (!GROUP_NAME_RE.test(name)) continue;
-    const key = name.toLowerCase();
-    if (reserved.has(key) || seen.has(key)) continue;
-    seen.add(key);
-    out.push({ name, rec });
-  }
-  return out;
-}
-
-/**
- * Second pass over the group candidates: validate members. `subscriptionNodes`
- * accepts any configured subscription id, enabled or not: disabling a
- * subscription removes its provider from the generated config (the renderer
- * filters against the enabled providers) but must NOT erase the picked nodes,
- * or re-enabling the subscription would silently leave every group short a
- * member. Node names are checked verbatim (not trimmed) so the renderer's
- * exact-name filter matches what the core loaded into the provider. `proxies`
- * only accepts surviving manual-node names plus `DIRECT` on a `select` group.
- * A group with no surviving member is dropped — mihomo refuses to load an
- * empty group, and keeping it would take the whole core down on the next start.
- */
-function sanitizeProxyGroups(
-  candidates: readonly RawMihomoGroup[],
-  subscriptionIds: readonly string[],
-  manualNodes: readonly MihomoManualNode[],
-): MihomoProxyGroupConfig[] {
-  const configured = new Set(subscriptionIds);
-  const manualByKey = new Map(manualNodes.map((node) => [node.name.toLowerCase(), node.name]));
-  const out: MihomoProxyGroupConfig[] = [];
-  for (const { name, rec } of candidates) {
-    const type: MihomoGroupType = rec.type === 'url-test' || rec.type === 'fallback' ? rec.type : 'select';
-    const subscriptionEntries: Array<[string, string[]]> = [];
-    const rawPicks = rec.subscriptionNodes;
-    if (rawPicks && typeof rawPicks === 'object' && !Array.isArray(rawPicks)) {
-      for (const [id, rawNames] of Object.entries(rawPicks)) {
-        if (!configured.has(id)) continue;
-        const names: string[] = [];
-        const seenNames = new Set<string>();
-        for (const item of Array.isArray(rawNames) ? rawNames : []) {
-          const nodeName = cleanSubscriptionNodeName(item);
-          if (!nodeName || seenNames.has(nodeName)) continue;
-          seenNames.add(nodeName);
-          names.push(nodeName);
-        }
-        if (names.length > 0) subscriptionEntries.push([id, names]);
-      }
-    }
-    const subscriptionNodes = Object.fromEntries(subscriptionEntries);
-    const proxies: string[] = [];
-    const seenProxies = new Set<string>();
-    for (const item of stringList(rec.proxies)) {
-      if (type === 'select' && item.toUpperCase() === 'DIRECT') {
-        if (seenProxies.has('DIRECT')) continue;
-        seenProxies.add('DIRECT');
-        proxies.push('DIRECT');
-        continue;
-      }
-      const canonical = manualByKey.get(item.toLowerCase());
-      if (!canonical || seenProxies.has(canonical.toLowerCase())) continue;
-      seenProxies.add(canonical.toLowerCase());
-      proxies.push(canonical);
-    }
-    if (proxies.length === 0 && Object.keys(subscriptionNodes).length === 0) continue;
-    out.push({
-      name,
-      type,
-      ...(proxies.length ? { proxies } : {}),
-      ...(Object.keys(subscriptionNodes).length ? { subscriptionNodes } : {}),
     });
   }
   return out;
@@ -1458,6 +1376,55 @@ function sanitizeTestUrl(raw: unknown): string {
   }
 }
 
+const RULE_PROVIDER_BEHAVIORS = new Set<MihomoRuleProviderBehavior>(['domain', 'ipcidr', 'classical']);
+const RULE_PROVIDER_FORMATS = new Set<MihomoRuleProviderFormat>(['mrs', 'yaml', 'text']);
+
+function sanitizeRuleProviders(raw: unknown): MihomoRuleProvider[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MihomoRuleProvider[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MIHOMO_RULE_PROVIDERS_MAX) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+    // eslint-disable-next-line no-control-regex
+    const name = typeof rec.name === 'string' ? rec.name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
+    const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+    if (!SUBSCRIPTION_ID_RE.test(id) || !name) continue;
+    // eslint-disable-next-line no-control-regex
+    if (!url || url.length > 2048 || /[\u0000-\u001f\u007f]/.test(url)) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    try {
+      const parsed = new URL(url);
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) continue;
+    } catch {
+      continue;
+    }
+    const rawBehavior = typeof rec.behavior === 'string' ? rec.behavior.trim().toLowerCase() : 'domain';
+    const rawFormat = typeof rec.format === 'string' ? rec.format.trim().toLowerCase() : 'yaml';
+    const behavior: MihomoRuleProviderBehavior = RULE_PROVIDER_BEHAVIORS.has(rawBehavior as MihomoRuleProviderBehavior)
+      ? rawBehavior as MihomoRuleProviderBehavior
+      : 'domain';
+    const format: MihomoRuleProviderFormat = RULE_PROVIDER_FORMATS.has(rawFormat as MihomoRuleProviderFormat)
+      ? rawFormat as MihomoRuleProviderFormat
+      : 'yaml';
+    // mihomo refuses to load binary `.mrs` rule-sets with `classical` behavior.
+    if (format === 'mrs' && behavior === 'classical') continue;
+    seen.add(key);
+    out.push({
+      id,
+      name: name.slice(0, 80),
+      behavior,
+      format,
+      url,
+      enabled: rec.enabled !== false,
+    });
+  }
+  return out;
+}
+
 export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ProxyConfig) : {};
   const mihomoRaw = src.mihomo && typeof src.mihomo === 'object' && !Array.isArray(src.mihomo) ? src.mihomo : {};
@@ -1466,19 +1433,27 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
     ? mihomoRaw.selectedGroup.trim()
     : DEFAULT_MIHOMO_GROUP;
   const subscriptions = sanitizeSubscriptions(mihomoRaw.subscriptions);
+  // Group picker mode. Same whitelist discipline as `routingMode`: junk falls
+  // back to the manual selector instead of reaching the generated config.
+  const groupType: MihomoGroupType = sanitizeGroupType(mihomoRaw.groupType);
+  const groupStrategy = sanitizeLoadBalanceStrategy(mihomoRaw.groupStrategy);
   // Existing manual nodes keep their name when a newly added custom group
   // tries to shadow one. Sanitize the nodes against the main group first, then
   // drop group candidates that collide with a surviving node — dropping the
   // node instead would silently erase an existing outbound definition.
   const manualNodes = sanitizeManualNodes(mihomoRaw.manualNodes, [group]);
-  const manualNodeNames = new Set(manualNodes.map((node) => node.name.toLowerCase()));
-  const groupCandidates = collectProxyGroupCandidates(mihomoRaw.groups, group, subscriptions)
-    .filter((candidate) => !manualNodeNames.has(candidate.name.toLowerCase()));
-  const groups = sanitizeProxyGroups(
-    groupCandidates,
-    subscriptions.map((sub) => sub.id),
-    manualNodes,
-  );
+  const manualNames = manualNodes.map((node) => node.name);
+  const configuredSubIds = new Set(subscriptions.map((sub) => sub.id));
+  const { groups, mainGroupGroups } = resolveMihomoGroupGraph({
+    mainGroup: group,
+    mainGroupType: groupType,
+    rawMainGroupGroups: mihomoRaw.mainGroupGroups,
+    rawGroups: mihomoRaw.groups,
+    allowedSubscriptionIds: configuredSubIds,
+    allSubscriptionIdsForReserved: configuredSubIds,
+    manualNames,
+    symbolicProxyMode: 'symbolic',
+  });
   const secret = typeof mihomoRaw.controllerSecret === 'string' ? mihomoRaw.controllerSecret.trim().slice(0, 256) : '';
   const binaryPath = typeof mihomoRaw.binaryPath === 'string' ? mihomoRaw.binaryPath.trim().slice(0, 1024) : '';
   // mihomo's outbound mode. Whitelisted like every other field: anything else
@@ -1486,37 +1461,47 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
   const routingMode: MihomoRoutingMode = mihomoRaw.routingMode === 'global' || mihomoRaw.routingMode === 'direct'
     ? mihomoRaw.routingMode
     : 'rule';
-  // Group picker mode. Same whitelist discipline as `routingMode`: junk falls
-  // back to the manual selector instead of reaching the generated config.
-  const groupType: MihomoGroupType = mihomoRaw.groupType === 'url-test' || mihomoRaw.groupType === 'fallback'
-    ? mihomoRaw.groupType
-    : 'select';
   // Absent stays absent so the renderer applies the shipped default; a junk
   // value is dropped rather than pinned to a number the operator never chose
   // (both used to be materialized as 300, which also froze mihomo's default
   // into every saved file).
   const groupInterval = sanitizeGroupInterval(mihomoRaw.groupInterval);
   const groupTolerance = clampRange(mihomoRaw.groupTolerance, 0, MIHOMO_GROUP_TOLERANCE_MAX_MS, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS);
-  // A remembered pick belongs to the MANUAL selector only. `url-test` /
-  // `fallback` hand the choice to the core, and restoring the pick would pin
-  // the group (mihomo's `Set` outranks its own delay ordering while the pinned
-  // node is alive) — so an automatic group keeps no entry for its own group.
-  // Other groups' entries survive: the map describes the operator's manual
-  // choices, not this group type.
+  // A remembered pick belongs to the MANUAL selector only. Automatic modes
+  // (`url-test` / `fallback` / `load-balance`) hand the choice to the core,
+  // and restoring the pick would pin the group — so an automatic group keeps
+  // no entry for its own group. Other groups' entries survive.
   const selectedNodes = sanitizeSelectedNodes(mihomoRaw.selectedNodes);
-  if (groupType !== 'select') delete selectedNodes[group];
+  if (isAutoGroupType(groupType)) delete selectedNodes[group];
   for (const custom of groups) {
-    if (custom.type !== 'select') delete selectedNodes[custom.name];
+    if (isAutoGroupType(custom.type)) delete selectedNodes[custom.name];
   }
   const dnsRaw = mihomoRaw.dns && typeof mihomoRaw.dns === 'object' && !Array.isArray(mihomoRaw.dns)
     ? mihomoRaw.dns
     : {};
+  const rawSplitMode = dnsRaw.splitMode as string | undefined;
+  const splitMode = sanitizeMihomoDnsSplitMode(rawSplitMode);
+  const explicitEmptyCountry = Object.prototype.hasOwnProperty.call(dnsRaw, 'directCountry') && !dnsRaw.directCountry;
+  const directCountry = explicitEmptyCountry
+    ? undefined
+    : (sanitizeMihomoDnsDirectCountry(dnsRaw.directCountry)
+      ?? (rawSplitMode === 'cn-direct' || rawSplitMode === 'cn-fallback' ? 'CN' : undefined));
   const dns: MihomoDnsConfig = {
     // Default ON: upstream DNS rides the outbound so resolutions never touch
     // the local DNS path; only an explicit `false` opts into direct dialing.
     viaProxy: dnsRaw.viaProxy !== false,
     nameservers: sanitizeMihomoDnsNameservers(dnsRaw.nameservers),
+    ...(dnsRaw.splitMode !== undefined || splitMode !== 'off' ? { splitMode } : {}),
+    ...(dnsRaw.directNameservers !== undefined || splitMode !== 'off'
+      ? { directNameservers: sanitizeMihomoDnsDirectNameservers(dnsRaw.directNameservers) }
+      : {}),
+    ...(directCountry !== undefined ? { directCountry } : {}),
   };
+  const customGroupNames = groups.map((custom) => custom.name);
+  const ruleProviders = sanitizeRuleProviders(mihomoRaw.ruleProviders);
+  const matchTarget = mihomoRaw.matchTarget !== undefined
+    ? canonicalRuleTarget(mihomoRaw.matchTarget, customGroupNames, manualNames)
+    : undefined;
   const mihomo: MihomoConfig = {
     enabled: mode === 'mihomo',
     // Tri-state passthrough (see MihomoConfig.autoStart): only an explicit
@@ -1535,6 +1520,8 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
     selectedGroup: group,
     routingMode,
     groupType,
+    ...(groupType === 'load-balance' ? { groupStrategy } : {}),
+    ...(mainGroupGroups.length ? { mainGroupGroups } : {}),
     groupInterval,
     groupTolerance,
     // Seeded only while the key is ABSENT (never configured). An explicit list
@@ -1542,7 +1529,9 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
     // is authoritative, so a deleted default never comes back on the next read.
     rules: mihomoRaw.rules === undefined
       ? MIHOMO_LAN_DIRECT_RULES.map((rule) => ({ ...rule }))
-      : sanitizeCustomRules(mihomoRaw.rules, groups.map((custom) => custom.name)),
+      : sanitizeCustomRules(mihomoRaw.rules, customGroupNames, manualNames, ruleProviders.map((item) => item.id)),
+    ...(matchTarget ? { matchTarget } : {}),
+    ...(mihomoRaw.ruleProviders !== undefined ? { ruleProviders } : {}),
     selectedNodes,
     dns,
   };
@@ -1578,9 +1567,27 @@ export function mergeProxyConfig(current: ProxyConfig | undefined, incoming: Pro
     groups: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'groups')
       ? incomingMihomo.groups
       : prevMihomo.groups,
+    mainGroupGroups: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'mainGroupGroups')
+      ? incomingMihomo.mainGroupGroups
+      : prevMihomo.mainGroupGroups,
+    groupStrategy: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'groupStrategy')
+      ? incomingMihomo.groupStrategy
+      : prevMihomo.groupStrategy,
+    ruleProviders: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'ruleProviders')
+      ? incomingMihomo.ruleProviders
+      : prevMihomo.ruleProviders,
+    matchTarget: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'matchTarget')
+      ? incomingMihomo.matchTarget
+      : prevMihomo.matchTarget,
     selectedNodes: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'selectedNodes')
       ? incomingMihomo.selectedNodes
       : prevMihomo.selectedNodes,
+    dns: incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'dns')
+      ? {
+          ...(prevMihomo.dns ?? {}),
+          ...(incomingMihomo.dns ?? {}),
+        }
+      : prevMihomo.dns,
   };
   return sanitizeProxyConfig({
     ...prev,

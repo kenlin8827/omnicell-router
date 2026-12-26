@@ -1539,3 +1539,123 @@ set — that shape predates `mode` and still asks for the core.
 > - TUN's generated helper proxy names (`OCR-INGRESS`, `OCR-SOCKS`,
 >   `OCR-UPSTREAM`) are deduplicated against every custom group name, so an
 >   operator group cannot shadow the loop-avoidance listeners.
+
+> **Amendment — classic Clash routing parity: configurable `MATCH`, DNS split, blacklist/whitelist presets, and offline `RULE-SET` (2026-12-26).**
+> Aligns OCR's managed mihomo core with classic Clash/Mihomo split routing
+> while keeping OCR's offline-safe, explicit-download, auditable contract (no
+> `schemaVersion` bump):
+>
+> - **Configurable `MATCH` fallback (`proxy.mihomo.matchTarget`).** Defaults to
+>   `PROXY` (resolved to `selectedGroup`). Accepts `PROXY`, `DIRECT`, `REJECT`,
+>   or any configured custom group name (canonicalized case-insensitively; stale
+>   or unknown targets fall back to `PROXY`). `select` custom groups may now
+>   include symbolic `PROXY` alongside `DIRECT` and concrete nodes so an
+>   operator can create a classic `FINAL` selector group (`[PROXY, DIRECT]`)
+>   and point `MATCH` at it; automatic groups (`url-test` / `fallback`) never
+>   accept `PROXY` or `DIRECT`.
+> - **`GEOIP,PRIVATE,no-resolve`.** Private geoip rows emit `,no-resolve` to
+>   avoid unnecessary DNS lookups; country `GEOIP` rows (e.g. `CN`) stay
+>   without `no-resolve` so hostnames resolve before country matching.
+> - **Region-neutral DNS split (`proxy.mihomo.dns.splitMode`,
+>   `directNameservers`, `directCountry`).** Three modes: `off` (default,
+>   unchanged leak-safe remote-only resolvers), `rules` (`respect-rules: true`,
+>   `direct-nameserver` defaulting to `['system']`, region-neutral until an
+>   optional ISO 3166-1 alpha-2 `directCountry` is set), and `geo-fallback`
+>   (`direct-nameserver` + primary `nameserver` with remote `fallback` and
+>   `fallback-filter` scoped to `directCountry`). `CN` adds `geosite:cn`,
+>   `geosite:gfw`, and `geosite:geolocation-!cn` under `nameserver-policy`
+>   (avoiding mihomo's deprecated `fallback-filter.geosite`) only when selected
+>   as the region; other regions never inherit CN assumptions. Retired `cn-direct` /
+>   `cn-fallback` values remain read-only aliases mapped to `rules` /
+>   `geo-fallback` with `directCountry: 'CN'`. Every non-`system` direct
+>   resolver carries `#DIRECT` so TUN capture never loops direct DNS queries.
+>   Geo databases are required only when `splitMode` is `geo-fallback` or when
+>   `splitMode` is `rules` with `directCountry` set (`mihomoConfigNeedsGeo`); `geo-fallback` without a 2-letter ISO
+>   `directCountry` is refused with `dns-country-required`. All pre-save checks
+>   (`dns-country-required`, `geo-missing`, `ruleset-missing`) are enforced
+>   uniformly across `PUT /rules`, `POST /api/admin/config`, and
+>   `POST /api/admin/config/raw`.
+> - **Global & regional presets.** `GET /api/admin/proxy/mihomo/rules/presets`
+>   serves `defaults` (LAN baseline), optional `?country=XX` regional direct
+>   rules (`buildRegionDirectRules`), plus the opt-in CN `blacklist` /
+>   `whitelist` presets for Mainland China users. The console preset dialog
+>   defaults to `LAN & private` globally (`Regional direct` + `CN` when the UI
+>   locale is `zh-CN`), offers quick-fill DNS presets (`System`, `1.1.1.1 /
+>   8.8.8.8`, `CN DoH`), optional `FINAL` group creation, rule-aware DNS split
+>   activation, and a `machine` / `node` geo-download route selector.
+> - **Offline-managed `RULE-SET` (`proxy.mihomo.ruleProviders`).** Rule-set
+>   files are downloaded explicitly via `POST /api/admin/proxy/mihomo/rule-providers/sync`
+>   (NDJSON, `machine` / `node` routes, resumable via `asset-download.ts`) into
+>   `<workDir>/rulesets/<id>.<ext>` and always rendered to mihomo as
+>   `type: file` — never live remote fetches at start. Downloads validate
+>   content before replacing an existing file (rejecting HTML interstitials,
+>   JSON/text error bodies, invalid YAML without a `payload` array, and binary
+>   data in `text` sets with `ruleset-invalid-content`). Batch sync isolates
+>   failures per provider (continuing past broken URLs and reporting
+>   `updatedIds` plus `failures`). `mrs` + `classical` is rejected in the
+>   sanitizer, routes, and UI. Changing a provider's format keeps the old-format
+>   file on disk for lossless rollback until the new format syncs cleanly (or
+>   the provider is deleted), returning `needsSync: true` (the console triggers
+>   sync automatically). Whenever any referenced provider updates successfully
+>   (even if another provider in the same batch failed), the running core gets a
+>   `forceReload: true` hot reload even when `config.yaml` bytes are unchanged.
+>   Only enabled providers actually referenced by a `RULE-SET` row are emitted
+>   into `rule-providers`. Saves and sidecar start refuse
+>   missing/disabled/undownloaded references with `ruleset-missing`; deleting or
+>   disabling a referenced provider returns `409 ruleset-in-use` unless
+>   `?force=true` strips its rules. Provider URLs are redacted in environment
+>   archives like subscription URLs. Local rule-set files can be inspected
+>   offline via `GET /api/admin/proxy/mihomo/rule-providers/:id/content`
+>   (decoding Zstandard `MRS\x01` domain LOUDS Tries and IPv4/IPv6 IPCIDR ranges
+>   as well as `.yaml` and `.list` files) with server-side search, pagination,
+>   and a small mtime/size-keyed LRU cache with 5-minute idle TTL eviction.
+> - **SWR live rule-set catalog.** `GET /api/admin/proxy/mihomo/rule-providers/catalog`
+>   and `POST /api/admin/proxy/mihomo/rule-providers/catalog/refresh` maintain a
+>   disk-cached catalog of MetaCubeX `.mrs` rule-sets fetched from the
+>   non-recursive GitHub Git Trees (`meta:geo/geosite` and `meta:geo/geoip`)
+>   with `ETag` / `If-None-Match` (`304 Not Modified`) renewal and explicit
+>   rate-limit reporting. Reads return the cached list (or curated offline
+>   built-ins) immediately and revalidate in the background when stale, while
+>   preserving any existing disk cache on failure. Individual catalog entries
+>   can be previewed on demand before adding via
+>   `GET /api/admin/proxy/mihomo/rule-providers/catalog/:id/content`
+>   (local-first with zero traffic when already downloaded, strictly allowlisted
+>   to catalog IDs to avoid SSRF, and cached under a 5-minute idle-TTL LRU).
+
+> **Amendment — production-grade Clash proxy groups: DAG nesting, whole-subscription regex filters, `load-balance`, and manual-node rule targets (2026-12-26).**
+> Aligns OCR's proxy-group model with Clash/Mihomo production topologies
+> while preserving loop prevention, offline safety, and config-to-core parity
+> (`backend/src/egress-proxy/mihomo-groups.ts` is the single source of truth):
+>
+> - **Acyclic DAG nesting & `mainGroupGroups`.** Custom groups may nest other
+>   custom groups in `proxies` and symbolic `PROXY` (on `select` groups), and
+>   the main group may include custom groups via `proxy.mihomo.mainGroupGroups`.
+>   Automatic groups (`url-test`, `fallback`, `load-balance`) may only nest
+>   other automatic groups and never accept `DIRECT`, `REJECT`, `PROXY`, or
+>   `select` sub-groups. A 3-color DFS detects cycles; save-time validation
+>   rejects cycles with `400 group-cycle` while the fail-safe sanitizer/renderer
+>   breaks back-edges and runs fixpoint empty-group pruning so a dead chain
+>   (e.g. a group backed only by disabled subscriptions) never crashes mihomo.
+> - **Whole-subscription `use` + regex filters.** Each custom group may pick
+>   whole subscriptions (`use`) with optional Go/mihomo `filter` and
+>   `excludeFilter` regexes (not JS-`RegExp` gated so flags like `(?i)` pass).
+>   Mixing whole-subscription `use` with `subscriptionNodes` from a different
+>   subscription is refused on save (`400 group-mixed-subscription`).
+> - **`load-balance` group type.** Supported on both the main group
+>   (`groupType: 'load-balance'`, `groupStrategy`) and custom groups
+>   (`strategy: 'consistent-hashing' | 'round-robin'`). Like other automatic
+>   groups, `load-balance` entries are never pinned in `selectedNodes`.
+> - **Manual-node rule targets & strict save validation.** Custom rules and
+>   `matchTarget` may now target configured manual node names (case-insensitively
+>   canonicalized) alongside built-ins and custom groups; node rename/delete
+>   cascades through `groups`, `mainGroupGroups`, `selectedNodes`, `rules`,
+>   `matchTarget`, and `subscriptions[].proxy`. `POST /api/admin/config` refuses
+>   invalid (`group-invalid`), empty (`group-empty`), mixed-subscription
+>   (`group-mixed-subscription`), and cyclic (`group-cycle`) group definitions
+>   and returns the authoritative sanitized `proxy` snapshot on success so the
+>   console never drifts from disk.
+> - **Live nested-group visibility.** `GET /api/admin/proxy/mihomo/proxies`
+>   tags nested groups with `source.kind: 'group'`, includes their live `now`
+>   target, and maps `LoadBalance` to `load-balance`. `POST .../test-url`
+>   follows nested `now` links (with a visited guard) to report the leaf node.
+

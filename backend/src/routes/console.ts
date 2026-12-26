@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { parse as parseYaml } from 'yaml';
 import { getAllClientStatuses, setupClient, teardownClient, checkClientUpdatesNow } from '../cli/clients/index.js';
 import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
@@ -25,7 +26,8 @@ import { PluginAuthType, type TrafficExchange, type DissectedExchange } from '..
 import { listGateways, getGatewayById, claimsWildcard } from '../plugins/gateways.js';
 import { globMatchAny } from '../utils/glob.js';
 import { PipelineOrchestrator } from '../pipeline/orchestrator.js';
-import { getRawConfig, loadConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
+import { getRawConfig, loadConfig, mergeProxyConfig, sanitizeProxyConfig, saveConfig, saveRawConfig, getRuntimeConfigRef, getConfigPath } from '../config/index.js';
+import { migrateConfig, toRuntimeConfig } from '../config/schema.js';
 import { YAML_FILE_HEADER_ZH, YAML_FIELD_COMMENTS_ZH, type CommentLang } from '../config/comments-zh.js';
 import { YAML_FILE_HEADER_EN, YAML_FIELD_COMMENTS_EN } from '../config/comments-en.js';
 
@@ -46,7 +48,10 @@ import { initProxyConfig, proxiedFetch } from '../utils/proxy.js';
 import { registerMihomoRoutes } from './mihomo.js';
 import { registerLocalModelRoutes } from './local-models.js';
 import { registerIntegrationRoutes } from './integrations.js';
-import { reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
+import { mihomoWorkDir, reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
+import { geoAssetsPresent, mihomoConfigNeedsGeo, mihomoDnsSplitValidationError } from '../egress-proxy/mihomo-geo.js';
+import { sanitizeGroupType, validateMihomoGroupsBeforeSave } from '../egress-proxy/mihomo-groups.js';
+import { missingRuleSets } from '../egress-proxy/mihomo-rulesets.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
 import { APP_VERSION } from '../version.js';
@@ -3023,10 +3028,110 @@ export function registerConsoleRoutes(
     return { status: 'ok', config: cfg };
   });
 
+  const validateMihomoProxyBeforeSave = (proxy: RouterConfig['proxy'] | undefined) => {
+    const dnsError = mihomoDnsSplitValidationError(proxy?.mihomo?.dns);
+    if (dnsError) {
+      return {
+        status: 400 as const,
+        payload: {
+          success: false,
+          status: 'error',
+          code: 'dns-country-required',
+          message: dnsError,
+        },
+      };
+    }
+    const dir = mihomoWorkDir();
+    if (mihomoConfigNeedsGeo(proxy?.mihomo) && !geoAssetsPresent(dir)) {
+      return {
+        status: 400 as const,
+        payload: {
+          success: false,
+          status: 'error',
+          code: 'geo-missing',
+          message: 'GEOIP/GEOSITE rules or geo-based DNS split need the geo databases — download them in the proxy core panel first',
+        },
+      };
+    }
+    const missingSets = missingRuleSets(dir, proxy?.mihomo?.ruleProviders, proxy?.mihomo?.rules);
+    if (missingSets.length > 0) {
+      return {
+        status: 400 as const,
+        payload: {
+          success: false,
+          status: 'error',
+          code: 'ruleset-missing',
+          missing: missingSets,
+          message: `RULE-SET rules need local rule-set files (${missingSets.join(', ')}) — download them in the proxy core panel first`,
+        },
+      };
+    }
+    return null;
+  };
+
   const handleSaveConfig = async (req: any, reply: any) => {
     const body = req.body as Partial<RouterConfig>;
     if (!body || typeof body !== 'object') {
       return reply.status(400).send({ success: false, message: 'Invalid config payload' });
+    }
+    if (body.proxy && typeof body.proxy === 'object') {
+      const currentProxy = loadConfig().proxy;
+      const incomingMihomo = body.proxy.mihomo;
+      const mergedProxy = mergeProxyConfig(currentProxy, body.proxy);
+      if (incomingMihomo && typeof incomingMihomo === 'object') {
+        const groupFieldTouched = (
+          Object.prototype.hasOwnProperty.call(incomingMihomo, 'groups')
+          || Object.prototype.hasOwnProperty.call(incomingMihomo, 'mainGroupGroups')
+          || Object.prototype.hasOwnProperty.call(incomingMihomo, 'groupType')
+          || Object.prototype.hasOwnProperty.call(incomingMihomo, 'selectedGroup')
+        );
+        if (groupFieldTouched) {
+          const rawGroups = Object.prototype.hasOwnProperty.call(incomingMihomo, 'groups')
+            ? incomingMihomo.groups
+            : (currentProxy?.mihomo?.groups ?? []);
+          const rawMainGroupGroups = Object.prototype.hasOwnProperty.call(incomingMihomo, 'mainGroupGroups')
+            ? incomingMihomo.mainGroupGroups
+            : (currentProxy?.mihomo?.mainGroupGroups ?? []);
+          const groupError = validateMihomoGroupsBeforeSave({
+            mainGroup: mergedProxy.mihomo?.selectedGroup ?? 'PROXY',
+            mainGroupType: sanitizeGroupType(incomingMihomo.groupType ?? mergedProxy.mihomo?.groupType),
+            rawMainGroupGroups,
+            rawGroups,
+            subscriptions: mergedProxy.mihomo?.subscriptions ?? [],
+            manualNodes: mergedProxy.mihomo?.manualNodes ?? [],
+          });
+          if (groupError) {
+            return reply.status(400).send({
+              success: false,
+              status: 'error',
+              code: groupError.code,
+              message: groupError.message,
+              ...(groupError.detail ? { detail: groupError.detail } : {}),
+            });
+          }
+        }
+      }
+      const validationError = mergedProxy.mode === 'mihomo'
+        ? validateMihomoProxyBeforeSave(mergedProxy)
+        : (incomingMihomo && Object.prototype.hasOwnProperty.call(incomingMihomo, 'dns')
+            ? (() => {
+                const dnsError = mihomoDnsSplitValidationError(mergedProxy.mihomo?.dns);
+                return dnsError
+                  ? {
+                      status: 400 as const,
+                      payload: {
+                        success: false,
+                        status: 'error',
+                        code: 'dns-country-required',
+                        message: dnsError,
+                      },
+                    }
+                  : null;
+              })()
+            : null);
+      if (validationError) {
+        return reply.status(validationError.status).send(validationError.payload);
+      }
     }
     const result = saveConfig(body);
     if (!result.success) return reply.status(400).send(result);
@@ -3072,7 +3177,7 @@ export function registerConsoleRoutes(
       .getRegistry()
       .getCircuitBreakerManager()
       .applyConfig(loadConfig().circuitBreaker, loadConfig().retry); // breaker rules hot-apply (next-decision-point semantics)
-    return result;
+    return body.proxy ? { ...result, proxy: loadConfig().proxy } : result;
   };
   app.post('/api/admin/config', handleSaveConfig);
 
@@ -3083,6 +3188,51 @@ export function registerConsoleRoutes(
     const body = req.body as { yaml?: string };
     if (!body?.yaml || typeof body.yaml !== 'string') {
       return reply.status(400).send({ success: false, message: 'YAML content is required' });
+    }
+    let parsed: unknown;
+    try {
+      parsed = parseYaml(body.yaml);
+    } catch {
+      // Let saveRawConfig surface the YAML parse error in its standard format.
+      parsed = undefined;
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const { disk, tooNew } = migrateConfig(parsed);
+      if (!tooNew) {
+        const runtime = toRuntimeConfig(disk) as Partial<RouterConfig>;
+        const rawMihomo = runtime.proxy?.mihomo;
+        const sanitizedProxy = sanitizeProxyConfig(runtime.proxy);
+        if (rawMihomo && typeof rawMihomo === 'object' && (
+          Object.prototype.hasOwnProperty.call(rawMihomo, 'groups')
+          || Object.prototype.hasOwnProperty.call(rawMihomo, 'mainGroupGroups')
+          || Object.prototype.hasOwnProperty.call(rawMihomo, 'groupType')
+          || Object.prototype.hasOwnProperty.call(rawMihomo, 'selectedGroup')
+        )) {
+          const groupError = validateMihomoGroupsBeforeSave({
+            mainGroup: sanitizedProxy.mihomo?.selectedGroup ?? 'PROXY',
+            mainGroupType: sanitizeGroupType(rawMihomo.groupType ?? sanitizedProxy.mihomo?.groupType),
+            rawMainGroupGroups: rawMihomo.mainGroupGroups ?? [],
+            rawGroups: rawMihomo.groups ?? [],
+            subscriptions: sanitizedProxy.mihomo?.subscriptions ?? [],
+            manualNodes: sanitizedProxy.mihomo?.manualNodes ?? [],
+          });
+          if (groupError) {
+            return reply.status(400).send({
+              success: false,
+              status: 'error',
+              code: groupError.code,
+              message: groupError.message,
+              ...(groupError.detail ? { detail: groupError.detail } : {}),
+            });
+          }
+        }
+        if (sanitizedProxy.mode === 'mihomo') {
+          const validationError = validateMihomoProxyBeforeSave(sanitizedProxy);
+          if (validationError) {
+            return reply.status(validationError.status).send(validationError.payload);
+          }
+        }
+      }
     }
     const result = saveRawConfig(body.yaml);
     if (!result.success) return reply.status(400).send(result);

@@ -17,11 +17,11 @@ import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const NodesTab: React.FC = () => {
   const {
-    t, activeType, addNode, busy, coreReady, currentRowRef, delaySort, editNode, group, groups, groupType, mihomo, mode,
+    t, activeType, addNode, busy, coreReady, currentRowRef, delaySort, editNode, group, groups, groupType, mihomo,
     nodeBusy, nodeCatalog, nodeDialog, nodeFieldError, nodeSubmittable, nodeTest, nodes, openEndpointTest, openIpPurity, patchNodeDraft,
-    probeNodeDraft, proxy, query, rawNodeForm, readingOf, refreshNodes, removeNode, saveNode, selectNode,
+    probeNodeDraft, query, rawNodeForm, readingOf, refreshNodes, removeNode, saveNode, selectNode,
     setDelaySort, setGroup, setNodeDialog, setQuery, setSourceFilter, setTypeFilter, sortedNodes, sourceFilter,
-    sourceLabel, sourceOptions, tab, testAll, testNode, toastFailure, typeOptions,
+    sourceLabel, sourceOptions, testAll, testNode, toastFailure, typeOptions,
   } = useMihomoPanel();
   return (
     <>
@@ -150,7 +150,13 @@ export const NodesTab: React.FC = () => {
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
                     </div>
                   </td>
-                  <td style={{ padding: '8px 10px', color: 'var(--text-dim)' }}>{node.name === 'DIRECT' ? t('proxy.direct') : node.type}</td>
+                  <td style={{ padding: '8px 10px', color: 'var(--text-dim)' }}>
+                    {node.name === 'DIRECT'
+                      ? t('proxy.direct')
+                      : node.source.kind === 'group' && node.now
+                        ? `${node.type} · ${node.now}`
+                        : node.type}
+                  </td>
                   <td style={{ padding: '8px 10px', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sourceLabel(node.source)}</td>
                   <td style={{ padding: '8px 10px' }}>
                     <span style={{

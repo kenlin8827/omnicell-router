@@ -5,6 +5,7 @@
  * placed in an error message, a URL, or a log line. Paths are encoded so a
  * node name with a slash cannot escape the route.
  */
+import net from 'node:net';
 import { DEFAULT_MIHOMO_TEST_URL, MIHOMO_DELAY_TIMEOUT_MS } from '../config/defaults.js';
 import { loopbackFetch } from './loopback-http.js';
 
@@ -101,6 +102,12 @@ export interface MihomoProviderInfo {
   vehicleType?: string;
   updatedAt?: string;
   nodeCount?: number;
+}
+
+/** One newline-delimited JSON event from the core's `/logs` stream. */
+export interface MihomoLogStreamEntry {
+  type: string;
+  payload: string;
 }
 
 export interface MihomoClientOptions {
@@ -433,6 +440,240 @@ export class MihomoClient {
   /** Runtime log level (PATCH /configs) — in-memory only, no config rewrite. */
   async setLogLevel(level: 'debug' | 'info' | 'warning' | 'error'): Promise<void> {
     await this.request('PATCH', '/configs', { 'log-level': level });
+  }
+
+  /**
+   * Open the core's `/logs?level=<level>` streaming endpoint. Resolves `true`
+   * once response headers arrive (stream attached) and reads newline-delimited
+   * JSON entries in the background until `signal` aborts or the stream ends.
+   * Resolves `false` when the endpoint is unavailable or non-2xx.
+   *
+   * When using the default `loopbackFetch` transport (which intentionally
+   * buffers full HTTP/1.0 responses), opens a direct raw TCP stream to
+   * `127.0.0.1:<port>` so env proxy variables are still bypassed and entries
+   * arrive in real time. Uses `queueMicrotask` before destroying sockets to
+   * avoid the Bun 1.3.14 callback segfault documented in `loopback-http.ts`.
+   */
+  async openLogStream(
+    level: 'debug' | 'info' | 'warning' | 'error',
+    signal: AbortSignal,
+    onEntry: (entry: MihomoLogStreamEntry) => void,
+  ): Promise<boolean> {
+    if (this.fetchImpl === loopbackFetch) {
+      return this.openRawLogStream(level, signal, onEntry);
+    }
+    const url = `http://127.0.0.1:${this.port}/logs?level=${encodeURIComponent(level)}`;
+    let res: Response;
+    try {
+      res = await this.fetchImpl(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${this.secret}` },
+        signal,
+      });
+    } catch {
+      return false;
+    }
+    if (!res.ok || !res.body) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // best effort
+      }
+      return false;
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    void (async () => {
+      let buffer = '';
+      try {
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let nl = buffer.indexOf('\n');
+          while (nl >= 0) {
+            const line = buffer.slice(0, nl).trim();
+            buffer = buffer.slice(nl + 1);
+            nl = buffer.indexOf('\n');
+            if (!line) continue;
+            this.emitLogLine(line, level, onEntry);
+          }
+        }
+      } catch {
+        // aborted or closed
+      } finally {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // ignore
+        }
+      }
+    })();
+    return true;
+  }
+
+  private emitLogLine(
+    line: string,
+    fallbackLevel: string,
+    onEntry: (entry: MihomoLogStreamEntry) => void,
+  ): void {
+    try {
+      const parsed = JSON.parse(line) as { type?: unknown; payload?: unknown };
+      if (typeof parsed?.payload === 'string') {
+        onEntry({
+          type: typeof parsed.type === 'string' ? parsed.type : fallbackLevel,
+          payload: parsed.payload,
+        });
+      }
+    } catch {
+      // ignore malformed log lines
+    }
+  }
+
+  private openRawLogStream(
+    level: 'debug' | 'info' | 'warning' | 'error',
+    signal: AbortSignal,
+    onEntry: (entry: MihomoLogStreamEntry) => void,
+  ): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
+    const path = `/logs?level=${encodeURIComponent(level)}`;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      let headersParsed = false;
+      let isChunked = false;
+      let headerBuf = Buffer.alloc(0);
+      let chunkBuf = Buffer.alloc(0);
+      let textBuf = '';
+      const decoder = new TextDecoder();
+
+      const socket = net.connect({ host: '127.0.0.1', port: this.port });
+
+      const settle = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        queueMicrotask(() => {
+          if (!ok) socket.destroy();
+          resolve(ok);
+        });
+      };
+
+      const onAbort = (): void => {
+        signal.removeEventListener('abort', onAbort);
+        queueMicrotask(() => {
+          socket.destroy();
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        });
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      const MAX_STREAM_BUFFER_BYTES = 1024 * 1024;
+      const flushText = (bytes: Buffer): void => {
+        textBuf += decoder.decode(bytes, { stream: true });
+        if (textBuf.length > MAX_STREAM_BUFFER_BYTES) {
+          textBuf = textBuf.slice(-MAX_STREAM_BUFFER_BYTES);
+        }
+        let nl = textBuf.indexOf('\n');
+        while (nl >= 0) {
+          const line = textBuf.slice(0, nl).trim();
+          textBuf = textBuf.slice(nl + 1);
+          nl = textBuf.indexOf('\n');
+          if (!line) continue;
+          this.emitLogLine(line, level, onEntry);
+        }
+      };
+
+      const consumeBody = (bytes: Buffer): void => {
+        if (bytes.length === 0) return;
+        if (!isChunked) {
+          flushText(bytes);
+          return;
+        }
+        chunkBuf = Buffer.concat([chunkBuf, bytes]);
+        if (chunkBuf.length > MAX_STREAM_BUFFER_BYTES) {
+          chunkBuf = Buffer.alloc(0);
+          socket.destroy();
+          return;
+        }
+        while (chunkBuf.length > 0) {
+          const crlf = chunkBuf.indexOf('\r\n');
+          if (crlf < 0) break;
+          const sizeToken = chunkBuf.subarray(0, crlf).toString('latin1').split(';')[0].trim();
+          if (!/^[0-9a-f]+$/i.test(sizeToken)) {
+            chunkBuf = Buffer.alloc(0);
+            break;
+          }
+          const size = Number.parseInt(sizeToken, 16);
+          if (!Number.isSafeInteger(size) || size < 0 || size > MAX_STREAM_BUFFER_BYTES) {
+            chunkBuf = Buffer.alloc(0);
+            break;
+          }
+          if (size === 0) {
+            chunkBuf = Buffer.alloc(0);
+            break;
+          }
+          const frameEnd = crlf + 2 + size + 2;
+          if (chunkBuf.length < frameEnd) break;
+          const payload = Buffer.from(chunkBuf.subarray(crlf + 2, crlf + 2 + size));
+          chunkBuf = Buffer.from(chunkBuf.subarray(frameEnd));
+          flushText(payload);
+        }
+      };
+
+      socket.on('error', () => {
+        signal.removeEventListener('abort', onAbort);
+        settle(false);
+      });
+
+      socket.on('close', () => {
+        signal.removeEventListener('abort', onAbort);
+        settle(false);
+      });
+
+      socket.on('data', (chunk: Buffer) => {
+        if (signal.aborted) return;
+        if (!headersParsed) {
+          headerBuf = Buffer.concat([headerBuf, chunk]);
+          const cut = headerBuf.indexOf('\r\n\r\n');
+          if (cut < 0) {
+            if (headerBuf.length > 32 * 1024) {
+              signal.removeEventListener('abort', onAbort);
+              settle(false);
+            }
+            return;
+          }
+          const head = headerBuf.subarray(0, cut).toString('latin1');
+          const rest = Buffer.from(headerBuf.subarray(cut + 4));
+          headerBuf = Buffer.alloc(0);
+          headersParsed = true;
+          const lines = head.split('\r\n');
+          const status = Number(lines[0]?.split(' ')[1]);
+          if (!Number.isInteger(status) || status < 200 || status >= 300) {
+            signal.removeEventListener('abort', onAbort);
+            settle(false);
+            return;
+          }
+          isChunked = lines.slice(1).some((line) => /^transfer-encoding:\s*chunked\b/i.test(line));
+          settle(true);
+          consumeBody(rest);
+          return;
+        }
+        consumeBody(chunk);
+      });
+
+      const reqText =
+        `GET ${path} HTTP/1.0\r\n` +
+        `Host: 127.0.0.1:${this.port}\r\n` +
+        `Authorization: Bearer ${this.secret}\r\n\r\n`;
+      socket.write(reqText);
+    });
   }
 
   /**

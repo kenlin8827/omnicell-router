@@ -18,7 +18,18 @@ import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-pr
 import { checkTunAvailability, clearTunCaptureState, readTunCaptureState } from '../ingress-proxy/global-tun.js';
 import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { isManualNodeProtocol, manualNodeCatalog, sanitizeTypedNode } from '../egress-proxy/manual-node-spec.js';
-import type { MihomoCustomRule, MihomoGroupType, MihomoManualNode, MihomoProxyGroupConfig, MihomoSubscription, ProxyConfig } from '../config/types.js';
+import type {
+  MihomoCustomRule,
+  MihomoGroupType,
+  MihomoManualNode,
+  MihomoProxyGroupConfig,
+  MihomoRuleProvider,
+  MihomoRuleProviderBehavior,
+  MihomoRuleProviderFormat,
+  MihomoRuleTarget,
+  MihomoSubscription,
+  ProxyConfig,
+} from '../config/types.js';
 import {
   defaultMihomoBinaryPath,
   installMihomoBinary,
@@ -28,7 +39,18 @@ import {
 import { findWintunDll, installWintunDriver, type InstallWintunResult } from '../egress-proxy/wintun-driver.js';
 import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { MihomoClient, MihomoControllerError } from '../egress-proxy/mihomo-client.js';
-import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchFor, geoReport, rulesNeedGeo } from '../egress-proxy/mihomo-geo.js';
+import { parseRuleProbeTarget, probeMihomoRule } from '../egress-proxy/mihomo-rule-probe.js';
+import { downloadMihomoGeoAssets, geoAssetsPresent, geoFetchFor, geoReport, mihomoConfigNeedsGeo, mihomoDnsSplitValidationError } from '../egress-proxy/mihomo-geo.js';
+import {
+  downloadMihomoRuleSets,
+  missingRuleSets,
+  referencedRuleSetIds,
+  removeMihomoRuleSetFile,
+  ruleSetFileInfo,
+  ruleSetReport,
+} from '../egress-proxy/mihomo-rulesets.js';
+import { getRuleSetCatalogSwr, refreshRuleSetCatalog } from '../egress-proxy/mihomo-ruleset-catalog.js';
+import { RuleSetContentError, previewMihomoCatalogRuleSetPage, readMihomoRuleSetPage } from '../egress-proxy/mihomo-ruleset-content.js';
 import { clearMihomoCoreLogs, mihomoCoreLogsSince, clearMihomoDnsLogs, mihomoDnsLogsSince } from '../egress-proxy/mihomo-logs.js';
 import { renewMihomoDnsCapture, startMihomoDnsCapture, stopMihomoDnsCapture } from '../egress-proxy/mihomo-dns-capture.js';
 import { lookupIpGeo } from '../egress-proxy/ip-geo.js';
@@ -46,7 +68,19 @@ import {
   stopMihomoSidecar,
   type MihomoOpResult,
 } from '../egress-proxy/mihomo-sidecar.js';
-import { DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_CN_DIRECT_RULES, MIHOMO_DELAY_TIMEOUT_MS, MIHOMO_LAN_DIRECT_RULES, MIHOMO_NODE_PROBE_TIMEOUT_MS } from '../config/defaults.js';
+import {
+  buildRegionDirectRules,
+  DEFAULT_MIHOMO_GROUP,
+  DEFAULT_MIHOMO_MIXED_PORT,
+  DEFAULT_MIHOMO_TEST_URL,
+  MIHOMO_CN_DIRECT_RULES,
+  MIHOMO_DELAY_TIMEOUT_MS,
+  MIHOMO_LAN_DIRECT_RULES,
+  MIHOMO_NODE_PROBE_TIMEOUT_MS,
+  MIHOMO_PRESET_BLACKLIST_RULES,
+  MIHOMO_PRESET_WHITELIST_RULES,
+  MIHOMO_RULE_PROVIDERS_MAX,
+} from '../config/defaults.js';
 import { PAC_PATH, buildPacScript } from '../egress-proxy/mihomo-pac.js';
 
 /**
@@ -64,6 +98,52 @@ const liveTransfers = new Map<string, AbortController>();
 const CORE_TRANSFER = 'core';
 const TUN_TRANSFER = 'tun';
 const geoTransferId = (route: 'machine' | 'node'): string => `geo:${route}`;
+const ruleSetTransferId = (scope: string, route: 'machine' | 'node'): string => `ruleset:${scope}:${route}`;
+const RULE_PROVIDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const RULE_PROVIDER_BEHAVIORS = new Set<MihomoRuleProviderBehavior>(['domain', 'ipcidr', 'classical']);
+const RULE_PROVIDER_FORMATS = new Set<MihomoRuleProviderFormat>(['mrs', 'yaml', 'text']);
+
+function parseRuleProviderDraft(
+  body: Record<string, unknown>,
+  fallback?: MihomoRuleProvider,
+): { provider: MihomoRuleProvider | null; error?: string } {
+  const id = typeof body.id === 'string' ? body.id.trim() : (fallback?.id ?? '');
+  const name = typeof body.name === 'string' ? body.name.trim() : (fallback?.name ?? '');
+  const url = typeof body.url === 'string' ? body.url.trim() : (fallback?.url ?? '');
+  const behaviorRaw = typeof body.behavior === 'string' ? body.behavior.trim().toLowerCase() : (fallback?.behavior ?? 'domain');
+  const formatRaw = typeof body.format === 'string' ? body.format.trim().toLowerCase() : (fallback?.format ?? 'yaml');
+  if (!RULE_PROVIDER_ID_RE.test(id)) return { provider: null, error: 'id must match [A-Za-z0-9_-]{1,64}' };
+  if (!name || name.length > 80) return { provider: null, error: 'name is required (max 80 chars)' };
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { provider: null, error: 'url must use http:// or https://' };
+    }
+  } catch {
+    return { provider: null, error: 'url must be a valid http(s) URL' };
+  }
+  if (!RULE_PROVIDER_BEHAVIORS.has(behaviorRaw as MihomoRuleProviderBehavior)) {
+    return { provider: null, error: 'behavior must be domain, ipcidr or classical' };
+  }
+  if (!RULE_PROVIDER_FORMATS.has(formatRaw as MihomoRuleProviderFormat)) {
+    return { provider: null, error: 'format must be mrs, yaml or text' };
+  }
+  const behavior = behaviorRaw as MihomoRuleProviderBehavior;
+  const format = formatRaw as MihomoRuleProviderFormat;
+  if (format === 'mrs' && behavior === 'classical') {
+    return { provider: null, error: 'mrs format does not support classical behavior' };
+  }
+  return {
+    provider: {
+      id,
+      name,
+      behavior,
+      format,
+      url,
+      enabled: body.enabled !== undefined ? body.enabled !== false : (fallback?.enabled !== false),
+    },
+  };
+}
 /** One hostname label set — what the DNS test dialog accepts before it reaches the controller. */
 const DNS_QUERY_NAME_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
@@ -98,7 +178,7 @@ function startAssetTransfer(raw: ServerResponse, transferId: string): {
       }
     },
     finish: () => {
-      liveTransfers.delete(transferId);
+      if (liveTransfers.get(transferId) === abort) liveTransfers.delete(transferId);
       if (!raw.writableEnded) raw.end();
     },
   };
@@ -202,7 +282,7 @@ function mihomoGroupNames(proxy: ProxyConfig): string[] {
 /** Names the core owns, or any generated group a proxy must not shadow. */
 function nodeNameConflict(name: string, groups: readonly string[], others: MihomoManualNode[]): string | null {
   const upper = name.toUpperCase();
-  if (['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'GLOBAL', 'COMPATIBLE'].includes(upper)
+  if (['PROXY', 'DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'GLOBAL', 'COMPATIBLE'].includes(upper)
     || groups.some((group) => group.toUpperCase() === upper)) {
     return `node name "${name}" is reserved`;
   }
@@ -226,6 +306,8 @@ function renameManualNodeRefs(proxy: ProxyConfig, oldName: string, newName: stri
   groups: MihomoProxyGroupConfig[];
   selectedNodes: Record<string, string>;
   subscriptions: MihomoSubscription[];
+  rules: MihomoCustomRule[];
+  matchTarget?: string;
 } {
   const oldKey = oldName.toLowerCase();
   const groups = (proxy.mihomo?.groups ?? []).map((group) => {
@@ -247,7 +329,13 @@ function renameManualNodeRefs(proxy: ProxyConfig, oldName: string, newName: stri
   const subscriptions = (proxy.mihomo?.subscriptions ?? []).map((sub) => (
     typeof sub.proxy === 'string' && sub.proxy.toLowerCase() === oldKey ? { ...sub, proxy: newName } : sub
   ));
-  return { groups, selectedNodes, subscriptions };
+  const rules = (proxy.mihomo?.rules ?? []).map((rule) => (
+    typeof rule.target === 'string' && rule.target.toLowerCase() === oldKey ? { ...rule, target: newName } : rule
+  ));
+  const matchTarget = typeof proxy.mihomo?.matchTarget === 'string' && proxy.mihomo.matchTarget.toLowerCase() === oldKey
+    ? newName
+    : proxy.mihomo?.matchTarget;
+  return { groups, selectedNodes, subscriptions, rules, ...(matchTarget !== undefined ? { matchTarget } : {}) };
 }
 
 function manualNodeFailure() {
@@ -653,14 +741,65 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     }
   });
 
-  // The two direct presets the console offers. Served from the backend so the
+  // Active rule probe: opens a lightweight HTTP CONNECT tunnel through the
+  // running core's loopback mixed port (no remote HTTP payload sent) and reads
+  // the core's authoritative verdict from `/connections` and `/logs`.
+  app.post('/api/admin/proxy/mihomo/rules/probe', async (req, reply) => {
+    const body = (req.body ?? {}) as { target?: unknown; timeoutMs?: unknown };
+    const target = parseRuleProbeTarget(body.target);
+    if (!target) {
+      return reply.status(400).send({
+        status: 'error',
+        message: 'invalid probe target (enter a URL, domain, host:port, or IP)',
+      });
+    }
+    const proxy = currentProxy();
+    const client = clientOrNull(proxy);
+    if (!client || !(await getMihomoStatus()).running) {
+      return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+    }
+    const mixedPort = proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT;
+    const secret = proxy.mihomo?.controllerSecret;
+    const timeoutMs = requestedDelayTimeout(body.timeoutMs);
+    const result = await probeMihomoRule({ target, client, mixedPort, secret, timeoutMs });
+    return { status: 'ok', ...result };
+  });
+
+  // The direct/split presets the console offers. Served from the backend so the
   // rule rows have ONE declaration (a frontend copy would be a drift twin of
   // the seeded defaults) and the console never hardcodes a payload.
-  app.get('/api/admin/proxy/mihomo/rules/presets', async () => ({
-    status: 'ok',
-    defaults: MIHOMO_LAN_DIRECT_RULES,
-    cn: MIHOMO_CN_DIRECT_RULES,
-  }));
+  app.get('/api/admin/proxy/mihomo/rules/presets', async (req) => {
+    const rawCountry = (req.query as Record<string, unknown> | undefined)?.country;
+    const country = typeof rawCountry === 'string' && /^[A-Za-z]{2}$/.test(rawCountry.trim())
+      ? rawCountry.trim().toUpperCase()
+      : undefined;
+    return {
+      status: 'ok',
+      defaults: MIHOMO_LAN_DIRECT_RULES,
+      cn: MIHOMO_CN_DIRECT_RULES,
+      blacklist: {
+        rules: MIHOMO_PRESET_BLACKLIST_RULES,
+        matchTarget: 'PROXY',
+        recommendedDnsSplitMode: 'rules' as const,
+        recommendedDirectCountry: 'CN',
+      },
+      whitelist: {
+        rules: MIHOMO_PRESET_WHITELIST_RULES,
+        matchTarget: 'DIRECT',
+        recommendedDnsSplitMode: 'rules' as const,
+        recommendedDirectCountry: 'CN',
+      },
+      ...(country ? {
+        region: {
+          country,
+          rules: buildRegionDirectRules(country),
+          matchTarget: 'PROXY',
+          recommendedDnsSplitMode: 'rules' as const,
+          recommendedDirectCountry: country,
+        },
+      } : {}),
+    };
+  });
 
   // State of the geo databases GEOIP/GEOSITE rules are evaluated against.
   // Sizes only — no content, no path beyond the file names mihomo owns.
@@ -742,27 +881,53 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
   // types/targets, no separators in the payload), which is also why the saved
   // list — not the requested one — is echoed back.
   app.put('/api/admin/proxy/mihomo/rules', async (req, reply) => {
-    const body = (req.body ?? {}) as { rules?: unknown };
+    const body = (req.body ?? {}) as { rules?: unknown; matchTarget?: unknown };
     if (!Array.isArray(body.rules)) {
       return reply.status(400).send({ status: 'error', message: 'rules must be an array' });
     }
     const proxy = currentProxy();
-    const merged = mergeProxyConfig(proxy, { mihomo: { rules: body.rules as MihomoCustomRule[] } });
-    // A GEOIP/GEOSITE row without its geo databases would kill the core at the
-    // next start (mihomo parses the data before it listens). Refuse to SAVE it:
-    // persisting first and failing the reconcile would leave the file and the
-    // process disagreement in place for every later boot.
-    if (rulesNeedGeo(merged.mihomo?.rules) && !geoAssetsPresent(mihomoWorkDir())) {
+    const patch: NonNullable<ProxyConfig['mihomo']> = { rules: body.rules as MihomoCustomRule[] };
+    if (typeof body.matchTarget === 'string') {
+      patch.matchTarget = body.matchTarget.trim() as MihomoRuleTarget;
+    }
+    const merged = mergeProxyConfig(proxy, { mihomo: patch });
+    const dir = mihomoWorkDir();
+    // Geo rules and CN DNS split need the local geo databases; RULE-SET rows
+    // need their offline-managed local files. Refuse BEFORE persisting so the
+    // saved file and the running core never drift apart.
+    const dnsError = mihomoDnsSplitValidationError(merged.mihomo?.dns);
+    if (dnsError) {
+      return reply.status(400).send({
+        status: 'error',
+        code: 'dns-country-required',
+        message: dnsError,
+      });
+    }
+    if (mihomoConfigNeedsGeo(merged.mihomo) && !geoAssetsPresent(dir)) {
       return reply.status(400).send({
         status: 'error',
         code: 'geo-missing',
-        message: 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first',
+        message: 'GEOIP/GEOSITE rules or geo-based DNS split need the geo databases — download them in the proxy core panel first',
+      });
+    }
+    const missingSets = missingRuleSets(dir, merged.mihomo?.ruleProviders, merged.mihomo?.rules);
+    if (missingSets.length > 0) {
+      return reply.status(400).send({
+        status: 'error',
+        code: 'ruleset-missing',
+        missing: missingSets,
+        message: `RULE-SET rules need local rule-set files (${missingSets.join(', ')}) — download them in the proxy core panel first`,
       });
     }
     const result = persistProxy(merged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
     const sidecar = await reconcileMihomoSidecar();
-    return { status: 'ok', rules: merged.mihomo?.rules ?? [], sidecar: opBody(sidecar) };
+    return {
+      status: 'ok',
+      rules: merged.mihomo?.rules ?? [],
+      matchTarget: merged.mihomo?.matchTarget ?? 'PROXY',
+      sidecar: opBody(sidecar),
+    };
   });
 
   // Import a subscription's own `rules:` as a DRAFT (nothing is saved here).
@@ -810,18 +975,393 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
         }
       }
     }
+    const knownRuleProviders = new Set(
+      (currentProxy().mihomo?.ruleProviders ?? [])
+        .filter((provider) => provider.enabled !== false)
+        .map((provider) => provider.id),
+    );
     return {
       status: 'ok',
       source: body.source === 'text' ? 'text' : fromCache ? 'cache' : 'network',
       // Provenance is stamped at import time so a later batch cleanup can name
       // where a rule came from without asking the operator.
       ...(body.source === 'text'
-        ? importRulesFromText(text, { mapUnknownTarget, sourceLabel: 'paste' })
+        ? importRulesFromText(text, { mapUnknownTarget, sourceLabel: 'paste', knownRuleProviders })
         : importRulesFromYaml(text, {
             mapUnknownTarget,
             sourceLabel: subscriptionName || 'subscription',
+            knownRuleProviders,
           })),
     };
+  });
+
+  // Offline-managed rule-set providers (`rule-providers` rendered as `type: file`).
+  app.get('/api/admin/proxy/mihomo/rule-providers', async () => {
+    const dir = mihomoWorkDir();
+    const swr = getRuleSetCatalogSwr(dir, {
+      fetchFactory: () => geoFetchFor('machine', { osProxyReader }),
+    });
+    return {
+      status: 'ok',
+      ...ruleSetReport(dir, currentProxy().mihomo?.ruleProviders),
+      catalog: swr.catalog,
+      catalogMeta: swr.catalogMeta,
+    };
+  });
+
+  app.get('/api/admin/proxy/mihomo/rule-providers/catalog', async () => {
+    const swr = getRuleSetCatalogSwr(mihomoWorkDir(), {
+      fetchFactory: () => geoFetchFor('machine', { osProxyReader }),
+    });
+    return {
+      status: 'ok',
+      catalog: swr.catalog,
+      catalogMeta: swr.catalogMeta,
+    };
+  });
+
+  app.post('/api/admin/proxy/mihomo/rule-providers/catalog/refresh', async (req, reply) => {
+    const body = (req.body ?? {}) as { route?: unknown };
+    const requested = body.route;
+    const route = requested === undefined ? 'machine' : requested === 'machine' || requested === 'node' ? requested : null;
+    if (route === null) {
+      return reply.status(400).send({ status: 'error', message: 'route must be machine or node' });
+    }
+    const proxy = currentProxy();
+    if (route === 'node') {
+      const status = await getMihomoStatus();
+      if (!status.running) {
+        return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+      }
+    }
+    const res = await refreshRuleSetCatalog(mihomoWorkDir(), {
+      routeKey: route === 'node' ? 'node' : 'direct',
+      fetchFactory: () => (
+        route === 'node'
+          ? geoFetchFor('node', {
+            mixedPort: proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT,
+            secret: proxy.mihomo?.controllerSecret,
+          })
+          : geoFetchFor('machine', { osProxyReader })
+      ),
+    });
+    return {
+      status: res.ok ? 'ok' : 'error',
+      ok: res.ok,
+      catalog: res.catalog,
+      catalogMeta: res.catalogMeta,
+      ...(res.error ? { error: res.error } : {}),
+    };
+  });
+
+  app.get('/api/admin/proxy/mihomo/rule-providers/catalog/:id/content', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const queryObj = (req.query ?? {}) as Record<string, unknown>;
+    const requestedRoute = queryObj.route;
+    const route = requestedRoute === undefined ? 'machine' : requestedRoute === 'machine' || requestedRoute === 'node' ? requestedRoute : null;
+    if (route === null) {
+      return reply.status(400).send({ status: 'error', message: 'route must be machine or node' });
+    }
+    const dir = mihomoWorkDir();
+    const { catalog } = getRuleSetCatalogSwr(dir, { background: false });
+    const entry = catalog.find((item) => item.id === id) ?? catalog.find((item) => item.id.toLowerCase() === id.toLowerCase());
+    if (!entry) {
+      return reply.status(404).send({ status: 'error', message: 'rule-set catalog entry not found' });
+    }
+    const hasLocal = ruleSetFileInfo(dir, entry).exists;
+    const configuredProviders = currentProxy().mihomo?.ruleProviders ?? [];
+    const configuredShadow = configuredProviders.find((item) => item.id.toLowerCase() === entry.id.toLowerCase());
+    const localMatchesEntry = hasLocal && (!configuredShadow || (configuredShadow.url === entry.url && configuredShadow.format === entry.format));
+    let fetchImpl: typeof fetch | undefined;
+    if (!localMatchesEntry) {
+      if (route === 'node') {
+        const status = await getMihomoStatus();
+        if (!status.running) {
+          return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
+        }
+        const proxy = currentProxy();
+        fetchImpl = await geoFetchFor('node', {
+          mixedPort: proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT,
+          secret: proxy.mihomo?.controllerSecret,
+        });
+      } else {
+        fetchImpl = await geoFetchFor('machine', { osProxyReader });
+      }
+    }
+    const q = typeof queryObj.q === 'string' ? queryObj.q : undefined;
+    const offset = typeof queryObj.offset === 'string' && queryObj.offset.trim() ? Number(queryObj.offset) : undefined;
+    const limit = typeof queryObj.limit === 'string' && queryObj.limit.trim() ? Number(queryObj.limit) : undefined;
+    const ac = new AbortController();
+    const onClose = () => {
+      if (!reply.raw.writableEnded) ac.abort();
+    };
+    reply.raw.once('close', onClose);
+    try {
+      const page = await previewMihomoCatalogRuleSetPage(dir, entry, {
+        query: q,
+        offset,
+        limit,
+        fetchImpl,
+        signal: ac.signal,
+        routeKey: route === 'node' ? 'node' : 'direct',
+        configuredProviders,
+      });
+      return { status: 'ok', ...page };
+    } catch (err) {
+      if (err instanceof RuleSetContentError) {
+        const status = err.code === 'ruleset-missing' ? 404 : err.code === 'ruleset-invalid-content' ? 422 : 502;
+        return reply.status(status).send({ status: 'error', code: err.code, message: err.message });
+      }
+      const message = err instanceof Error ? err.message : 'failed to preview rule-set content';
+      return reply.status(502).send({ status: 'error', code: 'ruleset-download-failed', message });
+    } finally {
+      reply.raw.removeListener('close', onClose);
+    }
+  });
+
+  app.post('/api/admin/proxy/mihomo/rule-providers', async (req, reply) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const proxy = currentProxy();
+    const list = proxy.mihomo?.ruleProviders ?? [];
+    if (list.length >= MIHOMO_RULE_PROVIDERS_MAX) {
+      return reply.status(400).send({ status: 'error', message: `maximum of ${MIHOMO_RULE_PROVIDERS_MAX} rule-set providers reached` });
+    }
+    const parsed = parseRuleProviderDraft(body);
+    if (!parsed.provider) {
+      return reply.status(400).send({ status: 'error', message: parsed.error || 'invalid rule-set provider' });
+    }
+    if (list.some((item) => item.id.toLowerCase() === parsed.provider!.id.toLowerCase())) {
+      return reply.status(409).send({ status: 'error', message: `rule-set provider "${parsed.provider.id}" already exists` });
+    }
+    const merged = mergeProxyConfig(proxy, { mihomo: { ruleProviders: [...list, parsed.provider] } });
+    const result = persistProxy(merged);
+    if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
+    return {
+      status: 'ok',
+      provider: parsed.provider,
+      ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
+    };
+  });
+
+  app.get('/api/admin/proxy/mihomo/rule-providers/:id/content', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = (currentProxy().mihomo?.ruleProviders ?? []).find((item) => item.id === id);
+    if (!existing) {
+      return reply.status(404).send({ status: 'error', message: 'rule-set provider not found' });
+    }
+    const queryObj = (req.query ?? {}) as Record<string, unknown>;
+    const q = typeof queryObj.q === 'string' ? queryObj.q : undefined;
+    const offset = typeof queryObj.offset === 'string' && queryObj.offset.trim() ? Number(queryObj.offset) : undefined;
+    const limit = typeof queryObj.limit === 'string' && queryObj.limit.trim() ? Number(queryObj.limit) : undefined;
+    try {
+      const page = readMihomoRuleSetPage(mihomoWorkDir(), existing, { query: q, offset, limit });
+      return { status: 'ok', ...page };
+    } catch (err) {
+      if (err instanceof RuleSetContentError) {
+        const status = err.code === 'ruleset-missing' ? 404 : 422;
+        return reply.status(status).send({ status: 'error', code: err.code, message: err.message });
+      }
+      const message = err instanceof Error ? err.message : 'failed to read rule-set content';
+      return reply.status(500).send({ status: 'error', code: 'ruleset-invalid-content', message });
+    }
+  });
+
+  app.put('/api/admin/proxy/mihomo/rule-providers/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const proxy = currentProxy();
+    const list = proxy.mihomo?.ruleProviders ?? [];
+    const existing = list.find((item) => item.id === id);
+    if (!existing) {
+      return reply.status(404).send({ status: 'error', message: 'rule-set provider not found' });
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const parsed = parseRuleProviderDraft({ ...body, id: existing.id }, existing);
+    if (!parsed.provider) {
+      return reply.status(400).send({ status: 'error', message: parsed.error || 'invalid rule-set provider' });
+    }
+    const referenced = referencedRuleSetIds(proxy.mihomo?.rules).includes(existing.id);
+    if (parsed.provider.enabled === false && referenced) {
+      return reply.status(409).send({
+        status: 'error',
+        code: 'ruleset-in-use',
+        message: `rule-set provider "${existing.id}" is referenced by active rules`,
+      });
+    }
+    const nextList = list.map((item) => (item.id === id ? parsed.provider! : item));
+    const merged = mergeProxyConfig(proxy, { mihomo: { ruleProviders: nextList } });
+    const result = persistProxy(merged);
+    if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
+    // Keep the previous format's file on disk until the new format downloads
+    // cleanly (or the provider is deleted), so a network failure during sync
+    // still permits instant rollback to the previous format.
+    if (referenced && parsed.provider.format !== existing.format) {
+      const missingSets = missingRuleSets(mihomoWorkDir(), merged.mihomo?.ruleProviders, merged.mihomo?.rules);
+      if (missingSets.length > 0) {
+        return {
+          status: 'ok',
+          provider: parsed.provider,
+          ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
+          needsSync: true,
+        };
+      }
+    }
+    if (referenced) {
+      const sidecar = await reconcileMihomoSidecar();
+      return {
+        status: 'ok',
+        provider: parsed.provider,
+        ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
+        sidecar: opBody(sidecar),
+      };
+    }
+    return {
+      status: 'ok',
+      provider: parsed.provider,
+      ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
+    };
+  });
+
+  app.delete('/api/admin/proxy/mihomo/rule-providers/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const force = (req.query as Record<string, unknown> | undefined)?.force === 'true';
+    const proxy = currentProxy();
+    const list = proxy.mihomo?.ruleProviders ?? [];
+    const existing = list.find((item) => item.id === id);
+    if (!existing) {
+      return reply.status(404).send({ status: 'error', message: 'rule-set provider not found' });
+    }
+    const referenced = referencedRuleSetIds(proxy.mihomo?.rules).includes(existing.id);
+    if (referenced && !force) {
+      return reply.status(409).send({
+        status: 'error',
+        code: 'ruleset-in-use',
+        message: `rule-set provider "${existing.id}" is referenced by active rules`,
+      });
+    }
+    const nextProviders = list.filter((item) => item.id !== id);
+    const nextRules = referenced
+      ? (proxy.mihomo?.rules ?? []).filter((rule) => !(rule.type === 'RULE-SET' && rule.payload === existing.id))
+      : (proxy.mihomo?.rules ?? []);
+    const merged = mergeProxyConfig(proxy, {
+      mihomo: {
+        ruleProviders: nextProviders,
+        ...(referenced ? { rules: nextRules } : {}),
+      },
+    });
+    const result = persistProxy(merged);
+    if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
+    removeMihomoRuleSetFile(mihomoWorkDir(), existing);
+    const sidecar = referenced ? await reconcileMihomoSidecar() : undefined;
+    return {
+      status: 'ok',
+      ...ruleSetReport(mihomoWorkDir(), merged.mihomo?.ruleProviders),
+      ...(referenced ? { rules: merged.mihomo?.rules ?? [] } : {}),
+      ...(sidecar ? { sidecar: opBody(sidecar) } : {}),
+    };
+  });
+
+  app.post('/api/admin/proxy/mihomo/rule-providers/sync', async (req, reply) => {
+    const body = (req.body ?? {}) as { id?: unknown; route?: unknown; refresh?: unknown; restart?: unknown };
+    const requested = body.route;
+    const route = requested === undefined ? 'machine' : requested === 'machine' || requested === 'node' ? requested : null;
+    if (route === null) {
+      return reply.status(400).send({ status: 'error', message: 'route must be machine or node' });
+    }
+    const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : null;
+    const proxy = currentProxy();
+    const allProviders = proxy.mihomo?.ruleProviders ?? [];
+    const targets = id
+      ? allProviders.filter((item) => item.id === id)
+      : allProviders.filter((item) => item.enabled !== false);
+    if (id && targets.length === 0) {
+      return reply.status(404).send({ status: 'error', message: 'rule-set provider not found' });
+    }
+    const refresh = body.refresh === true;
+    const restart = body.restart === true;
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' });
+    const scope = id ?? 'all';
+    const t = startAssetTransfer(raw, ruleSetTransferId(scope, route));
+    let lastSent = 0;
+    try {
+      const dir = mihomoWorkDir();
+      let fetchImpl: typeof fetch | undefined;
+      if (route === 'node' && targets.length > 0) {
+        const status = await getMihomoStatus();
+        if (!status.running) {
+          t.send({
+            type: 'result',
+            status: 'error',
+            ok: false,
+            code: 'not-running',
+            ...ruleSetReport(dir, allProviders),
+          });
+          t.finish();
+          return;
+        }
+        fetchImpl = await geoFetchFor('node', {
+          mixedPort: proxy.mihomo?.mixedPort ?? DEFAULT_MIHOMO_MIXED_PORT,
+          secret: proxy.mihomo?.controllerSecret,
+        });
+      } else if (route === 'machine') {
+        fetchImpl = await geoFetchFor('machine', { osProxyReader });
+      }
+      const result = await downloadMihomoRuleSets(dir, targets, {
+        fetchImpl,
+        refresh,
+        routeKey: route === 'node' ? 'node' : 'direct',
+        ...(restart ? { restart: true } : {}),
+        signal: t.signal,
+        onProgress: (providerId, downloaded, total) => {
+          const now = Date.now();
+          if (now - lastSent < 100 && downloaded !== total) return;
+          lastSent = now;
+          t.send({ type: 'progress', file: providerId, downloaded, total });
+        },
+      });
+      // Re-read current config after async downloads so concurrent rule or
+      // provider edits are reflected in both the reload decision and report.
+      const freshProxy = currentProxy();
+      const freshProviders = freshProxy.mihomo?.ruleProviders ?? [];
+      const referencedIds = new Set(referencedRuleSetIds(freshProxy.mihomo?.rules));
+      let reloadSidecar: MihomoOpResult | undefined;
+      if (result.updatedIds.some((updatedId) => referencedIds.has(updatedId))) {
+        try {
+          reloadSidecar = await reconcileMihomoSidecar(undefined, { forceReload: true });
+          if (!reloadSidecar.ok) {
+            console.warn(`[Mihomo] rule-set hot reload failed: ${reloadSidecar.error || reloadSidecar.code || 'unknown error'}`);
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(`[Mihomo] rule-set hot reload failed: ${message}`);
+        }
+      }
+      t.send({
+        type: 'result',
+        status: result.ok ? 'ok' : 'error',
+        ok: result.ok,
+        updatedIds: result.updatedIds,
+        ...(result.failures ? { failures: result.failures } : {}),
+        ...(result.code ? { code: result.code } : {}),
+        ...(result.error ? { error: result.error } : {}),
+        ...(result.failedId ? { failedId: result.failedId } : {}),
+        ...(reloadSidecar ? { sidecar: opBody(reloadSidecar) } : {}),
+        ...ruleSetReport(dir, freshProviders),
+      });
+    } catch (err) {
+      const aborted = t.signal.aborted;
+      const message = err instanceof Error ? err.message : String(err);
+      t.send({
+        type: 'result',
+        status: 'error',
+        ok: false,
+        code: aborted ? 'download-aborted' : 'ruleset-download-failed',
+        error: aborted ? 'download cancelled' : message,
+        ...ruleSetReport(mihomoWorkDir(), allProviders),
+      });
+    }
+    t.finish();
   });
 
   /** Node catalogue for custom-group membership: reads the core's cached
@@ -1156,8 +1696,11 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       ...(refs
         ? {
           groups: merged.mihomo?.groups ?? [],
+          mainGroupGroups: merged.mihomo?.mainGroupGroups ?? [],
           selectedNodes: merged.mihomo?.selectedNodes ?? {},
           subscriptions: merged.mihomo?.subscriptions ?? [],
+          rules: merged.mihomo?.rules ?? [],
+          ...(merged.mihomo?.matchTarget !== undefined ? { matchTarget: merged.mihomo.matchTarget } : {}),
         }
         : {}),
       sidecar: opBody(sidecar),
@@ -1195,14 +1738,45 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
         ...(subscriptionsChanged ? { subscriptions: nextSubscriptions } : {}),
       },
     });
-    const result = persistProxy(merged);
+    // Removing the last member of a custom group causes mergeProxyConfig to
+    // prune that group; also drop any dangling selections or subscription
+    // download routes that still referenced the pruned group.
+    const prevCustomGroupKeys = new Set((proxy.mihomo?.groups ?? []).map((group) => group.name.toLowerCase()));
+    const survivingCustomGroupKeys = new Set((merged.mihomo?.groups ?? []).map((group) => group.name.toLowerCase()));
+    const prunedGroupKeys = new Set([...prevCustomGroupKeys].filter((key) => !survivingCustomGroupKeys.has(key)));
+    let finalMerged = merged;
+    if (prunedGroupKeys.size > 0) {
+      const cleanedSelectedNodes = Object.fromEntries(
+        Object.entries(merged.mihomo?.selectedNodes ?? {}).filter(([groupKey, nodeName]) => (
+          !prunedGroupKeys.has(groupKey.toLowerCase()) && !prunedGroupKeys.has(nodeName.toLowerCase())
+        )),
+      );
+      let prunedSubsChanged = false;
+      const cleanedSubscriptions = (merged.mihomo?.subscriptions ?? []).map((sub) => {
+        if (typeof sub.proxy !== 'string' || !prunedGroupKeys.has(sub.proxy.toLowerCase())) return sub;
+        prunedSubsChanged = true;
+        const { proxy: _proxy, ...rest } = sub;
+        return rest;
+      });
+      if (prunedSubsChanged) subscriptionsChanged = true;
+      finalMerged = mergeProxyConfig(merged, {
+        mihomo: {
+          selectedNodes: cleanedSelectedNodes,
+          ...(prunedSubsChanged ? { subscriptions: cleanedSubscriptions } : {}),
+        },
+      });
+    }
+    const result = persistProxy(finalMerged);
     if (!result.success) return reply.status(400).send({ status: 'error', message: result.error || 'save failed' });
     const sidecar = await reconcileMihomoSidecar();
     return {
       status: 'ok',
-      groups: merged.mihomo?.groups ?? [],
-      selectedNodes: merged.mihomo?.selectedNodes ?? {},
-      ...(subscriptionsChanged ? { subscriptions: merged.mihomo?.subscriptions ?? [] } : {}),
+      groups: finalMerged.mihomo?.groups ?? [],
+      mainGroupGroups: finalMerged.mihomo?.mainGroupGroups ?? [],
+      selectedNodes: finalMerged.mihomo?.selectedNodes ?? {},
+      rules: finalMerged.mihomo?.rules ?? [],
+      ...(finalMerged.mihomo?.matchTarget !== undefined ? { matchTarget: finalMerged.mihomo.matchTarget } : {}),
+      ...(subscriptionsChanged ? { subscriptions: finalMerged.mihomo?.subscriptions ?? [] } : {}),
       sidecar: opBody(sidecar),
     };
   });
@@ -1247,8 +1821,10 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
         client.proxies(),
         client.providerIndex().catch((): Record<string, { provider: string; type: string; delay: number | null }> => ({})),
       ]);
+      const isGroupType = (type?: string) =>
+        type === 'Selector' || type === 'URLTest' || type === 'Fallback' || type === 'LoadBalance';
       const groups = Object.values(snap.proxies)
-        .filter((item) => item.type === 'Selector' || item.type === 'URLTest' || item.type === 'Fallback' || item.type === 'LoadBalance')
+        .filter((item) => isGroupType(item.type))
         .map((item) => ({ name: item.name, type: item.type, now: item.now ?? '', all: item.all ?? [] }));
       // mihomo's provider key is our subscription id — the operator typed a
       // NAME for it, so the console must not show the id as the filter label.
@@ -1261,21 +1837,24 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       const nodes = names.map((name) => {
         const node = snap.proxies[name];
         const fromProvider = providerIndex[name];
+        const nestedGroup = isGroupType(node?.type);
         // Attribute a node to a subscription ONLY when that provider is one we
         // declared. mihomo also exposes built-in providers (`default` holds
         // DIRECT/REJECT/PASS) whose id is not an operator-visible name — the
         // console must never print one as a filter label.
         const providerId = fromProvider && nameById.has(fromProvider.provider) ? fromProvider.provider : null;
         const manualId = manualIdByName.get(name) ?? null;
-        // ONE origin per row, in both directions: a manual node is ours even
-        // when the controller also lists it in some provider snapshot, and a
-        // provider node is attributed only to a declared subscription (mihomo's
-        // `default` provider holds built-ins whose id is not a label).
-        const source = manualId
-          ? { kind: 'manual' as const, id: manualId }
-          : providerId
-            ? { kind: 'subscription' as const, id: providerId }
-            : { kind: 'builtin' as const, id: null };
+        // ONE origin per row, in both directions: a nested proxy group owns its
+        // own kind; a manual node is ours even when the controller also lists
+        // it in some provider snapshot; and a provider node is attributed only
+        // to a declared subscription.
+        const source = nestedGroup
+          ? { kind: 'group' as const, id: null }
+          : manualId
+            ? { kind: 'manual' as const, id: manualId }
+            : providerId
+              ? { kind: 'subscription' as const, id: providerId }
+              : { kind: 'builtin' as const, id: null };
         return {
           name,
           // Prefer the live snapshot, fall back to the provider record: a
@@ -1285,13 +1864,18 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
           selected: active?.now === name,
           manualId,
           source,
+          ...(nestedGroup ? { now: node?.now ?? null } : {}),
         };
       });
       // The live group's kind decides whether the console may pick a node at
-      // all: mihomo owns the choice under url-test/fallback.
+      // all: mihomo owns the choice under url-test/fallback/load-balance.
       const groupType: MihomoGroupType = active?.type === 'URLTest'
         ? 'url-test'
-        : active?.type === 'Fallback' ? 'fallback' : 'select';
+        : active?.type === 'Fallback'
+          ? 'fallback'
+          : active?.type === 'LoadBalance'
+            ? 'load-balance'
+            : 'select';
       return { status: 'ok', running: true, group, groupType, now: active?.now ?? null, groups, nodes };
     } catch (err) {
       if (err instanceof MihomoControllerError && err.code === 'unreachable') {
@@ -1390,9 +1974,18 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
       return reply.status(502).send(controllerFailure(err));
     }
     const groupNode = snapshot.proxies[groupName];
-    const node = groupNode?.now || groupNode?.all?.[0];
+    let node = groupNode?.now || groupNode?.all?.[0];
     if (!node) {
       return reply.status(409).send({ status: 'error', code: 'no-node', message: 'no proxy node is selected' });
+    }
+    // Follow nested proxy groups to report the effective leaf outbound node.
+    const visited = new Set<string>([groupName]);
+    while (node && !visited.has(node)) {
+      visited.add(node);
+      const nextNode: { now?: string; all?: string[] } | undefined = snapshot.proxies[node];
+      const next: string | undefined = nextNode?.now || nextNode?.all?.[0];
+      if (!next) break;
+      node = next;
     }
     try {
       const ms = await client.delay(node, requestedDelayTimeout(body.timeoutMs), url);

@@ -1,12 +1,20 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Loader2, Play, RefreshCw, Save, ShieldCheck, Trash2 } from 'lucide-react';
+import { ActionSegGroup } from '../../../components/ActionSegGroup';
+import { Combobox } from '../../../components/Combobox';
 import { Switch } from '../../../components/Switch';
 import { InfoTip } from '../../../components/InfoTip';
 import { Dialog } from '../../../components/Dialog';
-import { ICON_SIZE } from '../../../lib/icon-size';
-import { DEFAULT_DNS_TEST_DOMAIN, DEFAULT_MIHOMO_DNS_NAMESERVERS } from '../../../lib/defaults';
+import {
+  DEFAULT_DNS_TEST_DOMAIN,
+  DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS,
+  DEFAULT_MIHOMO_DNS_NAMESERVERS,
+  MIHOMO_CN_DNS_DIRECT_NAMESERVERS,
+} from '../../../lib/defaults';
+import type { MihomoDnsSplitMode, MihomoGeoRoute } from '../../../lib/api';
 import { fieldLabel, sectionTitle, SPIN } from './shared';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 const DNS_RCODE_NAMES: Record<number, string> = {
   0: 'NOERROR',
@@ -19,11 +27,47 @@ const DNS_RCODE_NAMES: Record<number, string> = {
 
 export const DnsTab: React.FC = () => {
   const {
-    t, busy, clearDnsLogs, coreReady, dirty, dnsLogs, handleSave, logFollowRef, logScrollRef, mihomo,
-    patchMihomo, refreshDnsLogs, saving, status,
+    t, busy, clearDnsLogs, coreReady, dirty, dnsLogs, geo, geoBusy, geoRoute, handleSave, logFollowRef, logScrollRef, mihomo,
+    patchDns, refreshDnsLogs, saving, setGeoRoute, status, syncGeo,
     dnsTestOpen, dnsTestDomain, setDnsTestDomain, dnsTestRunning, dnsTestResult, dnsTestError,
     openDnsTest, closeDnsTest, runDnsTest,
   } = useMihomoPanel();
+  const dns = mihomo.dns ?? {};
+  const rawSplitMode = dns.splitMode as string | undefined;
+  const splitMode: MihomoDnsSplitMode =
+    rawSplitMode === 'rules' || rawSplitMode === 'cn-direct'
+      ? 'rules'
+      : rawSplitMode === 'geo-fallback' || rawSplitMode === 'cn-fallback'
+        ? 'geo-fallback'
+        : 'off';
+  const directCountry = (dns.directCountry ?? '').toUpperCase();
+  const directLines = dns.directNameservers ?? DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS;
+  const upstreamLines = dns.nameservers ?? DEFAULT_MIHOMO_DNS_NAMESERVERS;
+  const upstreamKey = upstreamLines.join('\n');
+  const directKey = directLines.join('\n');
+  const [upstreamText, setUpstreamText] = useState(upstreamKey);
+  const [directText, setDirectText] = useState(directKey);
+  useEffect(() => {
+    setUpstreamText(prev => {
+      const normalized = prev.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join('\n');
+      return normalized === upstreamKey ? prev : upstreamKey;
+    });
+  }, [upstreamKey]);
+  useEffect(() => {
+    setDirectText(prev => {
+      const normalized = prev.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join('\n');
+      return normalized === directKey ? prev : directKey;
+    });
+  }, [directKey]);
+  const sameAs = (preset: string[]) => preset.length === directLines.length && preset.every((line, index) => line === directLines[index]);
+  const geoMissing = geo != null && !geo.present;
+  const directCountryMissing = splitMode === 'geo-fallback' && !/^[A-Z]{2}$/.test(directCountry);
+  const splitNeedsGeo = splitMode === 'geo-fallback' || (splitMode === 'rules' && directCountry.length > 0);
+  const splitHint = splitMode === 'rules'
+    ? t('proxy.dnsSplitRulesHint')
+    : splitMode === 'geo-fallback'
+      ? t('proxy.dnsSplitGeoFallbackHint')
+      : t('proxy.dnsSplitOffHint');
   return (
     <div className="pane-section">
       <div className="pane-section-scroll">
@@ -44,7 +88,7 @@ export const DnsTab: React.FC = () => {
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={() => void handleSave()}
-                disabled={saving || !dirty}
+                disabled={saving || !dirty || directCountryMissing}
               >
                 <Save size={ICON_SIZE['sm']} />
                 <span>{t('proxy.saveDnsBtn')}</span>
@@ -57,7 +101,7 @@ export const DnsTab: React.FC = () => {
           >
             <span style={{ display: 'flex', flexDirection: 'column', gap: '2px', paddingTop: '2px', fontSize: 'var(--text-sm)' }}>
               <span>{t('proxy.dnsViaProxy')}</span>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                 {t('proxy.dnsViaProxyHint')}
               </span>
             </span>
@@ -68,12 +112,7 @@ export const DnsTab: React.FC = () => {
               <Switch
                 checked={mihomo.dns?.viaProxy ?? true}
                 disabled={busy !== null}
-                onChange={v => patchMihomo({
-                  dns: {
-                    viaProxy: v,
-                    nameservers: mihomo.dns?.nameservers ?? DEFAULT_MIHOMO_DNS_NAMESERVERS,
-                  },
-                })}
+                onChange={v => patchDns({ viaProxy: v })}
               />
             </span>
           </label>
@@ -84,17 +123,112 @@ export const DnsTab: React.FC = () => {
               rows={3}
               style={{ width: '100%', resize: 'vertical', fontFamily: 'var(--font-mono)' }}
               spellCheck={false}
-              value={(mihomo.dns?.nameservers ?? DEFAULT_MIHOMO_DNS_NAMESERVERS).join('\n')}
+              value={upstreamText}
               placeholder={DEFAULT_MIHOMO_DNS_NAMESERVERS.join('\n')}
-              onChange={e => patchMihomo({
-                dns: {
-                  viaProxy: mihomo.dns?.viaProxy ?? true,
-                  nameservers: e.target.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean),
-                },
-              })}
+              onChange={e => {
+                const raw = e.target.value;
+                setUpstreamText(raw);
+                patchDns({
+                  nameservers: raw.split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+                });
+              }}
             />
             <div className="mihomo-setting-hint">{t('proxy.dnsNameserversHint')}</div>
             <div className="mihomo-setting-hint">{t('proxy.dnsLeakHint')}</div>
+          </div>
+          <div className="mihomo-setting-block">
+            <label style={fieldLabel}>{t('proxy.dnsSplitMode')}</label>
+            <div style={{ maxWidth: 320 }}>
+              <Combobox
+                value={splitMode}
+                onChange={v => patchDns({ splitMode: v as MihomoDnsSplitMode })}
+                options={[
+                  { value: 'off', label: t('proxy.dnsSplitOff') },
+                  { value: 'rules', label: t('proxy.dnsSplitRules') },
+                  { value: 'geo-fallback', label: t('proxy.dnsSplitGeoFallback') },
+                ]}
+              />
+            </div>
+            <div className="mihomo-setting-hint">{splitHint}</div>
+            {splitMode !== 'off' && (
+              <>
+                <label style={{ ...fieldLabel, marginTop: '8px' }}>{t('proxy.dnsDirectNameservers')}</label>
+                <textarea
+                  className="input"
+                  rows={3}
+                  style={{ width: '100%', resize: 'vertical', fontFamily: 'var(--font-mono)' }}
+                  spellCheck={false}
+                  value={directText}
+                  placeholder={DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS.join('\n')}
+                  onChange={e => {
+                    const raw = e.target.value;
+                    setDirectText(raw);
+                    patchDns({
+                      directNameservers: raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+                    });
+                  }}
+                />
+                <div className="mihomo-setting-hint">{t('proxy.dnsDirectNameserversHint')}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    className={sameAs(DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS) ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    onClick={() => patchDns({ directNameservers: [...DEFAULT_MIHOMO_DNS_DIRECT_NAMESERVERS] })}
+                  >
+                    {t('proxy.dnsPresetSystem')}
+                  </button>
+                  <button
+                    type="button"
+                    className={sameAs(DEFAULT_MIHOMO_DNS_NAMESERVERS) ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    onClick={() => patchDns({ directNameservers: [...DEFAULT_MIHOMO_DNS_NAMESERVERS] })}
+                  >
+                    {t('proxy.dnsPresetGlobalDoh')}
+                  </button>
+                  <button
+                    type="button"
+                    className={sameAs(MIHOMO_CN_DNS_DIRECT_NAMESERVERS) ? 'btn btn-sm btn-primary' : 'btn btn-sm'}
+                    onClick={() => patchDns({ directNameservers: [...MIHOMO_CN_DNS_DIRECT_NAMESERVERS] })}
+                  >
+                    {t('proxy.dnsPresetCnDoh')}
+                  </button>
+                </div>
+                <label style={{ ...fieldLabel, marginTop: '8px' }}>{t('proxy.dnsDirectCountry')}</label>
+                <input
+                  className="input"
+                  style={{ maxWidth: 160, fontFamily: 'var(--font-mono)', textTransform: 'uppercase', ...(directCountryMissing ? { borderColor: 'var(--accent-rose)' } : null) }}
+                  spellCheck={false}
+                  maxLength={2}
+                  value={directCountry}
+                  placeholder="CN"
+                  onChange={e => patchDns({ directCountry: e.target.value.replace(/[^A-Za-z]/g, '').toUpperCase().slice(0, 2) })}
+                />
+                <div className="mihomo-setting-hint">{t('proxy.dnsDirectCountryHint')}</div>
+                {directCountryMissing && (
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', marginTop: '4px' }}>
+                    {t('proxy.dnsDirectCountryRequired')}
+                  </div>
+                )}
+                {splitNeedsGeo && geoMissing && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '6px', padding: '8px 10px', borderRadius: 8, background: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)', fontSize: 'var(--text-xs)' }}>
+                    <span style={{ color: 'var(--accent-amber)' }}>{t('proxy.dnsSplitGeoMissing')}</span>
+                    <ActionSegGroup
+                      ariaLabel={t('proxy.geoSyncGroup')}
+                      value={geoRoute}
+                      onChange={v => setGeoRoute(v as MihomoGeoRoute)}
+                      options={[
+                        { value: 'machine', label: t('proxy.geoSyncRouteMachine') },
+                        { value: 'node', label: t('proxy.geoSyncRouteNode'), title: coreReady ? undefined : t('proxy.geoSyncNodeNeedsCore') },
+                      ]}
+                      actionLabel={t('proxy.geoSyncAction')}
+                      actionIcon={geoBusy ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['xs']} />}
+                      onAction={() => void syncGeo()}
+                      actionDisabled={geoBusy || (geoRoute === 'node' && !coreReady)}
+                      actionTitle={geoRoute === 'node' && !coreReady ? t('proxy.geoSyncNodeNeedsCore') : undefined}
+                    />
+                  </div>
+                )}
+              </>
+            )}
           </div>
         </div>
         {/* The lookup log lives beside the settings it verifies. The debug
@@ -126,7 +260,7 @@ export const DnsTab: React.FC = () => {
               </button>
             </div>
           </div>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
             {t('proxy.dnsLogsHint')}
           </div>
           <div
@@ -135,7 +269,7 @@ export const DnsTab: React.FC = () => {
               const el = e.currentTarget;
               logFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
             }}
-            style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '10px 12px', background: 'var(--well-bg)', border: '1px solid var(--card-border)', borderRadius: '8px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 'var(--leading-normal)' }}
+            style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '10px 12px', background: 'var(--well-bg)', border: '1px solid var(--card-border)', borderRadius: '8px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)'}}
           >
             {dnsLogs.length === 0 ? (
               <div style={{ color: 'var(--text-dim)', fontFamily: 'inherit' }}>

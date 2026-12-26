@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import { loadConfig, sanitizeProxyConfig } from '../../src/config/index.js';
+import { loadConfig, mergeProxyConfig, sanitizeProxyConfig } from '../../src/config/index.js';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_DNS_NAMESERVERS, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
 import { manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
 import { mihomoMixedAuthEntry, mihomoMixedProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
@@ -355,6 +355,7 @@ describe('renderMihomoConfig', () => {
           { type: 'GEOIP', payload: 'CN', target: 'DIRECT' },
           { type: 'geosite', payload: 'cn', target: 'direct' },
           { type: 'RULE-SET', payload: 'ads', target: 'REJECT' },
+          { type: 'UNKNOWN-TYPE', payload: 'x.example', target: 'PROXY' },
           { type: 'DOMAIN', payload: 'x.example,DIRECT', target: 'PROXY' },
           { type: 'DOMAIN', payload: '', target: 'PROXY' },
           { type: 'DOMAIN', payload: 'y.example', target: 'BOGUS' },
@@ -365,6 +366,7 @@ describe('renderMihomoConfig', () => {
       { type: 'DOMAIN-SUFFIX', payload: 'a.example', target: 'DIRECT' },
       { type: 'GEOIP', payload: 'CN', target: 'DIRECT' },
       { type: 'GEOSITE', payload: 'cn', target: 'DIRECT' },
+      { type: 'RULE-SET', payload: 'ads', target: 'REJECT' },
       { type: 'DOMAIN', payload: 'y.example', target: 'PROXY' },
     ]);
   });
@@ -991,5 +993,308 @@ describe('renderMihomoConfig', () => {
     // `system` cannot carry a `#proxy` fragment; the explicit do-not-append rule
     // keeps it as the OS resolver while the encrypted entry rides the group.
     expect(viaProxy.dns.nameserver).toEqual(['system', 'tls://8.8.8.8#PROXY']);
+  });
+
+  test('supports configurable matchTarget and select groups referencing PROXY', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      group: 'MAIN',
+      groups: [
+        { name: 'FINAL', type: 'select', proxies: ['PROXY', 'DIRECT'] },
+        { name: 'AUTO', type: 'url-test', proxies: ['PROXY', 'DIRECT'] },
+      ],
+      rules: [
+        { type: 'GEOIP', payload: 'private', target: 'DIRECT' },
+        { type: 'GEOIP', payload: 'cn', target: 'DIRECT' },
+      ],
+      matchTarget: 'FINAL',
+    });
+    const doc = parse(rendered.yaml) as any;
+    const finalGroup = doc['proxy-groups'].find((g: any) => g.name === 'FINAL');
+    expect(finalGroup).toMatchObject({ type: 'select', proxies: ['MAIN', 'DIRECT'] });
+    // Automatic group rejects both PROXY and DIRECT, so it is dropped when empty.
+    expect(doc['proxy-groups'].find((g: any) => g.name === 'AUTO')).toBeUndefined();
+    expect(doc.rules).toEqual([
+      'GEOIP,PRIVATE,DIRECT,no-resolve',
+      'GEOIP,CN,DIRECT',
+      'MATCH,FINAL',
+    ]);
+
+    const directFallback = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      matchTarget: 'DIRECT',
+    }).yaml) as any;
+    expect(directFallback.rules).toEqual(['MATCH,DIRECT']);
+
+    const mergedReset = mergeProxyConfig(
+      { mihomo: { matchTarget: 'DIRECT' } },
+      { mihomo: { matchTarget: 'PROXY' } },
+    );
+    expect(mergedReset.mihomo?.matchTarget).toBe('PROXY');
+  });
+
+  test('renders region-neutral rules and geo-fallback DNS split policies with #DIRECT', () => {
+    // Pure `rules` mode with no `directCountry` stays region-neutral (no geosite entries).
+    const neutral = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      dns: { splitMode: 'rules' },
+    }).yaml) as any;
+    expect(neutral.dns['respect-rules']).toBe(true);
+    expect(neutral.dns['direct-nameserver']).toEqual(['system']);
+    expect(neutral.dns['nameserver-policy']['geosite:cn']).toBeUndefined();
+    expect(neutral.dns['nameserver-policy']['geosite:private']).toBeUndefined();
+
+    // `rules` mode scoped to CN adds geosite:cn and #DIRECT.
+    const cnRules = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      dns: { splitMode: 'rules', directCountry: 'CN', directNameservers: ['https://223.5.5.5/dns-query', 'system'] },
+    }).yaml) as any;
+    expect(cnRules.dns['respect-rules']).toBe(true);
+    expect(cnRules.dns['direct-nameserver']).toEqual(['https://223.5.5.5/dns-query#DIRECT', 'system']);
+    expect(cnRules.dns['nameserver-policy']['geosite:private']).toBe('system');
+    expect(cnRules.dns['nameserver-policy']['geosite:cn']).toEqual(['https://223.5.5.5/dns-query#DIRECT', 'system']);
+
+    // `geo-fallback` for JP does not include CN-specific gfw/cn geosite policies.
+    const jpFallback = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      dns: { splitMode: 'geo-fallback', directCountry: 'JP', directNameservers: ['1.1.1.1'] },
+    }).yaml) as any;
+    expect(jpFallback.dns.nameserver).toEqual(['1.1.1.1#DIRECT']);
+    expect(jpFallback.dns['fallback-filter']).toMatchObject({ geoip: true, 'geoip-code': 'JP' });
+    expect(jpFallback.dns['fallback-filter'].geosite).toBeUndefined();
+    expect(jpFallback.dns['nameserver-policy']['geosite:geolocation-!cn']).toBeUndefined();
+
+    // `geo-fallback` for CN routes CN geosite policies and gfw via nameserver-policy (avoiding deprecated fallback-filter.geosite).
+    const cnFallback = parse(renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      dns: { splitMode: 'geo-fallback', directCountry: 'CN', directNameservers: ['223.5.5.5'] },
+    }).yaml) as any;
+    expect(cnFallback.dns.nameserver).toEqual(['223.5.5.5#DIRECT']);
+    expect(cnFallback.dns.fallback).toEqual(DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#PROXY`));
+    expect(cnFallback.dns['fallback-filter']).toMatchObject({ geoip: true, 'geoip-code': 'CN' });
+    expect(cnFallback.dns['fallback-filter'].geosite).toBeUndefined();
+    expect(cnFallback.dns['nameserver-policy']['geosite:gfw']).toEqual(
+      DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#PROXY`),
+    );
+    expect(cnFallback.dns['nameserver-policy']['geosite:geolocation-!cn']).toEqual(
+      DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#PROXY`),
+    );
+
+    // Retired `cn-direct` / `cn-fallback` aliases normalize to region-neutral fields.
+    const cnDirectAlias = sanitizeProxyConfig({ mihomo: { dns: { splitMode: 'cn-direct' as any } } }).mihomo?.dns;
+    expect(cnDirectAlias?.splitMode).toBe('rules');
+    expect(cnDirectAlias?.directCountry).toBe('CN');
+    const cnFallbackAlias = sanitizeProxyConfig({ mihomo: { dns: { splitMode: 'cn-fallback' as any } } }).mihomo?.dns;
+    expect(cnFallbackAlias?.splitMode).toBe('geo-fallback');
+    expect(cnFallbackAlias?.directCountry).toBe('CN');
+  });
+
+  test('renders offline type:file rule-providers only for referenced enabled providers', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      ruleProviders: [
+        { id: 'geosite-cn', name: 'CN', behavior: 'domain', format: 'mrs', url: 'https://example.com/cn.mrs', enabled: true },
+        { id: 'unused', name: 'Unused', behavior: 'domain', format: 'mrs', url: 'https://example.com/u.mrs', enabled: true },
+        { id: 'disabled-set', name: 'Off', behavior: 'domain', format: 'mrs', url: 'https://example.com/d.mrs', enabled: false },
+        { id: 'bad-mrs', name: 'Bad', behavior: 'classical', format: 'mrs', url: 'https://example.com/b.mrs', enabled: true },
+      ],
+      rules: [
+        { type: 'RULE-SET', payload: 'geosite-cn', target: 'DIRECT' },
+        { type: 'RULE-SET', payload: 'disabled-set', target: 'DIRECT' },
+        { type: 'RULE-SET', payload: 'bad-mrs', target: 'DIRECT' },
+      ],
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['rule-providers']).toEqual({
+      'geosite-cn': {
+        type: 'file',
+        behavior: 'domain',
+        format: 'mrs',
+        path: './rulesets/geosite-cn.mrs',
+      },
+    });
+    expect(doc.rules).toEqual(['RULE-SET,geosite-cn,DIRECT', 'MATCH,PROXY']);
+  });
+
+  test('supports DAG custom group nesting, rejects select inside auto groups, and breaks cycles', () => {
+    const cleaned = sanitizeProxyConfig({
+      mihomo: {
+        manualNodes: [
+          { id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' },
+          { id: 'n2', name: 'US', type: 'ss', server: 'u.example', port: 8388, cipher: 'aes-256-gcm', password: 'p' },
+        ],
+        mainGroupGroups: ['AutoUS', 'SelectSub'],
+        groups: [
+          { name: 'SelectSub', type: 'select', proxies: ['HK', 'REJECT', 'AutoUS'] },
+          { name: 'AutoUS', type: 'url-test', proxies: ['US', 'SelectSub', 'DIRECT', 'REJECT', 'PROXY'] },
+          { name: 'LBPool', type: 'load-balance', strategy: 'round-robin', proxies: ['AutoUS', 'US'] },
+        ],
+        selectedNodes: { PROXY: 'HK', SelectSub: 'AutoUS', AutoUS: 'US', LBPool: 'US' },
+      },
+    }).mihomo;
+    // The default main group is `select`, so both AutoUS and SelectSub are kept.
+    expect(cleaned?.mainGroupGroups).toEqual(['AutoUS', 'SelectSub']);
+    expect(cleaned?.groups).toEqual([
+      { name: 'SelectSub', type: 'select', proxies: ['HK', 'REJECT', 'AutoUS'] },
+      { name: 'AutoUS', type: 'url-test', proxies: ['US'] },
+      { name: 'LBPool', type: 'load-balance', strategy: 'round-robin', proxies: ['AutoUS', 'US'] },
+    ]);
+    // Load-balance pins are dropped just like url-test/fallback.
+    expect(cleaned?.selectedNodes).toEqual({ PROXY: 'HK', SelectSub: 'AutoUS' });
+
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      group: 'MAIN',
+      groupType: 'url-test',
+      mainGroupGroups: ['AutoUS', 'SelectSub'],
+      manualNodes: cleaned?.manualNodes,
+      groups: cleaned?.groups,
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['proxy-groups'][0]).toMatchObject({ name: 'MAIN', type: 'url-test', proxies: ['AutoUS', 'HK', 'US'] });
+    expect(doc['proxy-groups'].find((g: any) => g.name === 'LBPool')).toMatchObject({
+      type: 'load-balance',
+      strategy: 'round-robin',
+      proxies: ['AutoUS', 'US'],
+      interval: 60,
+    });
+
+    // Cycle breaking: A -> B -> C -> A drops the closing edge C -> A, and PROXY -> FINAL -> PROXY drops FINAL -> PROXY.
+    const cyclic = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      mainGroupGroups: ['FINAL'],
+      manualNodes: [{ id: 'n1', name: 'HK', type: 'trojan', server: 'h.example', port: 443, password: 'p' }],
+      groups: [
+        { name: 'FINAL', type: 'select', proxies: ['PROXY', 'DIRECT'] },
+        { name: 'A', type: 'select', proxies: ['B', 'HK'] },
+        { name: 'B', type: 'select', proxies: ['C'] },
+        { name: 'C', type: 'select', proxies: ['A', 'HK'] },
+      ],
+    });
+    const cyclicDoc = parse(cyclic.yaml) as any;
+    expect(cyclicDoc['proxy-groups'].find((g: any) => g.name === 'FINAL').proxies).toEqual(['DIRECT']);
+    expect(cyclicDoc['proxy-groups'].find((g: any) => g.name === 'C').proxies).toEqual(['HK']);
+  });
+
+  test('fixpoint pruning drops nested group chains backed only by disabled subscriptions', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      subscriptions: [
+        { id: 'off', name: 'Off', url: 'https://sub.example/off', enabled: false },
+        { id: 'on', name: 'On', url: 'https://sub.example/on', enabled: true },
+      ],
+      groups: [
+        { name: 'DeadLeaf', type: 'select', use: ['off'] },
+        { name: 'DeadParent', type: 'select', proxies: ['DeadLeaf'] },
+        { name: 'Live', type: 'url-test', use: ['on'], filter: '(?i)HK|Hong Kong', excludeFilter: '(?i)Expire|Traffic' },
+      ],
+      rules: [
+        { type: 'DOMAIN-SUFFIX', payload: 'dead.example', target: 'DeadParent' },
+        { type: 'DOMAIN-SUFFIX', payload: 'live.example', target: 'Live' },
+      ],
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['proxy-groups'].map((g: any) => g.name)).toEqual(['PROXY', 'Live']);
+    expect(doc['proxy-groups'][1]).toMatchObject({
+      name: 'Live',
+      type: 'url-test',
+      use: ['on'],
+      filter: '(?i)HK|Hong Kong',
+      'exclude-filter': '(?i)Expire|Traffic',
+    });
+    expect(doc.rules).toEqual([
+      'DOMAIN-SUFFIX,dead.example,PROXY',
+      'DOMAIN-SUFFIX,live.example,Live',
+      'MATCH,PROXY',
+    ]);
+  });
+
+  test('supports load-balance main group and manual-node rule/matchTarget targets', () => {
+    const cleaned = sanitizeProxyConfig({
+      mihomo: {
+        groupType: 'load-balance',
+        groupStrategy: 'round-robin',
+        manualNodes: [
+          { id: 'n1', name: 'Tokyo', type: 'trojan', server: 't.example', port: 443, password: 'p' },
+        ],
+        rules: [
+          { type: 'DOMAIN-SUFFIX', payload: 'direct-node.example', target: 'tokyo' },
+          { type: 'DOMAIN-SUFFIX', payload: 'unknown-sub.example', target: 'SubOnlyNode' },
+        ],
+        matchTarget: 'tokyo',
+      },
+    }).mihomo;
+    expect(cleaned?.groupType).toBe('load-balance');
+    expect(cleaned?.groupStrategy).toBe('round-robin');
+    expect(cleaned?.rules?.map((r) => r.target)).toEqual(['Tokyo', 'PROXY']);
+    expect(cleaned?.matchTarget).toBe('Tokyo');
+
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      groupType: cleaned?.groupType,
+      groupStrategy: cleaned?.groupStrategy,
+      manualNodes: cleaned?.manualNodes,
+      rules: cleaned?.rules,
+      matchTarget: cleaned?.matchTarget,
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['proxy-groups'][0]).toMatchObject({
+      name: 'PROXY',
+      type: 'load-balance',
+      strategy: 'round-robin',
+      proxies: ['Tokyo'],
+    });
+    expect(doc.rules).toEqual([
+      'DOMAIN-SUFFIX,direct-node.example,Tokyo',
+      'DOMAIN-SUFFIX,unknown-sub.example,PROXY',
+      'MATCH,Tokyo',
+    ]);
+  });
+
+  test('falls back empty automatic main group to select DIRECT and trims RULE-SET payload', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      groupType: 'url-test',
+      subscriptions: [],
+      manualNodes: [],
+      ruleProviders: [
+        { id: 'geosite-cn', name: 'CN', behavior: 'domain', format: 'mrs', url: 'https://example.com/cn.mrs', enabled: true },
+      ],
+      rules: [
+        { type: 'RULE-SET', payload: ' geosite-cn ', target: 'DIRECT' },
+      ],
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc['proxy-groups'][0]).toEqual({
+      name: 'PROXY',
+      type: 'select',
+      proxies: ['DIRECT'],
+    });
+    expect(doc['rule-providers']['geosite-cn']).toBeDefined();
+    expect(doc.rules).toEqual(['RULE-SET,geosite-cn,DIRECT', 'MATCH,PROXY']);
   });
 });

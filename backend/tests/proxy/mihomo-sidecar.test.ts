@@ -281,6 +281,47 @@ describe('mihomo sidecar', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  test('load-balance groups are never pinned while a select group restores a nested group pick', async () => {
+    const dir = tempDir();
+    const puts: Array<{ url: string; body?: string }> = [];
+    const fetchImpl = (async (input: any, init?: any) => {
+      const url = String(input);
+      if (url.endsWith('/version')) return new Response(JSON.stringify({ version: 'v1' }), { status: 200 });
+      if (url.endsWith('/proxies')) {
+        return new Response(JSON.stringify({
+          proxies: {
+            PROXY: { name: 'PROXY', type: 'Selector', now: 'node-a', all: ['LB', 'node-a'] },
+            LB: { name: 'LB', type: 'LoadBalance', all: ['node-a', 'node-b'] },
+          },
+        }), { status: 200 });
+      }
+      if (init?.method === 'PUT' && url.includes('/proxies/')) {
+        puts.push({ url, body: init.body });
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const config = baseProxy();
+    config.mihomo = {
+      ...config.mihomo,
+      groups: [{ name: 'LB', type: 'load-balance', strategy: 'round-robin', subscriptionNodes: { alpha: ['node-a'] } }],
+      selectedNodes: { PROXY: 'LB', LB: 'node-a' },
+    };
+
+    const started = await startMihomoSidecar({
+      config,
+      workDir: dir,
+      fetchImpl,
+      persistSecret: () => {},
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      spawnImpl: () => healthyChild(),
+    });
+    expect(started.ok).toBe(true);
+    expect(puts.map((put) => put.url)).toEqual([expect.stringMatching(/\/proxies\/PROXY$/)]);
+    expect(puts[0].body).toBe(JSON.stringify({ name: 'LB' }));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   test('adopts a healthy controller without spawning', async () => {
     const dir = tempDir();
     let spawned = false;
@@ -936,5 +977,186 @@ describe('mihomo sidecar', () => {
     expect(spawned).toBe(false);
     setMihomoSidecarDepsForTests(null);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('refuses start with geo-missing when geo-based DNS split is enabled without geo files', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      const result = await startMihomoSidecar({
+        config: {
+          ...baseProxy(),
+          mihomo: {
+            ...baseProxy().mihomo,
+            rules: [],
+            dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'rules', directCountry: 'CN' },
+          },
+        },
+        workDir: dir,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => healthyChild(),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe('geo-missing');
+      expect(fs.existsSync(path.join(dir, 'config.yaml'))).toBe(false);
+    } finally {
+      setMihomoSidecarDepsForTests(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses start with dns-country-required when geo-fallback lacks directCountry', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      const result = await startMihomoSidecar({
+        config: {
+          ...baseProxy(),
+          mihomo: {
+            ...baseProxy().mihomo,
+            rules: [],
+            dns: { viaProxy: true, nameservers: ['https://1.1.1.1/dns-query'], splitMode: 'geo-fallback' },
+          },
+        },
+        workDir: dir,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => healthyChild(),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe('dns-country-required');
+    } finally {
+      setMihomoSidecarDepsForTests(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses start with ruleset-missing when a RULE-SET local file is absent and still reloads after asset arrives', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      let reloadCalls = 0;
+      const fetchImpl = (async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.endsWith('/version')) {
+          return new Response(JSON.stringify({ version: 'v1.19.34' }), { status: 200 });
+        }
+        if (url.includes('/configs') && init?.method === 'PUT') {
+          reloadCalls += 1;
+          return new Response('', { status: 204 });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+      const ruleSetProxy = {
+        ...baseProxy(),
+        mihomo: {
+          ...baseProxy().mihomo,
+          ruleProviders: [
+            { id: 'geosite-cn', name: 'CN', behavior: 'domain' as const, format: 'mrs' as const, url: 'https://example.com/cn.mrs', enabled: true },
+          ],
+          rules: [{ type: 'RULE-SET' as const, payload: 'geosite-cn', target: 'DIRECT' }],
+        },
+      };
+      const result = await startMihomoSidecar({
+        config: ruleSetProxy,
+        workDir: dir,
+        fetchImpl,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => healthyChild(),
+      });
+      expect(result.ok).toBe(false);
+      expect(result.code).toBe('ruleset-missing');
+      expect(fs.existsSync(path.join(dir, 'config.yaml'))).toBe(false);
+
+      // Once the missing asset arrives, starting without forceReload must write & reload.
+      fs.mkdirSync(path.join(dir, 'rulesets'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'rulesets', 'geosite-cn.mrs'), Buffer.from('mrs-bytes'));
+      const after = await startMihomoSidecar({
+        config: ruleSetProxy,
+        workDir: dir,
+        fetchImpl,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => {
+          throw new Error('must not spawn over a live controller');
+        },
+      });
+      expect(after.ok).toBe(true);
+      expect(after.action).toBe('reload');
+      expect(reloadCalls).toBe(1);
+    } finally {
+      setMihomoSidecarDepsForTests(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('forceReload reloads a healthy running core even when config.yaml is unchanged', async () => {
+    const dir = tempDir();
+    fs.mkdirSync(dir, { recursive: true });
+    try {
+      let reloadCalls = 0;
+      const fetchImpl = (async (input: any, init?: any) => {
+        const url = String(input);
+        if (url.endsWith('/version')) {
+          return new Response(JSON.stringify({ version: 'v1.19.34' }), { status: 200 });
+        }
+        if (url.includes('/configs') && init?.method === 'PUT') {
+          reloadCalls += 1;
+          return new Response('', { status: 204 });
+        }
+        return new Response('{}', { status: 200 });
+      }) as typeof fetch;
+
+      const first = await startMihomoSidecar({
+        config: baseProxy(),
+        workDir: dir,
+        fetchImpl,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => {
+          throw new Error('must not spawn over a live controller');
+        },
+      });
+      expect(first.ok).toBe(true);
+      expect(first.action).toBe('reload');
+      const reloadsAfterFirst = reloadCalls;
+      expect(reloadsAfterFirst).toBe(1);
+
+      // Second call without forceReload sees unchanged YAML and adopts without reloading.
+      const unchanged = await startMihomoSidecar({
+        config: baseProxy(),
+        workDir: dir,
+        fetchImpl,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => {
+          throw new Error('must not spawn over a live controller');
+        },
+      });
+      expect(unchanged.ok).toBe(true);
+      expect(unchanged.action).toBe('adopt');
+      expect(reloadCalls).toBe(reloadsAfterFirst);
+
+      // Third call with forceReload must reload even though YAML bytes are identical.
+      const forced = await startMihomoSidecar({
+        config: baseProxy(),
+        workDir: dir,
+        fetchImpl,
+        forceReload: true,
+        persistSecret: () => {},
+        binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+        spawnImpl: () => {
+          throw new Error('must not spawn over a live controller');
+        },
+      });
+      expect(forced.ok).toBe(true);
+      expect(forced.action).toBe('reload');
+      expect(reloadCalls).toBe(reloadsAfterFirst + 1);
+    } finally {
+      setMihomoSidecarDepsForTests(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

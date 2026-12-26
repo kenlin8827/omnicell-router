@@ -18,7 +18,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import type { MihomoCustomRule } from '../config/types.js';
+import type { MihomoConfig, MihomoCustomRule, MihomoDnsConfig } from '../config/types.js';
 import { MIHOMO_GEO_STALE_DAYS } from '../config/defaults.js';
 import type { OsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
 import { osProxyBypasses, readOsProxyEndpoint } from '../ingress-proxy/global-proxy.js';
@@ -27,6 +27,7 @@ import { githubFetch, githubSourcesFor, type GitHubTransport } from '../utils/gi
 import { directFetch, fetchViaProxy } from '../utils/proxy.js';
 import { assetPartPaths, cleanupAssetPart, downloadAssetToFile, parseAssetDigest, withAssetLock } from './asset-download.js';
 import { mihomoMixedProxyEndpoint } from './mihomo-auth.js';
+import { sanitizeMihomoDnsDirectCountry, sanitizeMihomoDnsSplitMode } from './mihomo-dns.js';
 
 /** Release host shared with the binary installer (MetaCubeX publishes both). */
 const GEO_DOWNLOAD_BASE = 'https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest';
@@ -68,6 +69,34 @@ export interface MihomoGeoReport {
 /** True when any row needs the geo databases. */
 export function rulesNeedGeo(rules: MihomoCustomRule[] | undefined): boolean {
   return (rules ?? []).some((rule) => rule.type === 'GEOIP' || rule.type === 'GEOSITE');
+}
+
+/** True when DNS split policy emits `geosite:` / `geoip` directives. Pure
+ *  `rules` mode without `directCountry` needs no geo databases. */
+export function dnsNeedsGeo(dns: MihomoDnsConfig | undefined): boolean {
+  const mode = sanitizeMihomoDnsSplitMode(dns?.splitMode);
+  if (mode === 'geo-fallback') return true;
+  if (mode === 'rules') {
+    const priorCnAlias = (dns?.splitMode as string | undefined) === 'cn-direct';
+    return Boolean(sanitizeMihomoDnsDirectCountry(dns?.directCountry) || priorCnAlias);
+  }
+  return false;
+}
+
+/** Validate DNS split policy invariants that cannot be auto-corrected. */
+export function mihomoDnsSplitValidationError(dns: MihomoDnsConfig | undefined): string | null {
+  const mode = sanitizeMihomoDnsSplitMode(dns?.splitMode);
+  const country = sanitizeMihomoDnsDirectCountry(dns?.directCountry)
+    ?? ((dns?.splitMode as string | undefined) === 'cn-fallback' ? 'CN' : undefined);
+  if (mode === 'geo-fallback' && !country) {
+    return 'geo-fallback DNS split mode requires a 2-letter ISO directCountry code';
+  }
+  return null;
+}
+
+/** True when either rules or DNS split policy requires the local geo databases. */
+export function mihomoConfigNeedsGeo(mihomo: Pick<MihomoConfig, 'rules' | 'dns'> | undefined): boolean {
+  return rulesNeedGeo(mihomo?.rules) || dnsNeedsGeo(mihomo?.dns);
 }
 
 function fileInfo(dir: string, asset: typeof MIHOMO_GEO_ASSETS[number]): MihomoGeoFileInfo {

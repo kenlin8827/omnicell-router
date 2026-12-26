@@ -10,12 +10,12 @@
  *   selection set in one config, and the node picked in the console would then
  *   apply to only half the traffic. OCR-local custom groups are managed in the
  *   console; subscription-own groups are still not imported (ADR-0022).
- * - rule types the core cannot evaluate at all — `RULE-SET` (fetches a remote
- *   document at load), logical rules, unknown source-scoped variants — are
- *   dropped and counted. `GEOIP` / `GEOSITE` are importable: they need the geo
- *   databases, but those are an explicit download and the save route refuses a
- *   geo-rule table without them, so an imported row can never be silently
- *   routed around.
+ * - rule types the core cannot evaluate — logical rules, unknown source-scoped
+ *   variants, and `RULE-SET` rows referencing providers not already configured
+ *   locally — are dropped and counted. `GEOIP` / `GEOSITE` are importable: they
+ *   need the geo databases, but those are an explicit download and the save
+ *   route refuses a geo-rule table without them, so an imported row can never
+ *   be silently routed around.
  */
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -37,6 +37,8 @@ export interface RuleImportResult {
   total: number;
   /** Rows whose target named a subscription group and became `PROXY`. */
   mappedToProxy: number;
+  /** Target extracted from a `MATCH,<target>` row when present. */
+  matchTarget?: 'PROXY' | 'DIRECT' | 'REJECT';
 }
 
 const DIRECT_OR_REJECT = new Set(['DIRECT', 'REJECT']);
@@ -46,7 +48,6 @@ const UNSUPPORTED_HINT: Record<string, string> = {
   'SRC-GEOIP': 'GEOIP',
   'SRC-GEOSITE': 'GEOSITE',
   'IP-ASN': 'IP-ASN',
-  'RULE-SET': 'RULE-SET',
   'SRC-IP-CIDR': 'SRC-IP-CIDR',
   'SRC-IP-CIDR6': 'SRC-IP-CIDR',
 };
@@ -73,21 +74,40 @@ function asStringArray(raw: unknown): string[] {
 function flattenRules(
   declared: string[],
   groupNames: Set<string>,
-  options: { mapUnknownTarget?: boolean; sourceLabel?: string },
+  options: { mapUnknownTarget?: boolean; sourceLabel?: string; knownRuleProviders?: ReadonlySet<string> },
 ): RuleImportResult {
   const mapUnknownTarget = options.mapUnknownTarget !== false;
   const sourceLabel = (options.sourceLabel ?? '').trim().slice(0, 40);
+  const knownRuleProviders = options.knownRuleProviders;
   const skipped = new Map<string, number>();
   const rules: MihomoCustomRule[] = [];
   const seen = new Set<string>();
   let mappedToProxy = 0;
+  let matchTarget: 'PROXY' | 'DIRECT' | 'REJECT' | undefined;
 
   for (const line of declared) {
     const parts = line.split(',').map(part => part.trim());
     const type = (parts[0] || '').toUpperCase();
-    // `AND` / `OR` / `NOT` / `SUB-RULE` / `MATCH` carry nested or empty payloads
-    // the flat row model cannot express.
-    if (type === 'MATCH' || type === 'AND' || type === 'OR' || type === 'NOT' || type === 'SUB-RULE') {
+    if (type === 'MATCH') {
+      if (matchTarget !== undefined) {
+        // Clash evaluates first-match-wins; ignore duplicate trailing MATCH rows.
+        bump(skipped, 'MATCH');
+        continue;
+      }
+      const rawMatch = (parts[1] || '').trim();
+      const upperMatch = rawMatch.toUpperCase();
+      if (upperMatch === 'DIRECT' || upperMatch === 'REJECT' || upperMatch === 'PROXY') {
+        matchTarget = upperMatch;
+      } else if (rawMatch && (groupNames.has(rawMatch) || mapUnknownTarget)) {
+        matchTarget = 'PROXY';
+      } else {
+        bump(skipped, 'MATCH');
+      }
+      continue;
+    }
+    // `AND` / `OR` / `NOT` / `SUB-RULE` carry nested payloads the flat row
+    // model cannot express.
+    if (type === 'AND' || type === 'OR' || type === 'NOT' || type === 'SUB-RULE') {
       bump(skipped, 'LOGICAL');
       continue;
     }
@@ -98,6 +118,11 @@ function flattenRules(
     const payload = parts[1] || '';
     if (!payload) {
       bump(skipped, type);
+      continue;
+    }
+    // Only import `RULE-SET` rows that match an already-configured local provider.
+    if (type === 'RULE-SET' && !knownRuleProviders?.has(payload)) {
+      bump(skipped, 'RULE-SET');
       continue;
     }
     // The row is written verbatim as `TYPE,payload,target`: a payload carrying a
@@ -150,13 +175,14 @@ function flattenRules(
     skipped: [...skipped.entries()].map(([reason, count]) => ({ reason, count })),
     total: declared.length,
     mappedToProxy,
+    ...(matchTarget ? { matchTarget } : {}),
   };
 }
 
 /** Flatten a subscription document (YAML or JSON) and its `rules:` list. */
 export function importRulesFromYaml(
   text: string,
-  options: { mapUnknownTarget?: boolean; sourceLabel?: string } = {},
+  options: { mapUnknownTarget?: boolean; sourceLabel?: string; knownRuleProviders?: ReadonlySet<string> } = {},
 ): RuleImportResult {
   let doc: any = null;
   try {
@@ -182,7 +208,7 @@ export function importRulesFromYaml(
  */
 export function importRulesFromText(
   text: string,
-  options: { mapUnknownTarget?: boolean; sourceLabel?: string } = {},
+  options: { mapUnknownTarget?: boolean; sourceLabel?: string; knownRuleProviders?: ReadonlySet<string> } = {},
 ): RuleImportResult {
   let doc: any = null;
   let parsed = false;
