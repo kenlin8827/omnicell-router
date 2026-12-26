@@ -12,6 +12,7 @@ import { buildSwitchTimeline } from '../../domain';
 import { TimelineSummaryCard } from './TimelineSummaryCard';
 import { TimelineSwitchTrail } from './TimelineSwitchTrail';
 import { TimelineRequestDetail } from './TimelineRequestDetail';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /**
  * Request-detail dialog for ONE session. Mounted per open (keyed by session
@@ -71,7 +72,7 @@ export const TimelineDialog: React.FC<{
     <Dialog
       title={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <GitBranch size={16} color="var(--accent)" />
+          <GitBranch size={ICON_SIZE['md']} color="var(--accent)" />
           {t('sessions.detailTitle')}
         </span>
       }
@@ -98,7 +99,7 @@ export const TimelineDialog: React.FC<{
                   style={{
                     fontFamily: 'inherit',
                     fontSize: 'var(--text-2xs)',
-                    letterSpacing: '0.08em',
+                    letterSpacing: 'var(--tracking-caps)',
                     textTransform: 'uppercase',
                     color:
                       session.idSource === 'client'
@@ -170,13 +171,13 @@ export const TimelineDialog: React.FC<{
       headerActions={
         <button
           type="button"
-          className="btn btn-sm"
-          style={{ display: 'flex', alignItems: 'center', height: 24, padding: '0 6px' }}
+          className="btn btn-xs"
+          style={{ display: 'flex', alignItems: 'center' }}
           onClick={() => setDetailFull((f) => !f)}
           title={detailFull ? t('captures.collapse') : t('captures.expand')}
           aria-label={detailFull ? t('captures.collapse') : t('captures.expand')}
         >
-          {detailFull ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          {detailFull ? <Minimize2 size={ICON_SIZE['xs']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
         </button>
       }
     >

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Download, Loader2, Plus, RefreshCw, Save, Sparkles, Trash2 } from 'lucide-react';
 import { Combobox } from '../../../components/Combobox';
 import { Dialog } from '../../../components/Dialog';
+import { ICON_SIZE } from '../../../lib/icon-size';
 import { InfoTip } from '../../../components/InfoTip';
 import { ScrollTable } from '../../../components/ScrollTable';
 import { SegGroup } from '../../../components/SegGroup';
@@ -69,7 +70,7 @@ export const RulesTab: React.FC = () => {
               </div>
               <div style={{ display: 'flex', gap: '6px' }}>
                 <button className="btn btn-sm" disabled={busy !== null} onClick={() => void openPresets()}>
-                  <Sparkles size={13} />
+                  <Sparkles size={ICON_SIZE['sm']} />
                   <span>{t('proxy.rulesPreset')}</span>
                 </button>
                 <button
@@ -80,11 +81,11 @@ export const RulesTab: React.FC = () => {
                     setImportOpen(true);
                   }}
                 >
-                  <Download size={13} />
+                  <Download size={ICON_SIZE['sm']} />
                   <span>{t('proxy.rulesImport')}</span>
                 </button>
                 <button className="btn btn-sm" disabled={busy !== null} onClick={openAddRule}>
-                  <Plus size={13} />
+                  <Plus size={ICON_SIZE['sm']} />
                   <span>{t('proxy.rulesAdd')}</span>
                 </button>
               </div>
@@ -191,7 +192,7 @@ export const RulesTab: React.FC = () => {
                             aria-label={t('proxy.rulesMoveUp')}
                             title={t('proxy.rulesMoveUp')}
                           >
-                            <ArrowUp size={13} />
+                            <ArrowUp size={ICON_SIZE['sm']} />
                           </button>
                           <button
                             className="btn btn-sm"
@@ -200,7 +201,7 @@ export const RulesTab: React.FC = () => {
                             aria-label={t('proxy.rulesMoveDown')}
                             title={t('proxy.rulesMoveDown')}
                           >
-                            <ArrowDown size={13} />
+                            <ArrowDown size={ICON_SIZE['sm']} />
                           </button>
                           <button
                             className="btn btn-sm"
@@ -208,7 +209,7 @@ export const RulesTab: React.FC = () => {
                             aria-label={t('proxy.rulesDelete')}
                             title={t('proxy.rulesDelete')}
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={ICON_SIZE['sm']} />
                           </button>
                         </div>
                       </td>
@@ -225,13 +226,13 @@ export const RulesTab: React.FC = () => {
                   <button key={target} className="btn btn-sm" onClick={() => batchSetTarget(target)}>{target}</button>
                 ))}
                 <button className="btn btn-sm" onClick={() => batchMove(-1)} title={t('proxy.rulesMoveUp')} aria-label={t('proxy.rulesMoveUp')}>
-                  <ArrowUp size={13} />
+                  <ArrowUp size={ICON_SIZE['sm']} />
                 </button>
                 <button className="btn btn-sm" onClick={() => batchMove(1)} title={t('proxy.rulesMoveDown')} aria-label={t('proxy.rulesMoveDown')}>
-                  <ArrowDown size={13} />
+                  <ArrowDown size={ICON_SIZE['sm']} />
                 </button>
                 <button className="btn btn-sm" onClick={batchRemove} title={t('proxy.rulesDelete')} aria-label={t('proxy.rulesDelete')}>
-                  <Trash2 size={13} />
+                  <Trash2 size={ICON_SIZE['sm']} />
                 </button>
                 <button className="btn btn-sm" onClick={() => setRuleSel(new Set())}>{t('proxy.rulesClearSel')}</button>
               </div>
@@ -242,7 +243,7 @@ export const RulesTab: React.FC = () => {
                 disabled={busy !== null || !customRulesDirty || !customRulesValid}
                 onClick={() => void saveCustomRules()}
               >
-                <Save size={14} />
+                <Save size={ICON_SIZE['sm']} />
                 <span>{t('proxy.rulesApply')}</span>
               </button>
               {!customRulesValid && (
@@ -320,7 +321,7 @@ export const RulesTab: React.FC = () => {
             >
               {!presetRows ? (
                 <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Loader2 size={14} style={SPIN} />
+                  <Loader2 size={ICON_SIZE['sm']} style={SPIN} />
                   <span>{t('common.loading')}</span>
                 </div>
               ) : (
@@ -364,7 +365,7 @@ export const RulesTab: React.FC = () => {
                   </label>
                   {presetRun && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                      {!presetPaused && <Loader2 size={13} style={SPIN} />}
+                      {!presetPaused && <Loader2 size={ICON_SIZE['sm']} style={SPIN} />}
                       {presetPaused ? (
                         <span>{t('localModels.modelDownloadPaused')}</span>
                       ) : (
@@ -599,7 +600,7 @@ export const RulesTab: React.FC = () => {
                 {rules.length > 0 && <span className="badge">{t('proxy.rulesCount', { n: rules.length })}</span>}
               </div>
               <button className="btn btn-sm" disabled={busy !== null || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void refreshRules().catch(toastFailure)}>
-                <RefreshCw size={13} style={busy === 'rules' ? SPIN : undefined} />
+                <RefreshCw size={ICON_SIZE['sm']} style={busy === 'rules' ? SPIN : undefined} />
                 <span>{t('common.refresh')}</span>
               </button>
             </div>
@@ -650,7 +651,7 @@ export const RulesTab: React.FC = () => {
                   <td colSpan={3} style={{ padding: '6px 10px', borderTop: '1px solid var(--divider)' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
                       <ChevronDown
-                        size={13}
+                        size={ICON_SIZE['sm']}
                         style={{
                           flexShrink: 0,
                           color: 'var(--text-dim)',

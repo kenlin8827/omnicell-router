@@ -40,6 +40,7 @@ import { buildModelOptions } from '../../lib/gateway-models';
 import { useI18n } from '../../i18n/I18nContext';
 import { FONT_MONO } from '../../lib/fonts';
 import type { ClientsCore } from './useClientsCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * ClientsRoster — the access-mode roster shared by the config and proxy tabs:
@@ -260,7 +261,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
     pendingAction.action === action &&
     pendingAction.product === product &&
     !!pendingAction.resync === !!resync;
-  const spinIcon = <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />;
+  const spinIcon = <RefreshCw size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />;
 
   /** Primary takeover/teardown button; `stretched` fills the form's action row. */
   const renderActionButtons = (c: ClientStatus, stretched: boolean) => {
@@ -283,7 +284,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'teardown'); }}
           disabled={loading}
         >
-          {isActionPending(c.name, 'teardown') ? spinIcon : <Undo2 size={12} />}
+          {isActionPending(c.name, 'teardown') ? spinIcon : <Undo2 size={ICON_SIZE['xs']} />}
           <span>{t('clients.teardownBtn')}</span>
         </button>
         {/* Re-hook (the former extraModels-only "resync models" action,
@@ -318,7 +319,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                 : undefined
           }
         >
-          <RefreshCw size={12} style={isActionPending(c.name, 'setup', undefined, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+          <RefreshCw size={ICON_SIZE['xs']} style={isActionPending(c.name, 'setup', undefined, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
           <span>{t('clients.rehookBtn')}</span>
         </button>
       </>
@@ -332,7 +333,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
       >
         {/* Same primary style as the takeover setup; the rocket icon only
             distinguishes a launcher (a start script) from a config rewrite. */}
-        {isActionPending(c.name, 'setup') ? spinIcon : isLauncher ? <Rocket size={12} /> : <ArrowUpRight size={12} />}
+        {isActionPending(c.name, 'setup') ? spinIcon : isLauncher ? <Rocket size={ICON_SIZE['xs']} /> : <ArrowUpRight size={ICON_SIZE['xs']} />}
         <span>{t('clients.setupBtn')}</span>
       </button>
     );
@@ -343,7 +344,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
             path substring. The manual tab has no roster, so it shows none. */}
         {!focusedClient && (
           <div style={{ position: 'relative', marginBottom: '12px' }}>
-            <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
+            <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
               value={filter}
               onChange={e => setFilter(e.target.value)}
@@ -364,7 +365,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
         <div className="client-roster" style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           {refreshing && clients.length > 0 && (
             <div style={{ position: 'absolute', inset: 0, zIndex: 5, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'color-mix(in srgb, var(--bg-main) 60%, transparent)', borderRadius: '10px', pointerEvents: 'none' }}>
-              <RefreshCw size={18} style={{ animation: 'ocr-spin 0.8s linear infinite', color: 'var(--text-dim)' }} />
+              <RefreshCw size={ICON_SIZE['lg']} style={{ animation: 'ocr-spin 0.8s linear infinite', color: 'var(--text-dim)' }} />
             </div>
           )}
           <div style={{
@@ -400,7 +401,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
           }}>
           {refreshing && clients.length === 0 && (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
-              <RefreshCw size={16} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
+              <RefreshCw size={ICON_SIZE['md']} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
               {t('common.loading')}
             </div>
           )}
@@ -505,7 +506,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                       beside the takeover pill without taking any of the
                       name's width, so the right corner reads as one cluster
                       (state, then drill-in). */}
-                  <ChevronRight size={15} className="client-chev" />
+                  <ChevronRight size={ICON_SIZE['sm']} className="client-chev" />
                 </div>
                 ) : (
                 <div
@@ -559,7 +560,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                     {renderLastActive(c)}
                     {renderHookBadge(c)}
                   </span>
-                  <ChevronRight size={15} className="client-chev" />
+                  <ChevronRight size={ICON_SIZE['sm']} className="client-chev" />
                 </div>
                 ))}
 
@@ -581,7 +582,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                   {!c.products?.length && renderActionButtons(c, true)}
                   {clientSlots(c).length > 0 && (
                     <button className="btn btn-sm" onClick={() => handleResetModel(c.name)} disabled={loading} title={t('clients.reset')}>
-                      <RotateCcw size={12} />
+                      <RotateCcw size={ICON_SIZE['xs']} />
                       <span>{t('clients.reset')}</span>
                     </button>
                   )}
@@ -593,7 +594,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                           it stays reachable however long the form scrolls. */}
                       <div className="client-detail__bar">
                         <button className="btn btn-sm" onClick={closeDetail} style={{ flexShrink: 0 }}>
-                          <ChevronLeft size={13} />
+                          <ChevronLeft size={ICON_SIZE['sm']} />
                           <span>{t('clients.backToList')}</span>
                         </button>
                         <span className="client-plate client-plate--sm">
@@ -690,7 +691,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                               return (
                                 <>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-bold)' }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)'}}>
                                       <BrandIcon name={p.icon ?? p.id} size={16} />
                                       {p.displayName}
                                     </span>
@@ -728,11 +729,11 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                   </div>
                                   <div className="client-facts">
                                     <span className="client-fact">
-                                      {p.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                                      {p.exists ? <Check size={ICON_SIZE['xs']} color="var(--accent-emerald)" /> : <X size={ICON_SIZE['xs']} color="var(--text-dim)" />}
                                       <span>{t('clients.fileExists')} {p.exists ? t('clients.yes') : t('clients.no')}</span>
                                     </span>
                                     <span className="client-fact" style={{ flexWrap: 'wrap' }}>
-                                      {p.caTrusted === true ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color={p.caTrusted === false && p.hooked ? 'var(--accent-rose)' : 'var(--text-dim)'} />}
+                                      {p.caTrusted === true ? <Check size={ICON_SIZE['xs']} color="var(--accent-emerald)" /> : <X size={ICON_SIZE['xs']} color={p.caTrusted === false && p.hooked ? 'var(--accent-rose)' : 'var(--text-dim)'} />}
                                       {/* Trust is per product install (a JetBrains IDE
                                           reads its own JBR cacerts, Qoder its Electron/Node
                                           stack), so an UNHOOKED product legitimately
@@ -753,11 +754,10 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                           {pluginClientText(clientTextOf(c)?.family?.ca_reimport, lang) && (
                                             <button
                                               className="btn btn-sm"
-                                              style={{ gap: '5px' }}
                                               disabled={loading}
                                               onClick={e => { e.stopPropagation(); void handleToggle(c.name, 'setup', p.id); }}
                                             >
-                                              <RefreshCw size={11} style={isActionPending(c.name, 'setup', p.id) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                                              <RefreshCw size={ICON_SIZE['xs']} style={isActionPending(c.name, 'setup', p.id) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                                               <span>{pluginClientText(clientTextOf(c)?.family?.ca_reimport, lang)}</span>
                                             </button>
                                           )}
@@ -777,7 +777,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                         an "agent: none" row would be noise there. */}
                                     {(c.hookKind !== 'launcher' || p.agent) && (
                                       <span className="client-fact">
-                                        {p.agent ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                                        {p.agent ? <Check size={ICON_SIZE['xs']} color="var(--accent-emerald)" /> : <X size={ICON_SIZE['xs']} color="var(--text-dim)" />}
                                         <span>{p.agent ? `${p.agent.name} ${p.agent.version}` : t('clients.none')}</span>
                                       </span>
                                     )}
@@ -789,7 +789,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                       a backup, so the row would be a false alarm there. */}
                                   {c.hookKind === 'config' && p.hooked && !p.backupExists && (
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                                      <AlertTriangle size={ICON_SIZE['xs']} style={{ flexShrink: 0 }} />
                                       <span>{t('clients.backupMissingWarn')}</span>
                                     </div>
                                   )}
@@ -802,7 +802,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                     >
                                       {isActionPending(c.name, p.hooked ? 'teardown' : 'setup', p.id)
                                         ? spinIcon
-                                        : p.hooked ? <Undo2 size={12} /> : <ArrowUpRight size={12} />}
+                                        : p.hooked ? <Undo2 size={ICON_SIZE['xs']} /> : <ArrowUpRight size={ICON_SIZE['xs']} />}
                                       <span>{t(p.hooked ? 'clients.teardownBtn' : 'clients.setupBtn')}</span>
                                     </button>
                                     {/* Same re-hook as the plain hooked card, scoped to
@@ -821,7 +821,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                           aria-label={rehookLabel}
                                           onClick={e => { e.stopPropagation(); handleToggle(c.name, 'setup', p.id, { resync: true }); }}
                                         >
-                                          <RefreshCw size={12} style={isActionPending(c.name, 'setup', p.id, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                                          <RefreshCw size={ICON_SIZE['xs']} style={isActionPending(c.name, 'setup', p.id, true) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                                           <span>{rehookLabel}</span>
                                         </button>
                                       );
@@ -857,7 +857,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                           {c.artifacts?.map(renderArtifact)}
                           <div className="client-facts">
                             <span className="client-fact">
-                              {c.exists ? <Check size={12} color="var(--accent-emerald)" /> : <X size={12} color="var(--text-dim)" />}
+                              {c.exists ? <Check size={ICON_SIZE['xs']} color="var(--accent-emerald)" /> : <X size={ICON_SIZE['xs']} color="var(--text-dim)" />}
                               <span>{t('clients.fileExists')} {c.exists ? t('clients.yes') : t('clients.no')}</span>
                             </span>
                           </div>
@@ -866,7 +866,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                               hooks only — launcher/service-env hooks never write a backup. */}
                           {c.hookKind === 'config' && c.hooked && !c.backupExists && (
                             <div className="client-fact" style={{ color: 'var(--accent-amber)' }}>
-                              <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                              <AlertTriangle size={ICON_SIZE['xs']} style={{ flexShrink: 0 }} />
                               <span>{t('clients.backupMissingWarn')}</span>
                             </div>
                           )}
@@ -952,7 +952,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                               {followLoaded && (
                                 <>
                                   {renderModelChips(c.name, followList)}
-                                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                                     {t('clients.followCount', { n: followList.length })} · {t('clients.followSnapshot')}
                                   </div>
                                 </>
@@ -974,13 +974,12 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                                   id => removeExtraModel(c.name, id),
                                   <button
                                     type="button"
-                                    className="btn btn-sm"
-                                    style={{ fontSize: 'var(--text-xs)' }}
+                                    className="btn btn-xs"
                                     onClick={() => clearExtraModels(c.name)}
                                     disabled={loading}
                                     title={t('clients.modelsClearHint')}
                                   >
-                                    <Eraser size={11} />
+                                    <Eraser size={ICON_SIZE['xs']} />
                                     <span>{t('clients.modelsClear')}</span>
                                   </button>
                                 );
@@ -1012,12 +1011,12 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                     <span style={{ flex: 1 }} />
                     {adapter.autoFillSlots && (
                       <button className="btn btn-sm" onClick={() => handleAutoSetup(c.name)} disabled={loading}>
-                        <Wand2 size={12} />
+                        <Wand2 size={ICON_SIZE['xs']} />
                         <span>{t('clients.autoSetup')}</span>
                       </button>
                     )}
                     <button type="button" className="btn btn-sm" onClick={() => openSmartAssign(c)} disabled={loading} title={t('clients.smartBtn')}>
-                      <Sparkles size={12} />
+                      <Sparkles size={ICON_SIZE['xs']} />
                       <span>{t('clients.smartBtn')}</span>
                     </button>
                   </div>

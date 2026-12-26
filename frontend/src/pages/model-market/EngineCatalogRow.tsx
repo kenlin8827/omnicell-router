@@ -17,6 +17,7 @@ import { Dialog } from '../../components/Dialog';
 import { QuantRow } from './QuantRow';
 import { activeFraction, catalogAnchor, catalogAttachmentsOf, catalogModelReadsPictures, catalogRoleGroups, fmtSize, quantBits } from './shared';
 import type { MarketCore } from './useMarketCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
@@ -278,7 +279,7 @@ export const EngineCatalogRow: React.FC<{
                   column's primary action never moves, and every note is about
                   the LAUNCH, never the bytes, so the download beside it always
                   runs. */}
-              <AlertTriangle size={12} className="catalog-warn-icon" />
+              <AlertTriangle size={ICON_SIZE['xs']} className="catalog-warn-icon" />
               <span className="catalog-dependency-note" title={dependencyNote}>{dependencyNote}</span>
               {/* An engine-level gate names no ASSET: the jump lands on the
                   engine's setup block, where its install control lives. */}
@@ -289,7 +290,7 @@ export const EngineCatalogRow: React.FC<{
                   title={t('localModels.catalogInstallDependencyHint')}
                 >
                   <span>{t('localModels.catalogInstallDependency')}</span>
-                  <ArrowRight size={12} />
+                  <ArrowRight size={ICON_SIZE['xs']} />
                 </Link>
               )}
             </span>

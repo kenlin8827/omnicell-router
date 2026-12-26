@@ -15,14 +15,19 @@ import { CLI_LOGIN_PAIR_PREFIX } from '../lib/defaults';
 import { credentialDisplayName } from '../lib/credential-name';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { Dialog } from '../components/Dialog';
+import { SegGroup } from '../components/SegGroup';
+import { RefreshControl } from '../components/RefreshControl';
 import { useToast } from '../components/ToastProvider';
-import { byQuotaUrgency, byWindowClass } from '../lib/quotaRank';
+import { byQuotaUrgency, byWindowClass, headlineWindow } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed, staleNumbersPrefix, type TFn } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
 import { useQuotaOverview } from '../lib/useQuotaOverview';
+import { quotaUnitLabel } from '../lib/quota-unit';
+import { quotaWindowLabel } from '../lib/quota-window-label';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * Quota tracking overview — every CONNECTED (provider × credential) pair of a
  * covered provider with its tracked allowance. Coverage ships with the release,
@@ -31,12 +36,13 @@ import { copyToClipboard } from '../lib/clipboard';
  * real numbers after the first probe. This page is display-only by contract —
  * nothing here gates routing.
  *
- * Layout: a page header with a manual refresh button (invalidates the probe
- * schedule, then the backend runs one bounded probe cycle inside the request —
- * the page awaits it and re-reads, so pressing it really does show fresh
- * numbers) over a snapshot the shared 60 s poller keeps revalidating, a compact
- * summary strip of aggregate scan-aid chips (covered pairs /
- * low-quota windows / sync failures / earliest reset), then a responsive card
+ * Layout: the console's standard page intro (title + subtitle, with the
+ * auto-refresh toggle and manual refresh in its actions — the manual refresh
+ * invalidates the probe schedule, then the backend runs one bounded probe cycle
+ * inside the request, so pressing it really does show fresh numbers) over a
+ * snapshot the shared 60 s poller keeps revalidating while its toggle is on, a
+ * filter toolbar (status segment + search) with the aggregate readout (covered
+ * pairs / low-quota windows / next reset) and then a responsive card
  * grid — one usage-meter card per covered pair, the standard quota-widget
  * pattern: identity + provenance badge in the header, one full-width burn bar
  * per window (caption line above the bar: window label + reset countdown on
@@ -51,6 +57,10 @@ import { copyToClipboard } from '../lib/clipboard';
  */
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO, fontSize: 'var(--text-sm)' };
+
+// Auto-refresh is a persisted preference, so a reader who pauses it keeps it
+// paused across reloads (same convention as the failures and rate-limit pages).
+const AUTO_REFRESH_KEY = 'ocr.quota.autoRefresh';
 
 /** Pretty-print a captured probe body: parsed JSON → indented, text → verbatim. */
 function prettyBody(b: unknown): string {
@@ -72,25 +82,6 @@ const STATE_COLORS: Record<string, string> = {
 
 const pctColor = (p: number): string =>
   p < 10 ? 'var(--accent-rose)' : p < 25 ? 'var(--accent-amber)' : 'var(--accent)';
-
-/** One summary-strip chip: a pill carrying a single aggregate signal. */
-const StatChip: React.FC<{ text: string; tone?: 'warn' | 'info' }> = ({ text, tone }) => {
-  const color = tone === 'warn' ? 'var(--accent-rose)' : tone === 'info' ? 'var(--accent)' : 'var(--text-dim)';
-  return (
-    <span
-      style={{
-        ...MONO,
-        padding: '3px 10px',
-        borderRadius: '999px',
-        border: `1px solid color-mix(in srgb, ${color} 45%, transparent)`,
-        color,
-        whiteSpace: 'nowrap',
-      }}
-    >
-      {text}
-    </span>
-  );
-};
 
 /** A recorded probe failure colors the badge rose: an upstream verdict (dead
  *  key, plan refusal) is not a neutral "no data yet" state. */
@@ -132,18 +123,12 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
   const isBalance = w.nameCode === 'balance' && w.total !== null;
   const amount = Math.max(0, (w.total ?? 0) - (w.used ?? 0));
   const noCap = !isBalance && (w.unlimited || (w.total === null && pct === null));
-  // i18n: a machine-readable nameCode maps to a translated label (the repo's
-  // noteCode pattern); unknown codes and legacy snapshots show the raw name.
-  let label = w.name;
-  if (w.nameCode) {
-    const key = `quotaPage.wn.${w.nameCode}`;
-    const translated = t(key, w.nameArg !== undefined ? { n: w.nameArg } : undefined);
-    if (translated !== key) label = translated;
-  }
+  const label = quotaWindowLabel(w, t);
   let value: string;
   let valueColor: string;
   if (isBalance) {
-    value = `${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}${w.nameArg ? ` ${w.nameArg}` : ''}`;
+    const unit = quotaUnitLabel(w.nameArg, t);
+    value = `${amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}${unit ? ` ${unit}` : ''}`;
     valueColor = amount <= 0 ? 'var(--accent-rose)' : 'var(--text-main)';
   } else if (noCap) {
     value = t('quotaPage.windowNoCap');
@@ -251,7 +236,7 @@ const OpenCodeBillingPanel: React.FC<{
             ...iconTone,
           }}
         >
-          <Wallet size={13} />
+          <Wallet size={ICON_SIZE['sm']} />
         </span>
         <div
           style={{
@@ -284,7 +269,7 @@ const OpenCodeBillingPanel: React.FC<{
             wordBreak: 'break-word',
           }}
         >
-          <TriangleAlert size={12} aria-hidden style={{ flexShrink: 0, marginTop: '2px' }} />
+          <TriangleAlert size={ICON_SIZE['xs']} aria-hidden style={{ flexShrink: 0, marginTop: '2px' }} />
           <span>{t('quotaPage.openCodePaymentFailure', { when: new Date(failureAt).toLocaleString(lang) })}</span>
         </div>
       )}
@@ -296,7 +281,7 @@ const OpenCodeBillingPanel: React.FC<{
         style={{ width: '100%', justifyContent: 'space-between', alignItems: 'flex-start', gap: '8px', fontSize: 'var(--text-sm)', whiteSpace: 'normal' }}
       >
         <span style={{ minWidth: 0 }}>{t('quotaPage.openCodeBalanceLink')}</span>
-        <ArrowUpRight size={13} aria-hidden style={{ flexShrink: 0, marginTop: '2px' }} />
+        <ArrowUpRight size={ICON_SIZE['sm']} aria-hidden style={{ flexShrink: 0, marginTop: '2px' }} />
       </a>
     </div>
   );
@@ -308,7 +293,23 @@ export const QuotaPage: React.FC = () => {
   // Shared snapshot source (also feeds the sidebar peek): stale data paints
   // immediately and the one 60 s poller revalidates it, so a number that moved
   // while the page was open lands here without any action.
-  const overview = useQuotaOverview();
+  // Auto-refresh is a persisted preference, so a reader who pauses it keeps it
+  // paused across reloads (same convention as the failures and rate-limit pages).
+  const [autoRefresh, setAutoRefresh] = useState(() => {
+    try {
+      return localStorage.getItem(AUTO_REFRESH_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem(AUTO_REFRESH_KEY, autoRefresh ? '1' : '0');
+    } catch {
+      /* storage unavailable — the switch just won't persist */
+    }
+  }, [autoRefresh]);
+  const overview = useQuotaOverview({ autoRefresh });
   const data = overview.data ?? null;
   const error = overview.error ? overview.error.message : null;
   const [q, setQ] = useState('');
@@ -391,11 +392,18 @@ export const QuotaPage: React.FC = () => {
     const rows = (data?.pairs ?? []).filter((r) => r.covered);
     if (rows.length === 0) return null;
     const now = Date.now();
+    // "Low" counts PAIRS whose headline window is under 10%, not raw meters: a
+    // pair whose base/bonus pools are used up (0%) while a reward pool still
+    // holds 8% reads as 8% on the chip, the peek row and the badge, so it must
+    // not inflate this count with two 0% meters. A pair with no percentage
+    // headline is not judged here (the chip falls back to its cash balance).
     let lowWindows = 0;
     let nextReset: number | null = null;
     for (const r of rows) {
-      for (const w of r.quota?.windows ?? []) {
-        if (!w.unlimited && w.remainingPct !== null && w.remainingPct < 10) lowWindows += 1;
+      const windows = r.quota?.windows ?? [];
+      const tightest = headlineWindow(windows);
+      if (tightest && tightest.remainingPct < 10) lowWindows += 1;
+      for (const w of windows) {
         if (w.resetAt !== null && w.resetAt > now && (nextReset === null || w.resetAt < nextReset)) nextReset = w.resetAt;
       }
     }
@@ -415,24 +423,29 @@ export const QuotaPage: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', height: '100%', minHeight: 0 }}>
-      {/* ── Page header: identity + refresh ──────────────────────────────────
-          Title row carries identity only; the subtitle sits on its own line at
-          --text-md (same scale as body/card titles) so the 16px heading does not
-          dangle a 12px footnote on the same baseline (see RouteEntriesPage). */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-          <Wallet size={20} color="var(--accent)" style={{ flexShrink: 0 }} />
-          <span style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--font-bold)', whiteSpace: 'nowrap' }}>{t('quotaPage.pageTitle')}</span>
-          <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
-            <button className="btn btn-sm" onClick={() => void refresh()} disabled={busy} title={t('quotaPage.refreshNow')}>
-              <RefreshCw size={12} style={isRefreshing() ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-            </button>
+      {/* ── Page intro: identity + refresh, same shape as every other console
+          page (UsagePage): h1 + one-line subtitle, actions on the right. ──── */}
+      <section className="page-intro">
+        <div className="page-intro-copy">
+          <div className="page-title-row">
+            <Wallet size={ICON_SIZE['xl']} color="var(--accent)" style={{ flexShrink: 0 }} />
+            <h1>{t('quotaPage.pageTitle')}</h1>
           </div>
+          <p>{t('quotaPage.pageSubtitle')}</p>
         </div>
-        <p style={{ margin: 0, paddingLeft: '30px', fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)' }}>
-          {t('quotaPage.pageSubtitle')}
-        </p>
-      </div>
+        <div className="page-intro-actions">
+          <RefreshControl
+            size="md"
+            autoRefresh={autoRefresh}
+            onAutoRefreshChange={setAutoRefresh}
+            autoLabel={t('quotaPage.autoRefresh')}
+            autoHint={t('quotaPage.autoRefreshHint')}
+            refreshLabel={t('quotaPage.refreshNow')}
+            onRefresh={() => void refresh()}
+            loading={busy || isRefreshing()}
+          />
+        </div>
+      </section>
 
       {data && !data.enabled && (
         <div style={{ padding: '6px 10px', fontSize: 'var(--text-sm)', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-amber) 10%, transparent)', color: 'var(--accent-amber)' }}>
@@ -440,53 +453,61 @@ export const QuotaPage: React.FC = () => {
         </div>
       )}
 
-      {/* ── Summary strip: scan-aid chips over the directory ──────────────── */}
-      {summary && (
-        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <StatChip text={t('quotaPage.sumPairs', { n: summary.pairs })} />
-          <StatChip text={t('quotaPage.sumLow', { n: summary.lowWindows })} tone={summary.lowWindows > 0 ? 'warn' : undefined} />
-          {summary.nextReset !== null && (
-            <StatChip text={t('quotaPage.sumNextReset', { when: fmtDur(summary.nextReset - Date.now()) })} tone="info" />
-          )}
-        </div>
-      )}
-
-      {/* ── Filter toolbar: free-text search (provider / credential label or
-          key-hash; plan/entry do not match) plus the status segment — the
-          default "healthy" view hides sync-failed pairs. ─────────────────── */}
-      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+      {/* ── Filter toolbar: status segment (healthy by default, the failure
+          slice on demand), free-text search, then the aggregate readout on
+          the right as quiet text — the chips it replaced were a third boxed
+          control reading as buttons beside the real filters. ───────────── */}
+      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+        <SegGroup
+          size="md"
+          value={statusFilter}
+          onChange={(v) => setStatusFilter(v as 'ok' | 'failed' | 'all')}
+          options={([
+            ['ok', t('quotaPage.filterOk')],
+            ['failed', t('quotaPage.filterFailed')],
+            ['all', t('quotaPage.filterAll')],
+          ] as const).map(([f, label]) => ({
+            value: f,
+            label,
+            count: statusCounts[f],
+          }))}
+        />
         <div style={{ position: 'relative', width: '300px', maxWidth: '100%' }}>
-          <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
+          <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
           <input
             className="input"
-            style={{ width: '100%', fontSize: 'var(--text-sm)', paddingLeft: '30px' }}
+            style={{ width: '100%', height: 'var(--control-h-md)', boxSizing: 'border-box', fontSize: 'var(--text-sm)', paddingLeft: '30px' }}
             placeholder={t('quotaPage.searchPlaceholder')}
             value={q}
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
-        {/* Status segment (ProvidersPage's button-group pattern): healthy by
-            default, the failure slice on demand, everything last. */}
-        <div style={{ display: 'inline-flex', border: '1px solid var(--card-border)', borderRadius: 8, overflow: 'hidden', flexShrink: 0 }}>
-          {(['ok', 'failed', 'all'] as const).map((f) => (
-            <button
-              key={f}
-              style={{
-                padding: '4px 12px',
-                fontSize: 'var(--text-sm)',
-                border: 'none',
-                cursor: 'pointer',
-                background: statusFilter === f ? 'var(--accent)' : 'transparent',
-                color: statusFilter === f ? 'var(--bg)' : 'var(--text-dim)',
-                fontWeight: statusFilter === f ? 'var(--font-bold)' : 'var(--font-regular)',
-              }}
-              onClick={() => setStatusFilter(f)}
-            >
-              {f === 'ok' ? t('quotaPage.filterOk') : f === 'failed' ? t('quotaPage.filterFailed') : t('quotaPage.filterAll')}
-              <span style={{ marginLeft: '5px', opacity: 0.75, ...MONO }}>{statusCounts[f]}</span>
-            </button>
-          ))}
-        </div>
+        {summary && (
+          <div
+            style={{
+              ...MONO,
+              marginLeft: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '14px',
+              flexWrap: 'wrap',
+              fontSize: 'var(--text-xs)',
+              color: 'var(--text-dim)',
+            }}
+          >
+            <span title={t('quotaPage.sumPairs', { n: summary.pairs })}>
+              {t('quotaPage.sumPairs', { n: summary.pairs })}
+            </span>
+            <span style={{ color: summary.lowWindows > 0 ? 'var(--accent-rose)' : undefined }}>
+              {t('quotaPage.sumLow', { n: summary.lowWindows })}
+            </span>
+            {summary.nextReset !== null && (
+              <span style={{ color: 'var(--accent)' }}>
+                {t('quotaPage.sumNextReset', { when: fmtDur(summary.nextReset - Date.now()) })}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── Connected pairs directory — the single surface ────────────────── */}
@@ -604,14 +625,13 @@ export const QuotaPage: React.FC = () => {
                           whole directory — quota is per (provider × credential),
                           so this is the precise, cheap path. */}
                       <button
-                        className="btn btn-sm"
-                        style={{ padding: '3px 6px' }}
+                        className="btn btn-xs btn-icon"
                         disabled={isRefreshing({ providerId: row.providerId, keyHashPrefix: row.keyHashPrefix })}
                         title={t('quotaPage.refreshPair')}
                         onClick={() => void refresh({ providerId: row.providerId, keyHashPrefix: row.keyHashPrefix })}
                       >
                         <RefreshCw
-                          size={13}
+                          size={ICON_SIZE['sm']}
                           style={
                             isRefreshing({ providerId: row.providerId, keyHashPrefix: row.keyHashPrefix })
                               ? { animation: 'ocr-spin 0.8s linear infinite' }
@@ -620,8 +640,7 @@ export const QuotaPage: React.FC = () => {
                         />
                       </button>
                       <button
-                        className="btn btn-sm"
-                        style={{ padding: '3px 6px' }}
+                        className="btn btn-xs btn-icon"
                         title={t('quotaPage.lastProbeBtn')}
                         onClick={async () => {
                           const title = `${row.providerId} · ${pairName(row)}`;
@@ -633,7 +652,7 @@ export const QuotaPage: React.FC = () => {
                           }
                         }}
                       >
-                        <FileJson size={13} />
+                        <FileJson size={ICON_SIZE['sm']} />
                       </button>
                     </div>
                   </div>}
@@ -655,8 +674,7 @@ export const QuotaPage: React.FC = () => {
           headerActions={
             lastProbe.http ? (
               <button
-                className="btn btn-sm"
-                style={{ display: 'flex', alignItems: 'center', gap: 5, height: 24, padding: '0 8px' }}
+                className="btn btn-xs"
                 title={t('quotaPage.lastProbeCopy')}
                 onClick={async () => {
                   const ok = await copyToClipboard(prettyBody(lastProbe.http!.body));
@@ -664,7 +682,7 @@ export const QuotaPage: React.FC = () => {
                   else toast.error(t('quotaPage.lastProbeCopyFailed'));
                 }}
               >
-                <Copy size={11} />
+                <Copy size={ICON_SIZE['xs']} />
                 {t('quotaPage.lastProbeCopy')}
               </button>
             ) : undefined

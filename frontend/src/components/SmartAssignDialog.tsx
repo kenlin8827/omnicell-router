@@ -7,6 +7,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** One slot/role the decider must fill — built by the caller from the page's
  *  CURRENT draft state (unsaved edits included; the drafts are the truth).
@@ -164,7 +165,7 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
     <Dialog
       title={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-          <Sparkles size={16} color="var(--accent)" />
+          <Sparkles size={ICON_SIZE['md']} color="var(--accent)" />
           {t('clients.smartTitle')}
         </span>
       }
@@ -178,7 +179,7 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
             <span>{t('common.cancel')}</span>
           </button>
           <button className="btn btn-primary btn-sm" onClick={confirm} disabled={busy || !decider}>
-            {busy ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Sparkles size={12} />}
+            {busy ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Sparkles size={ICON_SIZE['xs']} />}
             <span>{t('clients.smartConfirm')}</span>
           </button>
         </>
@@ -200,8 +201,8 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
               gap: 10,
             }}
           >
-            <Loader2 size={24} style={{ animation: 'ocr-spin 0.8s linear infinite', color: 'var(--accent)' }} />
-            <div style={{ fontSize: 'var(--text-md)', color: 'var(--text-main)', fontWeight: 'var(--font-semibold)' }}>{t('clients.smartBusy')}</div>
+            <Loader2 size={ICON_SIZE['2xl']} style={{ animation: 'ocr-spin 0.8s linear infinite', color: 'var(--accent)' }} />
+            <div style={{ fontSize: 'var(--text-md)', color: 'var(--text-main)', fontWeight: 'var(--font-semibold)'}}>{t('clients.smartBusy')}</div>
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)' }}>{t('clients.smartBusyHint')}</div>
           </div>
         )}
@@ -232,8 +233,8 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
                 <button
                   key={f}
                   type="button"
-                  className="btn btn-sm"
-                  style={{ fontSize: 'var(--text-xs)', padding: '2px 8px', ...(filter === f ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' } : {}) }}
+                  className="btn btn-xs"
+                  style={{ ...(filter === f ? { background: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' } : {}) }}
                   onClick={() => setFilter(f)}
                   disabled={busy}
                 >

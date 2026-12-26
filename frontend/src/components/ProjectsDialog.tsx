@@ -12,6 +12,7 @@ import { api, type ProjectItem } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from './ToastProvider';
 import { useConfirm } from './ConfirmProvider';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface ProjectsDialogProps {
   open: boolean;
@@ -148,9 +149,8 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
                 setIsAdding(true);
                 setFormError(null);
               }}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
-              <Plus size={13} aria-hidden />
+              <Plus size={ICON_SIZE['sm']} aria-hidden />
               <span>{t('projects.add')}</span>
             </button>
           )}
@@ -170,8 +170,8 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
               gap: '12px',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)' }}>
-              <FolderPlus size={14} color="var(--accent)" />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>
+              <FolderPlus size={ICON_SIZE['sm']} color="var(--accent)" />
               <span>{t('projects.add')}</span>
             </div>
 
@@ -188,7 +188,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
                   fontSize: 'var(--text-sm)',
                 }}
               >
-                <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                <AlertCircle size={ICON_SIZE['sm']} style={{ flexShrink: 0 }} />
                 <span>{formError}</span>
               </div>
             )}
@@ -289,7 +289,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
                     <FolderGit2
-                      size={18}
+                      size={ICON_SIZE['lg']}
                       color={isActive ? 'var(--accent)' : 'var(--text-dim)'}
                       style={{ flexShrink: 0 }}
                     />
@@ -311,7 +311,7 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
                               gap: 3,
                             }}
                           >
-                            <CheckCircle2 size={10} />
+                            <CheckCircle2 size={ICON_SIZE['2xs']} />
                             {t('projects.active')}
                           </span>
                         )}
@@ -335,21 +335,20 @@ export const ProjectsDialog: React.FC<ProjectsDialogProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                     {!isActive && (
                       <button
-                        className="btn btn-sm"
+                        className="btn btn-xs"
                         onClick={() => void handleSetActive(p.id)}
-                        style={{ fontSize: 'var(--text-xs)', padding: '3px 8px' }}
                         title={t('projects.setActive')}
                       >
                         {t('projects.setActive')}
                       </button>
                     )}
                     <button
-                      className="btn btn-sm btn-ghost"
+                      className="btn btn-ghost btn-xs btn-icon"
                       onClick={() => void handleDelete(p)}
                       title={t('projects.delete')}
-                      style={{ padding: '4px', color: 'var(--text-dim)' }}
+                      style={{ color: 'var(--text-dim)' }}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={ICON_SIZE['sm']} />
                     </button>
                   </div>
                 </div>

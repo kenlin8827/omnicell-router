@@ -36,6 +36,7 @@ import {
   repoOwner,
 } from './shared';
 import type { MarketCore } from './useMarketCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 
@@ -249,7 +250,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               onClick={() => { void loadCatalog(catalogEngine.id, true); }}
               disabled={catalogLoading}
             >
-              <RefreshCw size={12} />
+              <RefreshCw size={ICON_SIZE['xs']} />
               <span>{t('localModels.retry')}</span>
             </button>
           )}
@@ -501,7 +502,7 @@ export const CatalogTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                                 onClick={() => openAttachmentPicker(singleRepo, family, attachments, null)}
                                 title={t('localModels.companionsStandaloneHint')}
                               >
-                                <Paperclip size={13} />
+                                <Paperclip size={ICON_SIZE['sm']} />
                                 <span>{t('localModels.companionsButton', { n: attachments.length })}</span>
                               </button>
                             )}

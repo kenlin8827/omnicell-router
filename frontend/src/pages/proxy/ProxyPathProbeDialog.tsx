@@ -13,6 +13,7 @@ import {
 } from '../../lib/api';
 import { FONT_MONO } from '../../lib/fonts';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../lib/defaults';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -36,8 +37,8 @@ const TIMELINE_SPINE: React.CSSProperties = {
 
 const STEP_TITLE: React.CSSProperties = {
   fontSize: 'var(--text-sm)',
-  fontWeight: 'var(--font-bold)',
-  lineHeight: '18px',
+  fontWeight: 'var(--font-semibold)',
+  lineHeight: 'var(--leading-18)',
   color: 'var(--text-dim)',
 };
 
@@ -88,7 +89,7 @@ const TimelineStep: React.FC<{ title: string; icon: LucideIcon; tone?: StepTone;
         justifyContent: 'center',
       }}
     >
-      <NodeIcon size={11} />
+      <NodeIcon size={ICON_SIZE['xs']} />
     </span>
     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
       <div style={STEP_TITLE}>{title}</div>
@@ -375,10 +376,10 @@ export const ProxyPathProbeDialog: React.FC<{ onClose: () => void }> = ({ onClos
         <button
           type="submit"
           className="btn btn-primary"
-          style={{ height: CONTROL_HEIGHT, flexShrink: 0, paddingTop: 0, paddingBottom: 0 }}
+          style={{ flexShrink: 0 }}
           disabled={busy}
         >
-          {busy ? <Loader2 size={13} style={SPIN} /> : <Search size={13} />}
+          {busy ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Search size={ICON_SIZE['sm']} />}
           <span>{busy ? t('proxyLog.gpProbeRunning') : t('proxyLog.gpProbeRun')}</span>
         </button>
       </form>
@@ -390,7 +391,7 @@ export const ProxyPathProbeDialog: React.FC<{ onClose: () => void }> = ({ onClos
       {result && (
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-            <Route size={13} aria-hidden />
+            <Route size={ICON_SIZE['sm']} aria-hidden />
             <span style={{ fontFamily: FONT_MONO, wordBreak: 'break-all' }}>{result.url}</span>
           </div>
           <div style={TIMELINE}>

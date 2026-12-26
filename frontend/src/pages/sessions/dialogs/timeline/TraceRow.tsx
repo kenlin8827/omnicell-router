@@ -8,6 +8,7 @@ import { EgressIcon } from '../../../../components/EgressIcon';
 import { NO_VALUE, STALL_RATIO_WARN } from '../../constants';
 import { compressionTraceTip, droppedToolsTraceTip, fmtStallRatio, nativeChainTraceTip } from '../../domain';
 import { EffortCell, MODEL_LINE_STYLE, PromptCell, ProtocolMap, StreamMap } from '../../components/cells';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /** Shared compact style for centered cells in the request-detail table. */
 const DETAIL_TD_CENTER: React.CSSProperties = {
@@ -71,7 +72,7 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
               t('sessions.structuralSkipTip'),
               ...(tr.execution.structuralSkips ?? []).map((skip) => `${skip.model} · ${skip.wire} · ${skip.message}`),
             ].join('\n')}
-            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
+            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: 'var(--text-2xs)' }}
           >
             ⊘{tr.execution.structuralSkips?.length}
           </span>
@@ -83,7 +84,7 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
                 ? `${tr.request.degradedMediaKinds.join(', ')} (${tr.request.degradedMediaParts})`
                 : `${tr.request?.degradedMediaParts}`
             }
-            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
+            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: 'var(--text-2xs)' }}
           >
             ▽{tr.request?.degradedMediaParts}
           </span>
@@ -92,9 +93,9 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
           <span
             title={droppedToolsTraceTip(droppedCount, droppedTools, t)}
             aria-label={t('sessions.droppedTools')}
-            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: '0.85em' }}
+            style={{ marginLeft: 6, color: 'var(--accent-amber)', cursor: 'help', fontSize: 'var(--text-2xs)' }}
           >
-            <Wrench size={10} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />−{droppedCount}
+            <Wrench size={ICON_SIZE['2xs']} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />−{droppedCount}
           </span>
         )}
         {nativeChain && (
@@ -110,10 +111,10 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
                   ? 'var(--accent-amber)'
                   : 'var(--text-dim)',
               cursor: 'help',
-              fontSize: '0.85em',
+              fontSize: 'var(--text-2xs)',
             }}
           >
-            <Waypoints size={10} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />
+            <Waypoints size={ICON_SIZE['2xs']} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />
             {nativeChain.restoredItems ?? 0}
           </span>
         )}
@@ -125,10 +126,10 @@ export const TraceRow: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
               marginLeft: 6,
               color: compression.headroomSkippedReason ? 'var(--accent-amber)' : 'var(--text-dim)',
               cursor: 'help',
-              fontSize: '0.85em',
+              fontSize: 'var(--text-2xs)',
             }}
           >
-            <Minimize2 size={10} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />
+            <Minimize2 size={ICON_SIZE['2xs']} aria-hidden style={{ verticalAlign: 'middle', marginRight: 2 }} />
             {compressionStages}
           </span>
         )}

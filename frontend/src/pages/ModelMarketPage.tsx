@@ -47,6 +47,7 @@ import { useMarketCore } from './model-market/useMarketCore';
 import { CatalogTab } from './model-market/CatalogTab';
 import { RecommendedTab } from './model-market/RecommendedTab';
 import { SearchTab } from './model-market/SearchTab';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Repo id guard for the `?repo=` deep link, mirroring the backend's: the id is
  *  only ever rendered as a card and sent to the tree read, never spliced into a
@@ -299,7 +300,7 @@ export const ModelMarketPage: React.FC = () => {
       id: 'recommended',
       label: t('localModels.tabRecommended'),
       segment: TAB_SEGMENT.recommended,
-      icon: <Sparkles size={15} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--accent-amber)' }} />,
+      icon: <Sparkles size={ICON_SIZE['sm']} aria-hidden="true" style={{ flexShrink: 0, color: 'var(--accent-amber)' }} />,
     },
     {
       id: 'search',
@@ -336,11 +337,11 @@ export const ModelMarketPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setStripOpen((v) => !v)}
-          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', fontWeight: 600, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-main)', alignSelf: 'flex-start' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-main)', alignSelf: 'flex-start' }}
           aria-expanded={stripOpen}
         >
-          {stripOpen ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
-          <HardDriveDownload size={13} style={{ color: 'var(--text-dim)' }} />
+          {stripOpen ? <ChevronDown size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)' }} />}
+          <HardDriveDownload size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)' }} />
           <span>{t('downloads.title')}</span>
           <span className="badge" style={{ fontSize: 'var(--text-2xs)', background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
             {rows.filter(([, entry]) => entry.phase === 'active' || entry.phase === 'paused').length}
@@ -360,7 +361,7 @@ export const ModelMarketPage: React.FC = () => {
           return (
             <div key={transferId} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', fontWeight: 500 }} title={transferId}>
+                <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)'}} title={transferId}>
                   {name}
                 </span>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: paused ? 'var(--accent-amber)' : 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
@@ -429,7 +430,7 @@ export const ModelMarketPage: React.FC = () => {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.marketTitle')}</span>
+            <span style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)'}}>{t('localModels.marketTitle')}</span>
             {mirrorKnown ? (
               <Combobox
                 variant="ghost"
@@ -441,7 +442,7 @@ export const ModelMarketPage: React.FC = () => {
                 style={{ width: 'auto', minWidth: 150 }}
               />
             ) : (
-              <Loader2 size={13} style={SPIN} aria-label={t('localModels.mirrorLabel')} />
+              <Loader2 size={ICON_SIZE['sm']} style={SPIN} aria-label={t('localModels.mirrorLabel')} />
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -462,11 +463,11 @@ export const ModelMarketPage: React.FC = () => {
                 ]}
               />
             ) : (
-              <Loader2 size={13} style={SPIN} aria-label={t('common.refresh')} />
+              <Loader2 size={ICON_SIZE['sm']} style={SPIN} aria-label={t('common.refresh')} />
             )}
             {detect && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                <Sparkles size={12} style={{ color: 'var(--accent-amber)' }} />
+                <Sparkles size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber)' }} />
                 {detect.report.gpus.length > 0 ? detect.report.gpus[0] : t('localModels.noGpu')}
                 {detect.report.vramMb ? ` · VRAM ${detect.report.vramMb >= 1024 ? `${(detect.report.vramMb / 1024).toFixed(1)} GiB` : `${detect.report.vramMb} MB`}` : ''}
               </span>
@@ -482,21 +483,21 @@ export const ModelMarketPage: React.FC = () => {
 
         {egressKnown && egressAtRead && egressAtRead !== egress && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-            <RotateCw size={12} />
+            <RotateCw size={ICON_SIZE['xs']} />
             <span>{t('localModels.egressStaleList', { egress: t(egressAtRead === 'direct' ? 'localModels.egressDirect' : 'localModels.egressProxy') })}</span>
           </div>
         )}
 
         {mirrorKnown && mirrorAtRead && mirrorAtRead !== mirrorEndpoint && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-            <RotateCw size={12} />
+            <RotateCw size={ICON_SIZE['xs']} />
             <span>{t('localModels.mirrorStaleList', { mirror: hostOf(mirrorAtRead) })}</span>
           </div>
         )}
 
         {egress === 'proxy' && !proxyConfigured && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-            <AlertTriangle size={12} />
+            <AlertTriangle size={ICON_SIZE['xs']} />
             <span>{t('localModels.egressNoEndpoint')}</span>
           </div>
         )}
@@ -564,7 +565,7 @@ export const ModelMarketPage: React.FC = () => {
             title={t('common.refresh')}
             aria-label={t('common.refresh')}
           >
-            <RefreshCw size={13} style={refreshing ? SPIN : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} style={refreshing ? SPIN : undefined} />
           </button>
         </div>
 

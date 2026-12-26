@@ -35,7 +35,7 @@ import { ProvidersPage } from './ProvidersPage';
 import { I18nProvider } from '../i18n/I18nContext';
 import { ToastProvider } from '../components/ToastProvider';
 import { ConfirmProvider } from '../components/ConfirmProvider';
-import type { OpenCodeProviderView } from '../lib/api';
+import type { CredentialHealth, OpenCodeProviderView } from '../lib/api';
 
 const provider = (id: string, connected: boolean): OpenCodeProviderView => ({
   id,
@@ -475,4 +475,126 @@ describe('def edit dialog protocol detection', () => {
     await editDialog().findByText(/No credential is bound/);
     expect(screen.queryByText(/Inconclusive/)).toBeNull();
   }, 20000);
+});
+
+// The credential badge speaks the same vocabulary as the quota page and the peek
+// panel: a usable pool leads over an exhausted one (8%, not 0%), and the tooltip
+// uses the translated window labels plus the localized balance unit.
+describe('credential quota badge', () => {
+  // jsdom ships no ResizeObserver; ScrollTable (the credentials dialog) measures columns.
+  if (!('ResizeObserver' in globalThis)) {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+  }
+
+  // The 1:1 wire shape of `getCredentialStore`: the envelope carries `store`
+  // (CredentialStoreStatus) and inside it `credentials` is the per-provider
+  // list, each entry holding the joined `CredentialHealth` rows.
+  const quotaStore = (quota: NonNullable<CredentialHealth['quota']>) => ({
+    status: 'ok',
+    store: {
+      kind: 'ocr',
+      capabilities: { multiCredential: true, activate: true, reorder: true, weight: true },
+      degradedCode: null,
+      evidence: { cli: null, file: null, used: 'db-present', lastKnownGood: null },
+      excluded: [],
+      credentials: [
+        {
+          providerId: 'workbuddy',
+          total: 1,
+          routable: 1,
+          activeCredentialId: 'c1',
+          credentials: [
+            {
+              id: 'c1',
+              providerId: 'workbuddy',
+              label: 'main',
+              type: 'api',
+              active: true,
+              routable: true,
+              suspect: false,
+              disabled: false,
+              openPairs: 0,
+              quota,
+            },
+          ],
+        },
+      ],
+      probeResult: null,
+      credentialFile: '',
+      boundAt: 0,
+    },
+    reconcile: null,
+  });
+
+  // The real workbuddy-cn shape: base and bonus allowances are spent to 0%
+  // while the reward pool still holds 505.05 of 5968 (~8.46% → 8%), and
+  // TotalCredits (the cash-balance row) mirrors that same 505.05. The badge
+  // must show the usable pool (8%), never the exhausted base pool (0%).
+  const workbuddyPairQuota: NonNullable<CredentialHealth['quota']> = {
+    badge: 'probed',
+    windows: [
+      { name: '套餐基础积分', nameCode: 'planBase', used: 4000, total: 4000, remainingPct: 0, resetAt: null, unlimited: false },
+      { name: '套餐赠送积分', nameCode: 'planBonus', used: 5000, total: 5000, remainingPct: 0, resetAt: null, unlimited: false },
+      { name: '平台奖励积分', nameCode: 'benefitCredits', used: 5462.95, total: 5968, remainingPct: (505.05 / 5968) * 100, resetAt: null, unlimited: false },
+      { name: '余额（credits）', nameCode: 'balance', nameArg: 'credits', used: 0, total: 505.05, remainingPct: 100, resetAt: null, unlimited: false },
+    ],
+  };
+
+  // The page's default test locale is en-US; the translated label vocabulary
+  // (余额（积分）, 平台奖励积分, …) is covered by quota-window-label.test.ts.
+  it('shows the usable pool on the badge and leads the tooltip with it', { timeout: 15000 }, async () => {
+    listProviders.mockResolvedValue({ status: 'ok', configPath: '', providers: [provider('workbuddy', true)] });
+    getCredentialStore.mockResolvedValue(quotaStore(workbuddyPairQuota));
+    renderPage();
+
+    // The quota badge rides the credential rows of the Manage credentials dialog.
+    const manage = await waitFor(
+      () => {
+        const btn = document.querySelector('button[title="Manage credentials"]') as HTMLButtonElement | null;
+        if (!btn) throw new Error('manage credentials button not rendered');
+        return btn;
+      },
+      { timeout: 5000 }
+    );
+    await waitFor(() => expect(manage.disabled).toBe(false));
+    fireEvent.click(manage);
+
+    // Target the badge by its own gauge text — the tooltip of every quota
+    // badge on the page mentions "Platform rewards", so the tooltip alone is
+    // not a unique handle; the rendered gauge number is.
+    const badge = await waitFor(() => {
+      // The dialog inside the overlay is portaled, so the badge can sit outside
+      // the overlay's subtree in the DOM; match by the gauge's own text (8%,
+      // never "18%") and require the full tooltip shape.
+      const el = [...document.querySelectorAll('[title*="Platform rewards"]')].find(
+        (n) => n.textContent?.trim() === '8%' && (n.getAttribute('title') ?? '').includes('Balance (credits)')
+      ) as HTMLElement | undefined;
+      if (!el) {
+        const seen = [...document.querySelectorAll('[title*="Platform rewards"]')].map(
+          (n) => [n.tagName, n.getAttribute('data-ocr-dialog') !== null, n.textContent, n.getAttribute('title')]
+        );
+        throw new Error('quota badge not rendered: ' + JSON.stringify(seen));
+      }
+      return el;
+    });
+    const tip = badge.getAttribute('title') ?? '';
+    const lines = tip.split('\n');
+    // No plan / verified / entry lines are set here: the headline pool leads,
+    // then the rest in class order (credit pools first, balance last). The
+    // headline appears ONCE — the earlier identity filter (`w !== tightest`)
+    // never matched (headlineWindow returns a copy) and printed it twice.
+    expect(lines).toEqual([
+      'Platform rewards: 8% · 505 left of 5968',
+      'Plan base: 0% · 0 left of 4000',
+      'Plan bonus: 0% · 0 left of 5000',
+      'Balance (credits): 505 credits left',
+    ]);
+  });
 });

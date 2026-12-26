@@ -18,6 +18,7 @@ import { Switch } from './Switch';
 import { fmtLatency } from '../lib/format';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 /** Backdrop blur is opt-in per dialog (default: dim only, no blur). */
 const overlayStyle = (blur: boolean): React.CSSProperties => ({
   position: 'fixed',
@@ -718,14 +719,14 @@ export const ProviderModelsDialog: React.FC<{
       <div className="card" onClick={(e) => e.stopPropagation()} style={dialogStyle}>
         {/* ---- Header ---- */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{t('op.pmTitle')}</span>
+          <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('op.pmTitle')}</span>
           <span style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO, color: 'var(--accent)' }}>{providerName || providerId}</span>
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
             {filterText
               ? `${filteredRows.length} / ${rows.length}`
               : t('op.modelsCount', { n: rows.length })}
           </span>
-          {loading && rows.length > 0 && <Loader2 size={12} style={{ ...spin, color: 'var(--text-dim)' }} />}
+          {loading && rows.length > 0 && <Loader2 size={ICON_SIZE['xs']} style={{ ...spin, color: 'var(--text-dim)' }} />}
           {(credentialOptions.length > 0 || protocolOptions.length > 1) && (
             <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
               {protocolOptions.length > 1 && (
@@ -756,12 +757,7 @@ export const ProviderModelsDialog: React.FC<{
           )}
           <button
             className="btn btn-sm"
-            style={{
-              ...headerControlStyle,
-              gap: 4,
-              padding: '0 8px',
-              marginLeft: credentialOptions.length > 0 || protocolOptions.length > 1 ? undefined : 'auto',
-            }}
+            style={{ ...headerControlStyle, gap: 4, marginLeft: credentialOptions.length > 0 || protocolOptions.length > 1 ? undefined : 'auto' }}
             disabled={testAll.running || testingIds.size > 0 || rows.length === 0}
             title={
               protocolId
@@ -772,11 +768,11 @@ export const ProviderModelsDialog: React.FC<{
             }
             onClick={handleTestAll}
           >
-            {testAll.running ? <Loader2 size={11} style={spin} /> : <Zap size={11} />}
+            {testAll.running ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Zap size={ICON_SIZE['xs']} />}
             <span>{testAll.running ? t('op.testAllRunning', { done: testAll.done, n: testAll.total }) : t('op.testAllBtn')}</span>
           </button>
-          <button className="btn btn-sm" style={{ ...headerControlStyle, padding: '0 6px' }} onClick={onClose}>
-            <X size={13} />
+          <button className="btn btn-sm" style={{ ...headerControlStyle }} onClick={onClose}>
+            <X size={ICON_SIZE['sm']} />
           </button>
         </div>
 
@@ -785,7 +781,7 @@ export const ProviderModelsDialog: React.FC<{
           {rows.length > 0 && (
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center', flex: 1 }}>
               <Search
-                size={11}
+                size={ICON_SIZE['xs']}
                 style={{ position: 'absolute', left: 8, color: 'var(--text-dim)', pointerEvents: 'none' }}
               />
               <input
@@ -816,18 +812,18 @@ export const ProviderModelsDialog: React.FC<{
                     borderRadius: 4,
                   }}
                 >
-                  <X size={11} />
+                  <X size={ICON_SIZE['xs']} />
                 </button>
               )}
             </div>
           )}
           <button
             className="btn btn-sm btn-primary"
-            style={{ marginLeft: rows.length > 0 ? undefined : 'auto', display: 'flex', alignItems: 'center', gap: 4 }}
+            style={{ marginLeft: rows.length > 0 ? undefined : 'auto' }}
             disabled={busy}
             onClick={openAdd}
           >
-            <Plus size={11} />
+            <Plus size={ICON_SIZE['xs']} />
             <span>{t('op.pmAddModel')}</span>
           </button>
         </div>
@@ -883,10 +879,10 @@ export const ProviderModelsDialog: React.FC<{
                   {d.name && d.name !== row.id && d.name !== row.id.split('/').pop() && <span style={{ color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.name}</span>}
                   {defThinking(d) && <span style={badge('var(--hue-violet)', 'var(--hue-violet-soft)')} title={t('models.badgeReasoning')}>{effort ? `R·${effort}` : 'R'}</span>}
                   {defTools(d) && <span style={badge('var(--accent)', 'var(--accent-bg)')} title={t('models.badgeToolCall')}>T</span>}
-                  {defVision(d) && <span style={badge('var(--hue-emerald)', 'var(--hue-emerald-soft)')} title={t('models.badgeVision')}><Eye size={9} /></span>}
-                  {defAudio(d) && <span style={badge('var(--hue-pink)', 'var(--hue-pink-soft)')} title={t('models.badgeAudio')}><AudioLines size={9} /></span>}
-                  {defVideo(d) && <span style={badge('var(--hue-blue)', 'var(--hue-blue-soft)')} title={t('models.badgeVideo')}><Video size={9} /></span>}
-                  {d.temperature === true && <span style={badge('var(--hue-orange)', 'var(--hue-orange-soft)')} title={t('models.badgeTemperature')}><Thermometer size={9} /></span>}
+                  {defVision(d) && <span style={badge('var(--hue-emerald)', 'var(--hue-emerald-soft)')} title={t('models.badgeVision')}><Eye size={ICON_SIZE['2xs']} /></span>}
+                  {defAudio(d) && <span style={badge('var(--hue-pink)', 'var(--hue-pink-soft)')} title={t('models.badgeAudio')}><AudioLines size={ICON_SIZE['2xs']} /></span>}
+                  {defVideo(d) && <span style={badge('var(--hue-blue)', 'var(--hue-blue-soft)')} title={t('models.badgeVideo')}><Video size={ICON_SIZE['2xs']} /></span>}
+                  {d.temperature === true && <span style={badge('var(--hue-orange)', 'var(--hue-orange-soft)')} title={t('models.badgeTemperature')}><Thermometer size={ICON_SIZE['2xs']} /></span>}
                   {Array.isArray(d.variants) && d.variants.length > 0 && (
                     <span style={badge('#e879f9', 'rgba(232,121,249,0.12)')} title={t('op.pmVariants')}>#{d.variants.length}</span>
                   )}
@@ -941,7 +937,7 @@ export const ProviderModelsDialog: React.FC<{
                       disabled={busy || idx === 0}
                       onClick={() => moveRow(row.id, -1)}
                     >
-                      <ArrowUp size={11} />
+                      <ArrowUp size={ICON_SIZE['xs']} />
                     </button>
                     <button
                       className="btn btn-sm btn-icon"
@@ -949,7 +945,7 @@ export const ProviderModelsDialog: React.FC<{
                       disabled={busy || idx === filteredRows.length - 1}
                       onClick={() => moveRow(row.id, 1)}
                     >
-                      <ArrowDown size={11} />
+                      <ArrowDown size={ICON_SIZE['xs']} />
                     </button>
                     <button
                       className="btn btn-sm btn-icon"
@@ -965,7 +961,7 @@ export const ProviderModelsDialog: React.FC<{
                         })
                       }
                     >
-                      {testingIds.has(row.id) ? <Loader2 size={11} style={spin} /> : <Zap size={11} />}
+                      {testingIds.has(row.id) ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Zap size={ICON_SIZE['xs']} />}
                     </button>
                     <button
                       className="btn btn-sm btn-icon"
@@ -974,13 +970,13 @@ export const ProviderModelsDialog: React.FC<{
                       onClick={() => handleToggleHidden(row.id, d.disabled !== true)}
                       disabled={busy || testingIds.size > 0 || testAll.running}
                     >
-                      {d.disabled === true ? <EyeOff size={11} /> : <Eye size={11} />}
+                      {d.disabled === true ? <EyeOff size={ICON_SIZE['xs']} /> : <Eye size={ICON_SIZE['xs']} />}
                     </button>
                     <button className="btn btn-sm btn-icon" title={t('op.pmEdit')} onClick={() => openEdit(row)} disabled={busy}>
-                      <Pencil size={11} />
+                      <Pencil size={ICON_SIZE['xs']} />
                     </button>
                     <button className="btn btn-sm btn-icon" style={{ color: 'var(--accent-rose)' }} onClick={() => handleDelete(row.id)} disabled={busy || testingIds.size > 0 || testAll.running}>
-                      <Trash2 size={11} />
+                      <Trash2 size={ICON_SIZE['xs']} />
                     </button>
                   </div>
                 </div>
@@ -1005,12 +1001,12 @@ export const ProviderModelsDialog: React.FC<{
               onClick={() => void handleDeleteFailed()}
               title={t('op.pmDeleteFailedConfirm', { n: failedIds.length })}
             >
-              {pending === 'delete-failed' ? <Loader2 size={11} style={spin} /> : <Trash2 size={11} />}
+              {pending === 'delete-failed' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Trash2 size={ICON_SIZE['xs']} />}
               <span>{t('op.pmDeleteFailed')}</span>
               {failedIds.length > 0 && <span style={{ opacity: 0.7 }}>&nbsp;{failedIds.length}</span>}
             </button>
             <button className="btn btn-sm" style={{ color: 'var(--accent-rose)' }} disabled={busy || rows.length === 0} onClick={handleClear} title={pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}>
-              {pending === 'clear' ? <Loader2 size={11} style={spin} /> : <Eraser size={11} />}
+              {pending === 'clear' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Eraser size={ICON_SIZE['xs']} />}
               <span>{pattern.trim() ? t('op.pmClearPattern') : t('op.pmClearAll')}</span>
             </button>
           </div>
@@ -1024,13 +1020,13 @@ export const ProviderModelsDialog: React.FC<{
               onChange={(e) => setPattern(e.target.value)}
             />
             <button
-              className="btn btn-primary"
-              style={{ flexShrink: 0, minWidth: 96, justifyContent: 'center', fontSize: 'var(--text-sm)' }}
+              className="btn btn-primary btn-sm"
+              style={{ flexShrink: 0, minWidth: 96, justifyContent: 'center' }}
               disabled={busy}
               onClick={() => void openPull()}
               title={t('op.pmPullModels')}
             >
-              {pending === 'preview' || pending === 'pull' ? <Loader2 size={11} style={spin} /> : <Download size={11} />}
+              {pending === 'preview' || pending === 'pull' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Download size={ICON_SIZE['xs']} />}
               <span>{t('op.pmPullModels')}</span>
             </button>
           </div>
@@ -1063,9 +1059,9 @@ export const ProviderModelsDialog: React.FC<{
             const d = hover.row.def || {};
             return (
               <>
-                <div style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', wordBreak: 'break-all', marginBottom: 2 }}>
+                <div style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', wordBreak: 'break-all', marginBottom: 2 }}>
                   {hover.row.id}
-                  {d.disabled === true && <span style={{ color: 'var(--text-dim)', fontWeight: 'var(--font-regular)' }}> ({t('models.hiddenBadge')})</span>}
+                  {d.disabled === true && <span style={{ color: 'var(--text-dim)', fontWeight: 'var(--font-regular)'}}> ({t('models.hiddenBadge')})</span>}
                 </div>
                 {d.name && d.name !== hover.row.id && d.name !== hover.row.id.split('/').pop() && <div style={{ color: 'var(--text-dim)', marginBottom: 4 }}>{d.name}</div>}
                 {d.modelID && (
@@ -1120,16 +1116,16 @@ export const ProviderModelsDialog: React.FC<{
         <div {...pullBackdrop} style={formOverlayStyle(blur)}>
           <div className="card" onClick={(e) => e.stopPropagation()} style={{ ...formDialogStyle, maxWidth: 620 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Download size={13} />
-              <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{t('op.pmPullSection')}</span>
+              <Download size={ICON_SIZE['sm']} />
+              <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('op.pmPullSection')}</span>
               <span style={{ fontSize: 'var(--text-sm)', fontFamily: FONT_MONO, color: 'var(--accent)' }}>{providerName || providerId}</span>
               <button
-                className="btn btn-sm"
-                style={{ marginLeft: 'auto', padding: '3px 6px' }}
+                className="btn btn-xs btn-icon"
+                style={{ marginLeft: 'auto' }}
                 disabled={pending === 'pull'}
                 onClick={() => setPullOpen(false)}
               >
-                <X size={12} />
+                <X size={ICON_SIZE['xs']} />
               </button>
             </div>
             {preview && (
@@ -1171,7 +1167,7 @@ export const ProviderModelsDialog: React.FC<{
                 {t('common.cancel')}
               </button>
               <button className="btn btn-primary" disabled={busy || selected.size === 0} onClick={handlePullSelected}>
-                {pending === 'pull' ? <Loader2 size={12} style={spin} /> : <Download size={12} />}
+                {pending === 'pull' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Download size={ICON_SIZE['xs']} />}
                 <span>{t('op.pmPullSelected', { n: selected.size })}</span>
               </button>
             </div>
@@ -1184,22 +1180,21 @@ export const ProviderModelsDialog: React.FC<{
         <div {...formBackdrop} style={formOverlayStyle(blur)}>
           <div className="card" onClick={(e) => e.stopPropagation()} style={formDialogStyle}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>
+              <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>
                 {form.mode === 'add' ? t('op.pmAddTitle') : t('op.pmEditTitle')}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <button
-                  className="btn btn-sm"
+                  className="btn btn-xs"
                   title={t('op.pmAutofillTip')}
                   disabled={filling}
                   onClick={handleAutofill}
-                  style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 8px' }}
                 >
-                  {filling ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Wand2 size={12} />}
+                  {filling ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Wand2 size={ICON_SIZE['xs']} />}
                   <span style={{ fontSize: 'var(--text-xs)' }}>{t('op.pmAutofill')}</span>
                 </button>
-                <button className="btn btn-sm" style={{ padding: '3px 6px' }} onClick={() => setForm(null)}>
-                  <X size={12} />
+                <button className="btn btn-xs btn-icon" onClick={() => setForm(null)}>
+                  <X size={ICON_SIZE['xs']} />
                 </button>
               </div>
             </div>
@@ -1324,8 +1319,8 @@ export const ProviderModelsDialog: React.FC<{
                         setForm({ ...form, data: { ...form.data, variants } });
                       }}
                     />
-                    <button className="btn btn-sm" style={{ padding: '3px 6px' }} onClick={() => setForm({ ...form, data: { ...form.data, variants: form.data.variants.filter((_, j) => j !== i) } })}>
-                      <X size={11} />
+                    <button className="btn btn-xs btn-icon" onClick={() => setForm({ ...form, data: { ...form.data, variants: form.data.variants.filter((_, j) => j !== i) } })}>
+                      <X size={ICON_SIZE['xs']} />
                     </button>
                   </div>
                 ))}
@@ -1334,7 +1329,7 @@ export const ProviderModelsDialog: React.FC<{
                   style={{ alignSelf: 'flex-start' }}
                   onClick={() => setForm({ ...form, data: { ...form.data, variants: [...form.data.variants, { id: '', effort: '' }] } })}
                 >
-                  <Plus size={11} />
+                  <Plus size={ICON_SIZE['xs']} />
                   <span>{t('op.pmAdd')}</span>
                 </button>
               </div>
@@ -1384,7 +1379,7 @@ export const ProviderModelsDialog: React.FC<{
                 {t('op.pmCancel')}
               </button>
               <button className="btn btn-primary" disabled={busy || (form.mode === 'add' && !form.data.id.trim())} onClick={handleFormSave}>
-                {pending === 'save' ? <Loader2 size={12} style={spin} /> : <Check size={12} />}
+                {pending === 'save' ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Check size={ICON_SIZE['xs']} />}
                 <span>{t('op.pmSave')}</span>
               </button>
             </div>

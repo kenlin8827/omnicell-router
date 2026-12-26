@@ -8,6 +8,7 @@ import { Combobox } from '../components/Combobox';
 import { Switch } from '../components/Switch';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 const LEVEL_COLORS: Record<string, string> = {
   trace: 'var(--text-dim)',
   debug: 'var(--text-dim)',
@@ -93,7 +94,7 @@ export const LogsPage: React.FC = () => {
     <div className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="card-header">
         <div className="card-title">
-          <ScrollText size={18} color="var(--accent)" />
+          <ScrollText size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('logs.title')}</span>
           {exists && (
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, marginLeft: '8px' }}>
@@ -103,11 +104,11 @@ export const LogsPage: React.FC = () => {
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           <button className="btn btn-sm btn-danger" onClick={handleClear} disabled={!exists || loading}>
-            <Eraser size={12} />
+            <Eraser size={ICON_SIZE['xs']} />
             <span>{t('logs.clear')}</span>
           </button>
           <button className="btn btn-sm" onClick={loadData} disabled={loading}>
-            <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['xs']} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             <span>{t('logs.refresh')}</span>
           </button>
         </div>
@@ -207,7 +208,7 @@ export const LogsPage: React.FC = () => {
                   <span
                     style={{
                       color: LEVEL_COLORS[line.level] || 'var(--text-dim)',
-                      fontWeight: 'var(--font-bold)',
+                      fontWeight: 'var(--font-semibold)',
                       minWidth: '44px',
                       flexShrink: 0,
                     }}

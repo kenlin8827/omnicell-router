@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowUpRight, CornerDownLeft, Search, X, type LucideIcon } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface CommandItem {
   to: string;
@@ -113,7 +114,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, items, rec
         onKeyDown={onKeyDown}
       >
         <div className="command-input-row">
-          <Search size={19} aria-hidden="true" />
+          <Search size={ICON_SIZE['xl']} aria-hidden="true" />
           <input
             ref={inputRef}
             value={query}
@@ -127,7 +128,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, items, rec
           />
           <kbd>Ctrl K</kbd>
           <button type="button" className="app-icon-button" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}>
-            <X size={17} />
+            <X size={ICON_SIZE['md']} />
           </button>
         </div>
         <div id="command-results" className="command-results" role="listbox">
@@ -146,18 +147,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, items, rec
                 onMouseEnter={() => setActive(index)}
                 onClick={() => choose(item.to)}
               >
-                <span className="command-option-icon"><Icon size={17} /></span>
+                <span className="command-option-icon"><Icon size={ICON_SIZE['md']} /></span>
                 <span className="command-option-copy">
                   <strong>{item.label}</strong>
                   <small>{item.group}</small>
                 </span>
-                {index === active ? <CornerDownLeft size={15} /> : <ArrowUpRight size={15} />}
+                {index === active ? <CornerDownLeft size={ICON_SIZE['sm']} /> : <ArrowUpRight size={ICON_SIZE['sm']} />}
               </button>
             );
           })}
           {filtered.length === 0 && (
             <div className="command-empty">
-              <Search size={24} />
+              <Search size={ICON_SIZE['2xl']} />
               <span>{t('common.noResults')}</span>
             </div>
           )}

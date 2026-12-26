@@ -6,6 +6,7 @@ import { Switch } from './Switch';
 import { useI18n } from '../i18n/I18nContext';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 /** One linkable row: opencode passes agents (with an optional mode group),
  *  pi passes discovered subagent roles (mode omitted — single flat group). */
 interface AgentRow {
@@ -152,12 +153,12 @@ export const AgentRowsTable: React.FC<Props> = ({
         {Object.values(drafts).some(Boolean) && (
           <button
             type="button"
-            className="btn btn-sm"
-            style={{ flexShrink: 0, fontSize: 'var(--text-xs)', marginRight: 4 }}
+            className="btn btn-xs"
+            style={{ flexShrink: 0, marginRight: 4 }}
             title={t('clients.rowsClearHint')}
             onClick={onClear}
           >
-            <Eraser size={11} />
+            <Eraser size={ICON_SIZE['xs']} />
             <span>{t('clients.rowsClear')}</span>
           </button>
         )}
@@ -173,8 +174,8 @@ export const AgentRowsTable: React.FC<Props> = ({
               <button
                 key={k}
                 type="button"
-                className="btn btn-sm"
-                style={{ fontSize: 'var(--text-xs)', padding: '3px 8px', display: 'inline-flex', alignItems: 'center', ...(sort === k ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : {}) }}
+                className="btn btn-xs"
+                style={{ display: 'inline-flex', alignItems: 'center', ...(sort === k ? { borderColor: 'var(--accent)', color: 'var(--accent)' } : {}) }}
                 onClick={() => setSort(k)}
               >
                 {label}
@@ -187,7 +188,7 @@ export const AgentRowsTable: React.FC<Props> = ({
         error ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: 'var(--text-sm)', color: 'var(--accent-amber)' }}>
             <span>{t('clients.rowsError')}</span>
-            <button type="button" className="btn btn-sm" style={{ fontSize: 'var(--text-xs)' }} onClick={onRetry}>
+            <button type="button" className="btn btn-sm" onClick={onRetry}>
               {t('clients.rowsRetry')}
             </button>
           </div>
@@ -242,7 +243,7 @@ export const AgentRowsTable: React.FC<Props> = ({
               </div>
             );
           })}
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{hint}</div>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{hint}</div>
         </div>
       )}
     </div>

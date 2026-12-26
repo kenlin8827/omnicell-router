@@ -5,6 +5,7 @@ import { ProjectPicker } from './ProjectPicker';
 import { WorktreeDialog, looseSamePath } from './WorktreeDialog';
 import { api, type ProjectItem, type WorktreeItem } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface WorkspaceSelection {
   projectId: string;
@@ -106,7 +107,7 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
         label: t('worktrees.main'),
         sublabel: project.path,
         tip: project.path,
-        icon: <FolderRoot size={14} color="var(--text-dim)" style={{ flexShrink: 0 }} />,
+        icon: <FolderRoot size={ICON_SIZE['sm']} color="var(--text-dim)" style={{ flexShrink: 0 }} />,
       },
     ];
     for (const w of worktrees) {
@@ -115,7 +116,7 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
         label: w.name,
         sublabel: `${w.branch ?? t('worktrees.detached')} · ${w.path}`,
         tip: w.path,
-        icon: <GitBranch size={14} color="var(--text-dim)" style={{ flexShrink: 0 }} />,
+        icon: <GitBranch size={ICON_SIZE['sm']} color="var(--text-dim)" style={{ flexShrink: 0 }} />,
         ...(w.locked ? { badge: t('worktrees.locked') } : {}),
       });
     }
@@ -191,19 +192,13 @@ export const WorkspacePicker: React.FC<WorkspacePickerProps> = ({
             </div>
             <button
               type="button"
-              className="btn btn-sm btn-ghost"
+              className="btn btn-ghost btn-sm"
               onClick={() => setDialogOpen(true)}
               data-tip={t('worktrees.manage')}
               aria-label={t('worktrees.manage')}
-              style={{
-                ...(buttonHeight ? { height: buttonHeight } : {}),
-                padding: '0 6px',
-                flexShrink: 0,
-                display: 'inline-flex',
-                alignItems: 'center',
-              }}
+              style={{ ...(buttonHeight ? { height: buttonHeight } : {}), flexShrink: 0, display: 'inline-flex', alignItems: 'center' }}
             >
-              <GitBranch size={14} />
+              <GitBranch size={ICON_SIZE['sm']} />
             </button>
           </>
         )}

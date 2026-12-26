@@ -11,6 +11,7 @@ import {
   type BoardTier,
   type PoolLike,
 } from '../../lib/tier-board';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 export type MatrixFilter = 'all' | 'overlap' | 'unpooled';
 
@@ -129,7 +130,7 @@ export const TierMembershipMatrix: React.FC<{
           </div>
           <label className="tiers-matrix-search">
             <Search
-              size={13}
+              size={ICON_SIZE['sm']}
               style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }}
             />
             <input

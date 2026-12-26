@@ -265,22 +265,10 @@ td, th {
   background: var(--scrollbar-thumb-hover);
 }
 
-/* Common UI Atoms */
-.card {
-  background: var(--card-bg);
-  backdrop-filter: blur(16px);
-  border: 1px solid var(--card-border);
-  border-radius: 12px;
-  padding: 20px;
-  box-shadow: var(--card-shadow);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.card:hover {
-  border-color: var(--card-border-hover);
-  box-shadow: var(--card-shadow-hover);
-}
+/* Common UI Atoms — framing and control geometry live in shell.css, which
+   loads after this file and owns the shared card / button / input tiers. */
 
-/* Sessions filter strip (SessionsPage toolbar): recency chips, then the three
+/* Sessions filter strip (SessionsPage toolbar): the range switch, then the three
    entity selectors + the free-text search, then the body-layout toggle pinned
    right. It is a SIZE CONTAINER because the layout below is decided by the
    STRIP's width, not the window's — the sidebar takes ~380px of a narrow
@@ -294,10 +282,10 @@ td, th {
    whole, and inside it the search keeps the selectors company.
 
    Three width bands:
-   - wide (≥1100px): one row — chips | selectors + search | toggle.
-   - narrow (600–1100px): the recency chips take the whole first row, so the
+   - wide (≥1100px): one row — range switch | selectors + search | toggle.
+   - narrow (600–1100px): the range switch takes the whole first row, so the
      group gets a full row of its own and the search is roomy instead of a
-     ~150px stub beside the chips; the toggle rides the group's row, right
+     ~150px stub beside it; the toggle rides the group's row, right
      aligned. Inside the group nothing wraps — the selectors shrink to their
      110px floor first, so the search keeps its 150px.
    - very narrow (≤600px): three pickers at their floor plus a usable search no
@@ -417,10 +405,10 @@ td, th {
 .session-card-scroll {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
   flex: 1 1 auto;
   min-height: 0;
-  padding: 10px 14px;
+  padding: 14px;
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -428,17 +416,18 @@ td, th {
    Same token discipline as .card — the panel is the nested-card level
    (--bg-elev) and lifts to the hover border on hover.
 
-   The card is built around HIERARCHY, not density: identity on top (id, then
-   the prompt), one quiet meta row, then a KPI band of four headline figures.
-   Two earlier shapes failed here — stretched multi-column fact grids (half
-   the card blank, ~330px tall) and a flat strip of twelve equal-weight stats
-   (dense but with nothing for the eye to land on). */
+   The card is built around HIERARCHY, not density: the prompt as the title,
+   then a quiet id band (id, recency, actions), one meta row, then a KPI band
+   of four headline figures. Two earlier shapes failed here — stretched
+   multi-column fact grids (half the card blank, ~330px tall) and a flat strip
+   of twelve equal-weight stats (dense but with nothing for the eye to land
+   on). */
 .session-card {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 10px 14px;
-  border: 1px solid var(--divider);
+  padding: 12px 14px 10px;
+  border: 1px solid var(--card-border);
   border-radius: 8px;
   background: var(--card-bg);
   transition: border-color 0.15s ease;
@@ -446,8 +435,17 @@ td, th {
      the window's (the sidebar takes a third of a narrow window). */
   container-type: inline-size;
 }
+/* Hover lifts the card surface one step so the pointed card separates from
+   the wall of neighbours by FILL, not only by the faint border swap. */
 .session-card:hover {
   border-color: var(--card-border-hover);
+  background: var(--bg-elev);
+}
+/* While the pointer is on a card, its title takes the accent so the hovered
+   card is told apart from its neighbours at a glance (the border lift alone
+   is too faint across a wall of stacked cards). */
+.session-card:hover .session-card-title {
+  color: var(--accent);
 }
 /* Subagent branches render INSIDE the parent card: one rail joins the sibling
    child cards, and the nested panels sit on the elevated surface so the
@@ -491,11 +489,8 @@ td, th {
   pointer-events: none;
 }
 .session-card-header {
-  margin: -10px -14px 0;
-  padding: 8px 14px 7px;
-  background: var(--chip-bg);
+  padding: 0 0 7px;
   border-bottom: 1px solid var(--divider);
-  border-radius: 7px 7px 0 0;
 }
 .session-card-label {
   font-size: var(--text-xs);
@@ -516,9 +511,9 @@ td, th {
    columns is all the separation it needs.
 
    The 720px cut is set by the LONGEST figure, not by taste: a four-column band
-   under it gives each column ~140px, and an unpriced cost (`≥ $12,345.6789`)
-   at 16px mono needs ~135px — below that the headline ellipsizes, hiding the
-   one number the tile exists for. */
+   under it gives each column ~160px, and an unpriced cost (`≥ $12,345.67`,
+   12 glyphs) at 18px mono needs ~130px — below that the headline ellipsizes,
+   hiding the one number the tile exists for. */
 .session-card-tiles {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -605,18 +600,18 @@ td, th {
   gap: 4px 22px;
   min-width: 0;
 }
-/* The prompt is the card's CONTENT, not metadata: one step above the 12px
-   chrome around it so the first thing a reader lands on is what was asked.
-
-   NO accent bar, NO indent: a left rule plus 10px of padding made it read as a
-   QUOTE BLOCK dropped into the card rather than as the card's own title — it
-   was the one row that broke the shared left edge (id / meta / KPI labels all
-   start at the same x), and on a short prompt ("ping") the rule plus a lone
-   word looked like a stray element. Flush with everything else it reads as the
-   title it is. */
-.session-card-prompt {
-  font-size: var(--text-md);
-  line-height: var(--leading-normal);
+/* The first user prompt is the card's TITLE, not a field below the chrome:
+   it leads the card at the title weight step (16px / 600) and main-text
+   colour, so the wall of stacked cards reads as a list of conversations (what
+   was asked) instead of a column of identical machine ids. The id band below
+   it stays mono and dim — a lookup key, not a headline. NO accent bar and NO
+   indent: a left rule read as a quote block and broke the shared left edge
+   every other row keeps. */
+.session-card-title {
+  font-size: var(--text-lg);
+  font-weight: var(--font-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
   color: var(--text-main);
   cursor: copy;
   display: -webkit-box;
@@ -624,6 +619,14 @@ td, th {
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+  border-radius: 4px;
+}
+.session-card-title:hover {
+  color: var(--accent);
+}
+.session-card-title:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
 }
 /* Shared per-session action icons (table sticky column + card header). A real
    <button> so keyboard focus/activation and screen-reader labels work; the
@@ -710,9 +713,9 @@ td, th {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: 8px;
-  width: 196px;
-  padding: 18px 12px;
+  gap: calc(6px * var(--font-scale));
+  width: calc(196px * var(--font-scale));
+  padding: calc(16px * var(--font-scale)) var(--shell-nav-inset);
   /* One step warmer than --well-bg: the pane tint must be readable as a pane,
      not as a hover state. */
   background: color-mix(in srgb, var(--text-main) 6%, transparent);
@@ -727,20 +730,21 @@ td, th {
   text-align: left;
   cursor: pointer;
   background: transparent;
-  min-height: 42px;
-  padding: 10px 12px;
-  /* Same size as the shell's own nav rows. At --text-sm (12px) this rail read
-     as a footnote next to the 14px sidebar directly to its left, and CJK
-     labels (基本设置 / 连通测试) lose their counters at 12px. These are
-     navigation targets, not annotations. */
-  font-size: var(--text-base);
+  min-height: var(--nav-row-min-h);
+  padding: var(--nav-row-pad-y) var(--shell-nav-inset);
+  /* Same size and 40px line box as the shell's own nav rows. At a smaller 12px
+     size this rail read as a footnote next to the 14px sidebar directly to its
+     left, and CJK labels (基本设置 / 连通测试) lose their counters at 12px.
+     These are navigation targets, not annotations. */
+  font-size: var(--text-md);
+  line-height: var(--leading-22);
 }
 @media (max-width: 900px) {
   .page-split { flex-direction: column; }
   .page-subnav {
     flex-direction: row;
     width: 100%;
-    padding: 8px;
+    padding: calc(8px * var(--font-scale));
     border-right: 0;
     border-bottom: 1px solid var(--card-border);
     overflow-x: auto;
@@ -1104,7 +1108,7 @@ details.sub-card[open] > summary .auto-chev {
 .catalog-family-title {
   flex: 0 1 auto;
   min-width: 0;
-  font-size: var(--text-base);
+  font-size: var(--text-md);
   font-weight: var(--font-semibold);
   line-height: var(--leading-title);
   letter-spacing: var(--tracking-normal);
@@ -1128,7 +1132,7 @@ details.sub-card[open] > summary .auto-chev {
   padding: 2px 7px;
   white-space: nowrap;
 }
-/* The glyph inside a use-case tag: one 11px box that inherits the badge tone
+/* The glyph inside a use-case tag: one 12px box that inherits the badge tone
    through currentColor. Fixed so a squeezed header clips the byline instead
    of squashing the icon out of shape. */
 .catalog-family-head .catalog-use-tags .cat-tag-icon {
@@ -1241,7 +1245,7 @@ details.sub-card[open] > summary .auto-chev {
   font-size: var(--text-2xs);
   color: var(--text-dim);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: var(--tracking-caps);
 }
 .catalog-size-group-count {
   font-variant-numeric: tabular-nums;
@@ -1593,9 +1597,6 @@ details.sub-card[open] > summary .auto-chev {
   flex-wrap: wrap;
   margin-left: auto;
 }
-.installed-models-status .btn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--accent) 8%, var(--card-bg));
-}
 .installed-models-view {
   flex-shrink: 0;
   padding-left: 10px;
@@ -1703,8 +1704,8 @@ details.sub-card[open] > summary .auto-chev {
 }
 .installed-row-name {
   font-size: var(--text-lg);
-  font-weight: 600;
-  line-height: 1.5;
+  font-weight: var(--font-semibold);
+  line-height: var(--leading-snug);
   flex: 0 1 auto;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -1733,7 +1734,13 @@ details.sub-card[open] > summary .auto-chev {
   border: 1px solid var(--card-border);
   border-radius: 5px;
   text-transform: none;
-  letter-spacing: normal;
+  letter-spacing: var(--tracking-normal);
+  /* A 12px glyph at --leading-14 sat almost flush to the 1px border (17px
+     box), so the engine marks and the quant chip read as text shaved off its
+     top and bottom. 4px a side over a 16px line gives the 22px chip the room
+     the 13px engine logo beside it needs. */
+  line-height: var(--leading-16);
+  padding: 4px 8px;
 }
 .installed-row-chips .badge-success {
   background: color-mix(in srgb, var(--accent) 6%, var(--card-bg));
@@ -1796,10 +1803,6 @@ details.sub-card[open] > summary .auto-chev {
 }
 .installed-model-extras-draft:hover { color: var(--accent); }
 .installed-model-extras-main .btn {
-  min-height: 20px;
-  padding: 2px 6px;
-  gap: 4px;
-  line-height: var(--leading-tight);
   flex-shrink: 0;
 }
 .installed-model-extras-open { color: var(--accent); }
@@ -1811,7 +1814,7 @@ details.sub-card[open] > summary .auto-chev {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  line-height: max(18px, 1.8em);
+  line-height: var(--leading-loose);
 }
 .installed-model-extras-file > :first-child { flex-shrink: 0; }
 .installed-model-extras-file > :last-child {
@@ -1856,8 +1859,8 @@ details.sub-card[open] > summary .auto-chev {
   align-items: center;
   gap: 7px;
   font-family: var(--font-mono);
-  font-size: var(--text-base);
-  font-weight: 500;
+  font-size: var(--text-md);
+  font-weight: var(--font-medium);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: var(--text-main);
@@ -2173,10 +2176,10 @@ details.tool-call > summary::-webkit-details-marker {
 .md-well h1, .md-well h2, .md-well h3, .md-well h4, .md-well h5, .md-well h6 {
   margin: 12px 0 6px;
   line-height: var(--leading-tight);
-  font-weight: var(--font-bold);
+  font-weight: var(--font-semibold);
 }
 .md-well h1 { font-size: var(--text-lg); }
-.md-well h2 { font-size: var(--text-base); }
+.md-well h2 { font-size: var(--text-md); }
 .md-well h3 { font-size: var(--text-md); }
 .md-well h4, .md-well h5, .md-well h6 { font-size: var(--text-sm); }
 .md-well ul, .md-well ol { margin: 0 0 10px; padding-left: 20px; }
@@ -2227,7 +2230,7 @@ details.tool-call > summary::-webkit-details-marker {
 .md-well th:first-child, .md-well td:first-child {
   white-space: nowrap;
 }
-.md-well th { background: var(--chip-bg); font-weight: var(--font-bold); }
+.md-well th { background: var(--chip-bg); font-weight: var(--font-semibold); }
 .md-well a { color: var(--accent); }
 .md-well hr { border: none; border-top: 1px solid var(--divider); margin: 10px 0; }
 .md-well img { max-width: 100%; border-radius: 6px; }
@@ -2299,20 +2302,6 @@ details.tool-call > summary::-webkit-details-marker {
   margin-right: -10px;
 }
 
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-/* A header-only card (e.g. the harness inventory toolbar) has nothing to separate from below:
-   keeping the 12px trail turns the card's 20px padding asymmetric (20 top / 32 bottom) and
-   renders a dead band under the row. */
-.card > .card-header:last-child {
-  margin-bottom: 0;
-}
-
 /* In-page "landed here" feedback: brief accent ring on the jumped-to element
    (SettingsPage section nav, ProvidersPage connect landing) — visible even when the
    scroll distance is zero. */
@@ -2324,57 +2313,31 @@ details.tool-call > summary::-webkit-details-marker {
   animation: jump-flash 1.2s ease-out;
 }
 
-.card-title {
-  font-size: var(--text-base);
-  font-weight: var(--font-bold);
-  letter-spacing: var(--tracking-tight);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
+/* Visual variants only: `.btn` geometry, typography, radius and elevation live
+   in shell.css (control tiers) so one source owns every height and weight. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 8px 14px;
-  font-size: var(--text-sm);
-  font-weight: var(--font-semibold);
-  /* Declared, not inherited. `<a class="btn">` inherits the container's
-     line-height while `<button class="btn">` gets the UA's `normal` (form
-     controls do not inherit it), so the SAME class rendered 28.5px on a link
-     and 24px on a button — a 4.5px drift that showed up as one taller button
-     beside three shorter ones. One explicit token gives every .btn one
-     height whichever element carries it, and 1.1 keeps the button its current
-     size (the anchors were the outliers). */
-  line-height: var(--leading-metric);
-  border-radius: 8px;
   border: 1px solid var(--card-border);
   background: var(--btn-bg);
   color: var(--text-main);
   cursor: pointer;
-  transition: all 0.15s ease;
   user-select: none;
   /* A squeezed flex item wraps its label one character per line (the harness toolbar broke this
      way). A button label is atomic: never wrap it, let the container overflow instead. */
   white-space: nowrap;
-  /* Shared elevation language with cards: the flat gray tint alone read as
-     inert paint; resting + hover shadows give every secondary button lift. */
-  box-shadow: var(--card-shadow);
 }
 .btn:hover {
   background: var(--btn-bg-hover);
   border-color: var(--card-border-hover);
-  transform: translateY(-1px);
-  box-shadow: var(--card-shadow-hover);
 }
 .btn:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
 .btn:active {
-  transform: scale(0.98);
+  transform: scale(0.97);
 }
 /* Industry baseline (Ant/Material/shadcn): a disabled control must read as
    inert, not merely dimmer-on-hover. */
@@ -2387,7 +2350,7 @@ details.tool-call > summary::-webkit-details-marker {
 .btn:disabled:hover {
   background: var(--btn-bg);
   border-color: var(--card-border);
-  box-shadow: var(--card-shadow);
+  box-shadow: none;
 }
 
 /* Primary fill is the darkened accent step (--btn-primary-bg), never the raw
@@ -2451,15 +2414,13 @@ details.tool-call > summary::-webkit-details-marker {
   border-color: var(--accent-amber);
 }
 
-.btn-sm {
-  padding: 5px 10px;
-  font-size: var(--text-xs);
-}
+/* Compact-tier button metrics (30px box, 13px label) live in shell.css with the
+   rest of the control-height tiers so nothing here can override them. */
 
 /* Action living INSIDE a finding note (`EgressNote`'s `action` slot). It is TEXT,
    not a control box, and that is a layout constraint rather than a taste:
-   the note sets 11px/1.5, so its line box is 16.5px. Any inline box tall enough
-   to read as a button (>= 20px, and stock `btn-sm` is 28.5px) is taller than
+   the note sets 12px/1.5, so its line box is 18px. Any inline box tall enough
+   to read as a button (>= 20px, and `.btn-sm` is 30px) is taller than
    that line box, so the line it sits on grows and ONLY that line's leading
    changes — the paragraph reads as if it had a gap punched in it. Styled like
    the sentence it lives in: same font, inherited color (`currentColor` derives
@@ -2555,7 +2516,8 @@ details.tool-call > summary::-webkit-details-marker {
   align-items: center;
   gap: 8px;
   font-size: var(--text-xs);
-  font-weight: var(--font-bold);
+  font-weight: var(--font-semibold);
+  line-height: var(--leading-16);
   color: var(--text-dim);
 }
 .form-section-title::after {
@@ -2647,11 +2609,13 @@ details.tool-call > summary::-webkit-details-marker {
   display: block;
   font-size: var(--text-xs);
   font-weight: var(--font-semibold);
+  line-height: var(--leading-16);
   color: var(--text-dim);
   margin-bottom: 4px;
 }
 .form-hint {
   font-size: var(--text-xs);
+  line-height: var(--leading-18);
   color: var(--text-dim);
   margin-top: 4px;
 }
@@ -2663,16 +2627,7 @@ details.tool-call > summary::-webkit-details-marker {
   color: var(--text-muted);
   cursor: pointer;
 }
-/* Square icon-only action button (row actions in the models list). Pairs with
-   `.btn btn-sm btn-icon` — icon size ~11px needs a fixed, generous box. */
-.btn-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 26px;
-  height: 26px;
-  padding: 0 6px;
-}
+/* `.btn-icon` tiers live in shell.css beside the other control heights. */
 /* Multi Combobox trigger: selected values as removable tags (not the toggle
    `.chip` — those are pressed-state filters). Wrap inside the input so the
    operator sees what is selected without opening the panel. */
@@ -2716,12 +2671,13 @@ details.tool-call > summary::-webkit-details-marker {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: calc(4px * var(--font-scale));
   font-family: var(--font-mono);
   font-size: var(--text-xs);
+  font-weight: var(--font-medium);
   line-height: var(--leading-snug);
-  padding: 4px 12px;
-  border-radius: 12px;
+  padding: calc(4px * var(--font-scale)) calc(12px * var(--font-scale));
+  border-radius: calc(12px * var(--font-scale));
   cursor: pointer;
   user-select: none;
   background: var(--btn-bg);
@@ -2731,15 +2687,26 @@ details.tool-call > summary::-webkit-details-marker {
   /* Same elevation language as .btn — chips are buttons too. */
   box-shadow: var(--card-shadow);
 }
-/* The toolbar tier: a chip that belongs beside a `.btn-sm` or a segmented
-   switch (both 30px), not inside a wrapped tag row (27px). The font follows the
-   tier — an 11px pill next to a 13px field reads as a caption, not a control.
+/* The toolbar tier: a chip that belongs beside a `.btn-sm` or an `sm`
+   segmented switch (both 30px), not inside a wrapped tag row (27px). The font
+   follows the tier — a 12px pill next to a 14px field reads as a caption, not
+   a control.
    Declared after `.chip` so its metrics win the cascade at equal specificity. */
 .chip--lg {
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
-  min-height: 30px;
-  padding: 5px 14px;
+  min-height: var(--control-h-sm);
+  padding: calc(5px * var(--font-scale)) calc(14px * var(--font-scale));
+}
+/* The standard toolbar tier: a filter chip sharing a row with `.input`,
+   Combobox, `.btn` and md SegGroup (36px). A tag-row chip (27px) or the compact
+   `.chip--lg` (30px) beside a field reads as a different control class; this
+   tier keeps the pill on the same box as every field it filters. */
+.chip--toolbar {
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  min-height: var(--control-h-md);
+  padding: calc(8px * var(--font-scale)) calc(14px * var(--font-scale));
 }
 /* Use-case glyph inside a filter chip: inherits the chip's state colour
    (muted at rest, primary text when pressed) and never squeezes on a tight
@@ -2773,7 +2740,6 @@ details.tool-call > summary::-webkit-details-marker {
   background: var(--btn-primary-bg);
   border-color: var(--btn-primary-bg);
   color: var(--btn-primary-text);
-  font-weight: var(--font-semibold);
 }
 .chip[aria-pressed='true']:hover {
   filter: brightness(1.12);
@@ -2978,8 +2944,8 @@ details.tool-call > summary::-webkit-details-marker {
    installed or removed. */
 .chip-count {
   flex: 0 0 auto;
-  min-width: 18px;
-  padding: 0 4px;
+  min-width: calc(18px * var(--font-scale));
+  padding: 0 calc(4px * var(--font-scale));
   border-radius: 999px;
   font-variant-numeric: tabular-nums;
   font-size: var(--text-2xs);
@@ -3019,7 +2985,6 @@ details.tool-call > summary::-webkit-details-marker {
   background: rgba(245, 158, 11, 0.12);
   border-color: var(--accent-amber);
   color: var(--accent-amber);
-  font-weight: var(--font-bold);
 }
 .chip--amber[aria-pressed='true']:hover {
   background: rgba(245, 158, 11, 0.2);
@@ -3030,12 +2995,19 @@ details.tool-call > summary::-webkit-details-marker {
   background: var(--input-bg);
   border: 1px solid var(--input-border);
   color: var(--text-main);
-  padding: 9px 12px;
-  border-radius: 8px;
+  padding: calc(9px * var(--font-scale)) calc(12px * var(--font-scale));
+  border-radius: calc(8px * var(--font-scale));
   font-size: var(--text-md);
+  /* 16px line + 18px padding + 2px border = the standard 36px control tier.
+     A button-based trigger (Combobox) otherwise inherits body's 1.6 leading
+     and grows to 42px beside a 36px `.btn`. */
+  line-height: var(--leading-16);
   outline: none;
   font-family: var(--font-mono);
   transition: all 0.15s ease;
+}
+textarea.input {
+  line-height: var(--leading-normal);
 }
 .input:focus {
   border-color: var(--accent);
@@ -3097,18 +3069,18 @@ details.tool-call > summary::-webkit-details-marker {
 
 /* In-field clear affordance for search inputs (harness market/local, route entries):
    a small round chip pinned to the field's right inset. Rendered ONLY while the query
-   is non-empty — an always-present ✕ reads as a dead control. The input reserves
-   `padding-right: 26px` so a long query never runs underneath the chip. */
+   is non-empty — an always-present ✕ reads as a dead control. The field reserves
+   right padding (`SearchInput` uses 30px) so text never runs underneath the chip. */
 .input-clear {
   position: absolute;
-  right: 8px;
+  right: calc(8px * var(--font-scale));
   top: 50%;
   transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: calc(18px * var(--font-scale));
+  height: calc(18px * var(--font-scale));
   /* A real <button> now: the UA's default padding would push the glyph off-centre in an 18px box. */
   padding: 0;
   border: 1px solid var(--card-border);
@@ -3217,12 +3189,15 @@ input[type='number'] {
   text-security: disc;
 }
 
-/* Toggle switch (see components/Switch.tsx) — theme-aware via --accent / --accent-glow */
+/* Toggle switch (see components/Switch.tsx) — theme-aware via --accent / --accent-glow.
+   `md` (48×30, the default) is the control for page/card toolbars and their auto-refresh
+   labels (centred inside the 36px label) and for row toggles level with `.btn-sm` row
+   actions; `sm` (28×16) is the micro inline switch for dense settings cells only. */
 .switch {
   appearance: none;
   -webkit-appearance: none;
-  width: 48px;
-  height: 30px;
+  width: calc(48px * var(--font-scale));
+  height: var(--control-h-sm);
   border-radius: 999px;
   background: var(--btn-bg);
   border: 1px solid var(--card-border);
@@ -3236,10 +3211,10 @@ input[type='number'] {
 .switch::before {
   content: '';
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 24px;
-  height: 24px;
+  top: calc(2px * var(--font-scale));
+  left: calc(2px * var(--font-scale));
+  width: calc(24px * var(--font-scale));
+  height: calc(24px * var(--font-scale));
   border-radius: 50%;
   background: var(--text-dim);
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background 0.2s ease;
@@ -3253,7 +3228,7 @@ input[type='number'] {
   box-shadow: 0 0 10px var(--accent-glow);
 }
 .switch:checked::before {
-  transform: translateX(18px);
+  transform: translateX(calc(18px * var(--font-scale)));
   background: #fff;
 }
 .switch:focus-visible {
@@ -3268,35 +3243,16 @@ input[type='number'] {
   cursor: not-allowed;
 }
 .switch-sm {
-  width: 28px;
-  height: 16px;
+  width: calc(28px * var(--font-scale));
+  height: calc(16px * var(--font-scale));
 }
 .switch-sm::before {
-  width: 10px;
-  height: 10px;
+  width: calc(10px * var(--font-scale));
+  height: calc(10px * var(--font-scale));
 }
 .switch-sm:checked::before {
-  transform: translateX(12px);
+  transform: translateX(calc(12px * var(--font-scale)));
 }
-/* Egress toolbar: the master switch shares its line with the mode SegGroup,
-   whose 30px frame (1px border) holds a 28px segment fill. The stock 48×30
-   pill read a size larger than its neighbour — shrink the body to the segment
-   fill's 28px and narrow the track to 44px with a 22px knob so both controls
-   sit on the same visual line. */
-.egress-toolbar .switch {
-  width: 44px;
-  height: 28px;
-}
-.egress-toolbar .switch::before {
-  width: 22px;
-  height: 22px;
-  top: 2px;
-  left: 2px;
-}
-.egress-toolbar .switch:checked::before {
-  transform: translateX(16px);
-}
-
 /* Toggle setting row: label + switch framed as one obvious control. A bare
    text label with a small pill at the far edge reads as plain copy — users
    miss both the affordance and the current state. The row frame gives the
@@ -3838,7 +3794,7 @@ tbody tr.is-current,
   gap: 16px;
 }
 /* 200px: sized to the plugin-capable labels the catalog actually ships today
-   (OpenCode / Claude Code / Gemini CLI) at 12.5px, without stealing width from the
+   (OpenCode / Claude Code / Gemini CLI) at 14px, without stealing width from the
    content column. Longer names still ellipsize rather than push the frame. */
 .harness-rail {
   flex: 0 0 200px;
@@ -3981,12 +3937,12 @@ tbody tr.is-current,
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 6px;
-  margin: 0 2px 4px 2px;
-  height: 26px;
+  gap: 7px;
+  padding: 0 9px;
+  margin: 0 2px;
+  height: var(--control-h-md);
   border: 1px solid var(--card-border);
-  border-radius: 7px;
+  border-radius: var(--shell-control-radius);
   background: var(--surface-hover);
   color: var(--text-dim);
 }
@@ -4001,7 +3957,7 @@ tbody tr.is-current,
   background: transparent;
   color: var(--text-main);
   font: inherit;
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
 }
 .harness-rail-filter input::placeholder {
   color: var(--text-dim);
@@ -4015,8 +3971,12 @@ tbody tr.is-current,
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
   padding: 0;
   border: none;
+  border-radius: 6px;
   background: none;
   color: var(--text-dim);
   cursor: pointer;
@@ -4461,7 +4421,7 @@ tbody tr.is-current,
   border-radius: 8px;
   background: transparent;
   color: var(--text-muted);
-  font-size: var(--text-base);
+  font-size: var(--text-md);
   font-weight: var(--font-medium);
   white-space: nowrap;
   cursor: pointer;
@@ -4505,10 +4465,6 @@ tbody tr.is-current,
 .models-range-field {
   width: 92px;
   flex: 0 0 auto;
-  /* The band's other fields (search, both combobox triggers) carry `--text-sm`:
-     `.input` derives its box height from padding + line-height, so a 13px field
-     would be the tallest item on its line and drag every pill beside it up 1px. */
-  font-size: var(--text-sm);
 }
 .models-range-sep {
   align-self: center;
@@ -4546,7 +4502,7 @@ tbody tr.is-current,
 .model-card-head {
   display: flex;
   /* Mark, name line and source pill share one centerline: the 32px plate is
-     taller than the 13px name, so top-alignment left the text floating high
+     taller than the 14px name, so top-alignment left the text floating high
      beside the mark. */
   align-items: center;
   justify-content: space-between;

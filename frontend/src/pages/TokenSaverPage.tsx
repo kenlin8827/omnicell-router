@@ -7,6 +7,7 @@ import { Switch } from '../components/Switch';
 import { Combobox } from '../components/Combobox';
 import { CodePre } from '../components/CodePre';
 import { DEFAULT_HEADROOM_URL } from '../lib/defaults';
+import { ICON_SIZE } from '../lib/icon-size';
 const CAVEMAN_LEVELS = ['lite', 'full', 'ultra', 'wenyan-lite', 'wenyan', 'wenyan-ultra'] as const;
 
 /** Shared spinner style (keyframes in styles/index.css; same pattern as EnvironmentsPage). */
@@ -33,7 +34,7 @@ const Section: React.FC<{
 }> = ({ title, desc, enabled, onToggle, enableLabel, children }) => (
   <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '16px' }}>
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
-      <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-semibold)' }}>{title}</span>
+      <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{title}</span>
       <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-sm)', cursor: 'pointer' }}>
         <span style={{ color: 'var(--text-dim)' }}>{enableLabel}</span>
         <Switch checked={enabled} onChange={onToggle} />
@@ -158,11 +159,11 @@ export const TokenSaverPage: React.FC = () => {
     <div className="card page-fill">
       <div className="card-header" style={{ marginBottom: 8 }}>
         <div className="card-title">
-          <Zap size={18} color="var(--accent)" />
+          <Zap size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('tokenSaver.title')}</span>
         </div>
         <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
-          <Save size={14} />
+          <Save size={ICON_SIZE['sm']} />
           <span>{t('tokenSaver.saveBtn')}</span>
         </button>
       </div>
@@ -194,7 +195,7 @@ export const TokenSaverPage: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <CodePre flush text={t('tokenSaver.headroomStepInstall')} prompt="$" />
               <CodePre flush text={t('tokenSaver.headroomStepRun')} prompt="$" />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)'}}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span>{t('tokenSaver.headroomStepNote')}</span>
                   <a
@@ -229,13 +230,13 @@ export const TokenSaverPage: React.FC = () => {
               </span>
               {sidecarBusy === 'start' && (
                 <button disabled style={sidecarBtnStyle}>
-                  <Loader2 size={11} style={SIDECAR_SPIN} />
+                  <Loader2 size={ICON_SIZE['xs']} style={SIDECAR_SPIN} />
                   {t('tokenSaver.headroomStartBtn')}
                 </button>
               )}
               {sidecarBusy === 'stop' && (
                 <button disabled style={sidecarBtnStyle}>
-                  <Loader2 size={11} style={SIDECAR_SPIN} />
+                  <Loader2 size={ICON_SIZE['xs']} style={SIDECAR_SPIN} />
                   {t('tokenSaver.headroomStopBtn')}
                 </button>
               )}

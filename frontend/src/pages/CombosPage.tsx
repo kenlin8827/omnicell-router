@@ -37,6 +37,7 @@ import {
   type AutoComboMember,
   type AutoComboSource,
 } from '../lib/combo-auto';
+import { ICON_SIZE } from '../lib/icon-size';
 /** Explicit label map — never derive the i18n key from the value: the canonical
  *  `weighted_round_robin` would camel-case into a key that does not exist.
  *  Anything outside the two rotation spellings reads as the default. */
@@ -540,12 +541,12 @@ const ComboDialog: React.FC<{
             borderBottom: '1px solid var(--divider)',
           }}
         >
-          <Layers size={16} color="var(--accent)" />
-          <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-semibold)' }}>
+          <Layers size={ICON_SIZE['md']} color="var(--accent)" />
+          <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>
             {isNew ? t('combos.newCombo') : `${t('combos.edit')} · ${draft.id || '…'}`}
           </span>
-          <button className="btn btn-sm" style={{ marginLeft: 'auto', padding: '4px 6px' }} onClick={onClose}>
-            <X size={14} />
+          <button className="btn btn-xs btn-icon" style={{ marginLeft: 'auto' }} onClick={onClose}>
+            <X size={ICON_SIZE['sm']} />
           </button>
         </div>
 
@@ -651,14 +652,14 @@ const ComboDialog: React.FC<{
                         color: 'var(--text-dim)',
                       }}
                     >
-                      {isAddRow ? <Plus size={13} /> : (
+                      {isAddRow ? <Plus size={ICON_SIZE['sm']} /> : (
                         <span
                           title={t('combos.dragSort')}
                           onMouseDown={() => setGripIdx(mIdx)}
                           onMouseUp={() => setGripIdx(null)}
                           style={{ cursor: 'grab', display: 'inline-flex' }}
                         >
-                          <GripVertical size={13} />
+                          <GripVertical size={ICON_SIZE['sm']} />
                         </span>
                       )}
                       {/* Real rows carry their 1-based chain number; the
@@ -705,12 +706,12 @@ const ComboDialog: React.FC<{
                       return (
                         <button
                           type="button"
-                          className="btn btn-sm"
-                          style={{ padding: '2px 8px', fontSize: 'var(--text-2xs)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                          className="btn btn-xs"
+                          style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
                           data-tip={t('tierPolicy.effortMapHint')}
                           onClick={() => setMapIdx(mIdx)}
                         >
-                          <ArrowRightLeft size={10} />
+                          <ArrowRightLeft size={ICON_SIZE['2xs']} />
                           <span style={{ marginLeft: 4 }}>{mapped > 0 ? `${t('tierPolicy.effortMapBtn')} ${mapped}` : t('tierPolicy.effortMapBtn')}</span>
                         </button>
                       );
@@ -726,29 +727,26 @@ const ComboDialog: React.FC<{
                         }}
                       >
                         <button
-                          className="btn btn-sm"
-                          style={{ padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
                           disabled={mIdx === 0}
                           onClick={() => moveMember(mIdx, -1)}
                           title={t('combos.moveUp')}
                         >
-                          <ArrowUp size={13} />
+                          <ArrowUp size={ICON_SIZE['sm']} />
                         </button>
                         <button
-                          className="btn btn-sm"
-                          style={{ padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
                           disabled={mIdx >= members.length - 1}
                           onClick={() => moveMember(mIdx, 1)}
                           title={t('combos.moveDown')}
                         >
-                          <ArrowDown size={13} />
+                          <ArrowDown size={ICON_SIZE['sm']} />
                         </button>
                         <button
-                          className="btn btn-danger btn-sm"
-                          style={{ padding: '4px 6px' }}
+                          className="btn btn-danger btn-xs btn-icon"
                           onClick={() => removeMember(mIdx)}
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={ICON_SIZE['sm']} />
                         </button>
                       </div>
                     )}
@@ -765,7 +763,7 @@ const ComboDialog: React.FC<{
                         <button
                           ref={quickBtnRef}
                           className="btn btn-sm"
-                          style={{ gap: '5px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                          style={{ flexShrink: 0 }}
                           onClick={() => {
                             if (quickOpen) {
                               closeQuick();
@@ -776,14 +774,14 @@ const ComboDialog: React.FC<{
                           }}
                           title={t('combos.patternHint')}
                         >
-                          <Wand2 size={13} />
+                          <Wand2 size={ICON_SIZE['sm']} />
                           <span>{t('combos.quickAdd')}</span>
                         </button>
                       </div>
                     )}
                     {!known && member.id && (
                       <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '5px', fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>
-                        <AlertTriangle size={12} />
+                        <AlertTriangle size={ICON_SIZE['xs']} />
                         <span>{t('combos.unregisteredWarn')}</span>
                       </div>
                     )}
@@ -808,16 +806,15 @@ const ComboDialog: React.FC<{
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                        <Wand2 size={13} />
+                        <Wand2 size={ICON_SIZE['sm']} />
                         {t('combos.quickAdd')}
                       </span>
                       <button
-                        className="btn btn-sm"
-                        style={{ padding: '2px 6px' }}
+                        className="btn btn-xs btn-icon"
                         onClick={closeQuick}
                         title={t('common.cancel')}
                       >
-                        <X size={13} />
+                        <X size={ICON_SIZE['sm']} />
                       </button>
                     </div>
                     <input
@@ -835,7 +832,7 @@ const ComboDialog: React.FC<{
                       }}
                     />
                     {!patternMatch ? (
-                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.5 }}>{t('combos.patternHint')}</span>
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{t('combos.patternHint')}</span>
                     ) : (
                       <>
                         <span
@@ -932,7 +929,7 @@ const ComboDialog: React.FC<{
 
           {warn && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', color: 'var(--accent-rose)' }}>
-              <AlertTriangle size={13} />
+              <AlertTriangle size={ICON_SIZE['sm']} />
               <span>{t(warn)}</span>
             </div>
           )}
@@ -990,17 +987,16 @@ const ComboDialog: React.FC<{
                 />
                 <button
                   className="btn"
-                  style={{ padding: '5px 12px', fontSize: 'var(--text-xs)' }}
                   onClick={() => patchMember(mapIdx, { effortMap: {} })}
                   disabled={mapped === 0}
                 >
-                  <X size={11} />
+                  <X size={ICON_SIZE['xs']} />
                   <span style={{ marginLeft: 4 }}>{t('tierPolicy.clearEffortMap')}</span>
                 </button>
               </div>
             }
             footerRight={
-              <button className="btn btn-primary" style={{ padding: '5px 14px', fontSize: 'var(--text-xs)' }} onClick={() => setMapIdx(null)}>
+              <button className="btn btn-primary" onClick={() => setMapIdx(null)}>
                 {t('common.confirm')}
               </button>
             }
@@ -1283,7 +1279,7 @@ const ComboCreateDialog: React.FC<{
             disabled={busy || aiBusy}
             onClick={() => onSwitchMode('ai')}
           >
-            <Sparkles size={12} />
+            <Sparkles size={ICON_SIZE['xs']} />
             {t('combos.autoAiOpen')}
           </button>
         ) : undefined
@@ -1351,8 +1347,8 @@ const ComboCreateDialog: React.FC<{
               }}
             >
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
-                <Sparkles size={13} color="var(--accent)" style={{ marginTop: 2, flexShrink: 0 }} />
-                <span style={{ flex: 1, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                <Sparkles size={ICON_SIZE['sm']} color="var(--accent)" style={{ marginTop: 2, flexShrink: 0 }} />
+                <span style={{ flex: 1, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
                   {t('combos.autoAiHint')}
                 </span>
               </div>
@@ -1377,9 +1373,9 @@ const ComboCreateDialog: React.FC<{
                   disabled={aiBusy || !decider || sourceModels.length === 0}
                 >
                   {aiBusy ? (
-                    <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                    <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
                   ) : (
-                    <Sparkles size={12} />
+                    <Sparkles size={ICON_SIZE['xs']} />
                   )}
                   {t(candidates && candidates.length > 0 ? 'combos.autoAiRerun' : 'combos.autoAiRun')}
                 </button>
@@ -1412,7 +1408,7 @@ const ComboCreateDialog: React.FC<{
               visible — which reads as a drop shadow. Reserve the ring's spread. */}
           <div style={{ padding: 6 }}>
             <div style={{ position: 'relative' }}>
-              <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
+              <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
               <input
                 className="input"
                 autoFocus
@@ -1431,12 +1427,12 @@ const ComboCreateDialog: React.FC<{
                   onClick={() => setFilter('')}
                   className="input-clear"
                 >
-                  <X size={11} strokeWidth={2.5} />
+                  <X size={ICON_SIZE['xs']} strokeWidth={2.5} />
                 </span>
               )}
             </div>
           </div>
-          <div style={{ padding: '0 6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+          <div style={{ padding: '0 6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
             {t('combos.autoOrderHint')}
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', overflowY: 'auto', maxHeight: '58vh', paddingRight: '4px' }}>
@@ -1495,7 +1491,7 @@ const ComboCreateDialog: React.FC<{
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      <Sparkles size={10} />
+                      <Sparkles size={ICON_SIZE['2xs']} />
                       {t('combos.autoAiBadge')}
                     </span>
                   )}
@@ -1524,13 +1520,13 @@ const ComboCreateDialog: React.FC<{
                 </div>
                 {c.updatesExisting && !c.conflict && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                    <ArrowRightLeft size={12} />
+                    <ArrowRightLeft size={ICON_SIZE['xs']} />
                     <span>{t('combos.autoUpdateExisting')}</span>
                   </div>
                 )}
                 {c.conflict && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>
-                    <AlertTriangle size={12} />
+                    <AlertTriangle size={ICON_SIZE['xs']} />
                     <span>{t(c.conflict)}</span>
                   </div>
                 )}
@@ -1825,23 +1821,23 @@ export const CombosPage: React.FC = () => {
     <div className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="card-header">
         <div className="card-title">
-          <Layers size={18} color="var(--accent)" />
+          <Layers size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('combos.title')}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button className="btn" onClick={() => setCreateMode('auto')} title={t('combos.autoHint')} disabled={combos === null}>
-            <Wand2 size={14} />
+            <Wand2 size={ICON_SIZE['sm']} />
             <span>{t('combos.autoCreate')}</span>
           </button>
           <button className="btn" onClick={() => setCreateMode('ai')} title={t('combos.smartHint')} disabled={combos === null}>
-            <Sparkles size={14} />
+            <Sparkles size={ICON_SIZE['sm']} />
             <span>{t('combos.smartCreate')}</span>
           </button>
           <button
             className="btn btn-primary"
             onClick={() => setEditing({ draft: { id: '', selection: 'priority', disabled: false, models: [{ id: '', weight: 1, effortMap: {} }], note: '' }, index: -1 })}
           >
-            <Plus size={14} />
+            <Plus size={ICON_SIZE['sm']} />
             <span>{t('combos.addCombo')}</span>
           </button>
         </div>
@@ -1919,7 +1915,7 @@ export const CombosPage: React.FC = () => {
                     onMouseUp={() => setGripIdx(null)}
                     style={{ cursor: 'grab', color: 'var(--text-dim)', display: 'inline-flex', flexShrink: 0 }}
                   >
-                    <GripVertical size={14} />
+                    <GripVertical size={ICON_SIZE['sm']} />
                   </span>
                   <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', wordBreak: 'break-all' }}>
                     {combo.id.trim() || <span style={{ color: 'var(--accent-rose)' }}>—</span>}
@@ -1996,8 +1992,8 @@ export const CombosPage: React.FC = () => {
                   })}
                   {combo.models.length > COMBO_PREVIEW_MEMBERS && (
                     <button
-                      className="btn btn-sm"
-                      style={{ alignSelf: 'flex-start', fontSize: 'var(--text-xs)', padding: '2px 8px' }}
+                      className="btn btn-xs"
+                      style={{ alignSelf: 'flex-start' }}
                       onClick={e => {
                         e.stopPropagation();
                         setExpandedCards(prev => {
@@ -2048,8 +2044,7 @@ export const CombosPage: React.FC = () => {
                       </span>
                     )}
                     <button
-                      className="btn btn-sm"
-                      style={{ padding: '4px 8px' }}
+                      className="btn btn-xs"
                       title={isTesting ? t('op.testing') : t('combos.testBtn')}
                       disabled={isTesting || inactive || !cid}
                       onClick={e => {
@@ -2057,52 +2052,49 @@ export const CombosPage: React.FC = () => {
                         void handleTest(cid);
                       }}
                     >
-                      {isTesting ? <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={13} />}
+                      {isTesting ? <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['sm']} />}
                     </button>
                     <button
-                      className="btn btn-sm"
-                      style={{ padding: '4px 8px', opacity: 1, color: isDisabled ? 'var(--accent-amber)' : undefined }}
+                      className="btn btn-xs btn-icon"
+                      style={{ opacity: 1, color: isDisabled ? 'var(--accent-amber)' : undefined }}
                       title={isDisabled ? t('combos.enableBtn') : t('combos.disableBtn')}
                       onClick={e => {
                         e.stopPropagation();
                         void handleToggleDisabled(idx);
                       }}
                     >
-                      <Power size={13} />
+                      <Power size={ICON_SIZE['sm']} />
                     </button>
                     {combo.models.length > 1 && (
                       <button
-                        className="btn btn-sm"
-                        style={{ padding: '4px 8px' }}
+                        className="btn btn-xs btn-icon"
                         title={t('combos.reorderByPriority')}
                         onClick={e => {
                           e.stopPropagation();
                           void handleReorderCombo(idx);
                         }}
                       >
-                        <ArrowUpDown size={13} />
+                        <ArrowUpDown size={ICON_SIZE['sm']} />
                       </button>
                     )}
                     <button
-                      className="btn btn-sm"
-                      style={{ padding: '4px 8px' }}
+                      className="btn btn-xs btn-icon"
                       title={t('combos.edit')}
                       onClick={e => {
                         e.stopPropagation();
                         setEditing({ draft: { ...combo, models: combo.models.map(m => ({ ...m })) }, index: idx });
                       }}
                     >
-                      <Pencil size={13} />
+                      <Pencil size={ICON_SIZE['sm']} />
                     </button>
                     <button
-                      className="btn btn-danger btn-sm"
-                      style={{ padding: '4px 8px' }}
+                      className="btn btn-danger btn-xs btn-icon"
                       onClick={e => {
                         e.stopPropagation();
                         void handleDelete(idx);
                       }}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={ICON_SIZE['sm']} />
                     </button>
                   </div>
                 </div>

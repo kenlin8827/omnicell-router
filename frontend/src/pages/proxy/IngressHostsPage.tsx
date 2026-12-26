@@ -6,6 +6,7 @@ import { Combobox } from '../../components/Combobox';
 import { Pagination } from '../../components/Pagination';
 import { FONT_MONO } from '../../lib/fonts';
 import { FONT_MONO_COLOR } from '../../lib/pageStyle';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * Inbound Hosts — one row per destination hostname observed through the
@@ -36,7 +37,8 @@ const TH: React.CSSProperties = {
   color: 'var(--text-dim)',
   fontWeight: 'var(--font-medium)',
   fontSize: 'var(--text-xs)',
-  whiteSpace: 'nowrap',
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
 };
 const TD: React.CSSProperties = {
   padding: '5px 10px',
@@ -163,7 +165,7 @@ export const IngressHostsPage: React.FC = () => {
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div className="card-header" style={{ marginBottom: 6 }}>
           <div className="card-title">
-            <Server size={18} color="var(--accent)" />
+            <Server size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('proxyHosts.title')}</span>
             <span
               className="badge"
@@ -179,11 +181,11 @@ export const IngressHostsPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>
             <button className={`btn btn-sm ${auto ? 'btn-primary' : ''}`} onClick={() => setAuto((a) => !a)} title={t('proxyHosts.autoHint')}>
-              <RefreshCw size={12} />
+              <RefreshCw size={ICON_SIZE['xs']} />
               <span>{t('proxyHosts.auto')}</span>
             </button>
             <button className="btn btn-sm" onClick={() => void load()} disabled={loading}>
-              <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['xs']} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('proxyHosts.refresh')}</span>
             </button>
           </div>
@@ -259,7 +261,7 @@ export const IngressHostsPage: React.FC = () => {
         <div style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
           {hosts.length === 0 ? (
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '24px' }}>
-              <Inbox size={24} />
+              <Inbox size={ICON_SIZE['2xl']} />
               <span>{t('proxyHosts.empty')}</span>
             </div>
           ) : visible.length === 0 ? (

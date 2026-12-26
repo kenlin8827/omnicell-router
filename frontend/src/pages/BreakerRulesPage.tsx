@@ -27,6 +27,7 @@ import {
   RATE_LIMIT_MIN_COOLDOWN_MS,
   RATE_LIMIT_NO_RETRY_AFTER_CAP_MS,
 } from '../lib/defaults';
+import { ICON_SIZE } from '../lib/icon-size';
 /* ═══════════════════════════════════════════════════════════════════════════
  * Breaker-rules page — Configuration UX contract (spec
  * docs/design/circuit-breaker-rules-config.md): three collapsible blocks A/B/C
@@ -347,7 +348,7 @@ const AutoField: React.FC<AutoFieldProps> = ({ label, suffix, value, live, unit,
             color: 'var(--text-dim)',
           }}
         >
-          <RotateCcw size={11} />
+          <RotateCcw size={ICON_SIZE['xs']} />
         </button>
       )}
     </span>
@@ -536,7 +537,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
       <div className="card">
         <div className="card-header">
           <div className="card-title">
-            <Settings2 size={18} color="var(--accent-rose)" />
+            <Settings2 size={ICON_SIZE['lg']} color="var(--accent-rose)" />
             <span>{t('breakerRules.sectionTitle')}</span>
           </div>
         </div>
@@ -550,7 +551,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
       <div className="card">
         <div className="card-header">
           <div className="card-title">
-            <Settings2 size={18} color="var(--accent)" />
+            <Settings2 size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('breakerRules.sectionTitle')}</span>
           </div>
         </div>
@@ -643,7 +644,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
     alignItems: 'center',
     gap: 8,
     fontSize: 'var(--text-sm)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-semibold)',
     color: 'var(--text-muted)',
     margin: 0,
     paddingBottom: 8,
@@ -653,7 +654,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
     listStyle: 'none',
   };
   const blockChev: React.CSSProperties = {
-    fontSize: 'var(--text-3xs)',
+    fontSize: 'var(--text-2xs)',
     width: 10,
     flexShrink: 0,
     transition: 'transform 0.15s ease',
@@ -694,14 +695,14 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
     return (
       <tr key={e.category}>
         <th scope="row" style={{ ...td, textAlign: 'left', verticalAlign: 'top', padding: '9px 10px' }}>
-          <div style={{ fontWeight: 'var(--font-semibold)' }}>{t(CLS_ROW_KEY[e.category])}</div>
+          <div style={{ fontWeight: 'var(--font-semibold)'}}>{t(CLS_ROW_KEY[e.category])}</div>
           {e.countingToggle ? (
             <div style={{ marginTop: 3, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
               {t('breakerRules.clsToggle')}
             </div>
           ) : null}
         </th>
-        <td style={{ ...td, verticalAlign: 'top', padding: '9px 10px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+        <td style={{ ...td, verticalAlign: 'top', padding: '9px 10px', color: 'var(--text-muted)', lineHeight: 'var(--leading-snug)'}}>
           {t(CLS_TRIGGER_KEY[e.category])}
         </td>
         <td style={{ ...td, verticalAlign: 'top', padding: '9px 10px' }}>
@@ -764,7 +765,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
         }}
       >
         <div className="card-title">
-          <Settings2 size={18} color="var(--accent)" />
+          <Settings2 size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('breakerRules.sectionTitle')}</span>
           <span
             className="badge"
@@ -781,9 +782,8 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
               className="btn btn-sm"
               onClick={() => setClsOpen(true)}
               title={t('breakerRules.clsHint', { auto: t('breakerRules.clsAutoScope') })}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
-              <BookOpen size={13} />
+              <BookOpen size={ICON_SIZE['sm']} />
               {t('breakerRules.clsTitle')}
             </button>
           ) : null}
@@ -893,7 +893,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
                       />
                       <span>{t('breakerRules.markSuspect')}</span>
                       {trip.auth?.markSuspect === false && (
-                        <AlertTriangle size={12} color="var(--accent-amber)" />
+                        <AlertTriangle size={ICON_SIZE['xs']} color="var(--accent-amber)" />
                       )}
                     </label>
                     {blast('trip', 'auth', trip.auth?.scope)}
@@ -1039,7 +1039,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
         </summary>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px' }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-sm)', cursor: 'pointer', fontWeight: 'var(--font-semibold)' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-sm)', cursor: 'pointer', fontWeight: 'var(--font-semibold)'}}>
             <input
               type="checkbox"
               checked={consOn}
@@ -1090,7 +1090,7 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
           ) : null}
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px' }}>
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-sm)', cursor: 'pointer', fontWeight: 'var(--font-semibold)' }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-sm)', cursor: 'pointer', fontWeight: 'var(--font-semibold)'}}>
             <input
               type="checkbox"
               checked={rateDetOn}

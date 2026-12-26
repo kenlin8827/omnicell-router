@@ -7,6 +7,7 @@ import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { STALL_RATIO_WARN } from '../../constants';
 import { compressionTip, droppedToolsTip, fixedPrefixAdvisory, fmtStallRatio, nativeChainTip } from '../../domain';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /**
  * One labeled stat line inside the merged tokens cell. The fixed-width dim
@@ -216,7 +217,7 @@ export const AdvisoryMark: React.FC<{ s: SessionRecord }> = ({ s }) => {
         color: degraded ? 'var(--accent-amber)' : 'var(--text-dim)',
       }}
     >
-      <Icon size={11} aria-hidden="true" />
+      <Icon size={ICON_SIZE['xs']} aria-hidden="true" />
       {list.length}
     </span>
   );
@@ -323,8 +324,8 @@ const TipBadge: React.FC<{ children: React.ReactNode }> = ({ children }) => (
       background: 'var(--chip-bg)',
       fontFamily: FONT_MONO,
       fontSize: 'var(--text-2xs)',
-      lineHeight: '14px',
-      letterSpacing: '0.02em',
+      lineHeight: 'var(--leading-14)',
+      letterSpacing: 'var(--tracking-tight)',
       color: 'var(--text-muted)',
       whiteSpace: 'nowrap',
     }}
@@ -412,7 +413,7 @@ export const speedTip = (s: SessionRecord, t: Translate): React.ReactNode | unde
             style={{
               fontSize: 'var(--text-2xs)',
               fontWeight: 'var(--font-semibold)',
-              letterSpacing: '0.04em',
+              letterSpacing: 'var(--tracking-wide)',
               color: 'var(--text-muted)',
             }}
           >

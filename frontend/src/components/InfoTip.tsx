@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Info } from 'lucide-react';
 import { TipBubble } from './TooltipProvider';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Help icon with a hover / focus / click tooltip, portaled to <body> so cards
@@ -74,7 +75,7 @@ export const InfoTip: React.FC<{ text: string; variant?: 'info' | 'warning' | 'd
           setOpen((o) => !o);
         }}
       >
-        <Icon size={12} />
+        <Icon size={ICON_SIZE['xs']} />
       </button>
       {open &&
         pos &&

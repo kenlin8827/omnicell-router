@@ -1,13 +1,13 @@
 import React from 'react';
-import { LayoutGrid, List, RefreshCw, Search, Trash2, Users, X } from 'lucide-react';
+import { LayoutGrid, List, Search, Trash2, Users, X } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { useI18n } from '../../../i18n/I18nContext';
-import { Chip } from '../../../components/Chip';
 import { Combobox } from '../../../components/Combobox';
+import { RefreshControl } from '../../../components/RefreshControl';
 import { SegGroup } from '../../../components/SegGroup';
-import { Switch } from '../../../components/Switch';
 import { TIER_LABEL } from '../constants';
 import type { SessionFilters } from '../hooks/useSessionFilters';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 /**
  * Header, filter strip and row-filter checkboxes of the sessions page.
@@ -28,60 +28,47 @@ export const SessionsFilterBar: React.FC<{
     <>
       <div className="card-header">
         <div className="card-title">
-          <Users size={18} color="var(--accent-violet)" />
+          <Users size={ICON_SIZE['lg']} color="var(--accent-violet)" />
           <span>{t('sessions.sessionsTitle')}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <button className="btn btn-sm btn-danger" onClick={onClearAll} disabled={loading || total === 0}>
-            <Trash2 size={12} />
+            <Trash2 size={ICON_SIZE['xs']} />
             <span>{t('sessions.clearAll')}</span>
           </button>
-          <label
-            title={t('sessions.autoRefreshHint')}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              // Match the 30px height of the neighbouring `.btn-sm` controls so
-              // the switch sits on their line and keeps a 30px hit area.
-              minHeight: 30,
-              padding: '0 6px',
-              fontSize: 'var(--text-xs)',
-              color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
-              cursor: 'pointer',
-              userSelect: 'none',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <Switch size="sm" checked={autoRefresh} onChange={onAutoRefreshChange} />
-            <span>{t('sessions.autoRefresh')}</span>
-          </label>
-          <button className="btn btn-sm" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-            <span>{t('sessions.refresh')}</span>
-          </button>
+          <RefreshControl
+            autoRefresh={autoRefresh}
+            onAutoRefreshChange={onAutoRefreshChange}
+            autoLabel={t('sessions.autoRefresh')}
+            autoHint={t('sessions.autoRefreshHint')}
+            refreshLabel={t('sessions.refresh')}
+            onRefresh={onRefresh}
+            loading={loading}
+          />
         </div>
       </div>
 
       <div className="session-filter-strip">
         <div className="session-filter-head">
           <div className="chip-row" style={{ flexWrap: 'nowrap', gap: 8 }}>
-            {(
-              [
-                { value: '', labelKey: 'sessions.daysAll', tipKey: 'sessions.daysAllTip' },
-                { value: '1', labelKey: 'sessions.daysToday', tipKey: 'sessions.daysTodayTip' },
-                { value: '7', labelKey: 'sessions.days7', tipKey: 'sessions.days7Tip' },
-                { value: '30', labelKey: 'sessions.days30', tipKey: 'sessions.days30Tip' },
-              ] as const
-            ).map(({ value, labelKey, tipKey }) => (
-              <Chip
-                key={labelKey}
-                label={t(labelKey)}
-                title={t(tipKey)}
-                pressed={filters.daysFilter === value}
-                onToggle={() => filters.setDaysFilter(value)}
-              />
-            ))}
+            <Combobox
+              ariaLabel={t('overview.rangeLabel')}
+              value={filters.daysFilter}
+              onChange={filters.setDaysFilter}
+              options={(
+                [
+                  { value: '', labelKey: 'sessions.daysAll', tipKey: 'sessions.daysAllTip' },
+                  { value: '1', labelKey: 'sessions.daysToday', tipKey: 'sessions.daysTodayTip' },
+                  { value: '7', labelKey: 'sessions.days7', tipKey: 'sessions.days7Tip' },
+                  { value: '30', labelKey: 'sessions.days30', tipKey: 'sessions.days30Tip' },
+                ] as const
+              ).map(({ value, labelKey, tipKey }) => ({
+                value,
+                label: t(labelKey),
+                tip: t(tipKey),
+              }))}
+              style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 140 }}
+            />
           </div>
         </div>
         {/* Selectors + search as ONE unit — see the strip comment above. Under
@@ -125,7 +112,7 @@ export const SessionsFilterBar: React.FC<{
               noise — the magnifier icon and placeholder already name it. */}
           <div className="session-filter-search">
             <Search
-              size={12}
+              size={ICON_SIZE['xs']}
               style={{
                 position: 'absolute',
                 left: 8,
@@ -154,7 +141,7 @@ export const SessionsFilterBar: React.FC<{
                 title={t('common.clear')}
                 onClick={() => filters.setFilterInput('')}
               >
-                <X size={11} strokeWidth={2.5} />
+                <X size={ICON_SIZE['xs']} strokeWidth={2.5} />
               </button>
             )}
           </div>
@@ -175,8 +162,8 @@ export const SessionsFilterBar: React.FC<{
             value={filters.viewMode}
             onChange={(v) => filters.setViewMode(v as 'list' | 'cards')}
             options={[
-              { value: 'list', icon: <List size={14} aria-hidden />, title: t('sessions.viewModeList') },
-              { value: 'cards', icon: <LayoutGrid size={14} aria-hidden />, title: t('sessions.viewModeCards') },
+              { value: 'list', icon: <List size={ICON_SIZE['sm']} aria-hidden />, title: t('sessions.viewModeList') },
+              { value: 'cards', icon: <LayoutGrid size={ICON_SIZE['sm']} aria-hidden />, title: t('sessions.viewModeCards') },
             ]}
           />
         </div>

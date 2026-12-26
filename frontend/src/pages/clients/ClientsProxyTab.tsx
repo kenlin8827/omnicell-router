@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import type { ClientsCore } from './useClientsCore';
 import { ClientsRoster } from './ClientsRoster';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * Proxy hookup tab (`/clients/proxy`): ingress-proxy hooks (service env or
@@ -17,7 +18,7 @@ export const ClientsProxyTab: React.FC<{ core: ClientsCore }> = ({ core }) => {
     <>
         {!focusedClient && (fpEnabled === false || fpRunning === false || caTrust?.trusted === false) && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-amber) 12%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-amber) 35%, transparent)', color: 'var(--accent-amber)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
-            <X size={14} />
+            <X size={ICON_SIZE['sm']} />
             <span style={{ flex: 1 }}>
               {t(
                 fpEnabled === false

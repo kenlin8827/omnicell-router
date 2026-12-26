@@ -7,6 +7,7 @@ import { DEFAULT_MIHOMO_SUB_INTERVAL_SEC } from '../../../lib/defaults';
 import { fmtDur, formatTimestamp } from '../../../lib/format';
 import { SPIN, fieldLabel } from './shared';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const SubscriptionsTab: React.FC = () => {
   const {
@@ -19,7 +20,7 @@ export const SubscriptionsTab: React.FC = () => {
             <div className="card-header" style={{ marginBottom: 0 }}>
               <div className="card-title"><span>{t('proxy.tabSubscriptions')}</span></div>
               <button className="btn btn-sm" disabled={busy !== null} onClick={() => void refreshAll()}>
-                <RefreshCw size={13} style={busy === 'refresh-all' ? SPIN : undefined} />
+                <RefreshCw size={ICON_SIZE['sm']} style={busy === 'refresh-all' ? SPIN : undefined} />
                 <span>{t('proxy.subRefreshAll')}</span>
               </button>
             </div>
@@ -49,7 +50,7 @@ export const SubscriptionsTab: React.FC = () => {
                 <input className="input" type="number" value={newSub.interval} onChange={e => setNewSub({ ...newSub, interval: e.target.value })} />
               </div>
               <button className="btn btn-primary" disabled={busy === 'sub' || !newSub.name.trim() || !newSub.url.trim()} onClick={() => void addSub()}>
-                <Plus size={13} />
+                <Plus size={ICON_SIZE['sm']} />
                 <span>{t('proxy.subAdd')}</span>
               </button>
             </div>
@@ -69,7 +70,7 @@ export const SubscriptionsTab: React.FC = () => {
                   return (
                     <div key={sub.id} style={{ border: '1px solid var(--divider)', borderRadius: '8px', padding: '10px 12px', display: 'flex', justifyContent: 'space-between', gap: '12px', alignItems: 'center', opacity: enabled ? 1 : 0.6 }}>
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)'}}>
                           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub.name}</span>
                           {enabled ? null : <span className="badge">{t('proxy.subDisabled')}</span>}
                         </div>
@@ -87,8 +88,10 @@ export const SubscriptionsTab: React.FC = () => {
                       </div>
                       <div style={{ display: 'flex', gap: '6px', flexShrink: 0, alignItems: 'center' }}>
                         {/* Enable/disable is a one-click state flip on the row
-                            itself, not something you open the edit form for. */}
-                        <Switch checked={enabled} size="sm" ariaLabel={t('proxy.subEnabled')} disabled={busy === `toggle:${sub.id}`} onChange={v => void toggleSub(sub, v)} />
+                            itself, not something you open the edit form for.
+                            Default `md` (30px) keeps it level with the row's
+                            `.btn-sm` actions; `sm` is the micro inline switch. */}
+                        <Switch checked={enabled} ariaLabel={t('proxy.subEnabled')} disabled={busy === `toggle:${sub.id}`} onChange={v => void toggleSub(sub, v)} />
                         <button
                           className="btn btn-sm"
                           onClick={() => setEditSub({ id: sub.id, name: sub.name, url: sub.url, interval: String(sub.interval ?? DEFAULT_MIHOMO_SUB_INTERVAL_SEC), proxy: sub.proxy ?? '', enabled })}
@@ -152,9 +155,9 @@ export const SubscriptionsTab: React.FC = () => {
                   <label style={fieldLabel}>{t('proxy.subInterval')}</label>
                   <input className="input" type="number" value={editSub.interval} onChange={e => setEditSub({ ...editSub, interval: e.target.value })} />
                 </div>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxy.subIntervalHint')}</div>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxy.subProxyHint')}</div>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxy.subEnabledHint')}</div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('proxy.subIntervalHint')}</div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('proxy.subProxyHint')}</div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('proxy.subEnabledHint')}</div>
               </div>
             </Dialog>
           )}

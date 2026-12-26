@@ -3,6 +3,7 @@ import React from 'react';
 import { CheckCircle2, XCircle, Loader2 } from 'lucide-react';
 import { BrandIcon } from '../../../components/BrandIcons';
 import { InfoTip } from '../../../components/InfoTip';
+import { ICON_SIZE } from '../../../lib/icon-size';
 import { ProviderLogo } from '../../../components/ProviderLogo';
 import { logoPlateStyle } from '../../../lib/logo-plate';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
@@ -244,10 +245,10 @@ export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({
   const errorText = timedOut ? t('proxy.testUrlTimeout') : (probe?.error ?? 'error');
   return (
     <div style={{ minHeight: 18, fontSize: 'var(--text-xs)', display: 'flex', alignItems: 'center', gap: 6 }} title={timedOut ? undefined : probe?.error}>
-      {probe?.state === 'testing' && <><Loader2 size={12} style={SPIN} /><span style={{ color: 'var(--text-dim)' }}>{t('proxy.testUrlRunning')}</span></>}
+      {probe?.state === 'testing' && <><Loader2 size={ICON_SIZE['xs']} style={SPIN} /><span style={{ color: 'var(--text-dim)' }}>{t('proxy.testUrlRunning')}</span></>}
       {probe?.state === 'ok' && (
         <>
-          <CheckCircle2 size={13} style={{ color: 'var(--accent-emerald)' }} />
+          <CheckCircle2 size={ICON_SIZE['sm']} style={{ color: 'var(--accent-emerald)' }} />
           <span style={{ color: delayColor({ state: 'measured', ms: probe.ms, at: 0 }), fontVariantNumeric: 'tabular-nums' }}>
             {t(okKey, { ms: probe.ms ?? 0 })}
           </span>
@@ -258,7 +259,7 @@ export const ProbeStatus: React.FC<{ probe?: UrlProbe; route: ProbeRoute }> = ({
       )}
       {probe?.state === 'fail' && (
         <>
-          <XCircle size={13} style={{ color: 'var(--accent-rose)' }} />
+          <XCircle size={ICON_SIZE['sm']} style={{ color: 'var(--accent-rose)' }} />
           <span style={{ color: 'var(--accent-rose)' }}>{t(failKey, { error: errorText })}</span>
           {timedOut && (
             <InfoTip text={t(route === 'machine' ? 'proxy.testUrlTimeoutMachineHint' : 'proxy.testUrlTimeoutHint')} />

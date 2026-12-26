@@ -13,6 +13,7 @@ import { optionList, type NodeDraft } from './node-draft';
 import { IpPurityDialog } from './IpPurityDialog';
 import { EndpointTestDialog } from './EndpointTestDialog';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const NodesTab: React.FC = () => {
   const {
@@ -29,7 +30,7 @@ export const NodesTab: React.FC = () => {
               <div className="card-title"><span>{t('proxy.tabNodes')}</span></div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 <button className="btn btn-sm btn-primary" disabled={nodeBusy} onClick={() => void addNode()}>
-                  <Plus size={13} />
+                  <Plus size={ICON_SIZE['sm']} />
                   <span>{t('proxy.nodeAdd')}</span>
                 </button>
                 <span aria-hidden="true" style={{ width: 1, height: 18, background: 'var(--divider)', margin: '0 2px' }} />
@@ -40,7 +41,7 @@ export const NodesTab: React.FC = () => {
                   title={coreReady ? undefined : t('proxy.ipPurityNeedsCore')}
                   onClick={openIpPurity}
                 >
-                  <Fingerprint size={12} />
+                  <Fingerprint size={ICON_SIZE['xs']} />
                   <span>{t('proxy.ipPurityBtn')}</span>
                 </button>
                 <button
@@ -48,12 +49,12 @@ export const NodesTab: React.FC = () => {
                   className="btn btn-sm"
                   onClick={openEndpointTest}
                 >
-                  <Activity size={12} />
+                  <Activity size={ICON_SIZE['xs']} />
                   <span>{t('proxy.endpointTestBtn')}</span>
                 </button>
                 <span aria-hidden="true" style={{ width: 1, height: 18, background: 'var(--divider)', margin: '0 2px' }} />
                 <button className="btn btn-sm" disabled={busy !== null} onClick={() => void testAll()}>
-                  {busy === 'test-all' ? <Loader2 size={12} style={SPIN} /> : <Gauge size={12} />}
+                  {busy === 'test-all' ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Gauge size={ICON_SIZE['xs']} />}
                   <span>{t('proxy.nodeTestAll')}</span>
                 </button>
               </div>
@@ -123,7 +124,7 @@ export const NodesTab: React.FC = () => {
                       aria-label={t('proxy.nodeSortDelay')}
                     >
                       <span>{t('proxy.nodeColDelay')}</span>
-                      {delaySort === 'asc' ? <ArrowUp size={11} /> : delaySort === 'desc' ? <ArrowDown size={11} /> : <ArrowUpDown size={11} />}
+                      {delaySort === 'asc' ? <ArrowUp size={ICON_SIZE['xs']} /> : delaySort === 'desc' ? <ArrowDown size={ICON_SIZE['xs']} /> : <ArrowUpDown size={ICON_SIZE['xs']} />}
                     </button>
                   ),
                   width: 100,
@@ -157,7 +158,7 @@ export const NodesTab: React.FC = () => {
                       color: delayColor(reading),
                       fontWeight: node.selected ? 'var(--font-semibold)' : undefined,
                     }}>
-                      {reading.state === 'testing' && <Loader2 size={11} style={SPIN} />}
+                      {reading.state === 'testing' && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                       {reading.state === 'measured'
                         ? t('proxy.nodeDelay', { ms: reading.ms ?? 0 })
                         : reading.state === 'testing' ? t('proxy.nodeTesting')
@@ -176,7 +177,7 @@ export const NodesTab: React.FC = () => {
                         onClick={() => void selectNode(node.name)}
                       >{t('proxy.nodeSelect')}</button>
                       <button className="btn btn-sm" disabled={busy !== null} onClick={() => void testNode(node.name)}>
-                        {busy === `test:${node.name}` && <Loader2 size={12} style={SPIN} />}
+                        {busy === `test:${node.name}` && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                         <span>{t('proxy.nodeTest')}</span>
                       </button>
                       {node.manualId && (
@@ -215,7 +216,7 @@ export const NodesTab: React.FC = () => {
                         onClick={() => void probeNodeDraft()}
                         style={{ flexShrink: 0, minWidth: 112, justifyContent: 'center', whiteSpace: 'nowrap' }}
                       >
-                        {nodeTest.state === 'running' && <Loader2 size={12} style={SPIN} />}
+                        {nodeTest.state === 'running' && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                         <span>{nodeTest.state === 'running' ? t('proxy.tcpProbeRunning') : t('proxy.tcpProbe')}</span>
                       </button>
                       {nodeTest.state === 'ok' && (
@@ -253,10 +254,10 @@ export const NodesTab: React.FC = () => {
                           onChange={e => patchNodeDraft({ yaml: e.target.value })}
                           rows={12}
                           spellCheck={false}
-                          style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', resize: 'vertical', lineHeight: 'var(--leading-normal)' }}
+                          style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', resize: 'vertical', lineHeight: 'var(--leading-normal)'}}
                           placeholder={'- name: "node-1"\n  type: vless\n  server: example.com\n  port: 443\n  uuid: 00000000-0000-0000-0000-000000000000'}
                         />
-                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '6px', lineHeight: 'var(--leading-normal)' }}>{t('proxy.nodeYamlHint')}</div>
+                        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '6px', lineHeight: 'var(--leading-normal)'}}>{t('proxy.nodeYamlHint')}</div>
                       </div>
                     ) : (
                     <>
@@ -660,7 +661,7 @@ export const NodesTab: React.FC = () => {
                     )}
                     </>
                     )}
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                       {rawNodeForm ? t('proxy.nodeRawFormHint') : t('proxy.nodeHint')}
                     </div>
                     </>
@@ -670,7 +671,7 @@ export const NodesTab: React.FC = () => {
                         dialog's — the socket leaves this host directly, never
                         through the proxy, so a green answer here must not be read
                         as "this node carries traffic". */}
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                       {t('proxy.tcpProbeHint')}
                     </div>
                   </div>

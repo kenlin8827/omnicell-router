@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { opencodeApi } from '../lib/api';
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 
 type Phase = 'starting' | 'waiting' | 'done' | 'failed';
 
@@ -125,7 +126,7 @@ export const WebLoginDialog: React.FC<{
 
   return (
     <Dialog
-      title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Globe size={15} />{t('op.webLoginTitle')}</span>}
+      title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Globe size={ICON_SIZE['sm']} />{t('op.webLoginTitle')}</span>}
       subtitle={providerName}
       onClose={onClose}
       closeLabel={t('common.close')}
@@ -140,7 +141,7 @@ export const WebLoginDialog: React.FC<{
       {phase !== 'starting' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)' }}>{t('op.webLoginAuthUrlLabel')}</div>
+            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>{t('op.webLoginAuthUrlLabel')}</div>
             {/* Full-width block: a device-flow URL is hundreds of chars long,
                 and sharing the row with the actions squeezed it into a narrow
                 column. Bounded height keeps the waiting/submit copy visible;
@@ -154,7 +155,7 @@ export const WebLoginDialog: React.FC<{
                 overflowY: 'auto',
                 fontFamily: FONT_MONO,
                 fontSize: 'var(--text-xs)',
-                lineHeight: 1.5,
+                lineHeight: 'var(--leading-snug)',
                 padding: '7px 9px',
                 border: '1px solid var(--card-border)',
                 borderRadius: 6,
@@ -178,11 +179,11 @@ export const WebLoginDialog: React.FC<{
                   });
                 }}
               >
-                {copied ? <Check size={12} /> : <Copy size={12} />}
+                {copied ? <Check size={ICON_SIZE['xs']} /> : <Copy size={ICON_SIZE['xs']} />}
                 <span>{t('op.webLoginCopyUrl')}</span>
               </button>
               <a className="btn btn-sm btn-primary" href={authUrl} target="_blank" rel="noopener noreferrer" title={t('op.webLoginOpenBrowser')}>
-                <ExternalLink size={12} />
+                <ExternalLink size={ICON_SIZE['xs']} />
                 <span>{t('op.webLoginOpenBrowser')}</span>
               </a>
             </div>
@@ -194,7 +195,7 @@ export const WebLoginDialog: React.FC<{
 
           {submitSupported && phase !== 'done' && (
             <div>
-              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', margin: '0 0 4px' }}>{t('op.webLoginSubmitLabel')}</div>
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', margin: '0 0 4px' }}>{t('op.webLoginSubmitLabel')}</div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input
                   className="input"
@@ -205,7 +206,7 @@ export const WebLoginDialog: React.FC<{
                   onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
                 />
                 <button className="btn btn-sm btn-primary" disabled={submitting || !code.trim()} onClick={handleSubmit}>
-                  <KeyRound size={12} />
+                  <KeyRound size={ICON_SIZE['xs']} />
                   <span>{t('op.webLoginSubmitBtn')}</span>
                 </button>
               </div>

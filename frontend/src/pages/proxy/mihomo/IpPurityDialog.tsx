@@ -5,6 +5,7 @@ import { Dialog } from '../../../components/Dialog';
 import { InfoTip } from '../../../components/InfoTip';
 import { SPIN } from './shared';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 const RISK_LABEL_KEYS: Record<MihomoIpPurityRiskLevel, string> = {
   'very-clean': 'proxy.ipPurityLevelVeryClean',
@@ -108,7 +109,7 @@ export const IpPurityDialog: React.FC = () => {
             title={ipPurityRunning ? t('proxy.ipPurityRunning') : undefined}
             onClick={() => void runIpPurity()}
           >
-            {ipPurityRunning ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
+            {ipPurityRunning ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
             <span>
               {ipPurityRunning
                 ? t('proxy.ipPurityRunning')
@@ -152,12 +153,12 @@ export const IpPurityDialog: React.FC = () => {
           >
             {ipPurityRunning ? (
               <>
-                <Loader2 size={22} style={SPIN} />
+                <Loader2 size={ICON_SIZE['2xl']} style={SPIN} />
                 <span style={{ fontSize: 'var(--text-sm)' }}>{t('proxy.ipPurityRunning')}</span>
               </>
             ) : (
               <>
-                <Fingerprint size={24} strokeWidth={1.5} />
+                <Fingerprint size={ICON_SIZE['2xl']} strokeWidth={1.5} />
                 <span style={{ fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)', maxWidth: 420 }}>
                   {t('proxy.ipPurityEmpty')}
                 </span>
@@ -231,7 +232,7 @@ export const IpPurityDialog: React.FC = () => {
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px' }}>
-              <InfoCard icon={<Fingerprint size={13} />} label={t('proxy.ipPurityIp')}>
+              <InfoCard icon={<Fingerprint size={ICON_SIZE['sm']} />} label={t('proxy.ipPurityIp')}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', wordBreak: 'break-all' }}>
                     {ipPurityResult.ip}
@@ -249,7 +250,7 @@ export const IpPurityDialog: React.FC = () => {
                 </div>
               </InfoCard>
 
-              <InfoCard icon={<MapPin size={13} />} label={t('proxy.ipPurityLocation')}>
+              <InfoCard icon={<MapPin size={ICON_SIZE['sm']} />} label={t('proxy.ipPurityLocation')}>
                 {location ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                     <span>{location}</span>
@@ -260,7 +261,7 @@ export const IpPurityDialog: React.FC = () => {
                 )}
               </InfoCard>
 
-              <InfoCard icon={<Building2 size={13} />} label={t('proxy.ipPurityNetwork')}>
+              <InfoCard icon={<Building2 size={ICON_SIZE['sm']} />} label={t('proxy.ipPurityNetwork')}>
                 {asn && (asn.organization || asn.number !== undefined || asn.cidr) ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                     {asn.organization && <span style={{ wordBreak: 'break-word' }}>{asn.organization}</span>}
@@ -290,7 +291,7 @@ export const IpPurityDialog: React.FC = () => {
                 )}
               </InfoCard>
 
-              <InfoCard icon={<Users size={13} />} label={t('proxy.ipPurityBotRatio')}>
+              <InfoCard icon={<Users size={ICON_SIZE['sm']} />} label={t('proxy.ipPurityBotRatio')}>
                 {hasBotRatio ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', fontSize: 'var(--text-xs)', fontVariantNumeric: 'tabular-nums' }}>
@@ -323,7 +324,7 @@ export const IpPurityDialog: React.FC = () => {
             style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: 'var(--accent)' }}
           >
             <span>ippure.com</span>
-            <ExternalLink size={11} />
+            <ExternalLink size={ICON_SIZE['xs']} />
           </a>
         </div>
       </div>

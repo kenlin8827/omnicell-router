@@ -17,6 +17,7 @@ import { fmtLatency } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 type SortKey = 'default' | 'priceAsc' | 'priceDesc' | 'contextDesc' | 'name';
 
 const PAGE_SIZE = 50;
@@ -123,13 +124,13 @@ type CapAxis = {
 };
 
 const CAP_AXES: CapAxis[] = [
-  { id: 'reasoning', labelKey: 'models.badgeReasoning', color: 'var(--hue-violet)', icon: <Brain size={10} />, test: (m) => m.reasoning },
-  { id: 'tool_call', labelKey: 'models.badgeToolCall', color: 'var(--accent)', icon: <Wrench size={10} />, test: (m) => m.tool_call },
+  { id: 'reasoning', labelKey: 'models.badgeReasoning', color: 'var(--hue-violet)', icon: <Brain size={ICON_SIZE['2xs']} />, test: (m) => m.reasoning },
+  { id: 'tool_call', labelKey: 'models.badgeToolCall', color: 'var(--accent)', icon: <Wrench size={ICON_SIZE['2xs']} />, test: (m) => m.tool_call },
   {
     id: 'vision',
     labelKey: 'models.badgeVision',
     color: 'var(--hue-emerald)',
-    icon: <Eye size={10} />,
+    icon: <Eye size={ICON_SIZE['2xs']} />,
     test: (m) => {
       const image = modalityIn(m, 'image');
       if (m.attachment === true || image === true) return true;
@@ -137,9 +138,9 @@ const CAP_AXES: CapAxis[] = [
       return undefined;
     },
   },
-  { id: 'audio', labelKey: 'models.badgeAudio', color: 'var(--hue-pink)', icon: <AudioLines size={10} />, test: (m) => modalityIn(m, 'audio') },
-  { id: 'video', labelKey: 'models.badgeVideo', color: 'var(--hue-blue)', icon: <Video size={10} />, test: (m) => modalityIn(m, 'video') },
-  { id: 'temperature', labelKey: 'models.badgeTemperature', color: 'var(--hue-orange)', icon: <Thermometer size={10} />, test: (m) => m.temperature },
+  { id: 'audio', labelKey: 'models.badgeAudio', color: 'var(--hue-pink)', icon: <AudioLines size={ICON_SIZE['2xs']} />, test: (m) => modalityIn(m, 'audio') },
+  { id: 'video', labelKey: 'models.badgeVideo', color: 'var(--hue-blue)', icon: <Video size={ICON_SIZE['2xs']} />, test: (m) => modalityIn(m, 'video') },
+  { id: 'temperature', labelKey: 'models.badgeTemperature', color: 'var(--hue-orange)', icon: <Thermometer size={ICON_SIZE['2xs']} />, test: (m) => m.temperature },
 ];
 
 // Outline badges: transparent fill, border derived from the text hue.
@@ -163,11 +164,15 @@ const badgeStyle = (color: string): React.CSSProperties => ({
 const thStyle: React.CSSProperties = {
   padding: '10px 14px',
   fontSize: 'var(--text-xs)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-medium)',
   color: 'var(--text-dim)',
   textTransform: 'uppercase',
   letterSpacing: 'var(--tracking-wide)',
-  whiteSpace: 'nowrap',
+  // Wrap rather than keep the label on one line: the head tracks are the
+  // body's measured widths, and a nowrap label wider than its track is the
+  // clipping that rendered as "…" on narrow columns.
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
 };
 
 const tdStyle: React.CSSProperties = {
@@ -493,7 +498,7 @@ export const ModelsPage: React.FC = () => {
         {m.providerId}/{m.id}
       </span>
       <button style={iconBtn} title={t('models.copyFullId')} onClick={() => void copyFullId(m)}>
-        <Copy size={11} />
+        <Copy size={ICON_SIZE['xs']} />
       </button>
     </div>
   );
@@ -522,7 +527,7 @@ export const ModelsPage: React.FC = () => {
         disabled={isBusy}
         onClick={() => testOne({ key: rowKey, providerId: m.providerId, modelId: m.id })}
       >
-        {testingIds.has(rowKey) ? <Loader2 size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={11} />}
+        {testingIds.has(rowKey) ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
       </button>
       <button
         style={m.disabled === true ? { ...iconBtn, opacity: 0.6 } : iconBtn}
@@ -530,7 +535,7 @@ export const ModelsPage: React.FC = () => {
         disabled={isBusy}
         onClick={() => void toggleHidden(m)}
       >
-        {m.disabled === true ? <EyeOff size={11} /> : <Eye size={11} />}
+        {m.disabled === true ? <EyeOff size={ICON_SIZE['xs']} /> : <Eye size={ICON_SIZE['xs']} />}
       </button>
       {/* editing needs a local def to patch — `m.custom` is a PROVIDER-level flag
           and would offer the pencil on catalog-filled models, which then
@@ -542,7 +547,7 @@ export const ModelsPage: React.FC = () => {
           title={t('op.pmEdit')}
           onClick={() => setEditTarget({ providerId: m.providerId, modelId: m.id })}
         >
-          <Pencil size={11} />
+          <Pencil size={ICON_SIZE['xs']} />
         </button>
       )}
       {m.source === 'config' ? (
@@ -551,7 +556,7 @@ export const ModelsPage: React.FC = () => {
           onClick={() => void toggleLock(m)}
           style={{ ...iconBtn, color: lockedIds.has(rowLockKey(m)) ? 'var(--accent-amber)' : 'var(--text-dim)' }}
         >
-          {lockedIds.has(rowLockKey(m)) ? <Lock size={11} /> : <LockOpen size={11} />}
+          {lockedIds.has(rowLockKey(m)) ? <Lock size={ICON_SIZE['xs']} /> : <LockOpen size={ICON_SIZE['xs']} />}
         </button>
       ) : (
         <button
@@ -559,7 +564,7 @@ export const ModelsPage: React.FC = () => {
           onClick={() => toast.info(t('models.lockNeedLocal'))}
           style={{ ...iconBtn, opacity: 0.55 }}
         >
-          <LockOpen size={11} />
+          <LockOpen size={ICON_SIZE['xs']} />
         </button>
       )}
     </>
@@ -589,7 +594,7 @@ export const ModelsPage: React.FC = () => {
       {m.disabled === true && <span style={badgeStyle('var(--text-dim)')}>{t('models.hiddenBadge')}</span>}
       {m.providerDisabled === true && (
         <span style={badgeStyle('var(--accent-rose)')} title={t('op.providerDisabledBadge')}>
-          <PowerOff size={10} />
+          <PowerOff size={ICON_SIZE['2xs']} />
           {t('op.providerDisabledBadge')}
         </span>
       )}
@@ -636,7 +641,7 @@ export const ModelsPage: React.FC = () => {
         </div>
         <div className="page-intro-actions">
           <button className="btn" onClick={load} disabled={loading}>
-            <RefreshCw size={14} className={loading ? 'is-spinning' : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} className={loading ? 'is-spinning' : undefined} />
             <span>{t('models.refresh')}</span>
           </button>
         </div>
@@ -651,7 +656,7 @@ export const ModelsPage: React.FC = () => {
         {/* ---- Toolbar ---- */}
         <div className="filter-toolbar">
           <div style={{ position: 'relative', flex: 1, minWidth: 200 }}>
-            <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
+            <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
             <input
               className="input"
               style={{ fontSize: 'var(--text-sm)', paddingLeft: 30, width: '100%' }}
@@ -707,10 +712,10 @@ export const ModelsPage: React.FC = () => {
             ]}
           />
           <Chip
-            size="lg"
+            size="toolbar"
             label={
               <>
-                <Lock size={10} />
+                <Lock size={ICON_SIZE['2xs']} />
                 {t('catalogPage.ocrLocked', { n: lockedCount })}
               </>
             }
@@ -720,10 +725,10 @@ export const ModelsPage: React.FC = () => {
             onToggle={() => { setOnlyLocked((v) => !v); setPage(1); }}
           />
           <Chip
-            size="lg"
+            size="toolbar"
             label={
               <>
-                <EyeOff size={10} />
+                <EyeOff size={ICON_SIZE['2xs']} />
                 {t('catalogPage.ocrHidden', { n: hiddenCount })}
               </>
             }
@@ -740,12 +745,12 @@ export const ModelsPage: React.FC = () => {
               icon-only option and takes the tooltip as the accessible name. */}
           <div className="models-view-switch" role="group" aria-label={t('models.viewLabel')}>
             <SegGroup
-              size="lg"
+              size="md"
               value={view}
               onChange={(v) => changeView(v as ModelsView)}
               options={[
-                { value: 'table', icon: <List size={14} aria-hidden />, title: t('models.viewTable') },
-                { value: 'card', icon: <LayoutGrid size={14} aria-hidden />, title: t('models.viewCards') },
+                { value: 'table', icon: <List size={ICON_SIZE['sm']} aria-hidden />, title: t('models.viewTable') },
+                { value: 'card', icon: <LayoutGrid size={ICON_SIZE['sm']} aria-hidden />, title: t('models.viewCards') },
               ]}
             />
           </div>
@@ -769,7 +774,7 @@ export const ModelsPage: React.FC = () => {
                 {capAxes.map((a) => (
                   <Chip
                     key={a.id}
-                    size="lg"
+                    size="toolbar"
                     label={
                       <>
                         {a.icon}
@@ -784,7 +789,7 @@ export const ModelsPage: React.FC = () => {
                 ))}
                 {caps.length > 0 && (
                   <Chip
-                    size="lg"
+                    size="toolbar"
                     label={
                       <>
                         <span>{t('models.capUndeclared')}</span>
@@ -859,11 +864,11 @@ export const ModelsPage: React.FC = () => {
               />
             </div>
             {/* An action, not a toggle: no `aria-pressed`. It wears the chip
-                tier so it reads as part of the group it clears, and the `lg`
-                size because that group is the toolbar tier. */}
+                tier so it reads as part of the group it clears, and the `toolbar`
+                size because that group is the standard field-row tier. */}
             {activeFilters > 0 && (
-              <button type="button" className="chip chip--lg models-clear-filters" onClick={clearFilters} title={t('models.clearFiltersHint')}>
-                <X size={10} />
+              <button type="button" className="chip chip--toolbar models-clear-filters" onClick={clearFilters} title={t('models.clearFiltersHint')}>
+                <X size={ICON_SIZE['2xs']} />
                 <span>{t('models.clearFilters')}</span>
                 <span className="chip-count" aria-hidden>{activeFilters}</span>
               </button>

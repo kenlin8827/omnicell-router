@@ -4,6 +4,7 @@ import { SegGroup } from './SegGroup';
 import { ScrollTable, type ScrollTableColumn } from './ScrollTable';
 import { useToast } from './ToastProvider';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export type ResultViewMode = 'pretty' | 'table' | 'raw';
 
@@ -122,7 +123,7 @@ const JsonCodeBlock: React.FC<{ value: unknown }> = ({ value }) => {
         margin: 0,
         fontFamily: 'var(--font-mono)',
         fontSize: 'var(--text-md)',
-        lineHeight: 1.5,
+        lineHeight: 'var(--leading-snug)',
         whiteSpace: 'pre-wrap',
         wordBreak: 'break-word',
         color: 'var(--text-main)',
@@ -333,7 +334,7 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({
                         margin: 0,
                         fontFamily: 'var(--font-mono)',
                         fontSize: 'var(--text-md)',
-                        lineHeight: 1.5,
+                        lineHeight: 'var(--leading-snug)',
                         whiteSpace: 'pre-wrap',
                         wordBreak: 'break-word',
                         color: 'var(--text-main)',
@@ -374,7 +375,7 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({
             margin: 0,
             fontFamily: 'var(--font-mono)',
             fontSize: 'var(--text-md)',
-            lineHeight: 1.5,
+            lineHeight: 'var(--leading-snug)',
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-word',
             color: 'var(--text-main)',
@@ -441,17 +442,16 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({
 
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
           <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
-            <Copy size={11} /> {t('common.copy')}
+            <Copy size={ICON_SIZE['xs']} /> {t('common.copy')}
           </button>
           {allowFullscreen && (
             <button
               type="button"
-              className="btn btn-sm"
-              style={{ padding: '3px 6px' }}
+              className="btn btn-xs"
               onClick={() => setFullscreen((f) => !f)}
               title={fullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
             >
-              {fullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              {fullscreen ? <Minimize2 size={ICON_SIZE['xs']} /> : <Maximize2 size={ICON_SIZE['xs']} />}
             </button>
           )}
           {headerRight}
@@ -475,7 +475,7 @@ export const ResultViewer: React.FC<ResultViewerProps> = ({
               margin: 0,
               fontFamily: 'var(--font-mono)',
               fontSize: 'var(--text-md)',
-              lineHeight: 1.5,
+              lineHeight: 'var(--leading-snug)',
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
               color: 'var(--text-main)',

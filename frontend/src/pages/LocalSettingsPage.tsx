@@ -62,6 +62,7 @@ import { FilePickerModal } from '../components/FilePickerModal';
 import { Switch } from '../components/Switch';
 import { formatTimestamp } from '../lib/format';
 import { HF_MIRROR_PRESETS as MIRROR_PRESETS } from '../lib/hf-mirrors';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -103,7 +104,7 @@ const SourceBadge: React.FC<{ source: LocalSettingSource }> = ({ source }) => {
 const Field: React.FC<{ label: string; hint: string; badge?: React.ReactNode; children: React.ReactNode }> = ({ label, hint, badge, children }) => (
   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--text-main)' }}>{label}</span>
+      <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{label}</span>
       {badge}
     </div>
     {children}
@@ -131,15 +132,15 @@ const CardTitle: React.FC<{ open: boolean; onToggle: () => void; children: React
       cursor: 'pointer',
       color: 'var(--text)',
       fontSize: 'var(--text-lg)',
-      fontWeight: 700,
-      lineHeight: 1.2,
+      fontWeight: 'var(--font-semibold)',
+      lineHeight: 'var(--leading-title)',
       textAlign: 'left',
       minWidth: 0,
     }}
   >
     {open
-      ? <ChevronDown size={15} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
-      : <ChevronRight size={15} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />}
+      ? <ChevronDown size={ICON_SIZE['sm']} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+      : <ChevronRight size={ICON_SIZE['sm']} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />}
     {children}
   </button>
 );
@@ -459,11 +460,11 @@ export const LocalSettingsPage: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <CardTitle open={showSettings} onToggle={() => setShowSettings((v) => !v)}>
-                <Settings size={16} style={{ color: 'var(--text-dim)' }} />
+                <Settings size={ICON_SIZE['md']} style={{ color: 'var(--text-dim)' }} />
                 <span>{t('localModels.settingsTitle')}</span>
               </CardTitle>
               <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={() => void save()} disabled={saving || loading}>
-                <Save size={13} />
+                <Save size={ICON_SIZE['sm']} />
                 <span>{t('localModels.settingsSave')}</span>
               </button>
             </div>
@@ -481,7 +482,7 @@ export const LocalSettingsPage: React.FC = () => {
                         style={{ fontSize: 'var(--text-xs)' }}
                       >
                         {engine.name}
-                        <ArrowRight size={12} />
+                        <ArrowRight size={ICON_SIZE['xs']} />
                       </Link>
                     ))}
                   </div>
@@ -531,11 +532,11 @@ export const LocalSettingsPage: React.FC = () => {
                           setAddOpen(true);
                         }}
                       >
-                        <Plus size={13} />
+                        <Plus size={ICON_SIZE['sm']} />
                         <span>{t('localModels.mirrorAdd')}</span>
                       </button>
                       <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void testLatencies()} disabled={pinging}>
-                        <Gauge size={13} />
+                        <Gauge size={ICON_SIZE['sm']} />
                         <span>{pinging ? t('localModels.pinging') : t('localModels.pingAction')}</span>
                       </button>
                     </div>
@@ -579,7 +580,7 @@ export const LocalSettingsPage: React.FC = () => {
                           )}
                           {saved && (
                             <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void removePreset(preset.url)} title={t('localModels.mirrorRemove')}>
-                              <X size={13} />
+                              <X size={ICON_SIZE['sm']} />
                             </button>
                           )}
                         </div>
@@ -612,7 +613,7 @@ export const LocalSettingsPage: React.FC = () => {
                         />
                         {egressState.egress === 'proxy' && !egressState.proxyConfigured && (
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                            <AlertTriangle size={12} />
+                            <AlertTriangle size={ICON_SIZE['xs']} />
                             {t('localModels.egressNoEndpoint')}
                           </span>
                         )}
@@ -646,7 +647,7 @@ export const LocalSettingsPage: React.FC = () => {
                     />
                     {settings?.hfTokenSet && (
                       <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void clearToken()} title={t('localModels.tokenClear')}>
-                        <X size={13} />
+                        <X size={ICON_SIZE['sm']} />
                         <span>{t('localModels.tokenClear')}</span>
                       </button>
                     )}
@@ -740,14 +741,14 @@ export const LocalSettingsPage: React.FC = () => {
                 <span>{t('localModels.librarySyncTitle')}</span>
               </CardTitle>
               {showLibrarySync && (
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                   {t('localModels.librarySyncHint')}
                 </span>
               )}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <button className="btn btn-sm" onClick={() => void loadLibraries()} disabled={librariesLoading}>
-                <RefreshCw size={13} />
+                <RefreshCw size={ICON_SIZE['sm']} />
                 <span>{t('common.refresh')}</span>
               </button>
               <button
@@ -755,7 +756,7 @@ export const LocalSettingsPage: React.FC = () => {
                 onClick={() => void runLibrarySync(true)}
                 disabled={syncing || !anyLibraryEnabled}
               >
-                {syncing ? <Loader2 size={13} style={SPIN} /> : <RefreshCw size={13} />}
+                {syncing ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['sm']} />}
                 <span>{syncing ? t('localModels.librarySyncRunning') : t('localModels.librarySyncNow')}</span>
               </button>
             </div>
@@ -778,7 +779,7 @@ export const LocalSettingsPage: React.FC = () => {
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
                   <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{name}</span>
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflowWrap: 'anywhere' }}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)', overflowWrap: 'anywhere' }}>
                     {library.present
                       ? t('localModels.importLibraryReady', { n: library.modelCount, path: library.root ?? '' })
                       : t('localModels.importLibraryMissing', { name })}
@@ -801,7 +802,7 @@ export const LocalSettingsPage: React.FC = () => {
                         title={result.errors.join('\n')}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--accent-amber)' }}
                       >
-                        <AlertTriangle size={11} />
+                        <AlertTriangle size={ICON_SIZE['xs']} />
                         {t('localModels.librarySyncErrors', { n: result.errors.length })}
                       </span>
                     )}
@@ -857,12 +858,12 @@ export const LocalSettingsPage: React.FC = () => {
                     opacity: index === 0 ? 0.3 : 1,
                   }}
                 >
-                  <ChevronUp size={16} />
+                  <ChevronUp size={ICON_SIZE['md']} />
                 </button>
                 <EngineLogo logo={engine.logo} size={24} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
                   <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{engine.name}</span>
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {engineText(engine.descriptionKey, { t, lang }) ?? engine.description}
                   </span>
                 </div>
@@ -911,7 +912,7 @@ export const LocalSettingsPage: React.FC = () => {
             <>
               <button className="btn" onClick={() => setAddOpen(false)}>{t('common.cancel')}</button>
               <button className="btn btn-primary" onClick={() => void addPreset()} disabled={!canSubmitPreset}>
-                <Plus size={13} />
+                <Plus size={ICON_SIZE['sm']} />
                 <span>{t('localModels.mirrorAdd')}</span>
               </button>
             </>
@@ -948,7 +949,7 @@ export const LocalSettingsPage: React.FC = () => {
           </Field>
           {(draftUrlInvalid || draftDuplicate) && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-              <AlertTriangle size={12} />
+              <AlertTriangle size={ICON_SIZE['xs']} />
               {draftDuplicate ? t('localModels.mirrorDuplicate') : t('localModels.mirrorUrlInvalid')}
             </span>
           )}

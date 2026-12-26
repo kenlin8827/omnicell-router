@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export type DrawerProps = {
   /** Drawer title (usually an i18n string or rich header node). */
@@ -120,6 +121,8 @@ export const Drawer: React.FC<DrawerProps> = ({
                 margin: 0,
                 fontSize: 'var(--text-xl)',
                 fontWeight: 'var(--font-semibold)',
+                lineHeight: 'var(--leading-24)',
+                letterSpacing: 'var(--tracking-tight)',
                 color: 'var(--text-main)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -148,20 +151,12 @@ export const Drawer: React.FC<DrawerProps> = ({
             {headerActions}
             <button
               type="button"
-              className="btn btn-secondary"
+              className="btn btn-secondary btn-icon-md"
               onClick={onClose}
               title={closeLabel}
               aria-label={closeLabel}
-              style={{
-                padding: '6px',
-                lineHeight: 'var(--leading-none)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRadius: '6px',
-              }}
             >
-              <X size={16} />
+              <X size={ICON_SIZE['md']} />
             </button>
           </div>
         </div>

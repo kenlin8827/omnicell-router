@@ -29,19 +29,20 @@ function balance(total: number, used: number): QuotaWindow {
 }
 
 describe('headlineWindow', () => {
-  it('shows an exhausted weekly cap ahead of a full session cap', () => {
+  it('shows a usable session cap ahead of an exhausted weekly cap', () => {
     const session = windowWith('session5h', 100, 1000);
     const weekly = windowWith('weekly7d', 0, 2000);
-    expect(headlineWindow([session, weekly])).toEqual(weekly);
+    expect(headlineWindow([session, weekly])).toEqual(session);
+    expect(headlineWindow([weekly, session])).toEqual(session);
   });
 
-  it('shows the lowest remaining percentage across live periods', () => {
+  it('shows the lowest remaining percentage across usable periods', () => {
     const monthly = windowWith('monthly', 20, 3000);
     const session = windowWith('session5h', 75, 1000);
     expect(headlineWindow([monthly, session])).toEqual(monthly);
   });
 
-  it('uses the latest exhausted reset regardless of period length or input order', () => {
+  it('uses the latest exhausted reset regardless of period length or input order when nothing is usable', () => {
     const session = windowWith('session5h', 0, 2000);
     const weekly = windowWith('weekly7d', 0, 1000);
     expect(headlineWindow([session, weekly])).toEqual(session);
@@ -54,12 +55,30 @@ describe('headlineWindow', () => {
     expect(headlineWindow([session, weekly])).toEqual(weekly);
   });
 
-  it('uses a credit pool headline when only credit data is available', () => {
+  it('uses a credit pool headline when no other capped window is reported', () => {
     const balance = windowWith('balance', 100, null);
     const credits = windowWith('planBase', 0, null);
     const session = windowWith('session5h', 75, 1000);
     expect(headlineWindow([balance, credits])).toEqual(credits);
     expect(headlineWindow([credits, session])).toEqual(session);
+  });
+
+  it('prefers a usable credit pool over an exhausted base/bonus pool', () => {
+    // The workbuddy-cn card: base and bonus allowances are used up (0%) while a
+    // reward pool still holds 8%; the headline must read 8%, not 0%.
+    const base = windowWith('planBase', 0, null);
+    const bonus = windowWith('planBonus', 0, null);
+    const reward = windowWith('benefitCredits', 8, null);
+    expect(headlineWindow([base, bonus, reward])).toEqual(reward);
+    expect(headlineWindow([reward, bonus, base])).toEqual(reward);
+  });
+
+  it('keeps the tightest usable pool when exhausted pools precede it', () => {
+    const base = windowWith('planBase', 0, null);
+    const purchased = windowWith('addonCredits', 30, null);
+    const reward = windowWith('benefitCredits', 8, null);
+    expect(headlineWindow([base, purchased, reward])).toEqual(reward);
+    expect(headlineWindow([base, reward, purchased])).toEqual(reward);
   });
 });
 

@@ -19,6 +19,7 @@ import { SPIN, fmtSize, pickDefaultFile, quantBits, useCooldownSeconds } from '.
 import { QuantRow } from './QuantRow';
 import type { LocalHfCompanionEntry, LocalHfFileEntry } from '../../lib/api';
 import type { MarketCore } from './useMarketCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 const FIT_LABEL = {
   gpu: 'fitGpu',
@@ -347,14 +348,14 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
             }}
             disabled={state.loading || cooling}
           >
-            <RefreshCw size={12} />
+            <RefreshCw size={ICON_SIZE['xs']} />
             <span>{t('localModels.retry')}</span>
           </button>
         </div>
       )}
       {!files && !state?.error && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '8px 4px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          <Loader2 size={12} style={SPIN} />
+          <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
           <span>{t('localModels.filesLoading')}</span>
         </div>
       )}
@@ -388,7 +389,7 @@ export const RepoVersions: React.FC<{ core: MarketCore; repo: string }> = ({ cor
                     onClick={() => openCompanionDialog(null)}
                     title={t('localModels.companionsStandaloneHint')}
                   >
-                    <Paperclip size={13} />
+                    <Paperclip size={ICON_SIZE['sm']} />
                     <span>{t('localModels.companionsButton', { n: companions.length })}</span>
                   </button>
                 )}

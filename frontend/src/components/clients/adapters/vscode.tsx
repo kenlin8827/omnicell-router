@@ -1,4 +1,3 @@
-import React from 'react';
 import { VscodeSecretModal } from '../VscodeSecretModal';
 import { registerClientUiAdapter } from './registry';
 

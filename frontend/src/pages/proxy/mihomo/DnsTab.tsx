@@ -3,6 +3,7 @@ import { Loader2, Play, RefreshCw, Save, ShieldCheck, Trash2 } from 'lucide-reac
 import { Switch } from '../../../components/Switch';
 import { InfoTip } from '../../../components/InfoTip';
 import { Dialog } from '../../../components/Dialog';
+import { ICON_SIZE } from '../../../lib/icon-size';
 import { DEFAULT_DNS_TEST_DOMAIN, DEFAULT_MIHOMO_DNS_NAMESERVERS } from '../../../lib/defaults';
 import { fieldLabel, sectionTitle, SPIN } from './shared';
 import { useMihomoPanel } from './context';
@@ -33,7 +34,7 @@ export const DnsTab: React.FC = () => {
         <div id="mihomo-dns-card" className="sub-card mihomo-settings-card">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <div style={sectionTitle}>
-              <ShieldCheck size={14} />
+              <ShieldCheck size={ICON_SIZE['sm']} />
               <span>{t('proxy.dnsSection')}</span>
             </div>
             <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
@@ -45,7 +46,7 @@ export const DnsTab: React.FC = () => {
                 onClick={() => void handleSave()}
                 disabled={saving || !dirty}
               >
-                <Save size={13} />
+                <Save size={ICON_SIZE['sm']} />
                 <span>{t('proxy.saveDnsBtn')}</span>
               </button>
             </div>
@@ -107,11 +108,11 @@ export const DnsTab: React.FC = () => {
             </div>
             <div style={{ display: 'flex', gap: '6px' }}>
               <button className="btn btn-sm" onClick={() => void refreshDnsLogs()}>
-                <RefreshCw size={12} />
+                <RefreshCw size={ICON_SIZE['xs']} />
                 <span>{t('common.refresh')}</span>
               </button>
               <button className="btn btn-sm" disabled={dnsLogs.length === 0} onClick={() => void clearDnsLogs()}>
-                <Trash2 size={12} />
+                <Trash2 size={ICON_SIZE['xs']} />
                 <span>{t('common.clear')}</span>
               </button>
               <button
@@ -120,7 +121,7 @@ export const DnsTab: React.FC = () => {
                 title={coreReady ? undefined : t('proxy.testNeedsCore')}
                 onClick={openDnsTest}
               >
-                <Play size={12} />
+                <Play size={ICON_SIZE['xs']} />
                 <span>{t('proxy.dnsTestBtn')}</span>
               </button>
             </div>
@@ -173,7 +174,7 @@ export const DnsTab: React.FC = () => {
                 disabled={dnsTestRunning || !dnsTestDomain.trim()}
                 onClick={() => void runDnsTest()}
               >
-                {dnsTestRunning ? <Loader2 size={13} style={SPIN} /> : <Play size={13} />}
+                {dnsTestRunning ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Play size={ICON_SIZE['sm']} />}
                 <span>{dnsTestRunning ? t('proxy.dnsTestRunning') : t('proxy.dnsTestRun')}</span>
               </button>
             </>

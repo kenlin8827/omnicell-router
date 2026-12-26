@@ -21,6 +21,7 @@ import { Sparkline } from '../components/Sparkline';
 import { SegmentedBar, type Segment } from '../components/SegmentedBar';
 import { UsageStackedBarChart } from '../components/UsageStackedBarChart';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const REFRESH_INTERVAL_MS = 10_000;
 
@@ -256,7 +257,7 @@ export const OverviewPage: React.FC = () => {
           <div className="overview-meta-strip">
             {clients.length > 0 && (
               <Link to="/clients/config" className="overview-meta-pill">
-                <Terminal size={12} style={{ color: hookedCount > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)' }} />
+                <Terminal size={ICON_SIZE['xs']} style={{ color: hookedCount > 0 ? 'var(--accent-emerald)' : 'var(--text-dim)' }} />
                 <span>{t('nav.clients')}</span>
                 <strong>{hookedCount}/{clients.length}</strong>
               </Link>
@@ -267,7 +268,7 @@ export const OverviewPage: React.FC = () => {
                 className={`overview-meta-pill${trippedBreakers > 0 ? ' is-alert' : ''}`}
                 title={`${t('overview.totalBreakers')}: ${totalBreakers} · ${t('overview.openBreakers')}: ${trippedBreakers}`}
               >
-                <ShieldCheck size={12} style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--accent-emerald)' }} />
+                <ShieldCheck size={ICON_SIZE['xs']} style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--accent-emerald)' }} />
                 <span>{t('nav.guardrails')}</span>
                 <strong>{trippedBreakers}/{totalBreakers}</strong>
               </Link>
@@ -294,7 +295,7 @@ export const OverviewPage: React.FC = () => {
             title={t('common.refresh')}
             aria-label={t('common.refresh')}
           >
-            <RefreshCw size={14} className={refreshing ? 'is-spinning' : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} className={refreshing ? 'is-spinning' : undefined} />
           </button>
         </div>
       </section>
@@ -309,7 +310,7 @@ export const OverviewPage: React.FC = () => {
         <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.requests')}</span>
-            <span className="overview-kpi-icon"><Activity size={16} /></span>
+            <span className="overview-kpi-icon"><Activity size={ICON_SIZE['md']} /></span>
           </div>
           <div className="overview-kpi-main">
             <div className="overview-kpi-value" title={requests.toLocaleString()}>
@@ -340,7 +341,7 @@ export const OverviewPage: React.FC = () => {
         <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.tokensIn')}</span>
-            <span className="overview-kpi-icon"><Cpu size={16} /></span>
+            <span className="overview-kpi-icon"><Cpu size={ICON_SIZE['md']} /></span>
           </div>
           <div className="overview-kpi-main">
             <div className="overview-kpi-value" title={inputTokens.toLocaleString()}>
@@ -376,7 +377,7 @@ export const OverviewPage: React.FC = () => {
         <div className="card overview-kpi" style={{ '--kpi-tone': 'var(--accent)' } as React.CSSProperties}>
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.tokensOut')}</span>
-            <span className="overview-kpi-icon"><Zap size={16} /></span>
+            <span className="overview-kpi-icon"><Zap size={ICON_SIZE['md']} /></span>
           </div>
           <div className="overview-kpi-main">
             <div className="overview-kpi-value" title={outputTokens.toLocaleString()}>
@@ -414,7 +415,7 @@ export const OverviewPage: React.FC = () => {
         >
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.avgLatency')}</span>
-            <span className="overview-kpi-icon"><Clock size={14} /></span>
+            <span className="overview-kpi-icon"><Clock size={ICON_SIZE['sm']} /></span>
           </div>
           <div
             className={`overview-kpi-value${!hasLatencyData ? ' is-empty' : ''}`}
@@ -438,7 +439,7 @@ export const OverviewPage: React.FC = () => {
         >
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.cacheRate')}</span>
-            <span className="overview-kpi-icon"><DatabaseZap size={14} /></span>
+            <span className="overview-kpi-icon"><DatabaseZap size={ICON_SIZE['sm']} /></span>
           </div>
           <div className={`overview-kpi-value${cacheRatePct === null ? ' is-empty' : ''}`}>
             {cacheRatePct !== null ? `${cacheRatePct.toFixed(1)}%` : '—'}
@@ -459,7 +460,7 @@ export const OverviewPage: React.FC = () => {
         >
           <div className="overview-kpi-head">
             <span className="overview-kpi-label">{t('overview.degradedRate')}</span>
-            <span className="overview-kpi-icon"><LifeBuoy size={14} /></span>
+            <span className="overview-kpi-icon"><LifeBuoy size={ICON_SIZE['sm']} /></span>
           </div>
           <div
             className={`overview-kpi-value${degradedPct === null ? ' is-empty' : ''}`}
@@ -529,7 +530,7 @@ export const OverviewPage: React.FC = () => {
       <div className="card usage-chart-card usage-overview-card">
         <div className="usage-chart-header usage-chart-header--center">
           <div className="card-title" style={{ marginBottom: 0 }}>
-            <BarChart3 size={16} />
+            <BarChart3 size={ICON_SIZE['md']} />
             <span>{t('overview.timelineTitle')}</span>
           </div>
           <div className="usage-chart-header-right">
@@ -561,7 +562,7 @@ export const OverviewPage: React.FC = () => {
               style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
             >
               <span>{t('overview.openFullUsage')}</span>
-              <ArrowUpRight size={14} />
+              <ArrowUpRight size={ICON_SIZE['sm']} />
             </Link>
           </div>
         </div>
@@ -591,7 +592,7 @@ export const OverviewPage: React.FC = () => {
       <div className="card" style={{ flex: '0 0 auto' }}>
         <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
           <div className="card-title">
-            <Terminal size={16} />
+            <Terminal size={ICON_SIZE['md']} />
             <span>{t('overview.clientsCardTitle')}</span>
             {clients.length > 0 && (
               <span
@@ -624,7 +625,7 @@ export const OverviewPage: React.FC = () => {
                 color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--text-muted)',
               }}
             >
-              <ShieldCheck size={13} style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--accent-emerald)', flexShrink: 0 }} />
+              <ShieldCheck size={ICON_SIZE['sm']} style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--accent-emerald)', flexShrink: 0 }} />
               <span>{t('nav.guardrails')}</span>
               <strong style={{ color: trippedBreakers > 0 ? 'var(--accent-rose)' : 'var(--text-main)' }}>
                 {trippedBreakers}/{totalBreakers}
@@ -669,7 +670,7 @@ export const OverviewPage: React.FC = () => {
                     style={{
                       flexShrink: 0,
                       fontSize: 'var(--text-xs)',
-                      lineHeight: '16px',
+                      lineHeight: 'var(--leading-16)',
                       padding: '0 6px',
                       borderRadius: '999px',
                       border: '1px solid color-mix(in srgb, var(--accent) 35%, transparent)',

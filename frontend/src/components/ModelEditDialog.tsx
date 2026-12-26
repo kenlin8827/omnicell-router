@@ -14,6 +14,7 @@ import { VariantListEditor } from '../components/VariantListEditor';
 import { Switch } from './Switch';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 // The modality chips come from lib/modality.ts (shared with OcrEditModal —
 // single source of truth for the option set and labels) via
 // components/ModalityPicker.tsx.
@@ -261,7 +262,7 @@ export const ModelEditDialog: React.FC<{
         {t('op.pmCancel')}
       </button>
       <button className="btn btn-primary" disabled={saving} onClick={handleSave}>
-        {saving ? <Loader2 size={12} style={spin} /> : <Check size={12} />}
+        {saving ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Check size={ICON_SIZE['xs']} />}
         <span>{t('op.pmSave')}</span>
       </button>
     </>
@@ -273,13 +274,12 @@ export const ModelEditDialog: React.FC<{
       subtitle={<span style={{ fontFamily: FONT_MONO }}>{providerId}</span>}
       headerActions={
         <button
-          className="btn btn-sm"
+          className="btn btn-xs"
           title={t('op.pmAutofillTip')}
           disabled={filling}
           onClick={handleAutofill}
-          style={{ display: 'flex', alignItems: 'center', gap: 4, height: 24, padding: '0 8px' }}
         >
-          {filling ? <Loader2 size={13} style={spin} /> : <Wand2 size={13} />}
+          {filling ? <Loader2 size={ICON_SIZE['sm']} style={spin} /> : <Wand2 size={ICON_SIZE['sm']} />}
           <span style={{ fontSize: 'var(--text-xs)' }}>{t('op.pmAutofill')}</span>
         </button>
       }
@@ -291,7 +291,7 @@ export const ModelEditDialog: React.FC<{
     >
       {loading || !form ? (
         <div style={{ minHeight: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-          <Loader2 size={14} style={{ ...spin, marginRight: 6 }} />
+          <Loader2 size={ICON_SIZE['sm']} style={{ ...spin, marginRight: 6 }} />
           {t('common.loading')}
         </div>
       ) : (

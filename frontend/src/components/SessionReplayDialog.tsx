@@ -11,6 +11,7 @@ import { EMPTY_GATEWAY_MODELS, useGatewayModels } from '../lib/gateway-models';
 import { formatSessionId, shortId } from '../lib/format';
 import { userPromptsFromTree } from '../lib/session-replay';
 import { CHAT_PROTOCOLS, CHAT_PROTOCOL_BY_ID, type ChatProtocolId } from '../lib/playground-protocols';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Everything the playground page needs to open a NEW conversation and replay
@@ -149,7 +150,7 @@ export const SessionReplayDialog: React.FC<{
 
   const canStart = Boolean(sessionId && tree && prompts.length && revealedKey) && !runActive;
 
-  const fieldLabel: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)' };
+  const fieldLabel: React.CSSProperties = { fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)'};
 
   const start = () => {
     if (!canStart) return;
@@ -173,7 +174,7 @@ export const SessionReplayDialog: React.FC<{
       footerLeft={<span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{promptLine}</span>}
       footerRight={
         <button className="btn btn-primary" onClick={start} disabled={!canStart}>
-          <Play size={13} />
+          <Play size={ICON_SIZE['sm']} />
           <span>{t('sessionReplay.start')}</span>
         </button>
       }
@@ -237,7 +238,7 @@ export const SessionReplayDialog: React.FC<{
       {sessionId ? (
         treeLoading ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+            <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
           </div>
         ) : !tree ? (
           <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('sessionReplay.noTranscript')}</div>
@@ -261,7 +262,7 @@ export const SessionReplayDialog: React.FC<{
                 }}
               >
                 {prompts.map((p, i) => (
-                  <div key={i} style={{ display: 'flex', gap: 8, fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)' }}>
+                  <div key={i} style={{ display: 'flex', gap: 8, fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)'}}>
                     <span style={{ color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0 }}>{i + 1}.</span>
                     <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{p}</span>
                   </div>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Globe, MoveRight } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE, type IconSizeTier } from '../lib/icon-size';
 
 /**
  * Outbound egress of one request/turn (ADR-0018) as a single glyph.
@@ -29,7 +30,7 @@ export const EgressIcon: React.FC<{
   /** Redacted `scheme://host:port`; only meaningful with `egress: 'proxy'`. */
   proxy?: string;
   /** Micro-chip scale — rows sit beside 10–12px glyphs. */
-  size?: number;
+  size?: IconSizeTier;
   /**
    * How an unobserved egress renders. `dash` (default) states the gap;
    * `none` renders nothing at all, for surfaces whose whole line disappears
@@ -40,7 +41,7 @@ export const EgressIcon: React.FC<{
   /** Call-site spacing (rows differ: a probe line needs a gap, a table cell
    *  does not). */
   style?: React.CSSProperties;
-}> = ({ egress, proxy, size = 12, unknown = 'dash', style }) => {
+}> = ({ egress, proxy, size = 'xs', unknown = 'dash', style }) => {
   const { t } = useI18n();
   const box: React.CSSProperties = {
     display: 'inline-flex',
@@ -54,7 +55,7 @@ export const EgressIcon: React.FC<{
     const tip = proxy ? `${t('egress.proxy')}\n${proxy}` : t('egress.proxy');
     return (
       <span style={{ ...box, color: 'var(--hue-blue)' }} data-tip={tip} aria-label={tip}>
-        <Globe size={size} />
+        <Globe size={ICON_SIZE[size]} />
       </span>
     );
   }
@@ -62,7 +63,7 @@ export const EgressIcon: React.FC<{
     const tip = t('egress.direct');
     return (
       <span style={{ ...box, color: 'var(--text-muted)' }} data-tip={tip} aria-label={tip}>
-        <MoveRight size={size} />
+        <MoveRight size={ICON_SIZE[size]} />
       </span>
     );
   }

@@ -111,7 +111,7 @@ export const LimitsEditor: React.FC<{
 
   return (
     <div>
-      <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+      <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
         {t('apiKeys.limitsLabel')} <InfoTip text={t('apiKeys.limitsHint')} />
       </label>
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
@@ -149,8 +149,8 @@ export const LimitsEditor: React.FC<{
       </div>
       <button
         type="button"
-        className="btn"
-        style={{ marginTop: '8px', fontSize: 'var(--text-xs)', padding: '4px 10px' }}
+        className="btn btn-xs"
+        style={{ marginTop: '8px' }}
         onClick={() => onChange([...value, { ...EMPTY_LIMIT_DRAFT }])}
       >
         {t('apiKeys.limitsAddBtn')}

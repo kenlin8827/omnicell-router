@@ -41,6 +41,7 @@ import {
 import { copyToClipboard } from '../../lib/clipboard';
 import { FONT_MONO } from '../../lib/fonts';
 import { ProxyPathProbeDialog } from './ProxyPathProbeDialog';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 const STATE_KEYS: Record<GlobalProxyStatus['state'], string> = {
   on: 'proxyLog.sysStateOn',
@@ -80,7 +81,7 @@ const StatusPill: React.FC<{ tone: PillTone; label: string; style?: React.CSSPro
       ...style,
     }}
   >
-    {tone === 'warning' && <AlertTriangle size={11} aria-hidden />}
+    {tone === 'warning' && <AlertTriangle size={ICON_SIZE['xs']} aria-hidden />}
     <span>{label}</span>
   </span>
 );
@@ -499,7 +500,7 @@ export const GlobalProxyPage: React.FC = () => {
       <div className="card" style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '14px' }}>
         <div className="card-header" style={{ marginBottom: 0 }}>
           <div className="card-title">
-            <MonitorCog size={18} color="var(--accent)" />
+            <MonitorCog size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('nav.globalProxy')}</span>
             <StatusPill tone={headerTone} label={headerStateLabel} />
           </div>
@@ -511,7 +512,7 @@ export const GlobalProxyPage: React.FC = () => {
               title={t('proxyLog.gpProbeTitle')}
               onClick={() => setProbeOpen(true)}
             >
-              <Route size={12} />
+              <Route size={ICON_SIZE['xs']} />
               <span>{t('proxyLog.gpProbeOpen')}</span>
             </button>
             {/* PAC is a page-level reference, not a capture mode: it lives in
@@ -523,7 +524,7 @@ export const GlobalProxyPage: React.FC = () => {
               title={t('proxyLog.shellGuideTitle')}
               onClick={() => setShellGuideOpen(true)}
             >
-              <Terminal size={12} />
+              <Terminal size={ICON_SIZE['xs']} />
               <span>{t('proxyLog.shellGuideOpen')}</span>
             </button>
             <button
@@ -532,7 +533,7 @@ export const GlobalProxyPage: React.FC = () => {
               title={t('proxy.pacSummary')}
               onClick={openPacDialog}
             >
-              <Link2 size={12} />
+              <Link2 size={ICON_SIZE['xs']} />
               <span>{t('proxy.pacOpen')}</span>
             </button>
             {ownsCapture ? (
@@ -548,7 +549,7 @@ export const GlobalProxyPage: React.FC = () => {
                 disabled={busy !== null}
                 onClick={() => void teardown()}
               >
-                <Eraser size={12} />
+                <Eraser size={ICON_SIZE['xs']} />
                 <span>{t('proxyLog.sysClearBtn')}</span>
               </button>
             ) : canResetProxy ? (
@@ -559,7 +560,7 @@ export const GlobalProxyPage: React.FC = () => {
                 disabled={busy !== null}
                 onClick={() => void teardown()}
               >
-                <Eraser size={12} />
+                <Eraser size={ICON_SIZE['xs']} />
                 <span>{t('proxyLog.gpCleanupBtn')}</span>
               </button>
             ) : null}
@@ -571,7 +572,7 @@ export const GlobalProxyPage: React.FC = () => {
         </div>
 
         <div>
-          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', marginBottom: '8px' }}>
+          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', marginBottom: '8px' }}>
             {t('proxyLog.gpModeTitle')}
           </div>
           <div
@@ -594,7 +595,7 @@ export const GlobalProxyPage: React.FC = () => {
                     <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} />
                   )}
                 </span>
-                <MonitorCog size={16} color={effectiveMode === 'system-proxy' ? 'var(--accent)' : 'var(--text-dim)'} />
+                <MonitorCog size={ICON_SIZE['md']} color={effectiveMode === 'system-proxy' ? 'var(--accent)' : 'var(--text-dim)'} />
                 <span style={modeTitleStyle}>{t('proxyLog.sysForwardTitle')}</span>
                 <StatusPill
                   tone={systemBadgeTone}
@@ -620,7 +621,7 @@ export const GlobalProxyPage: React.FC = () => {
                     <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} />
                   )}
                 </span>
-                <Network size={16} color={effectiveMode === 'tun' ? 'var(--accent)' : 'var(--text-dim)'} />
+                <Network size={ICON_SIZE['md']} color={effectiveMode === 'tun' ? 'var(--accent)' : 'var(--text-dim)'} />
                 <span style={modeTitleStyle}>{t('proxyLog.gpModeTunTitle')}</span>
                 <StatusPill
                   tone={tunBadgeTone}
@@ -653,7 +654,7 @@ export const GlobalProxyPage: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <Link to="/proxy/ingress" className="link-quiet">
                   <span>{t('nav.proxyAccess')}</span>
-                  <ArrowRight size={12} />
+                  <ArrowRight size={ICON_SIZE['xs']} />
                 </Link>
                 <button
                   className="btn btn-sm btn-primary"
@@ -670,7 +671,7 @@ export const GlobalProxyPage: React.FC = () => {
                     void apply('system-proxy');
                   }}
                 >
-                  <MonitorCog size={12} />
+                  <MonitorCog size={ICON_SIZE['xs']} />
                   <span>{systemActive ? t('proxyLog.sysActiveBtn') : t('proxyLog.sysEnableBtn')}</span>
                 </button>
               </div>
@@ -680,7 +681,7 @@ export const GlobalProxyPage: React.FC = () => {
               <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxyLog.sysUnsupportedNote')}</div>
             ) : (
               <>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxyLog.sysHint')}</div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('proxyLog.sysHint')}</div>
                 {!gateOk && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>{gateHint}</div>}
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                   <span style={{ fontFamily: FONT_MONO, wordBreak: 'break-all' }}>127.0.0.1:{port}</span>
@@ -693,7 +694,7 @@ export const GlobalProxyPage: React.FC = () => {
                     </span>
                   </MetaRow>
                 )}
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                   <span>{forwardSummary}</span>
                   <InfoTip text={t('ingressProxy.forwardHint')} />
                 </div>
@@ -731,7 +732,7 @@ export const GlobalProxyPage: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <Link to="/proxy/ingress" className="link-quiet">
                   <span>{t('nav.proxyAccess')}</span>
-                  <ArrowRight size={12} />
+                  <ArrowRight size={ICON_SIZE['xs']} />
                 </Link>
                 <button
                   className="btn btn-sm btn-primary"
@@ -748,15 +749,15 @@ export const GlobalProxyPage: React.FC = () => {
                     void apply('tun');
                   }}
                 >
-                  <Network size={12} />
+                  <Network size={ICON_SIZE['xs']} />
                   <span>{tunActive ? t('proxyLog.sysActiveBtn') : t('proxyLog.gpModeTunEnableBtn')}</span>
                 </button>
               </div>
             </div>
 
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxyLog.gpModeTunDesc')}</div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('proxyLog.gpModeTunReq')}</div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('proxyLog.gpModeTunDesc')}</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('proxyLog.gpModeTunReq')}</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {forwardSummary}
             </div>
             {tunStale && (
@@ -765,7 +766,7 @@ export const GlobalProxyPage: React.FC = () => {
             {!tunAvailable && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                  <AlertTriangle size={13} aria-hidden style={{ flexShrink: 0, marginTop: 1 }} />
+                  <AlertTriangle size={ICON_SIZE['sm']} aria-hidden style={{ flexShrink: 0, marginTop: 1 }} />
                   <span>{tunReason}</span>
                 </div>
                 {tunInstallable && (
@@ -775,7 +776,7 @@ export const GlobalProxyPage: React.FC = () => {
                       disabled={tunRun !== undefined}
                       onClick={() => installTun()}
                     >
-                      {tunRun ? <Loader2 size={13} style={SPIN} /> : <Download size={13} />}
+                      {tunRun ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Download size={ICON_SIZE['sm']} />}
                       <span>{tunInstallLabel()}</span>
                     </button>
                     {tunEntry && (tunEntry.phase === 'active' || tunEntry.phase === 'paused') && (
@@ -796,7 +797,7 @@ export const GlobalProxyPage: React.FC = () => {
                           </button>
                         )}
                         <button className="btn btn-sm" onClick={() => cancelTransfer(TUN_TRANSFER_ID)}>
-                          <Square size={13} />
+                          <Square size={ICON_SIZE['sm']} />
                           <span>{t('common.cancel')}</span>
                         </button>
                       </>
@@ -852,7 +853,7 @@ export const GlobalProxyPage: React.FC = () => {
             width={560}
             footerRight={
               <button className="btn btn-primary" onClick={() => void copyPac()}>
-                <Copy size={13} />
+                <Copy size={ICON_SIZE['sm']} />
                 <span>{t('proxy.pacCopyUrl')}</span>
               </button>
             }
@@ -866,7 +867,7 @@ export const GlobalProxyPage: React.FC = () => {
               onClick={() => setPacPreviewOpen(open => !open)}
               style={{ alignSelf: 'flex-start' }}
             >
-              {pacPreviewOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+              {pacPreviewOpen ? <ChevronDown size={ICON_SIZE['sm']} aria-hidden /> : <ChevronRight size={ICON_SIZE['sm']} aria-hidden />}
               <span>{t('proxy.pacPreview')}</span>
             </button>
             <div id={pacPreviewId} hidden={!pacPreviewOpen}>
@@ -889,14 +890,14 @@ export const GlobalProxyPage: React.FC = () => {
                 options={ENV_SHELLS.map(s => ({ value: s, label: s }))}
                 style={{ width: '160px' }}
               />
-              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>
                 {t('proxyLog.shellGuideSetLabel')}
               </div>
               <CodePre flush text={setSnippet(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${gp.ingress?.socksPort ?? port}`, gp?.caPath)[shell]} prompt={shell === 'PowerShell' ? 'PS>' : '$'} renderText={renderShellLine} />
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                 {t('ingressProxy.socksEnvNote')}
               </div>
-              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>
                 {t('proxyLog.shellGuideClearLabel')}
               </div>
               <CodePre flush text={clearSnippet(shell)} prompt={shell === 'PowerShell' ? 'PS>' : '$'} renderText={renderShellLine} />

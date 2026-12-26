@@ -1,29 +1,71 @@
 /* Single source of truth for typography. Components consume these tokens rather
    than declaring local font stacks or hardcoded type-scale values. */
 :root {
-  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'HarmonyOS Sans SC', 'MiSans', 'Noto Sans SC', sans-serif;
-  --font-mono: 'JetBrains Mono', Consolas, 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Noto Sans SC', monospace;
+  /* Inter owns Latin metrics; the bundled Noto Sans SC owns CJK on every OS so
+     Chinese and Latin share one weight ladder and one baseline rhythm instead
+     of falling through to whatever system UI font the machine happens to ship. */
+  --font-sans: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'HarmonyOS Sans SC', 'MiSans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  /* Monospace stack contains only monospaced faces, with the CJK fallback
+     before the generic family so Chinese in code samples keeps the sans glyphs
+     instead of a distorted system monospace fallback. */
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Consolas, 'Noto Sans SC', 'Microsoft YaHei UI', monospace;
 
-  --text-3xs: 9px;
-  --text-2xs: 10px;
-  --text-xs: 11px;
-  --text-sm: 12px;
-  --text-md: 13px;
-  --text-base: 14px;
-  --text-lg: 15px;
-  --text-xl: 16px;
-  --text-2xl: 18px;
-  --text-3xl: 20px;
-  --text-4xl: 24px;
-  --text-5xl: 28px;
-  --text-6xl: 32px;
+  /* Single multiplier for the console font-size preference. Both the type
+     scale and the icon scale derive from it, so a future preference only sets
+     this one variable and text, controls and their icons stay proportional. */
+  --font-scale: 1;
 
+  /* Type scale for a dense desktop console (one role per step, never ad hoc):
+       --text-2xs  11px  micro badges, keyboard caps and compact numeric counters
+       --text-xs   12px  metadata, field labels, hints, dense table captions
+       --text-sm   13px  compact controls, buttons, dense rows and nav meta
+       --text-md   14px  body copy, form values, table cells and primary nav
+       --text-lg   16px  section and card-group headings
+       --text-xl   18px  dialog / drawer titles
+       --text-2xl  20px  page titles
+       --text-3xl  24px  display sub-hero figures
+       --text-4xl+       KPI / hero numerals and feature marks
+     11px is the absolute floor and is never used for running prose or hints. */
+  --text-2xs: calc(11px * var(--font-scale));
+  --text-xs: calc(12px * var(--font-scale));
+  --text-sm: calc(13px * var(--font-scale));
+  --text-md: calc(14px * var(--font-scale));
+  --text-lg: calc(16px * var(--font-scale));
+  --text-xl: calc(18px * var(--font-scale));
+  --text-2xl: calc(20px * var(--font-scale));
+  --text-3xl: calc(24px * var(--font-scale));
+  --text-4xl: calc(28px * var(--font-scale));
+  --text-5xl: calc(32px * var(--font-scale));
+  --text-6xl: calc(36px * var(--font-scale));
+
+  /* Icon scale, paired with the control tiers: 2xs micro glyphs in dense
+     metadata, xs compact row actions, sm standard controls (`.btn`, inputs,
+     toolbars), md icon-only dialog controls, lg navigation/headings, xl and
+     above empty states and feature marks. Components consume these through
+     `lib/icon-size.ts` (`ICON_SIZE`), never as a raw pixel number. */
+  --icon-2xs: calc(10px * var(--font-scale));
+  --icon-xs: calc(12px * var(--font-scale));
+  --icon-sm: calc(14px * var(--font-scale));
+  --icon-md: calc(16px * var(--font-scale));
+  --icon-lg: calc(18px * var(--font-scale));
+  --icon-xl: calc(20px * var(--font-scale));
+  --icon-2xl: calc(24px * var(--font-scale));
+  --icon-3xl: calc(28px * var(--font-scale));
+
+  /* Weight ladder (all four faces are self-hosted — never synthesize 800):
+       400  body copy, descriptions, hints, inputs, table data, menu options
+       500  interactive labels: buttons, chips, segments, tabs, inactive nav
+       600  structure: page/card/overlay titles, field labels, table headers,
+            badges, selected navigation and inline emphasis
+       700  display numerals (KPI / hero figures) and markdown strong only */
   --font-regular: 400;
   --font-medium: 500;
   --font-semibold: 600;
   --font-bold: 700;
-  --font-extrabold: 800;
 
+  /* Unitless rhythm for inherited prose blocks; fixed rem-scaled steps pair
+     with a type role: 16 for 11-12px labels, 20 for 13-14px rows/fields,
+     24 for 16-18px titles, 28 for 20px page titles, 32 for 24px displays. */
   --leading-none: 1;
   --leading-metric: 1.1;
   --leading-title: 1.25;
@@ -32,15 +74,21 @@
   --leading-normal: 1.6;
   --leading-relaxed: 1.7;
   --leading-loose: 1.8;
-  --leading-12: 12px;
-  --leading-14: 14px;
-  --leading-15: 15px;
-  --leading-16: 16px;
-  --leading-18: 18px;
-  --leading-22: 22px;
+  --leading-12: calc(12px * var(--font-scale));
+  --leading-14: calc(14px * var(--font-scale));
+  --leading-15: calc(15px * var(--font-scale));
+  --leading-16: calc(16px * var(--font-scale));
+  --leading-18: calc(18px * var(--font-scale));
+  --leading-20: calc(20px * var(--font-scale));
+  --leading-22: calc(22px * var(--font-scale));
+  --leading-24: calc(24px * var(--font-scale));
+  --leading-26: calc(26px * var(--font-scale));
+  --leading-28: calc(28px * var(--font-scale));
+  --leading-32: calc(32px * var(--font-scale));
 
   --tracking-tight: -0.02em;
   --tracking-normal: 0;
   --tracking-wide: 0.04em;
-  --tracking-label: 0.4px;
+  --tracking-caps: 0.08em;
+  --tracking-label: calc(0.4px * var(--font-scale));
 }

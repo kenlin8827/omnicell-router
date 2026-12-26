@@ -516,9 +516,10 @@ export interface TranslationDict {
     quotaPeekOff: string;
     quotaPeekNoPairs: string;
     quotaPeekBalanceEmpty: string;
-    /** The chip's word for a FUNDED cash balance: the amount alone would read
-     *  as a bare number, so the visible text always says what it is left of. */
-    quotaPeekBalanceLeft: string;
+    /** The explicit "balance left: {amount}" wording of a funded balance,
+     *  carried on the chip's title/aria-label (and the hover panel's row); the
+     *  chip itself is the wallet icon + amount + localized unit only. */
+    quotaPeekBalanceShortTitle: string;
   };
   header: {
     restart: string;
@@ -2228,6 +2229,8 @@ hiddenBadge: string;
     pageSubtitle: string;
     disabledBanner: string;
     refreshNow: string;
+    autoRefresh: string;
+    autoRefreshHint: string;
     /** Tooltip/aria of the per-card refresh: sync THIS pair only.
      *
      *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
@@ -2305,6 +2308,10 @@ hiddenBadge: string;
     /** Window value when only a percent is known. */
     windowPctLeft: string;
     windowNoCap: string;
+    /** Display-only unit names for a window's upstream currency token. */
+    unitCredits: string;
+    unitUsd: string;
+    unitCny: string;
     windowResets: string;
     /** Quota-peek countdown (no leading separator — it stands alone). */
     peekResets: string;

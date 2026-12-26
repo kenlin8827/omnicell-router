@@ -1,6 +1,7 @@
 import React from 'react';
 import { RefreshCw, Trash2 } from 'lucide-react';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const LogsTab: React.FC = () => {
   const { t, clearCoreLogs, coreLogs, logFollowRef, logScrollRef, refreshLogs, status } = useMihomoPanel();
@@ -14,16 +15,16 @@ export const LogsTab: React.FC = () => {
               </div>
               <div style={{ display: 'flex', gap: '6px' }}>
                 <button className="btn btn-sm" onClick={() => void refreshLogs()}>
-                  <RefreshCw size={12} />
+                  <RefreshCw size={ICON_SIZE['xs']} />
                   <span>{t('common.refresh')}</span>
                 </button>
                 <button className="btn btn-sm" disabled={coreLogs.length === 0} onClick={() => void clearCoreLogs()}>
-                  <Trash2 size={12} />
+                  <Trash2 size={ICON_SIZE['xs']} />
                   <span>{t('common.clear')}</span>
                 </button>
               </div>
             </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('proxy.logsHint')}
             </div>
             {/* The pane follows the tail unless the operator scrolls up; a
@@ -35,7 +36,7 @@ export const LogsTab: React.FC = () => {
                 const el = e.currentTarget;
                 logFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }}
-              style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '10px 12px', background: 'var(--well-bg)', border: '1px solid var(--card-border)', borderRadius: '8px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 'var(--leading-normal)' }}
+              style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: '10px 12px', background: 'var(--well-bg)', border: '1px solid var(--card-border)', borderRadius: '8px', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)'}}
             >
               {coreLogs.length === 0 ? (
                 <div style={{ color: 'var(--text-dim)', fontFamily: 'inherit' }}>

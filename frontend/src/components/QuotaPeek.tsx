@@ -11,8 +11,11 @@ import { byQuotaUrgency, headlineWindow, quotaAlert } from '../lib/quotaRank';
 import { failureCaption, quotaStateWord, quotaSyncFailed } from '../lib/quotaFailure';
 import { useQuotaRefresh } from '../lib/useQuotaRefresh';
 import { useQuotaOverview } from '../lib/useQuotaOverview';
+import { quotaUnitLabel } from '../lib/quota-unit';
+import { quotaWindowLabel } from '../lib/quota-window-label';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * Sidebar-resident quota peek — the wallet chip in the footer's right slot.
  * Hover opens a compact glass panel to the RIGHT of the chip (portal-mounted
@@ -40,9 +43,11 @@ import { FONT_MONO } from '../lib/fonts';
  * the panel's filtered slice — ranking exhausted pairs last so one drained pair
  * cannot pin the chip while quota is still available elsewhere; it only falls
  * back to an exhausted state (balance empty, then 0%) when nothing usable
- * remains. A funded cash balance can lead when no percentage window is usable.
- * Its text says "remaining" explicitly and its title/aria-label name the
- * provider, window and reset so the meaning is never colour-only.
+ * remains. A funded cash balance can lead when no percentage window is usable:
+ * the chip shows the wallet icon + amount + localized unit (the footer slot is
+ * 196px and also carries the status dot + port chip; a leading "余额" word is
+ * omitted there), while its title/aria-label and the hover panel state it
+ * explicitly as a balance.
  */
 
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO };
@@ -138,14 +143,7 @@ export const QuotaPeek: React.FC = () => {
   // exhausted pairs rank last (quotaRank.quotaAlert).
   const alert = useMemo(() => quotaAlert(data?.pairs ?? []), [data]);
 
-  const winLabel = (w: QuotaWindow): string => {
-    if (w.nameCode) {
-      const key = `quotaPage.wn.${w.nameCode}`;
-      const v = t(key, w.nameArg !== undefined ? { n: w.nameArg } : undefined);
-      if (v !== key) return v;
-    }
-    return w.name;
-  };
+  const winLabel = (w: QuotaWindow): string => quotaWindowLabel(w, t);
 
   const badgeWord = (quota: CredentialQuotaView): string => quotaStateWord(quota, t);
 
@@ -156,11 +154,10 @@ export const QuotaPeek: React.FC = () => {
     });
 
   const alertWindow = alert?.kind === 'window' ? alert.window : null;
-  /** A funded balance NEVER renders as a bare amount: the visible text always
-   *  says what the number is left of (the module contract above). */
-  const balanceText = (w: QuotaWindow, remaining: number): string => {
+  const balanceAmount = (w: QuotaWindow, remaining: number): string => {
     const amount = remaining.toLocaleString(undefined, { maximumFractionDigits: 2 });
-    return t('nav.quotaPeekBalanceLeft', { amount: w.nameArg ? `${amount} ${w.nameArg}` : amount });
+    const unit = quotaUnitLabel(w.nameArg, t);
+    return unit ? `${amount} ${unit}` : amount;
   };
   const lamp =
     alert === null
@@ -170,23 +167,33 @@ export const QuotaPeek: React.FC = () => {
           ? 'var(--accent-rose)'
           : 'var(--accent)'
         : pctColor(alertWindow!.remainingPct);
+  // A funded cash balance is the wallet icon + "505.05 积分" — no leading
+  // "余额" word: the wallet icon already names the plane and the footer slot is
+  // 196px. The amount is the shrinkable part and the unit never truncates; the
+  // full "余额：505.05 积分" stays in the title/aria-label and the hover panel.
+  const chipBalance =
+    alert?.kind === 'balance' && alert.remaining > 0
+      ? { amount: alert.remaining.toLocaleString(undefined, { maximumFractionDigits: 2 }), unit: quotaUnitLabel(alert.window.nameArg, t) }
+      : null;
   const chipText =
     alert === null
       ? t('nav.quotaPeekTitle')
       : alert.kind === 'balance'
         ? alert.remaining <= 0
           ? t('nav.quotaPeekBalanceEmpty')
-          : balanceText(alert.window, alert.remaining)
+          : ''
         : t('quotaPage.windowPctLeft', { pct: Math.round(alertWindow!.remainingPct) });
-  // Whole-chip summary: what is tight, whose, and when it resets — the visible
-  // text carries "remaining"; this rides title + aria-label so the meaning is
-  // never colour-only and a screen reader hears the number and its owner.
+  // Whole-chip summary: what is tight, whose, and when it resets. The button's
+  // own `title` carries the explicit "remaining" wording of a funded balance,
+  // so the compact chip stays unambiguous on hover and for a screen reader.
   const alertSummary = (() => {
     if (alert === null) return t('nav.quotaPeekTitle');
     const owner = `${alert.row.providerId} · ${pairNameOf(alert.row)}`;
     if (alert.kind === 'balance') {
       const state =
-        alert.remaining <= 0 ? t('nav.quotaPeekBalanceEmpty') : balanceText(alert.window, alert.remaining);
+        alert.remaining <= 0
+          ? t('nav.quotaPeekBalanceEmpty')
+          : t('nav.quotaPeekBalanceShortTitle', { amount: balanceAmount(alert.window, alert.remaining) });
       return `${owner} · ${winLabel(alert.window)} · ${state}`;
     }
     const parts = [
@@ -203,7 +210,7 @@ export const QuotaPeek: React.FC = () => {
 
   return (
     <div
-      style={{ position: 'relative', display: 'inline-flex', flexShrink: 0 }}
+      style={{ position: 'relative', display: 'inline-flex', flexShrink: 0, minWidth: 0 }}
       onMouseEnter={openPanel}
     >
       <button
@@ -223,17 +230,31 @@ export const QuotaPeek: React.FC = () => {
           alignItems: 'center',
           gap: '5px',
           cursor: 'pointer',
+          minWidth: 0,
+          maxWidth: '100%',
         }}
       >
-        <Wallet size={13} color={lamp} style={{ flexShrink: 0 }} />
+        <Wallet size={ICON_SIZE['sm']} color={lamp} style={{ flexShrink: 0 }} />
         {/* Text readout: tightest usable remaining window across all
-            trustworthy pairs, a funded cash balance, an exhausted fallback
-            (balance empty / remaining 0%), or the panel name while data is
-            absent (loading, gateway down, or no pairs). The wording names the
-            plane — never a bare percentage that could read as usage. */}
-        <span style={{ ...MONO, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: lamp, whiteSpace: 'nowrap' }}>
-          {chipText}
-        </span>
+            trustworthy pairs, a funded cash balance (compact amount + unit;
+            the explicit "balance" word rides title/aria-label and the hover
+            panel), an exhausted fallback (balance empty / remaining 0%), or the
+            panel name while data is absent (loading, gateway down, or no
+            pairs). The wording names the plane — never a bare percentage that
+            could read as usage. Ellipsis is a last-resort guard for a long
+            amount at large font scales; the compact form is sized to fit. */}
+        {chipBalance ? (
+          <span style={{ display: 'inline-flex', alignItems: 'baseline', ...MONO, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: lamp, whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden' }}>
+            <span style={{ flexShrink: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{chipBalance.amount}</span>
+            {chipBalance.unit ? (
+              <span style={{ flexShrink: 0, fontWeight: 'var(--font-medium)', color: 'var(--text-dim)' }}>{' '}{chipBalance.unit}</span>
+            ) : null}
+          </span>
+        ) : (
+          <span style={{ ...MONO, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: lamp, whiteSpace: 'nowrap', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {chipText}
+          </span>
+        )}
       </button>
       {open &&
         pos &&
@@ -265,7 +286,7 @@ export const QuotaPeek: React.FC = () => {
                 }}
               >
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-                  <Wallet size={13} color="var(--accent)" />
+                  <Wallet size={ICON_SIZE['sm']} color="var(--accent)" />
                   <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-main)' }}>
                     {t('nav.quotaPeekTitle')}
                   </span>
@@ -284,7 +305,7 @@ export const QuotaPeek: React.FC = () => {
                       void refresh();
                     }}
                   >
-                    <RefreshCw size={11} style={isRefreshing() ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                    <RefreshCw size={ICON_SIZE['xs']} style={isRefreshing() ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                   </button>
                   <span
                     style={{
@@ -369,7 +390,7 @@ export const QuotaPeek: React.FC = () => {
                       headValue = (
                         <span style={{ ...MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', color: amount <= 0 ? 'var(--accent-rose)' : 'var(--text-main)', flexShrink: 0 }}>
                           {amount.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                          {balance.nameArg ? <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)', color: 'var(--text-dim)' }}> {balance.nameArg}</span> : null}
+                          {balance.nameArg ? <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)', color: 'var(--text-dim)' }}> {quotaUnitLabel(balance.nameArg, t)}</span> : null}
                         </span>
                       );
                       subLabel = winLabel(balance);
@@ -434,7 +455,7 @@ export const QuotaPeek: React.FC = () => {
                               onClick={() => void refresh({ providerId: r.providerId, keyHashPrefix: r.keyHashPrefix })}
                             >
                               <RefreshCw
-                                size={10}
+                                size={ICON_SIZE['2xs']}
                                 style={
                                   isRefreshing({ providerId: r.providerId, keyHashPrefix: r.keyHashPrefix })
                                     ? { animation: 'ocr-spin 0.8s linear infinite' }

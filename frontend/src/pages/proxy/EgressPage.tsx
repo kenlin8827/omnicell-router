@@ -33,6 +33,7 @@ import { MIHOMO_EGRESS_PATH, mihomoTabPath, parseEgressRoute } from './mihomo/sh
 import { api } from '../../lib/api';
 import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../../components/ToastProvider';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 type ProxyMode = 'manual' | 'mihomo';
 
@@ -54,12 +55,12 @@ const fieldLabel: React.CSSProperties = {
   display: 'block',
 };
 
-/** Shared height for the header toolbar controls. Pinned on both the mode
- *  SegGroup and the switch's row so they stay edge-aligned regardless of the
- *  loaded font's metric (the SegGroup's padding-only height drifts 27→30px
- *  between font stacks). The switch's 28px body then sits on the segment
- *  fill inside the SegGroup's 1px frame. */
-const TOOLBAR_CONTROL_HEIGHT = 30;
+/** Shared height for the header toolbar controls: the standard `md` tier
+ *  (36px, same as `.btn` / `.input` / `--control-h-md`). Pinned on the switch's
+ *  row and the mode SegGroup so they stay edge-aligned; matches the panel's own
+ *  `md` switches and fields rather than sitting a step short of them. The `md`
+ *  switch body (30px) is centred inside that frame. */
+const TOOLBAR_CONTROL_HEIGHT = 36;
 
 export const EgressPage: React.FC = () => {
   const { t } = useI18n();
@@ -175,7 +176,7 @@ export const EgressPage: React.FC = () => {
   return (
     <div
       className="card"
-      style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '12px', overflow: 'hidden' }}
+      style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: '18px', overflow: 'hidden' }}
     >
       {/* One toolbar line: master switch and mode picker (which also picks the
           panel below); both commit immediately. */}
@@ -184,12 +185,12 @@ export const EgressPage: React.FC = () => {
         style={{ marginBottom: 0, flexShrink: 0, gap: '16px', flexWrap: 'wrap', justifyContent: 'flex-start' }}
       >
         <div className="card-title">
-          <Send size={18} color="var(--accent)" />
+          <Send size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('proxy.title')}</span>
         </div>
-        <div className="egress-toolbar" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+        <div className="egress-toolbar" style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
           <label
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', height: TOOLBAR_CONTROL_HEIGHT, cursor: 'pointer' }}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '10px', height: TOOLBAR_CONTROL_HEIGHT, cursor: 'pointer' }}
           >
             <span aria-hidden="true" className={`switch-state${proxy.enabled ? ' on' : ''}`}>
               {t(proxy.enabled ? 'proxy.stateOn' : 'proxy.stateOff')}
@@ -200,6 +201,7 @@ export const EgressPage: React.FC = () => {
             />
           </label>
           <SegGroup
+            size="md"
             value={mode}
             onChange={handleMode}
             height={TOOLBAR_CONTROL_HEIGHT}
@@ -225,7 +227,7 @@ export const EgressPage: React.FC = () => {
           <MihomoPanel mode={mode} headerSlot={headerSlot} />
         </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '720px', paddingTop: '6px' }}>
           <label style={fieldLabel}>{t('proxy.url')}</label>
           <input
             type="text"
@@ -234,9 +236,9 @@ export const EgressPage: React.FC = () => {
             onChange={e => patch({ url: e.target.value })}
             className="input"
           />
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <button className="btn btn-primary btn-sm" onClick={() => void handleSave()} disabled={saving || !dirty}>
-              <Save size={14} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', paddingTop: '4px' }}>
+            <button className="btn btn-primary" onClick={() => void handleSave()} disabled={saving || !dirty}>
+              <Save size={ICON_SIZE['sm']} />
               <span>{t('proxy.saveSettings')}</span>
             </button>
             {dirty && <InfoTip variant="warning" text={t('proxy.unsaved')} />}

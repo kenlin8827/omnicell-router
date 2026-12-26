@@ -18,9 +18,10 @@ export type ChipProps = {
   ariaLabel?: string;
   /** Accent used in the pressed state; `amber` for warning-style filters (locked-only). */
   tone?: 'accent' | 'amber';
-  /** `md` is the tag-row default; `lg` is the toolbar tier (30px, matching
-   *  `.btn-sm` and a segmented switch on the same line). */
-  size?: 'md' | 'lg';
+  /** `md` is the tag-row default; `lg` is the compact toolbar tier (30px,
+   *  matching `.btn-sm`); `toolbar` is the standard field-row tier (36px,
+   *  matching `.input`, Combobox and md `SegGroup`). */
+  size?: 'md' | 'lg' | 'toolbar';
   style?: React.CSSProperties;
 };
 
@@ -34,7 +35,7 @@ export type ChipProps = {
 export const Chip: React.FC<ChipProps> = ({ label, pressed, onToggle, title, ariaLabel, tone = 'accent', size = 'md', style }) => (
   <button
     type="button"
-    className={`chip${tone === 'amber' ? ' chip--amber' : ''}${size === 'lg' ? ' chip--lg' : ''}`}
+    className={`chip${tone === 'amber' ? ' chip--amber' : ''}${size === 'lg' ? ' chip--lg' : size === 'toolbar' ? ' chip--toolbar' : ''}`}
     aria-pressed={pressed}
     aria-label={ariaLabel}
     title={title}

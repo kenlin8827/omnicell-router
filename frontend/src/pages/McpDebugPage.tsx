@@ -54,6 +54,7 @@ import { useToast } from '../components/ToastProvider';
 import { useI18n } from '../i18n/I18nContext';
 import { useTranslationCache, type TranslationItem } from '../hooks/useTranslationCache';
 import { TranslateButton, TranslationBadge } from '../components/TranslationControls';
+import { ICON_SIZE } from '../lib/icon-size';
 
 type TargetMode = 'host' | 'custom';
 type CustomTransport = 'stdio' | 'auto' | 'streamable-http' | 'sse';
@@ -1075,7 +1076,7 @@ export const McpDebugPage: React.FC = () => {
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 600, color: 'var(--text-main)' }}>
+          <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>
             {key}
           </code>
           <span
@@ -1096,7 +1097,7 @@ export const McpDebugPage: React.FC = () => {
               style={{
                 fontSize: 'var(--text-sm)',
                 color: 'var(--accent-rose)',
-                fontWeight: 600,
+                fontWeight: 'var(--font-semibold)',
               }}
             >
               * {t('mcpBrowser.required')}
@@ -1108,7 +1109,7 @@ export const McpDebugPage: React.FC = () => {
           const argDisplay = getTranslationDisplay(argKey, desc);
           return (
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-              <div style={{ flex: 1, fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 1.4 }}>
+              <div style={{ flex: 1, fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 'var(--leading-tight)'}}>
                 {argDisplay.text}
               </div>
               {argDisplay.translated && (
@@ -1200,13 +1201,13 @@ export const McpDebugPage: React.FC = () => {
   ) => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)', fontWeight: 500 }}>{label}</span>
+        <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)', fontWeight: 'var(--font-medium)'}}>{label}</span>
         <button
           type="button"
           className="btn btn-sm"
           onClick={() => setRows((prev) => [...prev, { key: '', value: '' }])}
         >
-          <Plus size={12} /> {t('mcpBrowser.addRow')}
+          <Plus size={ICON_SIZE['xs']} /> {t('mcpBrowser.addRow')}
         </button>
       </div>
       {rows.map((row, idx) => (
@@ -1253,7 +1254,7 @@ export const McpDebugPage: React.FC = () => {
             onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
             aria-label="Remove row"
           >
-            <Trash2 size={12} />
+            <Trash2 size={ICON_SIZE['xs']} />
           </button>
         </div>
       ))}
@@ -1264,8 +1265,8 @@ export const McpDebugPage: React.FC = () => {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, height: '100%', minHeight: 0 }}>
       {/* Header */}
       <div>
-        <h1 style={{ margin: 0, fontSize: 'var(--text-2xl)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Compass size={18} />
+          <h1 style={{ margin: 0, fontSize: 'var(--text-2xl)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-28)', letterSpacing: 'var(--tracking-tight)', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Compass size={ICON_SIZE['lg']} />
           {t('mcpBrowser.title')}
         </h1>
         <p style={{ margin: '4px 0 0', fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>
@@ -1293,7 +1294,7 @@ export const McpDebugPage: React.FC = () => {
             className="btn btn-sm"
             onClick={() => setImportOpen((o) => !o)}
           >
-            <Code2 size={12} /> {t('mcpBrowser.importJson')}
+            <Code2 size={ICON_SIZE['xs']} /> {t('mcpBrowser.importJson')}
           </button>
         )}
       </div>
@@ -1332,7 +1333,7 @@ export const McpDebugPage: React.FC = () => {
             </div>
 
             {scope === 'project' && (
-              <div style={{ minWidth: projects.length === 0 ? undefined : 240, flex: projects.length === 0 ? '0 0 auto' : '1 1 260px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ minWidth: projects.length === 0 ? undefined : 240, flex: projects.length === 0 ? '0 0 auto' : '1 1 200px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>{t('mcpBrowser.project')}</span>
                 <WorkspacePicker
                   projects={projects}
@@ -1348,7 +1349,11 @@ export const McpDebugPage: React.FC = () => {
               </div>
             )}
 
-            <div style={{ minWidth: 220, flex: '1 1 260px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {/* The server picker sizes to the row's natural rhythm (server
+                names are short ids), NOT `flex: 1` — as the only growable
+                field it swallowed every spare pixel and pushed the action
+                button across a dead gap to the far edge. */}
+            <div style={{ minWidth: 200, flex: '0 1 260px', display: 'flex', flexDirection: 'column', gap: 4 }}>
               <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>{t('mcpBrowser.server')}</span>
               <Combobox
                 value={selectedServer}
@@ -1361,30 +1366,30 @@ export const McpDebugPage: React.FC = () => {
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
               <button
                 type="button"
-                className="btn btn-primary btn-sm"
+                className="btn btn-primary"
                 disabled={connecting || !selectedHost || !selectedServer}
                 onClick={() => {
                   const target = buildTarget();
                   if (target) void runInspect(target, Boolean(snapshot));
                 }}
               >
-                <RefreshCw size={12} className={connecting ? 'spin' : undefined} />
+                <RefreshCw size={ICON_SIZE['sm']} className={connecting ? 'spin' : undefined} />
                 {connecting ? t('mcpBrowser.connecting') : snapshot ? t('mcpBrowser.reconnect') : t('mcpBrowser.connect')}
               </button>
               {snapshot && (
                 <>
-                  <button type="button" className="btn btn-sm" onClick={() => void handleDisconnect()}>
-                    <Unplug size={12} /> {t('mcpBrowser.disconnect')}
+                  <button type="button" className="btn" onClick={() => void handleDisconnect()}>
+                    <Unplug size={ICON_SIZE['xs']} /> {t('mcpBrowser.disconnect')}
                   </button>
                   {translationItems.length > 0 && (
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn"
                       disabled={translationBatch !== null}
                       onClick={() => void handleTranslateAll()}
                       title={t('harness.translateAll')}
                     >
-                      <Globe size={12} aria-hidden />
+                      <Globe size={ICON_SIZE['sm']} aria-hidden />
                       <span>
                         {translationBatch
                           ? `${translationBatch.done}/${translationBatch.total}`
@@ -1401,7 +1406,7 @@ export const McpDebugPage: React.FC = () => {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <div style={{ minWidth: 210, flex: '0 1 240px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ minWidth: 180, flex: '0 1 200px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>{t('mcpBrowser.transport')}</span>
                 <Combobox
                   value={customTransport}
@@ -1441,7 +1446,7 @@ export const McpDebugPage: React.FC = () => {
                   </div>
                 </>
               ) : (
-                <div style={{ minWidth: 280, flex: '2 1 360px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ minWidth: 280, flex: '1 1 360px', display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ fontSize: 'var(--text-md)', color: 'var(--text-muted)' }}>{t('mcpBrowser.url')}</span>
                   <input
                     className="input"
@@ -1455,19 +1460,19 @@ export const McpDebugPage: React.FC = () => {
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-primary"
                   disabled={connecting || (customTransport === 'stdio' ? !customCommand.trim() : !customUrl.trim())}
                   onClick={() => {
                     const target = buildTarget();
                     if (target) void runInspect(target, Boolean(snapshot));
                   }}
                 >
-                  <RefreshCw size={12} className={connecting ? 'spin' : undefined} />
+                  <RefreshCw size={ICON_SIZE['sm']} className={connecting ? 'spin' : undefined} />
                   {connecting ? t('mcpBrowser.connecting') : snapshot ? t('mcpBrowser.reconnect') : t('mcpBrowser.connect')}
                 </button>
                 {snapshot && (
-                  <button type="button" className="btn btn-sm" onClick={() => void handleDisconnect()}>
-                    <Unplug size={12} /> {t('mcpBrowser.disconnect')}
+                  <button type="button" className="btn" onClick={() => void handleDisconnect()}>
+                    <Unplug size={ICON_SIZE['sm']} /> {t('mcpBrowser.disconnect')}
                   </button>
                 )}
               </div>
@@ -1494,19 +1499,18 @@ export const McpDebugPage: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-xs"
                 onClick={() => setConfigCollapsed((c) => !c)}
-                style={{ padding: '2px 6px' }}
                 title={configCollapsed ? 'Expand connection settings' : 'Collapse connection settings'}
               >
-                {configCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                {configCollapsed ? <ChevronRight size={ICON_SIZE['sm']} /> : <ChevronDown size={ICON_SIZE['sm']} />}
               </button>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent-emerald, #22c55e)', fontWeight: 600 }}>
-                <CheckCircle2 size={13} />
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent-emerald, #22c55e)', fontWeight: 'var(--font-semibold)'}}>
+                <CheckCircle2 size={ICON_SIZE['sm']} />
                 {t('mcpBrowser.connected')}
               </span>
               {snapshot.serverInfo && (
-                <span style={{ color: 'var(--text-main)', fontWeight: 500 }}>
+                <span style={{ color: 'var(--text-main)', fontWeight: 'var(--font-medium)'}}>
                   {snapshot.serverInfo.title || snapshot.serverInfo.name}{' '}
                   <span style={{ color: 'var(--text-muted)' }}>v{snapshot.serverInfo.version}</span>
                 </span>
@@ -1539,7 +1543,7 @@ export const McpDebugPage: React.FC = () => {
               )}
               <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 10 }}>
                 <span style={{ color: 'var(--text-dim)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Clock size={11} />
+                  <Clock size={ICON_SIZE['xs']} />
                   {t('mcpBrowser.durationMs', { ms: snapshot.durationMs })}
                 </span>
                 {mode === 'custom' && (
@@ -1549,7 +1553,7 @@ export const McpDebugPage: React.FC = () => {
                     disabled={customTransport === 'stdio' ? !customCommand.trim() : !customUrl.trim()}
                     onClick={openInstallDialog}
                   >
-                    <Download size={12} /> {t('mcpBrowser.installToHost')}
+                    <Download size={ICON_SIZE['xs']} /> {t('mcpBrowser.installToHost')}
                   </button>
                 )}
                 {configCollapsed && (
@@ -1563,11 +1567,11 @@ export const McpDebugPage: React.FC = () => {
                         if (target) void runInspect(target, true);
                       }}
                     >
-                      <RefreshCw size={12} className={connecting ? 'spin' : undefined} />
+                      <RefreshCw size={ICON_SIZE['xs']} className={connecting ? 'spin' : undefined} />
                       {connecting ? t('mcpBrowser.connecting') : t('mcpBrowser.reconnect')}
                     </button>
                     <button type="button" className="btn btn-sm" onClick={() => void handleDisconnect()}>
-                      <Unplug size={12} /> {t('mcpBrowser.disconnect')}
+                      <Unplug size={ICON_SIZE['xs']} /> {t('mcpBrowser.disconnect')}
                     </button>
                     {translationItems.length > 0 && (
                       <button
@@ -1577,7 +1581,7 @@ export const McpDebugPage: React.FC = () => {
                         onClick={() => void handleTranslateAll()}
                         title={t('harness.translateAll')}
                       >
-                        <Globe size={12} aria-hidden />
+                        <Globe size={ICON_SIZE['xs']} aria-hidden />
                         <span>
                           {translationBatch
                             ? `${translationBatch.done}/${translationBatch.total}`
@@ -1591,12 +1595,11 @@ export const McpDebugPage: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ padding: '4px 7px' }}
+                  className="btn btn-xs"
                   onClick={() => setWorkspaceFullscreen((f) => !f)}
                   title={workspaceFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen'}
                 >
-                  {workspaceFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                  {workspaceFullscreen ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
                 </button>
               </div>
             </div>
@@ -1608,11 +1611,10 @@ export const McpDebugPage: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <button
                       type="button"
-                      className="btn btn-sm"
-                      style={{ padding: '2px 6px', fontSize: 'var(--text-sm)' }}
+                      className="btn btn-xs"
                       onClick={() => setInstructionsOpen((o) => !o)}
                     >
-                      {instructionsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      {instructionsOpen ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
                       {t('mcpBrowser.instructions')}
                     </button>
                     {instructionsOpen && (
@@ -1623,7 +1625,7 @@ export const McpDebugPage: React.FC = () => {
                         />
                       ) : (
                         <TranslateButton
-                          size={11}
+                          size="2xs"
                           compact
                           onClick={() => void translateDesc('server:instructions', snapshot.instructions)}
                         />
@@ -1640,7 +1642,7 @@ export const McpDebugPage: React.FC = () => {
                         border: '1px solid var(--card-border)',
                         fontFamily: 'var(--font-sans)',
                         fontSize: 'var(--text-md)',
-                        lineHeight: 1.55,
+                        lineHeight: 'var(--leading-snug)',
                         color: 'var(--text-main)',
                         whiteSpace: 'pre-wrap',
                         maxHeight: 160,
@@ -1668,7 +1670,7 @@ export const McpDebugPage: React.FC = () => {
             border: '1px dashed var(--card-border)',
             borderRadius: 12,
             color: 'var(--text-muted)',
-            fontSize: 'var(--text-base)',
+            fontSize: 'var(--text-md)',
             minHeight: 280,
           }}
         >
@@ -1711,12 +1713,12 @@ export const McpDebugPage: React.FC = () => {
                 flexShrink: 0,
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent-emerald, #22c55e)', fontWeight: 600 }}>
-                <CheckCircle2 size={13} />
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent-emerald, #22c55e)', fontWeight: 'var(--font-semibold)'}}>
+                <CheckCircle2 size={ICON_SIZE['sm']} />
                 {t('mcpBrowser.connected')}
               </span>
               {snapshot.serverInfo && (
-                <span style={{ color: 'var(--text-main)', fontWeight: 500 }}>
+                <span style={{ color: 'var(--text-main)', fontWeight: 'var(--font-medium)'}}>
                   {snapshot.serverInfo.title || snapshot.serverInfo.name}{' '}
                   <span style={{ color: 'var(--text-muted)' }}>v{snapshot.serverInfo.version}</span>
                 </span>
@@ -1735,7 +1737,7 @@ export const McpDebugPage: React.FC = () => {
               </span>
               <div style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                 <span style={{ color: 'var(--text-dim)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Clock size={11} />
+                  <Clock size={ICON_SIZE['xs']} />
                   {t('mcpBrowser.durationMs', { ms: snapshot.durationMs })}
                 </span>
                 {mode === 'custom' && (
@@ -1745,7 +1747,7 @@ export const McpDebugPage: React.FC = () => {
                     disabled={customTransport === 'stdio' ? !customCommand.trim() : !customUrl.trim()}
                     onClick={openInstallDialog}
                   >
-                    <Download size={12} /> {t('mcpBrowser.installToHost')}
+                    <Download size={ICON_SIZE['xs']} /> {t('mcpBrowser.installToHost')}
                   </button>
                 )}
                 <button
@@ -1757,11 +1759,11 @@ export const McpDebugPage: React.FC = () => {
                     if (target) void runInspect(target, true);
                   }}
                 >
-                  <RefreshCw size={12} className={connecting ? 'spin' : undefined} />
+                  <RefreshCw size={ICON_SIZE['xs']} className={connecting ? 'spin' : undefined} />
                   {connecting ? t('mcpBrowser.connecting') : t('mcpBrowser.reconnect')}
                 </button>
                 <button type="button" className="btn btn-sm" onClick={() => void handleDisconnect()}>
-                  <Unplug size={12} /> {t('mcpBrowser.disconnect')}
+                  <Unplug size={ICON_SIZE['xs']} /> {t('mcpBrowser.disconnect')}
                 </button>
                 {translationItems.length > 0 && (
                   <button
@@ -1771,7 +1773,7 @@ export const McpDebugPage: React.FC = () => {
                     onClick={() => void handleTranslateAll()}
                     title={t('harness.translateAll')}
                   >
-                    <Globe size={12} aria-hidden />
+                    <Globe size={ICON_SIZE['xs']} aria-hidden />
                     <span>
                       {translationBatch
                         ? `${translationBatch.done}/${translationBatch.total}`
@@ -1783,12 +1785,11 @@ export const McpDebugPage: React.FC = () => {
                 )}
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ padding: '4px 7px' }}
+                  className="btn btn-xs btn-icon"
                   onClick={() => setWorkspaceFullscreen(false)}
                   title="Exit fullscreen (Esc)"
                 >
-                  <Minimize2 size={13} />
+                  <Minimize2 size={ICON_SIZE['sm']} />
                 </button>
               </div>
             </div>
@@ -1847,7 +1848,7 @@ export const McpDebugPage: React.FC = () => {
                         gap: 4,
                         padding: '7px 6px',
                         fontSize: 'var(--text-sm)',
-                        fontWeight: active ? 600 : 400,
+                        fontWeight: active ? 'var(--font-semibold)' : 'var(--font-regular)',
                         color: active ? 'var(--text-main)' : 'var(--text-muted)',
                         background: active ? 'var(--bg-elev)' : 'transparent',
                         border: 'none',
@@ -1856,7 +1857,7 @@ export const McpDebugPage: React.FC = () => {
                         cursor: 'pointer',
                       }}
                     >
-                      <Icon size={12} />
+                      <Icon size={ICON_SIZE['xs']} />
                       <span>{tab.label}</span>
                       <span style={{ fontSize: 'var(--text-xs)', opacity: 0.75 }}>({tab.count})</span>
                     </button>
@@ -1869,7 +1870,7 @@ export const McpDebugPage: React.FC = () => {
                 <div style={{ padding: 8, borderBottom: '1px solid var(--card-border)', display: 'flex', alignItems: 'center', gap: 6 }}>
                   <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
                     <Search
-                      size={13}
+                      size={ICON_SIZE['sm']}
                       style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }}
                     />
                     <input
@@ -1887,9 +1888,9 @@ export const McpDebugPage: React.FC = () => {
                       disabled={translationBatch !== null}
                       onClick={() => void handleTranslateAll()}
                       title={t('harness.translateAll')}
-                      style={{ flex: '0 0 auto', display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+                      style={{ flex: '0 0 auto' }}
                     >
-                      <Globe size={12} aria-hidden />
+                      <Globe size={ICON_SIZE['xs']} aria-hidden />
                       <span>{translationBatch ? `${translationBatch.done}/${translationBatch.total}` : t('harness.translateAll')}</span>
                     </button>
                   )}
@@ -1926,7 +1927,7 @@ export const McpDebugPage: React.FC = () => {
                             gap: 5,
                           }}
                         >
-                          <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 600, color: 'var(--text-main)', wordBreak: 'break-all' }}>
+                          <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)', wordBreak: 'break-all' }}>
                             {tool.name}
                           </code>
                           {tool.description && (
@@ -1934,7 +1935,7 @@ export const McpDebugPage: React.FC = () => {
                               style={{
                                 fontSize: 'var(--text-sm)',
                                 color: 'var(--text-muted)',
-                                lineHeight: 1.45,
+                                lineHeight: 'var(--leading-tight)',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 display: '-webkit-box',
@@ -2007,7 +2008,7 @@ export const McpDebugPage: React.FC = () => {
                               gap: 2,
                             }}
                           >
-                            <div style={{ fontSize: 'var(--text-md)', fontWeight: 600, color: 'var(--text-main)' }}>
+                            <div style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>
                               {res.title || res.name}
                             </div>
                             <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
@@ -2018,7 +2019,7 @@ export const McpDebugPage: React.FC = () => {
                       })}
 
                       {filteredTemplates.length > 0 && (
-                        <div style={{ padding: '6px 8px 2px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontWeight: 600 }}>
+                        <div style={{ padding: '6px 8px 2px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)'}}>
                           {t('mcpBrowser.resourceTemplates')}
                         </div>
                       )}
@@ -2046,7 +2047,7 @@ export const McpDebugPage: React.FC = () => {
                               gap: 2,
                             }}
                           >
-                            <div style={{ fontSize: 'var(--text-md)', fontWeight: 600, color: 'var(--text-main)' }}>
+                            <div style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>
                               {tpl.title || tpl.name}
                             </div>
                             <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
@@ -2083,7 +2084,7 @@ export const McpDebugPage: React.FC = () => {
                             gap: 3,
                           }}
                         >
-                          <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 600, color: 'var(--text-main)' }}>
+                          <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>
                             {p.name}
                           </code>
                           {p.description && (
@@ -2105,7 +2106,7 @@ export const McpDebugPage: React.FC = () => {
                           className="btn btn-sm"
                           onClick={() => void handleCopy(snapshot.stderr.join('\n'))}
                         >
-                          <Copy size={11} /> {t('common.copy')}
+                          <Copy size={ICON_SIZE['xs']} /> {t('common.copy')}
                         </button>
                       )}
                       <button
@@ -2167,7 +2168,7 @@ export const McpDebugPage: React.FC = () => {
                   <>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xl)', fontWeight: 700, color: 'var(--text-main)' }}>
+                        <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>
                           {selectedTool.name}
                         </code>
                         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -2183,7 +2184,7 @@ export const McpDebugPage: React.FC = () => {
                               onClick={() => void translateAllDescs(selectedToolTranslationItems)}
                               title={t('harness.translate')}
                             >
-                              <Globe size={12} aria-hidden />
+                              <Globe size={ICON_SIZE['xs']} aria-hidden />
                               <span>
                                 {translationBatch
                                   ? `${translationBatch.done}/${translationBatch.total}`
@@ -2198,7 +2199,7 @@ export const McpDebugPage: React.FC = () => {
                         const toolDisplay = getTranslationDisplay(toolKey, selectedTool.description);
                         return (
                           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                            <p style={{ margin: 0, flex: 1, fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+                            <p style={{ margin: 0, flex: 1, fontSize: 'var(--text-md)', color: 'var(--text-muted)', lineHeight: 'var(--leading-snug)'}}>
                               {toolDisplay.text}
                             </p>
                             {toolDisplay.translated ? (
@@ -2207,7 +2208,7 @@ export const McpDebugPage: React.FC = () => {
                                 onToggle={() => toggleOriginal(toolKey)}
                               />
                             ) : (
-                              <TranslateButton size={12} compact onClick={() => void translateDesc(toolKey, selectedTool.description)} />
+                              <TranslateButton size="xs" compact onClick={() => void translateDesc(toolKey, selectedTool.description)} />
                             )}
                           </div>
                         );
@@ -2276,7 +2277,7 @@ export const McpDebugPage: React.FC = () => {
                           disabled={calling}
                           onClick={() => void handleRunTool()}
                         >
-                          <Play size={12} /> {calling ? t('mcpBrowser.running') : t('mcpBrowser.runTool')}
+                          <Play size={ICON_SIZE['xs']} /> {calling ? t('mcpBrowser.running') : t('mcpBrowser.runTool')}
                         </button>
                         {toolResult && !resultOpen && (
                           <button
@@ -2346,8 +2347,8 @@ export const McpDebugPage: React.FC = () => {
                     {/* History */}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: 'var(--text-md)', fontWeight: 600, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          <History size={12} /> {t('mcpBrowser.history')}
+                        <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <History size={ICON_SIZE['xs']} /> {t('mcpBrowser.history')}
                         </span>
                         {toolHistory.length > 0 && (
                           <button
@@ -2391,7 +2392,7 @@ export const McpDebugPage: React.FC = () => {
                 ) : activeTab === 'resources' && selectedResourceUri ? (
                   <>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xl)', fontWeight: 700, wordBreak: 'break-all' }}>
+                      <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)', wordBreak: 'break-all' }}>
                         {selectedResourceUri}
                       </code>
                       {selectedIsTemplate && (
@@ -2413,7 +2414,7 @@ export const McpDebugPage: React.FC = () => {
                         disabled={readingResource || !resourceUriDraft.trim()}
                         onClick={() => void handleReadResource()}
                       >
-                        <Play size={12} /> {readingResource ? t('mcpBrowser.running') : t('mcpBrowser.readResource')}
+                        <Play size={ICON_SIZE['xs']} /> {readingResource ? t('mcpBrowser.running') : t('mcpBrowser.readResource')}
                       </button>
                     </div>
                     {resourceResult && (
@@ -2432,7 +2433,7 @@ export const McpDebugPage: React.FC = () => {
                   <>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xl)', fontWeight: 700 }}>{selectedPrompt.name}</code>
+                        <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)'}}>{selectedPrompt.name}</code>
                         {selectedPromptTranslationItems.length > 0 && selectedPromptPendingCount > 0 && (
                           <button
                             type="button"
@@ -2441,7 +2442,7 @@ export const McpDebugPage: React.FC = () => {
                             onClick={() => void translateAllDescs(selectedPromptTranslationItems)}
                             title={t('harness.translate')}
                           >
-                            <Globe size={12} aria-hidden />
+                            <Globe size={ICON_SIZE['xs']} aria-hidden />
                             <span>
                               {translationBatch
                                 ? `${translationBatch.done}/${translationBatch.total}`
@@ -2464,7 +2465,7 @@ export const McpDebugPage: React.FC = () => {
                                 onToggle={() => toggleOriginal(promptKey)}
                               />
                             ) : (
-                              <TranslateButton size={12} compact onClick={() => void translateDesc(promptKey, selectedPrompt.description)} />
+                              <TranslateButton size="xs" compact onClick={() => void translateDesc(promptKey, selectedPrompt.description)} />
                             )}
                           </div>
                         );
@@ -2482,9 +2483,9 @@ export const McpDebugPage: React.FC = () => {
                           return (
                             <div key={arg.name} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 600 }}>{arg.name}</code>
+                                <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{arg.name}</code>
                                 {arg.required && (
-                                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-rose)', fontWeight: 600 }}>
+                                  <span style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-rose)', fontWeight: 'var(--font-semibold)'}}>
                                     * {t('mcpBrowser.required')}
                                   </span>
                                 )}
@@ -2517,7 +2518,7 @@ export const McpDebugPage: React.FC = () => {
                         disabled={gettingPrompt}
                         onClick={() => void handleGetPrompt()}
                       >
-                        <Play size={12} /> {gettingPrompt ? t('mcpBrowser.running') : t('mcpBrowser.getPrompt')}
+                        <Play size={ICON_SIZE['xs']} /> {gettingPrompt ? t('mcpBrowser.running') : t('mcpBrowser.getPrompt')}
                       </button>
                     </div>
                     {promptResult && (
@@ -2563,11 +2564,11 @@ export const McpDebugPage: React.FC = () => {
                             alignItems: 'center',
                             gap: 4,
                             fontSize: 'var(--text-sm)',
-                            fontWeight: 600,
+                            fontWeight: 'var(--font-semibold)',
                             color: toolResult.isError ? 'var(--accent-rose)' : 'var(--accent-emerald, #22c55e)',
                           }}
                         >
-                          {toolResult.isError ? <AlertTriangle size={12} /> : <CheckCircle2 size={12} />}
+                          {toolResult.isError ? <AlertTriangle size={ICON_SIZE['xs']} /> : <CheckCircle2 size={ICON_SIZE['xs']} />}
                           {toolResult.isError ? t('mcpBrowser.statusToolError') : t('mcpBrowser.statusOk')}
                         </span>
                         <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
@@ -2578,12 +2579,11 @@ export const McpDebugPage: React.FC = () => {
                     headerRight={
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        style={{ padding: '3px 6px' }}
+                        className="btn btn-xs btn-icon"
                         onClick={() => setResultOpen(false)}
                         aria-label={t('mcpBrowser.cancel')}
                       >
-                        <X size={12} />
+                        <X size={ICON_SIZE['xs']} />
                       </button>
                     }
                   />
@@ -2599,7 +2599,7 @@ export const McpDebugPage: React.FC = () => {
         <Dialog
           title={
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Code2 size={16} />
+              <Code2 size={ICON_SIZE['md']} />
               {t('mcpBrowser.importJson')}
             </span>
           }
@@ -2700,7 +2700,7 @@ export const McpDebugPage: React.FC = () => {
                   disabled={installBusy}
                   onClick={() => void submitInstall(true)}
                 >
-                  <Download size={12} /> {t('mcpBrowser.installConfirm')}
+                  <Download size={ICON_SIZE['xs']} /> {t('mcpBrowser.installConfirm')}
                 </button>
               )}
             </>
@@ -2757,8 +2757,7 @@ export const McpDebugPage: React.FC = () => {
                 {hosts.length > 0 && (
                   <button
                     type="button"
-                    className="btn btn-sm"
-                    style={{ padding: '1px 7px', fontSize: 'var(--text-xs)' }}
+                    className="btn btn-xs"
                     onClick={() => {
                       setInstallPlan(null);
                       setInstallHosts((prev) =>
@@ -2821,7 +2820,7 @@ export const McpDebugPage: React.FC = () => {
                 <strong>{t('mcpBrowser.installPlanTitle')}</strong>
                 {installPlan.map((step, idx) => (
                   <div key={idx} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontWeight: 600 }}>{step.host}</span>
+                    <span style={{ fontWeight: 'var(--font-semibold)'}}>{step.host}</span>
                     {step.file && (
                       <code style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', color: 'var(--text-muted)', wordBreak: 'break-all' }}>
                         {step.file} ({step.container})

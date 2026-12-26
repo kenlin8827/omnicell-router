@@ -10,6 +10,7 @@ import { Pagination } from '../components/Pagination';
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { EFFORT_LADDER } from '../lib/effort';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * Route-entry experience table (ADR-0011) — every prompt the gateway has
  * learned to route. A learned row belongs to the criteria variant that earned
@@ -205,7 +206,8 @@ export const RouteEntriesPage: React.FC = () => {
 
   const thStyle: React.CSSProperties = {
     textAlign: 'left', fontSize: 'var(--text-xs)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-label)',
-    color: 'var(--text-dim)', padding: '8px 10px', borderBottom: '1px solid var(--divider)', whiteSpace: 'nowrap',
+    color: 'var(--text-dim)', padding: '8px 10px', borderBottom: '1px solid var(--divider)',
+    whiteSpace: 'normal', overflowWrap: 'break-word',
   };
   const tdStyle: React.CSSProperties = { padding: '8px 10px', borderBottom: '1px solid var(--divider)', verticalAlign: 'middle', fontSize: 'var(--text-sm)' };
 
@@ -224,12 +226,12 @@ export const RouteEntriesPage: React.FC = () => {
     <div className="card" style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="card-header">
         <div className="card-title">
-          <RouteIcon size={18} color="var(--accent)" />
+          <RouteIcon size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('routeEntries.pageTitle')}</span>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flex: 1, justifyContent: 'flex-end' }}>
           <div style={{ position: 'relative' }}>
-            <Search size={13} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
+            <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: 8, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
               className="input"
               placeholder={t('routeEntries.searchPlaceholder')}
@@ -246,15 +248,15 @@ export const RouteEntriesPage: React.FC = () => {
                 onClick={() => { setQ(''); setPage(1); load({ q: '', page: 1 }); }}
                 className="input-clear"
               >
-                <X size={11} strokeWidth={2.5} />
+                <X size={ICON_SIZE['xs']} strokeWidth={2.5} />
               </span>
             )}
           </div>
-          <button className="btn" onClick={() => load()} disabled={loading} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <RefreshCw size={13} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} /> {t('routeEntries.refresh')}
+          <button className="btn" onClick={() => load()} disabled={loading}>
+            <RefreshCw size={ICON_SIZE['sm']} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} /> {t('routeEntries.refresh')}
           </button>
-          <button className="btn" onClick={handleClearAll} disabled={total === 0} title={t('routeEntries.clearConfirmTitle')} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <Eraser size={13} /> {t('routeEntries.clearAll')}
+          <button className="btn" onClick={handleClearAll} disabled={total === 0} title={t('routeEntries.clearConfirmTitle')}>
+            <Eraser size={ICON_SIZE['sm']} /> {t('routeEntries.clearAll')}
           </button>
         </div>
       </div>
@@ -287,8 +289,8 @@ export const RouteEntriesPage: React.FC = () => {
           // for a zero-row table; loading shares the same slot.
           <div style={{ height: '100%', minHeight: 180, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center', color: 'var(--text-dim)', maxWidth: 560 }}>
-              <RouteIcon size={28} style={{ opacity: 0.55 }} />
-              <div style={{ fontSize: 'var(--text-md)', lineHeight: 'var(--leading-relaxed)' }}>
+              <RouteIcon size={ICON_SIZE['3xl']} style={{ opacity: 0.55 }} />
+              <div style={{ fontSize: 'var(--text-md)', lineHeight: 'var(--leading-relaxed)'}}>
                 {loading ? t('routeEntries.loading') : t('routeEntries.empty')}
               </div>
             </div>
@@ -317,13 +319,13 @@ export const RouteEntriesPage: React.FC = () => {
                       {row.snippet ?? <span style={{ color: 'var(--text-dim)' }}>{t('routeEntries.noSnippet')}</span>}
                     </div>
                     <button
-                      className="btn"
+                      className="btn btn-xs btn-icon"
                       onClick={() => handleCopyPrompt(row)}
                       disabled={!row.snippet}
                       title={t('routeEntries.copyPrompt')}
-                      style={{ padding: '2px 6px', flexShrink: 0, color: 'var(--text-dim)' }}
+                      style={{ flexShrink: 0, color: 'var(--text-dim)' }}
                     >
-                      <Copy size={12} />
+                      <Copy size={ICON_SIZE['xs']} />
                     </button>
                   </div>
                 </td>
@@ -374,8 +376,8 @@ export const RouteEntriesPage: React.FC = () => {
                   {new Date(row.updatedAt).toLocaleString()}
                 </td>
                 <td style={tdStyle}>
-                  <button className="btn" onClick={() => handleDelete(row)} title={t('routeEntries.delete')} style={{ padding: '4px 8px' }}>
-                    <Trash2 size={13} />
+                  <button className="btn btn-sm btn-icon" onClick={() => handleDelete(row)} title={t('routeEntries.delete')}>
+                    <Trash2 size={ICON_SIZE['sm']} />
                   </button>
                 </td>
               </tr>

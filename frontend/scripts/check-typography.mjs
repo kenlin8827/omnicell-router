@@ -6,12 +6,14 @@ import ts from 'typescript';
 const frontendRoot = fileURLToPath(new URL('../', import.meta.url));
 const sourceRoot = path.join(frontendRoot, 'src');
 const properties = new Set(['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing']);
-const tokenPrefixes = {
-  fontFamily: '--font-',
-  fontSize: '--text-',
-  fontWeight: '--font-',
-  lineHeight: '--leading-',
-  letterSpacing: '--tracking-',
+const typographyCss = fs.readFileSync(path.join(sourceRoot, 'styles', 'typography.css'), 'utf8');
+const declaredTokens = (prefix) => new Set([...typographyCss.matchAll(new RegExp(`(${prefix}[a-z0-9-]+)\\s*:`, 'g'))].map((m) => m[1]));
+const tokenSets = {
+  fontFamily: new Set(['--font-sans', '--font-mono']),
+  fontSize: declaredTokens('--text-'),
+  fontWeight: new Set(['--font-regular', '--font-medium', '--font-semibold', '--font-bold']),
+  lineHeight: declaredTokens('--leading-'),
+  letterSpacing: declaredTokens('--tracking-'),
 };
 const cssProperties = {
   'font-family': 'fontFamily',
@@ -37,7 +39,8 @@ function report(file, line, column, property, value) {
 }
 
 function isTokenReference(value, property) {
-  return new RegExp(`^var\\(${tokenPrefixes[property]}[a-z0-9-]+\\)$`).test(value);
+  const match = /^var\(([a-z0-9-]+)\)$/.exec(value);
+  return Boolean(match) && tokenSets[property].has(match[1]);
 }
 
 function checkTsx(file) {
@@ -46,6 +49,26 @@ function checkTsx(file) {
   const styleObjects = new Set();
   const styleVariables = new Set();
   const styleFunctions = new Set();
+
+  const stringConstants = new Map();
+  function collectStringConstants(node) {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      let init = node.initializer;
+      while (init && (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init))) init = init.expression;
+      if (init && (ts.isStringLiteral(init) || ts.isNoSubstitutionTemplateLiteral(init))) stringConstants.set(node.name.text, init);
+      else if (init && ts.isIdentifier(init)) stringConstants.set(node.name.text, init);
+    }
+    ts.forEachChild(node, collectStringConstants);
+  }
+  collectStringConstants(sourceFile);
+
+  function resolveIdentifier(name, seen = new Set()) {
+    if (seen.has(name) || !stringConstants.has(name)) return null;
+    seen.add(name);
+    const init = stringConstants.get(name);
+    if (ts.isIdentifier(init)) return resolveIdentifier(init.text, seen);
+    return init;
+  }
 
   function markExpression(expression) {
     if (!expression) return;
@@ -130,6 +153,11 @@ function checkTsx(file) {
     if (ts.isConditionalExpression(node)) {
       inspectValue(node.whenTrue, property);
       inspectValue(node.whenFalse, property);
+      return;
+    }
+    if (ts.isIdentifier(node)) {
+      const resolved = resolveIdentifier(node.text);
+      if (resolved) inspectValue(resolved, property);
       return;
     }
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {

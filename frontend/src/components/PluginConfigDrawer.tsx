@@ -35,6 +35,7 @@ import { EMPTY_GATEWAY_MODELS, useGatewayModels } from '../lib/gateway-models';
 import { useToast } from './ToastProvider';
 import { FONT_MONO } from '../lib/fonts';
 import { humanizeKey } from '../lib/format';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Schema-driven settings drawer for one plugin (the operator-facing config: the
@@ -472,7 +473,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
                 aria-label={t('pluginPage.configExpand')}
                 onClick={() => setExpandTarget(field)}
               >
-                <Maximize2 size={11} aria-hidden />
+                <Maximize2 size={ICON_SIZE['xs']} aria-hidden />
               </button>
             ) : null}
           </span>
@@ -515,7 +516,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
       <Drawer
         title={
           <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Settings2 size={17} aria-hidden />
+            <Settings2 size={ICON_SIZE['md']} aria-hidden />
             <span>{t('pluginPage.configTitle')}</span>
           </span>
         }
@@ -599,7 +600,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
                         onClick={() => setOpenGroups((prev) => ({ ...prev, [key]: !open }))}
                       >
                         <span className="form-section-title">{heading}</span>
-                        {open ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+                        {open ? <ChevronUp size={ICON_SIZE['sm']} aria-hidden /> : <ChevronDown size={ICON_SIZE['sm']} aria-hidden />}
                       </button>
                     ) : null}
                     {open ? (
@@ -617,7 +618,7 @@ export const PluginConfigDrawer: React.FC<PluginConfigDrawerProps> = ({
             )}
             {warnings.length > 0 ? (
               <div style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-amber)' }}>
-                <div style={{ fontWeight: 'var(--font-semibold)' }}>{t('pluginPage.configWarnings')}</div>
+                <div style={{ fontWeight: 'var(--font-semibold)'}}>{t('pluginPage.configWarnings')}</div>
                 <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                   {warnings.map((warning, index) => (
                     <li key={index}>{warning}</li>

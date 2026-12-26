@@ -37,6 +37,7 @@ import { ScrollTable } from '../components/ScrollTable';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 const KEY_PAGE_SIZE = 20;
 /** Floor for the key table. Below it the body scrolls sideways instead of
  *  crushing columns until the row buttons slide under the card edge. */
@@ -104,7 +105,7 @@ const ModelAccessPicker: React.FC<{
 
   return (
     <div>
-      <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+      <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
         {t('apiKeys.accessLabel')}
       </label>
       <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -680,10 +681,10 @@ export const ApiKeysPage: React.FC = () => {
               justifyContent: 'center',
             }}
           >
-            <KeyRound size={22} />
+            <KeyRound size={ICON_SIZE['2xl']} />
           </div>
           <div>
-            <h1 style={{ fontSize: 'var(--text-2xl)', fontWeight: 'var(--font-extrabold)', color: 'var(--text-main)' }}>
+            <h1 style={{ margin: 0, fontSize: 'var(--text-2xl)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-32)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)' }}>
               {t('apiKeys.title')}
             </h1>
             <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -697,10 +698,9 @@ export const ApiKeysPage: React.FC = () => {
             setErrorMessage('');
             setShowCreateModal(true);
           }}
-          className="btn btn-primary"
-          style={{ padding: '9px 18px', fontSize: 'var(--text-md)' }}
+          className="btn btn-primary btn-sm"
         >
-          <Plus size={16} />
+          <Plus size={ICON_SIZE['md']} />
           <span>{t('apiKeys.newKeyBtn')}</span>
         </button>
       </div>
@@ -708,39 +708,39 @@ export const ApiKeysPage: React.FC = () => {
       {/* 2. Metrics Statistics Row */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '16px', flex: '0 0 auto', minWidth: 0 }}>
         <div className="card">
-          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
             {t('apiKeys.totalKeys')}
           </div>
-          <div style={{ fontSize: 'var(--text-5xl)', fontWeight: 'var(--font-extrabold)', marginTop: '8px', color: 'var(--text-main)' }}>
+          <div style={{ fontSize: 'var(--text-5xl)', fontWeight: 'var(--font-semibold)', fontVariantNumeric: 'tabular-nums', lineHeight: 'var(--leading-metric)', letterSpacing: 'var(--tracking-tight)', marginTop: '8px', color: 'var(--text-main)' }}>
             {keys.length}
           </div>
         </div>
 
         <div className="card">
-          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
             {t('apiKeys.activeKeys')}
           </div>
-          <div style={{ fontSize: 'var(--text-5xl)', fontWeight: 'var(--font-extrabold)', marginTop: '8px', color: 'var(--accent-emerald)' }}>
+          <div style={{ fontSize: 'var(--text-5xl)', fontWeight: 'var(--font-semibold)', fontVariantNumeric: 'tabular-nums', lineHeight: 'var(--leading-metric)', letterSpacing: 'var(--tracking-tight)', marginTop: '8px', color: 'var(--accent-emerald)' }}>
             {activeCount}
           </div>
         </div>
 
         <div className="card">
-          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)' }}>
             {t('apiKeys.authStatus')}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px' }}>
             {isAuthProtected ? (
               <>
-                <ShieldCheck size={20} color="var(--accent-emerald)" />
-                <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', color: 'var(--accent-emerald)' }}>
+                <ShieldCheck size={ICON_SIZE['xl']} color="var(--accent-emerald)" />
+                <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--accent-emerald)' }}>
                   {t('apiKeys.authProtected')}
                 </span>
               </>
             ) : (
               <>
-                <ShieldAlert size={20} color="var(--accent-amber)" />
-                <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', color: 'var(--accent-amber)' }}>
+                <ShieldAlert size={ICON_SIZE['xl']} color="var(--accent-amber)" />
+                <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--accent-amber)' }}>
                   {t('apiKeys.authOpen')}
                 </span>
               </>
@@ -770,16 +770,16 @@ export const ApiKeysPage: React.FC = () => {
                 margin: '0 auto 12px auto',
               }}
             >
-              <KeyRound size={24} />
+              <KeyRound size={ICON_SIZE['2xl']} />
             </div>
-            <h3 style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)' }}>
+            <h3 style={{ margin: 0, fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)' }}>
               {t('apiKeys.emptyTitle')}
             </h3>
             <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', maxWidth: '420px', margin: '4px auto 16px auto' }}>
               {t('apiKeys.emptyDesc')}
             </p>
             <button onClick={() => setShowCreateModal(true)} className="btn btn-primary btn-sm">
-              <Plus size={14} />
+              <Plus size={ICON_SIZE['sm']} />
               <span>{t('apiKeys.newKeyBtn')}</span>
             </button>
           </div>
@@ -810,7 +810,7 @@ export const ApiKeysPage: React.FC = () => {
                       <td style={{ padding: '14px 20px' }}>
                         <div
                           style={{
-                            fontWeight: 'var(--font-bold)',
+                            fontWeight: 'var(--font-semibold)',
                             color: 'var(--text-main)',
                             // Squeezed columns must not wrap CJK names into a
                             // 2-char-per-line vertical strip — truncate instead.
@@ -848,7 +848,7 @@ export const ApiKeysPage: React.FC = () => {
                         >
                           {item.id}
                           {idHover === item.id || copiedId === `id:${item.id}` ? (
-                            copiedId === `id:${item.id}` ? <Check size={11} /> : <Copy size={11} />
+                            copiedId === `id:${item.id}` ? <Check size={ICON_SIZE['xs']} /> : <Copy size={ICON_SIZE['xs']} />
                           ) : null}
                         </div>
                         {item.description && (
@@ -898,7 +898,7 @@ export const ApiKeysPage: React.FC = () => {
                             }}
                             title={t('apiKeys.toggleVisTooltip')}
                           >
-                            {isVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                            {isVisible ? <EyeOff size={ICON_SIZE['sm']} /> : <Eye size={ICON_SIZE['sm']} />}
                           </button>
                           <button
                             onClick={() => void handleCopySecret(item.id)}
@@ -913,7 +913,7 @@ export const ApiKeysPage: React.FC = () => {
                             }}
                             title={t('apiKeys.copyKeyTooltip')}
                           >
-                            {copiedId === item.id ? <Check size={13} /> : <Copy size={13} />}
+                            {copiedId === item.id ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
                           </button>
                         </div>
                       </td>
@@ -997,35 +997,34 @@ export const ApiKeysPage: React.FC = () => {
                       <td style={{ padding: '14px 20px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <button
                           onClick={() => navigate(`/usage?key=${encodeURIComponent(item.id)}`)}
-                          className="btn btn-sm"
-                          style={{ padding: '4px 8px', marginRight: '6px' }}
+                          className="btn btn-xs btn-icon"
+                          style={{ marginRight: '6px' }}
                           title={t('apiKeys.viewUsageTooltip')}
                         >
-                          <BarChart3 size={13} />
+                          <BarChart3 size={ICON_SIZE['sm']} />
                         </button>
                         <button
                           onClick={() => openViewModels(item)}
-                          className="btn btn-sm"
-                          style={{ padding: '4px 8px', marginRight: '6px' }}
+                          className="btn btn-xs btn-icon"
+                          style={{ marginRight: '6px' }}
                           title={t('apiKeys.viewModelsTooltip')}
                         >
-                          <List size={13} />
+                          <List size={ICON_SIZE['sm']} />
                         </button>
                         <button
                           onClick={() => openEditKey(item)}
-                          className="btn btn-sm"
-                          style={{ padding: '4px 8px', marginRight: '6px' }}
+                          className="btn btn-xs btn-icon"
+                          style={{ marginRight: '6px' }}
                           title={t('apiKeys.editTooltip')}
                         >
-                          <Pencil size={13} />
+                          <Pencil size={ICON_SIZE['sm']} />
                         </button>
                         <button
                           onClick={() => handleDelete(item)}
-                          className="btn btn-danger btn-sm"
-                          style={{ padding: '4px 8px' }}
+                          className="btn btn-danger btn-xs btn-icon"
                           title={t('apiKeys.deleteTooltip')}
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={ICON_SIZE['sm']} />
                         </button>
                       </td>
                     </tr>
@@ -1052,8 +1051,8 @@ export const ApiKeysPage: React.FC = () => {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: '0 0 auto', minHeight: 'auto', minWidth: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Terminal size={18} color="var(--accent)" />
-            <h2 style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)' }}>
+            <Terminal size={ICON_SIZE['lg']} color="var(--accent)" />
+            <h2 style={{ margin: 0, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-20)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)' }}>
               {t('apiKeys.quickConnectTitle')}
             </h2>
           </div>
@@ -1099,7 +1098,7 @@ export const ApiKeysPage: React.FC = () => {
               style={{ marginLeft: '4px' }}
               disabled={keys.length === 0}
             >
-              <Eye size={14} />
+              <Eye size={ICON_SIZE['sm']} />
               <span style={{ marginLeft: '4px' }}>{t('apiKeys.quickConnectRevealShow')}</span>
             </button>
             {revealKey && selectedKey && (
@@ -1110,7 +1109,7 @@ export const ApiKeysPage: React.FC = () => {
                 className="btn btn-sm"
                 style={{ marginLeft: '4px' }}
               >
-                <EyeOff size={14} />
+                <EyeOff size={ICON_SIZE['sm']} />
                 <span style={{ marginLeft: '4px' }}>{t('apiKeys.quickConnectRevealHide')}</span>
               </button>
             )}
@@ -1290,7 +1289,7 @@ curl ${gwBaseV1}/systemone \\
                   setShowPicker(false);
                 }}
               >
-                <Check size={13} />
+                <Check size={ICON_SIZE['sm']} />
                 <span style={{ marginLeft: '4px' }}>{t('apiKeys.quickConnectPickerConfirm')}</span>
               </button>
             </>
@@ -1322,7 +1321,7 @@ curl ${gwBaseV1}/systemone \\
                     lineHeight: 'var(--leading-snug)',
                   }}
                 >
-                  <div style={{ fontWeight: 'var(--font-bold)', color: 'var(--text-main)', marginBottom: '4px' }}>
+                  <div style={{ fontWeight: 'var(--font-semibold)', color: 'var(--text-main)', marginBottom: '4px' }}>
                     {pickerPreview.name}
                   </div>
                   <div
@@ -1366,7 +1365,7 @@ curl ${gwBaseV1}/systemone \\
 
             <form id="ocr-create-key-form" onSubmit={handleCreateSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
-                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
                   {t('apiKeys.nameLabel')} <span style={{ color: 'var(--accent-rose)' }}>*</span>
                 </label>
                 <input
@@ -1380,7 +1379,7 @@ curl ${gwBaseV1}/systemone \\
               </div>
 
               <div>
-                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
                   {t('apiKeys.customKeyLabel')}
                 </label>
                 <input
@@ -1402,7 +1401,7 @@ curl ${gwBaseV1}/systemone \\
               <LimitsEditor value={formLimits} onChange={setFormLimits} />
 
               <div>
-                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+                <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
                   {t('apiKeys.descLabel')}
                 </label>
                 <textarea
@@ -1623,8 +1622,8 @@ curl ${gwBaseV1}/systemone \\
                         type="button"
                         onClick={() => runModelTest(m.id)}
                         disabled={st === 'loading'}
-                        className="btn btn-sm"
-                        style={{ padding: '2px 8px', fontSize: 'var(--text-xs)', justifySelf: 'end' }}
+                        className="btn btn-xs"
+                        style={{ justifySelf: 'end' }}
                       >
                         {t('apiKeys.modelsTestBtn')}
                       </button>
@@ -1676,7 +1675,7 @@ curl ${gwBaseV1}/systemone \\
           }
         >
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
                 {t('apiKeys.nameLabel')} <span style={{ color: 'var(--accent-rose)' }}>*</span>
               </label>
               <input
@@ -1699,7 +1698,7 @@ curl ${gwBaseV1}/systemone \\
             <LimitsEditor value={editLimits} onChange={setEditLimits} />
 
             <div>
-              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
+              <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
                 {t('apiKeys.descLabel')}
               </label>
               <textarea
@@ -1733,7 +1732,7 @@ curl ${gwBaseV1}/systemone \\
                   justifyContent: 'center',
                 }}
               >
-                <Check size={15} />
+                <Check size={ICON_SIZE['sm']} />
               </span>
               {t('apiKeys.createdNoticeTitle')}
             </span>
@@ -1783,7 +1782,7 @@ curl ${gwBaseV1}/systemone \\
                 className="btn btn-sm"
                 title={t('apiKeys.copyKeyTooltip')}
               >
-                {newKeyCopied ? <Check size={14} color="var(--accent-emerald)" /> : <Copy size={14} />}
+                {newKeyCopied ? <Check size={ICON_SIZE['sm']} color="var(--accent-emerald)" /> : <Copy size={ICON_SIZE['sm']} />}
               </button>
             </div>
 

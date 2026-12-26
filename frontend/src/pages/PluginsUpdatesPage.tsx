@@ -22,6 +22,7 @@ import { ScrollTable } from '../components/ScrollTable';
 import { PluginFamilyNav } from '../components/PluginFamilyNav';
 import { FONT_MONO } from '../lib/fonts';
 import { useSwr, primeSwr } from '../lib/swr-store';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * /plugins/updates — the plugin VERSION MONITOR (ADR-0037 §7).
@@ -48,7 +49,9 @@ const HEADER: React.CSSProperties = {
 };
 const TITLE: React.CSSProperties = {
   fontSize: 'var(--text-xl)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
+  lineHeight: 'var(--leading-24)',
+  letterSpacing: 'var(--tracking-tight)',
   display: 'flex',
   alignItems: 'center',
   gap: 8,
@@ -157,14 +160,14 @@ export function PluginsUpdatesPage(): React.ReactElement {
       <PluginFamilyNav pendingUpdates={updates.length} />
       <div style={HEADER}>
         <div style={TITLE}>
-          <ArrowUpCircle size={16} aria-hidden />
+          <ArrowUpCircle size={ICON_SIZE['md']} aria-hidden />
           {t('pluginUpdates.title')}
           {updates.length > 0 ? <span className="badge badge-info">{updates.length}</span> : null}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="btn" onClick={() => void load(true)} disabled={checking || runningAll}>
             <RefreshCw
-              size={13}
+              size={ICON_SIZE['sm']}
               aria-hidden
               style={checking ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
             />
@@ -176,11 +179,11 @@ export function PluginsUpdatesPage(): React.ReactElement {
             disabled={runningAll || updates.length === 0}
             title={updates.length === 0 ? t('pluginUpdates.nothingToUpgrade') : undefined}
           >
-            <Download size={13} aria-hidden style={runningAll ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <Download size={ICON_SIZE['sm']} aria-hidden style={runningAll ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             {runningAll ? t('pluginUpdates.upgradingAll') : t('pluginUpdates.upgradeAll', { n: updates.length })}
           </button>
           <Link className="btn" to="/plugins/market">
-            <ArrowLeft size={13} aria-hidden />
+            <ArrowLeft size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginUpdates.toMarket')}
           </Link>
         </div>
@@ -191,14 +194,14 @@ export function PluginsUpdatesPage(): React.ReactElement {
           page with no explanation. */}
       {updateFeed.error && !snapshot ? (
         <div className="sub-card" style={{ marginBottom: 14, borderColor: 'color-mix(in srgb, var(--accent-rose) 45%, transparent)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)' }}>
-            <TriangleAlert size={14} aria-hidden />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)'}}>
+            <TriangleAlert size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginUpdates.loadFail')}
           </div>
           <div style={{ ...MONO, marginTop: 6, color: 'var(--text-dim)' }}>{updateFeed.error.message}</div>
           <div style={{ marginTop: 10 }}>
             <button className="btn btn-sm" onClick={() => void load(true)} disabled={checking}>
-              <RefreshCw size={12} aria-hidden style={checking ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['xs']} aria-hidden style={checking ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               {t('pluginUpdates.check')}
             </button>
           </div>
@@ -206,8 +209,8 @@ export function PluginsUpdatesPage(): React.ReactElement {
       ) : null}
       {snapshot?.problem ? (
         <div className="sub-card" style={{ marginBottom: 14, borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, transparent)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)' }}>
-            <TriangleAlert size={14} aria-hidden />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)'}}>
+            <TriangleAlert size={ICON_SIZE['sm']} aria-hidden />
             {t(`pluginMarket.problem.${snapshot.problem.code}.title`)}
           </div>
           <div style={{ ...MONO, marginTop: 6, color: 'var(--text-dim)' }}>{snapshot.problem.message}</div>
@@ -237,7 +240,7 @@ export function PluginsUpdatesPage(): React.ReactElement {
               {updates.map((update) => (
                 <tr key={update.id}>
                   <td style={CELL}>
-                    <div style={{ fontWeight: 'var(--font-semibold)' }}>{update.name}</div>
+                    <div style={{ fontWeight: 'var(--font-semibold)'}}>{update.name}</div>
                     <div style={{ ...MONO, color: 'var(--text-dim)' }}>{update.id}</div>
                   </td>
                   <td style={{ ...CELL, ...MONO, color: 'var(--text-dim)' }}>{v(update.installedVersion)}</td>
@@ -257,11 +260,11 @@ export function PluginsUpdatesPage(): React.ReactElement {
                         disabled={busy === update.id || runningAll || (update.method === 'code' && update.buildReady === false)}
                         title={update.method === 'code' && update.buildReady === false ? t('pluginMarket.buildToolsMissing') : undefined}
                       >
-                        <ArrowUpCircle size={12} aria-hidden />
+                        <ArrowUpCircle size={ICON_SIZE['xs']} aria-hidden />
                         {busy === update.id ? t('pluginPage.installing') : t('pluginUpdates.upgrade')}
                       </button>
                       <button className="btn btn-sm" onClick={() => openExternal(`https://github.com/${update.repo}`)}>
-                        <Github size={12} aria-hidden />
+                        <Github size={ICON_SIZE['xs']} aria-hidden />
                         {t('pluginMarket.source')}
                       </button>
                     </div>
@@ -278,7 +281,7 @@ export function PluginsUpdatesPage(): React.ReactElement {
             <div className="chip-row" style={{ rowGap: 6, marginBottom: 18 }}>
               {upToDate.map((row) => (
                 <span key={row.id} className="chip" aria-pressed={false} title={row.repo ? `${row.repo} · ${row.version}` : row.version} style={{ cursor: 'default' }}>
-                  <BadgeCheck size={11} aria-hidden />
+                  <BadgeCheck size={ICON_SIZE['xs']} aria-hidden />
                   {` ${row.name} ${v(row.version)}`}
                 </span>
               ))}
@@ -288,7 +291,7 @@ export function PluginsUpdatesPage(): React.ReactElement {
           {unmonitored.length > 0 ? (
             <>
               <h3 style={{ fontSize: 'var(--text-md)', margin: '0 0 8px', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <CircleHelp size={13} aria-hidden />
+                <CircleHelp size={ICON_SIZE['sm']} aria-hidden />
                 {t('pluginUpdates.sectionUnmonitored')}
               </h3>
               <p style={{ margin: '0 0 8px', ...SUBTLE }}>{t('pluginUpdates.unmonitoredDesc')}</p>

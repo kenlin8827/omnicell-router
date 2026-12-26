@@ -36,25 +36,43 @@ export function byWindowClass(a: QuotaWindow, b: QuotaWindow): number {
 }
 
 /**
- * Compact summaries show the tightest cap across periods. If several caps
- * are exhausted, prefer the one with an unknown reset or the latest known
- * reset. Credit breakdowns supply the headline when no other cap is reported.
+ * Compact summaries show the tightest USABLE cap across periods — one still
+ * spending down — before they fall back to an exhausted one. Usability is the
+ * ONLY class axis here: a usable cap outranks an exhausted cap regardless of
+ * which pool it is, so a pair whose base/bonus allowance is used up (0%) while
+ * a purchased or reward pool still holds 8% shows 8%, never 0%. Among
+ * candidates of the same usability the lowest remaining percentage wins; equal
+ * percentages prefer the later reset (unknown reset = ∞), then declaration
+ * order. The cash-balance window carries no percentage and is never a
+ * headline; a pair with only a balance is reported by `quotaAlert` as the
+ * balance alert.
  */
 export function headlineWindow(windows: QuotaWindow[]): (QuotaWindow & { remainingPct: number }) | null {
   let best: (QuotaWindow & { remainingPct: number }) | null = null;
   for (const w of windows) {
     if (w.unlimited || w.remainingPct === null || w.nameCode === 'balance') continue;
-    if (best) {
-      const creditPool = windowClassRank(w) === 4;
-      const bestCreditPool = windowClassRank(best) === 4;
-      if (creditPool && !bestCreditPool) continue;
-      if (creditPool === bestCreditPool) {
-        const resetsLater = (w.resetAt ?? Infinity) > (best.resetAt ?? Infinity);
-        const exhaustedAndResetsLater = w.remainingPct === 0 && best.remainingPct === 0 && resetsLater;
-        if (w.remainingPct >= best.remainingPct && !exhaustedAndResetsLater) continue;
-      }
+    const candidate = { ...w, remainingPct: w.remainingPct };
+    if (!best) {
+      best = candidate;
+      continue;
     }
-    best = { ...w, remainingPct: w.remainingPct };
+    // A usable window always outranks an exhausted one.
+    const candidateUsable = candidate.remainingPct > 0;
+    const bestUsable = best.remainingPct > 0;
+    if (candidateUsable && !bestUsable) {
+      best = candidate;
+      continue;
+    }
+    if (!candidateUsable && bestUsable) continue;
+    // Both are in the same usability class: the tighter percentage leads.
+    if (candidate.remainingPct < best.remainingPct) {
+      best = candidate;
+      continue;
+    }
+    if (candidate.remainingPct === best.remainingPct) {
+      const resetsLater = (candidate.resetAt ?? Infinity) > (best.resetAt ?? Infinity);
+      if (resetsLater) best = candidate;
+    }
   }
   return best;
 }

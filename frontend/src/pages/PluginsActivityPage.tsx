@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { DEFAULT_PLUGIN_ACTIVITY_RETENTION_DAYS } from '../lib/defaults';
 import { FONT_MONO } from '../lib/fonts';
 import { opencodeApi, type PluginViewInfo } from '../lib/api';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * /plugins/activity — job-level plugin activity (check-in sweeps, etc.).
@@ -30,7 +31,9 @@ const HEADER: React.CSSProperties = {
 };
 const TITLE: React.CSSProperties = {
   fontSize: 'var(--text-xl)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
+  lineHeight: 'var(--leading-24)',
+  letterSpacing: 'var(--tracking-tight)',
   display: 'flex',
   alignItems: 'center',
   gap: 8,
@@ -194,7 +197,7 @@ export function PluginsActivityPage(): React.ReactElement {
       <div style={HEADER}>
         <div>
           <div style={TITLE}>
-            <ScrollText size={16} aria-hidden />
+            <ScrollText size={ICON_SIZE['md']} aria-hidden />
             {t('pluginActivity.title')}
           </div>
           <div style={{ ...SUBTLE, marginTop: 4 }}>{t('pluginActivity.desc', { days: String(retentionDays) })}</div>
@@ -242,7 +245,7 @@ export function PluginsActivityPage(): React.ReactElement {
             disabled={loadingEvents}
           >
             <RefreshCw
-              size={13}
+              size={ICON_SIZE['sm']}
               aria-hidden
               style={loadingEvents ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
             />

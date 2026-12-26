@@ -94,7 +94,7 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
         <InfoTip text={t('clients.gatewayModelsInfo', { client: c.displayName })} />
       </div>
       {plugin && !plugin.loaded ? (
-        <div style={{ color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
+        <div style={{ color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)'}}>
           {plugin.installed
             ? t(plugin.disabled ? 'clients.gatewayPluginDisabled' : 'clients.gatewayPluginNotLoaded', { client: c.displayName })
             : t('clients.gatewayPluginMissing', { client: c.displayName })}
@@ -175,7 +175,7 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                             onToggleExpanded={onToggleChipsExpanded}
                             cell={{ marginBottom: 0 }}
                           />
-                          <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                          <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                             {t('clients.followCount', { n: visible.length })} · {t('clients.gatewayFollowSnapshot')}
                           </div>
                         </>
@@ -219,7 +219,7 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                           )}
                           cell={{ marginBottom: 0 }}
                         />
-                        <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                        <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                           {t('clients.modelModeUnsetHint')}
                         </div>
                       </>
@@ -380,13 +380,13 @@ export const GatewayCatalogSection: React.FC<GatewayCatalogSectionProps> = ({
                   </button>
                 </div>
                 {!c.hooked && (
-                  <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {t('clients.gatewayAutoSaveHint')}
                   </span>
                 )}
               </div>
               {savedNotice && (
-                <div style={{ gridColumn: '1 / -1', padding: '8px 10px', borderRadius: '6px', background: 'color-mix(in srgb, var(--accent) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 25%, transparent)', color: 'var(--text-muted)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ gridColumn: '1 / -1', padding: '8px 10px', borderRadius: '6px', background: 'color-mix(in srgb, var(--accent) 8%, transparent)', border: '1px solid color-mix(in srgb, var(--accent) 25%, transparent)', color: 'var(--text-muted)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)'}}>
                   {t('clients.gatewayCatalogRestartNotice', { client: c.displayName })}
                 </div>
               )}

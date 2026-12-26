@@ -20,6 +20,7 @@ import {
   ParentSessionChip,
   SwitchCountButton,
 } from './SessionChips';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 /**
  * One KPI tile on a card: label, ONE big figure, and at most one dim sub-line
@@ -101,8 +102,32 @@ export const SessionCard: React.FC<{
 
   return (
     <div className="session-card">
+      {/* Title band: the conversation's subject leads the card at title weight
+          and main-text colour, so stacked cards are told apart by what was
+          asked rather than by their machine id. Click copies the full prompt
+          (the tooltip carries it verbatim); it keeps the shared left edge of
+          every other row. */}
+      {s.firstUserMessage && (
+        <div
+          className="session-card-title"
+          data-tip={s.firstUserMessage}
+          role="button"
+          tabIndex={0}
+          onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              void copy(s.firstUserMessage!, 'sessions.copiedPrompt');
+            }
+          }}
+        >
+          {s.firstUserMessage}
+        </div>
+      )}
       {/* Header: identity left, actions right — the actions stay reachable
-          without a horizontal scan, mirroring the sticky table column. */}
+          without a horizontal scan, mirroring the sticky table column. The id
+          is a lookup key, not the card's headline, so it sits below the title
+          and at metadata weight. */}
       <div className="session-card-header" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
         {childCount > 0 ? (
           <button
@@ -121,10 +146,10 @@ export const SessionCard: React.FC<{
               cursor: 'pointer',
             }}
           >
-            {collapsedBranches.has(s.id) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            {collapsedBranches.has(s.id) ? <ChevronRight size={ICON_SIZE['xs']} /> : <ChevronDown size={ICON_SIZE['xs']} />}
           </button>
         ) : depth > 0 ? (
-          <GitBranch size={11} style={{ flex: 'none', color: 'var(--text-dim)' }} />
+          <GitBranch size={ICON_SIZE['xs']} style={{ flex: 'none', color: 'var(--text-dim)' }} />
         ) : null}
         {s.idSource && <IdSourceBadge source={s.idSource} t={t} />}
         <span
@@ -132,7 +157,7 @@ export const SessionCard: React.FC<{
           onClick={() => void copy(s.id, 'sessions.copiedSessionId')}
           style={{
             fontFamily: FONT_MONO,
-            color: 'var(--text-main)',
+            color: 'var(--text-dim)',
             cursor: 'copy',
             flex: '1 1 auto',
             minWidth: 0,
@@ -213,18 +238,6 @@ export const SessionCard: React.FC<{
           <SwitchCountButton s={s} onView={actions.onViewSwitches} />
         </span>
       </div>
-      {/* First user prompt — full text in the tooltip, click copies. It sits
-          after the identity facts so the model/application context is read
-          before the conversation title. */}
-      {s.firstUserMessage && (
-        <div
-          className="session-card-prompt"
-          title={s.firstUserMessage}
-          onClick={() => void copy(s.firstUserMessage!, 'sessions.copiedPrompt')}
-        >
-          {s.firstUserMessage}
-        </div>
-      )}
       {/* KPI band: FOUR headline figures, one per column, each with at most one
           dim sub-line. A flat strip of twelve equal-weight stats has no
           hierarchy at all — cost / volume / scale / speed are promoted to the

@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { CheckCircle, Info, TriangleAlert, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 type ToastType = 'success' | 'error' | 'info' | 'warning';
 
@@ -127,10 +128,10 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   justifyContent: 'center',
                 }}
               >
-                <Icon size={14} />
+                <Icon size={ICON_SIZE['sm']} />
               </span>
               <span style={{ flex: 1 }}>{t.message}</span>
-              <X size={13} style={{ flexShrink: 0, color: 'var(--text-dim)', marginTop: 3 }} />
+              <X size={ICON_SIZE['sm']} style={{ flexShrink: 0, color: 'var(--text-dim)', marginTop: 3 }} />
             </div>
           );
         })}

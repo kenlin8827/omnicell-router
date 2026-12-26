@@ -43,6 +43,7 @@ import { ScrollTable } from '../components/ScrollTable';
 import { formatTimestamp, fmtGiB } from '../lib/format';
 import { copyToClipboard } from '../lib/clipboard';
 import { peekLocalEngines, peekLocalModels, readLocalEngines, readLocalModels } from '../lib/local-cache';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -162,7 +163,7 @@ const PackActionButton: React.FC<{
       title={t('localModels.modelPackAction')}
       onClick={onStart}
     >
-      {building ? <Loader2 size={12} style={SPIN} /> : <Hammer size={12} />}
+      {building ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Hammer size={ICON_SIZE['xs']} />}
       <span>{label ?? (building ? t('localModels.runBuilding') : t('localModels.packAction'))}</span>
     </button>
   );
@@ -220,9 +221,9 @@ const PackActionControl: React.FC<{
         title={t('localModels.modelPackAction')}
         onClick={() => setOpen((prev) => !prev)}
       >
-        {anyBuilding ? <Loader2 size={12} style={SPIN} /> : <Hammer size={12} />}
+        {anyBuilding ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Hammer size={ICON_SIZE['xs']} />}
         <span>{anyBuilding ? t('localModels.runBuilding') : t('localModels.packAction')}</span>
-        <ChevronDown size={11} aria-hidden />
+        <ChevronDown size={ICON_SIZE['xs']} aria-hidden />
       </button>
       {open && (
         <div
@@ -272,13 +273,13 @@ const PackActionControl: React.FC<{
                 fontSize: 'var(--text-xs)',
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 500 }}>
-                {opt.building ? <Loader2 size={11} style={SPIN} /> : <Hammer size={11} />}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 'var(--font-medium)'}}>
+                {opt.building ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Hammer size={ICON_SIZE['xs']} />}
                 <EngineLogo logo={opt.engineLogo} size={14} />
                 <span>{opt.engineName}</span>
               </span>
               {opt.hint && (
-                <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.3 }}>
+                <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-title)'}}>
                   {opt.hint}
                 </span>
               )}
@@ -857,7 +858,7 @@ export const InstalledModelsPage: React.FC = () => {
           style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
           title={t('localModels.modelDisabledHint')}
         >
-          <Play size={12} />
+          <Play size={ICON_SIZE['xs']} />
           <span>{t('localModels.runAction')}</span>
         </span>
       ) : runnable ? (
@@ -867,7 +868,7 @@ export const InstalledModelsPage: React.FC = () => {
           className="btn btn-sm btn-primary"
           style={{ textDecoration: 'none' }}
         >
-          <Play size={12} />
+          <Play size={ICON_SIZE['xs']} />
           <span>{t('localModels.runAction')}</span>
         </Link>
       ) : (
@@ -878,7 +879,7 @@ export const InstalledModelsPage: React.FC = () => {
           style={{ textDecoration: 'none', opacity: 0.5, cursor: 'not-allowed' }}
           title={t('localModels.runNotRunnableHint')}
         >
-          <Play size={12} />
+          <Play size={ICON_SIZE['xs']} />
           <span>{t('localModels.runAction')}</span>
         </span>
       ),
@@ -898,7 +899,7 @@ export const InstalledModelsPage: React.FC = () => {
         disabled={toggling === model.id}
         onClick={() => void toggleEnabled(model)}
       >
-        {toggling === model.id ? <Loader2 size={12} style={SPIN} /> : model.enabled === false ? <Power size={12} /> : <PowerOff size={12} />}
+        {toggling === model.id ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : model.enabled === false ? <Power size={ICON_SIZE['xs']} /> : <PowerOff size={ICON_SIZE['xs']} />}
         <span>{model.enabled === false ? t('localModels.modelEnable') : t('localModels.modelDisable')}</span>
       </button>,
       <button
@@ -910,7 +911,7 @@ export const InstalledModelsPage: React.FC = () => {
         aria-label={t('localModels.modelRemove')}
         onClick={() => void removeModel(model)}
       >
-        <Trash2 size={12} />
+        <Trash2 size={ICON_SIZE['xs']} />
       </button>,
       showTrailingPack ? (
         <PackActionControl key="pack-trailing" options={packOptions} />
@@ -931,7 +932,7 @@ export const InstalledModelsPage: React.FC = () => {
           const badgeStyle: React.CSSProperties = { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' };
           const content = (
             <>
-              {needsInstall && <AlertTriangle size={10} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />}
+              {needsInstall && <AlertTriangle size={ICON_SIZE['2xs']} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />}
               <EngineLogo logo={engineLogo(engine)} size={13} />
               {engineName(engine)}
             </>
@@ -966,7 +967,7 @@ export const InstalledModelsPage: React.FC = () => {
                   suffix read as a typo, so the amber triangle
                   carries it (same mark the engines page uses). */}
               {!verdict?.buildable && (
-                <AlertTriangle size={10} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+                <AlertTriangle size={ICON_SIZE['2xs']} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
               )}
               <EngineLogo logo={engine.logo} size={13} />
               {engine.name}
@@ -1023,7 +1024,7 @@ export const InstalledModelsPage: React.FC = () => {
               style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-2xs)' }}
               title={t(copy.hint, { engines: owners.join(' · ') })}
             >
-              <Eye size={10} style={{ flexShrink: 0 }} />
+              <Eye size={ICON_SIZE['2xs']} style={{ flexShrink: 0 }} />
               {t(copy.label)}
             </span>
           );
@@ -1064,7 +1065,7 @@ export const InstalledModelsPage: React.FC = () => {
               style={{ flex: '1 1 180px', minWidth: 0, height: 28, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)' }}
             />
             <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => void saveRename(model)}>
-              {renaming ? <Loader2 size={12} style={SPIN} /> : <span>{t('localModels.modelNameSave')}</span>}
+              {renaming ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <span>{t('localModels.modelNameSave')}</span>}
             </button>
             <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={renaming} onClick={() => setRenameId(null)}>
               <span>{t('common.cancel')}</span>
@@ -1088,8 +1089,8 @@ export const InstalledModelsPage: React.FC = () => {
           </span>
           <button
             type="button"
-            className="btn btn-sm"
-            style={{ flexShrink: 0, minHeight: 0, padding: '1px 6px' }}
+            className="btn btn-xs btn-icon"
+            style={{ flexShrink: 0 }}
             title={t('localModels.modelNameAction')}
             onClick={() => {
               setRenameId(model.id);
@@ -1098,7 +1099,7 @@ export const InstalledModelsPage: React.FC = () => {
               setRenameDraft(localModelDisplayName(model));
             }}
           >
-            <Pencil size={11} />
+            <Pencil size={ICON_SIZE['xs']} />
           </button>
         </div>
         )}
@@ -1114,13 +1115,13 @@ export const InstalledModelsPage: React.FC = () => {
           </span>
           <button
             type="button"
-            className="btn btn-sm"
-            style={{ flexShrink: 0, minHeight: 0, padding: '1px 5px' }}
+            className="btn btn-xs btn-icon"
+            style={{ flexShrink: 0 }}
             title={t('localModels.modelPathCopy')}
             aria-label={t('localModels.modelPathCopy')}
             onClick={() => copyModelPath(model)}
           >
-            <Copy size={11} />
+            <Copy size={ICON_SIZE['xs']} />
           </button>
         </div>
         {capabilityBadges}
@@ -1157,7 +1158,7 @@ export const InstalledModelsPage: React.FC = () => {
             </div>
           </div>
           <button type="button" className="btn btn-sm installed-model-extras-add" title={t('localModels.companionsAttachHint')} onClick={() => openAttach(model)}>
-            <Plus size={11} />{t('localModels.companionsAttach')}
+            <Plus size={ICON_SIZE['xs']} />{t('localModels.companionsAttach')}
           </button>
         </div>
         <div className="installed-model-extras-preview">
@@ -1173,7 +1174,7 @@ export const InstalledModelsPage: React.FC = () => {
     // Storage and provenance stay visible in both views.
     const facts = (
       <div className="installed-row-facts">
-        <span className="installed-row-size"><HardDrive size={14} />{fmtSize(model.size)}</span>
+        <span className="installed-row-size"><HardDrive size={ICON_SIZE['sm']} />{fmtSize(model.size)}</span>
         {model.repo === IMPORT_REPO ? (
           <span>{t(SOURCE_LABEL_KEYS[modelSource(model)])}</span>
         ) : (
@@ -1219,19 +1220,19 @@ export const InstalledModelsPage: React.FC = () => {
         <div className="installed-models-header">
           <div className="installed-models-heading">
           <div className="installed-models-title">
-            <span style={{ fontSize: 'var(--text-lg)', fontWeight: 700 }}>{t('localModels.installedTitle')}</span>
+            <span style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)'}}>{t('localModels.installedTitle')}</span>
             {!loading && <span className="installed-models-count">{allCount}</span>}
           </div>
           <div className="installed-models-storage">
             {installed && installed.diskUsageBytes > 0 && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                <HardDrive size={12} />
+                <HardDrive size={ICON_SIZE['xs']} />
                 {t('localModels.diskUsage')}: {fmtSize(installed.diskUsageBytes)}
               </span>
             )}
             {installed && installed.partialBytes > 0 && (
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                <HardDrive size={12} />
+                <HardDrive size={ICON_SIZE['xs']} />
                 {t('localModels.partialBytes', { size: fmtSize(installed.partialBytes) })}
               </span>
             )}
@@ -1239,11 +1240,11 @@ export const InstalledModelsPage: React.FC = () => {
           </div>
           <div className="installed-models-header-actions">
             <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={detectingDrafts} onClick={() => void detectDrafts()}>
-              {detectingDrafts && <Loader2 size={12} style={SPIN} />}
+              {detectingDrafts && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
               <span>{t('localModels.runSpecDetect')}</span>
             </button>
             <button className="btn btn-sm btn-primary" style={{ flexShrink: 0 }} onClick={openImportDialog}>
-              <FolderPlus size={13} />
+              <FolderPlus size={ICON_SIZE['sm']} />
               <span>{t('localModels.importAction')}</span>
             </button>
           </div>
@@ -1254,7 +1255,7 @@ export const InstalledModelsPage: React.FC = () => {
              only the list waits for the registry read, and it says so instead
              of holding the whole page hostage to a slow scan. */
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            <Loader2 size={13} style={SPIN} />
+            <Loader2 size={ICON_SIZE['sm']} style={SPIN} />
             <span>{t('localModels.installedLoading')}</span>
           </div>
         ) : models.length === 0 ? (
@@ -1314,8 +1315,8 @@ export const InstalledModelsPage: React.FC = () => {
                   value={viewMode}
                   onChange={(value) => setViewMode(value as InstalledModelsView)}
                   options={[
-                    { value: 'list', icon: <List size={15} aria-hidden />, title: t('localModels.viewList') },
-                    { value: 'card', icon: <LayoutGrid size={15} aria-hidden />, title: t('localModels.viewCards') },
+                    { value: 'list', icon: <List size={ICON_SIZE['sm']} aria-hidden />, title: t('localModels.viewList') },
+                    { value: 'card', icon: <LayoutGrid size={ICON_SIZE['sm']} aria-hidden />, title: t('localModels.viewCards') },
                   ]}
                 />
               </div>
@@ -1368,7 +1369,7 @@ export const InstalledModelsPage: React.FC = () => {
           closeDisabled={detaching !== null}
           footerRight={
             <button className="btn btn-primary" disabled={detaching !== null} onClick={() => { setExtrasModelId(null); openAttach(extrasModel); }}>
-              <Plus size={12} />{t('localModels.companionsAttach')}
+              <Plus size={ICON_SIZE['xs']} />{t('localModels.companionsAttach')}
             </button>
           }
         >
@@ -1392,7 +1393,7 @@ export const InstalledModelsPage: React.FC = () => {
                     <span className="installed-model-extras-item-path">{companion.path}{companion.size != null ? ' · ' + fmtSize(companion.size) : ''}</span>
                   </div>
                   <button type="button" className="btn btn-sm" title={t('localModels.companionsDetach')} aria-label={t('localModels.companionsDetach')} disabled={detaching !== null} onClick={() => void detachCompanion(extrasModel, companion)}>
-                    {detaching === companion.path ? <Loader2 size={12} style={SPIN} /> : <X size={12} />}
+                    {detaching === companion.path ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <X size={ICON_SIZE['xs']} />}
                   </button>
                 </div>
               ))}
@@ -1420,7 +1421,7 @@ export const InstalledModelsPage: React.FC = () => {
                   (attachSource === 'path' ? !attachPath.trim() : !attachRepo.trim() || !attachFile.trim())
                 }
               >
-                {attaching ? <Loader2 size={12} style={SPIN} /> : <Plus size={12} />}
+                {attaching ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Plus size={ICON_SIZE['xs']} />}
                 <span>{t('localModels.companionsAttach')}</span>
               </button>
             </>
@@ -1452,8 +1453,8 @@ export const InstalledModelsPage: React.FC = () => {
               {attachSource === 'path' ? (
                 <>
                   <SearchInput value={attachPath} onChange={setAttachPath} placeholder={t('localModels.companionsAttachPath')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
-                  <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setAttachPickerOpen(true)}>
-                    <FolderOpen size={14} />
+                  <button className="btn" style={{ flexShrink: 0 }} onClick={() => setAttachPickerOpen(true)}>
+                    <FolderOpen size={ICON_SIZE['sm']} />
                     <span>{t('localModels.browse')}</span>
                   </button>
                 </>
@@ -1501,7 +1502,7 @@ export const InstalledModelsPage: React.FC = () => {
                   (importSource === 'path' ? !importPath.trim() : !selectedLibrary?.present || selectedLibrary.modelCount <= 0)
                 }
               >
-                {importing ? <Loader2 size={12} style={SPIN} /> : <FolderPlus size={12} />}
+                {importing ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <FolderPlus size={ICON_SIZE['xs']} />}
                 <span>{t('localModels.importAction')}</span>
               </button>
             </>
@@ -1533,8 +1534,8 @@ export const InstalledModelsPage: React.FC = () => {
               {importSource === 'path' ? (
                 <>
                   <SearchInput value={importPath} onChange={setImportPath} placeholder={t('localModels.importPlaceholder')} style={{ flex: '1 1 240px', maxWidth: 'none' }} />
-                  <button className="btn" style={{ height: 36, flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
-                    <FolderOpen size={14} />
+                  <button className="btn" style={{ flexShrink: 0 }} onClick={() => setPickerOpen(true)}>
+                    <FolderOpen size={ICON_SIZE['sm']} />
                     <span>{t('localModels.browse')}</span>
                   </button>
                 </>

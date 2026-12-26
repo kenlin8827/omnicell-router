@@ -22,6 +22,7 @@ import {
   type CredentialRevealReasonCode,
   type RateLimitSnapshotEntry,
   type CredentialQuotaView,
+  type QuotaWindow,
   type ProtocolVocabularyEntry,
   type ProtocolPresenceMap,
   type PluginAuthType,
@@ -53,6 +54,8 @@ import { InfoTip } from '../components/InfoTip';
 import { useModelTest } from '../lib/useModelTest';
 import { fmtLatency } from '../lib/format';
 import { byWindowClass, headlineWindow } from '../lib/quotaRank';
+import { quotaUnitLabel } from '../lib/quota-unit';
+import { quotaWindowLabel } from '../lib/quota-window-label';
 import { QUOTA_SNAPSHOT_POLL_MS } from '../lib/useQuotaOverview';
 import { FALLBACK_PROTOCOL_VOCABULARY } from '../lib/protocol-vocabulary';
 import { failureCaption } from '../lib/quotaFailure';
@@ -60,6 +63,7 @@ import { failureCaption } from '../lib/quotaFailure';
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { credentialDisplayName } from '../lib/credential-name';
+import { ICON_SIZE } from '../lib/icon-size';
 /** Shared provider display sort: localized display name A→Z (case-insensitive),
  *  falling back to the id when a row carries no display name (def-only
  *  providers often have no `name`), with id as the stable tiebreak. Both the
@@ -142,13 +146,13 @@ const HeadersEditor: React.FC<{
             title={t('op.headerRemove')}
             onClick={() => onChange(rows.filter((_, j) => j !== i))}
           >
-            <Trash2 size={12} />
+            <Trash2 size={ICON_SIZE['xs']} />
           </button>
         </div>
       ))}
       <div>
         <button className="btn btn-sm" disabled={disabled} onClick={() => onChange([...rows, { name: '', value: '' }])}>
-          <Plus size={12} />
+          <Plus size={ICON_SIZE['xs']} />
           <span>{t('op.headerAdd')}</span>
         </button>
       </div>
@@ -217,7 +221,7 @@ const ProviderLogo: React.FC<{ id: string; logo?: string; size?: number }> = ({ 
       <div style={{ ...chip, background: 'var(--logo-letter-bg)' }}>
         <span
           style={{
-            fontWeight: 'var(--font-extrabold)',
+            fontWeight: 'var(--font-semibold)',
             fontSize: size * 0.52,
             color: 'var(--logo-letter-ink)',
             textTransform: 'uppercase',
@@ -359,7 +363,7 @@ const takedownBadgeStyle: React.CSSProperties = {
   padding: '2px 9px',
   fontSize: 'var(--text-xs)',
   fontWeight: 'var(--font-semibold)',
-  lineHeight: 1.4,
+  lineHeight: 'var(--leading-tight)',
   whiteSpace: 'nowrap',
   flexShrink: 0,
 };
@@ -562,15 +566,38 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
   if (quota.windows.length === 0) {
     lines.push(t('op.quotaNoData'));
   } else {
-    for (const w of [...quota.windows].sort(byWindowClass)) {
+    // One label vocabulary with the quota page and the peek panel; the
+    // headline (what the badge number shows) leads, the rest follow in window
+    // class order. `tightest` is a fresh copy from `headlineWindow` and the
+    // source array keeps its declaration order, so the headline's source is the
+    // FIRST window that is content-equal to it — dropping that index leaves
+    // every other window (including any identical twin) in place. The balance
+    // keeps its unit, localized like everywhere else.
+    const headline = tightest as (QuotaWindow & { remainingPct: number }) | null;
+    const headlineIdx = headline
+      ? quota.windows.findIndex(
+          (c) =>
+            c.name === headline.name &&
+            c.used === headline.used &&
+            c.total === headline.total &&
+            c.remainingPct === headline.remainingPct
+        )
+      : -1;
+    const ordered: QuotaWindow[] = headline
+      ? [headline, ...quota.windows.filter((_, i) => i !== headlineIdx).sort(byWindowClass)]
+      : [...quota.windows].sort(byWindowClass);
+    for (const w of ordered) {
+      const unit = w.nameCode === 'balance' ? quotaUnitLabel(w.nameArg, t) : '';
       let desc: string;
-      if (w.nameCode === 'balance' && w.total !== null) desc = t('op.quotaBalance', { amount: fmtNum(Math.max(0, (w.total ?? 0) - (w.used ?? 0))) });
-      else if (w.unlimited || w.total === null) desc = t('op.quotaNoCap');
+      if (w.nameCode === 'balance' && w.total !== null) {
+        const amount = fmtNum(Math.max(0, (w.total ?? 0) - (w.used ?? 0)));
+        desc = t('op.quotaBalance', { amount: unit ? `${amount} ${unit}` : amount });
+      } else if (w.unlimited || w.total === null) desc = t('op.quotaNoCap');
       else if (w.remainingPct !== null && w.total === 100) desc = t('op.quotaLeft', { pct: Math.round(w.remainingPct) });
       else if (w.remainingPct !== null) desc = `${Math.round(w.remainingPct)}% · ${t('op.quotaLeftAbs', { remaining: fmtNum((w.total ?? 0) - (w.used ?? 0)), total: fmtNum(w.total ?? 0) })}`;
       else desc = t('op.quotaLeftAbs', { remaining: fmtNum((w.total ?? 0) - (w.used ?? 0)), total: fmtNum(w.total ?? 0) });
       if (w.resetAt && w.resetAt > now) desc += ` · ${t('op.quotaResets', { when: formatCountdown(w.resetAt - now) })}`;
-      lines.push(`${w.name}: ${desc}`);
+      lines.push(`${quotaWindowLabel(w, t)}: ${desc}`);
     }
   }
   if (quota.verifiedAt && quota.badge !== 'unverified') {
@@ -583,7 +610,7 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
       style={{ ...badgeStyle(color, 'transparent'), display: 'inline-flex', alignItems: 'center', gap: 3, opacity: quota.badge === 'stale' || quota.badge === 'unverified' ? 0.7 : 1 }}
       title={lines.join('\n')}
     >
-      <Gauge size={9} />
+      <Gauge size={ICON_SIZE['2xs']} />
       {label}
     </span>
   );
@@ -659,10 +686,10 @@ type CredentialZoomRowProps = {
 };
 
 /** Compact icon-button look shared by every per-credential action. */
-const CRED_ICON_BTN: React.CSSProperties = { padding: '2px 6px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)' };
+const CRED_ICON_BTN: React.CSSProperties = { padding: '2px 6px', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-none)'};
 /** One row height for every zoom-table control: the weight button, the icon
  *  buttons and the status chips all sit on the same 28px baseline. */
-const ZOOM_CTRL: React.CSSProperties = { height: 28, minHeight: 0, padding: '2px 6px', lineHeight: 1, fontSize: 'var(--text-sm)' };
+const ZOOM_CTRL: React.CSSProperties = { height: 28, minHeight: 0, padding: '2px 6px', lineHeight: 'var(--leading-none)', fontSize: 'var(--text-sm)' };
 const CRED_ICON_BTN_LG: React.CSSProperties = { ...ZOOM_CTRL, padding: '2px 7px' };
 
 /**
@@ -691,18 +718,18 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
               style={{ ...badgeStyle('var(--accent-rose)', 'color-mix(in srgb, var(--accent-rose) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
               title={credential.disabledReason ? `${t('op.credentialDisabledTip')} · ${credential.disabledReason}` : t('op.credentialDisabledTip')}
             >
-              <PowerOff size={9} />
+              <PowerOff size={ICON_SIZE['2xs']} />
               {t('op.credentialDisabled')}
             </span>
           )}
           {!credential.routable && (
             <span style={{ display: 'inline-flex', color: 'var(--text-dim)' }} title={t('op.credentialNotRoutableTip')}>
-              <Ban size={11} />
+              <Ban size={ICON_SIZE['xs']} />
             </span>
           )}
           {credential.suspect && (
             <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={t('op.credentialSuspectTip')}>
-              <AlertTriangle size={11} />
+              <AlertTriangle size={ICON_SIZE['xs']} />
             </span>
           )}
         </span>
@@ -713,7 +740,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
           style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
           title={t('op.credentialOpenPairs', { n: credential.openPairs })}
         >
-          <Clock size={9} />
+          <Clock size={ICON_SIZE['2xs']} />
           {formatCountdown(remaining)}
         </span>
       )}
@@ -724,7 +751,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
           style={{ ...badgeStyle('var(--accent)', 'color-mix(in srgb, var(--accent) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
           title={(credential.limits ?? []).map(ruleLabel).join('\n')}
         >
-          <Gauge size={9} />
+          <Gauge size={ICON_SIZE['2xs']} />
           {(credential.limits ?? []).length}
         </span>
       )}
@@ -943,19 +970,21 @@ const CredentialActions: React.FC<CredentialActionsProps> = ({
 };
 
 /** Head cells for the ScrollTable: override its uppercase label treatment
- *  (wrong for CJK) and clip short labels to the fixed column tracks. The
+ *  (wrong for CJK) and wrap labels that do not fit their fixed column track
+ *  — clipping them to "…" made the action columns read as dots. The
  *  horizontal inset matches ZOOM_TD's, so a left-aligned column's header sits
  *  exactly over its body text (centered columns stay centered either way). */
 const ZOOM_HEAD: React.CSSProperties = {
   fontSize: 'var(--text-sm)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
   color: 'var(--text-dim)',
   padding: '7px 8px',
   textTransform: 'none',
-  letterSpacing: 'normal',
-  whiteSpace: 'nowrap',
+  letterSpacing: 'var(--tracking-normal)',
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
+  lineHeight: 'var(--leading-16)',
   overflow: 'hidden',
-  textOverflow: 'ellipsis',
 };
 const ZOOM_TD: React.CSSProperties = {
   padding: '6px 8px',
@@ -1012,7 +1041,7 @@ const CredentialZoomRow: React.FC<CredentialZoomRowProps> = ({
   );
   return (
     <tr>
-      <td style={{ ...ZOOM_TD, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-base)', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis' }} title={name}>
+      <td style={{ ...ZOOM_TD, fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis' }} title={name}>
         <span style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
           {/* Long labels (emails, ≤80 chars) ellipsize INSIDE the measured
               column — the full value stays on the cell tooltip and in the
@@ -1062,8 +1091,8 @@ const CredentialZoomRow: React.FC<CredentialZoomRowProps> = ({
         <td style={{ ...ZOOM_TD, textAlign: 'center' }}>
           {caps?.weight && onEditWeight ? (
             <button
-              className="btn btn-sm"
-              style={{ ...ZOOM_CTRL, padding: '2px 8px', fontVariantNumeric: 'tabular-nums' }}
+              className="btn btn-xs"
+              style={{ ...ZOOM_CTRL, fontVariantNumeric: 'tabular-nums' }}
               disabled={pending}
               title={t('op.credentialWeightTip')}
               aria-label={t('op.credentialWeight')}
@@ -1142,7 +1171,7 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
             <span>{t('common.cancel')}</span>
           </button>
           <button className="btn btn-sm btn-primary" disabled={busy || !password} onClick={onConfirm}>
-            <Copy size={12} />
+            <Copy size={ICON_SIZE['xs']} />
             <span>{busy ? t('op.copyKeyCopying') : t('op.copyKeyConfirm')}</span>
           </button>
         </>
@@ -1206,7 +1235,7 @@ const CredentialLimitsDialog: React.FC<{
             <span>{t('common.cancel')}</span>
           </button>
           <button className="btn btn-sm btn-primary" disabled={busy} onClick={onSave}>
-            <Check size={12} />
+            <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
         </>
@@ -1216,7 +1245,7 @@ const CredentialLimitsDialog: React.FC<{
 
         {windows.length > 0 && (
           <div>
-            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', marginBottom: 6 }}>
+            <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', marginBottom: 6 }}>
               {t('op.credentialLimitsWindows')}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -1286,7 +1315,7 @@ const CredentialLabelDialog: React.FC<{
             title={next ? t('op.credentialRename') : t('op.credentialClearLabel')}
             onClick={submit}
           >
-            <Check size={12} />
+            <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
         </>
@@ -1344,7 +1373,7 @@ const CredentialWeightDialog: React.FC<{
             <span>{t('common.cancel')}</span>
           </button>
           <button className="btn btn-sm btn-primary" disabled={busy || next === current} onClick={submit}>
-            <Check size={12} />
+            <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
         </>
@@ -1459,7 +1488,7 @@ const ProviderPriorityDialog: React.FC<{
       maxSize={{ width: 'min(460px, 92vw)' }}
       footerLeft={(
         <button className="btn btn-sm" disabled={atDefault} onClick={() => setDraft([])}>
-          <RotateCcw size={12} />
+          <RotateCcw size={ICON_SIZE['xs']} />
           <span>{t('op.providerPriorityReset')}</span>
         </button>
       )}
@@ -1469,7 +1498,7 @@ const ProviderPriorityDialog: React.FC<{
             <span>{t('common.cancel')}</span>
           </button>
           <button className="btn btn-sm btn-primary" disabled={!dirty} onClick={commit}>
-            <Check size={12} />
+            <Check size={ICON_SIZE['xs']} />
             <span>{t('common.confirm')}</span>
           </button>
         </>
@@ -1529,7 +1558,7 @@ const ProviderPriorityDialog: React.FC<{
               }}
               style={{ display: 'inline-flex', flexShrink: 0, cursor: 'grab', color: 'var(--text-dim)', userSelect: 'none' }}
             >
-              <GripVertical size={14} />
+              <GripVertical size={ICON_SIZE['sm']} />
             </span>
             <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
               <span
@@ -1568,25 +1597,25 @@ const ProviderPriorityDialog: React.FC<{
               )}
             </div>
             <button
-              className="btn btn-sm"
-              style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 4px', height: 22, minHeight: 22 }}
+              className="btn btn-xs btn-icon"
+              style={{ border: 'none', background: 'transparent', boxShadow: 'none' }}
               disabled={index === 0}
               title={t('combos.moveUp')}
               aria-label={`${row.name ?? row.id} — ${t('combos.moveUp')}`}
               onClick={() => setDraft(moveProviderToPriority(displayedIds, row.id, index - 1))}
             >
-              <ArrowUp size={12} />
+              <ArrowUp size={ICON_SIZE['xs']} />
             </button>
             <button
-              className="btn btn-sm"
-              style={{ border: 'none', background: 'transparent', boxShadow: 'none', padding: '0 4px', height: 22, minHeight: 22 }}
+              className="btn btn-xs btn-icon"
+              style={{ border: 'none', background: 'transparent', boxShadow: 'none' }}
               disabled={index === displayed.length - 1}
               title={t('combos.moveDown')}
               aria-label={`${row.name ?? row.id} — ${t('combos.moveDown')}`}
               onClick={() => setDraft(moveProviderToPriority(displayedIds, row.id, index + 1))}
               autoFocus={index === 0}
             >
-              <ArrowDown size={12} />
+              <ArrowDown size={ICON_SIZE['xs']} />
             </button>
           </div>
         ))}
@@ -3038,8 +3067,8 @@ export const ProvidersPage: React.FC = () => {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column'}}>
         <div className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-          <Plug size={18} color="var(--accent)" />
-          <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-lg)' }}>{t('op.title')}</span>
+          <Plug size={ICON_SIZE['lg']} color="var(--accent)" />
+          <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-lg)' }}>{t('op.title')}</span>
         </div>
         {/* No tooltip here: the bound store's FULL path is printed in the
             store-status row below, and the client config path belongs to the
@@ -3049,7 +3078,7 @@ export const ProvidersPage: React.FC = () => {
 
         {notice && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: noticeTone === 'err' ? 'color-mix(in srgb, var(--accent-rose) 12%, transparent)' : 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: `1px solid ${noticeTone === 'err' ? 'color-mix(in srgb, var(--accent-rose) 30%, transparent)' : 'color-mix(in srgb, var(--accent-emerald) 30%, transparent)'}`, color: noticeTone === 'err' ? 'var(--accent-rose)' : 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-            {noticeTone === 'err' ? <AlertTriangle size={16} /> : <Check size={16} />}
+            {noticeTone === 'err' ? <AlertTriangle size={ICON_SIZE['md']} /> : <Check size={ICON_SIZE['md']} />}
             <span>{notice}</span>
           </div>
         )}
@@ -3070,7 +3099,7 @@ export const ProvidersPage: React.FC = () => {
             style={segStyle(activeTab === 'connected')}
             onClick={() => setActiveTab('connected')}
           >
-            <Plug size={13} />
+            <Plug size={ICON_SIZE['sm']} />
             <span>{t('op.tabConnected')}</span>
             <span style={countStyle(activeTab === 'connected')}>{keyedCount}</span>
           </button>
@@ -3080,7 +3109,7 @@ export const ProvidersPage: React.FC = () => {
             style={segStyle(activeTab === 'catalog')}
             onClick={() => setActiveTab('catalog')}
           >
-            <CloudDownload size={13} />
+            <CloudDownload size={ICON_SIZE['sm']} />
             <span>{t('op.tabCatalog')}</span>
             <span style={countStyle(activeTab === 'catalog')}>{catalogResults.length}</span>
           </button>
@@ -3090,7 +3119,7 @@ export const ProvidersPage: React.FC = () => {
             style={segStyle(activeTab === 'custom')}
             onClick={() => setActiveTab('custom')}
           >
-            <Plus size={13} />
+            <Plus size={ICON_SIZE['sm']} />
             <span>{t('op.tabCustom')}</span>
           </button>
           <button
@@ -3099,7 +3128,7 @@ export const ProvidersPage: React.FC = () => {
             style={segStyle(activeTab === 'sync')}
             onClick={() => setActiveTab('sync')}
           >
-            <RefreshCw size={13} />
+            <RefreshCw size={ICON_SIZE['sm']} />
             <span>{t('op.syncTab')}</span>
           </button>
         </div>
@@ -3119,7 +3148,7 @@ export const ProvidersPage: React.FC = () => {
                   style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
                   title={storeStatus.detail}
                 >
-                  <AlertTriangle size={9} />
+                  <AlertTriangle size={ICON_SIZE['2xs']} />
                   {t(STORE_DEGRADED_LABEL[storeStatus.degradedCode] ?? 'op.storeDegradedGeneric')}
                 </span>
               ) : (
@@ -3210,7 +3239,7 @@ export const ProvidersPage: React.FC = () => {
               if (ok) showNotice(t('op.refreshDone'));
             }}
           >
-            <RefreshCw size={12} style={refreshingConnected ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['xs']} style={refreshingConnected ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             <span>{t('op.refreshConnected')}</span>
           </button>
           <button
@@ -3219,7 +3248,7 @@ export const ProvidersPage: React.FC = () => {
             title={t('op.testAllBtn')}
             onClick={handleTestAllProviders}
           >
-            {testAll.running ? <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={12} />}
+            {testAll.running ? <RefreshCw size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
             <span>{testAll.running ? t('op.testAllRunning', { done: testAll.done, n: testAll.total }) : t('op.testAllBtn')}</span>
           </button>
           {keyedProviders.length >= 2 && (
@@ -3230,7 +3259,7 @@ export const ProvidersPage: React.FC = () => {
               aria-haspopup="dialog"
               onClick={() => setPriorityOpen(true)}
             >
-              <ListOrdered size={12} />
+              <ListOrdered size={ICON_SIZE['xs']} />
               <span>{t('op.providerPriorityBtn')}</span>
             </button>
           )}
@@ -3305,7 +3334,7 @@ export const ProvidersPage: React.FC = () => {
                   {/* Human name leads; the provider id is the canonical key so
                       it stays visible, just demoted to monospace secondary. */}
                   <span style={{ display: 'flex', alignItems: 'baseline', gap: 6, minWidth: 0 }}>
-                    <span style={{ minWidth: 0, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', lineHeight: 1.3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.name ?? p.id}>{p.name ?? p.id}</span>
+                    <span style={{ minWidth: 0, fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', lineHeight: 'var(--leading-title)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={p.name ?? p.id}>{p.name ?? p.id}</span>
                   </span>
                   {/* Provenance rides the id line as PLAIN TEXT, not a pill: the
                       bordered box was what crowded this line (three boxes abreast
@@ -3362,7 +3391,7 @@ export const ProvidersPage: React.FC = () => {
                           });
                         }}
                       >
-                        {copiedEndpoint === p.id ? <Check size={11} /> : <Copy size={11} />}
+                        {copiedEndpoint === p.id ? <Check size={ICON_SIZE['xs']} /> : <Copy size={ICON_SIZE['xs']} />}
                       </button>
                     </span>
                   ) : (
@@ -3375,7 +3404,7 @@ export const ProvidersPage: React.FC = () => {
                       style={takedownBadgeStyle}
                       title={p.disabledReason ? `${t('op.providerDisabledBadge')} — ${p.disabledReason}` : t('op.providerDisabledBadge')}
                     >
-                      <PowerOff size={11} />
+                      <PowerOff size={ICON_SIZE['xs']} />
                       {t('op.providerDisabledBadge')}
                     </span>
                   )}
@@ -3443,9 +3472,9 @@ export const ProvidersPage: React.FC = () => {
                         tabIndex={0}
                         style={{ ...badgeStyle('var(--accent-emerald)', ''), display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'help', flexShrink: 0 }}
                       >
-                        <Check size={10} />
+                        <Check size={ICON_SIZE['2xs']} />
                         {t('op.probeOkChip')}
-                        <EgressIcon egress={probe.egress} proxy={probe.egressProxy} unknown="none" size={10} />
+                        <EgressIcon egress={probe.egress} proxy={probe.egressProxy} unknown="none" size="2xs" />
                       </span>
                     ) : (
                       <button
@@ -3455,15 +3484,15 @@ export const ProvidersPage: React.FC = () => {
                         onClick={() => setProbeDetail({ providerId: p.id, error: probe.error || t('op.testFailMsg') })}
                         style={{ ...badgeStyle('var(--accent-rose)', ''), display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer', flexShrink: 0 }}
                       >
-                        <AlertTriangle size={10} />
+                        <AlertTriangle size={ICON_SIZE['2xs']} />
                         {t('op.testFailMsg')}
-                        <EgressIcon egress={probe.egress} proxy={probe.egressProxy} unknown="none" size={10} />
+                        <EgressIcon egress={probe.egress} proxy={probe.egressProxy} unknown="none" size="2xs" />
                       </button>
                     ))}
                     {p.custom && <span style={badgeStyle('var(--accent)', 'var(--accent-bg)')} title={t('op.badgeCustomTip')}>{t('op.badgeCustom')}</span>}
                     {p.auth.inline && (
                       <span style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <Key size={9} />
+                        <Key size={ICON_SIZE['2xs']} />
                         {t('op.badgeFileKey')}
                       </span>
                     )}
@@ -3475,13 +3504,13 @@ export const ProvidersPage: React.FC = () => {
                         ten alerts. */}
                     {p.models.length === 0 && (
                       <button
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--accent-amber)', fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-semibold)', lineHeight: 1.4 }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer', color: 'var(--accent-amber)', fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-tight)'}}
                         disabled={busy}
                         title={t('op.pmEmptyBadgeTip')}
                         aria-label={t('op.pmEmptyBadgeTip')}
                         onClick={() => setModelsPanelId(p.id)}
                       >
-                        <AlertTriangle size={9} />
+                        <AlertTriangle size={ICON_SIZE['2xs']} />
                         {t('op.pmEmptyBadge')}
                       </button>
                     )}
@@ -3504,7 +3533,7 @@ export const ProvidersPage: React.FC = () => {
                     Three borders read lighter than six, and every action stays
                     one click away on the same row. */}
                 {noCredential && p.keyHint && (
-                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }} title={p.keyHint}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}} title={p.keyHint}>
                     {p.keyHint}
                   </span>
                 )}
@@ -3526,7 +3555,7 @@ export const ProvidersPage: React.FC = () => {
                         : setAddCredential({ id: p.id, name: p.name ?? p.id, ...(webLoginByProvider.get(p.id) ?? {}) })
                     }
                   >
-                    <Key size={12} />
+                    <Key size={ICON_SIZE['xs']} />
                     <span className="provider-card-label-short">{t('op.actCredential')}</span>
                     <span className="provider-card-label-long">
                       {caps && credentialList.length > 0
@@ -3541,7 +3570,7 @@ export const ProvidersPage: React.FC = () => {
                       title={testingIds.has(p.id) ? t('op.testing') : t('op.testBtn')}
                       onClick={() => testOne({ key: p.id, providerId: p.id })}
                     >
-                      {testingIds.has(p.id) ? <RefreshCw size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={12} />}
+                      {testingIds.has(p.id) ? <RefreshCw size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
                       <span className="provider-card-label-short">{t('op.actTest')}</span>
                       <span className="provider-card-label-long">{t('op.testBtn')}</span>
                     </button>
@@ -3552,7 +3581,7 @@ export const ProvidersPage: React.FC = () => {
                       title={t('op.pmManage')}
                       onClick={() => setModelsPanelId(p.id)}
                     >
-                      <Cpu size={12} />
+                      <Cpu size={ICON_SIZE['xs']} />
                       <span className="provider-card-label-short">{t('op.actModels')}</span>
                       <span className="provider-card-label-long">{t('op.pmManage')}</span>
                     </button>
@@ -3565,7 +3594,7 @@ export const ProvidersPage: React.FC = () => {
                           aria-label={t('op.editDefTitle')}
                           onClick={() => openDefEdit(p)}
                         >
-                          <Pencil size={13} />
+                          <Pencil size={ICON_SIZE['sm']} />
                         </button>
                       )}
                       <button
@@ -3576,7 +3605,7 @@ export const ProvidersPage: React.FC = () => {
                         aria-label={t(p.disabled ? 'op.providerEnable' : 'op.providerDisable')}
                         onClick={() => handleToggleProviderDisabled(p)}
                       >
-                        {p.disabled ? <Power size={13} /> : <PowerOff size={13} />}
+                        {p.disabled ? <Power size={ICON_SIZE['sm']} /> : <PowerOff size={ICON_SIZE['sm']} />}
                       </button>
                       <button
                         className="btn btn-sm provider-card-util"
@@ -3586,7 +3615,7 @@ export const ProvidersPage: React.FC = () => {
                         aria-label={t('op.deleteBtn')}
                         onClick={() => handleDelete(p)}
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={ICON_SIZE['sm']} />
                       </button>
                     </span>
                 </div>
@@ -3656,7 +3685,7 @@ export const ProvidersPage: React.FC = () => {
               showNotice(ok ? t('op.refreshDone') : t('op.refreshFailed'), ok ? 'ok' : 'err');
             }}
           >
-            <RefreshCw size={12} style={refreshingCatalog ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['xs']} style={refreshingCatalog ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             <span>{t('op.refreshCatalog')}</span>
           </button>
           {/* Segmented control: one bordered pill, inner cells share edges —
@@ -3705,10 +3734,10 @@ export const ProvidersPage: React.FC = () => {
                     style={{ flexShrink: 0, padding: '2px 4px' }}
                     onPick={(f) => void uploadLogoFor(c.id, f)}
                   >
-                    <Upload size={11} />
+                    <Upload size={ICON_SIZE['xs']} />
                   </LogoPickLabel>
                   <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
+                    <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.name}</span>
                     {/* id + protocol share the secondary line so the display
                         name gets the full card width (it was truncating at
                         "Volcengine A…" whenever the npm badge sat beside it).
@@ -3738,8 +3767,8 @@ export const ProvidersPage: React.FC = () => {
                   </div>
                   {(c.baseURL || c.api) && (
                     <button
-                      className="btn btn-sm"
-                      style={{ flexShrink: 0, padding: '2px 4px' }}
+                      className="btn btn-xs btn-icon"
+                      style={{ flexShrink: 0 }}
                       title={`${c.baseURL || c.api} — ${t('op.copyBaseUrl')}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -3751,7 +3780,7 @@ export const ProvidersPage: React.FC = () => {
                         });
                       }}
                     >
-                      <Copy size={11} />
+                      <Copy size={ICON_SIZE['xs']} />
                     </button>
                   )}
                 </div>
@@ -3767,7 +3796,7 @@ export const ProvidersPage: React.FC = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '7px 0' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--accent-emerald)', flex: 1 }}>
-                        <Check size={12} />
+                        <Check size={ICON_SIZE['xs']} />
                         <span>{t('op.alreadyConnected')}</span>
                       </span>
                       {!noCredential && (
@@ -3777,13 +3806,13 @@ export const ProvidersPage: React.FC = () => {
                           title={canWriteCredential(c.id) ? t('op.addCredentialQuickTip') : t('op.integrationMissingTip')}
                           onClick={() => setAddCredential({ id: c.id, name: c.name, webLogin: c.webLogin, webLoginSubmit: c.webLoginSubmit, authTypes: c.authTypes, keyHint: webLoginByProvider.get(c.id)?.keyHint })}
                         >
-                          <Plug size={12} />
+                          <Plug size={ICON_SIZE['xs']} />
                           <span>{t('op.addCredentialQuick')}</span>
                         </button>
                       )}
                     </div>
                     {noCredential && c.keyHint && (
-                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>{c.keyHint}</span>
+                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{c.keyHint}</span>
                     )}
                   </div>
                 ) : (
@@ -3801,11 +3830,11 @@ export const ProvidersPage: React.FC = () => {
                       }}
                       style={{ flex: 1 }}
                     >
-                      <Plug size={12} />
+                      <Plug size={ICON_SIZE['xs']} />
                       <span>{t('op.connectBtn')}</span>
                     </button>
                     {noCredential && c.keyHint && (
-                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>{c.keyHint}</span>
+                      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{c.keyHint}</span>
                     )}
                   </div>
                 )}
@@ -3838,12 +3867,12 @@ export const ProvidersPage: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <LogoChipPreview file={formLogo} />
               <LogoPickLabel onPick={setFormLogo}>
-                <Upload size={12} />
+                <Upload size={ICON_SIZE['xs']} />
                 <span>{t(formLogo ? 'op.fLogoReplace' : 'op.fLogoPick')}</span>
               </LogoPickLabel>
               {formLogo && (
                 <button type="button" className="btn btn-sm" onClick={() => setFormLogo(null)}>
-                  <Trash2 size={12} />
+                  <Trash2 size={ICON_SIZE['xs']} />
                   <span>{t('op.fLogoRemove')}</span>
                 </button>
               )}
@@ -3923,7 +3952,7 @@ export const ProvidersPage: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
                 {detect.running ? (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <RefreshCw size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                    <RefreshCw size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
                     {t('op.detectProbing')}
                   </span>
                 ) : detection.present.length === 0 ? (
@@ -3941,7 +3970,7 @@ export const ProvidersPage: React.FC = () => {
                       if (index === 0) {
                         return (
                           <span key={protocol} style={{ ...detectChipStyle, color: 'var(--accent-emerald)', cursor: 'default' }}>
-                            <Check size={11} />
+                            <Check size={ICON_SIZE['xs']} />
                             {protocol}
                           </span>
                         );
@@ -3956,7 +3985,7 @@ export const ProvidersPage: React.FC = () => {
                           onClick={() => (primary ? promoteDetectedProtocol(protocol) : appendDetectedProtocol(protocol))}
                         >
                           {protocol}
-                          {primary ? <ArrowUpToLine size={11} /> : <Plus size={11} />}
+                          {primary ? <ArrowUpToLine size={ICON_SIZE['xs']} /> : <Plus size={ICON_SIZE['xs']} />}
                         </button>
                       );
                     })}
@@ -3978,7 +4007,7 @@ export const ProvidersPage: React.FC = () => {
                     title={t('op.detectRetry')}
                     onClick={() => setDetectNonce((n) => n + 1)}
                   >
-                    <RefreshCw size={10} />
+                    <RefreshCw size={ICON_SIZE['2xs']} />
                     {t('op.detectRetry')}
                   </button>
                 )}
@@ -3994,12 +4023,12 @@ export const ProvidersPage: React.FC = () => {
         </div>
         <div style={{ maxWidth: 720, marginTop: 14, display: 'flex', gap: 8 }}>
           <button className="btn btn-primary btn-sm" disabled={busy} onClick={handleCreateCustom}>
-            <Plus size={12} />
+            <Plus size={ICON_SIZE['xs']} />
             <span>{busy ? t('op.creating') : t('op.createBtn')}</span>
           </button>
           {customFormDirty && (
             <button type="button" className="btn btn-sm" disabled={busy} onClick={resetCustomForm}>
-              <RotateCcw size={12} />
+              <RotateCcw size={ICON_SIZE['xs']} />
               <span>{t('op.formReset')}</span>
             </button>
           )}
@@ -4031,7 +4060,7 @@ export const ProvidersPage: React.FC = () => {
             return (
             <React.Fragment key={c.id}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', paddingTop: 2 }}>
-                <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)' }}>{c.label}</span>
+                <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{c.label}</span>
                 {!c.present && (
                   // Absent client: compact amber warning glyph + hover bubble
                   // instead of a text badge (the condition is static per client).
@@ -4108,7 +4137,7 @@ export const ProvidersPage: React.FC = () => {
                   onClick={() => handleSyncRun(c.id, 'read')}
                 >
                   <Download
-                    size={12}
+                    size={ICON_SIZE['xs']}
                     style={readBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
                   />
                   <span>{t('op.syncPull')}</span>
@@ -4120,7 +4149,7 @@ export const ProvidersPage: React.FC = () => {
                   onClick={() => handleSyncRun(c.id, 'write')}
                 >
                   <Upload
-                    size={12}
+                    size={ICON_SIZE['xs']}
                     style={writeBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
                   />
                   <span>{t('op.syncPush')}</span>
@@ -4251,19 +4280,22 @@ export const ProvidersPage: React.FC = () => {
           const actLabel = (short: string, full: string) => <span title={full}>{short}</span>;
           // Width budget: the dialog's content box is 860px max minus 40px
           // card padding, the 2px body rail and the ~8px vertical scrollbar
-          // gutter — 808px measured. These tracks total 752px, so the DEFAULT
+          // gutter — 808px measured. These tracks total 784px, so the DEFAULT
           // dialog renders with no horizontal scrollbar; the remaining slack
-          // stretches the tracks proportionally.
+          // stretches the tracks proportionally. The weight header carries an
+          // InfoTip after its label, so it needs room for both to sit on one
+          // line; the action tracks are wide enough for their labels to wrap
+          // at most once in long locales instead of clipping to "…".
           const zoomColumns: ScrollTableColumn[] = [
             { key: 'name', label: t('op.credentialZoomColName'), width: 140 },
             { key: 'key', label: t('op.credentialZoomColKey'), width: 148 },
-            ...(showWeight ? [{ key: 'weight', width: 64, align: 'center' as const, label: <>{t('op.credentialWeight')} <InfoTip text={t('op.credentialWeightTip')} /></> }] : []),
+            ...(showWeight ? [{ key: 'weight', width: 80, align: 'center' as const, label: <>{t('op.credentialWeight')} <InfoTip text={t('op.credentialWeightTip')} /></> }] : []),
             { key: 'status', label: t('op.credentialZoomColStatus'), width: 200 },
-            { key: 'pin', width: 40, align: 'center' as const, label: actLabel(t('op.credentialZoomColPin'), t('op.credentialPin')) },
-            { key: 'test', width: 40, align: 'center' as const, label: actLabel(t('op.credentialZoomColTest'), t('op.credentialTest')) },
-            { key: 'limits', width: 40, align: 'center' as const, label: actLabel(t('op.credentialZoomColLimits'), t('op.credentialLimits')) },
-            { key: 'toggle', width: 40, align: 'center' as const, label: actLabel(t('op.credentialZoomColToggle'), `${t('op.credentialDisable')} / ${t('op.credentialEnable')}`) },
-            { key: 'disconnect', width: 40, align: 'center' as const, label: actLabel(t('op.credentialZoomColDisconnect'), t('op.credentialDisconnect')), headStyle: { color: 'var(--accent-rose)' } },
+            { key: 'pin', width: 44, align: 'center' as const, label: actLabel(t('op.credentialZoomColPin'), t('op.credentialPin')) },
+            { key: 'test', width: 44, align: 'center' as const, label: actLabel(t('op.credentialZoomColTest'), t('op.credentialTest')) },
+            { key: 'limits', width: 44, align: 'center' as const, label: actLabel(t('op.credentialZoomColLimits'), t('op.credentialLimits')) },
+            { key: 'toggle', width: 44, align: 'center' as const, label: actLabel(t('op.credentialZoomColToggle'), `${t('op.credentialDisable')} / ${t('op.credentialEnable')}`) },
+            { key: 'disconnect', width: 44, align: 'center' as const, label: actLabel(t('op.credentialZoomColDisconnect'), t('op.credentialDisconnect')), headStyle: { color: 'var(--accent-rose)' } },
           ];
           const zoomMinWidth = zoomColumns.reduce((sum, c) => sum + (typeof c.width === 'number' ? c.width : 0), 0);
           const rowProps = (a: CredentialHealth) => ({
@@ -4309,7 +4341,7 @@ export const ProvidersPage: React.FC = () => {
                     setAddCredential({ id: p.id, name: p.name ?? p.id, ...(webLoginByProvider.get(p.id) ?? {}) });
                   }}
                 >
-                  {multiCredentialStore ? <Plus size={12} /> : <Key size={12} />}
+                  {multiCredentialStore ? <Plus size={ICON_SIZE['xs']} /> : <Key size={ICON_SIZE['xs']} />}
                   <span>{t(multiCredentialStore ? 'op.addKeyCredential' : 'op.updateKey')}</span>
                 </button>
               }
@@ -4386,7 +4418,7 @@ export const ProvidersPage: React.FC = () => {
                   else toast.error(t('op.copyFailed'));
                 }}
               >
-                <Copy size={12} />
+                <Copy size={ICON_SIZE['xs']} />
                 <span>{t('common.copy')}</span>
               </button>
             }
@@ -4430,7 +4462,7 @@ export const ProvidersPage: React.FC = () => {
               <>
                 <button className="btn btn-sm" disabled={savingDef} onClick={closeDefEdit}>{t('op.cancelDefEdit')}</button>
                 <button className="btn btn-primary btn-sm" disabled={savingDef} onClick={saveDefEdit}>
-                  <Check size={12} />
+                  <Check size={ICON_SIZE['xs']} />
                   <span>{savingDef ? t('op.savingDef') : t('op.saveDef')}</span>
                 </button>
               </>
@@ -4445,12 +4477,12 @@ export const ProvidersPage: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <ProviderLogo id={editDef.id} logo={editDef.logo} size={28} />
                 <LogoPickLabel disabled={savingDef} onPick={(f) => void replaceDefLogo(f)}>
-                  <Upload size={12} />
+                  <Upload size={ICON_SIZE['xs']} />
                   <span>{t(editDef.logo ? 'op.fLogoReplace' : 'op.fLogoPick')}</span>
                 </LogoPickLabel>
                 {opencodeApi.isProviderLogoPath(editDef.logo, editDef.id) && (
                   <button type="button" className="btn btn-sm" disabled={savingDef} onClick={() => void removeDefLogo()}>
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE['xs']} />
                     <span>{t('op.fLogoRemove')}</span>
                   </button>
                 )}
@@ -4499,17 +4531,17 @@ export const ProvidersPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  style={{ flex: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  style={{ flex: 'none' }}
                   disabled={savingDef || editUrlDirty || !!editDetect?.running}
                   title={editUrlDirty ? t('op.detectEditSaveFirst') : undefined}
                   onClick={runEditDetect}
                 >
-                  <RefreshCw size={12} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                  <RefreshCw size={ICON_SIZE['xs']} style={editDetect?.running ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                   <span>{editDetect && !editDetect.running ? t('op.detectRetry') : t('op.detectEditAction')}</span>
                 </button>
               </div>
               {editUrlDirty && (
-                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
                   {t('op.detectEditSaveFirst')}
                 </span>
               )}
@@ -4518,7 +4550,7 @@ export const ProvidersPage: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
                   {editDetect.running ? (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <RefreshCw size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                      <RefreshCw size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
                       {t('op.detectProbing')}
                     </span>
                   ) : editDetection.present.length === 0 ? (
@@ -4535,7 +4567,7 @@ export const ProvidersPage: React.FC = () => {
                         if (index === 0) {
                           return (
                             <span key={protocol} style={{ ...detectChipStyle, color: 'var(--accent-emerald)', cursor: 'default' }}>
-                              <Check size={11} />
+                              <Check size={ICON_SIZE['xs']} />
                               {protocol}
                             </span>
                           );
@@ -4550,7 +4582,7 @@ export const ProvidersPage: React.FC = () => {
                             onClick={() => (primary ? promoteEditDetectedProtocol(protocol) : appendEditDetectedProtocol(protocol))}
                           >
                             {protocol}
-                            {primary ? <ArrowUpToLine size={11} /> : <Plus size={11} />}
+                            {primary ? <ArrowUpToLine size={ICON_SIZE['xs']} /> : <Plus size={ICON_SIZE['xs']} />}
                           </button>
                         );
                       })}
@@ -4561,17 +4593,17 @@ export const ProvidersPage: React.FC = () => {
               {/* A probe that could not run says WHY. "Nothing answered" would be a
                   statement about the host; a missing credential is not. */}
               {!editUrlDirty && editDetectReason === 'no_key' && (
-                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
                   {t('op.detectEditNoKey')}
                 </span>
               )}
               {!editUrlDirty && editDetectReason === 'no_enabled_credential' && (
-                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
                   {t('op.detectEditNoCredential')}
                 </span>
               )}
               {!editUrlDirty && editDetectReason === 'no_base_url' && (
-                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+                <span style={{ marginTop: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
                   {t('op.detectEditNoBaseUrl')}
                 </span>
               )}

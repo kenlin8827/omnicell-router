@@ -12,6 +12,7 @@ import { Maximize2, Minimize2 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { Dialog } from './Dialog';
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const MONO = FONT_MONO;
 
@@ -177,13 +178,13 @@ const Prose: React.FC<{
           headerActions={
             <button
               type="button"
-              className="btn btn-sm"
-              style={{ display: 'flex', alignItems: 'center', height: 24, padding: '0 6px' }}
+              className="btn btn-xs"
+              style={{ display: 'flex', alignItems: 'center' }}
               onClick={() => setViewFull(f => !f)}
               title={viewFull ? t('captures.chatExitFullscreen') : t('captures.chatFullscreen')}
               aria-label={viewFull ? t('captures.chatExitFullscreen') : t('captures.chatFullscreen')}
             >
-              {viewFull ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              {viewFull ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
             </button>
           }
         >

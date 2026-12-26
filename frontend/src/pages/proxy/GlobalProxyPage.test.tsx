@@ -468,7 +468,7 @@ describe('GlobalProxyPage — capture mode chooser (system proxy / TUN)', () => 
     expect(input.value).toBe('https://www.gstatic.com/generate_204');
     const probeBtn = screen.getByRole('button', { name: /^probe$/i });
     expect(input.style.height).toBe('36px');
-    expect(probeBtn.style.height).toBe(input.style.height);
+    expect(probeBtn.classList.contains('btn')).toBe(true);
     fireEvent.change(input, { target: { value: 'https://api.example.com/v1' } });
     fireEvent.click(probeBtn);
 

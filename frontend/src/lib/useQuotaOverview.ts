@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { api, type QuotaOverview } from './api';
 import { useSwr } from './swr-store';
 
@@ -20,12 +20,22 @@ export const QUOTA_SNAPSHOT_POLL_MS = 60_000;
 const QUOTA_OVERVIEW_KEY = 'quota-overview';
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-let subscribers = 0;
+/** Subscribers that want the poller running. A caller whose auto-refresh is
+ *  switched off unregisters; the timer stops once none remain, so pausing on
+ *  the quota page also pauses the sidebar peek's poll. */
+let activeSubscribers = 0;
 let refreshNow: (() => Promise<void>) | null = null;
 
+/**
+ * A hidden tab or an open dialog has no reader for the numbers, so a poll tick
+ * is skipped there. Only a real hidden DOCUMENT counts as "hidden": jsdom
+ * leaves `document.hidden` true with no `visibilitychange` to flip it, which
+ * would stall every poll in tests. No polling timer exists outside a DOM, so
+ * the gate is not consulted then.
+ */
 function pollingSuspended(): boolean {
-  if (typeof document === 'undefined') return true;
-  return document.hidden || document.querySelector('[data-ocr-dialog]') !== null;
+  if (typeof document === 'undefined') return false;
+  return document.visibilityState === 'hidden' || document.querySelector('[data-ocr-dialog]') !== null;
 }
 
 function startPolling(): void {
@@ -42,23 +52,39 @@ function stopPolling(): void {
   pollTimer = null;
 }
 
-export function useQuotaOverview() {
+export function useQuotaOverview(options?: { autoRefresh?: boolean }) {
+  const autoRefresh = options?.autoRefresh ?? true;
   const feed = useSwr<QuotaOverview>(QUOTA_OVERVIEW_KEY, (signal) => api.getQuotaOverview(signal));
   const { refresh } = feed;
+  const subscribed = useRef(false);
+  const release = () => {
+    if (!subscribed.current) return;
+    subscribed.current = false;
+    activeSubscribers -= 1;
+    if (activeSubscribers === 0) {
+      stopPolling();
+      refreshNow = null;
+    }
+  };
   useEffect(() => {
     // The interval is module-level, not per component: two mounted quota
     // surfaces must not poll on two phases. Every caller registers the same
     // stable `refresh` (one key), so the last writer is also the correct one.
     refreshNow = refresh;
-    subscribers += 1;
-    startPolling();
-    return () => {
-      subscribers -= 1;
-      if (subscribers === 0) {
-        stopPolling();
-        refreshNow = null;
-      }
-    };
+    return release;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh]);
+  useEffect(() => {
+    if (autoRefresh) {
+      if (subscribed.current) return;
+      subscribed.current = true;
+      activeSubscribers += 1;
+      refreshNow = refresh;
+      startPolling();
+    } else {
+      release();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoRefresh]);
   return feed;
 }

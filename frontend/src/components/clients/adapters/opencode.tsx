@@ -11,6 +11,7 @@ import type {
   ClientActionContext,
   ClientSetupPayloadPatch,
 } from './types';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 // ---------------------------------------------------------------------------
 // OpenCode agent inventory: lazy, detail-scoped, shared by the table, the
@@ -114,13 +115,13 @@ const OpencodeAgentsSection: React.FC<ClientDetailExtrasProps> = ({
         headerAction={
           <button
             type="button"
-            className="btn btn-sm"
-            style={{ flexShrink: 0, fontSize: 'var(--text-xs)' }}
+            className="btn btn-xs"
+            style={{ flexShrink: 0 }}
             onClick={openSmartAssign}
             disabled={loading}
             title={t('clients.smartBtn')}
           >
-            <Sparkles size={11} />
+            <Sparkles size={ICON_SIZE['xs']} />
             <span>{t('clients.smartBtn')}</span>
           </button>
         }

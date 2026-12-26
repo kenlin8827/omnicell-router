@@ -4,6 +4,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { Combobox } from './Combobox';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 interface PaginationProps {
   /** 1-based current page */
   page: number;
@@ -125,9 +126,9 @@ export const Pagination: React.FC<PaginationProps> = ({
   if (!showLeft && !showButtons) return null;
 
   const btnStyle: React.CSSProperties = {
-    minWidth: 32,
-    height: 32,
-    padding: '0 10px',
+    minWidth: 'var(--control-h-sm)',
+    height: 'var(--control-h-sm)',
+    padding: '0 calc(10px * var(--font-scale))',
     fontSize: 'var(--text-sm)',
     justifyContent: 'center',
     fontFamily: FONT_MONO,
@@ -180,7 +181,7 @@ export const Pagination: React.FC<PaginationProps> = ({
             onClick={() => onChange(page - 1)}
             aria-label={t('pagination.prev')}
           >
-            <ChevronLeft size={13} />
+            <ChevronLeft size={ICON_SIZE['sm']} />
           </button>
           {cursor ? (
             <span
@@ -219,7 +220,7 @@ export const Pagination: React.FC<PaginationProps> = ({
             onClick={() => onChange(page + 1)}
             aria-label={t('pagination.next')}
           >
-            <ChevronRight size={13} />
+            <ChevronRight size={ICON_SIZE['sm']} />
           </button>
         </div>
       )}

@@ -5,6 +5,7 @@ import { effortOptionList } from '../lib/effort';
 import { useI18n } from '../i18n/I18nContext';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 /** One `#<effort>` routing alias: a fixed variant id plus its thinking level. */
 export type VariantRow = { id: string; effort: string };
 
@@ -65,17 +66,17 @@ export const VariantListEditor: React.FC<VariantListEditorProps> = ({
           />
           <button
             type="button"
-            className="btn variant-remove"
+            className="btn variant-remove btn-xs btn-icon"
             title={removeLabel}
             aria-label={removeLabel}
             onClick={() => onChange(value.filter((_, j) => j !== i))}
           >
-            <X size={13} />
+            <X size={ICON_SIZE['sm']} />
           </button>
         </div>
       ))}
       <button type="button" className="btn btn-sm" style={{ alignSelf: 'flex-start' }} onClick={() => onChange([...value, { id: '', effort: '' }])}>
-        <Plus size={12} />
+        <Plus size={ICON_SIZE['xs']} />
         <span>{addLabel}</span>
       </button>
     </div>

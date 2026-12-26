@@ -8,6 +8,7 @@ import { Dialog } from '../../../../components/Dialog';
 import { SessionMessageView } from '../../../../components/SessionMessageView';
 import { HandoffActionSlot, HandoffTargetSlot } from './HandoffFooter';
 import { useSessionHandoff } from './useSessionHandoff';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /**
  * Message / transcript dialog (ADR-0039) — its own surface. Two parts: the
@@ -62,7 +63,7 @@ export const MessagesDialog: React.FC<{ session: SessionRecord; onClose: () => v
     <Dialog
       title={
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <MessagesSquare size={16} color="var(--accent)" />
+          <MessagesSquare size={ICON_SIZE['md']} color="var(--accent)" />
           {t('sessions.messagesDialogTitle')}
         </span>
       }
@@ -85,7 +86,7 @@ export const MessagesDialog: React.FC<{ session: SessionRecord; onClose: () => v
             aria-label={t('sessions.handoffExport')}
             onClick={h.onExportClick}
           >
-            <Download size={13} />
+            <Download size={ICON_SIZE['sm']} />
           </button>
         ) : undefined
       }

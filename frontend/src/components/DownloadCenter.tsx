@@ -12,6 +12,7 @@ import {
 import { isDesktopShell, openLocalPath } from '../lib/download';
 import { useI18n } from '../i18n/I18nContext';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const ACTIVE: DownloadState[] = ['preparing', 'downloading', 'saving'];
 
@@ -100,7 +101,7 @@ export function DownloadCenter(): React.ReactElement | null {
         aria-label={t('downloads.title')}
         aria-expanded={open}
       >
-        <Download size={16} />
+        <Download size={ICON_SIZE['md']} />
         <span className="download-badge">{active > 0 ? active : tasks.length}</span>
       </button>
 
@@ -119,7 +120,7 @@ export function DownloadCenter(): React.ReactElement | null {
                 title={t('common.close')}
                 aria-label={t('common.close')}
               >
-                <X size={14} />
+                <X size={ICON_SIZE['sm']} />
               </button>
             </div>
           </div>
@@ -170,7 +171,7 @@ export function DownloadCenter(): React.ReactElement | null {
                         title={t('downloads.openFolder')}
                         aria-label={t('downloads.openFolder')}
                       >
-                        <FolderOpen size={13} />
+                        <FolderOpen size={ICON_SIZE['sm']} />
                       </button>
                       <button
                         type="button"
@@ -179,7 +180,7 @@ export function DownloadCenter(): React.ReactElement | null {
                         title={t('downloads.copyPath')}
                         aria-label={t('downloads.copyPath')}
                       >
-                        {copiedId === task.id ? <Check size={13} /> : <Copy size={13} />}
+                        {copiedId === task.id ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
                       </button>
                     </div>
                   )}

@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { Combobox, type ComboboxOption } from './Combobox';
 import { InfoTip } from './InfoTip';
 import { ProjectsDialog } from './ProjectsDialog';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface ProjectPickerProps {
   projects: ProjectItem[];
@@ -83,7 +84,7 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
               gap: 4,
             }}
           >
-            <Plus size={13} />
+            <Plus size={ICON_SIZE['sm']} />
             <span>{t('projects.add')}</span>
           </button>
           <InfoTip text={t('harness.noProjectsAvailable')} variant="warning" />
@@ -118,7 +119,7 @@ export const ProjectPicker: React.FC<ProjectPickerProps> = ({
                 : undefined
             }
           >
-            <FolderCog size={14} />
+            <FolderCog size={ICON_SIZE['sm']} />
             {showManageLabel && <span style={{ fontSize: 'var(--text-sm)' }}>{t('projects.title')}</span>}
           </button>
         </div>

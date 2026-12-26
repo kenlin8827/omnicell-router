@@ -10,6 +10,7 @@ import { DETAIL_PROTOCOL_WIDTH } from '../../constants';
 import { groupByTurn, summarizeTurn, tokenDisplay } from '../../domain';
 import { SummarySeries, SummaryStat } from '../../components/cells';
 import { TraceRow } from './TraceRow';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /** Per-request detail card (tree / flat views + model filter) in the dialog. */
 export const TimelineRequestDetail: React.FC<{
@@ -111,7 +112,7 @@ export const TimelineRequestDetail: React.FC<{
     { key: 'out', label: t('sessions.colOut'), width: 58 },
     { key: 'cached', label: t('sessions.colCached'), width: 66 },
     { key: 'cost', label: t('sessions.colCost'), width: 88 },
-    { key: 'ttft', label: t('usage.ttft'), width: 52 },
+    { key: 'ttft', label: t('usage.ttft'), width: 64 },
     { key: 'toks', label: t('usage.thToks'), width: 60 },
     { key: 'stallRatio', label: t('sessions.speedStallRatio'), width: 62 },
     { key: 'ms', label: t('sessions.colMs'), width: 52 },
@@ -185,7 +186,7 @@ export const TimelineRequestDetail: React.FC<{
           gap: '6px',
           padding: '9px 12px',
           fontSize: 'var(--text-2xs)',
-          fontWeight: 'var(--font-bold)',
+          fontWeight: 'var(--font-medium)',
           textTransform: 'uppercase',
           letterSpacing: 'var(--tracking-label)',
           color: 'var(--text-dim)',
@@ -193,7 +194,7 @@ export const TimelineRequestDetail: React.FC<{
           userSelect: 'none',
         }}
       >
-        {detailOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        {detailOpen ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
         <span>
           {t('sessions.requestsTitle', {
             count: modelFiltered ? `${visibleTraces.length}/${traces.length}` : traces.length,
@@ -223,7 +224,7 @@ export const TimelineRequestDetail: React.FC<{
             flexShrink: 0,
           }}
         >
-          {detailView === 'tree' ? <Rows3 size={12} /> : <ListTree size={12} />}
+          {detailView === 'tree' ? <Rows3 size={ICON_SIZE['xs']} /> : <ListTree size={ICON_SIZE['xs']} />}
         </button>
         {/* Sort toggle: icon-only ghost button (same language as
             RoundCard's header icons — a boxed btn read too heavy
@@ -249,7 +250,7 @@ export const TimelineRequestDetail: React.FC<{
             flexShrink: 0,
           }}
         >
-          {detailDesc ? <ArrowDownWideNarrow size={12} /> : <ArrowUpNarrowWide size={12} />}
+          {detailDesc ? <ArrowDownWideNarrow size={ICON_SIZE['xs']} /> : <ArrowUpNarrowWide size={ICON_SIZE['xs']} />}
         </button>
         {/* Bulk fold for the turn bands — one click opens (or folds)
             every group, so the old "everything on one grid" reading
@@ -275,7 +276,7 @@ export const TimelineRequestDetail: React.FC<{
             flexShrink: 0,
           }}
         >
-          <ChevronsUpDown size={12} />
+          <ChevronsUpDown size={ICON_SIZE['xs']} />
         </button>
         )}
       </div>
@@ -316,8 +317,8 @@ export const TimelineRequestDetail: React.FC<{
         // one elastic (prompt) column; below it the body scrolls
         // sideways instead of crushing every column into an ellipsis.
         // The fixed tracks other than the protocol column total
-        // 1156px; reserve another 220px for the prompt.
-        minWidth={1156 + DETAIL_PROTOCOL_WIDTH + 220}
+        // 1160px; reserve another 220px for the prompt.
+        minWidth={1160 + DETAIL_PROTOCOL_WIDTH + 220}
         headCellStyle={{ padding: '6px 8px', textAlign: 'center' }}
         // The card already draws the frame: the table drops its own
         // border/radius and insets to the card padding instead, so
@@ -353,9 +354,9 @@ export const TimelineRequestDetail: React.FC<{
                 <td colSpan={detailColumns.length} style={{ padding: '7px 10px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, fontSize: 'var(--text-sm)' }}>
                     <span style={{ display: 'inline-flex', flexShrink: 0, color: 'var(--text-muted)' }}>
-                      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      {open ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
                     </span>
-                    <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-bold)', flexShrink: 0 }}>
+                    <span style={{ fontFamily: FONT_MONO, fontWeight: 'var(--font-semibold)', flexShrink: 0 }}>
                       {g.turnIndex === null
                         ? t('sessions.noTurnGroup')
                         : t('captures.turnOrdinal', { n: g.turnIndex })}

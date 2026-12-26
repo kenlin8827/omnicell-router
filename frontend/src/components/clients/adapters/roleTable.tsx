@@ -10,6 +10,7 @@ import type {
   ClientSetupPayloadPatch,
   ClientRestorePatch,
 } from './types';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 function makeRoleTableExtras(rowHintKey: string, metaHintKey: string): React.FC<ClientDetailExtrasProps> {
   return ({
@@ -32,13 +33,13 @@ function makeRoleTableExtras(rowHintKey: string, metaHintKey: string): React.FC<
           headerAction={
             <button
               type="button"
-              className="btn btn-sm"
-              style={{ flexShrink: 0, fontSize: 'var(--text-xs)' }}
+              className="btn btn-xs"
+              style={{ flexShrink: 0 }}
               onClick={openSmartAssign}
               disabled={loading}
               title={t('clients.smartBtn')}
             >
-              <Sparkles size={11} />
+              <Sparkles size={ICON_SIZE['xs']} />
               <span>{t('clients.smartBtn')}</span>
             </button>
           }

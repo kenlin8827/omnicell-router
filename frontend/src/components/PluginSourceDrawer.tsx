@@ -15,6 +15,7 @@ import { Drawer } from '../components/Drawer';
 import { Dialog } from '../components/Dialog';
 import { FONT_MONO } from '../lib/fonts';
 import { CAN_MASK_TEXT } from '../lib/secret-mask';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Plugin SOURCES (ADR-0037 §9/§10).
@@ -53,7 +54,7 @@ const LABEL: React.CSSProperties = {
   display: 'block',
   marginBottom: 4,
   fontSize: 'var(--text-xs)',
-  fontWeight: 'var(--font-semibold)',
+  fontWeight: 'var(--font-medium)',
   color: 'var(--text-dim)',
   textTransform: 'uppercase',
   letterSpacing: 'var(--tracking-label)',
@@ -326,9 +327,8 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
       onClick={() => void sync()}
       disabled={syncing || sources.length === 0}
       title={sources.length === 0 ? t('pluginMarket.sourceListEmpty') : t('pluginMarket.sourceSyncHint')}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
     >
-      <RefreshCw size={13} aria-hidden style={syncing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+      <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={syncing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
       {syncing ? t('pluginMarket.sourceSyncing') : t('pluginMarket.sourceSync')}
     </button>
   );
@@ -348,13 +348,13 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
 
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
+          <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)'}}>
             {t('pluginMarket.sourceListTitle')}
           </div>
           <div style={{ ...HINT, marginTop: 2 }}>{t('pluginMarket.sourceListDesc')}</div>
         </div>
         <button type="button" className="btn btn-sm btn-primary" onClick={openAdd} disabled={syncing || form !== null}>
-          <Plus size={12} aria-hidden />
+          <Plus size={ICON_SIZE['xs']} aria-hidden />
           {t('pluginMarket.sourceAdd')}
         </button>
       </div>
@@ -362,7 +362,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         {sources.length === 0 ? (
           <div style={{ ...SOURCE_ROW, color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
-            <FolderGit2 size={13} aria-hidden />
+            <FolderGit2 size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginMarket.sourceListEmpty')}
           </div>
         ) : (
@@ -401,7 +401,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                   {scan ? (
                     scan.error ? (
                       <div style={{ ...SCAN_LINE, color: 'var(--accent-rose)' }}>
-                        <TriangleAlert size={11} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
+                        <TriangleAlert size={ICON_SIZE['xs']} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
                         <span>{scan.error}</span>
                       </div>
                     ) : (
@@ -422,7 +422,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                             style={{ ...SCAN_LINE, color: 'var(--accent-amber)' }}
                             title={(scan.forbiddenRepos ?? []).join('\n')}
                           >
-                            <TriangleAlert size={11} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
+                            <TriangleAlert size={ICON_SIZE['xs']} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
                             <span>
                               {t('pluginMarket.sourceScanForbidden', { n: scan.forbidden ?? 0 })}
                               {scan.forbiddenRepos && scan.forbiddenRepos.length > 0
@@ -445,7 +445,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                   title={t('pluginMarket.sourceEdit')}
                   aria-label={t('pluginMarket.sourceEdit')}
                 >
-                  <Pencil size={11} aria-hidden />
+                  <Pencil size={ICON_SIZE['xs']} aria-hidden />
                 </button>
                 <button
                   type="button"
@@ -455,7 +455,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                   title={t('pluginMarket.sourceRemove')}
                   aria-label={t('pluginMarket.sourceRemove')}
                 >
-                  <Trash2 size={11} aria-hidden />
+                  <Trash2 size={ICON_SIZE['xs']} aria-hidden />
                 </button>
               </div>
             );

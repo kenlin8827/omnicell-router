@@ -17,6 +17,7 @@ import { pluginWarningText } from '../lib/warnings';
 import { useToast } from '../components/ToastProvider';
 import { useConfirmChoice } from '../components/ConfirmProvider';
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * /plugins — OCR plugin management. Plugins are USER-INSTALLED packages
@@ -39,7 +40,7 @@ import { FONT_MONO } from '../lib/fonts';
 
 const HEADER: React.CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, margin: '0 0 4px', flexWrap: 'wrap' };
 
-const TITLE: React.CSSProperties = { fontSize: 'var(--text-xl)', fontWeight: 'var(--font-bold)', display: 'flex', alignItems: 'center', gap: 8 };
+const TITLE: React.CSSProperties = { fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', display: 'flex', alignItems: 'center', gap: 8 };
 const CELL: React.CSSProperties = { padding: '7px 10px', verticalAlign: 'middle' };
 /** A dormant package keeps its mark but says so: same treatment the provider
  *  cards give a disabled row, so a disabled plugin never reads as live. */
@@ -378,7 +379,7 @@ export function PluginsManagePage(): React.ReactElement {
       <PluginFamilyNav pendingUpdates={pendingUpdates} />
       <div style={HEADER}>
         <div style={TITLE}>
-          <Puzzle size={16} aria-hidden />
+          <Puzzle size={ICON_SIZE['md']} aria-hidden />
           {t('pluginPage.title')}
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -394,11 +395,11 @@ export function PluginsManagePage(): React.ReactElement {
             }}
           />
           <button className="btn" onClick={() => fileInput.current?.click()} disabled={installing}>
-            <Upload size={13} aria-hidden />
+            <Upload size={ICON_SIZE['sm']} aria-hidden />
             {installing ? t('pluginPage.installing') : t('pluginPage.install')}
           </button>
           <button className="btn" onClick={() => void reload()} disabled={reloading}>
-            <RefreshCw size={13} aria-hidden style={reloading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={reloading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             {t('pluginPage.reload')}
           </button>
         </div>
@@ -439,7 +440,7 @@ export function PluginsManagePage(): React.ReactElement {
               aria-label={t('common.clear')}
               onClick={clearPluginFilter}
             >
-              <X size={11} />
+              <X size={ICON_SIZE['xs']} />
             </button>
           </span>
         )}
@@ -505,7 +506,7 @@ export function PluginsManagePage(): React.ReactElement {
                   <ProviderLogo providerId={p.id} logoMap={logoMap} size={40} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontWeight: 'var(--font-semibold)' }}>{p.name}</div>
+              <div style={{ fontWeight: 'var(--font-semibold)'}}>{p.name}</div>
               {/* Error first (an operator scrolling the list needs the reason), then
                   the localized description clamped to two lines; the tooltip keeps
                   the full text plus where the plugin was loaded from. */}
@@ -666,7 +667,7 @@ export function PluginsManagePage(): React.ReactElement {
                             time: new Date(p.environment.checkedAt).toLocaleTimeString(),
                           })}`}
                         >
-                          <Check size={11} aria-hidden />
+                          <Check size={ICON_SIZE['xs']} aria-hidden />
                           {t('pluginPage.envOk')}
                         </span>
                       );
@@ -716,7 +717,7 @@ export function PluginsManagePage(): React.ReactElement {
                     onClick={() => void toggle(p)}
                     title={p.disabled ? t('pluginPage.enable') : t('pluginPage.disable')}
                   >
-                    {p.disabled ? <Power size={12} aria-hidden /> : <PowerOff size={12} aria-hidden />}
+                    {p.disabled ? <Power size={ICON_SIZE['xs']} aria-hidden /> : <PowerOff size={ICON_SIZE['xs']} aria-hidden />}
                     {p.disabled ? t('pluginPage.enable') : t('pluginPage.disable')}
                   </button>
                 )}
@@ -725,7 +726,7 @@ export function PluginsManagePage(): React.ReactElement {
                   onClick={() => void download(p.id)}
                   title={t('pluginPage.download')}
                 >
-                  <Download size={12} aria-hidden />
+                  <Download size={ICON_SIZE['xs']} aria-hidden />
                   {t('pluginPage.download')}
                 </button>
                 {/* Only a package that declares a history gets the action; an
@@ -736,7 +737,7 @@ export function PluginsManagePage(): React.ReactElement {
                     onClick={() => setChangelogTarget(p)}
                     title={t('pluginPage.changelog')}
                   >
-                    <ScrollText size={12} aria-hidden />
+                    <ScrollText size={ICON_SIZE['xs']} aria-hidden />
                     {t('pluginPage.changelog')}
                   </button>
                 ) : null}
@@ -745,7 +746,7 @@ export function PluginsManagePage(): React.ReactElement {
                   onClick={() => setConfigTarget(p)}
                   title={t('pluginPage.settings')}
                 >
-                  <Settings2 size={12} aria-hidden />
+                  <Settings2 size={ICON_SIZE['xs']} aria-hidden />
                   {t('pluginPage.settings')}
                 </button>
                 {p.source === 'packaged' ? (
@@ -754,7 +755,7 @@ export function PluginsManagePage(): React.ReactElement {
                     onClick={() => void uninstall(p.id)}
                     title={t('pluginPage.uninstall')}
                   >
-                    <Trash2 size={12} aria-hidden />
+                    <Trash2 size={ICON_SIZE['xs']} aria-hidden />
                     {t('pluginPage.uninstall')}
                   </button>
                 ) : null}
@@ -784,7 +785,7 @@ export function PluginsManagePage(): React.ReactElement {
                       title={t('pluginPage.envCheckHint')}
                     >
                       <RefreshCw
-                        size={11}
+                        size={ICON_SIZE['xs']}
                         aria-hidden
                         style={envChecking ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
                       />

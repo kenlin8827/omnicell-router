@@ -36,6 +36,7 @@ import { startDownload } from '../lib/download-manager';
 import { Combobox } from '../components/Combobox';
 import { Switch } from '../components/Switch';
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 // Mirrors backend ENV_NAME_RE (backend/src/config/env.ts) — case-insensitive
 // on purpose: the gateway accepts "Staging" and lower-cases it on disk.
@@ -80,13 +81,14 @@ const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' }
 
 const TH_STYLE: React.CSSProperties = {
   fontSize: 'var(--text-xs)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-medium)',
   textTransform: 'uppercase',
   letterSpacing: 'var(--tracking-wide)',
   color: 'var(--text-dim)',
   textAlign: 'left',
   padding: '8px 10px',
-  whiteSpace: 'nowrap',
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
 };
 
 const TD_STYLE: React.CSSProperties = {
@@ -645,7 +647,7 @@ export const EnvironmentsPage: React.FC = () => {
   };
 
   const summaryRow = (label: string, value: React.ReactNode) => (
-    <div key={label} style={{ display: 'flex', gap: 10, fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)' }}>
+    <div key={label} style={{ display: 'flex', gap: 10, fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)'}}>
       <span style={{ color: 'var(--text-dim)', flexShrink: 0, minWidth: 110 }}>{label}</span>
       <span style={{ fontFamily: MONO, color: 'var(--text-main)', wordBreak: 'break-all' }}>{value}</span>
     </div>
@@ -657,16 +659,16 @@ export const EnvironmentsPage: React.FC = () => {
       <div className="card">
         <div className="card-header" style={{ marginBottom: 6 }}>
           <div className="card-title">
-            <FolderCog size={18} color="var(--accent)" />
+            <FolderCog size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('env.title')}</span>
           </div>
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <button className="btn" onClick={() => setImportOpen(true)} style={actionStyle}>
-              <Upload size={13} />
+              <Upload size={ICON_SIZE['sm']} />
               <span>{t('env.action.import')}</span>
             </button>
             <button className="btn btn-primary" onClick={() => setCreateOpen(true)} style={actionStyle}>
-              <Plus size={13} />
+              <Plus size={ICON_SIZE['sm']} />
               <span>{t('env.action.create')}</span>
             </button>
           </div>
@@ -676,10 +678,10 @@ export const EnvironmentsPage: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', rowGap: 8 }}>
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)' }}>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)'}}>
             {t('env.running')}
           </span>
-          <span style={{ fontFamily: MONO, fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{runningName || '—'}</span>
+          <span style={{ fontFamily: MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-medium)'}}>{runningName || '—'}</span>
           {runningEnv?.name === BOOTSTRAP_DEFAULT_ENV && (
             <span className="badge badge-info">{t('env.badge.bootstrap')}</span>
           )}
@@ -693,7 +695,7 @@ export const EnvironmentsPage: React.FC = () => {
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', marginLeft: 6 }}>
                 {t('env.pointer')}
               </span>
-              <span style={{ fontFamily: MONO, fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', color: 'var(--accent-amber)' }}>
+              <span style={{ fontFamily: MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-medium)', color: 'var(--accent-amber)' }}>
                 {pointerName}
               </span>
               <span className="badge badge-warning">{t('env.badge.pendingRestart')}</span>
@@ -703,7 +705,7 @@ export const EnvironmentsPage: React.FC = () => {
 
         {pendingRestart && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, color: 'var(--accent-amber)', fontSize: 'var(--text-sm)' }}>
-            <AlertTriangle size={14} />
+            <AlertTriangle size={ICON_SIZE['sm']} />
             <span>{t('env.pendingRestart', { name: pointerName })}</span>
           </div>
         )}
@@ -714,9 +716,9 @@ export const EnvironmentsPage: React.FC = () => {
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 8, rowGap: 8 }}>
           <div className="card-title" style={{ minWidth: 0 }}>
-            <PackageOpen size={18} color="var(--accent)" />
+            <PackageOpen size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('env.col.name')}</span>
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-medium)' }}>
+            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-medium)'}}>
               {data ? `${data.environments.length}` : ''}
             </span>
           </div>
@@ -776,7 +778,7 @@ export const EnvironmentsPage: React.FC = () => {
                     >
                       <td style={TD_STYLE}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', rowGap: 4 }}>
-                          <span style={{ fontFamily: MONO, fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', wordBreak: 'break-all' }}>
+                          <span style={{ fontFamily: MONO, fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', wordBreak: 'break-all' }}>
                             {e.name}
                           </span>
                           {e.running && <span className="badge badge-success">{t('env.badge.running')}</span>}
@@ -788,7 +790,7 @@ export const EnvironmentsPage: React.FC = () => {
                           )}
                         </div>
                         {provenance && (
-                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 4, lineHeight: 'var(--leading-snug)' }}>
+                          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: 4, lineHeight: 'var(--leading-snug)'}}>
                             {provenance}
                           </div>
                         )}
@@ -818,7 +820,7 @@ export const EnvironmentsPage: React.FC = () => {
                               onClick={() => void handleSwitch(e)}
                               style={actionStyle}
                             >
-                              {isSwitching ? <Loader2 size={12} style={SPIN} /> : <ArrowLeftRight size={12} />}
+                              {isSwitching ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <ArrowLeftRight size={ICON_SIZE['xs']} />}
                               <span>{t('env.action.switch')}</span>
                             </button>
                           )}
@@ -831,7 +833,7 @@ export const EnvironmentsPage: React.FC = () => {
                             }}
                             style={actionStyle}
                           >
-                            <Download size={12} />
+                            <Download size={ICON_SIZE['xs']} />
                             <span>{t('env.action.export')}</span>
                           </button>
                           {/* Bootstrap default is permanently immutable — the backend
@@ -845,7 +847,7 @@ export const EnvironmentsPage: React.FC = () => {
                               onClick={() => openRename(e)}
                               style={actionStyle}
                             >
-                              <PencilRuler size={12} />
+                              <PencilRuler size={ICON_SIZE['xs']} />
                               <span>{t('env.action.rename')}</span>
                             </button>
                           )}
@@ -857,7 +859,7 @@ export const EnvironmentsPage: React.FC = () => {
                               onClick={() => void handleReset(e)}
                               style={actionStyle}
                             >
-                              {isBusy ? <Loader2 size={12} style={SPIN} /> : <RotateCcw size={12} />}
+                              {isBusy ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RotateCcw size={ICON_SIZE['xs']} />}
                               <span>{t('env.action.reset')}</span>
                             </button>
                           )}
@@ -869,7 +871,7 @@ export const EnvironmentsPage: React.FC = () => {
                               onClick={() => void handleDelete(e)}
                               style={actionStyle}
                             >
-                              <Trash2 size={12} />
+                              <Trash2 size={ICON_SIZE['xs']} />
                               <span>{t('env.action.delete')}</span>
                             </button>
                           )}
@@ -898,7 +900,7 @@ export const EnvironmentsPage: React.FC = () => {
                 {t('common.cancel')}
               </button>
               <button type="submit" form="env-create-form" className="btn btn-primary" disabled={cSubmitting}>
-                {cSubmitting && <Loader2 size={12} style={SPIN} />}
+                {cSubmitting && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                 <span>{t('env.create.submit')}</span>
               </button>
             </>
@@ -975,7 +977,7 @@ export const EnvironmentsPage: React.FC = () => {
                 {t('common.cancel')}
               </button>
               <button type="submit" form="env-rename-form" className="btn btn-primary" disabled={rSubmitting}>
-                {rSubmitting && <Loader2 size={12} style={SPIN} />}
+                {rSubmitting && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                 <span>{t('env.rename.submit')}</span>
               </button>
             </>
@@ -1033,7 +1035,7 @@ export const EnvironmentsPage: React.FC = () => {
                 onClick={() => void handleExport()}
                 style={actionStyle}
               >
-                {exporting ? <Loader2 size={12} style={SPIN} /> : <Download size={12} />}
+                {exporting ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Download size={ICON_SIZE['xs']} />}
                 <span>{t('env.export.submit')}</span>
               </button>
             </>
@@ -1076,7 +1078,7 @@ export const EnvironmentsPage: React.FC = () => {
                 lineHeight: 'var(--leading-normal)',
               }}
             >
-              <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+              <AlertTriangle size={ICON_SIZE['sm']} style={{ flexShrink: 0, marginTop: 2 }} />
               <span>{t('env.export.secretsWarning')}</span>
             </div>
           )}
@@ -1119,7 +1121,7 @@ export const EnvironmentsPage: React.FC = () => {
                   lineHeight: 'var(--leading-normal)',
                 }}
               >
-                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                <AlertTriangle size={ICON_SIZE['sm']} style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>{t('env.export.encryptHint')}</span>
               </div>
               <div style={{ display: 'flex', gap: 10 }}>
@@ -1157,7 +1159,7 @@ export const EnvironmentsPage: React.FC = () => {
             <div
               style={{
                 fontSize: 'var(--text-xs)',
-                fontWeight: 'var(--font-bold)',
+                fontWeight: 'var(--font-medium)',
                 textTransform: 'uppercase',
                 letterSpacing: 'var(--tracking-wide)',
                 color: 'var(--text-dim)',
@@ -1186,7 +1188,7 @@ export const EnvironmentsPage: React.FC = () => {
                 <span>{t(opt.i18nKey)}</span>
               </label>
             ))}
-            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('env.export.payloadHint')}
             </div>
           </div>
@@ -1208,7 +1210,7 @@ export const EnvironmentsPage: React.FC = () => {
                 className="btn btn-primary"
                 disabled={!archiveFile || importing || (importEncrypted && iPassword.length === 0)}
               >
-                {importing && <Loader2 size={12} style={SPIN} />}
+                {importing && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                 <span>{t('env.import.submit')}</span>
               </button>
             </>
@@ -1240,7 +1242,7 @@ export const EnvironmentsPage: React.FC = () => {
               <Field
                 label={
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                    <AlertTriangle size={13} style={{ color: 'var(--accent-amber)' }} />
+                    <AlertTriangle size={ICON_SIZE['sm']} style={{ color: 'var(--accent-amber)' }} />
                     {t('env.import.password')}
                   </span>
                 }
@@ -1280,7 +1282,7 @@ export const EnvironmentsPage: React.FC = () => {
                   background: 'var(--bg-elev)',
                 }}
               >
-                <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)', marginBottom: 6 }}>
+                <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-medium)', textTransform: 'uppercase', letterSpacing: 'var(--tracking-wide)', color: 'var(--text-dim)', marginBottom: 6 }}>
                   {t('env.import.summary')}
                 </div>                {summaryRow(t('env.import.source'), summary.sourceName)}
                 {summaryRow(t('env.col.type'), summary.sourceType === 'sandbox' ? t('env.type.sandbox') : t('env.type.regular'))}
@@ -1327,7 +1329,7 @@ export const EnvironmentsPage: React.FC = () => {
                     setIConflict('');
                   }}
                 >
-                  <Check size={12} />
+                  <Check size={ICON_SIZE['xs']} />
                   <span>{t('env.import.useSuggestion', { name: iConflict })}</span>
                 </button>
                 {iConflict && iName.trim() && (
@@ -1338,7 +1340,7 @@ export const EnvironmentsPage: React.FC = () => {
                     disabled={importing}
                     onClick={() => void overwriteImport()}
                   >
-                    <Upload size={12} />
+                    <Upload size={ICON_SIZE['xs']} />
                     <span>{t('env.import.overwrite', { name: iName.trim() })}</span>
                   </button>
                 )}

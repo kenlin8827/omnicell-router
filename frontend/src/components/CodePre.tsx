@@ -4,6 +4,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
 import { copyToClipboard } from '../lib/clipboard';
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const preStyle: React.CSSProperties = {
   margin: '6px 0 0 0',
@@ -107,7 +108,7 @@ export const CodePre: React.FC<{
           )
         }
       >
-        <Copy size={12} />
+        <Copy size={ICON_SIZE['xs']} />
       </button>
     </div>
   );

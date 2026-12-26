@@ -30,6 +30,7 @@ import {
   ParentSessionChip,
   SwitchCountButton,
 } from './SessionChips';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 /**
  * One table row of the sessions table. Purely presentational: the row owns
@@ -104,10 +105,10 @@ export const SessionRow: React.FC<{
                   cursor: 'pointer',
                 }}
               >
-                {collapsedBranches.has(s.id) ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                {collapsedBranches.has(s.id) ? <ChevronRight size={ICON_SIZE['xs']} /> : <ChevronDown size={ICON_SIZE['xs']} />}
               </button>
             ) : depth > 0 ? (
-              <GitBranch size={11} style={{ flex: 'none', color: 'var(--text-dim)' }} />
+              <GitBranch size={ICON_SIZE['xs']} style={{ flex: 'none', color: 'var(--text-dim)' }} />
             ) : null}
             {/* Minting side rides IN FRONT of the id (see IdSourceBadge): as a
                 prefix it labels the value that follows, always stays visible

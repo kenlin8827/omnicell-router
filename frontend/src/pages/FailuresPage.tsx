@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { AlertOctagon, RefreshCw, Search, Inbox, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
+import { AlertOctagon, Search, Inbox, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
 import { api, type FailureEvent, type FailureErrorClass, type FailureEventRole } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
@@ -9,10 +9,11 @@ import { InfoTip } from '../components/InfoTip';
 import { SegGroup } from '../components/SegGroup';
 import { ScrollTable, stickyBodyCell } from '../components/ScrollTable';
 import { Drawer } from '../components/Drawer';
-import { Switch } from '../components/Switch';
+import { RefreshControl } from '../components/RefreshControl';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * Model-call failure observability — the "which (model × credential) pair
  * failed, and why" plane. Two sections over the same failure_events ledger
@@ -450,38 +451,23 @@ export const FailuresPage: React.FC = () => {
       <div style={{ flexShrink: 0 }}>
         <div className="card-header" style={{ flexWrap: 'wrap', gap: '8px', marginBottom: 0 }}>
           <div className="card-title">
-            <AlertOctagon size={18} color="var(--accent-amber)" />
+            <AlertOctagon size={ICON_SIZE['lg']} color="var(--accent-amber)" />
             <span>{t('nav.failures')}</span>
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button className="btn btn-sm btn-danger" onClick={handleClear} disabled={events.length === 0}>
-              <Eraser size={12} />
+              <Eraser size={ICON_SIZE['xs']} />
               <span>{t('failuresPage.clear')}</span>
             </button>
-            <label
-              title={t('failuresPage.autoHint')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                // Match the 30px height of the neighbouring `.btn-sm` controls so
-                // the switch sits on their line and keeps a 30px hit area.
-                minHeight: 30,
-                padding: '0 6px',
-                fontSize: 'var(--text-xs)',
-                color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
-                cursor: 'pointer',
-                userSelect: 'none',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <Switch size="sm" checked={autoRefresh} onChange={setAutoRefresh} />
-              <span>{t('failuresPage.autoRefresh')}</span>
-            </label>
-            <button className="btn btn-sm" onClick={() => { void loadData(); }} disabled={loading}>
-              <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-              <span>{t('failuresPage.refresh')}</span>
-            </button>
+            <RefreshControl
+              autoRefresh={autoRefresh}
+              onAutoRefreshChange={setAutoRefresh}
+              autoLabel={t('failuresPage.autoRefresh')}
+              autoHint={t('failuresPage.autoHint')}
+              refreshLabel={t('failuresPage.refresh')}
+              onRefresh={() => { void loadData(); }}
+              loading={loading}
+            />
           </div>
         </div>
       </div>
@@ -513,7 +499,7 @@ export const FailuresPage: React.FC = () => {
             className="failure-tab"
             onClick={() => setActiveTab(tab)}
           >
-            {tab === 'overview' ? <LayoutGrid size={14} aria-hidden="true" /> : <ListFilter size={14} aria-hidden="true" />}
+            {tab === 'overview' ? <LayoutGrid size={ICON_SIZE['sm']} aria-hidden="true" /> : <ListFilter size={ICON_SIZE['sm']} aria-hidden="true" />}
             <span>{t(tab === 'overview' ? 'failuresPage.overviewTab' : 'failuresPage.eventsTitle')}</span>
           </button>
         ))}
@@ -543,7 +529,7 @@ export const FailuresPage: React.FC = () => {
             style={{ fontSize: 'var(--text-sm)', padding: '5px 10px', width: '160px' }}
           />
           <div style={{ position: 'relative', flex: 1, minWidth: '180px', maxWidth: '320px' }}>
-            <Search size={13} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
+            <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
               className="input"
               style={{ width: '100%', fontSize: 'var(--text-sm)', padding: '5px 10px 5px 26px' }}
@@ -584,7 +570,7 @@ export const FailuresPage: React.FC = () => {
           <div className="card-header"><div className="card-title">{t('failuresPage.byPairTitle')}</div></div>
           {pairAggs.length === 0 ? (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '18px' }}>
-              <Inbox size={20} />
+              <Inbox size={ICON_SIZE['xl']} />
               <span>{events.length === 0 ? t('failuresPage.eventsEmpty') : t('failuresPage.filterEmpty')}</span>
             </div>
           ) : (
@@ -608,25 +594,25 @@ export const FailuresPage: React.FC = () => {
                   >
                     <span className="failure-pair-head">
                       <span className="failure-pair-model" title={agg.model}>{agg.model}</span>
-                      <ArrowRight size={14} aria-hidden="true" className="failure-pair-arrow" />
+                      <ArrowRight size={ICON_SIZE['sm']} aria-hidden="true" className="failure-pair-arrow" />
                     </span>
                     <span className="failure-pair-meta">
                       <span
                         className={`failure-pair-cred${agg.keyHashPrefix ? '' : ' is-unattributed'}`}
                         title={agg.keyHashPrefix ? `#${agg.keyHashPrefix}` : t('failuresPage.credentialUnattributed')}
                       >
-                        <KeyRound size={11} aria-hidden="true" />
+                        <KeyRound size={ICON_SIZE['xs']} aria-hidden="true" />
                         <span>{agg.keyHashPrefix ? credentialCell(agg) : t('failuresPage.credentialUnattributed')}</span>
                       </span>{' '}
                       <span className="failure-pair-last" title={fmtFullTime(agg.lastTs)}>
-                        <Clock size={11} aria-hidden="true" />
+                        <Clock size={ICON_SIZE['xs']} aria-hidden="true" />
                         <span>{t('failuresPage.cardLastSeen', { time: fmtTime(agg.lastTs) })}</span>
                       </span>
                     </span>
                     <span className="failure-pair-metric">
                       <span className="failure-pair-total" title={t('failuresPage.cardTotal', { n: agg.total })}>
                         <span className="failure-pair-icon">
-                          <AlertCircle size={13} aria-hidden="true" />
+                          <AlertCircle size={ICON_SIZE['sm']} aria-hidden="true" />
                         </span>
                         <span className="failure-pair-total-text">{t('failuresPage.cardTotal', { n: agg.total })}</span>
                       </span>
@@ -681,7 +667,7 @@ export const FailuresPage: React.FC = () => {
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {eventPair.model} · {eventPair.keyHashPrefix ? credentialCell(eventPair) : t('failuresPage.credentialUnattributed')}
               </span>
-              <X size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
+              <X size={ICON_SIZE['xs']} aria-hidden="true" style={{ flexShrink: 0 }} />
             </button>
           </div>
         )}
@@ -707,7 +693,7 @@ export const FailuresPage: React.FC = () => {
           headCellStyle={{ padding: '6px 10px' }}
           empty={
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '24px' }}>
-              <Inbox size={28} />
+              <Inbox size={ICON_SIZE['3xl']} />
               <span>{events.length === 0 ? t('failuresPage.eventsEmpty') : t('failuresPage.filterEmpty')}</span>
             </div>
           }
@@ -764,20 +750,20 @@ export const FailuresPage: React.FC = () => {
               <td style={{ ...stickyBodyCell, ...TD, padding: '6px 8px' }}>
                 <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
                   <button
-                    className="btn btn-sm"
+                    className="btn btn-xs btn-icon"
                     title={t('failuresPage.detailOpen')}
-                    style={{ padding: '2px 6px', color: 'var(--text-dim)' }}
+                    style={{ color: 'var(--text-dim)' }}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       setDetailId(e.id);
                     }}
                   >
-                    <Eye size={12} />
+                    <Eye size={ICON_SIZE['xs']} />
                   </button>
                   <button
-                    className="btn btn-sm"
+                    className="btn btn-xs btn-icon"
                     title={t('failuresPage.copyMessage')}
-                    style={{ padding: '2px 6px', color: 'var(--text-dim)' }}
+                    style={{ color: 'var(--text-dim)' }}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       void copyToClipboard(e.message).then((ok) =>
@@ -785,18 +771,18 @@ export const FailuresPage: React.FC = () => {
                       );
                     }}
                   >
-                    <Copy size={12} />
+                    <Copy size={ICON_SIZE['xs']} />
                   </button>
                   <button
-                    className="btn btn-sm"
+                    className="btn btn-xs btn-icon"
                     onClick={(ev) => {
                       ev.stopPropagation();
                       handleRemove(e.id);
                     }}
                     title={t('failuresPage.removeRow')}
-                    style={{ padding: '2px 6px', color: 'var(--text-dim)' }}
+                    style={{ color: 'var(--text-dim)' }}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE['xs']} />
                   </button>
                 </span>
               </td>
@@ -837,7 +823,7 @@ export const FailuresPage: React.FC = () => {
           footer={
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button className="btn btn-sm" onClick={() => void copyDetailJson()}>
-                <Copy size={12} />
+                <Copy size={ICON_SIZE['xs']} />
                 <span>{t('failuresPage.detailCopyJson')}</span>
               </button>
               <button
@@ -850,7 +836,7 @@ export const FailuresPage: React.FC = () => {
                 title={t('failuresPage.removeRow')}
                 style={{ color: 'var(--text-dim)' }}
               >
-                <Trash2 size={12} />
+                <Trash2 size={ICON_SIZE['xs']} />
                 <span>{t('failuresPage.detailDelete')}</span>
               </button>
             </div>

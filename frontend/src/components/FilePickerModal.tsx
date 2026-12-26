@@ -17,6 +17,7 @@ import {
 import { useI18n } from '../i18n/I18nContext';
 import { modelFileRoleLabelKey, modelFileRoleMatches } from '../lib/model-file-roles';
 import { Dialog } from './Dialog';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const RECENTS_KEY = 'ocr.fsPicker.recents';
 const RECENTS_MAX = 6;
@@ -354,7 +355,7 @@ export const FilePickerModal: React.FC<{
           background: active ? 'color-mix(in srgb, var(--accent) 18%, transparent)' : 'transparent',
           color: active ? 'var(--text-main)' : 'var(--text-dim)',
           fontSize: 'var(--text-xs)',
-          fontWeight: active ? 600 : 400,
+          fontWeight: active ? 'var(--font-semibold)' : 'var(--font-regular)',
           textAlign: 'left',
           cursor: 'pointer',
         }}
@@ -365,7 +366,7 @@ export const FilePickerModal: React.FC<{
           if (!active) e.currentTarget.style.background = 'transparent';
         }}
       >
-        <Icon size={13} style={{ flexShrink: 0, color: active ? 'var(--accent)' : 'var(--text-dim)' }} />
+        <Icon size={ICON_SIZE['sm']} style={{ flexShrink: 0, color: active ? 'var(--accent)' : 'var(--text-dim)' }} />
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
       </button>
     );
@@ -392,7 +393,7 @@ export const FilePickerModal: React.FC<{
             disabled={loading || !confirmPath}
             onClick={() => commit(confirmPath)}
           >
-            <FolderOpen size={13} />
+            <FolderOpen size={ICON_SIZE['sm']} />
             <span>{primaryLabel}</span>
           </button>
         </>
@@ -425,14 +426,14 @@ export const FilePickerModal: React.FC<{
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-dim)', padding: '0 8px 4px' }}>
+            <div style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-medium)', letterSpacing: 'var(--tracking-wide)', textTransform: 'uppercase', color: 'var(--text-dim)', padding: '0 8px 4px' }}>
               {t('localModels.pickerFavorites')}
             </div>
             {favorites.map(sidebarBtn)}
           </div>
           {placeItems.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-dim)', padding: '0 8px 4px' }}>
+              <div style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-medium)', letterSpacing: 'var(--tracking-wide)', textTransform: 'uppercase', color: 'var(--text-dim)', padding: '0 8px 4px' }}>
                 {t('localModels.pickerPlaces')}
               </div>
               {placeItems.map(sidebarBtn)}
@@ -440,7 +441,7 @@ export const FilePickerModal: React.FC<{
           )}
           {recentItems.length > 0 && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-dim)', padding: '0 8px 4px' }}>
+              <div style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-medium)', letterSpacing: 'var(--tracking-wide)', textTransform: 'uppercase', color: 'var(--text-dim)', padding: '0 8px 4px' }}>
                 {t('localModels.pickerRecents')}
               </div>
               {recentItems.map(sidebarBtn)}
@@ -514,11 +515,11 @@ export const FilePickerModal: React.FC<{
                     const shown = parts.length <= 4 ? parts : ['…', ...parts.slice(-3)];
                     return shown.map((part, i) => (
                       <React.Fragment key={`${part}-${i}`}>
-                        {i > 0 && <ChevronRight size={11} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
+                        {i > 0 && <ChevronRight size={ICON_SIZE['xs']} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />}
                         <span style={{
                           fontSize: 'var(--text-xs)',
                           color: i === shown.length - 1 ? 'var(--text-main)' : 'var(--text-dim)',
-                          fontWeight: i === shown.length - 1 ? 600 : 400,
+                          fontWeight: i === shown.length - 1 ? 'var(--font-semibold)' : 'var(--font-regular)',
                           maxWidth: 120,
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -653,7 +654,7 @@ export const FilePickerModal: React.FC<{
                         }}
                       >
                         <Icon
-                          size={14}
+                          size={ICON_SIZE['sm']}
                           style={{
                             flexShrink: 0,
                             color: entry.type === 'dir' ? 'var(--accent)' : (active ? 'var(--accent)' : 'var(--text-dim)'),
@@ -667,7 +668,7 @@ export const FilePickerModal: React.FC<{
                             style={{
                               flexShrink: 0,
                               fontSize: 'var(--text-2xs)',
-                              lineHeight: 1.4,
+                              lineHeight: 'var(--leading-tight)',
                               padding: '1px 5px',
                               borderRadius: 999,
                               border: '1px solid var(--divider)',
@@ -680,7 +681,7 @@ export const FilePickerModal: React.FC<{
                           </span>
                         )}
                         {entry.type === 'dir' && (
-                          <ChevronRight size={12} style={{ flexShrink: 0, color: 'var(--text-dim)', opacity: active ? 1 : 0.5 }} />
+                          <ChevronRight size={ICON_SIZE['xs']} style={{ flexShrink: 0, color: 'var(--text-dim)', opacity: active ? 1 : 0.5 }} />
                         )}
                       </button>
                     );

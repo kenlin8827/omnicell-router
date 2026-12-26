@@ -90,6 +90,7 @@ import {
   type WireUsage,
 } from '../lib/playground-protocols';
 import { PLAYGROUND_TOOLS, resetSandbox, runPlaygroundTool } from '../lib/playground-tools';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** The observation header names — one place, so header and summary parsing
  *  read the SAME vocabulary (the summary frame reuses the header keys). */
@@ -840,7 +841,7 @@ const JsonBlock: React.FC<{
         title={t('chat.jsonExpand')}
         aria-label={t('chat.jsonExpand')}
       >
-        <Maximize2 size={12} />
+        <Maximize2 size={ICON_SIZE['xs']} />
       </button>
     </div>
   );
@@ -859,7 +860,7 @@ const JsonBlock: React.FC<{
         >
           <summary style={{ cursor: 'pointer', listStyle: 'none', display: 'flex', alignItems: 'center' }}>
             <ChevronRight
-              size={12}
+              size={ICON_SIZE['xs']}
               style={{ flexShrink: 0, marginRight: 2, transition: 'transform 0.15s', transform: expanded ? 'rotate(90deg)' : 'none' }}
             />
             {head}
@@ -891,7 +892,7 @@ const JsonBlock: React.FC<{
                 title={t('chat.jsonCopy')}
                 aria-label={t('chat.jsonCopy')}
               >
-                {copied ? <Check size={13} /> : <Copy size={13} />}
+                {copied ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
               </button>
               <button
                 type="button"
@@ -900,7 +901,7 @@ const JsonBlock: React.FC<{
                 title={t('chat.jsonExpand')}
                 aria-label={t('chat.jsonExpand')}
               >
-                {full ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                {full ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
               </button>
             </>
           }
@@ -1056,7 +1057,7 @@ const ToolCallCard: React.FC<{
         style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', minWidth: 0 }}
       >
         <ChevronRight
-          size={11}
+          size={ICON_SIZE['xs']}
           style={{
             flexShrink: 0,
             color: 'var(--text-dim)',
@@ -1064,7 +1065,7 @@ const ToolCallCard: React.FC<{
             transform: open ? 'rotate(90deg)' : 'none',
           }}
         />
-        <Wrench size={11} color="var(--accent)" style={{ flexShrink: 0 }} />
+        <Wrench size={ICON_SIZE['xs']} color="var(--accent)" style={{ flexShrink: 0 }} />
         <span style={{ color: 'var(--accent)', flexShrink: 0 }}>{call.name || '—'}</span>
         <span
           style={{
@@ -1157,7 +1158,7 @@ const ToolCallList: React.FC<{
           onClick={() => setBulk((b) => ({ seq: (b?.seq ?? 0) + 1, open: !(b?.open ?? false) }))}
         >
           <ChevronRight
-            size={11}
+            size={ICON_SIZE['xs']}
             style={{ transform: bulk?.open ? 'rotate(-90deg)' : 'none', transition: 'transform 0.15s' }}
           />
           <span>{bulk?.open ? t('chat.toolsCollapseAll') : t('chat.toolsExpandAll')}</span>
@@ -1300,9 +1301,9 @@ const TurnBubble: React.FC<{
   // reach is the longest. On a user turn revert means "un-send": the prompt
   // returns to the composer, so its label says so.
   const actions: TurnAction[] = [];
-  if (onRegenerate) actions.push({ key: 'regen', icon: <RotateCcw size={11} />, title: t('chat.regenerate'), onClick: onRegenerate });
-  if (onFork) actions.push({ key: 'fork', icon: <GitBranch size={11} />, title: t('chat.forkFrom'), onClick: onFork });
-  if (onRevert) actions.push({ key: 'revert', icon: <Undo2 size={11} />, title: t(isUser ? 'chat.revertPrompt' : 'chat.revertTo'), onClick: onRevert });
+  if (onRegenerate) actions.push({ key: 'regen', icon: <RotateCcw size={ICON_SIZE['xs']} />, title: t('chat.regenerate'), onClick: onRegenerate });
+  if (onFork) actions.push({ key: 'fork', icon: <GitBranch size={ICON_SIZE['xs']} />, title: t('chat.forkFrom'), onClick: onFork });
+  if (onRevert) actions.push({ key: 'revert', icon: <Undo2 size={ICON_SIZE['xs']} />, title: t(isUser ? 'chat.revertPrompt' : 'chat.revertTo'), onClick: onRevert });
   // Recovery controls for a turn whose tool calls never ran (round cap hit or
   // auto-run off). Kept visible rather than hover-revealed — this is the one
   // thing standing between the operator and the next message.
@@ -1315,13 +1316,13 @@ const TurnBubble: React.FC<{
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 8 }}>
         {onRunPendingTools && (
           <button type="button" className="btn btn-primary btn-sm" onClick={onRunPendingTools}>
-            <Play size={11} />
+            <Play size={ICON_SIZE['xs']} />
             <span>{t('chat.toolRunPending')}</span>
           </button>
         )}
         {onClearPendingTools && (
           <button type="button" className="btn btn-sm" onClick={onClearPendingTools}>
-            <Eraser size={11} />
+            <Eraser size={ICON_SIZE['xs']} />
             <span>{t('chat.toolClearPending')}</span>
           </button>
         )}
@@ -1334,9 +1335,9 @@ const TurnBubble: React.FC<{
       onMouseLeave={() => setRowHover(false)}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 20, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-        {isUser ? <User size={12} /> : <Bot size={12} />}
+        {isUser ? <User size={ICON_SIZE['xs']} /> : <Bot size={ICON_SIZE['xs']} />}
         <span>{isUser ? t('chat.you') : t('chat.assistant')}</span>
-        {turn.pending && <Loader2 size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />}
+        {turn.pending && <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />}
         {/* Hover actions live on the role line, NOT in the bubble corner: an
             absolutely-positioned top:4 button covered the first line of a
             short one-line prompt, because the bubble hugs its own text. */}
@@ -1350,32 +1351,24 @@ const TurnBubble: React.FC<{
             <button
               key={action.key}
               type="button"
-              className="btn btn-sm"
+              className="btn btn-xs btn-icon"
               onClick={action.onClick}
               title={action.title}
               aria-label={action.title}
-              style={{
-                width: 20, height: 20, minHeight: 0, padding: 0,
-                display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                borderRadius: 5,
-              }}
+              style={{ width: 20, height: 20, minWidth: 20 }}
             >
               {action.icon}
             </button>
           ))}
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-xs btn-icon"
             onClick={() => setMessageOpen(true)}
             title={t('chat.expandMessage')}
             aria-label={t('chat.expandMessage')}
-            style={{
-              width: 20, height: 20, minHeight: 0, padding: 0,
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              borderRadius: 5,
-            }}
+            style={{ width: 20, height: 20, minWidth: 20 }}
           >
-            <Maximize2 size={11} />
+            <Maximize2 size={ICON_SIZE['xs']} />
           </button>
         </span>
       </div>
@@ -1557,7 +1550,7 @@ const TurnBubble: React.FC<{
               aria-label={t('chat.copyMessageText')}
               disabled={!turn.content}
             >
-              {copied ? <Check size={13} /> : <Copy size={13} />}
+              {copied ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
             </button>
           }
         >
@@ -1675,7 +1668,7 @@ const QuestionBuilder: React.FC<{
               disabled={drafts.length <= 1}
               title={t('decision.removeQuestion')}
             >
-              <Trash2 size={12} />
+              <Trash2 size={ICON_SIZE['xs']} />
             </button>
           </div>
 
@@ -1716,7 +1709,7 @@ const QuestionBuilder: React.FC<{
                     disabled={q.choices.length <= 1}
                     aria-label={t('decision.removeQuestion')}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE['xs']} />
                   </button>
                 </div>
               ))}
@@ -1725,7 +1718,7 @@ const QuestionBuilder: React.FC<{
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() => patch(i, { choices: [...q.choices, { key: '', desc: '' }] })}
               >
-                <Plus size={12} />
+                <Plus size={ICON_SIZE['xs']} />
                 <span>{t('decision.addOption')}</span>
               </button>
             </div>
@@ -1752,7 +1745,7 @@ const QuestionBuilder: React.FC<{
                     disabled={q.levels.length <= 2}
                     aria-label={t('decision.removeQuestion')}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE['xs']} />
                   </button>
                 </div>
               ))}
@@ -1761,14 +1754,14 @@ const QuestionBuilder: React.FC<{
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() => patch(i, { levels: [...q.levels, ''] })}
               >
-                <Plus size={12} />
+                <Plus size={ICON_SIZE['xs']} />
                 <span>{t('decision.addLevel')}</span>
               </button>
             </div>
           )}
 
           {q.type === 'noul' && (
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>{t('decision.noulHint')}</div>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{t('decision.noulHint')}</div>
           )}
         </div>
       ))}
@@ -1778,7 +1771,7 @@ const QuestionBuilder: React.FC<{
         style={{ alignSelf: 'flex-start' }}
         onClick={() => onChange([...drafts, newQuestionDraft(drafts.length + 1)])}
       >
-        <Plus size={12} />
+        <Plus size={ICON_SIZE['xs']} />
         <span>{t('decision.addQuestion')}</span>
       </button>
     </div>
@@ -3695,12 +3688,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
       <span>{t('chat.compactDone', { before: compaction.before, after: compaction.items.length })}</span>
       <button
         type="button"
-        className="btn btn-ghost"
+        className="btn btn-ghost btn-xs"
         onClick={() => setCompaction(undefined)}
         title={t('chat.compactRestore')}
-        style={{ minHeight: 0, height: 22, padding: '0 6px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
       >
-        <Undo2 size={11} />
+        <Undo2 size={ICON_SIZE['xs']} />
         <span>{t('chat.compactRestore')}</span>
       </button>
       <div style={{ flex: 1, borderTop: '1px dashed var(--divider)' }} />
@@ -3746,12 +3738,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
           <div style={{ flex: 1 }} />
           <button
             type="button"
-            className="btn btn-sm btn-danger"
+            className="btn btn-danger btn-xs"
             disabled={validSelectedChatIds.length === 0}
-            style={{ minHeight: 24, height: 24, padding: '0 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
             onClick={() => deleteChatConversations(new Set(validSelectedChatIds))}
           >
-            <Trash2 size={11} />
+            <Trash2 size={ICON_SIZE['xs']} />
             <span>
               {t('chat.historyDelete')}
               {validSelectedChatIds.length > 0 ? ` (${validSelectedChatIds.length})` : ''}
@@ -3805,8 +3796,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
               onClick={(e) => { e.stopPropagation(); void retitleConversation(c); }}
             >
               {titleBusyId === c.id
-                ? <Loader2 size={11} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
-                : <Sparkles size={11} />}
+                ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                : <Sparkles size={ICON_SIZE['xs']} />}
             </button>
             <button
               className="btn btn-sm"
@@ -3818,7 +3809,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 setRenameDraft({ id: c.id, title: c.title || chatTitle(c.turns, t('chat.imageAlt')) });
               }}
             >
-              <Pencil size={11} />
+              <Pencil size={ICON_SIZE['xs']} />
             </button>
             <button
               className="btn btn-sm"
@@ -3827,7 +3818,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
               aria-label={t('chat.historyDelete')}
               onClick={(e) => { e.stopPropagation(); deleteChatConversation(c.id); }}
             >
-              <Trash2 size={11} />
+              <Trash2 size={ICON_SIZE['xs']} />
             </button>
           </div>
         );
@@ -3898,13 +3889,13 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
             so it lives on the page chrome, not inside either card. */}
         <div style={{ flex: 1 }} />
         <button
-          className="btn btn-sm"
+          className="btn btn-xs"
           onClick={toggleChatWide}
           title={t(chatWide ? 'chat.narrow' : 'chat.wide')}
           aria-label={t(chatWide ? 'chat.narrow' : 'chat.wide')}
-          style={{ padding: '4px 6px', flexShrink: 0 }}
+          style={{ flexShrink: 0 }}
         >
-          {chatWide ? <Shrink size={14} /> : <Expand size={14} />}
+          {chatWide ? <Shrink size={ICON_SIZE['sm']} /> : <Expand size={ICON_SIZE['sm']} />}
         </button>
       </div>
 
@@ -3944,7 +3935,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         >
           <div className="card-header" style={{ flexShrink: 0 }}>
             <div className="card-title">
-              <MessagesSquare size={18} color="var(--accent)" />
+              <MessagesSquare size={ICON_SIZE['lg']} color="var(--accent)" />
               <span>{mode === 'chat' ? t('chat.title') : t('decision.title')}</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -3954,43 +3945,42 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                     only eats transcript height. The chevron is the header's
                     entry point; the collapsed summary row is the second one. */}
                   <button
-                    className="btn btn-sm"
+                    className="btn btn-xs"
                     onClick={toggleSetup}
                     title={t(setupOpen ? 'chat.setupCollapse' : 'chat.setupExpand')}
                     aria-label={t(setupOpen ? 'chat.setupCollapse' : 'chat.setupExpand')}
                     aria-expanded={setupOpen}
-                    style={{ padding: '4px 6px' }}
                   >
-                    {setupOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                    {setupOpen ? <ChevronUp size={ICON_SIZE['sm']} /> : <ChevronDown size={ICON_SIZE['sm']} />}
                   </button>
                   <button className="btn btn-sm" onClick={() => void copyCurl()} title={t('chat.copyCurl')}>
-                    <Copy size={13} />
+                    <Copy size={ICON_SIZE['sm']} />
                     <span>{t('chat.copyCurl')}</span>
                   </button>
                   {/* Replay opens a NEW conversation for the run — the source
                     session's records stay untouched — so it belongs to the mode
                     toolbar, not the conversation-actions row. One run at a time. */}
                   <button className="btn btn-sm" onClick={() => setReplayOpen(true)} title={t('sessionReplay.title')} disabled={replayRun !== null || busy || compactBusy}>
-                    <RotateCcw size={13} />
+                    <RotateCcw size={ICON_SIZE['sm']} />
                     <span>{t('sessionReplay.button')}</span>
                   </button>
                   <button className="btn btn-sm" onClick={() => void clearAll()} disabled={busy || compactBusy || replayRun !== null || turns.length === 0}>
-                    <Eraser size={13} />
+                    <Eraser size={ICON_SIZE['sm']} />
                     <span>{t('chat.clear')}</span>
                   </button>
                 </>
               ) : (
                 <>
                   <button className="btn btn-sm" onClick={() => void copyDecisionCurl()} title={t('chat.copyCurl')}>
-                    <Copy size={13} />
+                    <Copy size={ICON_SIZE['sm']} />
                     <span>{t('chat.copyCurl')}</span>
                   </button>
                   <button className="btn btn-sm" onClick={newDecisionConversation}>
-                    <Plus size={13} />
+                    <Plus size={ICON_SIZE['sm']} />
                     <span>{t('decision.historyNew')}</span>
                   </button>
                   <button className="btn btn-sm" onClick={() => setDecisionHistoryOpen(v => !v)}>
-                    <Clock size={13} />
+                    <Clock size={ICON_SIZE['sm']} />
                     <span>{t('decision.historyTitle')}</span>
                   </button>
                 </>
@@ -4046,7 +4036,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 <span>
                   {t('chat.modelLabel')}: <span style={{ fontFamily: FONT_MONO }}>{model.trim() || 'auto'}</span>
                 </span>
-                <ChevronDown size={13} style={{ marginLeft: 'auto' }} />
+                <ChevronDown size={ICON_SIZE['sm']} style={{ marginLeft: 'auto' }} />
               </button>
             ))}
 
@@ -4094,12 +4084,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                     <div style={{ flex: 1 }} />
                     <button
                       type="button"
-                      className="btn btn-sm btn-danger"
+                      className="btn btn-danger btn-xs"
                       disabled={validSelectedDecisionIds.length === 0}
-                      style={{ minHeight: 24, height: 24, padding: '0 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
                       onClick={() => deleteDecisionConversations(new Set(validSelectedDecisionIds))}
                     >
-                      <Trash2 size={11} />
+                      <Trash2 size={ICON_SIZE['xs']} />
                       <span>
                         {t('decision.historyDelete')}
                         {validSelectedDecisionIds.length > 0 ? ` (${validSelectedDecisionIds.length})` : ''}
@@ -4140,7 +4129,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                         aria-label={t('decision.historyDelete')}
                         onClick={(e) => { e.stopPropagation(); deleteDecisionConversation(c.id); }}
                       >
-                        <Trash2 size={11} />
+                        <Trash2 size={ICON_SIZE['xs']} />
                       </button>
                     </div>
                   );
@@ -4230,7 +4219,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                           alignItems: 'center',
                         }}
                       >
-                        {keyVisible ? <EyeOff size={13} /> : <Eye size={13} />}
+                        {keyVisible ? <EyeOff size={ICON_SIZE['sm']} /> : <Eye size={ICON_SIZE['sm']} />}
                       </button>
                     </>
                   )}
@@ -4302,7 +4291,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       aria-expanded={settingsOpen}
                       title={t('chat.settingsTip')}
                     >
-                      <SlidersHorizontal size={13} />
+                      <SlidersHorizontal size={ICON_SIZE['sm']} />
                       <span>{t('chat.settingsLabel')}</span>
                       {toolDefs.length > 0 && <span className="badge">{toolDefs.length}</span>}
                     </button>
@@ -4395,7 +4384,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                         }}
                         title={t('chat.promptPresetManage')}
                       >
-                        <Save size={13} />
+                        <Save size={ICON_SIZE['sm']} />
                         <span>{t('chat.promptPresetManage')}</span>
                       </button>
                     </div>
@@ -4405,7 +4394,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       onChange={(e) => setSystemPrompt(e.target.value)}
                       placeholder={t('chat.systemPlaceholder')}
                       rows={3}
-                      style={{ fontSize: 'var(--text-sm)', resize: 'vertical', lineHeight: 'var(--leading-snug)' }}
+                      style={{ fontSize: 'var(--text-sm)', resize: 'vertical', lineHeight: 'var(--leading-snug)'}}
                     />
                   </div>
                 </div>
@@ -4580,9 +4569,9 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
             >
               {/* `stretch`, not `center` or `flex-start`: the columns each hold
                 a label row + a control, and the controls have different
-                intrinsic heights (`.input` 37px vs a squat sm SegGroup).
-                `flex-start` left the SegGroup's bottom edge ~9px above the
-                Combobox's; `center` would trade that for ~5px of label-row
+                intrinsic heights (`.input` 37px vs a 30px sm SegGroup).
+                `flex-start` left the SegGroup's bottom edge ~7px above the
+                Combobox's; `center` would trade that for ~3.5px of label-row
                 drift. Stretch hands the line's tallest box to every column,
                 so the SegGroup matches the Combobox edge to edge and the two
                 label rows stay on one line (the band pattern IngressLogPage
@@ -4667,7 +4656,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   onChange={(e) => setStateInput(e.target.value)}
                   placeholder={t('decision.statePlaceholder')}
                   rows={3}
-                  style={{ fontSize: 'var(--text-sm)', resize: 'vertical', lineHeight: 'var(--leading-snug)' }}
+                  style={{ fontSize: 'var(--text-sm)', resize: 'vertical', lineHeight: 'var(--leading-snug)'}}
                 />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -4760,7 +4749,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   // waiting the action becomes a stop, so a hung upstream is
                   // never a locked form.
                   <button className="btn btn-danger" onClick={() => decisionAbortRef.current?.abort()}>
-                    <Square size={13} />
+                    <Square size={ICON_SIZE['sm']} />
                     <span>{t('chat.stop')}</span>
                   </button>
                 ) : (
@@ -4769,7 +4758,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                     onClick={() => void sendDecision()}
                     disabled={!activeKey}
                   >
-                    <Send size={13} />
+                    <Send size={ICON_SIZE['sm']} />
                     <span>{t('decision.send')}</span>
                   </button>
                 )}
@@ -4856,7 +4845,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
               card's own padding, like every other intra-card divider. */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0, paddingBottom: 10, borderBottom: '1px solid var(--divider)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', minWidth: 0 }}>
-                <MessagesSquare size={16} color="var(--accent)" />
+                <MessagesSquare size={ICON_SIZE['md']} color="var(--accent)" />
                 {/* The chat card's own header names the CONVERSATION — the
                   summary title, else the first prompt, else the section label.
                   In expanded mode this row is the only chrome on screen. */}
@@ -4867,22 +4856,22 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
               <div style={{ flex: 1 }} />
               {replayRun !== null && (
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                  <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                  <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
                   <span style={{ fontFamily: FONT_MONO }}>
                     {t('sessionReplay.progress', { done: replayRun.done, total: replayRun.total })}
                   </span>
                   <button className="btn btn-sm" onClick={() => replayAbortRef.current?.abort()}>
-                    <Square size={12} />
+                    <Square size={ICON_SIZE['xs']} />
                     <span>{t('chat.stop')}</span>
                   </button>
                 </div>
               )}
               <button className="btn btn-sm" onClick={newChatConversation} disabled={replayRun !== null}>
-                <Plus size={13} />
+                <Plus size={ICON_SIZE['sm']} />
                 <span>{t('chat.historyNew')}</span>
               </button>
               <button className="btn btn-sm" onClick={() => setChatHistoryOpen(v => !v)} disabled={replayRun !== null}>
-                <Clock size={13} />
+                <Clock size={ICON_SIZE['sm']} />
                 <span>{t('chat.historyTitle')}</span>
               </button>
               {/* Compaction rewrites what THIS conversation sends from now on
@@ -4899,8 +4888,8 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   title={t('chat.compactTip')}
                 >
                   {compactBusy
-                    ? <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
-                    : <Archive size={13} />}
+                    ? <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                    : <Archive size={ICON_SIZE['sm']} />}
                   <span>{compactBusy ? t('chat.compactBusy') : t('chat.compact')}</span>
                 </button>
               )}
@@ -4909,23 +4898,21 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 chrome button already serves it; no duplicate. */}
               {chatExpanded && (
                 <button
-                  className="btn btn-sm"
+                  className="btn btn-xs"
                   onClick={toggleChatWide}
                   title={t(chatWide ? 'chat.narrow' : 'chat.wide')}
                   aria-label={t(chatWide ? 'chat.narrow' : 'chat.wide')}
-                  style={{ padding: '4px 6px' }}
                 >
-                  {chatWide ? <Shrink size={14} /> : <Expand size={14} />}
+                  {chatWide ? <Shrink size={ICON_SIZE['sm']} /> : <Expand size={ICON_SIZE['sm']} />}
                 </button>
               )}
               <button
-                className="btn btn-sm"
+                className="btn btn-xs"
                 onClick={() => setChatExpanded(v => !v)}
                 title={t(chatExpanded ? 'chat.collapse' : 'chat.expand')}
                 aria-label={t(chatExpanded ? 'chat.collapse' : 'chat.expand')}
-                style={{ padding: '4px 6px' }}
               >
-                {chatExpanded ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+                {chatExpanded ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
               </button>
             </div>
             {/* History opens a MODAL, not an inline dropdown: the list can grow to
@@ -5024,20 +5011,19 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                 the caret. */}
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                 <button
-                  className="btn btn-ghost"
+                  className="btn btn-ghost btn-icon"
                   title={t('chat.attachImage')}
                   onClick={() => imageInputRef.current?.click()}
-                  style={{ width: 30, height: 30, minHeight: 0, padding: 0 }}
                 >
-                  <ImagePlus size={14} />
+                  <ImagePlus size={ICON_SIZE['sm']} />
                 </button>
                 <button
-                  className="btn btn-ghost"
+                  className="btn btn-ghost btn-icon"
                   title={t('chat.imageUrlToggle')}
                   onClick={() => setImageUrlOpen(v => !v)}
-                  style={{ width: 30, height: 30, minHeight: 0, padding: 0, color: imageUrlOpen ? 'var(--accent)' : undefined }}
+                  style={{ color: imageUrlOpen ? 'var(--accent)' : undefined }}
                 >
-                  <Link2 size={14} />
+                  <Link2 size={ICON_SIZE['sm']} />
                 </button>
                 <input
                   ref={imageInputRef}
@@ -5064,7 +5050,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       onClick={() => setPendingImages(prev => prev.filter((_, j) => j !== i))}
                       style={{ position: 'absolute', top: -6, right: -6, width: 18, height: 18, minHeight: 0, padding: 0, borderRadius: 9, background: 'var(--surface)', border: '1px solid var(--card-border)' }}
                     >
-                      <X size={10} />
+                      <X size={ICON_SIZE['2xs']} />
                     </button>
                   </div>
                 ))}
@@ -5114,16 +5100,16 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   }}
                   placeholder={t('chat.composerPlaceholder')}
                   rows={3}
-                  style={{ flex: 1, fontSize: 'var(--text-md)', resize: 'vertical', lineHeight: 'var(--leading-normal)' }}
+                  style={{ flex: 1, fontSize: 'var(--text-md)', resize: 'vertical', lineHeight: 'var(--leading-normal)'}}
                 />
                 {busy ? (
-                  <button className="btn btn-danger" onClick={stop} style={{ height: 36 }}>
-                    <Square size={13} />
+                  <button className="btn btn-danger" onClick={stop}>
+                    <Square size={ICON_SIZE['sm']} />
                     <span>{t('chat.stop')}</span>
                   </button>
                 ) : (
-                  <button className="btn btn-primary" onClick={() => void send()} disabled={sendDisabled} style={{ height: 36 }}>
-                    <Send size={13} />
+                  <button className="btn btn-primary" onClick={() => void send()} disabled={sendDisabled}>
+                    <Send size={ICON_SIZE['sm']} />
                     <span>{t('chat.send')}</span>
                   </button>
                 )}
@@ -5153,7 +5139,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                   autoFocus
                 />
                 <button className="btn btn-primary btn-sm" onClick={savePreset}>
-                  <Save size={13} />
+                  <Save size={ICON_SIZE['sm']} />
                   <span>{t('common.save')}</span>
                 </button>
               </div>
@@ -5179,7 +5165,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                     }}
                   >
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 'var(--text-sm)', fontWeight: 500, color: 'var(--text-main)' }}>
+                      <div style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-medium)', color: 'var(--text-main)' }}>
                         {p.name}
                       </div>
                       <div
@@ -5205,7 +5191,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       }}
                       title={t('common.confirm')}
                     >
-                      <Check size={13} />
+                      <Check size={ICON_SIZE['sm']} />
                     </button>
                     <button
                       type="button"
@@ -5214,7 +5200,7 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       title={t('chat.promptPresetDelete')}
                       style={{ ...historyIconBtnStyle, color: 'var(--error)' }}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={ICON_SIZE['sm']} />
                     </button>
                   </div>
                 ))}

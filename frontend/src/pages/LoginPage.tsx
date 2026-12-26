@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Lock, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Full-screen console login view. Rendered by the App-level gate when
@@ -63,9 +64,9 @@ export const LoginPage: React.FC<{ onSuccess: () => void; expired?: boolean }> =
         style={{ width: '360px', maxWidth: '100%', padding: '28px', display: 'flex', flexDirection: 'column', gap: '14px' }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <ShieldCheck size={22} color="var(--accent)" />
+          <ShieldCheck size={ICON_SIZE['2xl']} color="var(--accent)" />
           <div>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-xl)' }}>{t('authLogin.title')}</div>
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-xl)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)' }}>{t('authLogin.title')}</div>
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>{t('authLogin.subtitle')}</div>
           </div>
         </div>
@@ -146,7 +147,7 @@ export const LoginPage: React.FC<{ onSuccess: () => void; expired?: boolean }> =
         )}
 
         <button className="btn btn-primary" type="submit" disabled={submitting || !username.trim() || !password}>
-          <Lock size={14} />
+          <Lock size={ICON_SIZE['sm']} />
           <span>{submitting ? t('authLogin.submitting') : t('authLogin.submit')}</span>
         </button>
       </form>

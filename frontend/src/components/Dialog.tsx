@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Mounted dialogs in mount order: Escape closes only the topmost layer, so a
  *  dialog opened over another dismisses itself without taking the one beneath
@@ -148,19 +149,18 @@ export const Dialog: React.FC<DialogProps> = ({
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)' }}>{title}</h3>
+          <h3 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)' }}>{title}</h3>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
             {headerActions}
             <button
               type="button"
-              className="btn btn-sm"
-              style={{ display: 'flex', alignItems: 'center', height: 24, padding: '0 6px' }}
+              className="btn btn-secondary btn-icon-md"
               onClick={onClose}
               disabled={closeDisabled}
               title={closeLabel}
               aria-label={closeLabel}
             >
-              <X size={13} />
+              <X size={ICON_SIZE['sm']} />
             </button>
           </div>
         </div>

@@ -122,14 +122,46 @@ describe('QuotaPeek — sidebar footer chip', () => {
       pairRow('credited', [windowWith('weekly', 0, null)]),
     ]);
     const chip = screen.getByRole('button', { name: /Quota — cash/ });
-    // Never a bare amount: the visible text says what the number is left of.
-    expect(chip.textContent).toBe('10 USD left');
-    expect(chip.getAttribute('aria-label')).toContain('10 USD left');
+    // The chip is wallet icon + amount + unit (no leading "Balance" word);
+    // the amount sits in its own shrinkable span so a tight footer never cuts
+    // the unit, and the title/aria-label still state the word.
+    expect(chip.textContent).toBe('10 USD');
+    expect(chip.getAttribute('title')).toContain('Balance left: 10 USD');
+    expect(chip.getAttribute('aria-label')).toContain('Balance left: 10 USD');
+  });
+
+  it('localizes the credits unit in zh-CN and keeps the balance word in the title only', () => {
+    localStorage.setItem('ocr_lang', 'zh');
+    renderPeek([pairRow('cash', [windowWith('balance', 100, null, { used: 0, total: 505.05, nameArg: 'credits' })])]);
+    const chip = screen.getByRole('button', { name: /额度/ });
+    expect(chip.textContent).toBe('505.05 积分');
+    expect(chip.getAttribute('title')).toContain('余额：505.05 积分');
+    expect(chip.getAttribute('aria-label')).toContain('余额：505.05 积分');
+  });
+
+  it('passes an unknown upstream unit through verbatim', () => {
+    renderPeek([pairRow('cash', [windowWith('balance', 100, null, { used: 0, total: 42, nameArg: 'GLM' })])]);
+    const chip = screen.getByRole('button', { name: /Quota — cash/ });
+    expect(chip.textContent).toBe('42 GLM');
   });
 
   it('falls back to the panel name without any covered pairs', () => {
     renderPeek([]);
     const chip = screen.getByRole('button', { name: 'Quota' });
     expect(chip.textContent).toBe('Quota');
+  });
+
+  it('reports the tightest usable pool, not an exhausted base pool, when credit pools are mixed', () => {
+    renderPeek([
+      pairRow('workbuddy-cn', [
+        windowWith('planBase', 0, null, { used: 4000, total: 4000 }),
+        windowWith('planBonus', 0, null, { used: 5000, total: 5000 }),
+        windowWith('benefitCredits', 8, null, { used: 5462.95, total: 5968 }),
+      ]),
+    ]);
+    const chip = screen.getByRole('button', { name: /Quota — workbuddy-cn/ });
+    expect(chip.textContent).toBe('8% left');
+    expect(chip.getAttribute('title')).toContain('Platform rewards');
+    expect(chip.getAttribute('title')).toContain('8% left');
   });
 });

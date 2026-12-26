@@ -10,6 +10,7 @@ import { FONT_MONO } from '../lib/fonts';
 import { effortOptionList, EFFORT_LADDER } from '../lib/effort';
 import { smartifyClientId, type MappingRow } from '../lib/plugin-config';
 import type { ClientModelOption } from '../lib/api';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface ModelMappingsEditorProps {
   rows: MappingRow[];
@@ -387,7 +388,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
             onClick={openSmartPicker}
             title={t('clients.mappingSmartTip')}
           >
-            <Wand2 size={12} /> {t('clients.mappingSmartLabel')}
+            <Wand2 size={ICON_SIZE['xs']} /> {t('clients.mappingSmartLabel')}
           </button>
           {presetModels.length > 0 ? (
             <button
@@ -446,7 +447,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
                 color: 'var(--text-dim)',
               }}
             >
-              <Plus size={13} />
+              <Plus size={ICON_SIZE['sm']} />
             </span>
           ) : (
             <Switch
@@ -478,7 +479,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
                 color: 'var(--text-dim)',
               }}
             >
-              <X size={12} />
+              <X size={ICON_SIZE['xs']} />
             </button>
           )}
         </div>
@@ -487,7 +488,7 @@ export const ModelMappingsEditor: React.FC<ModelMappingsEditorProps> = ({
         // Official ids are what the CLIENT reported — presets don't
         // count, so a presets-only catalog (fresh client, reload, or a
         // client yet to read its catalog) still shows this hint.
-        <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+        <span style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
           {t('clients.mappingCatalogEmpty')}
         </span>
       ) : null}

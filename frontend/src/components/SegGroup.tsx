@@ -6,9 +6,11 @@ import React from 'react';
  * `aria-pressed` per button keeps the group keyboard-reachable; labels are
  * always caller-supplied i18n strings.
  *
- * `size`: 'md' (default) is the standalone toolbar size; 'sm' matches `.btn-sm`
- * (4px/9px padding, 11px) for a control that sits INSIDE a labelled form row,
- * where the md block overpowers the 11px field label next to it.
+ * `size`: three control-height tiers, measured on the OUTER frame (button
+ * min-height + the group's 1px top/bottom border): 'sm' (30px, `--text-xs`)
+ * matches `.btn-sm`, 'md' (36px, the default, `--text-sm`) matches `.input` /
+ * Combobox so a switch beside a field reads as its peer, and 'lg' (40px,
+ * `--text-md`) is a page-level primary mode switch.
  *
  * `embedded`: the group is one ZONE of a larger frame — a mode switch
  * sitting on ONE SIDE of the field it governs ('start' before the field,
@@ -19,34 +21,38 @@ import React from 'react';
  * neighbouring control — two visible frames inside one frame read as two
  * controls.
  */
-/** Per-size metrics: 'sm' sits inside a labelled form row, 'md' is the
- *  standalone toolbar default, 'lg' is a page-level primary mode switch.
- *  `minWidth` floors short labels (Rules / Direct, Request / Hex): equal-height padding
- *  alone lets a two-character option collapse into a cramped chip next to its
- *  neighbours, so every segment keeps a comfortable hit target instead. */
+/** Per-size metrics. `minHeight` floors the SEGMENT FILL (the group frame adds
+ *  its 2px border): 28 → a 30px frame matching `.btn-sm`, 34 → a 36px frame
+ *  matching `.input`, 38 → a 40px page-level switch. A pin, not padding alone,
+ *  keeps the height the same across font stacks (padding-only heights drifted
+ *  27→30px, so an md switch read half a step shorter than every field beside
+ *  it). `minWidth` floors short labels (Rules / Direct, Request / Hex):
+ *  equal-height padding alone lets a two-character option collapse into a
+ *  cramped chip next to its neighbours, so every segment keeps a comfortable
+ *  hit target instead. */
 const SIZES = {
-  sm: { pad: '4px 9px', font: 'var(--text-xs)', radius: 6, minWidth: 44 },
-  md: { pad: '5px 12px', font: 'var(--text-sm)', radius: 8, minWidth: 64 },
-  lg: { pad: '7px 16px', font: 'var(--text-md)', radius: 10, minWidth: 80 },
+  sm: { pad: '4px 10px', font: 'var(--text-xs)', radius: 6, minWidth: 44, minHeight: 28 },
+  md: { pad: '6px 13px', font: 'var(--text-sm)', radius: 8, minWidth: 64, minHeight: 34 },
+  lg: { pad: '8px 16px', font: 'var(--text-md)', radius: 10, minWidth: 80, minHeight: 38 },
 } as const;
 
 export const SegGroup: React.FC<{
   value: string;
   onChange: (v: string) => void;
   /** `icon` renders before the label; omit `label` for an icon-only switch (the title becomes the
-   *  accessible name). `disabled` greys the segment out (e.g. a ctx step above the
+   *  accessible name). `count` renders a trailing pill after the label (tabular digits, tinted
+   *  from the segment's own text color) — the quantity affordance for a filtered segment, never a
+   *  second text block. `disabled` greys the segment out (e.g. a ctx step above the
    *  planner's ceiling) — the option stays visible but cannot be picked. */
-  options: { value: string; label?: string; /** Second half of a SPLIT segment (`label` = engine, `labejudge` = build): one
-   *  option still, rendered as left half │ right half with a thin internal
-   *  divider — a compound fact reads as one button, not two. */ labejudge?: string; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
+  options: { value: string; label?: string; count?: React.ReactNode; title?: string; icon?: React.ReactNode; disabled?: boolean }[];
   size?: 'sm' | 'md' | 'lg';
   embedded?: 'start' | 'end' | 'none';
   /** Fixed control height (px or CSS length). Only for a row where the NEIGHBOURS are pinned to the
    *  same number (`HarnessPage`'s header band sets it on its `.btn-sm`s too). To merely share a row
-   *  with `.btn`/`.input`, put `alignItems: 'stretch'` on the row instead and leave this unset: a
-   *  `.btn` derives its height from padding + line-height, so any number pinned here alone is a
-   *  height that drifts on the next type-metric change — a 30px switch beside 35.19px buttons sat
-   *  2.6px short at both edges and read as a control that was not on the same line. */
+   *  with `.btn`/`.input`, put `alignItems: 'stretch'` on the row instead and leave this unset: all
+   *  standard-tier controls sit on the shared 36px height, and stretch absorbs any later change in
+   *  that height — a lone pin used to leave the switch 2.6px short of the padding-derived buttons
+   *  beside it. */
   height?: number | string;
   /** Overrides the size's own minimum width per option button — use it to widen the hit targets
    *  of very short labels (Request / Hex) beyond the `sm`/`md`/`lg` floor. */
@@ -109,6 +115,21 @@ export const SegGroup: React.FC<{
           onClick={() => onChange(o.value)}
           style={{
             padding: height ? `0 ${m.pad.split(' ')[1]}` : m.pad,
+            /* An explicit `height` IS the row's pinned size (HarnessPage,
+               SessionsFilterBar); the tier floor must not override it. */
+            minHeight: height ? undefined : m.minHeight,
+            /* The label's own strut must match the neighbouring buttons/inputs'
+               leading (16px, not the inherited `normal` 1.6 = 20.8px): with a
+               taller strut the text area centers but the glyph ink sits ~2px
+               low inside the segment, which reads as not vertically centered. */
+            lineHeight: 'var(--leading-16)',
+            boxSizing: 'border-box',
+            /* A wrapped segment carries its own 2px border (the container draws
+             * none), and `border-box` would subtract it from the `minHeight`
+             * floor — so the floor is lowered by the border to keep the outer
+             * height on the tier (28 → 30, 34 → 36), the same frame the joined
+             * group draws. */
+            ...(wrap ? { minHeight: height ? undefined : m.minHeight + 2 } : {}),
             fontSize: m.font,
             justifyContent: 'center',
             /* The floor applies to labelled options only: an icon-only switch has no
@@ -134,16 +155,7 @@ export const SegGroup: React.FC<{
         >
           {o.icon}
           {o.label}
-          {o.labejudge != null && (
-            /* The split's internal divider: stretches the segment's full height,
-             *  tinted from the segment's own text color so it stays visible on
-             *  both the active (primary-bg) and inactive fill. */
-            <span
-              aria-hidden
-              style={{ width: 1, alignSelf: 'stretch', background: 'currentColor', opacity: 0.35, margin: '0 3px' }}
-            />
-          )}
-          {o.labejudge}
+          {o.count != null && o.count !== '' && <span className="chip-count">{o.count}</span>}
         </button>
       );
     })}

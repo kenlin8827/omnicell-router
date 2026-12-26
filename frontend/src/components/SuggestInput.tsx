@@ -9,6 +9,7 @@ import {
   positionDropdown,
   type DropdownPosition,
 } from './dropdown';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Suggestion lists are short (a scan captures literals, not a catalogue) — keep the panel compact. */
 const PANEL_MAX_HEIGHT = 240;
@@ -286,7 +287,7 @@ export const SuggestInput: React.FC<SuggestInputProps> = ({
                         {s.badge}
                       </span>
                     )}
-                    {selected && <Check size={12} color="var(--accent)" style={{ flexShrink: 0, alignSelf: 'center' }} />}
+                    {selected && <Check size={ICON_SIZE['xs']} color="var(--accent)" style={{ flexShrink: 0, alignSelf: 'center' }} />}
                   </div>
                 );
               })}

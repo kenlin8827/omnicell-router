@@ -9,6 +9,7 @@ import {
   readStarReminderState,
   writeStarReminderState,
 } from '../lib/starReminder';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Overview-page "star the repository on GitHub" card.
@@ -52,7 +53,7 @@ export const StarReminder: React.FC<{ requestCount: number }> = ({ requestCount 
 
   return (
     <section className="card star-reminder" aria-label={t('starReminder.title')}>
-      <span className="star-reminder-icon" aria-hidden="true"><Star size={17} /></span>
+      <span className="star-reminder-icon" aria-hidden="true"><Star size={ICON_SIZE['md']} /></span>
       <div className="star-reminder-copy">
         <strong>{t('starReminder.title')}</strong>
         <p>{t('starReminder.body')}</p>
@@ -70,11 +71,11 @@ export const StarReminder: React.FC<{ requestCount: number }> = ({ requestCount 
             });
             openExternal(GITHUB_REPO_URL);
           }}>
-          <Github size={14} /><span>{t('starReminder.cta')}</span>
+          <Github size={ICON_SIZE['sm']} /><span>{t('starReminder.cta')}</span>
         </button>
         <button type="button" className="star-reminder-dismiss" onClick={() => setHidden(true)}
           title={t('starReminder.dismiss')} aria-label={t('starReminder.dismiss')}>
-          <X size={15} />
+          <X size={ICON_SIZE['sm']} />
         </button>
       </div>
     </section>

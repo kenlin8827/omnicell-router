@@ -5,6 +5,7 @@ import { useI18n } from '../../i18n/I18nContext';
 import { useToast } from '../ToastProvider';
 import { FONT_MONO } from '../../lib/fonts';
 import { copyToClipboard } from '../../lib/clipboard';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 interface VscodeSecretModalProps {
   apiKey: string;
@@ -37,9 +38,9 @@ export const VscodeSecretModal: React.FC<VscodeSecretModalProps> = ({ apiKey, on
         </button>
       )}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, fontSize: 'var(--text-sm)', lineHeight: 1.55 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-snug)'}}>
         <div>
-          <div style={{ fontWeight: 500, marginBottom: 6 }}>
+          <div style={{ fontWeight: 'var(--font-medium)', marginBottom: 6 }}>
             1. {t('clients.vscodeSecretStep1')}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -61,7 +62,6 @@ export const VscodeSecretModal: React.FC<VscodeSecretModalProps> = ({ apiKey, on
             <button
               type="button"
               className="btn btn-secondary"
-              style={{ whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 6 }}
               onClick={async () => {
                 const ok = await copyToClipboard(apiKey);
                 if (ok) {
@@ -72,13 +72,13 @@ export const VscodeSecretModal: React.FC<VscodeSecretModalProps> = ({ apiKey, on
                 }
               }}
             >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
+              {copied ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
               {copied ? t('clients.vscodeSecretCopied') : t('clients.vscodeSecretCopy')}
             </button>
           </div>
         </div>
         <div>
-          <div style={{ fontWeight: 500, marginBottom: 4 }}>
+          <div style={{ fontWeight: 'var(--font-medium)', marginBottom: 4 }}>
             2. {t('clients.vscodeSecretStep2')}
           </div>
           <code
@@ -96,7 +96,7 @@ export const VscodeSecretModal: React.FC<VscodeSecretModalProps> = ({ apiKey, on
           </code>
         </div>
         <div>
-          <span style={{ fontWeight: 500 }}>3. </span>
+          <span style={{ fontWeight: 'var(--font-medium)'}}>3. </span>
           {t('clients.vscodeSecretStep3')}
         </div>
         <div

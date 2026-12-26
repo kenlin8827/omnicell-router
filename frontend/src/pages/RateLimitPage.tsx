@@ -1,6 +1,6 @@
 import { progressPercent } from '../lib/progress';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Gauge, RefreshCw, ArrowDown, ArrowUp, Search, Inbox, Activity, Eraser, RotateCcw } from 'lucide-react';
+import { Gauge, ArrowDown, ArrowUp, Search, Inbox, Activity, Eraser, RotateCcw } from 'lucide-react';
 import {
   api,
   type RateLimitEvent,
@@ -15,9 +15,10 @@ import { useToast } from '../components/ToastProvider';
 import { Combobox } from '../components/Combobox';
 import { InfoTip } from '../components/InfoTip';
 import { SegGroup } from '../components/SegGroup';
-import { Switch } from '../components/Switch';
+import { RefreshControl } from '../components/RefreshControl';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * Rate-limit observability — every TRIGGERED cap from both directions:
  *   inbound  = client API key hit its `apiKeys[].limits` window (429 / grace)
@@ -52,7 +53,8 @@ const TH: React.CSSProperties = {
   textTransform: 'uppercase',
   letterSpacing: 'var(--tracking-label)',
   borderBottom: '1px solid var(--divider)',
-  whiteSpace: 'nowrap',
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
 };
 
 const TD: React.CSSProperties = {
@@ -297,7 +299,7 @@ export const RateLimitPage: React.FC = () => {
           color: dir === 'inbound' ? 'var(--accent)' : 'var(--accent-amber)',
         }}
       >
-        <Icon size={10} />
+        <Icon size={ICON_SIZE['2xs']} />
         {dir === 'inbound' ? t('rateLimitPage.inbound') : t('rateLimitPage.outbound')}
       </span>
     );
@@ -309,7 +311,7 @@ export const RateLimitPage: React.FC = () => {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', flex: '2 1 55%', minHeight: 0 }}>
         <div className="card-header">
           <div className="card-title">
-            <Gauge size={18} color="var(--accent)" />
+            <Gauge size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('rateLimitPage.eventsTitle')}</span>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginLeft: '8px' }}>
               {t('rateLimitPage.shownOf', { shown: filteredEvents.length, total: events.length })}
@@ -317,33 +319,18 @@ export const RateLimitPage: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <button className="btn btn-sm btn-danger" onClick={handleClear} disabled={events.length === 0}>
-              <Eraser size={12} />
+              <Eraser size={ICON_SIZE['xs']} />
               <span>{t('rateLimitPage.clear')}</span>
             </button>
-            <label
-              title={t('rateLimitPage.autoHint')}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                // Match the 30px height of the neighbouring `.btn-sm` controls so
-                // the switch sits on their line and keeps a 30px hit area.
-                minHeight: 30,
-                padding: '0 6px',
-                fontSize: 'var(--text-xs)',
-                color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
-                cursor: 'pointer',
-                userSelect: 'none',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <Switch size="sm" checked={autoRefresh} onChange={setAutoRefresh} />
-              <span>{t('rateLimitPage.autoRefresh')}</span>
-            </label>
-            <button className="btn btn-sm" onClick={() => { void loadData(); }} disabled={loading}>
-              <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-              <span>{t('rateLimitPage.refresh')}</span>
-            </button>
+            <RefreshControl
+              autoRefresh={autoRefresh}
+              onAutoRefreshChange={setAutoRefresh}
+              autoLabel={t('rateLimitPage.autoRefresh')}
+              autoHint={t('rateLimitPage.autoHint')}
+              refreshLabel={t('rateLimitPage.refresh')}
+              onRefresh={() => { void loadData(); }}
+              loading={loading}
+            />
           </div>
         </div>
 
@@ -372,7 +359,7 @@ export const RateLimitPage: React.FC = () => {
             style={{ fontSize: 'var(--text-sm)', padding: '5px 10px', width: '150px' }}
           />
           <div style={{ position: 'relative', flex: 1, minWidth: '180px', maxWidth: '320px' }}>
-            <Search size={13} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
+            <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }} />
             <input
               className="input"
               style={{ paddingLeft: '26px', width: '100%', fontSize: 'var(--text-sm)', padding: '5px 10px 5px 26px' }}
@@ -405,7 +392,7 @@ export const RateLimitPage: React.FC = () => {
         <div style={{ flex: 1, overflow: 'auto' }}>
           {filteredEvents.length === 0 ? (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '24px' }}>
-              <Inbox size={28} />
+              <Inbox size={ICON_SIZE['3xl']} />
               <span>{events.length === 0 ? t('rateLimitPage.eventsEmpty') : t('rateLimitPage.filterEmpty')}</span>
             </div>
           ) : (
@@ -471,7 +458,7 @@ export const RateLimitPage: React.FC = () => {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 35%', minHeight: 0 }}>
         <div className="card-header">
           <div className="card-title">
-            <Activity size={18} color="var(--accent)" />
+            <Activity size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('rateLimitPage.windowsTitle')}</span>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginLeft: '8px' }}>
               {t('rateLimitPage.shownOf', { shown: filteredWindows.length, total: windows.length })}
@@ -544,12 +531,11 @@ export const RateLimitPage: React.FC = () => {
                       </td>
                       <td style={TD}>
                         <button
-                          className="btn btn-sm"
-                          style={{ padding: '2px 6px' }}
+                          className="btn btn-xs btn-icon"
                           onClick={() => handleResetWindow(w)}
                           title={t('rateLimitPage.resetWindow')}
                         >
-                          <RotateCcw size={11} />
+                          <RotateCcw size={ICON_SIZE['xs']} />
                         </button>
                       </td>
                     </tr>

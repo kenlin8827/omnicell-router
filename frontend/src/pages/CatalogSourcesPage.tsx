@@ -31,6 +31,7 @@ import { FALLBACK_PROTOCOL_VOCABULARY } from '../lib/protocol-vocabulary';
 
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * /catalog — remote catalog source management: view sync state (origin +
  * last-sync time), manually add sources, toggle, delete and force-refresh.
@@ -162,7 +163,7 @@ const fmtSize = (n: number): string => (n >= 1_048_576 ? (n / 1_048_576).toFixed
 /** Shared raw-JSON view style for the catalog viewer modals. */
 const JSON_PRE: React.CSSProperties = {
   fontFamily: FONT_MONO,
-  fontSize: 'var(--text-2xs)',
+  fontSize: 'var(--text-xs)',
   lineHeight: 'var(--leading-normal)',
   color: 'var(--text-main)',
   background: 'var(--well-bg)',
@@ -203,7 +204,7 @@ const ModelTable: React.FC<{
   const { t } = useI18n();
   const head: React.CSSProperties = {
     fontSize: 'var(--text-2xs)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-semibold)',
     color: 'var(--text-dim)',
     padding: '2px 6px 4px 0',
     textAlign: 'left',
@@ -245,23 +246,23 @@ const ModelTable: React.FC<{
           <div style={{ ...rcell, fontFamily: FONT_MONO, fontSize: 'var(--text-2xs)' }}>
             {m.id}
             {hidden && (
-              <span style={{ marginLeft: 6, fontSize: 'var(--text-3xs)', color: 'var(--text-dim)', border: '1px solid var(--card-border)', borderRadius: 999, padding: '0 5px' }}>
+              <span style={{ marginLeft: 6, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', border: '1px solid var(--card-border)', borderRadius: 999, padding: '0 5px' }}>
                 {t('models.hiddenBadge')}
               </span>
             )}
             {onEdit &&
-              iconBtn('var(--accent)', t('op.pmEdit'), () => onEdit(m), <Pencil size={9} />, 6)}
+              iconBtn('var(--accent)', t('op.pmEdit'), () => onEdit(m), <Pencil size={ICON_SIZE['2xs']} />, 6)}
             {onToggleHidden
               ? iconBtn(
                   hidden ? 'var(--text-dim)' : 'var(--text-dim)',
                   hidden ? t('models.showInCatalog') : t('models.hideFromCatalog'),
                   () => onToggleHidden(m),
-                  hidden ? <EyeOff size={9} /> : <Eye size={9} />,
+                  hidden ? <EyeOff size={ICON_SIZE['2xs']} /> : <Eye size={ICON_SIZE['2xs']} />,
                   8,
                 )
               : hidden && (
                   <span title={t('models.hideFromCatalog')} style={{ display: 'inline-flex', color: 'var(--text-dim)', marginLeft: 8, verticalAlign: 'middle' }}>
-                    <EyeOff size={9} />
+                    <EyeOff size={ICON_SIZE['2xs']} />
                   </span>
                 )}
             {onToggleLock
@@ -269,19 +270,19 @@ const ModelTable: React.FC<{
                   isLocked(m) ? 'var(--accent-amber)' : 'var(--text-dim)',
                   isLocked(m) ? t('models.unlockHint') : t('models.lockHint'),
                   () => onToggleLock(m),
-                  isLocked(m) ? <Lock size={9} /> : <LockOpen size={9} />,
+                  isLocked(m) ? <Lock size={ICON_SIZE['2xs']} /> : <LockOpen size={ICON_SIZE['2xs']} />,
                   8,
                 )
               : isLocked(m) && (
                   <span title={t('models.lockHint')} style={{ display: 'inline-flex', color: 'var(--accent-amber)', marginLeft: 4, verticalAlign: 'middle' }}>
-                    <Lock size={9} />
+                    <Lock size={ICON_SIZE['2xs']} />
                   </span>
                 )}
           </div>
           <div style={{ ...rcell, color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {m.name || '—'}
             {showSource && m.source && (
-              <span style={{ marginLeft: 5, fontSize: 'var(--text-3xs)', color: 'var(--text-dim)', border: '1px solid var(--card-border)', borderRadius: 999, padding: '0 5px' }}>
+              <span style={{ marginLeft: 5, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', border: '1px solid var(--card-border)', borderRadius: 999, padding: '0 5px' }}>
                 {m.source}
               </span>
             )}
@@ -389,7 +390,7 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
 
   const fieldLabel: React.CSSProperties = {
     fontSize: 'var(--text-xs)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-semibold)',
     color: 'var(--text-dim)',
   };
 
@@ -420,17 +421,17 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3 style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-extrabold)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <h3 style={{ margin: 0, fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}>
             {t('catalogPage.dataTitle')}:
             <span style={{ color: 'var(--accent)' }}>{source.id}</span>
           </h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <button
-              className="btn"
+              className="btn btn-xs"
               onClick={() => setShowJson((v) => !v)}
-              style={{ fontSize: 'var(--text-xs)', padding: '3px 10px', ...(showJson ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}
+              style={{ ...(showJson ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}
             >
-              <Braces size={12} />
+              <Braces size={ICON_SIZE['xs']} />
               <span>{showJson ? t('catalogPage.viewStructured') : t('catalogPage.viewJson')}</span>
             </button>
             <button
@@ -450,7 +451,7 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
             })}
           </span>
           {data && (
-            <span style={{ fontWeight: 'var(--font-bold)', color: 'var(--accent)' }}>
+            <span style={{ fontWeight: 'var(--font-semibold)', color: 'var(--accent)' }}>
               {isProviderSource
                 ? t('catalogPage.dataProviders', { n: (data.providers ?? []).length })
                 : t('catalogPage.dataModelsN', { n: (data.models ?? []).length })}
@@ -489,9 +490,9 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
                           onClick={() => toggle(p.id)}
                           style={{ display: 'flex', alignItems: 'center', gap: '9px', padding: '9px 4px', cursor: 'pointer', userSelect: 'none' }}
                         >
-                          {open ? <ChevronDown size={13} color="var(--text-dim)" /> : <ChevronRight size={13} color="var(--text-dim)" />}
+                          {open ? <ChevronDown size={ICON_SIZE['sm']} color="var(--text-dim)" /> : <ChevronRight size={ICON_SIZE['sm']} color="var(--text-dim)" />}
                           <ProviderLogo providerId={p.id} logoMap={logoMap} size={24} />
-                          <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>{p.id}</span>
+                          <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>{p.id}</span>
                           {p.name && p.name !== p.id && (
                             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {p.name}
@@ -530,8 +531,8 @@ const DataViewerModal: React.FC<{ source: CatalogSourceView; onClose: () => void
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                   {jsonText.fullLength > 0 ? t('catalogPage.jsonTruncated', { size: fmtSize(jsonText.fullLength) }) : ''}
                 </div>
-                <button className="btn" style={{ fontSize: 'var(--text-xs)', padding: '3px 10px', flexShrink: 0 }} onClick={() => void copyJson()}>
-                  <Copy size={12} />
+                <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void copyJson()}>
+                  <Copy size={ICON_SIZE['xs']} />
                   <span>{t('catalogPage.copyJson')}</span>
                 </button>
               </div>
@@ -738,23 +739,23 @@ const OcrCatalogPanel: React.FC = () => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', minHeight: 0, flex: 1 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3 style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-extrabold)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Database size={16} color="var(--accent)" />
+          <h3 style={{ margin: 0, fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Database size={ICON_SIZE['md']} color="var(--accent)" />
             {t('catalogPage.ocrTitle')}
           </h3>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <button
-              className="btn"
+              className="btn btn-xs"
               onClick={() => setShowJson((v) => !v)}
-              style={{ fontSize: 'var(--text-xs)', padding: '3px 10px', ...(showJson ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}
+              style={{ ...(showJson ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}
             >
-              <Braces size={12} />
+              <Braces size={ICON_SIZE['xs']} />
               <span>{showJson ? t('catalogPage.viewStructured') : t('catalogPage.viewJson')}</span>
             </button>
           </div>
         </div>
 
-        <div style={{ ...dim, lineHeight: 'var(--leading-normal)' }}>{t('catalogPage.ocrHint')}</div>
+        <div style={{ ...dim, lineHeight: 'var(--leading-normal)'}}>{t('catalogPage.ocrHint')}</div>
 
         {error && (
           <div style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid var(--accent-rose)', color: 'var(--accent-rose)', fontSize: 'var(--text-sm)' }}>
@@ -767,12 +768,12 @@ const OcrCatalogPanel: React.FC = () => {
         {data && (
           <>
             <div style={{ display: 'flex', gap: '14px', fontSize: 'var(--text-xs)', alignItems: 'center' }}>
-              <span style={{ color: 'var(--accent)', fontWeight: 'var(--font-bold)' }}>{t('catalogPage.dataProviders', { n: data.providers.length })}</span>
-              <span style={{ color: 'var(--accent)', fontWeight: 'var(--font-bold)' }}>{t('catalogPage.dataModelsN', { n: totalModels })}</span>
+              <span style={{ color: 'var(--accent)', fontWeight: 'var(--font-semibold)'}}>{t('catalogPage.dataProviders', { n: data.providers.length })}</span>
+              <span style={{ color: 'var(--accent)', fontWeight: 'var(--font-semibold)'}}>{t('catalogPage.dataModelsN', { n: totalModels })}</span>
               <Chip
                 label={
                   <>
-                    <Lock size={10} />
+                    <Lock size={ICON_SIZE['2xs']} />
                     {t('catalogPage.ocrLocked', { n: lockedIds.size })}
                   </>
                 }
@@ -784,7 +785,7 @@ const OcrCatalogPanel: React.FC = () => {
               <Chip
                 label={
                   <>
-                    <EyeOff size={10} />
+                    <EyeOff size={ICON_SIZE['2xs']} />
                     {t('catalogPage.ocrHidden', { n: hiddenCount })}
                   </>
                 }
@@ -852,21 +853,21 @@ const OcrCatalogPanel: React.FC = () => {
                         onClick={() => toggle(p.id)}
                         style={{ display: 'flex', alignItems: 'center', gap: '9px', padding: '9px 4px', cursor: 'pointer', userSelect: 'none' }}
                       >
-                        {open ? <ChevronDown size={13} color="var(--text-dim)" /> : <ChevronRight size={13} color="var(--text-dim)" />}
+                        {open ? <ChevronDown size={ICON_SIZE['sm']} color="var(--text-dim)" /> : <ChevronRight size={ICON_SIZE['sm']} color="var(--text-dim)" />}
                         <ProviderLogo providerId={p.id} logoMap={logoMap} size={24} />
-                        <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>{p.id}</span>
+                        <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)' }}>{p.id}</span>
                         {p.name && p.name !== p.id && (
                           <span style={{ ...dim, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.name}</span>
                         )}
                         <span style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>
                           {p.sources.map((s) => (
-                            <span key={s} style={{ fontSize: 'var(--text-3xs)', color: 'var(--text-dim)', border: '1px solid var(--card-border)', borderRadius: 999, padding: '0 5px' }}>
+                            <span key={s} style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', border: '1px solid var(--card-border)', borderRadius: 999, padding: '0 5px' }}>
                               {s}
                             </span>
                           ))}
                         </span>
                         {p.custom && (
-                          <span style={{ fontSize: 'var(--text-3xs)', color: 'var(--accent-amber)', border: '1px solid var(--accent-amber)', borderRadius: 999, padding: '0 5px', flexShrink: 0 }}>
+                          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)', border: '1px solid var(--accent-amber)', borderRadius: 999, padding: '0 5px', flexShrink: 0 }}>
                             {t('catalogPage.ocrLocal')}
                           </span>
                         )}
@@ -906,8 +907,8 @@ const OcrCatalogPanel: React.FC = () => {
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
                   {jsonText.fullLength > 0 ? t('catalogPage.jsonTruncated', { size: fmtSize(jsonText.fullLength) }) : ''}
                 </div>
-                <button className="btn" style={{ fontSize: 'var(--text-xs)', padding: '3px 10px', flexShrink: 0 }} onClick={() => void copyJson()}>
-                  <Copy size={12} />
+                <button className="btn btn-xs" style={{ flexShrink: 0 }} onClick={() => void copyJson()}>
+                  <Copy size={ICON_SIZE['xs']} />
                   <span>{t('catalogPage.copyJson')}</span>
                 </button>
               </div>
@@ -1127,7 +1128,7 @@ const OcrEditModal: React.FC<{
             {t('catalogPage.close')}
           </button>
           <button type="submit" form="ocr-edit-form" className="btn btn-primary" disabled={saving}>
-            {saving ? <Loader2 size={12} style={spin} /> : <Check size={12} />}
+            {saving ? <Loader2 size={ICON_SIZE['xs']} style={spin} /> : <Check size={ICON_SIZE['xs']} />}
             <span>{t('catalogPage.ocrEditSave')}</span>
           </button>
         </>
@@ -1335,7 +1336,7 @@ const AddSourceModal: React.FC<{
 
   const fieldLabel: React.CSSProperties = {
     fontSize: 'var(--text-xs)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-semibold)',
     color: 'var(--text-dim)',
     display: 'block',
     marginBottom: '6px',
@@ -1367,7 +1368,7 @@ const AddSourceModal: React.FC<{
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h3 style={{ fontSize: 'var(--text-xl)', fontWeight: 'var(--font-extrabold)', color: 'var(--text-main)' }}>{t('catalogPage.addTitle')}</h3>
+          <h3 style={{ margin: 0, fontSize: 'var(--text-xl)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', color: 'var(--text-main)' }}>{t('catalogPage.addTitle')}</h3>
           <button
             onClick={onClose}
             style={{ background: 'transparent', border: 'none', color: 'var(--text-dim)', fontSize: 'var(--text-2xl)', cursor: 'pointer' }}
@@ -1451,7 +1452,7 @@ const AddSourceModal: React.FC<{
               {t('catalogPage.cancel')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={submitting}>
-              <Plus size={14} />
+              <Plus size={ICON_SIZE['sm']} />
               <span>{t('catalogPage.submit')}</span>
             </button>
           </div>
@@ -1596,7 +1597,7 @@ export const CatalogSourcesPage: React.FC = () => {
 
   const headCell: React.CSSProperties = {
     fontSize: 'var(--text-2xs)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-medium)',
     textTransform: 'uppercase',
     letterSpacing: 'var(--tracking-wide)',
     color: 'var(--text-dim)',
@@ -1611,7 +1612,7 @@ export const CatalogSourcesPage: React.FC = () => {
     color: active ? 'var(--accent)' : 'var(--text-dim)',
     padding: '6px 10px',
     fontSize: 'var(--text-sm)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-semibold)',
     cursor: 'pointer',
   });
 
@@ -1619,18 +1620,18 @@ export const CatalogSourcesPage: React.FC = () => {
     <div className="card page-fill">
       <div className="card-header">
         <div className="card-title">
-          <CloudDownload size={18} color="var(--accent)" />
+          <CloudDownload size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('catalogPage.title')}</span>
         </div>
         <div style={{ display: 'flex', gap: '8px' }}>
           {tab === 'sources' && (
             <>
               <button className="btn" onClick={handleRefreshAll} disabled={refreshingAll}>
-                <RefreshCw size={14} style={refreshingAll ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                <RefreshCw size={ICON_SIZE['sm']} style={refreshingAll ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                 <span>{refreshingAll ? t('catalogPage.refreshing') : t('catalogPage.refreshAll')}</span>
               </button>
               <button className="btn btn-primary" onClick={() => setShowAdd(true)}>
-                <Plus size={14} />
+                <Plus size={ICON_SIZE['sm']} />
                 <span>{t('catalogPage.addSource')}</span>
               </button>
             </>
@@ -1722,7 +1723,7 @@ export const CatalogSourcesPage: React.FC = () => {
               <React.Fragment key={s.id}>
                 {/* source id + badges */}
                 <div style={{ ...rowLine, display: 'flex', alignItems: 'center', gap: '6px', padding: '10px 8px 10px 0', minWidth: 0 }}>
-                  <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)' }}>{s.id}</span>
+                  <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{s.id}</span>
                   {s.builtin && (
                     <span
                       title={t('catalogPage.builtinHint')}
@@ -1737,7 +1738,7 @@ export const CatalogSourcesPage: React.FC = () => {
                         border: '1px solid var(--accent)',
                       }}
                     >
-                      <Lock size={9} />
+                      <Lock size={ICON_SIZE['2xs']} />
                       {t('catalogPage.builtinBadge')}
                     </span>
                   )}
@@ -1747,7 +1748,7 @@ export const CatalogSourcesPage: React.FC = () => {
                   title={s.url}
                   style={{ ...rowLine, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '10px 8px 10px 0', display: 'flex', alignItems: 'center', gap: '5px' }}
                 >
-                  <Globe size={12} style={{ flexShrink: 0 }} />
+                  <Globe size={ICON_SIZE['xs']} style={{ flexShrink: 0 }} />
                   {s.url}
                 </div>
                 {/* type */}
@@ -1786,33 +1787,30 @@ export const CatalogSourcesPage: React.FC = () => {
                 {/* actions */}
                 <div style={{ ...rowLine, ...stickyBodyCell, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', padding: '10px 0 10px 8px' }}>
                   <button
-                    className="btn btn-sm"
-                    style={{ padding: '4px 8px' }}
+                    className="btn btn-xs btn-icon"
                     onClick={() => setViewSource(s)}
                     title={t('catalogPage.viewData')}
                   >
-                    <Eye size={13} />
+                    <Eye size={ICON_SIZE['sm']} />
                   </button>
                   <button
-                    className="btn btn-sm"
-                    style={{ padding: '4px 8px' }}
+                    className="btn btn-xs btn-icon"
                     onClick={() => void handleRefresh(s.id)}
                     disabled={busyIds.has(s.id)}
                     title={t('catalogPage.refresh')}
                   >
                     <RefreshCw
-                      size={13}
+                      size={ICON_SIZE['sm']}
                       style={busyIds.has(s.id) ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined}
                     />
                   </button>
                   {!s.builtin && (
                     <button
-                      className="btn btn-danger btn-sm"
-                      style={{ padding: '4px 8px' }}
+                      className="btn btn-danger btn-xs btn-icon"
                       onClick={() => void handleRemove(s)}
                       title={t('catalogPage.remove')}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={ICON_SIZE['sm']} />
                     </button>
                   )}
                 </div>

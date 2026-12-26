@@ -77,6 +77,7 @@ import {
   type TabId,
 } from './shared';
 import { type CatKey } from '../../lib/hf-model-cats';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 const INITIAL_RECOMMENDED_PROBES = 8;
 /** Cap concurrent background repo-tree probes to 2 so HuggingFace metadata
@@ -1469,7 +1470,7 @@ export function useMarketCore(
   const renderTransferCell = (transferId: `model:${string}`, onStart: () => void) => renderTransferProgress(transferId) ?? (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
       <button className="btn btn-sm btn-primary" style={ACTION_BTN_STYLE} onClick={onStart}>
-        <Download size={13} />
+        <Download size={ICON_SIZE['sm']} />
         <span>{t('localModels.modelDownload')}</span>
       </button>
       {hasTransferDescriptor(transferId) && (
@@ -1479,7 +1480,7 @@ export function useMarketCore(
           aria-label={t('localModels.modelDownloadRestart')}
           onClick={() => restartTransfer(transferId)}
         >
-          <RefreshCw size={12} />
+          <RefreshCw size={ICON_SIZE['xs']} />
         </button>
       )}
     </span>
@@ -1503,7 +1504,7 @@ export function useMarketCore(
 
   const renderPreparingCell = () => (
     <span className="catalog-preparing" title={t('localModels.catalogPreparing')}>
-      <Loader2 size={12} style={SPIN} />
+      <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
       <span>{t('localModels.runBuilding')}</span>
     </span>
   );

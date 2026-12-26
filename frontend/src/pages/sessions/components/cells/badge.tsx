@@ -7,6 +7,7 @@ import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { useToast } from '../../../../components/ToastProvider';
 import { NO_VALUE } from '../../constants';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /**
  * Last-active cell. The clock line is the row's staleness anchor; a row from
@@ -75,7 +76,7 @@ const PROVIDER_CHIP_STYLE: React.CSSProperties = {
   borderRadius: '4px',
   wordBreak: 'break-all',
   textTransform: 'none',
-  letterSpacing: 'normal',
+  letterSpacing: 'var(--tracking-normal)',
 };
 export const ProviderNsChip: React.FC<{ ns: string }> = ({ ns }) => {
   const { t } = useI18n();
@@ -148,7 +149,7 @@ export function IdSourceBadge({
         ...style,
       }}
     >
-      <Icon size={12} strokeWidth={2.2} />
+      <Icon size={ICON_SIZE['xs']} strokeWidth={2.2} />
     </span>
   );
 }
@@ -192,7 +193,7 @@ export const PromptCell: React.FC<{ text: string }> = ({ text }) => {
           textOverflow: 'ellipsis',
         }}
       >
-        {hasText ? text : <Wrench size={10} style={{ flexShrink: 0 }} />}
+        {hasText ? text : <Wrench size={ICON_SIZE['2xs']} style={{ flexShrink: 0 }} />}
       </span>
       {hasText && hover && (
         <span
@@ -209,7 +210,7 @@ export const PromptCell: React.FC<{ text: string }> = ({ text }) => {
             }
           }}
         >
-          {copied ? <Check size={10} /> : <Copy size={10} />}
+          {copied ? <Check size={ICON_SIZE['2xs']} /> : <Copy size={ICON_SIZE['2xs']} />}
         </span>
       )}
     </span>

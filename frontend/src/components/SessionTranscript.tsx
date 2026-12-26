@@ -30,6 +30,7 @@ import {
 } from '../lib/transcript';
 import { shortId, fmtDur, fmtLatency } from '../lib/format';
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const MONO = FONT_MONO;
 
@@ -61,7 +62,7 @@ const ImageChip: React.FC<{ media: TranscriptMedia; date?: string }> = ({ media,
         }}
         title={media.file ? t('captures.mediaDateMissing') : t('captures.mediaStoreOff')}
       >
-        <ImageIcon size={12} />
+        <ImageIcon size={ICON_SIZE['xs']} />
         <span>
           {t('captures.mediaOmitted', { info: media.info })} · {shortId(media.sha256, 8)}
         </span>
@@ -154,12 +155,12 @@ const ToolCallCard: React.FC<{ call: TranscriptToolCall }> = ({ call }) => {
         style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', cursor: call.args ? 'pointer' : 'default' }}
       >
         {call.args ? (
-          open ? <ChevronDown size={12} /> : <ChevronRight size={12} />
+          open ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />
         ) : (
           <span style={{ width: 12, flexShrink: 0 }} />
         )}
         <span className="badge badge-amber">
-          <Wrench size={9} style={{ flexShrink: 0 }} />
+          <Wrench size={ICON_SIZE['2xs']} style={{ flexShrink: 0 }} />
           {t('captures.toolCallLabel')}
         </span>
         <span style={{ fontWeight: 'var(--font-semibold)', fontFamily: MONO }}>{call.name || '?'}</span>
@@ -177,7 +178,7 @@ const ToolCallCard: React.FC<{ call: TranscriptToolCall }> = ({ call }) => {
 };
 
 const RoleLabel: React.FC<{ label: string; color: string; icon?: React.ReactNode }> = ({ label, color, icon }) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color, marginBottom: 3, letterSpacing: 'var(--tracking-label)' }}>
+  <div style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color, marginBottom: 3, letterSpacing: 'var(--tracking-label)'}}>
     {icon}
     {label}
   </div>
@@ -246,7 +247,7 @@ const ExpandMenu: React.FC<{
   return (
     <div ref={ref} style={{ position: 'relative', marginLeft: 'auto', flexShrink: 0 }}>
       <button className="btn btn-sm" onClick={() => setShow(s => !s)} title={t('captures.expandSectionsHint')}>
-        <ChevronsUpDown size={12} />
+        <ChevronsUpDown size={ICON_SIZE['xs']} />
         <span>{t('captures.expandSectionsBtn')}</span>
       </button>
       {show && (
@@ -359,7 +360,7 @@ const MessageView: React.FC<{ msg: TranscriptMessage; date?: string }> = ({ msg,
       <RoleLabel
         label={isUser ? t('captures.msgUser') : msg.role === 'assistant' ? t('captures.msgAssistant') : t('captures.msgTool')}
         color={isUser ? 'var(--accent)' : 'var(--accent-emerald)'}
-        icon={isUser ? <User size={12} /> : <Bot size={12} />}
+        icon={isUser ? <User size={ICON_SIZE['xs']} /> : <Bot size={ICON_SIZE['xs']} />}
       />
       {/* User prompts stay verbatim (harness text / media tokens); assistant
           echoes render as GFM like the live output they were. */}
@@ -401,11 +402,11 @@ const ToolResultRow: React.FC<{ name?: string; blockText: string; date?: string 
           cursor: long ? 'pointer' : 'default',
         }}
       >
-        {long ? open ? <ChevronDown size={12} /> : <ChevronRight size={12} /> : <span style={{ width: 12, flexShrink: 0 }} />}
+        {long ? open ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} /> : <span style={{ width: 12, flexShrink: 0 }} />}
         <span className="badge" style={{ fontSize: 'var(--text-2xs)', marginRight: 6 }}>
           {t('captures.msgTool')}
         </span>
-        {name && <span style={{ fontFamily: MONO, fontWeight: 'var(--font-semibold)' }}>{name}</span>}
+        {name && <span style={{ fontFamily: MONO, fontWeight: 'var(--font-semibold)'}}>{name}</span>}
         {long && (
           <span style={{ marginLeft: 'auto', color: 'var(--accent)', fontSize: 'var(--text-xs)' }}>
             {open ? t('captures.collapse') : t('captures.expand')}
@@ -427,7 +428,7 @@ const OutputView: React.FC<{ out: RequestOutput }> = ({ out }) => {
   const [ansOpen, setAnsOpen] = useSectionOpen('answer');
   return (
     <div style={{ borderLeft: '2px solid var(--accent-emerald)', paddingLeft: 10, marginBottom: 6 }}>
-      <RoleLabel label={t('captures.msgAssistant')} color="var(--accent-emerald)" icon={<Bot size={12} />} />
+      <RoleLabel label={t('captures.msgAssistant')} color="var(--accent-emerald)" icon={<Bot size={ICON_SIZE['xs']} />} />
       {out.reasoning && (
         <div style={{ marginBottom: 4 }}>
           <button
@@ -469,7 +470,7 @@ const Note: React.FC<{ tone: 'warn' | 'dim'; text: string; title?: string }> = (
       margin: '2px 0',
     }}
   >
-    <AlertTriangle size={12} style={{ marginTop: 2, flexShrink: 0 }} />
+    <AlertTriangle size={ICON_SIZE['xs']} style={{ marginTop: 2, flexShrink: 0 }} />
     <span>{text}</span>
   </div>
 );
@@ -511,14 +512,14 @@ const TranscriptBlock: React.FC<{
     >
       {/* Request header — same chip language as the timeline row; click opens the wire drawer. */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: silent && !err ? 0 : 6 }}>
-        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)' }}>#{label}</span>
+        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}>#{label}</span>
         {st.ts !== undefined && (
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', fontFamily: MONO }}>{fmtTime(st.ts)}</span>
         )}
         <span className={`badge ${err ? 'badge-danger' : 'badge-success'}`}>
           {err ? t('captures.statusError') : t('captures.statusOk')}
         </span>
-        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>
+        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)'}}>
           {request.model}
           {upstreamModel && upstreamModel !== request.model && (
             <span style={{ fontWeight: 'var(--font-regular)', color: 'var(--text-dim)' }}> → {upstreamModel}</span>
@@ -539,7 +540,7 @@ const TranscriptBlock: React.FC<{
               flexShrink: 0,
             }}
           >
-            <Scale size={10} style={{ verticalAlign: '-1px', marginRight: '3px' }} />
+            <Scale size={ICON_SIZE['2xs']} style={{ verticalAlign: '-1px', marginRight: '3px' }} />
             {t('captures.decisionBadge')}
             {request.decisionLatencyMs !== undefined && ` · ${fmtLatency(request.decisionLatencyMs)}`}
             {request.decisionRequest.model !== request.model && ` · ${request.decisionRequest.model}`}
@@ -547,7 +548,7 @@ const TranscriptBlock: React.FC<{
         )}
         {st.reqTruncated && (
           <span className="badge badge-warning" title={t('captures.reqTruncatedNote')} style={{ flexShrink: 0 }}>
-            <AlertTriangle size={10} />
+            <AlertTriangle size={ICON_SIZE['2xs']} />
             {t('captures.truncatedBadge')}
           </span>
         )}
@@ -619,7 +620,7 @@ const TurnTail: React.FC<{ turn: TranscriptTurn }> = ({ turn }) => {
     >
       {turn.finalText ? (
         <>
-          <RoleLabel label={t('captures.turnTailLabel')} color="var(--accent-emerald)" icon={<Bot size={12} />} />
+          <RoleLabel label={t('captures.turnTailLabel')} color="var(--accent-emerald)" icon={<Bot size={ICON_SIZE['xs']} />} />
           <Prose
             text={turn.finalText}
             clamp={6}
@@ -757,7 +758,7 @@ const TurnCard: React.FC<{
             flexShrink: 0,
           }}
         >
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          {open ? <ChevronDown size={ICON_SIZE['md']} /> : <ChevronRight size={ICON_SIZE['md']} />}
         </span>
         <div style={{ flex: 1, minWidth: 0 }}>
           {/* Title row — one inline line: dot · turn · time · prompt
@@ -772,7 +773,7 @@ const TurnCard: React.FC<{
                 background: turn.hasError ? '#ef4444' : 'var(--accent-emerald)',
               }}
             />
-            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('captures.turnOrdinal', { n: ordinal })}</span>
+            <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('captures.turnOrdinal', { n: ordinal })}</span>
             {turn.startTs !== undefined && (
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', fontFamily: MONO, flexShrink: 0 }}>{fmtTime(turn.startTs)}</span>
             )}
@@ -838,7 +839,7 @@ const TurnCard: React.FC<{
                   flexShrink: 0,
                 }}
               >
-                <Maximize2 size={12} />
+                <Maximize2 size={ICON_SIZE['xs']} />
               </button>
             )}
           </div>
@@ -952,7 +953,7 @@ const FocusTurnView: React.FC<{
             background: turn.hasError ? '#ef4444' : 'var(--accent-emerald)',
           }}
         />
-        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-bold)', color: 'var(--text-dim)' }}>{t('captures.turnOrdinal', { n: ordinal })}</span>
+        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)' }}>{t('captures.turnOrdinal', { n: ordinal })}</span>
         {turn.startTs !== undefined && (
           <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-muted)', fontFamily: MONO }}>{fmtTime(turn.startTs)}</span>
         )}
@@ -966,7 +967,7 @@ const FocusTurnView: React.FC<{
       </div>
       {promptText ? (
         <div style={{ marginBottom: 10 }}>
-          <RoleLabel label={t('captures.msgUser')} color="var(--accent)" icon={<User size={12} />} />
+          <RoleLabel label={t('captures.msgUser')} color="var(--accent)" icon={<User size={ICON_SIZE['xs']} />} />
           <ProseWithMedia text={promptText} date={date} mono={false} />
         </div>
       ) : (
@@ -1120,7 +1121,7 @@ export const SessionTranscript: React.FC<{
             padding: '0 0 10px',
           }}
         >
-          <AlertTriangle size={12} />
+          <AlertTriangle size={ICON_SIZE['xs']} />
           <span>{t('captures.fileTruncatedHint')}</span>
         </div>
       )}
@@ -1179,7 +1180,7 @@ export const SessionTranscript: React.FC<{
                 flexShrink: 0,
               }}
             >
-              <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)' }}>
+              <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>
                 {t('captures.turnFocus')} · {t('captures.turnOrdinal', { n: turns[focusIdx]?.turnIndex ?? focusIdx + 1 })}
               </span>
               <ExpandMenu open={secOpen} onToggle={toggleSec} onAll={allSec} />
@@ -1189,7 +1190,7 @@ export const SessionTranscript: React.FC<{
                 onClick={() => setFocusIdx(null)}
                 title={t('captures.chatExitFullscreen')}
               >
-                <Minimize2 size={12} />
+                <Minimize2 size={ICON_SIZE['xs']} />
                 <span>{t('captures.chatExitFullscreen')}</span>
               </button>
             </div>

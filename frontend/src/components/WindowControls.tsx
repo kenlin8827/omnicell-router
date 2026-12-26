@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Copy, Minus, Square, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** The console is also served as a plain web page; only the desktop shell's
  *  webview injects the IPC bridge, so the controls appear only there. */
@@ -48,15 +49,15 @@ export const WindowControls: React.FC = () => {
     <div className="window-controls">
       <button type="button" className="window-control" title={t('header.minimize')} aria-label={t('header.minimize')}
         onClick={() => run(win.minimize())}>
-        <Minus size={15} />
+        <Minus size={ICON_SIZE['sm']} />
       </button>
       <button type="button" className="window-control" title={maximizeLabel} aria-label={maximizeLabel}
         onClick={() => run(win.toggleMaximize())}>
-        {maximized ? <Copy size={13} /> : <Square size={12} />}
+        {maximized ? <Copy size={ICON_SIZE['sm']} /> : <Square size={ICON_SIZE['xs']} />}
       </button>
       <button type="button" className="window-control is-close" title={t('header.close')} aria-label={t('header.close')}
         onClick={() => run(win.close())}>
-        <X size={16} />
+        <X size={ICON_SIZE['md']} />
       </button>
     </div>
   );

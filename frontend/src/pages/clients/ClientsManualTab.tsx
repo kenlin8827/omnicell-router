@@ -6,6 +6,7 @@ import { useToast } from '../../components/ToastProvider';
 import { copyToClipboard } from '../../lib/clipboard';
 import { FONT_MONO } from '../../lib/fonts';
 import type { ClientsCore } from './useClientsCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * Manual hookup tab (`/clients/manual`): the guide for any client that speaks
@@ -22,11 +23,11 @@ export const ClientsManualTab: React.FC<{ core: ClientsCore }> = ({ core }) => {
     <div className="client-roster" style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'stretch' }}>
           <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '14px', background: 'var(--bg-elev)', border: '1px solid var(--card-border)', borderRadius: '10px', flexShrink: 0 }}>
-            <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)' }}>
+            <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)'}}>
               {t('clients.otherIntro')}
             </p>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-relaxed)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-relaxed)'}}>
               <div>{t('clients.otherStep1')}</div>
               <div>{t('clients.otherStep2')}</div>
             </div>
@@ -53,7 +54,7 @@ export const ClientsManualTab: React.FC<{ core: ClientsCore }> = ({ core }) => {
                         );
                       }}
                     >
-                      <Copy size={11} />
+                      <Copy size={ICON_SIZE['xs']} />
                     </button>
                   </div>
                   <div style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -65,7 +66,7 @@ export const ClientsManualTab: React.FC<{ core: ClientsCore }> = ({ core }) => {
             </div>
 
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-relaxed)' }}>
+              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-relaxed)'}}>
                 {t('clients.otherStep3')}
               </div>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -96,25 +97,25 @@ export const ClientsManualTab: React.FC<{ core: ClientsCore }> = ({ core }) => {
                     }
                   }}
                 >
-                  <Activity size={12} />
+                  <Activity size={ICON_SIZE['xs']} />
                   <span>{t('clients.manualTest')}</span>
                 </button>
               </div>
               {manualTest?.state === 'ok' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', color: 'var(--accent-emerald)' }}>
-                  <Check size={14} />
+                  <Check size={ICON_SIZE['sm']} />
                   <span>{t('clients.manualTestOk', { n: manualTest.detail || '0' })}</span>
                 </div>
               )}
               {manualTest?.state === 'fail' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)', color: 'var(--accent-amber)' }}>
-                  <X size={14} />
+                  <X size={ICON_SIZE['sm']} />
                   <span>{t('clients.manualTestFail', { detail: manualTest.detail || '' })}</span>
                 </div>
               )}
             </div>
 
-            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)' }}>
+            <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-relaxed)'}}>
               {t('clients.otherMore')}{' '}
               <Link to="/api-keys" style={{ color: 'var(--accent)', textDecoration: 'none' }}>
                 {t('nav.apiKeys')} →

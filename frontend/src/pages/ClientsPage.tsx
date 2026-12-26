@@ -11,6 +11,7 @@ import { ClientsConfigTab } from './clients/ClientsConfigTab';
 import { ClientsProxyTab } from './clients/ClientsProxyTab';
 import { ClientsManualTab } from './clients/ClientsManualTab';
 import { clientsDetailPath, clientsTabPath, isClientsTab, type ClientsTab } from './clients/shared';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Route guard for the clients page: a bare `/clients` or an unknown segment
@@ -100,7 +101,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
         <div className="card-header">
           <div className="card-title">
-            <Terminal size={18} color="var(--accent)" />
+            <Terminal size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('clients.title')}</span>
             {/* Hooked/total over the roster the active access-mode tab shows
                 (config + proxy); manual hookup has no roster and shows none. */}
@@ -124,8 +125,8 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
                 onChange={v => setViewMode(v as 'list' | 'card')}
                 size="md"
                 options={[
-                  { value: 'card', icon: <LayoutGrid size={14} aria-hidden />, label: t('clients.viewCard'), title: t('clients.viewCard') },
-                  { value: 'list', icon: <List size={14} aria-hidden />, label: t('clients.viewList'), title: t('clients.viewList') },
+                  { value: 'card', icon: <LayoutGrid size={ICON_SIZE['sm']} aria-hidden />, label: t('clients.viewCard'), title: t('clients.viewCard') },
+                  { value: 'list', icon: <List size={ICON_SIZE['sm']} aria-hidden />, label: t('clients.viewList'), title: t('clients.viewList') },
                 ]}
               />
             )}
@@ -134,12 +135,12 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
                 neither surface exists while a detail card fills the page. */}
             {rosterChromeVisible && (
               <button className="btn btn-sm" onClick={handleCheckUpdates} disabled={loading || refreshing || checkingUpdates} title={t('clients.checkUpdatesTip')}>
-                <ArrowUpRight size={12} style={checkingUpdates ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                <ArrowUpRight size={ICON_SIZE['xs']} style={checkingUpdates ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                 <span>{t(checkingUpdates ? 'clients.checkingUpdates' : 'clients.checkUpdates')}</span>
               </button>
             )}
             <button className="btn btn-sm" onClick={() => loadClients(true)} disabled={loading || refreshing}>
-              <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['xs']} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('clients.refresh')}</span>
             </button>
           </div>
@@ -147,7 +148,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
 
         {actionNotice && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-emerald) 30%, transparent)', color: 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
-            <Check size={16} />
+            <Check size={ICON_SIZE['md']} />
             <span>{actionNotice}</span>
             {actionNoticeCopy && (
               <button
@@ -159,7 +160,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
                 }
                 style={{ marginLeft: 'auto', flexShrink: 0 }}
               >
-                <Copy size={12} />
+                <Copy size={ICON_SIZE['xs']} />
                 <span>{actionNoticeCopy.label}</span>
               </button>
             )}
@@ -184,7 +185,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
             marginBottom: '16px',
             flexWrap: 'wrap',
           }}>
-            <AlertTriangle size={16} />
+            <AlertTriangle size={ICON_SIZE['md']} />
             <span style={{ flex: 1, minWidth: 0 }}>
               {followSync.failed.length > 0 && followSync.pending.length > 0
                 ? t('clients.followSyncBannerMixed', { pending: followSync.pending.length, failed: followSync.failed.length })
@@ -193,7 +194,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
                   : t('clients.followSyncPending', { n: followSync.pending.length })}
             </span>
             <button className="btn btn-sm" onClick={() => retryFollowSync()} disabled={loading}>
-              <RefreshCw size={12} />
+              <RefreshCw size={ICON_SIZE['xs']} />
               <span>{t('clients.followSyncNow')}</span>
             </button>
           </div>
@@ -221,7 +222,7 @@ export const ClientsPage: React.FC<{ tab: ClientsTab; clientId?: string }> = ({ 
 
         {awaitingDetail && (
           <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
-            <RefreshCw size={16} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
+            <RefreshCw size={ICON_SIZE['md']} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
             {t('common.loading')}
           </div>
         )}

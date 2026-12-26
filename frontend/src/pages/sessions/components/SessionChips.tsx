@@ -7,6 +7,7 @@ import { FONT_MONO } from '../../../lib/fonts';
 import { useI18n } from '../../../i18n/I18nContext';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { NO_VALUE } from '../constants';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 /**
  * Shared session chips: the small identity / provenance badges rendered by
@@ -67,7 +68,7 @@ export const ParentSessionChip: React.FC<{ s: SessionRecord; style?: React.CSSPr
       style={{
         ...CHIP_BASE,
         fontFamily: FONT_MONO,
-        fontSize: 'var(--text-3xs)',
+        fontSize: 'var(--text-2xs)',
         lineHeight: 'var(--leading-14)',
         cursor: s.parentSessionId ? 'copy' : 'default',
         ...style,
@@ -112,8 +113,8 @@ export const ClientRefChips: React.FC<{ refs: SessionRecord['clientRefs'] }> = (
           <span
             style={{
               flex: 'none',
-              fontSize: 'var(--text-3xs)',
-              letterSpacing: '0.08em',
+              fontSize: 'var(--text-2xs)',
+              letterSpacing: 'var(--tracking-caps)',
               textTransform: 'uppercase',
               color: 'var(--text-dim)',
             }}
@@ -263,7 +264,7 @@ export const CapabilityLatchChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
           style={{
             ...CHIP_BASE,
             fontFamily: FONT_MONO,
-            fontSize: 'var(--text-3xs)',
+            fontSize: 'var(--text-2xs)',
             lineHeight: 'var(--leading-14)',
           }}
         >
@@ -318,9 +319,9 @@ export const DecisionModeIcon: React.FC<{
       role="img"
       aria-label={label}
       title={t(meta.hint)}
-      style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: meta.color, lineHeight: 0, ...style }}
+      style={{ display: 'inline-flex', alignItems: 'center', flex: 'none', color: meta.color, lineHeight: 'var(--leading-none)', ...style }}
     >
-      <Icon size={12} />
+      <Icon size={ICON_SIZE['xs']} />
     </span>
   );
 };
@@ -342,7 +343,7 @@ export const SwitchCountButton: React.FC<{ s: SessionRecord; onView: (s: Session
       onClick={() => onView(s)}
       style={{ color: s.switchCount > 0 ? 'var(--accent)' : 'var(--text-dim)' }}
     >
-      <GitBranch size={12} />
+      <GitBranch size={ICON_SIZE['xs']} />
       ×{s.switchCount}
     </button>
   );

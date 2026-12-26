@@ -32,7 +32,7 @@ import {
 } from '../lib/api';
 import { useLocalModelEgress } from '../lib/useLocalModelEgress';
 import type { LocalEgress } from '../lib/api';
-import { SegGroup } from '../components/SegGroup';
+import { ActionSegGroup } from '../components/ActionSegGroup';
 import {
   canPauseTransfer,
   cancelTransfer,
@@ -55,6 +55,7 @@ import { Dialog } from '../components/Dialog';
 import { EngineLogo } from '../components/EngineLogo';
 import { fmtGiB, formatTimestamp } from '../lib/format';
 import { isNewerVersion } from '../lib/version';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -150,8 +151,8 @@ const ToolchainGuideDialog: React.FC<{ guide: ToolchainGuide; onClose: () => voi
             {guide.command}
           </pre>
           <div style={{ marginTop: 8 }}>
-            <button type="button" className="btn btn-sm" onClick={() => void copy()} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              {copied ? <Check size={13} /> : <Copy size={13} />}
+            <button type="button" className="btn btn-sm" onClick={() => void copy()}>
+              {copied ? <Check size={ICON_SIZE['sm']} /> : <Copy size={ICON_SIZE['sm']} />}
               <span>{copied ? t('localModels.runCopied') : t('localModels.runCopy')}</span>
             </button>
           </div>
@@ -174,7 +175,7 @@ const ToolchainGuideDialog: React.FC<{ guide: ToolchainGuide; onClose: () => voi
           {guide.error}
         </pre>
       ) : null}
-      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
         {t('localModels.toolchainGuideHint')}
       </div>
     </Dialog>
@@ -236,12 +237,12 @@ const DrafterRow: React.FC = () => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.drafterTitle')}</span>
+        <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>{t('localModels.drafterTitle')}</span>
         <span className="badge" style={{ fontSize: 'var(--text-2xs)', ...(drafter.present ? { color: 'var(--accent)', borderColor: 'var(--accent)' } : {}) }}>
           {drafter.present ? t('localModels.drafterReady') : t('localModels.drafterMissing')}
         </span>
         <button className="btn btn-sm" onClick={() => void start()} disabled={fetching || job?.status === 'fetching'}>
-          <Download size={13} />
+          <Download size={ICON_SIZE['sm']} />
           <span>{job?.status === 'fetching' ? t('localModels.drafterFetching') : t('localModels.drafterFetch')}</span>
         </button>
         {job?.status === 'fetching' && (
@@ -260,7 +261,7 @@ const DrafterRow: React.FC = () => {
           </span>
         )}
       </div>
-      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('localModels.drafterHint')}</span>
+      <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('localModels.drafterHint')}</span>
     </div>
   );
 };
@@ -817,10 +818,10 @@ export const LocalEnginesPage: React.FC = () => {
   }
 
   const renderCheck = (check: LocalDepCheck) => (
-    <div key={check.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+    <div key={check.id} style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
       {check.ok
-        ? <CircleCheck size={13} style={{ color: 'var(--accent-emerald)', flexShrink: 0 }} />
-        : <CircleX size={13} style={{ color: 'var(--accent-rose)', flexShrink: 0 }} />}
+        ? <CircleCheck size={ICON_SIZE['sm']} style={{ color: 'var(--accent-emerald)', flexShrink: 0 }} />
+        : <CircleX size={ICON_SIZE['sm']} style={{ color: 'var(--accent-rose)', flexShrink: 0 }} />}
       <span style={{ color: 'var(--text)' }}>{check.label}</span>
       <span>{check.ok ? check.detail : t('localModels.checkMissing')}</span>
     </div>
@@ -960,7 +961,7 @@ export const LocalEnginesPage: React.FC = () => {
         <summary style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
             <ChevronDown
-              size={14}
+              size={ICON_SIZE['sm']}
               style={{ flexShrink: 0, color: 'var(--text-dim)', transition: 'transform 0.15s ease', transform: engineOpen ? undefined : 'rotate(-90deg)' }}
             />
             <EngineLogo logo={engine.logo} size={22} />
@@ -1035,16 +1036,16 @@ export const LocalEnginesPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             <a href={`https://github.com/${engine.repo}`} target="_blank" rel="noreferrer"
               className="badge" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'var(--chip-bg)', color: 'var(--text-dim)' }}>
-              {engine.repo}<ExternalLink size={10} />
+              {engine.repo}<ExternalLink size={ICON_SIZE['2xs']} />
             </a>
             {availability?.kind === 'source' && /^[a-f0-9]{40}$/i.test(availability.tag ?? '') && (
               <a href={`https://github.com/${engine.repo}/commit/${availability.tag}`} target="_blank" rel="noreferrer" className="badge" title={availability.tag}>
-                {t('localModels.sourceVersion', { tag: availability.tag!.slice(0, 7) })}<ExternalLink size={10} />
+                {t('localModels.sourceVersion', { tag: availability.tag!.slice(0, 7) })}<ExternalLink size={ICON_SIZE['2xs']} />
               </a>
             )}
           </div>
 
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
             {engineText(engine.descriptionKey, i18n) ?? engine.description}
           </div>
 
@@ -1053,7 +1054,7 @@ export const LocalEnginesPage: React.FC = () => {
             const offered = offeredVersionFor(item.target);
             const isOutdated = offered !== null && isNewerVersion(offered, item.version);
             return (
-              <div key={item.target} style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              <div key={item.target} style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                   <span className="badge" style={{ fontSize: 'var(--text-2xs)' }}>{item.target}</span>
                   <span style={{ fontFamily: 'var(--font-mono)' }}>{item.installDir}</span>
@@ -1070,7 +1071,7 @@ export const LocalEnginesPage: React.FC = () => {
                       title={!engine.enabled ? t('localModels.engineSwitchesHint') : t('localModels.updateHint')}
                       onClick={() => install(engine, item.target, true)}
                     >
-                      <ArrowUpCircle size={12} />
+                      <ArrowUpCircle size={ICON_SIZE['xs']} />
                       <span>{t('localModels.update')} {item.version} → {offered}</span>
                     </button>
                   )}
@@ -1084,7 +1085,7 @@ export const LocalEnginesPage: React.FC = () => {
                     build, which re-extracts the archive over it. */}
                 {item.missing?.length ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <AlertTriangle size={11} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
+                    <AlertTriangle size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber)', flexShrink: 0 }} />
                     <span title={t('localModels.buildMissingHint', { part: item.missing.join(', ') })}>
                       {t('localModels.buildMissing', { part: item.missing.join(', ') })}
                     </span>
@@ -1095,7 +1096,7 @@ export const LocalEnginesPage: React.FC = () => {
                         title={!engine.enabled ? t('localModels.engineSwitchesHint') : t('localModels.buildMissingHint', { part: item.missing.join(', ') })}
                         onClick={() => install(engine, item.target)}
                       >
-                        <RefreshCw size={12} />
+                        <RefreshCw size={ICON_SIZE['xs']} />
                         <span>{t('localModels.reinstall')}</span>
                       </button>
                     )}
@@ -1112,7 +1113,7 @@ export const LocalEnginesPage: React.FC = () => {
           {engine.targets.length > 1 && !assetDriven && (
             <div>
             <div style={{ ...sectionTitle, marginBottom: '6px' }}>
-              <Cpu size={13} />
+              <Cpu size={ICON_SIZE['sm']} />
               <span>{t('localModels.targetLabel')}</span>
             </div>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -1140,7 +1141,7 @@ export const LocalEnginesPage: React.FC = () => {
                       /* One step above the badge tag but below the run page's
                        * md controls: this picker lives inside a dense card, and
                        * md here towers over the card's 11-12px text. */
-                      padding: '3px 10px', fontSize: 'var(--text-xs)', textTransform: 'none', letterSpacing: 'normal',
+                      padding: '3px 10px', fontSize: 'var(--text-xs)', textTransform: 'none', letterSpacing: 'var(--tracking-normal)',
                     }}
                     title={isUnavailable
                       ? t('localModels.targetUnavailable', { tag: availability?.tag ?? '' })
@@ -1150,7 +1151,7 @@ export const LocalEnginesPage: React.FC = () => {
                           ? engineText(target.note, i18n)
                           : target.requires.join(', ')}
                   >
-                    {isRecommended && <Sparkles size={11} style={{ color: 'var(--accent-amber)' }} />}
+                    {isRecommended && <Sparkles size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber)' }} />}
                     {isInstalled && <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--accent-emerald)', flexShrink: 0 }} />}
                     {target.label}
                     {target.approxBytes > 0 && <span style={{ opacity: 0.7 }}>~{fmtMB(target.approxBytes)}</span>}
@@ -1180,7 +1181,7 @@ export const LocalEnginesPage: React.FC = () => {
             {busyHere ? (
               <>
                 <button className="btn btn-sm" disabled>
-                  {activeHere && <Loader2 size={13} style={SPIN} />}
+                  {activeHere && <Loader2 size={ICON_SIZE['sm']} style={SPIN} />}
                   <span>{pausedHere
                     ? t('localModels.modelDownloadPaused')
                     : !run || run.stage === 'resolve'
@@ -1250,7 +1251,7 @@ export const LocalEnginesPage: React.FC = () => {
                         : pickedOutdated ? t('localModels.updateHint') : undefined
                   }
                 >
-                  {pickedOutdated ? <ArrowUpCircle size={13} /> : <Download size={13} />}
+                  {pickedOutdated ? <ArrowUpCircle size={ICON_SIZE['sm']} /> : <Download size={ICON_SIZE['sm']} />}
                   <span>
                     {pickedOutdated
                       ? `${t('localModels.update')} ${pickedInstall?.version} → ${pickedOffered}`
@@ -1280,7 +1281,7 @@ export const LocalEnginesPage: React.FC = () => {
                 )}
                 {pickedInstall && (
                   <button className="btn btn-sm" disabled={busyHere} onClick={() => void uninstall(engine, picked)}>
-                    <Trash2 size={13} />
+                    <Trash2 size={ICON_SIZE['sm']} />
                     <span>{t('localModels.uninstall')} · {picked}</span>
                   </button>
                 )}
@@ -1310,7 +1311,7 @@ export const LocalEnginesPage: React.FC = () => {
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
                 <span>{stageLabel}{assetPosition}</span>
                 {run.indeterminate
-                  ? <Loader2 size={12} style={SPIN} />
+                  ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
                   : <span>{fmtMB(run.downloaded)} / {fmtMB(run.total)}</span>}
               </div>
             </div>
@@ -1323,10 +1324,10 @@ export const LocalEnginesPage: React.FC = () => {
           {engine.assets.length > 0 && (
             <fieldset id={`engine-assets-${engine.id}`} style={{ border: '1px solid var(--divider)', borderRadius: 10, padding: '12px 14px', margin: 0, display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 }}>
               <legend style={{ ...sectionTitle, fontSize: 'var(--text-xs)', padding: '0 6px' }}>
-                <Package size={13} />
+                <Package size={ICON_SIZE['sm']} />
                 <span>{t('localModels.assetTitle')}</span>
               </legend>
-              <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                 {t('localModels.assetHint')}
               </div>
               {engine.assets.map((asset, index) => {
@@ -1353,7 +1354,7 @@ export const LocalEnginesPage: React.FC = () => {
                     style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, ...(index > 0 ? { borderTop: '1px solid var(--divider)', paddingTop: 8 } : {}) }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'var(--text-xs)' }}>
-                      <span style={{ fontWeight: 'var(--font-semibold)' }}>{engineText(asset.label, i18n)}</span>
+                      <span style={{ fontWeight: 'var(--font-semibold)'}}>{engineText(asset.label, i18n)}</span>
                       <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-dim)' }}>{asset.name}</span>
                       {asset.description && <span style={{ flexBasis: '100%', color: 'var(--text-dim)' }}>{engineText(asset.description, i18n)}</span>}
                       {installed ? (
@@ -1386,7 +1387,7 @@ export const LocalEnginesPage: React.FC = () => {
                           style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--accent-amber)' }}
                           title={t('localModels.buildMissingHint', { part: asset.missing.join(', ') })}
                         >
-                          <AlertTriangle size={11} style={{ flexShrink: 0 }} />
+                          <AlertTriangle size={ICON_SIZE['xs']} style={{ flexShrink: 0 }} />
                           {t('localModels.buildMissing', { part: asset.missing.join(', ') })}
                         </span>
                       ) : null}
@@ -1442,8 +1443,8 @@ export const LocalEnginesPage: React.FC = () => {
                               onClick={() => installAsset(engine, asset)}
                             >
                               {installed
-                                ? (outdated ? <ArrowUpCircle size={12} /> : <RefreshCw size={12} />)
-                                : <Download size={12} />}
+                                ? (outdated ? <ArrowUpCircle size={ICON_SIZE['xs']} /> : <RefreshCw size={ICON_SIZE['xs']} />)
+                                : <Download size={ICON_SIZE['xs']} />}
                               <span>
                                 {installed
                                   ? (outdated ? t('localModels.update') : t('localModels.reinstall'))
@@ -1458,7 +1459,7 @@ export const LocalEnginesPage: React.FC = () => {
                           )}
                           {installed?.managed && (
                             <button className="btn btn-sm" onClick={() => void removeAsset(engine, asset)}>
-                              <Trash2 size={12} />
+                              <Trash2 size={ICON_SIZE['xs']} />
                               <span>{t('localModels.assetRemove')}</span>
                             </button>
                           )}
@@ -1493,7 +1494,7 @@ export const LocalEnginesPage: React.FC = () => {
                               : t('localModels.stageDownload', { asset: assetRun.asset })}
                         </span>
                         {assetRun.indeterminate
-                          ? <Loader2 size={12} style={SPIN} />
+                          ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
                           : <span style={{ fontFamily: 'var(--font-mono)', flexShrink: 0 }}>{fmtMB(assetRun.downloaded)} / {fmtMB(assetRun.total)}</span>}
                       </div>
                     )}
@@ -1513,15 +1514,15 @@ export const LocalEnginesPage: React.FC = () => {
           {engine.runtime?.setup && (
             <fieldset id={`engine-setup-${engine.id}`} style={{ border: '1px solid var(--divider)', borderRadius: 10, padding: '12px 14px', margin: 0, display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
               <legend style={{ ...sectionTitle, fontSize: 'var(--text-xs)', padding: '0 6px' }}>
-                <Settings2 size={13} />
+                <Settings2 size={ICON_SIZE['sm']} />
                 <span>{t('localModels.engineSetupTitle')}</span>
               </legend>
-              <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                 {engineText(engine.runtime.setup.intro, i18n)}
               </div>
               {engine.runtime.setup.fields.map((field) => (
                 <div key={field.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{engineText(field.label, i18n)}</span>
+                  <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>{engineText(field.label, i18n)}</span>
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                     <input
                       className="input"
@@ -1547,7 +1548,7 @@ export const LocalEnginesPage: React.FC = () => {
                           mode: field.picker === 'file' ? 'file' : 'dir',
                         })}
                       >
-                        <FolderOpen size={13} />
+                        <FolderOpen size={ICON_SIZE['sm']} />
                       </button>
                     )}
                   </div>
@@ -1562,7 +1563,7 @@ export const LocalEnginesPage: React.FC = () => {
                   disabled={!!setupSaving[engine.id]}
                   onClick={() => void saveEngineSetup(engine.id)}
                 >
-                  {setupSaving[engine.id] && <Loader2 size={12} style={SPIN} />}
+                  {setupSaving[engine.id] && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
                   <span>{t('localModels.engineSetupSave')}</span>
                 </button>
               </div>
@@ -1582,7 +1583,7 @@ export const LocalEnginesPage: React.FC = () => {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '14px', flex: 1, minHeight: 0 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxWidth: 560 }}>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('localModels.description')}
             </div>
             {/* Staged engine archives die with the sweep once they are a week
@@ -1597,10 +1598,13 @@ export const LocalEnginesPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {/* The egress, switchable here too (the market header carries the
                 same control; both paint one stored setting). Unresolved while
-                the settings read has not landed — a loader, never a segment. */}
+                the settings read has not landed — a loader, never a segment.
+                The refresh action probes availability over the picked egress,
+                so the route and the action share one frame. */}
             {egressState.known ? (
               <>
-                <SegGroup
+                <ActionSegGroup
+                  ariaLabel={t('localModels.egressLabel')}
                   size="md"
                   value={egressState.egress}
                   onChange={(v) => {
@@ -1612,24 +1616,30 @@ export const LocalEnginesPage: React.FC = () => {
                     { value: 'direct', label: t('localModels.egressDirect'), title: t('localModels.egressDirectHint'), disabled: egressState.busy },
                     { value: 'proxy', label: t('localModels.egressProxy'), title: t('localModels.egressProxyHint'), disabled: egressState.busy },
                   ]}
+                  actionLabel={t('localModels.refresh')}
+                  actionIcon={<RefreshCw size={ICON_SIZE['sm']} aria-hidden style={probing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />}
+                  onAction={() => { void refresh(); void runProbe(); }}
+                  actionDisabled={probing}
                 />
                 {egressState.egress === 'proxy' && !egressState.proxyConfigured && (
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }} title={t('localModels.egressNoEndpoint')}>
-                    <AlertTriangle size={12} />
+                    <AlertTriangle size={ICON_SIZE['xs']} />
                   </span>
                 )}
               </>
             ) : (
-              <Loader2 size={13} style={SPIN} aria-label={t('common.refresh')} />
+              <>
+                <Loader2 size={ICON_SIZE['sm']} style={SPIN} aria-label={t('common.refresh')} />
+                <button
+                  className="btn btn-sm"
+                  onClick={() => { void refresh(); void runProbe(); }}
+                  disabled={probing}
+                >
+                  <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={probing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                  <span>{t('localModels.refresh')}</span>
+                </button>
+              </>
             )}
-            <button
-              className="btn btn-sm"
-              onClick={() => { void refresh(); void runProbe(); }}
-              disabled={probing}
-            >
-              <RefreshCw size={13} aria-hidden style={probing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-              <span>{t('localModels.refresh')}</span>
-            </button>
           </div>
         </div>
 
@@ -1656,11 +1666,16 @@ export const LocalEnginesPage: React.FC = () => {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '4px 10px',
+                  padding: '0 10px',
+                  minHeight: 24,
+                  boxSizing: 'border-box',
                   borderRadius: 999,
                   border: 'none',
                   cursor: 'pointer',
                   fontSize: 'var(--text-xs)',
+                  lineHeight: 'var(--leading-16)',
+                  textTransform: 'none',
+                  letterSpacing: 'var(--tracking-normal)',
                   boxShadow: 'inset 0 0 0 1px var(--divider)',
                   opacity: engine.enabled ? 1 : 0.75,
                   transition: 'opacity 0.15s ease',
@@ -1684,8 +1699,8 @@ export const LocalEnginesPage: React.FC = () => {
                 packages. The link closes the switch row — the one place that
                 already enumerates every engine — and the type param lands on
                 the filtered system plugins list. */}
-            <Link className="btn btn-sm" to="/plugins/installed?type=local-engine" title={t('pluginPage.typeLocalEngine')}>
-              <Puzzle size={13} aria-hidden />
+            <Link className="btn btn-xs" to="/plugins/installed?type=local-engine" title={t('pluginPage.typeLocalEngine')}>
+              <Puzzle size={ICON_SIZE['sm']} aria-hidden />
               <span>{t('localModels.moreEngines')}</span>
             </Link>
           </div>
@@ -1697,18 +1712,18 @@ export const LocalEnginesPage: React.FC = () => {
           <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <div style={sectionTitle}>
-                <Cpu size={14} />
+                <Cpu size={ICON_SIZE['sm']} />
                 <span>{t('localModels.detectTitle')}</span>
-                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 400 }}>
+                <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-regular)'}}>
                   {catalog.platform}/{catalog.arch}
                 </span>
               </div>
               <button className="btn btn-sm" onClick={() => void runDetect()} disabled={detecting}>
-                {detecting ? <Loader2 size={13} style={SPIN} /> : <Sparkles size={13} />}
+                {detecting ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Sparkles size={ICON_SIZE['sm']} />}
                 <span>{detecting ? t('localModels.detecting') : t('localModels.detectAction')}</span>
               </button>
             </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('localModels.detectHint')}
             </div>
             {detect && (

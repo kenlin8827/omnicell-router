@@ -5,6 +5,7 @@ import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { NO_VALUE, TIER_BADGE, TIER_FULL_LABEL, TIER_LABEL } from '../../constants';
 import { effortSourceKey, lastEffortTip, modelFullRef } from '../../domain';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /**
  * Tier badge by entry mode (NOT a cell — it renders as the model column's
@@ -207,11 +208,11 @@ export const EffortCell: React.FC<{ tr: TraceRecord }> = ({ tr }) => {
   // each carries its own themed tooltip. Only shown when a level is in play.
   const sourceIcon = gatewayDecided ? (
     <span data-tip={t('sessions.thinkAutoTip')} style={{ display: 'inline-flex', verticalAlign: '-1px' }}>
-      <Waypoints size={10} style={{ marginRight: '2px', color: 'var(--text-dim)' }} />
+      <Waypoints size={ICON_SIZE['2xs']} style={{ marginRight: '2px', color: 'var(--text-dim)' }} />
     </span>
   ) : (
     <span data-tip={t('sessions.thinkClientTip')} style={{ display: 'inline-flex', verticalAlign: '-1px' }}>
-      <User size={10} style={{ marginRight: '2px', color: 'var(--text-muted)' }} />
+      <User size={ICON_SIZE['2xs']} style={{ marginRight: '2px', color: 'var(--text-muted)' }} />
     </span>
   );
   return (

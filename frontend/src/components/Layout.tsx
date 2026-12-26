@@ -31,6 +31,7 @@ import { GITHUB_REPO_URL } from '../lib/links';
 import { PlaygroundPage } from '../pages/PlaygroundPage';
 import { USAGE_OBSERVATION_PATH } from '../pages/UsagePage';
 import { STAR_REMINDER_CHANGED_EVENT, isStarNudgeDone } from '../lib/starReminder';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Latest release the operator dismissed; a NEWER release prompts again. */
 const UPDATE_DISMISSED_KEY = 'ocr_update_dismissed_version';
@@ -49,7 +50,7 @@ interface NavItemDef {
 interface NavGroupDef {
   id: string;
   headingKey: string;
-  /** 11px caption under the rail glyph when the operator turns captions on;
+  /** 12px caption under the rail glyph when the operator turns captions on;
    *  short on purpose (long headings ellipsize at 76px). */
   shortKey: string;
   icon: LucideIcon;
@@ -562,9 +563,9 @@ export const Layout: React.FC = () => {
   };
 
   const themeOptions = [
-    { value: 'light', label: t('header.themes.light'), icon: <Sun size={14} /> },
-    { value: 'dark', label: t('header.themes.dark'), icon: <Moon size={14} /> },
-    { value: 'system', label: t('header.themes.system'), icon: <Monitor size={14} /> },
+    { value: 'light', label: t('header.themes.light'), icon: <Sun size={ICON_SIZE['sm']} /> },
+    { value: 'dark', label: t('header.themes.dark'), icon: <Moon size={ICON_SIZE['sm']} /> },
+    { value: 'system', label: t('header.themes.system'), icon: <Monitor size={ICON_SIZE['sm']} /> },
   ];
 
   const gatewayOnline = Boolean(status) && !statusError;
@@ -614,7 +615,7 @@ export const Layout: React.FC = () => {
         title={item.to === '/failures' && failuresUnread.unreadCount > 0
           ? t('nav.failuresUnread', { count: failuresUnread.unreadCount })
           : undefined}>
-        <Icon size={18} /><span className="nav-item-label">{t(item.labelKey)}</span>
+        <Icon size={ICON_SIZE['lg']} /><span className="nav-item-label">{t(item.labelKey)}</span>
         {item.badge && <span className="nav-item-badge">{item.badge}</span>}
         {!item.badge && navItemBadge(item.to) ? (
           <span className={`nav-item-badge${item.to === '/failures' ? ' is-alert' : ''}`}>{navItemBadge(item.to)}</span>
@@ -644,7 +645,7 @@ export const Layout: React.FC = () => {
             the panel is showing. Only the rail style has one. */}
         {navStyle === 'rail' && <div className="app-rail">
           <NavLink to="/" className="brand-mark-link" aria-label="OmniCellRouter">
-            <span className="brand-mark"><Zap size={19} strokeWidth={2.4} /></span>
+            <span className="brand-mark"><Zap size={ICON_SIZE['xl']} strokeWidth={2.4} /></span>
           </NavLink>
           <nav className="rail-nav" aria-label={t('nav.consoleTag')}>
             {listedGroups.map((group) => {
@@ -660,7 +661,7 @@ export const Layout: React.FC = () => {
                   onClick={() => selectGroup(group.id)} title={groupTitle}
                   aria-label={groupTitle} aria-controls={showPanel ? 'nav-panel' : undefined}
                   aria-current={isActive ? 'true' : undefined}>
-                  <GroupIcon size={24} />
+                  <GroupIcon size={ICON_SIZE['2xl']} />
                   {railLabels && <span className="rail-btn-label">{t(group.shortKey)}</span>}
                   {groupBadge ? <span className="rail-btn-badge">{groupBadge}</span> : null}
                 </button>
@@ -670,7 +671,7 @@ export const Layout: React.FC = () => {
           <div className="rail-footer">
             <button type="button" className="app-icon-button sidebar-collapse" onClick={() => setCompact((value) => !value)}
               title={t(railCollapsed ? 'nav.expand' : 'nav.collapse')} aria-label={t(railCollapsed ? 'nav.expand' : 'nav.collapse')}>
-              {railCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}
+              {railCollapsed ? <PanelLeftOpen size={ICON_SIZE['md']} /> : <PanelLeftClose size={ICON_SIZE['md']} />}
             </button>
           </div>
         </div>}
@@ -701,7 +702,7 @@ export const Layout: React.FC = () => {
               it, truncating the label. Header search and the palette itself
               still advertise the shortcut either way. */}
           <button type="button" className="sidebar-search" onClick={() => setPaletteOpen(true)} title={t('nav.searchPlaceholder')}>
-            <Search size={15} /><span>{t('nav.searchPlaceholder')}</span>
+            <Search size={ICON_SIZE['sm']} /><span>{t('nav.searchPlaceholder')}</span>
             {navStyle === 'flat' && <kbd>Ctrl K</kbd>}
           </button>
 
@@ -733,7 +734,7 @@ export const Layout: React.FC = () => {
                   <button type="button" className="panel-heading is-trigger" aria-expanded={!isCollapsed}
                     onClick={() => setCollapsedGroups((previous) => ({ ...previous, [group.id]: !previous[group.id] }))}>
                     <span>{t(group.headingKey)}</span>
-                    <ChevronDown size={13} className={isCollapsed ? 'is-collapsed' : ''} />
+                    <ChevronDown size={ICON_SIZE['sm']} className={isCollapsed ? 'is-collapsed' : ''} />
                   </button>
                   {!isCollapsed && <div className="nav-group-items">{group.items.map(renderNavItem)}</div>}
                 </div>
@@ -748,7 +749,7 @@ export const Layout: React.FC = () => {
                 : <span>{t('nav.footerOffline')}</span>}
             </div>
             {status && <button type="button" className="sidebar-env" onClick={() => navigate('/environments')} title={status.env?.configPath}>
-              <FolderCog size={12} /><span>{status.env?.name ?? '—'}</span>
+              <FolderCog size={ICON_SIZE['xs']} /><span>{status.env?.name ?? '—'}</span>
             </button>}
             <div className="sidebar-quota"><QuotaPeek /></div>
           </div>
@@ -762,7 +763,7 @@ export const Layout: React.FC = () => {
         <header className="app-header" data-tauri-drag-region="deep">
           <div className="header-heading">
             <button type="button" className="app-icon-button mobile-menu" onClick={() => setMobileOpen(true)} aria-label={t('nav.openMenu')} title={t('nav.openMenu')}>
-              <Menu size={19} />
+              <Menu size={ICON_SIZE['xl']} />
             </button>
             <div className="header-breadcrumb">
               <span>{t(currentRouteMeta.groupKey)}</span><i>/</i><strong>{t(currentRouteMeta.titleKey)}</strong>
@@ -773,10 +774,10 @@ export const Layout: React.FC = () => {
           </div>
           <div className="header-actions">
             <button type="button" className="header-search" onClick={() => setPaletteOpen(true)}>
-              <Search size={15} /><span>{t('nav.searchPlaceholder')}</span><kbd>Ctrl K</kbd>
+              <Search size={ICON_SIZE['sm']} /><span>{t('nav.searchPlaceholder')}</span><kbd>Ctrl K</kbd>
             </button>
             <div className="header-preferences" title={t('header.switchLang')}>
-              <Globe size={14} />
+              <Globe size={ICON_SIZE['sm']} />
               <Combobox variant="ghost" value={lang} onChange={(value) => setLang(value as Lang)} options={LANGUAGES}
                 style={{ width: 'auto', padding: '7px 6px', fontSize: 'var(--text-sm)' }} />
             </div>
@@ -789,24 +790,24 @@ export const Layout: React.FC = () => {
             <a className="app-icon-button header-github" href={GITHUB_REPO_URL} target="_blank" rel="noreferrer"
               title={t(starNudgeDone ? 'starReminder.footerRepo' : 'starReminder.footerStar')}
               aria-label={t(starNudgeDone ? 'starReminder.footerRepo' : 'starReminder.footerStar')}>
-              <Github size={16} />
+              <Github size={ICON_SIZE['md']} />
             </a>
             <DownloadCenter />
             <span className="header-separator" />
             <button className="app-icon-button" onClick={handleRestartGateway} title={t('header.restart')} aria-label={t('header.restart')}>
-              <RotateCcw size={16} />
+              <RotateCcw size={ICON_SIZE['md']} />
             </button>
             <button className="app-icon-button" onClick={() => navigate('/tiers')} title={t('nav.tiers')} aria-label={t('nav.tiers')}>
-              <Network size={16} />
+              <Network size={ICON_SIZE['md']} />
             </button>
             <button className="app-icon-button header-breaker" onClick={() => navigate('/guardrails')} title={t('nav.guardrails')} aria-label={t('nav.guardrails')}>
-              <ShieldAlert size={16} />{trippedBreakers > 0 && <span>{trippedBreakers}</span>}
+              <ShieldAlert size={ICON_SIZE['md']} />{trippedBreakers > 0 && <span>{trippedBreakers}</span>}
             </button>
             {webAuthActive && <button className="app-icon-button" title={t('settings.waLogout')} aria-label={t('settings.waLogout')}
               onClick={async () => {
                 const ok = await confirmDialog({ title: t('settings.waLogoutConfirmTitle'), description: t('settings.waLogoutConfirmDesc'), confirmLabel: t('settings.waLogout') });
                 if (ok) api.logout().finally(() => window.location.reload());
-              }}><LogOut size={16} /></button>}
+              }}><LogOut size={ICON_SIZE['md']} /></button>}
           </div>
           <WindowControls />
         </header>

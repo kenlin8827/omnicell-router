@@ -25,19 +25,20 @@ import { NodesTab } from './mihomo/NodesTab';
 import { RulesTab } from './mihomo/RulesTab';
 import { LogsTab } from './mihomo/LogsTab';
 import { DnsTab } from './mihomo/DnsTab';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 type ProxyModeProp = ProxyMode;
 
 /** The Mihomo scope's sections, rendered as a vertical menu (a section switch
  *  is navigation, not a second tab strip under the page's own tabs). */
 const SUB_TABS: { value: Tab; icon: React.ReactNode; labelKey: string }[] = [
-  { value: 'dashboard', icon: <LayoutDashboard size={15} />, labelKey: 'proxy.tabDashboard' },
-  { value: 'general', icon: <SlidersHorizontal size={15} />, labelKey: 'proxy.tabGeneral' },
-  { value: 'subscriptions', icon: <Rss size={15} />, labelKey: 'proxy.tabSubscriptions' },
-  { value: 'nodes', icon: <Network size={15} />, labelKey: 'proxy.tabNodes' },
-  { value: 'rules', icon: <ScrollText size={15} />, labelKey: 'proxy.tabRules' },
-  { value: 'dns', icon: <Globe size={15} />, labelKey: 'proxy.tabDns' },
-  { value: 'logs', icon: <Terminal size={15} />, labelKey: 'proxy.tabLogs' },
+  { value: 'dashboard', icon: <LayoutDashboard size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabDashboard' },
+  { value: 'general', icon: <SlidersHorizontal size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabGeneral' },
+  { value: 'subscriptions', icon: <Rss size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabSubscriptions' },
+  { value: 'nodes', icon: <Network size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabNodes' },
+  { value: 'rules', icon: <ScrollText size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabRules' },
+  { value: 'dns', icon: <Globe size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabDns' },
+  { value: 'logs', icon: <Terminal size={ICON_SIZE['sm']} />, labelKey: 'proxy.tabLogs' },
 ];
 
 /** `mode` is the OUTBOUND mode the hosting page has selected (its draft, not

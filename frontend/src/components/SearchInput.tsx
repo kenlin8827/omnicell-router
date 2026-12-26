@@ -1,6 +1,7 @@
 import React from 'react';
 import { Search, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export type SearchInputProps = {
   value: string;
@@ -20,7 +21,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({ value, onChange, place
   const ref = React.useRef<HTMLInputElement>(null);
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 200, ...style }}>
-      <Search size={13} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
+      <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
       <input
         ref={ref}
         className="input"
@@ -54,7 +55,7 @@ export const SearchInput: React.FC<SearchInputProps> = ({ value, onChange, place
           onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--text-main)'; }}
           onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--text-dim)'; }}
         >
-          <X size={12} />
+          <X size={ICON_SIZE['xs']} />
         </button>
       )}
     </div>

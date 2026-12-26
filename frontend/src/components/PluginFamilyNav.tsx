@@ -5,6 +5,7 @@ import { Download, Puzzle, RefreshCw, ScrollText, type LucideIcon } from 'lucide
 import { useI18n } from '../i18n/I18nContext';
 import { opencodeApi } from '../lib/api';
 import { useSwr } from '../lib/swr-store';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * The plugin FAMILY's tab strip (ADR-0037).
@@ -96,7 +97,7 @@ export const PluginFamilyNav: React.FC<{ pendingUpdates: number }> = ({ pendingU
               whiteSpace: 'nowrap',
             }}
           >
-            <Icon size={15} aria-hidden />
+            <Icon size={ICON_SIZE['sm']} aria-hidden />
             {t(tab.labelKey)}
             {count > 0 ? <span className="badge badge-info">{count}</span> : null}
           </Link>

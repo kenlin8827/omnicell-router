@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Controlled glob rows. The caller owns any shortcuts and the save boundary. */
 export const PatternListEditor: React.FC<{
@@ -55,7 +56,7 @@ export const PatternListEditor: React.FC<{
                 onChange(patterns.filter((_, i) => i !== index));
               }}
             >
-              <Trash2 size={14} aria-hidden="true" />
+              <Trash2 size={ICON_SIZE['sm']} aria-hidden="true" />
             </button>
           </div>
         );
@@ -71,7 +72,7 @@ export const PatternListEditor: React.FC<{
           onChange([...patterns, '']);
         }}
       >
-        <Plus size={14} aria-hidden="true" />
+        <Plus size={ICON_SIZE['sm']} aria-hidden="true" />
         {t('proxy.addPattern')}
       </button>
     </div>

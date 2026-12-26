@@ -44,6 +44,7 @@ import type { LocalEngineText as EngineText } from '../lib/api';
 import { engineText } from '../lib/engine-text';
 import type { LocalEngineText } from '../lib/api';
 import { useToast } from './ToastProvider';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Sentinel option value of a `customizable` select: swaps the dropdown for
  *  the typed input. Never stored — the text input owns the value. */
@@ -310,7 +311,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <p style={{ margin: 0, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.6 }}>{engineText(intro, i18n)}</p>
+      <p style={{ margin: 0, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{engineText(intro, i18n)}</p>
 
       {groups.map((group) => {
         const rows: typeof group.fields[] = [];
@@ -419,7 +420,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
                               ...(field.pickerRole ? { role: field.pickerRole } : {}),
                             })}
                           >
-                            <FolderOpen size={13} />
+                            <FolderOpen size={ICON_SIZE['sm']} />
                           </button>
                         </div>
                       ) : (
@@ -474,7 +475,7 @@ export const EngineProfileFields: React.FC<Props> = ({ model, engine, engineName
           onClick={() => void save()}
           disabled={saving || missingRequired.length > 0}
         >
-          {saving && <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />}
+          {saving && <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} />}
           {t('localModels.engineProfileSave')}
         </button>
       </div>

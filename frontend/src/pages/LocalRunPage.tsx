@@ -74,10 +74,12 @@ import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
 import { Dialog } from '../components/Dialog';
 import { ClearRunLogButton, LocalRunLogPane } from '../components/LocalRunLogPane';
+import { ActionSegGroup } from '../components/ActionSegGroup';
 import { SegGroup } from '../components/SegGroup';
 import { EngineProfileFields } from '../components/EngineProfileFields';
 import { FilePickerModal } from '../components/FilePickerModal';
 import { ModelFamilyLogo } from '../components/ModelFamilyLogo';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -244,7 +246,7 @@ const PlanBar: React.FC<{
       </div>
       <ResourceProgress label={label} value={used} ratio={ratio} />
       {detail ? (
-        <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{detail}</div>
+        <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{detail}</div>
       ) : null}
     </div>
   );
@@ -266,7 +268,7 @@ const ToggleRow: React.FC<{
         {icon}
         {label}
       </span>
-      {hint && <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{hint}</span>}
+      {hint && <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{hint}</span>}
     </div>
     <button
       type="button"
@@ -1862,7 +1864,7 @@ export const LocalRunPage: React.FC = () => {
         {liveRuns.length > 0 && (
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ ...sectionTitle, color: 'var(--text-dim)' }}>
-              <BrainCircuit size={13} />
+              <BrainCircuit size={ICON_SIZE['sm']} />
               <span>{t('localModels.runLiveModels')}</span>
             </div>
             {liveRuns.map((run) => {
@@ -1873,7 +1875,7 @@ export const LocalRunPage: React.FC = () => {
                   {runModel ? (
                     <ModelFamilyLogo name={runModel.name} repo={runModel.repo} filename={runModel.filename} metaName={runModel.meta?.name} metaArch={runModel.meta?.arch} size={22} />
                   ) : (
-                    <HardDrive size={12} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                    <HardDrive size={ICON_SIZE['xs']} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
                   )}
                   <button
                     type="button"
@@ -1890,7 +1892,7 @@ export const LocalRunPage: React.FC = () => {
                   </button>
                   <span style={{ color: 'var(--text-dim)', flexShrink: 0 }}>{localRunStatusLabel(run.status, t)}</span>
                   <button type="button" className="btn btn-sm btn-danger" style={{ flexShrink: 0 }} onClick={() => void stop(run)}>
-                    <Square size={12} />
+                    <Square size={ICON_SIZE['xs']} />
                     <span>{t('localModels.runStop')}</span>
                   </button>
                 </div>
@@ -1911,11 +1913,10 @@ export const LocalRunPage: React.FC = () => {
                    a search surface, so the filter shows from the first
                    option (the >8 threshold default is for small selects). */
                 forceFilter
-                style={{ height: 40 }}
               />
             </div>
-            <Link to="/installed-models" className="btn btn-sm" style={{ textDecoration: 'none', flexShrink: 0 }}>
-              <FolderCog size={13} />
+            <Link to="/installed-models" className="btn" style={{ textDecoration: 'none', flexShrink: 0 }}>
+              <FolderCog size={ICON_SIZE['sm']} />
               <span>{t('localModels.runManage')}</span>
             </Link>
           </div>
@@ -1949,7 +1950,7 @@ export const LocalRunPage: React.FC = () => {
               {/* Group 1 — WHAT gets loaded. */}
               <fieldset style={runGroup}>
                 <legend style={runLegend}>
-                  <Cpu size={13} />
+                  <Cpu size={ICON_SIZE['sm']} />
                   <span>{t('localModels.runEngine')}</span>
                 </legend>
                 {/* Engine pick, two labelled axes of equal-weight chips. Row 1:
@@ -1962,36 +1963,38 @@ export const LocalRunPage: React.FC = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={runSub}>
                     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-                      {recommending && <Loader2 size={13} style={{ ...SPIN, alignSelf: 'center' }} />}
+                      {recommending && <Loader2 size={ICON_SIZE['sm']} style={{ ...SPIN, alignSelf: 'center' }} />}
                       <button type="button" aria-expanded={showRecommendations} aria-controls="launch-recommendation-details"
                         onClick={() => setShowRecommendations((open) => !open)}
                         style={{ flex: 1, minWidth: 120, display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, color: 'inherit', cursor: 'pointer', fontSize: 'var(--text-xs)', textAlign: 'left' }}>
-                        {showRecommendations ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        {showRecommendations ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
                         {t('localModels.smartDetails')}
                       </button>
-                      <SegGroup size="sm" optionMinWidth={56} value={recommendMode} onChange={(value) => {
-                        const mode: LaunchRecommendationMode = value === 'performance' ? 'performance' : 'balanced';
-                        autoSelection.current = false;
-                        setRecommendMode(mode);
-                        try { localStorage.setItem('ocr_local_launch_recommend_mode', mode); } catch { /* Optional UI preference. */ }
-                        if (selectedModel && launchableChoices.length > 0) {
-                          void runSmartSelect({ mode });
-                        }
-                      }} options={[
-                        { value: 'balanced', label: t('localModels.smartModeBalanced') },
-                        { value: 'performance', label: t('localModels.smartModePerformance') },
-                      ]} />
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={recommending || !selectedModel || launchableChoices.length === 0}
-                        onClick={() => void runSmartSelect()}
-                        title={t('localModels.smartSelectTip')}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                      >
-                        <Sparkles size={13} />
-                        <span>{t('localModels.smartSelectBtn')}</span>
-                      </button>
+                      {/* The strategy is where the smart pick dials from — it
+                          only changes what the neighbouring run action does,
+                          so route and action sit in one frame. */}
+                      <ActionSegGroup
+                        ariaLabel={t('localModels.smartSelectBtn')}
+                        value={recommendMode}
+                        onChange={(value) => {
+                          const mode: LaunchRecommendationMode = value === 'performance' ? 'performance' : 'balanced';
+                          autoSelection.current = false;
+                          setRecommendMode(mode);
+                          try { localStorage.setItem('ocr_local_launch_recommend_mode', mode); } catch { /* Optional UI preference. */ }
+                          if (selectedModel && launchableChoices.length > 0) {
+                            void runSmartSelect({ mode });
+                          }
+                        }}
+                        options={[
+                          { value: 'balanced', label: t('localModels.smartModeBalanced') },
+                          { value: 'performance', label: t('localModels.smartModePerformance') },
+                        ]}
+                        actionLabel={t('localModels.smartSelectBtn')}
+                        actionIcon={<Sparkles size={ICON_SIZE['sm']} />}
+                        onAction={() => void runSmartSelect()}
+                        actionDisabled={recommending || !selectedModel || launchableChoices.length === 0}
+                        actionTitle={t('localModels.smartSelectTip')}
+                      />
                       {choice && (
                         <button
                           type="button"
@@ -2006,7 +2009,7 @@ export const LocalRunPage: React.FC = () => {
                     </div>
                     {smartSummary && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 'var(--text-2xs)', color: 'var(--accent)' }}>
-                        <Sparkles size={11} />
+                        <Sparkles size={ICON_SIZE['xs']} />
                         <span>
                           {t('localModels.smartConfiguredPrefix')}
                           <strong>{smartSummary.engineName} ({smartSummary.targetLabel})</strong>
@@ -2038,8 +2041,8 @@ export const LocalRunPage: React.FC = () => {
                           {row.usable && (
                             <button
                               type="button"
-                              className="btn btn-sm"
-                              style={{ minHeight: 0, padding: '1px 7px', fontSize: 'var(--text-2xs)', marginLeft: 'auto' }}
+                              className="btn btn-xs"
+                              style={{ marginLeft: 'auto' }}
                               disabled={recommending}
                               onClick={() => void runSmartSelect({ engine: row.engine, target: row.target })}
                             >
@@ -2056,7 +2059,7 @@ export const LocalRunPage: React.FC = () => {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 1 }}>
                         <span style={runAxisLabel}>{t('localModels.runEngineLabel')}</span>
                         <SegGroup
-                          size="md"
+                          size="sm"
                           wrap
                           value={choice?.engine ?? ''}
                           onChange={pickEngine}
@@ -2071,7 +2074,7 @@ export const LocalRunPage: React.FC = () => {
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 1 }}>
                           <span style={runAxisLabel}>{t('localModels.runBuildTarget')}</span>
                           <SegGroup
-                            size="md"
+                            size="sm"
                             wrap
                             value={choice?.target ?? ''}
                             onChange={pickTarget}
@@ -2086,7 +2089,7 @@ export const LocalRunPage: React.FC = () => {
                     </>
                   ) : (
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <AlertTriangle size={12} style={{ flexShrink: 0 }} />
+                      <AlertTriangle size={ICON_SIZE['xs']} style={{ flexShrink: 0 }} />
                       <span>
                         {t('localModels.runNoEngine')}{' '}
                         <Link to="/local-engines" style={{ color: 'var(--accent)' }}>{t('localModels.runGoEngines')}</Link>
@@ -2110,8 +2113,8 @@ export const LocalRunPage: React.FC = () => {
                           display: 'inline-flex', alignItems: 'center', gap: 5, alignSelf: 'flex-start',
                         }}
                       >
-                        {showBlocked ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
-                        <AlertTriangle size={11} style={{ color: 'var(--accent-amber)' }} />
+                        {showBlocked ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
+                        <AlertTriangle size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber)' }} />
                         <span>{t('localModels.runBlockedCount', { count: blockedEngines.length })}</span>
                       </button>
                       {showBlocked && blockedEngines.map((engine) => {
@@ -2160,7 +2163,7 @@ export const LocalRunPage: React.FC = () => {
                           {engine.buildable && (
                             activeBuild && activeBuild.engine === engine.id ? (
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--accent)', flexShrink: 0 }}>
-                                <Loader2 size={11} style={SPIN} />
+                                <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
                                 {t('localModels.runBuilding')}
                               </span>
                             ) : (
@@ -2173,7 +2176,7 @@ export const LocalRunPage: React.FC = () => {
                                   display: 'inline-flex', alignItems: 'center', gap: 4,
                                 }}
                               >
-                                <Hammer size={11} />
+                                <Hammer size={ICON_SIZE['xs']} />
                                 {t('localModels.runBuild')}
                               </button>
                             )
@@ -2193,7 +2196,7 @@ export const LocalRunPage: React.FC = () => {
               {showResourceGroup && (
               <fieldset style={runGroup}>
                 <legend style={runLegend}>
-                  <Gauge size={13} />
+                  <Gauge size={ICON_SIZE['sm']} />
                   <span>{t('localModels.runGroupResources')}</span>
                 </legend>
                 {/* Context ladder. Offered only to a launch that reads it:
@@ -2205,33 +2208,23 @@ export const LocalRunPage: React.FC = () => {
                   <div style={sectionTitle}>
                     <span>{t('localModels.runCtxTitle', { n: effectiveCtx > 0 ? fmtCtxK(effectiveCtx) : '—' })}</span>
                   </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {/* Same metrics as the engine SegGroup (md): 5px/12px padding,
-                     *  text-sm — one shared control height across both rows. The
-                     *  .btn-sm min-height (30px) made these read taller than the
-                     *  engine pills they sit under. */}
-                    <button
-                      type="button"
-                      className={ctxPick === 0 ? 'btn btn-primary' : 'btn'}
-                      style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
-                      onClick={() => setCtxPick(0)}
-                    >
-                      {t('localModels.runCtxAuto')}
-                    </button>
-                    {displayedCtxSteps.map((step) => (
-                      <button
-                        key={step}
-                        type="button"
-                        disabled={ctxCeiling > 0 && step > ctxCeiling}
-                        className={ctxPick === step ? 'btn btn-primary' : 'btn'}
-                        title={!ctxSteps.includes(step) ? t('localModels.runCtxMeasured') : undefined}
-                        style={{ minHeight: 0, padding: '5px 12px', fontSize: 'var(--text-sm)' }}
-                        onClick={() => setCtxPick(step)}
-                      >
-                        {fmtCtxK(step)}
-                      </button>
-                    ))}
-                  </div>
+                  {/* Same tier and shape as the engine SegGroup (sm): a step
+                   *  above the planner's ceiling is disabled, not hidden. */}
+                  <SegGroup
+                    size="sm"
+                    wrap
+                    value={String(ctxPick)}
+                    onChange={(v) => setCtxPick(Number(v))}
+                    options={[
+                      { value: '0', label: t('localModels.runCtxAuto') },
+                      ...displayedCtxSteps.map((step) => ({
+                        value: String(step),
+                        label: fmtCtxK(step),
+                        title: !ctxSteps.includes(step) ? t('localModels.runCtxMeasured') : undefined,
+                        disabled: ctxCeiling > 0 && step > ctxCeiling,
+                      })),
+                    ]}
+                  />
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runCtxHint')}</span>
                 </div>
                 )}
@@ -2244,11 +2237,11 @@ export const LocalRunPage: React.FC = () => {
                 {showResourceMode && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={sectionTitle}>
-                      <Gauge size={13} />
+                      <Gauge size={ICON_SIZE['sm']} />
                       <span>{t('localModels.runResources')}</span>
                     </div>
                     <SegGroup
-                      size="md"
+                      size="sm"
                       wrap
                       value={headroom ? 'room' : 'perf'}
                       onChange={(v) => setHeadroom(v === 'room')}
@@ -2336,7 +2329,7 @@ export const LocalRunPage: React.FC = () => {
                   resolves. */}
               <fieldset style={runGroup}>
                 <legend style={runLegend}>
-                  <Zap size={13} />
+                  <Zap size={ICON_SIZE['sm']} />
                   <span>{t('localModels.runGroupOptions')}</span>
                 </legend>
 
@@ -2357,8 +2350,8 @@ export const LocalRunPage: React.FC = () => {
                         title={t('localModels.runSpecToggle')}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit', font: 'inherit' }}
                       >
-                        {showSpec ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        <BrainCircuit size={13} />
+                        {showSpec ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+                        <BrainCircuit size={ICON_SIZE['sm']} />
                         <span>{t('localModels.runSpec')}</span>
                       </button>
                       <InfoTip text={engineText(specField.hint, { t, lang }) ?? t('localModels.runSpecHint')} />
@@ -2407,7 +2400,7 @@ export const LocalRunPage: React.FC = () => {
                             .finally(() => setDetectingDrafts(false));
                         }}
                       >
-                        {detectingDrafts ? <Loader2 size={12} style={SPIN} /> : null}
+                        {detectingDrafts ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : null}
                         <span>{selectedModel?.draftMatch ? t('localModels.runSpecRescan') : t('localModels.runSpecDetect')}</span>
                       </button>
                     </div>
@@ -2420,7 +2413,7 @@ export const LocalRunPage: React.FC = () => {
                             selected weight-reading type — llama.cpp takes one `-md`. */}
                         {specNeedsModel && (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 500 }}>
+                            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-medium)'}}>
                               {t('localModels.runDraftModel')}
                             </span>
                             {pairedDraftPath && !editDraftPath ? (
@@ -2430,8 +2423,7 @@ export const LocalRunPage: React.FC = () => {
                                 </span>
                                 <button
                                   type="button"
-                                  className="btn btn-sm"
-                                  style={{ minHeight: 0, padding: '2px 8px', fontSize: 'var(--text-2xs)' }}
+                                  className="btn btn-xs"
                                   onClick={() => setEditDraftPath(true)}
                                 >
                                   {t('localModels.runDraftEditPath')}
@@ -2471,7 +2463,7 @@ export const LocalRunPage: React.FC = () => {
                                     path: pairedDraftPath || selectedModel?.filePath || '',
                                   })}
                                 >
-                                  <FolderOpen size={13} />
+                                  <FolderOpen size={ICON_SIZE['sm']} />
                                 </button>
                               </div>
                             )}
@@ -2490,7 +2482,7 @@ export const LocalRunPage: React.FC = () => {
                 {(activeAccepts?.vision || offersProjectorPath || projectorScanOnly) && (
                   <div style={runSub}>
                     <div style={sectionTitle}>
-                      <ImageIcon size={13} />
+                      <ImageIcon size={ICON_SIZE['sm']} />
                       <span>{t('localModels.runVision')}</span>
                     </div>
                     {projectorScanOnly ? (
@@ -2572,9 +2564,9 @@ export const LocalRunPage: React.FC = () => {
                         onClick={() => setShowAccel((v) => !v)}
                         style={{ display: 'flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
                       >
-                        <Zap size={13} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+                        <Zap size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
                         <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>{t('localModels.runAccel')}</span>
-                        {showAccel ? <ChevronDown size={13} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={13} style={{ color: 'var(--text-dim)' }} />}
+                        {showAccel ? <ChevronDown size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)' }} /> : <ChevronRight size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)' }} />}
                       </button>
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
                         {t('localModels.runAccelSummary', {
@@ -2618,7 +2610,7 @@ export const LocalRunPage: React.FC = () => {
                     aria-expanded={showAdvanced}
                     style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
                   >
-                    {showAdvanced ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    {showAdvanced ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
                     <span>{t('localModels.runAdvanced')}</span>
                     {/* "Unset" is no longer a warning: the engine derives its own
                         launch inputs, so an empty profile is the normal case and
@@ -2678,19 +2670,19 @@ export const LocalRunPage: React.FC = () => {
                   style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
                 >
                   <span style={{ ...sectionTitle, flexShrink: 0 }}>
-                    {showMachine ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <HardDrive size={13} />
+                    {showMachine ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+                    <HardDrive size={ICON_SIZE['sm']} />
                     <span>{t('localModels.runMachine')}</span>
                   </span>
                   {!showMachine && vramChip && (
-                    <span title={t('localModels.runGpuLabel')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 400, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-                      <Microchip size={13} style={{ color: 'var(--accent)', flexShrink: 0 }} />
+                    <span title={t('localModels.runGpuLabel')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 'var(--font-regular)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
+                      <Microchip size={ICON_SIZE['sm']} style={{ color: 'var(--accent)', flexShrink: 0 }} />
                       {vramChip}
                     </span>
                   )}
                   {!showMachine && ramChip && (
-                    <span title={t('localModels.runRamLabel')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 400, fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
-                      <MemoryStick size={13} style={{ color: 'var(--accent-emerald)', flexShrink: 0 }} />
+                    <span title={t('localModels.runRamLabel')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 'var(--font-regular)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', fontVariantNumeric: 'tabular-nums' }}>
+                      <MemoryStick size={ICON_SIZE['sm']} style={{ color: 'var(--accent-emerald)', flexShrink: 0 }} />
                       {ramChip}
                     </span>
                   )}
@@ -2704,7 +2696,7 @@ export const LocalRunPage: React.FC = () => {
                 )}
                 {/* What THIS launch would spend, in the planner's own numbers. */}
                 {pp && (
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {pp.backend === 'cpu'
                       ? t('localModels.runMachineUseCpu', { ram: fmtGiB(pp.ramBytes) })
                       : t('localModels.runMachineUse', { vram: fmtGiB(pp.vramBytes), ram: fmtGiB(pp.ramBytes) })}
@@ -2714,14 +2706,14 @@ export const LocalRunPage: React.FC = () => {
                     cost instead of folding it into the total, and surface the
                     engine's own reason it would not load. */}
                 {plan?.draft && (
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {pp && pp.backend !== 'cpu' && plan.draft.vramBytes > 0
                       ? t('localModels.runDraftFootprint', { name: plan.draft.name, vram: fmtGiB(plan.draft.vramBytes) })
                       : t('localModels.runDraftFootprintRam', { name: plan.draft.name, bytes: fmtGiB(plan.draft.bytes) })}
                   </span>
                 )}
                 {plan?.draft?.problem && (
-                  <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-rose)', lineHeight: 'var(--leading-normal)' }}>
+                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', lineHeight: 'var(--leading-normal)'}}>
                     {plan.draft.problem}
                   </span>
                 )}
@@ -2762,11 +2754,11 @@ export const LocalRunPage: React.FC = () => {
                           borderRadius: 6,
                           background: 'rgba(217, 119, 6, 0.1)',
                           color: 'var(--accent-amber)',
-                          fontSize: 'var(--text-2xs)',
+                          fontSize: 'var(--text-xs)',
                           lineHeight: 'var(--leading-normal)',
                         }}
                       >
-                        <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+                        <AlertTriangle size={ICON_SIZE['sm']} style={{ flexShrink: 0, marginTop: 1 }} />
                         <span>
                           {t(
                             plan.storage.media === 'hdd' ? 'localModels.runStorageHddWarn' : 'localModels.runStorageNetworkWarn',
@@ -2782,7 +2774,7 @@ export const LocalRunPage: React.FC = () => {
               {/* One scope: projected host pressure before launch, actual host
                   usage while running. Model contribution is secondary detail. */}
               <div className="sub-card" data-resource-mode={resourceRun ? 'live' : 'estimate'} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <span style={{ fontSize: 'var(--text-base)', fontWeight: 700 }}>{t(resourceRun ? 'localModels.runResourceLive' : 'localModels.runResourceBudget')}</span>
+                <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t(resourceRun ? 'localModels.runResourceLive' : 'localModels.runResourceBudget')}</span>
                 {resourceRun && resourceRun.requestDefaults?.temperature != null && (
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 'var(--text-sm)' }}>
                     <span>{t('localModels.runDefaultTemperature')}：<strong>{resourceRun.requestDefaults.temperature}</strong> · {engines?.engines.find(engine => engine.id === resourceRun.engine)?.name ?? resourceRun.engine}</span>
@@ -2811,7 +2803,7 @@ export const LocalRunPage: React.FC = () => {
                   operators can immediately see appended flags in the generated
                   command without mixing them with persisted profile fields. */}
               <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '10px 14px' }}>
-                <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)' }}>{t('localModels.runExtraArgs')}</span>
+                <span style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)'}}>{t('localModels.runExtraArgs')}</span>
                 <input
                   className="input"
                   value={extraArgs}
@@ -2836,7 +2828,7 @@ export const LocalRunPage: React.FC = () => {
                     display: 'flex', flexDirection: 'column', gap: 6,
                     padding: '10px 12px', borderRadius: 8,
                     border: '1px dashed var(--divider)', background: 'transparent',
-                    fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 1.6,
+                    fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -2847,7 +2839,7 @@ export const LocalRunPage: React.FC = () => {
                       title={launchCommand ? t('localModels.runCommandHint') : undefined}
                       style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1, background: 'none', border: 'none', padding: 0, cursor: launchCommand ? 'pointer' : 'default', textAlign: 'left', color: 'inherit' }}
                     >
-                      <Terminal size={13} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
+                      <Terminal size={ICON_SIZE['sm']} style={{ flexShrink: 0, color: 'var(--text-dim)' }} />
                       <span style={{ ...sectionTitle, fontSize: 'var(--text-xs)', flexShrink: 0 }}>{t('localModels.runCommandTitle')}</span>
                       {launchCommand && (
                         <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
@@ -2857,11 +2849,11 @@ export const LocalRunPage: React.FC = () => {
                     </button>
                     {launchCommand && (
                       <button
-                        className="btn btn-sm"
-                        style={{ flexShrink: 0, minHeight: 0, padding: '2px 8px' }}
+                        className="btn btn-xs"
+                        style={{ flexShrink: 0 }}
                         onClick={() => void copy(commandText)}
                       >
-                        <Copy size={11} />
+                        <Copy size={ICON_SIZE['xs']} />
                         <span>{t('localModels.runCopy')}</span>
                       </button>
                     )}
@@ -2891,12 +2883,12 @@ export const LocalRunPage: React.FC = () => {
                             borderRadius: 6,
                             background: warning.severity === 'warning' ? 'rgba(217, 119, 6, 0.1)' : 'rgba(59, 130, 246, 0.08)',
                             color: warning.severity === 'warning' ? 'var(--accent-amber)' : 'var(--text-dim)',
-                            fontSize: 'var(--text-2xs)',
+                            fontSize: 'var(--text-xs)',
                             lineHeight: 'var(--leading-normal)',
                           }}
                         >
                           <AlertTriangle
-                            size={12}
+                            size={ICON_SIZE['xs']}
                             style={{ flexShrink: 0, marginTop: 2, color: warning.severity === 'warning' ? 'var(--accent-amber)' : 'var(--accent)' }}
                           />
                           <span>{engineText(warning.message, { t, lang })}</span>
@@ -2915,7 +2907,7 @@ export const LocalRunPage: React.FC = () => {
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
                     {plan?.benchmark ? t('localModels.runMeasuredSpeed') : t('localModels.runEstSpeed')}
                   </span>
-                  <span style={{ fontSize: 'var(--text-base)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                  <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', fontVariantNumeric: 'tabular-nums' }}>
                     {plan?.benchmark
                       ? plan.benchmark.stddev !== undefined
                         ? t('localModels.runTuneReading', { n: String(plan.benchmark.tokPerSec), spread: String(plan.benchmark.stddev) })
@@ -2936,7 +2928,7 @@ export const LocalRunPage: React.FC = () => {
                       come off the drive instead of RAM. Say it here — the card
                       colors the count, this says why. */}
                   {!plan?.benchmark && declaration?.ramResident && !declaration.ramResident.fits && (
-                    <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
+                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)'}}>
                       {t('localModels.runEstSpeedDiskNote', {
                         need: (declaration.ramResident.bytes / 1_073_741_824).toFixed(1),
                         free: (declaration.ramResident.availableBytes / 1_073_741_824).toFixed(1),
@@ -2946,7 +2938,7 @@ export const LocalRunPage: React.FC = () => {
                 </div>
                 <div className="sub-card" style={{ flex: 1, padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runFirstLoad')}</span>
-                  <span style={{ fontSize: 'var(--text-base)', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                  <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', fontVariantNumeric: 'tabular-nums' }}>
                     {t('localModels.runFirstLoadValue', { n: firstLoadMin })}
                   </span>
                 </div>
@@ -2972,23 +2964,23 @@ export const LocalRunPage: React.FC = () => {
                     <button
                       type="button"
                       className="btn"
-                      style={{ flex: 1, justifyContent: 'center', minHeight: 34, padding: '8px 12px', fontSize: 'var(--text-base)', fontWeight: 'var(--font-semibold)' }}
+                      style={{ flex: 1, justifyContent: 'center' }}
                       disabled={tuning}
                       title={t('localModels.runTuneHint')}
                       onClick={() => void tuneModel()}
                     >
-                      {tuning ? <Loader2 size={14} style={SPIN} /> : <Gauge size={14} />}
+                      {tuning ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Gauge size={ICON_SIZE['sm']} />}
                       <span>{t('localModels.runTune')}</span>
                     </button>
                     {tuning && tuneJobId && (
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        style={{ flexShrink: 0, minHeight: 34 }}
+                        className="btn"
+                        style={{ flexShrink: 0 }}
                         title={t('common.cancel')}
                         onClick={() => void cancelTune()}
                       >
-                        <Square size={12} />
+                        <Square size={ICON_SIZE['xs']} />
                         <span>{t('common.cancel')}</span>
                       </button>
                     )}
@@ -3031,7 +3023,7 @@ export const LocalRunPage: React.FC = () => {
                             }}
                           >
                             <span style={{ width: 14, flexShrink: 0 }}>
-                              {winner ? <Check size={12} style={{ color: 'var(--accent-emerald)' }} /> : null}
+                              {winner ? <Check size={ICON_SIZE['xs']} style={{ color: 'var(--accent-emerald)' }} /> : null}
                             </span>
                             <span style={{ minWidth: 44 }}>{fmtCtxK(row.ctx)}</span>
                             <span>{row.headroom ? t('localModels.runResourcesBalanced') : t('localModels.runResourcesPerf')}</span>
@@ -3062,7 +3054,7 @@ export const LocalRunPage: React.FC = () => {
                             }}
                           >
                             <span style={{ width: 14, flexShrink: 0, display: 'flex' }}>
-                              <AlertTriangle size={11} style={{ color: 'var(--accent-amber, var(--warning, #d97706))' }} />
+                              <AlertTriangle size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber, var(--warning, #d97706))' }} />
                             </span>
                             <span style={{ minWidth: 44 }}>{fmtCtxK(row.ctx)}</span>
                             <span>{row.headroom ? t('localModels.runResourcesBalanced') : t('localModels.runResourcesPerf')}</span>
@@ -3089,7 +3081,7 @@ export const LocalRunPage: React.FC = () => {
                       </span>
                     ) : activeRun.status === 'starting' ? (
                       <span className="badge badge-warning">
-                        <Loader2 size={11} style={SPIN} />
+                        <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
                         {t('localModels.runStarting')}
                       </span>
                     ) : (
@@ -3101,13 +3093,13 @@ export const LocalRunPage: React.FC = () => {
                     {activeRun.status === 'ready' && (
                       <button
                         type="button"
-                        className="btn btn-sm"
-                        style={{ flexShrink: 0, minHeight: 0, padding: '3px 10px', fontSize: 'var(--text-xs)' }}
+                        className="btn btn-xs"
+                        style={{ flexShrink: 0 }}
                         disabled={benchmarking}
                         title={t('localModels.runBenchmark')}
                         onClick={() => void measureSpeed(activeRun)}
                       >
-                        {benchmarking ? <Loader2 size={11} style={SPIN} /> : <Gauge size={11} />}
+                        {benchmarking ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Gauge size={ICON_SIZE['xs']} />}
                         <span>{t('localModels.runBenchmark')}</span>
                       </button>
                     )}
@@ -3123,7 +3115,7 @@ export const LocalRunPage: React.FC = () => {
                       onClick={() => setShowGateway(true)}
                       style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
                     >
-                      <ChevronRight size={13} />
+                      <ChevronRight size={ICON_SIZE['sm']} />
                       <span>{t('localModels.runGatewayTitle')}</span>
                     </button>
                   )}
@@ -3143,7 +3135,7 @@ export const LocalRunPage: React.FC = () => {
                         className="sub-card"
                         style={{
                           display: 'flex', gap: 16, flexWrap: 'wrap', alignItems: 'center',
-                          padding: '8px 14px', fontSize: 'var(--text-2xs)', lineHeight: 'var(--leading-tight, 1.25)',
+                          padding: '8px 14px', fontSize: 'var(--text-2xs)', lineHeight: 'var(--leading-tight)',
                         }}
                         title={t('localMonitor.windowHint')}
                       >
@@ -3182,24 +3174,24 @@ export const LocalRunPage: React.FC = () => {
                     );
                   })()}
                   <button className="btn btn-danger" style={{ justifyContent: 'center' }} onClick={() => void stop(activeRun)}>
-                    <Square size={13} />
+                    <Square size={ICON_SIZE['sm']} />
                     <span>{t('localModels.runStop')}</span>
                   </button>
                 </div>
               ) : (
                 <>
                 {memoryTight && (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)'}}>
                     {t('localModels.runMachineTight')}
                   </div>
                 )}
                 <button
                   className="btn btn-primary"
-                  style={{ justifyContent: 'center', height: 42, fontSize: 'var(--text-sm)' }}
+                  style={{ justifyContent: 'center' }}
                   disabled={!selectedModel || !choice || starting || recommending}
                   onClick={() => void start()}
                 >
-                  {starting ? <Loader2 size={15} style={SPIN} /> : <Play size={15} />}
+                  {starting ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Play size={ICON_SIZE['sm']} />}
                   <span>{starting ? t('localModels.runStarting') : t('localModels.runStart')}</span>
                 </button>
                 </>
@@ -3221,12 +3213,12 @@ export const LocalRunPage: React.FC = () => {
                 }}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)', alignSelf: 'flex-start' }}
               >
-                {showBuildLogs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <Hammer size={13} />
+                {showBuildLogs ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+                <Hammer size={ICON_SIZE['sm']} />
                 <span>{t('localModels.runBuildLogs')}</span>
                 {latestBuild.status === 'building' ? (
                   <span className="badge badge-warning" style={{ fontSize: 'var(--text-2xs)' }}>
-                    <Loader2 size={10} style={SPIN} />
+                    <Loader2 size={ICON_SIZE['2xs']} style={SPIN} />
                     {t('localModels.runBuilding')}
                   </span>
                 ) : latestBuild.status === 'done' ? (
@@ -3255,8 +3247,8 @@ export const LocalRunPage: React.FC = () => {
                 onClick={() => setShowLogs((v) => !v)}
                 style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
               >
-                {showLogs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <ScrollText size={13} />
+                {showLogs ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+                <ScrollText size={ICON_SIZE['sm']} />
                 <span>{t('localModels.runLogs')}</span>
                 {drawerRun && drawerRun !== activeRun && (
                   <span className={drawerRun.status === 'failed' ? 'badge badge-danger' : 'badge'} style={{ fontSize: 'var(--text-2xs)' }}>
@@ -3303,27 +3295,27 @@ export const LocalRunPage: React.FC = () => {
               {gwModelId}
             </code>
             <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void copy(gwModelId)}>
-              <Copy size={12} />
+              <Copy size={ICON_SIZE['xs']} />
               <span>{t('localModels.runCopy')}</span>
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{t('localModels.runGatewayCurl')}</span>
-              <button className="btn btn-sm" style={{ flexShrink: 0, minHeight: 0, padding: '2px 8px' }} onClick={() => void copy(gwCurl)}>
-                <Copy size={11} />
+              <button className="btn btn-xs" style={{ flexShrink: 0 }} onClick={() => void copy(gwCurl)}>
+                <Copy size={ICON_SIZE['xs']} />
                 <span>{t('localModels.runCopy')}</span>
               </button>
             </div>
-            <pre style={{ margin: 0, padding: '8px 10px', borderRadius: 6, background: 'var(--chip-bg)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, overflowX: 'auto', whiteSpace: 'pre' }}>{gwCurl}</pre>
+            <pre style={{ margin: 0, padding: '8px 10px', borderRadius: 6, background: 'var(--chip-bg)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)', lineHeight: 'var(--leading-normal)', overflowX: 'auto', whiteSpace: 'pre' }}>{gwCurl}</pre>
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
             <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', flexShrink: 0 }}>{t('localModels.runGatewayDirect')}</span>
             <code style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
               {endpoint}
             </code>
-            <button className="btn btn-sm" style={{ flexShrink: 0, minHeight: 0, padding: '2px 8px' }} onClick={() => void copy(endpoint)}>
-              <Copy size={11} />
+            <button className="btn btn-xs btn-icon" style={{ flexShrink: 0 }} onClick={() => void copy(endpoint)}>
+              <Copy size={ICON_SIZE['xs']} />
             </button>
           </div>
         </Dialog>
@@ -3344,21 +3336,20 @@ export const LocalRunPage: React.FC = () => {
             <>
               <button
                 type="button"
-                className="btn btn-sm"
-                style={{ display: 'flex', alignItems: 'center', height: 24, padding: '0 6px' }}
+                className="btn btn-xs"
+                style={{ display: 'flex', alignItems: 'center' }}
                 onClick={() => setCommandFull((v) => !v)}
                 title={commandFull ? t('localModels.runCommandCollapse') : t('localModels.runCommandExpand')}
                 aria-label={commandFull ? t('localModels.runCommandCollapse') : t('localModels.runCommandExpand')}
               >
-                {commandFull ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                {commandFull ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
               </button>
               <button
                 type="button"
-                className="btn btn-sm"
-                style={{ display: 'flex', alignItems: 'center', gap: 4, height: 24, padding: '0 8px' }}
+                className="btn btn-xs"
                 onClick={() => void copy(commandText)}
               >
-                <Copy size={11} />
+                <Copy size={ICON_SIZE['xs']} />
                 <span>{t('localModels.runCopy')}</span>
               </button>
             </>
@@ -3377,7 +3368,7 @@ export const LocalRunPage: React.FC = () => {
                 margin: 0, padding: '10px 12px', borderRadius: 6,
                 background: 'var(--chip-bg)', color: 'var(--text-main)',
                 fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)',
-                lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
               }}>
                 {`$ ${commandLineOf(proc.cmd, proc.args)}`}
               </pre>
@@ -3392,8 +3383,8 @@ export const LocalRunPage: React.FC = () => {
                   <pre style={{
                     margin: 0, padding: '10px 12px', borderRadius: 6,
                     background: 'var(--chip-bg)', color: 'var(--text-main)',
-                    fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)',
-                    lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+                    fontFamily: 'var(--font-mono)', fontSize: 'var(--text-xs)',
+                    lineHeight: 'var(--leading-normal)', whiteSpace: 'pre-wrap', wordBreak: 'break-all',
                   }}>
                     {file.content}
                   </pre>

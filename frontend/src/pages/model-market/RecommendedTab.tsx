@@ -16,6 +16,7 @@ import { CAT_KEY, CAT_PILLS, CatChip, CatTag, FitChip, LIST_SCROLL, POSITIVE_COM
 import { ModelCard } from './ModelCard';
 import { RepoVersions } from './RepoVersions';
 import type { MarketCore } from './useMarketCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /** The repo's page on the OFFICIAL hub — a mirror is a download route, not a
  *  different model page. */
@@ -163,7 +164,7 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
       </div>
       {(loading || refreshingTrees || fitActive) && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-          {(loading || refreshingTrees || fitResolving) && <Loader2 size={12} style={SPIN} />}
+          {(loading || refreshingTrees || fitResolving) && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
           <span>
             {loading || refreshingTrees
               ? t('localModels.filesLoading')
@@ -217,7 +218,7 @@ export const RecommendedTab: React.FC<{ core: MarketCore }> = ({ core }) => {
                   <>
                     {c.pinned && (
                       <span className="badge badge-info">
-                        <Flame className="market-pin-icon" size={11} strokeWidth={2.5} aria-hidden />
+                        <Flame className="market-pin-icon" size={ICON_SIZE['xs']} strokeWidth={2.5} aria-hidden />
                         {t('localModels.marketPinned')}
                       </span>
                     )}

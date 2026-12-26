@@ -2,6 +2,7 @@ import React from 'react';
 import { Activity, Send, Cpu, Database, Loader2, Network, Play, RefreshCw, Square } from 'lucide-react';
 import { SegGroup } from '../../../components/SegGroup';
 import { Switch } from '../../../components/Switch';
+import { ICON_SIZE } from '../../../lib/icon-size';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_GROUP_INTERVAL_SEC, DEFAULT_MIHOMO_GROUP_TOLERANCE_MS, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_GROUP_INTERVAL_MAX_SEC, MIHOMO_GROUP_INTERVAL_MIN_SEC, MIHOMO_GROUP_TOLERANCE_MAX_MS } from '../../../lib/defaults';
 import { formatTimestamp } from '../../../lib/format';
 import type { MihomoGeoRoute, MihomoGroupType, MihomoRoutingMode } from '../../../lib/api';
@@ -32,7 +33,7 @@ export const GeneralTab: React.FC = () => {
                 <div id="mihomo-core-card" className="sub-card mihomo-core-card">
                   <div className="mihomo-core-heading">
                     <div style={sectionTitle}>
-                      <Cpu size={14} />
+                      <Cpu size={ICON_SIZE['sm']} />
                       <span>{t('proxy.statusTitle')}</span>
                     </div>
                     <div className="mihomo-core-badges">
@@ -95,13 +96,13 @@ export const GeneralTab: React.FC = () => {
                   </label>
                   <div className="mihomo-core-actions">
                     <div className="mihomo-core-action-group">
-                      <button className="btn btn-sm btn-primary" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.alreadyRunning') : undefined} onClick={() => void runCore('start')}><Play size={13} /><span>{t('proxy.start')}</span></button>
-                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('stop')}><Square size={13} /><span>{t('proxy.stop')}</span></button>
-                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('restart')}><RefreshCw size={13} style={busy === 'restart' ? SPIN : undefined} /><span>{t('proxy.restart')}</span></button>
+                      <button className="btn btn-sm btn-primary" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.alreadyRunning') : undefined} onClick={() => void runCore('start')}><Play size={ICON_SIZE['sm']} /><span>{t('proxy.start')}</span></button>
+                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('stop')}><Square size={ICON_SIZE['sm']} /><span>{t('proxy.stop')}</span></button>
+                      <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || !coreReady} title={coreReady ? undefined : t('proxy.notRunning')} onClick={() => void runCore('restart')}><RefreshCw size={ICON_SIZE['sm']} style={busy === 'restart' ? SPIN : undefined} /><span>{t('proxy.restart')}</span></button>
                     </div>
                     <div className="mihomo-core-action-group mihomo-core-binary-actions">
                       <button className="btn btn-sm" disabled={busy !== null || coreRun !== undefined || coreReady} title={coreReady ? t('proxy.stopFirst') : undefined} onClick={() => void runCore('install')}>
-                        {coreRun && <Loader2 size={13} style={SPIN} />}
+                        {coreRun && <Loader2 size={ICON_SIZE['sm']} style={SPIN} />}
                         <span>{installLabel()}</span>
                       </button>
                       {/* Pause / Resume / Restart / Cancel: the gateway sees the
@@ -125,7 +126,7 @@ export const GeneralTab: React.FC = () => {
                     editable only while the core is stopped. */}
                 <div className="sub-card mihomo-settings-card">
                   <div style={sectionTitle}>
-                    <Send size={14} />
+                    <Send size={ICON_SIZE['sm']} />
                     <span>{t('proxy.outboundSection')}</span>
                   </div>
                   <div className="mihomo-setting-block">
@@ -177,7 +178,7 @@ export const GeneralTab: React.FC = () => {
                     `url-test`/`fallback` also disable the console's own picker. */}
                 <div className="sub-card mihomo-settings-card">
                   <div style={sectionTitle}>
-                    <Network size={14} />
+                    <Network size={ICON_SIZE['sm']} />
                     <span>{t('proxy.tabNodes')}</span>
                   </div>
                   <div className="mihomo-setting-block">
@@ -249,7 +250,7 @@ export const GeneralTab: React.FC = () => {
                         onClick={() => { openEndpointTest(); setTab('nodes'); }}
                         style={{ flexShrink: 0, justifyContent: 'center', whiteSpace: 'nowrap' }}
                       >
-                        <Activity size={12} />
+                        <Activity size={ICON_SIZE['xs']} />
                         <span>{t('proxy.endpointTestBtn')}</span>
                       </button>
                     </div>
@@ -269,7 +270,7 @@ export const GeneralTab: React.FC = () => {
                 <div id="mihomo-geo-card" className="sub-card mihomo-geo-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <div style={sectionTitle}>
-                      <Database size={14} />
+                      <Database size={ICON_SIZE['sm']} />
                       <span>{t('proxy.geoSyncTitle')}</span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'stretch', gap: '8px', flexWrap: 'wrap' }}>
@@ -288,7 +289,7 @@ export const GeneralTab: React.FC = () => {
                         title={geoRoute === 'node' && !coreReady ? t('proxy.geoSyncNodeNeedsCore') : undefined}
                         onClick={() => void syncGeo()}
                       >
-                        {geoBusy ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
+                        {geoBusy ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['xs']} />}
                         <span>{t('proxy.geoSyncAction')}</span>
                       </button>
                     </div>
@@ -313,7 +314,7 @@ export const GeneralTab: React.FC = () => {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexWrap: 'wrap' }}>
                       {geoSyncRun && !geoSyncPaused && (
                         <>
-                          <Loader2 size={12} style={SPIN} />
+                          <Loader2 size={ICON_SIZE['xs']} style={SPIN} />
                           <span>{t('proxy.geoSyncDownloading', { file: geoSyncRun.asset })}</span>
                           <span>
                             {geoSyncRun.total > 0

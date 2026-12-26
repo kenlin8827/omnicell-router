@@ -12,6 +12,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from './ConfirmProvider';
 import { Dialog } from './Dialog';
 import { useToast } from './ToastProvider';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const lineColor = (stream: LocalRunLogLine['stream']): string =>
   stream === 'stderr' ? 'var(--accent-amber)' : stream === 'gateway' ? 'var(--text-dim)' : 'var(--text-main)';
@@ -54,14 +55,14 @@ export const ClearRunLogButton: React.FC<{
   return (
     <button
       type="button"
-      className="btn btn-sm"
+      className={showLabel ? 'btn btn-xs' : 'btn btn-xs btn-icon'}
       title={t('localModels.runLogsClear')}
       aria-label={t('localModels.runLogsClear')}
       onClick={() => void clear()}
       disabled={clearing}
-      style={{ minHeight: 0, height: showLabel ? 24 : 22, padding: showLabel ? '0 8px' : '0 5px', ...style }}
+      style={style}
     >
-      {clearing ? <Loader2 size={12} /> : <Trash2 size={12} />}
+      {clearing ? <Loader2 size={ICON_SIZE['xs']} /> : <Trash2 size={ICON_SIZE['xs']} />}
       {showLabel && <span>{t('localModels.runLogsClear')}</span>}
     </button>
   );
@@ -126,7 +127,7 @@ export const LocalRunLogPane: React.FC<{
             overflowY: 'auto',
             padding: '8px 12px',
             fontFamily: 'var(--font-mono)',
-            fontSize: 'var(--text-2xs)',
+            fontSize: 'var(--text-xs)',
             lineHeight: 'var(--leading-normal)',
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-all',
@@ -138,13 +139,12 @@ export const LocalRunLogPane: React.FC<{
           <div style={{ flexShrink: 0, alignSelf: 'flex-start', display: 'flex', flexDirection: 'column', gap: 4, margin: 4 }}>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-xs btn-icon"
               title={t('localModels.runLogsExpand')}
               aria-label={t('localModels.runLogsExpand')}
               onClick={() => setOpen(true)}
-              style={{ minHeight: 0, height: 22, padding: '0 5px' }}
             >
-              <Maximize2 size={12} />
+              <Maximize2 size={ICON_SIZE['xs']} />
             </button>
           </div>
         )}
@@ -159,8 +159,8 @@ export const LocalRunLogPane: React.FC<{
           headerActions={(
             <>
               {onClear && <ClearRunLogButton onClear={onClear} showLabel />}
-              <button type="button" className="btn btn-sm" onClick={() => void copy()} style={{ minHeight: 0, height: 24, padding: '0 8px' }}>
-                <Copy size={12} />
+              <button type="button" className="btn btn-xs" onClick={() => void copy()}>
+                <Copy size={ICON_SIZE['xs']} />
                 <span>{t('localModels.runCopy')}</span>
               </button>
             </>
@@ -180,7 +180,7 @@ export const LocalRunLogPane: React.FC<{
               minHeight: 0,
               overflowY: 'auto',
               fontFamily: 'var(--font-mono)',
-              fontSize: 'var(--text-base)',
+              fontSize: 'var(--text-md)',
               lineHeight: 'var(--leading-snug)',
               whiteSpace: 'pre-wrap',
               overflowWrap: 'anywhere',

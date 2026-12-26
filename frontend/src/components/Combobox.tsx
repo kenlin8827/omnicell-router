@@ -13,6 +13,7 @@ import {
   positionDropdown,
   type DropdownPosition,
 } from './dropdown';
+import { ICON_SIZE } from '../lib/icon-size';
 export interface ComboboxOption {
   value: string;
   label: string;
@@ -442,7 +443,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                       }}
                       className="combobox-tag-remove"
                     >
-                      <X size={11} />
+                      <X size={ICON_SIZE['xs']} />
                     </span>
                   </span>
                 );
@@ -492,11 +493,11 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
             }}
             style={{ flexShrink: 0, display: 'flex', alignItems: 'center', cursor: 'pointer', color: 'var(--text-dim)', marginTop: multiple ? 2 : 0 }}
           >
-            <X size={13} />
+            <X size={ICON_SIZE['sm']} />
           </span>
         ) : (
           <ChevronDown
-            size={13}
+            size={ICON_SIZE['sm']}
             style={{
               flexShrink: 0,
               color: 'var(--text-dim)',
@@ -537,7 +538,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                 {showFilter && (
                   <div style={{ position: 'relative', flex: '1 1 220px', minWidth: 0 }}>
                     <Search
-                      size={12}
+                      size={ICON_SIZE['xs']}
                       style={{
                         position: 'absolute',
                         left: 10,
@@ -589,7 +590,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     title={t('combobox.close')}
                     style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}
                   >
-                    <X size={14} />
+                    <X size={ICON_SIZE['sm']} />
                   </button>
                 )}
               </div>
@@ -612,7 +613,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     {o.badge}
                   </span>
                 ) : null;
-                const checkEl = isSelected ? <Check size={12} color="var(--accent)" style={{ flexShrink: 0, alignSelf: 'center' }} /> : null;
+                const checkEl = isSelected ? <Check size={ICON_SIZE['xs']} color="var(--accent)" style={{ flexShrink: 0, alignSelf: 'center' }} /> : null;
                 // modelOption keeps ONE line (name or id, handle on the hover
                 // tip) so a mixed list does not jump between one- and two-line
                 // row heights — except config-bound rows, where the id is the

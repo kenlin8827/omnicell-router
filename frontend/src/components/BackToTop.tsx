@@ -13,12 +13,13 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const PILL: React.CSSProperties = {
   position: 'absolute',
   right: 20,
-  width: 34,
-  height: 34,
+  width: 'var(--control-h-md)',
+  height: 'var(--control-h-md)',
   borderRadius: '50%',
   display: 'flex',
   alignItems: 'center',
@@ -50,7 +51,7 @@ export const BackToTop: React.FC<{ scrollRef: React.RefObject<HTMLDivElement> }>
       title={t('captures.backToTop')}
       style={{ ...PILL, bottom: 20 }}
     >
-      <ArrowUp size={16} />
+      <ArrowUp size={ICON_SIZE['md']} />
     </button>
   );
 };
@@ -78,7 +79,7 @@ export const ScrollToBottom: React.FC<{ scrollRef: React.RefObject<HTMLDivElemen
       title={t('captures.scrollToBottom')}
       style={{ ...PILL, bottom: 66 }}
     >
-      <ArrowDown size={16} />
+      <ArrowDown size={ICON_SIZE['md']} />
     </button>
   );
 };

@@ -153,3 +153,50 @@ The pair now activates only when the bound credential store holds the machine-lo
 Routing is unchanged: a `none`-only plugin still needs no stored credential to serve traffic. A client that reaches such a provider before the connect writes the row burns the machine account with no card — the request-path quota/failure ledger still records that burn (the quota plane is display-only, §2), and the connect activates the card on the next scheduler pass.
 
 Tests: `resilience/quota-engine.test.ts` (the CLI-login pair activates from the claimed row and only from it; the marker never becomes a second pair).
+
+## Amendment — the console presents one headline meaning on every surface (2026-12-26)
+
+The §9 console surfaces each derived their own "how much is left" reading from a
+pair's raw `windows` array, and they disagreed. A pair carrying credit pools
+(workbuddy: `planBase` 0 %, `planBonus` 0 %, `benefitCredits` 8 %, plus a
+`balance` window at 100 %) showed `0%` in the sidebar peek chip and the quota
+badge while the Quota page card listed a funded reward pool. Nothing in the
+probe or storage plane changes; this amendment fixes what the display plane
+computes from the same snapshot.
+
+- **One headline rule.** `headlineWindow` (`frontend/src/lib/quotaRank.ts`)
+  is the only definition of the number a compact surface shows. It skips
+  unlimited windows, windows without a percentage, and the cash `balance`
+  window (which carries no percentage — `quotaAlert` reports it as the balance
+  alert). Among the rest, a **usable** window (`remainingPct > 0`) always
+  outranks an **exhausted** one (`0 %`) regardless of pool class, so 0 % base /
+  0 % bonus beside an 8 % reward pool reports 8 %, never 0 %. Within the same
+  usability class the lowest percentage wins; equal percentages prefer the
+  later reset (unknown = last), then declaration order. The headline is a
+  fresh copy, so callers that drop it from a list must locate its source by
+  content, never by identity (`!==`).
+- **Every surface reads that headline**: the sidebar peek chip (`quotaAlert`),
+  the peek row, the quota badge number and colour, the Quota page card, and
+  the urgency sort (`quotaUrgencyRank`). The Quota page summary's low-quota
+  counter counts pairs whose headline is below 10 %, so a pair is counted once
+  even when several pools are drained.
+- **Display-only label and unit localization.** `quotaUnitLabel` and
+  `quotaWindowLabel` (`frontend/src/lib/quota-unit.ts`,
+  `frontend/src/lib/quota-window-label.ts`) translate `nameCode` and the
+  balance `nameArg` at render time only. The upstream `name` / `nameArg` keep
+  their original spelling on the wire and in storage, and ranking never
+  compares translated units (`quotaAlert` compares balances only within one
+  raw unit).
+- **Compact balance chip.** The peek chip shows the wallet icon, the amount
+  and the localized unit; the leading "Balance" word is dropped for space and
+  kept in the chip's tooltip and accessible title.
+- **Badge tooltip.** It leads with the headline window, then the remaining
+  windows in window-class order. Each window appears once — the earlier
+  identity filter against the headline copy never matched and printed the
+  headline twice.
+
+Tests: `frontend/src/lib/quotaRank.test.ts` (usable over exhausted),
+`frontend/src/lib/quota-window-label.test.ts` (label and unit vocabulary),
+`frontend/src/components/QuotaPeek.test.tsx` (chip and row),
+`frontend/src/pages/ProvidersPage.test.tsx` `credential quota badge` (tooltip
+order and no duplicate row).

@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from './ConfirmProvider';
 import { RUNTIME_BADGE, type McpRuntimeVerdict } from '../lib/mcp-runtime';
 import { needsHostDetection } from '../lib/harness-source-gate';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Market source maintenance drawer (ADR-0015 §D9/§D10/§D11), ONE AXIS AT A TIME.
@@ -68,7 +69,7 @@ const CatalogPicker: React.FC<{
     onCommit?.(trimmed);
   };
 
-  const height = compact ? '26px' : '34px';
+  const height = compact ? '30px' : '36px';
   const fontSize = compact ? 'var(--text-xs)' : 'var(--text-sm)';
 
   return (
@@ -182,7 +183,7 @@ const CatalogPicker: React.FC<{
                 }}
               >
                 <span>{formatOption(opt)}</span>
-                {isSelected && <Check size={12} />}
+                {isSelected && <Check size={ICON_SIZE['xs']} />}
               </button>
             );
           })}
@@ -574,13 +575,12 @@ export const HarnessSourcesDrawer: React.FC<{
   const headerActionsNode = (
     <button
       type="button"
-      className="btn btn-sm btn-secondary"
+      className="btn btn-secondary btn-sm"
       onClick={() => void syncHost()}
       disabled={busy !== null}
       title={t('harness.srcMgmt.syncMarketplaces')}
-      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-sm)' }}
     >
-      {busy === 'syncHost' ? <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <RefreshCw size={13} />}
+      {busy === 'syncHost' ? <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <RefreshCw size={ICON_SIZE['sm']} />}
       <span>{t('harness.srcMgmt.syncMarketplaces')}</span>
     </button>
   );
@@ -603,7 +603,7 @@ export const HarnessSourcesDrawer: React.FC<{
     <Drawer
       title={
         <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Database size={17} style={{ color: 'var(--primary, #3b82f6)' }} />
+          <Database size={ICON_SIZE['md']} style={{ color: 'var(--primary, #3b82f6)' }} />
           <span>{isSkill ? t('harness.srcMgmt.titleSkill') : isMcp ? t('harness.srcMgmt.titleMcp') : kind === 'plugin' ? t('harness.srcMgmt.titlePlugin') : t('harness.srcMgmt.title')}</span>
           <span
             className="chip"
@@ -632,7 +632,7 @@ export const HarnessSourcesDrawer: React.FC<{
           <div
             style={{
               fontSize: 'var(--text-sm)',
-              fontWeight: 'var(--font-semibold)',
+              fontWeight: 'var(--font-medium)',
               color: 'var(--text-muted)',
               textTransform: 'uppercase',
               letterSpacing: 'var(--tracking-wide)',
@@ -720,7 +720,7 @@ export const HarnessSourcesDrawer: React.FC<{
                   disabled={busy !== null}
                   onClick={() => void registerScoped()}
                 >
-                  {busy === 'add' ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : null}
+                  {busy === 'add' ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : null}
                   <span>{t('common.confirm')}</span>
                 </button>
               </>
@@ -740,7 +740,7 @@ export const HarnessSourcesDrawer: React.FC<{
                   className="chip"
                   style={{
                     cursor: 'default',
-                    fontSize: 'var(--text-3xs)',
+                    fontSize: 'var(--text-2xs)',
                     padding: '0 6px',
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -751,7 +751,7 @@ export const HarnessSourcesDrawer: React.FC<{
                     border: '1px solid rgba(59, 130, 246, 0.35)',
                   }}
                 >
-                  <Check size={10} />
+                  <Check size={ICON_SIZE['2xs']} />
                   <span>{harness}</span>
                 </span>
               </label>
@@ -773,7 +773,7 @@ export const HarnessSourcesDrawer: React.FC<{
                         className="chip"
                         style={{
                           cursor: 'default',
-                          fontSize: 'var(--text-3xs)',
+                          fontSize: 'var(--text-2xs)',
                           padding: '0 6px',
                           display: 'inline-flex',
                           alignItems: 'center',
@@ -784,7 +784,7 @@ export const HarnessSourcesDrawer: React.FC<{
                           border: current ? '1px solid rgba(59, 130, 246, 0.35)' : '1px solid rgba(16, 185, 129, 0.22)',
                         }}
                       >
-                        {current && <Check size={10} />}
+                        {current && <Check size={ICON_SIZE['2xs']} />}
                         <span>{h}</span>
                       </span>
                     );
@@ -801,7 +801,7 @@ export const HarnessSourcesDrawer: React.FC<{
               <Combobox
                 value={sourceType}
                 onChange={(v) => setSourceType(v === 'npm' ? 'npm' : v === 'pypi' ? 'pypi' : 'github')}
-                style={{ height: '34px', fontSize: 'var(--text-sm)' }}
+                style={{ fontSize: 'var(--text-sm)' }}
                 options={supportedTypes.map((type) => ({
                   value: type,
                   label:
@@ -817,7 +817,7 @@ export const HarnessSourcesDrawer: React.FC<{
 
           <input
             className="input"
-            style={{ flex: 1, minWidth: '200px', fontSize: 'var(--text-sm)', height: '34px', boxSizing: 'border-box' }}
+            style={{ flex: 1, minWidth: '200px', fontSize: 'var(--text-sm)', height: '36px', boxSizing: 'border-box' }}
             placeholder={
               sourceType === 'pypi'
                 ? t('harness.srcMgmt.placeholderPypi')
@@ -847,23 +847,21 @@ export const HarnessSourcesDrawer: React.FC<{
 
           <button
             type="button"
-            className="btn btn-sm btn-secondary"
+            className="btn btn-secondary"
             disabled={!url.trim() || busy !== null}
             onClick={() => void check()}
-            style={{ height: '34px', padding: '0 12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
           >
-            {busy === 'check' ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : null}
+            {busy === 'check' ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : null}
             <span>{t('harness.srcMgmt.check')}</span>
           </button>
 
           <button
             type="button"
-            className="btn btn-sm btn-primary"
+            className="btn btn-primary"
             disabled={!url.trim() || busy !== null}
             onClick={() => void add()}
-            style={{ height: '34px', padding: '0 14px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
           >
-            {busy === 'add' ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Plus size={13} />}
+            {busy === 'add' ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Plus size={ICON_SIZE['sm']} />}
             <span>{t('harness.srcMgmt.add')}</span>
           </button>
         </div>
@@ -969,7 +967,7 @@ export const HarnessSourcesDrawer: React.FC<{
                         alignItems: 'center',
                         justifyContent: 'center',
                         fontSize: 'var(--text-2xs)',
-                        fontWeight: 'var(--font-bold)',
+                        fontWeight: 'var(--font-semibold)',
                         color: 'var(--primary, #3b82f6)',
                         background: 'rgba(59, 130, 246, 0.12)',
                         border: '1px solid rgba(59, 130, 246, 0.3)',
@@ -977,7 +975,7 @@ export const HarnessSourcesDrawer: React.FC<{
                     >
                       {n}
                     </span>
-                    <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)' }}>{text}</span>
+                    <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', lineHeight: 'var(--leading-normal)'}}>{text}</span>
                   </div>
                 ))}
               </div>
@@ -1049,10 +1047,10 @@ export const HarnessSourcesDrawer: React.FC<{
                     className="chip"
                     style={{
                       cursor: 'default',
-                      fontSize: 'var(--text-3xs)',
+                      fontSize: 'var(--text-2xs)',
                       padding: '0 5px',
                       textTransform: 'uppercase',
-                      fontWeight: 'var(--font-semibold)',
+                      fontWeight: 'var(--font-medium)',
                       flexShrink: 0,
                     }}
                   >
@@ -1114,13 +1112,12 @@ export const HarnessSourcesDrawer: React.FC<{
                   <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '2px' }}>
                     <button
                       type="button"
-                      className="btn btn-sm btn-secondary"
+                      className="btn btn-secondary btn-xs"
                       title={t('harness.srcMgmt.rescanNow')}
                       disabled={busy !== null}
                       onClick={() => void rescan(e.slug)}
-                      style={{ padding: '2px 5px' }}
                     >
-                      {busy === `rescan:${e.slug}` ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <RefreshCw size={12} />}
+                      {busy === `rescan:${e.slug}` ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <RefreshCw size={ICON_SIZE['xs']} />}
                     </button>
                     <button
                       type="button"
@@ -1139,7 +1136,7 @@ export const HarnessSourcesDrawer: React.FC<{
                       onMouseEnter={(ev) => (ev.currentTarget.style.color = 'var(--accent-rose)')}
                       onMouseLeave={(ev) => (ev.currentTarget.style.color = 'var(--text-muted)')}
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={ICON_SIZE['sm']} />
                     </button>
                   </span>
                 </div>
@@ -1169,7 +1166,7 @@ export const HarnessSourcesDrawer: React.FC<{
                         <span
                           className={badge.className}
                           title={runtime.error ?? `${runtime.host} · ${t(badge.key)}`}
-                          style={{ flexShrink: 0, fontSize: 'var(--text-3xs)', padding: '0 6px' }}
+                          style={{ flexShrink: 0, fontSize: 'var(--text-2xs)', padding: '0 6px' }}
                         >
                           {t(badge.key)}
                         </span>
@@ -1184,7 +1181,7 @@ export const HarnessSourcesDrawer: React.FC<{
                         title={t('harness.srcMgmt.sharedEntry')}
                         style={{
                           cursor: 'default',
-                          fontSize: 'var(--text-3xs)',
+                          fontSize: 'var(--text-2xs)',
                           padding: '0 6px',
                           fontWeight: 'var(--font-semibold)',
                           color: 'var(--warning, #f59e0b)',
@@ -1208,7 +1205,7 @@ export const HarnessSourcesDrawer: React.FC<{
                               className="chip"
                               style={{
                                 cursor: 'default',
-                                fontSize: 'var(--text-3xs)',
+                                fontSize: 'var(--text-2xs)',
                                 padding: '0 6px',
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -1219,7 +1216,7 @@ export const HarnessSourcesDrawer: React.FC<{
                                 border: '1px solid rgba(59, 130, 246, 0.35)',
                               }}
                             >
-                              <Check size={10} />
+                              <Check size={ICON_SIZE['2xs']} />
                               <span>{harness}</span>
                               <span style={{ fontWeight: 'var(--font-regular)', opacity: 0.75 }}>
                                 ({t('harness.srcMgmt.currentHost')})
@@ -1234,7 +1231,7 @@ export const HarnessSourcesDrawer: React.FC<{
                                 className="chip"
                                 style={{
                                   cursor: 'default',
-                                  fontSize: 'var(--text-3xs)',
+                                  fontSize: 'var(--text-2xs)',
                                   padding: '0 6px',
                                   fontWeight: 'var(--font-medium)',
                                   color: 'var(--accent-emerald, #10b981)',

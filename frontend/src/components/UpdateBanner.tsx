@@ -1,6 +1,7 @@
 import React from 'react';
 import { ArrowUpRight, CloudDownload, X } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * One-line "a newer release exists" strip between the header and the page
@@ -17,16 +18,16 @@ export const UpdateBanner: React.FC<{
   const { t } = useI18n();
   return (
     <div className="update-banner" role="status">
-      <CloudDownload size={15} />
+      <CloudDownload size={ICON_SIZE['sm']} />
       <span className="update-banner-text">
         {t('update.banner', { version: latestVersion, current: currentVersion })}
       </span>
       <a className="update-banner-link" href={releaseUrl} target="_blank" rel="noreferrer">
-        {t('update.openRelease')}<ArrowUpRight size={13} />
+        {t('update.openRelease')}<ArrowUpRight size={ICON_SIZE['sm']} />
       </a>
       <button type="button" className="update-banner-dismiss" onClick={onDismiss}
         title={t('update.dismiss')} aria-label={t('update.dismiss')}>
-        <X size={14} />
+        <X size={ICON_SIZE['sm']} />
       </button>
     </div>
   );

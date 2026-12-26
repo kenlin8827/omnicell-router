@@ -15,6 +15,7 @@ import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 const BREAKER_PAGE_SIZE = 20;
 const BREAKER_PAGE_SIZES = [10, 20, 50, 100, 200];
 
@@ -45,7 +46,7 @@ const SCOPE_LABEL_KEY: Record<BreakerTripScope, string> = {
     carry localized sentences ("Models 7 · pairs 19"), not single state words. */
 const STAT_BADGE: React.CSSProperties = {
   textTransform: 'none',
-  letterSpacing: 'normal',
+  letterSpacing: 'var(--tracking-normal)',
   fontSize: 'var(--text-2xs)',
   borderColor: 'var(--card-border)',
   whiteSpace: 'nowrap',
@@ -600,12 +601,12 @@ export const GuardrailsPage: React.FC = () => {
           )}
           {c.suspect && (
             <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={t('op.credentialSuspectTip')}>
-              <AlertTriangle size={12} />
+              <AlertTriangle size={ICON_SIZE['xs']} />
             </span>
           )}
           {c.disabled && (
             <span style={{ display: 'inline-flex', color: 'var(--accent-rose)' }} title={c.disabledReason || t('op.credentialDisabledTip')}>
-              <Ban size={12} />
+              <Ban size={ICON_SIZE['xs']} />
             </span>
           )}
         </div>
@@ -704,10 +705,9 @@ export const GuardrailsPage: React.FC = () => {
               {TRIP_PRESETS.map((p) => (
                 <button
                   key={p.label}
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-primary"
                   disabled={trippingKey === c.key}
                   onClick={() => handleTrip(c, p.ms)}
-                  style={{ fontSize: 'var(--text-xs)', padding: '3px 8px', background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)', borderColor: 'var(--btn-primary-bg)' }}
                 >
                   {p.label}
                 </button>
@@ -718,13 +718,12 @@ export const GuardrailsPage: React.FC = () => {
                   disabled={resettingScope || trippingKey === c.key}
                   onClick={() => handleResetScope(c)}
                   title={t('guardrails.tripScopeTip')}
-                  style={{ fontSize: 'var(--text-xs)', padding: '3px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
                 >
-                  <RotateCcw size={11} />
+                  <RotateCcw size={ICON_SIZE['xs']} />
                   <span>{resettingScope ? t('guardrails.resetting') : t('guardrails.resetScope')}</span>
                 </button>
               )}
-              <button className="btn btn-sm" style={{ fontSize: 'var(--text-xs)', padding: '3px 8px' }} onClick={closeTripPanel}>
+              <button className="btn btn-sm" onClick={closeTripPanel}>
                 {t('guardrails.tripCancel')}
               </button>
             </div>
@@ -747,12 +746,12 @@ export const GuardrailsPage: React.FC = () => {
             {pTest && (
               <button
                 className="btn btn-sm"
-                style={{ display: 'flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}
+                style={{ whiteSpace: 'nowrap' }}
                 disabled={isBusy}
                 onClick={() => testOne(pTest)}
                 title={c.synthetic ? undefined : t('op.credentialTestTip')}
               >
-                {testing ? <Loader2 size={12} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={12} />}
+                {testing ? <Loader2 size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Zap size={ICON_SIZE['xs']} />}
                 <span>{testing ? t('op.testing') : t('op.testBtn')}</span>
               </button>
             )}
@@ -762,9 +761,8 @@ export const GuardrailsPage: React.FC = () => {
                 disabled={resettingPair === c.key}
                 onClick={() => handleRecoverPair(c)}
                 title={c.snap?.scope ? t(SCOPE_LABEL_KEY[c.snap.scope]) : undefined}
-                style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
               >
-                <RotateCcw size={12} />
+                <RotateCcw size={ICON_SIZE['xs']} />
                 <span>
                   {resettingPair === c.key
                     ? t('guardrails.resetting')
@@ -783,18 +781,16 @@ export const GuardrailsPage: React.FC = () => {
                 disabled={resettingModel === c.modelId}
                 onClick={() => handleResetOne(c.modelId)}
                 title={t('guardrails.modelLevel')}
-                style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
               >
-                <RotateCcw size={12} />
+                <RotateCcw size={ICON_SIZE['xs']} />
                 <span>{resettingModel === c.modelId ? t('guardrails.resetting') : t('guardrails.resetModelLevel')}</span>
               </button>
             ) : (
               <button
                 className="btn btn-sm"
                 onClick={() => openTripPanel(c)}
-                style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
               >
-                <Ban size={12} />
+                <Ban size={ICON_SIZE['xs']} />
                 <span>{t('guardrails.tripOne')}</span>
               </button>
             )}
@@ -813,7 +809,7 @@ export const GuardrailsPage: React.FC = () => {
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div className="card-header" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div className="card-title" style={{ flexWrap: 'wrap' }}>
-            <ShieldAlert size={18} color="var(--accent-rose)" />
+            <ShieldAlert size={ICON_SIZE['lg']} color="var(--accent-rose)" />
             <span>{t('guardrails.title')}</span>
             {/* Same truth as the grid: the roster-driven model × credential
                 tuples. The backend pair count only covers MATERIALIZED tuple
@@ -854,7 +850,7 @@ export const GuardrailsPage: React.FC = () => {
               <span>{t('guardrails.editRulesLink')}</span>
             </Link>
             <button className="btn btn-primary" onClick={handleResetAll} disabled={isResetting}>
-              <RefreshCw size={13} style={isResetting ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['sm']} style={isResetting ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{isResetting ? t('guardrails.resetting') : t('guardrails.resetAll')}</span>
             </button>
           </div>
@@ -925,7 +921,7 @@ export const GuardrailsPage: React.FC = () => {
           ) : status && modelBreakers.length === 0 ? (
             <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-dim)', gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center' }}>
               <div>{t('guardrails.emptyMatrix')}</div>
-              <Link className="btn" style={{ fontSize: 'var(--text-sm)', textDecoration: 'none' }} to="/providers">
+              <Link className="btn" style={{ textDecoration: 'none' }} to="/providers">
                 {t('guardrails.emptyMatrixCta')}
               </Link>
             </div>

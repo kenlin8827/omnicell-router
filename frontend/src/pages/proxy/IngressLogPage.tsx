@@ -15,6 +15,7 @@ import { copyToClipboard } from '../../lib/clipboard';
 import { saveBlobAs, startDownload } from '../../lib/download-manager';
 import { FONT_MONO } from '../../lib/fonts';
 import { FONT_MONO_COLOR, SEC_TITLE } from '../../lib/pageStyle';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * Traffic Log — the inbound ingress proxy's own observation surface, a sibling
@@ -64,7 +65,7 @@ const DetailSection: React.FC<{
   return (
     <details className="sub-card" open>
       <summary style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', listStyle: 'none' }}>
-        <ChevronDown size={14} color="var(--text-dim)" style={{ flexShrink: 0 }} />
+        <ChevronDown size={ICON_SIZE['sm']} color="var(--text-dim)" style={{ flexShrink: 0 }} />
         <span style={{ ...SEC_TITLE, marginBottom: 0 }}>{title}</span>
         {onToggle && (
           <button
@@ -73,7 +74,7 @@ const DetailSection: React.FC<{
             title={expanded ? t('captures.collapse') : t('captures.expand')}
             style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-dim)', padding: '2px 4px', display: 'inline-flex', marginLeft: 'auto', flexShrink: 0 }}
           >
-            {expanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {expanded ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
           </button>
         )}
       </summary>
@@ -273,7 +274,6 @@ const DetailSidePane: React.FC<{ side: DetailSideModel }> = ({ side }) => {
                 <button
                   type="button"
                   className="btn"
-                  style={{ gap: '4px', display: 'inline-flex', alignItems: 'center' }}
                   onClick={() => {
                     void startDownload({
                       url: `/api/admin/traffic-body/${encodeURIComponent(side.bodyToken!)}`,
@@ -281,7 +281,7 @@ const DetailSidePane: React.FC<{ side: DetailSideModel }> = ({ side }) => {
                     });
                   }}
                 >
-                  <Download size={12} />
+                  <Download size={ICON_SIZE['xs']} />
                   <span>{t('proxyLog.downloadRaw')}</span>
                 </button>
               )}
@@ -289,7 +289,6 @@ const DetailSidePane: React.FC<{ side: DetailSideModel }> = ({ side }) => {
                 <button
                   type="button"
                   className="btn"
-                  style={{ gap: '4px', display: 'inline-flex', alignItems: 'center' }}
                   title={windowed ? t('proxyLog.exportWindowedHint') : t('proxyLog.exportDecodedHint')}
                   onClick={() => {
                     const base = exportBase(side);
@@ -301,7 +300,7 @@ const DetailSidePane: React.FC<{ side: DetailSideModel }> = ({ side }) => {
                     void saveBlobAs(`${base}-${active!.id}.${ext}`, new Blob([output.text], { type: 'text/plain;charset=utf-8' }));
                   }}
                 >
-                  <FileDown size={12} />
+                  <FileDown size={ICON_SIZE['xs']} />
                   <span>{t('proxyLog.exportDecoded')}</span>
                 </button>
               )}
@@ -337,7 +336,7 @@ const DetailSidePane: React.FC<{ side: DetailSideModel }> = ({ side }) => {
                 title={t('proxyLog.copyBody')}
                 style={{ background: 'var(--btn-bg)', border: '1px solid var(--divider)', borderRadius: 6, padding: '3px 5px', cursor: 'pointer', color: 'var(--text-dim)', display: 'inline-flex' }}
               >
-                <Copy size={12} />
+                <Copy size={ICON_SIZE['xs']} />
               </button>
               <button
                 type="button"
@@ -345,7 +344,7 @@ const DetailSidePane: React.FC<{ side: DetailSideModel }> = ({ side }) => {
                 title={exp.b ? t('captures.collapse') : t('captures.expand')}
                 style={{ background: 'var(--btn-bg)', border: '1px solid var(--divider)', borderRadius: 6, padding: '3px 5px', cursor: 'pointer', color: 'var(--text-dim)', display: 'inline-flex' }}
               >
-                {exp.b ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                {exp.b ? <Minimize2 size={ICON_SIZE['xs']} /> : <Maximize2 size={ICON_SIZE['xs']} />}
               </button>
             </span>
           </div>
@@ -443,11 +442,11 @@ const ProxyAccessDetail: React.FC<{ ev: ProxyAccessEvent }> = ({ ev }) => {
         {eventUrl()}
       </span>
       <button type="button" style={miniBtn} title={t('proxyLog.copyUrl')} onClick={() => void copy(eventUrl(), t('proxyLog.urlCopied'))}>
-        <Copy size={12} />
+        <Copy size={ICON_SIZE['xs']} />
       </button>
       {ev.kind !== 'connect' && (
         <button type="button" style={miniBtn} title={t('proxyLog.copyCurl')} onClick={() => void copy(eventCurl(), t('proxyLog.curlCopied'))}>
-          <Terminal size={12} />
+          <Terminal size={ICON_SIZE['xs']} />
         </button>
       )}
     </div>
@@ -1033,7 +1032,7 @@ const TrafficLogCard: React.FC = () => {
     <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <div className="card-header">
         <div className="card-title">
-          <Activity size={18} color="var(--accent)" />
+          <Activity size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('proxyLog.title')}</span>
           <span
             className="badge"
@@ -1047,12 +1046,10 @@ const TrafficLogCard: React.FC = () => {
             {enabled ? t('proxyLog.onChip') : t('proxyLog.offChip')}
           </span>
         </div>
-        {/* `stretch`, not `center`: the live/history switch is a SegGroup and
-            the sibling actions are `.btn-sm` (min-height 30px). Centering let
-            the switch sit at its own intrinsic ~22px height — a squat pill
-            floating between full-height buttons. Stretching lets the tallest
-            control set the band and the switch match it edge to edge (same
-            pattern as PluginsMarketPage's header actions). */}
+        {/* `stretch`, not `center`: the live/history switch is an `sm` SegGroup
+            (30px frame) and the sibling actions are `.btn-sm` (30px), so the
+            band stays one height and the tallest control sets it (same pattern
+            as PluginsMarketPage's header actions). */}
         <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>
           <SegGroup
             value={mode}
@@ -1064,7 +1061,7 @@ const TrafficLogCard: React.FC = () => {
             size="sm"
           />
           <button className={`btn btn-sm ${auto ? 'btn-primary' : ''}`} onClick={() => setAuto(a => !a)} disabled={mode !== 'live'} title={t('proxyLog.autoHint')}>
-            <RefreshCw size={12} />
+            <RefreshCw size={ICON_SIZE['xs']} />
             <span>{t('proxyLog.auto')}</span>
           </button>
           <button
@@ -1072,7 +1069,7 @@ const TrafficLogCard: React.FC = () => {
             onClick={load}
             disabled={loading}
           >
-            <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['xs']} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             <span>{t('proxyLog.refresh')}</span>
           </button>
           <button
@@ -1081,7 +1078,7 @@ const TrafficLogCard: React.FC = () => {
             disabled={deleting || (mode === 'live' ? visible.length === 0 : anyFilter ? false : serverTotal === 0)}
             title={mode === 'history' ? t('proxyLog.clearPersistHint') : undefined}
           >
-            <Eraser size={12} style={deleting ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <Eraser size={ICON_SIZE['xs']} style={deleting ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             <span>
               {deleting
                 ? deleteProgress.total > 0
@@ -1181,7 +1178,7 @@ const TrafficLogCard: React.FC = () => {
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
         {(mode === 'live' ? merged.length === 0 : serverTotal === 0) ? (
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', color: 'var(--text-dim)', fontSize: 'var(--text-md)', padding: '24px' }}>
-              <Inbox size={24} />
+              <Inbox size={ICON_SIZE['2xl']} />
               <span>{t(mode === 'history' ? 'proxyLog.histEmpty' : 'proxyLog.empty')}</span>
             </div>
           ) : (mode === 'live' ? visible.length === 0 : rows.length === 0) ? (
@@ -1341,7 +1338,7 @@ const TrafficLogCard: React.FC = () => {
         <Drawer
           title={
             <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Activity size={17} color="var(--accent)" />
+              <Activity size={ICON_SIZE['md']} color="var(--accent)" />
               <span>{t('proxyLog.detailTitle')}</span>
               <span style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', fontWeight: 'var(--font-regular)', color: 'var(--text-dim)' }}>
                 {new Date(selected.tsNum).toLocaleString()}

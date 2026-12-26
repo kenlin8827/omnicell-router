@@ -24,6 +24,7 @@ import {
   type LocalHfModelFilesResponse,
   type LocalHfSearchResponse,
 } from '../../lib/api';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 export const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
 
@@ -493,7 +494,7 @@ export const CatTag: React.FC<{ cat: CatKey }> = ({ cat }) => {
   const Icon = CAT_ICON[cat];
   return (
     <span className="badge badge-tone" style={{ '--badge-tone': CAT_TAG[cat] } as React.CSSProperties}>
-      <Icon className="cat-tag-icon" size={11} strokeWidth={2.5} aria-hidden />
+      <Icon className="cat-tag-icon" size={ICON_SIZE['xs']} strokeWidth={2.5} aria-hidden />
       {t(`localModels.${CAT_KEY[cat]}`)}
     </span>
   );
@@ -523,11 +524,12 @@ export const CatChip: React.FC<{ cat: 'all' | CatKey; pressed: boolean; onToggle
   const Icon = cat === 'all' ? LayoutGrid : CAT_ICON[cat];
   return (
     <Chip
+      size="toolbar"
       pressed={pressed}
       onToggle={onToggle}
       label={(
         <>
-          <Icon className="cat-chip-icon" size={12} strokeWidth={2.5} aria-hidden />
+          <Icon className="cat-chip-icon" size={ICON_SIZE['xs']} strokeWidth={2.5} aria-hidden />
           {cat === 'all' ? t('localModels.catAll') : t(`localModels.${CAT_KEY[cat]}`)}
         </>
       )}
@@ -555,12 +557,13 @@ export const CatKindChip: React.FC<{
   const Icon = kind === 'all' ? LayoutGrid : CAT_KIND_ICON[kind];
   return (
     <Chip
+      size="toolbar"
       pressed={pressed}
       onToggle={onToggle}
       title={title}
       label={(
         <>
-          <Icon className="cat-chip-icon" size={12} strokeWidth={2.5} aria-hidden />
+          <Icon className="cat-chip-icon" size={ICON_SIZE['xs']} strokeWidth={2.5} aria-hidden />
           {label}
         </>
       )}
@@ -796,11 +799,11 @@ export const fitBucketFits = (fit: FitBucket | null, vramBudget: number | null):
 
 export const FitChip: React.FC<{ pressed: boolean; disabled: boolean; onToggle: () => void; label: string; title?: string }> = ({ pressed, disabled, onToggle, label, title }) =>
   disabled ? (
-    <span className="chip" style={{ opacity: 0.5, cursor: 'not-allowed' }} title={title}>
+    <span className="chip chip--toolbar" style={{ opacity: 0.5, cursor: 'not-allowed' }} title={title}>
       {label}
     </span>
   ) : (
-    <Chip label={label} pressed={pressed} onToggle={onToggle} title={title} />
+    <Chip size="toolbar" label={label} pressed={pressed} onToggle={onToggle} title={title} />
   );
 
 /**

@@ -18,13 +18,20 @@ const HEAD_CELL: React.CSSProperties = {
   padding: '6px 10px',
   textAlign: 'left',
   fontSize: 'var(--text-xs)',
-  fontWeight: 'var(--font-semibold)',
+  fontWeight: 'var(--font-medium)',
   color: 'var(--text-dim)',
   textTransform: 'uppercase',
   letterSpacing: 'var(--tracking-label)',
-  whiteSpace: 'nowrap',
-  // The head's tracks mirror the body's, so a longer label must clip rather than push
-  // its column out of line with the tracks below.
+  // The head's tracks mirror the body's, so a label must never push its
+  // column out of line with the tracks below. But clipping to "…" was the
+  // one rendering every dense table fell into on short columns — a
+  // two-character label beside a 34px checkbox track read as a lone dot.
+  // A label wider than its track therefore WRAPS (the head row grows
+  // downward, the track stays); ellipsis survives only as the fallback
+  // for a caller that re-imposes `nowrap` via `headCellStyle`.
+  whiteSpace: 'normal',
+  overflowWrap: 'break-word',
+  lineHeight: 'var(--leading-16)',
   overflow: 'hidden',
   textOverflow: 'ellipsis',
 };

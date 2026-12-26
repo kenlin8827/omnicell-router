@@ -8,6 +8,7 @@ import { BrandIcon } from '../../../../components/BrandIcons';
 import { DROPDOWN_PANEL_Z, dropdownOptionStyle, dropdownSurfaceStyle } from '../../../../components/dropdown';
 import { HANDOFF_MODE_ROWS } from '../../constants';
 import type { SessionHandoffController } from './useSessionHandoff';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /** Transcript dialog footer-left: handoff title + target client picker. */
 export const HandoffTargetSlot: React.FC<{ ctrl: SessionHandoffController }> = ({ ctrl }) => {
@@ -30,7 +31,7 @@ export const HandoffTargetSlot: React.FC<{ ctrl: SessionHandoffController }> = (
         maxWidth: '100%',
       }}
     >
-      <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', flexShrink: 0 }}>
+      <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', flexShrink: 0 }}>
         {t('sessions.handoffTitle')}
       </span>
       {/* Definite `width`, not `flex-basis`: the footer's intrinsic
@@ -134,15 +135,10 @@ export const HandoffActionSlot: React.FC<{ ctrl: SessionHandoffController }> = (
           aria-expanded={ctrl.modeMenuOpen}
           aria-label={t('sessions.handoffModeMenuTip')}
           data-tip={t('sessions.handoffModeMenuTip')}
-          style={{
-            borderTopLeftRadius: 0,
-            borderBottomLeftRadius: 0,
-            borderLeft: '1px solid rgba(0,0,0,0.25)',
-            padding: '0 7px',
-          }}
+          style={{ borderTopLeftRadius: 0, borderBottomLeftRadius: 0, borderLeft: '1px solid rgba(0,0,0,0.25)', padding: '0 7px' }}
           onClick={ctrl.toggleModeMenu}
         >
-          <ChevronDown size={13} />
+          <ChevronDown size={ICON_SIZE['sm']} />
         </button>
       </span>
       {ctrl.modeMenuOpen && ctrl.modeMenuPos && createPortal(
@@ -197,15 +193,15 @@ export const HandoffActionSlot: React.FC<{ ctrl: SessionHandoffController }> = (
                     fontWeight: 'var(--font-semibold)',
                   }}
                 >
-                  <RowIcon size={13} />
+                  <RowIcon size={ICON_SIZE['sm']} />
                   {t(row.labelKey)}
                   <span style={{ marginLeft: 'auto', display: 'inline-flex' }}>
-                    {current ? <Check size={13} color="var(--accent)" /> : null}
+                    {current ? <Check size={ICON_SIZE['sm']} color="var(--accent)" /> : null}
                   </span>
                 </span>
                 <span
                   style={{
-                    fontSize: 'var(--text-2xs)',
+                    fontSize: 'var(--text-xs)',
                     color: 'var(--text-dim)',
                     lineHeight: 'var(--leading-normal)',
                   }}
@@ -237,14 +233,14 @@ export const HandoffActionSlot: React.FC<{ ctrl: SessionHandoffController }> = (
         >
           {/* The pick IS the run: state it up front so the cost is
               never a surprise. */}
-          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
             {ctrl.summarizerFor === 'export'
               ? t('sessions.handoffModelPanelHintExport')
               : t('sessions.handoffModelPanelHintMigrate')}
           </span>
           <div style={{ position: 'relative' }}>
             <Search
-              size={12}
+              size={ICON_SIZE['xs']}
               style={{
                 position: 'absolute',
                 left: 9,
@@ -299,7 +295,7 @@ export const HandoffActionSlot: React.FC<{ ctrl: SessionHandoffController }> = (
                     </span>
                   )}
                 </span>
-                {ctrl.model === o.value ? <Check size={13} color="var(--accent)" /> : null}
+                {ctrl.model === o.value ? <Check size={ICON_SIZE['sm']} color="var(--accent)" /> : null}
               </div>
             ))}
             {ctrl.summarizerOptions.length === 0 && (

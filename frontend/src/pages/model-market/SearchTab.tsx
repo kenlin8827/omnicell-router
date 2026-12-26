@@ -36,6 +36,7 @@ import { RepoVersions } from './RepoVersions';
 import { ModelCard } from './ModelCard';
 import type { LocalHfModelSummary } from '../../lib/api';
 import type { MarketCore } from './useMarketCore';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /** Recent HuggingFace queries, newest first. Client-local: the history is a
  *  convenience for one browser, not account state, so it never reaches the API. */
@@ -246,20 +247,20 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
           <button
             type="button"
             className="btn"
-            style={{ height: 36, justifyContent: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}
+            style={{ justifyContent: 'center', flexShrink: 0, whiteSpace: 'nowrap' }}
             onClick={() => setKeywordsOpen(true)}
             title={t('localModels.marketHot')}
           >
-            <Flame size={14} />
+            <Flame size={ICON_SIZE['sm']} />
             <span>{t('localModels.marketHot')}</span>
           </button>
           <button
             className="btn btn-primary"
-            style={{ height: 36, minWidth: 84, justifyContent: 'center', flexShrink: 0 }}
+            style={{ minWidth: 84, justifyContent: 'center', flexShrink: 0 }}
             onClick={() => submitSearch(marketQuery)}
             disabled={marketLoading}
           >
-            {marketLoading ? <Loader2 size={14} style={SPIN} /> : <Search size={14} />}
+            {marketLoading ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Search size={ICON_SIZE['sm']} />}
             <span>{t('localModels.searchAction')}</span>
           </button>
         </div>
@@ -299,7 +300,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
         </div>
         {marketLoading && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, padding: '18px 4px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
-            <Loader2 size={14} style={SPIN} />
+            <Loader2 size={ICON_SIZE['sm']} style={SPIN} />
             <span>{t('localModels.searching')}</span>
           </div>
         )}
@@ -314,7 +315,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               onClick={() => { void runSearch(marketQuery, { keepStale: true, refresh: true }); }}
               disabled={marketLoading || cooling}
             >
-              {marketLoading ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
+              {marketLoading ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['xs']} />}
               <span>{t('localModels.retry')}</span>
             </button>
           </div>
@@ -328,7 +329,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               onClick={() => { void runSearch(marketQuery, { keepStale: true, refresh: true }); }}
               disabled={marketLoading || cooling}
             >
-              {marketLoading ? <Loader2 size={12} style={SPIN} /> : <RefreshCw size={12} />}
+              {marketLoading ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <RefreshCw size={ICON_SIZE['xs']} />}
               <span>{t('localModels.retry')}</span>
             </button>
           </div>
@@ -372,11 +373,10 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
               <button
                 type="button"
                 className="btn btn-sm"
-                style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                 onClick={clearHistory}
                 disabled={history.length === 0}
               >
-                <Trash2 size={12} />
+                <Trash2 size={ICON_SIZE['xs']} />
                 <span>{t('localModels.marketHistoryClear')}</span>
               </button>
             )}
@@ -398,7 +398,7 @@ export const SearchTab: React.FC<{ core: MarketCore }> = ({ core }) => {
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                <History size={12} />
+                <History size={ICON_SIZE['xs']} />
                 <span>{t('localModels.marketHistory')}</span>
               </span>
               {history.length === 0 ? (

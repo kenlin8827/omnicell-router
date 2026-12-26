@@ -10,6 +10,7 @@ import { Descriptions } from '../../../../components/Descriptions';
 import { NO_VALUE, STALL_RATIO_WARN } from '../../constants';
 import { compressionTip, droppedToolsTip, fmtStallRatio, formatCompressionSkippedReasons, formatDroppedTools, formatNativeChainReasons, modelFullRef, nativeChainTip, tokenDisplay } from '../../domain';
 import { ProtocolMap, StreamMap, SummarySeries, SummaryStat, TierBadge } from '../../components/cells';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /** Session summary card inside the request-detail dialog (collapsible). */
 export const TimelineSummaryCard: React.FC<{
@@ -51,13 +52,13 @@ export const TimelineSummaryCard: React.FC<{
           cursor: 'pointer',
           color: 'var(--text-dim)',
           fontSize: 'var(--text-2xs)',
-          fontWeight: 'var(--font-bold)',
+          fontWeight: 'var(--font-medium)',
           textTransform: 'uppercase',
           letterSpacing: 'var(--tracking-label)',
           textAlign: 'left',
         }}
       >
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        {open ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
         <span>{t('sessions.summaryTitle')}</span>
         {!open && (
           <span
@@ -66,7 +67,7 @@ export const TimelineSummaryCard: React.FC<{
               fontFamily: FONT_MONO,
               fontSize: 'var(--text-xs)',
               textTransform: 'none',
-              letterSpacing: 0,
+              letterSpacing: 'var(--tracking-normal)',
               color: 'var(--text-muted)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',

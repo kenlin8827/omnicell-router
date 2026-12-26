@@ -5,6 +5,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { FONT_MONO } from '../lib/fonts';
 import { opencodeApi, type PluginAuthType } from '../lib/api';
 import { WebLoginDialog } from './WebLoginDialog';
+import { ICON_SIZE } from '../lib/icon-size';
 
 type SavedResponse = Awaited<ReturnType<typeof opencodeApi.connectProvider>>;
 
@@ -128,7 +129,7 @@ export const AddCredentialDialog: React.FC<{
             }}
             onClick={() => setMethod(m)}
           >
-            {m === 'key' ? <Key size={12} /> : m === 'web' ? <Globe size={12} /> : null}
+            {m === 'key' ? <Key size={ICON_SIZE['xs']} /> : m === 'web' ? <Globe size={ICON_SIZE['xs']} /> : null}
             <span>{m === 'key' ? t('op.connectMethodKey') : m === 'web' ? t('op.webLoginBtn') : t('op.connectMethodNone')}</span>
           </button>
         ))}
@@ -202,7 +203,7 @@ export const AddCredentialDialog: React.FC<{
             title={blocked ? t('op.connectLocalNoLogin') : undefined}
             onClick={connectWithoutCredential}
           >
-            <Plug size={12} />
+            <Plug size={ICON_SIZE['xs']} />
             <span>{t('op.connectBtn')}</span>
           </button>
         }
@@ -210,13 +211,13 @@ export const AddCredentialDialog: React.FC<{
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {renderMethodSwitch()}
           {keyHint && (
-            <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>{keyHint}</p>
+            <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{keyHint}</p>
           )}
           {/* A hint, never a gate: unknown states show nothing at all. Suppressed
               once there is a real error — two copies of the same sentence read as a
               bug, and the error is the one that carries the verdict. */}
           {blocked && !error && (
-            <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--accent-amber, #d97706)', lineHeight: 'var(--leading-snug)' }}>
+            <p style={{ margin: 0, fontSize: 'var(--text-sm)', color: 'var(--accent-amber, #d97706)', lineHeight: 'var(--leading-snug)'}}>
               {t('op.connectLocalNoLoginInDialog')}
               {loginCommand && (
                 <code style={{ display: 'block', marginTop: 4, fontFamily: FONT_MONO, fontSize: 'var(--text-xs)' }}>{loginCommand}</code>
@@ -228,14 +229,14 @@ export const AddCredentialDialog: React.FC<{
           )}
           {error && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <p style={{ color: 'var(--accent-rose)', fontSize: 'var(--text-sm)', margin: 0, lineHeight: 'var(--leading-snug)' }}>{error}</p>
+              <p style={{ color: 'var(--accent-rose)', fontSize: 'var(--text-sm)', margin: 0, lineHeight: 'var(--leading-snug)'}}>{error}</p>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {/* The verdict may be wrong (this door's check is a heuristic), so the
                     operator must be able to overrule it — retry is the primary action.
                     The second action names the door it opens, and only when that door
                     exists (`methods`): most plugins have no browser sign-in at all. */}
                 <button className="btn btn-sm" disabled={busy} onClick={connectWithoutCredential}>
-                  <Plug size={12} />
+                  <Plug size={ICON_SIZE['xs']} />
                   <span>{t('op.retryConnect')}</span>
                 </button>
                 {webAvailable && (
@@ -244,7 +245,7 @@ export const AddCredentialDialog: React.FC<{
                     onClick={() => { setError(''); setMethod('web'); }}
                     title={t('op.switchMethodTip')}
                   >
-                    <Globe size={12} />
+                    <Globe size={ICON_SIZE['xs']} />
                     <span>{t('op.switchToWebLogin')}</span>
                   </button>
                 )}
@@ -279,7 +280,7 @@ export const AddCredentialDialog: React.FC<{
       width={480}
       footerRight={
         <button className="btn btn-sm btn-primary" disabled={busy || !key.trim()} onClick={save}>
-          <Check size={12} />
+          <Check size={ICON_SIZE['xs']} />
           <span>{t(multiCredential ? 'op.saveKey' : 'op.updateKey')}</span>
         </button>
       }
@@ -290,8 +291,8 @@ export const AddCredentialDialog: React.FC<{
             a fallback (workbuddy: web-login is the primary path). Content is
             plugin-provided and localized server-side, like the preset name. */}
         {keyHint && (
-          <p style={{ display: 'flex', gap: 6, alignItems: 'flex-start', margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
-            <Key size={12} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden />
+          <p style={{ display: 'flex', gap: 6, alignItems: 'flex-start', margin: 0, fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
+            <Key size={ICON_SIZE['xs']} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden />
             <span>{keyHint}</span>
           </p>
         )}

@@ -8,6 +8,7 @@ import { InfoTip } from '../components/InfoTip';
 import { ModelPicker } from '../components/ModelPicker';
 import { formatBytes } from '../lib/playground-protocols';
 import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ROUTING_COST_ESCALATION, DEFAULT_ROUTING_WORK_PROFILE } from '../lib/defaults';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * /auto — Auto virtual-model routing (routing judge).
@@ -40,9 +41,9 @@ const SectionTitle: React.FC<{
 }> = ({ num, icon: Icon, color, summary, trailing, tip, children }) => {
   const inner = (
     <>
-      {summary && <ChevronRight size={14} className="auto-chev" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />}
+      {summary && <ChevronRight size={ICON_SIZE['sm']} className="auto-chev" style={{ flexShrink: 0, color: 'var(--text-dim)' }} />}
       <span style={{ fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-bold)', fontVariantNumeric: 'tabular-nums', color }}>{num}</span>
-      <Icon size={14} style={{ flexShrink: 0 }} />
+      <Icon size={ICON_SIZE['sm']} style={{ flexShrink: 0 }} />
       <span>{children}</span>
       {tip && <InfoTip text={tip} />}
       {trailing}
@@ -176,11 +177,11 @@ export const AutoPage: React.FC = () => {
       <div className="card">
         <div className="card-header">
           <div className="card-title">
-            <BrainCircuit size={18} color="var(--accent)" />
+            <BrainCircuit size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('auto.title')}</span>
           </div>
           <button className="btn btn-primary" onClick={handleSave}>
-            <Save size={14} />
+            <Save size={ICON_SIZE['sm']} />
             <span>{t('settings.saveBtn')}</span>
             {dirty && (
               <>
@@ -199,7 +200,7 @@ export const AutoPage: React.FC = () => {
 
         {savedNotice && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-emerald) 30%, transparent)', color: 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-            <Check size={16} />
+            <Check size={ICON_SIZE['md']} />
             <span>{t('settings.savedNotice')}</span>
           </div>
         )}
@@ -217,7 +218,7 @@ export const AutoPage: React.FC = () => {
             const dim = i === 1 && judge.enabled !== true;
             return (
               <React.Fragment key={stop.label}>
-                {i > 0 && <ChevronRight size={14} style={{ opacity: 0.6 }} />}
+                {i > 0 && <ChevronRight size={ICON_SIZE['sm']} style={{ opacity: 0.6 }} />}
                 <span
                   title={stop.hint}
                   style={{
@@ -232,7 +233,7 @@ export const AutoPage: React.FC = () => {
                     transition: 'opacity 150ms ease',
                   }}
                 >
-                  <stop.icon size={14} />
+                  <stop.icon size={ICON_SIZE['sm']} />
                   {stop.label}
                 </span>
               </React.Fragment>
@@ -394,19 +395,19 @@ export const AutoPage: React.FC = () => {
               <div className="judge-status" style={{ borderTop: '1px solid var(--divider)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {effectiveDecisionModel && (
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Check size={13} />
+                    <Check size={ICON_SIZE['sm']} />
                     <span>{t('auto.judgeModelEffective', { model: effectiveDecisionModel })}</span>
                   </div>
                 )}
                 {!effectiveDecisionModel && (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: '6px', lineHeight: 'var(--leading-normal)' }}>
-                    <TriangleAlert size={13} style={{ flexShrink: 0 }} />
+                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', display: 'flex', alignItems: 'center', gap: '6px', lineHeight: 'var(--leading-normal)'}}>
+                    <TriangleAlert size={ICON_SIZE['sm']} style={{ flexShrink: 0 }} />
                     <span>{t('auto.judgeModelUnset')}</span>
                   </div>
                 )}
                 {decisionOutcome && !decisionOutcome.ok && (
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-rose)', display: 'flex', alignItems: 'flex-start', gap: '6px', lineHeight: 'var(--leading-normal)', padding: '6px 8px', borderRadius: 6, border: '1px solid color-mix(in srgb, var(--accent-rose) 30%, transparent)', background: 'color-mix(in srgb, var(--accent-rose) 8%, transparent)' }}>
-                    <TriangleAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+                    <TriangleAlert size={ICON_SIZE['sm']} style={{ flexShrink: 0, marginTop: 1 }} />
                     {/* Upstream error bodies are unbroken JSON (request ids, tokens):
                         break anywhere and drop the flex min-width so they wrap. */}
                     <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -443,8 +444,8 @@ export const AutoPage: React.FC = () => {
               color="var(--accent-emerald)"
               summary
               trailing={datasetStats?.paused ? (
-                <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', fontWeight: 'var(--font-normal)', color: 'var(--accent-amber)' }}>
-                  <TriangleAlert size={12} />
+                <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: 'var(--text-xs)', fontWeight: 'var(--font-regular)', color: 'var(--accent-amber)' }}>
+                  <TriangleAlert size={ICON_SIZE['xs']} />
                   {t('auto.judgeCollectPaused')}
                 </span>
               ) : undefined}
@@ -469,14 +470,14 @@ export const AutoPage: React.FC = () => {
                       <span>{t('auto.judgeCollectSize', { size: formatBytes(datasetStats.sizeBytes), cap: formatBytes(datasetStats.capBytes) })}</span>
                       {datasetStats.paused && (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                          <TriangleAlert size={13} />
+                          <TriangleAlert size={ICON_SIZE['sm']} />
                           {t('auto.judgeCollectPaused')}
                         </span>
                       )}
                     </div>
                     {datasetStats.sizeBytes > 0 && (
-                      <button className="btn" style={{ alignSelf: 'flex-start', fontSize: 'var(--text-sm)' }} onClick={archiveDataset}>
-                        <Archive size={14} />
+                      <button className="btn" style={{ alignSelf: 'flex-start' }} onClick={archiveDataset}>
+                        <Archive size={ICON_SIZE['sm']} />
                         <span>{t('auto.judgeCollectArchive')}</span>
                       </button>
                     )}

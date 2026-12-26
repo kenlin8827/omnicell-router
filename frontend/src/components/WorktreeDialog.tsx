@@ -16,6 +16,7 @@ import { api, type ProjectBranchItem, type ProjectItem, type WorktreeItem } from
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from './ToastProvider';
 import { useConfirm } from './ConfirmProvider';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface WorktreeDialogProps {
   open: boolean;
@@ -274,8 +275,8 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
       width={660}
       footerLeft={
         hasPrunable ? (
-          <button className="btn btn-sm" onClick={() => void handlePrune()} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <Eraser size={13} aria-hidden />
+          <button className="btn btn-sm" onClick={() => void handlePrune()}>
+            <Eraser size={ICON_SIZE['sm']} aria-hidden />
             <span>{t('worktrees.prune')}</span>
           </button>
         ) : undefined
@@ -295,9 +296,8 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
             <button
               className="btn btn-sm btn-primary"
               onClick={openAddForm}
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             >
-              <Plus size={13} aria-hidden />
+              <Plus size={ICON_SIZE['sm']} aria-hidden />
               <span>{t('worktrees.create')}</span>
             </button>
           )}
@@ -331,8 +331,8 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
                   gap: '12px',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)' }}>
-                  <FolderPlus size={14} color="var(--accent)" />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>
+                  <FolderPlus size={ICON_SIZE['sm']} color="var(--accent)" />
                   <span>{t('worktrees.create')}</span>
                 </div>
 
@@ -349,7 +349,7 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
                       fontSize: 'var(--text-sm)',
                     }}
                   >
-                    <AlertCircle size={13} style={{ flexShrink: 0 }} />
+                    <AlertCircle size={ICON_SIZE['sm']} style={{ flexShrink: 0 }} />
                     <span>{formError}</span>
                   </div>
                 )}
@@ -480,7 +480,7 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
                       }}
                     >
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                        <GitBranch size={18} color={isSelected ? 'var(--accent)' : 'var(--text-dim)'} style={{ flexShrink: 0 }} />
+                        <GitBranch size={ICON_SIZE['lg']} color={isSelected ? 'var(--accent)' : 'var(--text-dim)'} style={{ flexShrink: 0 }} />
                         <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, gap: 2 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)' }}>
@@ -521,24 +521,24 @@ export const WorktreeDialog: React.FC<WorktreeDialogProps> = ({
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                         <button
-                          className="btn btn-sm btn-ghost"
+                          className="btn btn-ghost btn-xs"
                           onClick={() => void toggleLock(w)}
                           disabled={busy}
                           title={w.locked ? t('worktrees.unlock') : t('worktrees.lock')}
                           aria-label={w.locked ? t('worktrees.unlock') : t('worktrees.lock')}
-                          style={{ padding: '4px', color: 'var(--text-dim)' }}
+                          style={{ color: 'var(--text-dim)' }}
                         >
-                          {w.locked ? <LockOpen size={13} /> : <Lock size={13} />}
+                          {w.locked ? <LockOpen size={ICON_SIZE['sm']} /> : <Lock size={ICON_SIZE['sm']} />}
                         </button>
                         <button
-                          className="btn btn-sm btn-ghost"
+                          className="btn btn-ghost btn-xs btn-icon"
                           onClick={() => void handleDelete(w)}
                           disabled={busy}
                           title={t('worktrees.remove')}
                           aria-label={t('worktrees.remove')}
-                          style={{ padding: '4px', color: 'var(--text-dim)' }}
+                          style={{ color: 'var(--text-dim)' }}
                         >
-                          <Trash2 size={13} />
+                          <Trash2 size={ICON_SIZE['sm']} />
                         </button>
                       </div>
                     </div>

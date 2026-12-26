@@ -2,6 +2,7 @@ import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { ScrollText, Server, Sliders, type LucideIcon } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * The inbound-proxy family strip: settings, traffic log and host summary are
@@ -66,7 +67,7 @@ export const IngressFamilyNav: React.FC<{ tab: IngressTab }> = ({ tab }) => {
               whiteSpace: 'nowrap',
             }}
           >
-            <Icon size={15} aria-hidden />
+            <Icon size={ICON_SIZE['sm']} aria-hidden />
             {t(item.labelKey)}
           </Link>
         );

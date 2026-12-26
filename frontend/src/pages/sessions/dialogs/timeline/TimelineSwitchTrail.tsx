@@ -7,6 +7,7 @@ import { TIER_BADGE, TIER_LABEL } from '../../constants';
 import { SWITCH_BADGE, SWITCH_DOT, SWITCH_LABEL, commonProviderOf, type SwitchEvent } from '../../domain';
 import { ProviderNsChip } from '../../components/cells';
 import { DecisionModeIcon } from '../../components/SessionChips';
+import { ICON_SIZE } from '../../../../lib/icon-size';
 
 /** Model-switch trail card inside the request-detail dialog. */
 export const TimelineSwitchTrail: React.FC<{
@@ -49,13 +50,13 @@ export const TimelineSwitchTrail: React.FC<{
           cursor: 'pointer',
           color: 'var(--text-dim)',
           fontSize: 'var(--text-2xs)',
-          fontWeight: 'var(--font-bold)',
+          fontWeight: 'var(--font-medium)',
           textTransform: 'uppercase',
           letterSpacing: 'var(--tracking-label)',
           textAlign: 'left',
         }}
       >
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        {open ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} />}
         <span>{t('sessions.switchTitle')}</span>
         <DecisionModeIcon mode={session.decisionMode} />
         <span
@@ -67,11 +68,11 @@ export const TimelineSwitchTrail: React.FC<{
             fontFamily: FONT_MONO,
             fontSize: 'var(--text-xs)',
             textTransform: 'none',
-            letterSpacing: 0,
+            letterSpacing: 'var(--tracking-normal)',
             color: session.switchCount > 0 ? 'var(--accent)' : 'var(--text-dim)',
           }}
         >
-          <GitBranch size={11} />×{session.switchCount}
+          <GitBranch size={ICON_SIZE['xs']} />×{session.switchCount}
         </span>
       </button>
       {open && (

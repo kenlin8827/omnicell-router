@@ -28,6 +28,7 @@ import { FONT_MONO } from '../lib/fonts';
 import { adjacentDiff, physicalModelIds, previousTier, unpooledIds, type BoardTier } from '../lib/tier-board';
 import { TierMembershipDrawer, type MatrixOpen } from './tiers/TierMembershipDrawer';
 import { TierAutoNotesDialog, type AutoNotesFocus } from './tiers/TierAutoNotesDialog';
+import { ICON_SIZE } from '../lib/icon-size';
 type Tier = 'lite' | 'plus' | 'pro' | 'ultra';
 
 /** thinking-level vocabulary — the shared ladder (mirrors backend EFFORT_LADDER). */
@@ -239,7 +240,7 @@ const AutoFactBadges: React.FC<{
 /** Uniform height for every small button/input on this page.
  *  Removed: the page's controls used to be pinned to 30px with line-height 1
  *  and 2-4px paddings, a size below every other page's controls — buttons
- *  now ride the STANDARD .btn scale (34px, line-height 1.1, text-sm) and
+ *  now ride the STANDARD .btn scale (36px, line-height 1.1, text-sm) and
  *  compact ones use .btn-sm, exactly like the rest of the console. The
  *  constant is gone; only member-row-rails.ts pins an explicit input height. */
 
@@ -262,7 +263,7 @@ const MembershipModeSwitch: React.FC<{
       position: 'relative',
       display: 'grid',
       gridTemplateColumns: '1fr 1fr',
-      height: 34,
+      height: 36,
       padding: 3,
       borderRadius: 999,
       border: '1px solid var(--card-border)',
@@ -1382,7 +1383,7 @@ export const TiersPage: React.FC = () => {
       <div className="card">
         <div className="card-header">
           <div className="card-title">
-            <Zap size={18} color="var(--accent)" />
+            <Zap size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('tierPolicy.title')}</span>
           </div>
           {anyAuto && (
@@ -1437,7 +1438,7 @@ export const TiersPage: React.FC = () => {
                 data-tip={t('tierPolicy.recomputeHint')}
                 onClick={() => void recomputeAutoPools()}
               >
-                <RefreshCw size={13} />
+                <RefreshCw size={ICON_SIZE['sm']} />
                 <span>{t('tierPolicy.recomputeBtn')}</span>
               </button>
             )}
@@ -1452,7 +1453,7 @@ export const TiersPage: React.FC = () => {
                   document.getElementById(`tier-card-${navTier}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }}
               >
-                <NavIcon size={13} />
+                <NavIcon size={ICON_SIZE['sm']} />
                 <span>{t(navLabel)}</span>
               </button>
             ))}
@@ -1462,7 +1463,7 @@ export const TiersPage: React.FC = () => {
             save/cancel cycle. An auto rung edits selection only; its members
             stay the projected pool. */}
         {anyAuto && gatewayModels.length === 0 && catalogReady && (
-          <div style={{ marginTop: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)' }}>
+          <div style={{ marginTop: 8, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
             {t('tierPolicy.autoEmptyNoModels')}
           </div>
         )}
@@ -1483,8 +1484,8 @@ export const TiersPage: React.FC = () => {
           // stays valid inside the Dialog's <h3>. `editing` only gates the
           // unsaved badge, which belongs to the edit surface.
           const tierTitleEl = (editing: boolean) => (
-            <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', color, minWidth: 0 }}>
-              <Icon size={16} />
+            <span style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)', color, minWidth: 0 }}>
+              <Icon size={ICON_SIZE['md']} />
               <span>{t(labelKey)}</span>
               {/* Dirty marker: only exists while the card is in edit mode
                   with a draft that differs from the committed policy —
@@ -1492,8 +1493,8 @@ export const TiersPage: React.FC = () => {
               {editing && draftDirty(tier) && (
                 <span
                   style={{
-                    fontSize: 'var(--text-3xs)',
-                    fontWeight: 'var(--font-bold)',
+                    fontSize: 'var(--text-2xs)',
+                    fontWeight: 'var(--font-semibold)',
                     padding: '1px 7px',
                     borderRadius: 999,
                     flexShrink: 0,
@@ -1610,7 +1611,7 @@ export const TiersPage: React.FC = () => {
                         disabled={isTesting}
                         onClick={() => void handleTierTest(tier)}
                       >
-                        {isTesting ? <Loader2 size={13} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Activity size={13} />}
+                        {isTesting ? <Loader2 size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} /> : <Activity size={ICON_SIZE['sm']} />}
                         <span>{t('tierPolicy.testBtn')}</span>
                       </button>
                       <button
@@ -1619,7 +1620,7 @@ export const TiersPage: React.FC = () => {
                         disabled={loading}
                         onClick={() => startEdit(tier)}
                       >
-                        <Pencil size={13} />
+                        <Pencil size={ICON_SIZE['sm']} />
                         <span>{t(autoMode ? 'tierPolicy.editStrategyBtn' : 'tierPolicy.editBtn')}</span>
                       </button>
                     </>
@@ -1662,7 +1663,7 @@ export const TiersPage: React.FC = () => {
                     <button
                       key={s}
                       type="button"
-                      // STANDARD rail (34px), same as the combo editor's
+                      // STANDARD rail (36px), same as the combo editor's
                       // strategy toggle — the commit bar never out-sizes it.
                       className={`btn ${f.selection === s ? 'btn-primary' : ''}`}
                       aria-pressed={f.selection === s}
@@ -1734,7 +1735,7 @@ export const TiersPage: React.FC = () => {
                         disabled={savingTier !== null || loading}
                         onClick={() => void clearMembers(tier)}
                       >
-                        <Trash2 size={13} />
+                        <Trash2 size={ICON_SIZE['sm']} />
                         <span>{t('tierPolicy.clearMembers')}</span>
                       </button>
                     )}
@@ -1787,7 +1788,7 @@ export const TiersPage: React.FC = () => {
                       )}
                       style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'default' }}
                     >
-                      <AlertTriangle size={14} color="var(--accent-rose)" />
+                      <AlertTriangle size={ICON_SIZE['sm']} color="var(--accent-rose)" />
                     </div>
                   )}
                   {/* Stable row keys (pattern + occurrence, NOT index): index
@@ -1895,7 +1896,7 @@ export const TiersPage: React.FC = () => {
                                 <span
                                   style={{
                                     fontSize: 'var(--text-2xs)',
-                                    fontWeight: 'var(--font-bold)',
+                                    fontWeight: 'var(--font-semibold)',
                                     flexShrink: 0,
                                     padding: '0 6px',
                                     borderRadius: 999,
@@ -1991,7 +1992,7 @@ export const TiersPage: React.FC = () => {
                               touchAction: 'none',
                             }}
                           >
-                            <GripVertical size={13} />
+                            <GripVertical size={ICON_SIZE['sm']} />
                           </button>
                           <span
                             data-tip={t('tierPolicy.memberWeightHint')}
@@ -2042,7 +2043,7 @@ export const TiersPage: React.FC = () => {
                           data-tip={t('tierPolicy.effortMapHint')}
                           onClick={() => setMapTarget({ tier, index: i })}
                         >
-                          <ArrowRightLeft size={13} />
+                          <ArrowRightLeft size={ICON_SIZE['sm']} />
                           <span>{mapped > 0 ? `${t('tierPolicy.effortMapBtn')} ${mapped}` : t('tierPolicy.effortMapBtn')}</span>
                         </button>
                         {/* Fixed-width action cluster (same rails as the combo
@@ -2058,7 +2059,7 @@ export const TiersPage: React.FC = () => {
                             data-tip={t('tierPolicy.moveUp')}
                             onClick={() => moveMember(tier, i, -1)}
                           >
-                            <ArrowUp size={13} />
+                            <ArrowUp size={ICON_SIZE['sm']} />
                           </button>
                           <button
                             className="btn btn-icon"
@@ -2067,7 +2068,7 @@ export const TiersPage: React.FC = () => {
                             data-tip={t('tierPolicy.moveDown')}
                             onClick={() => moveMember(tier, i, 1)}
                           >
-                            <ArrowDown size={13} />
+                            <ArrowDown size={ICON_SIZE['sm']} />
                           </button>
                           <button
                             className="btn btn-icon"
@@ -2075,7 +2076,7 @@ export const TiersPage: React.FC = () => {
                             data-tip={t('tierPolicy.removeMember')}
                             onClick={() => removeMember(tier, i)}
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={ICON_SIZE['sm']} />
                           </button>
                         </span>
                       </div>
@@ -2108,7 +2109,7 @@ export const TiersPage: React.FC = () => {
                       a left-aligned + reads as a stray glyph next to the
                       member rows' grip + number pair above. */}
                   <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: MEMBER_GUTTER_W, flexShrink: 0, color: 'var(--text-dim)' }}>
-                    <Plus size={13} />
+                    <Plus size={ICON_SIZE['sm']} />
                   </span>
                   <Combobox
                     value=""
@@ -2138,7 +2139,7 @@ export const TiersPage: React.FC = () => {
                         setQuick({ tier });
                       }}
                     >
-                      <Wand2 size={13} />
+                      <Wand2 size={ICON_SIZE['sm']} />
                       <span>{t('tierPolicy.quickAdd')}</span>
                     </button>
                   </span>
@@ -2165,11 +2166,11 @@ export const TiersPage: React.FC = () => {
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                        <Wand2 size={13} />
+                        <Wand2 size={ICON_SIZE['sm']} />
                         {t('tierPolicy.quickAdd')}
                       </span>
                       <button className="btn btn-icon" onClick={closeQuick} title={t('common.cancel')}>
-                        <X size={13} />
+                        <X size={ICON_SIZE['sm']} />
                       </button>
                     </div>
                     <input
@@ -2229,10 +2230,10 @@ export const TiersPage: React.FC = () => {
                           </div>
                         </>
                       ) : (
-                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.5 }}>{t('tierPolicy.quickNoMatch')}</span>
+                        <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{t('tierPolicy.quickNoMatch')}</span>
                       )
                     ) : (
-                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 1.5 }}>{t('tierPolicy.membersHint')}</span>
+                      <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>{t('tierPolicy.membersHint')}</span>
                     )}
                     <button
                       className="btn"
@@ -2282,7 +2283,7 @@ export const TiersPage: React.FC = () => {
                       : `${t('tierPolicy.poolTitle')} …`}
                 </span>
                 <button className="btn" style={{ flexShrink: 0 }} onClick={() => openPoolModal(tier)}>
-                  <Eye size={13} />
+                  <Eye size={ICON_SIZE['sm']} />
                   <span>{t('tierPolicy.viewPool')}</span>
                 </button>
               </div>
@@ -2295,7 +2296,7 @@ export const TiersPage: React.FC = () => {
           // actions bottom-right — the shared <Dialog> footerRight slot owns
           // the bar (borderTop / spacing included), so the card proper no
           // longer renders a footer row while editing. The commit buttons use
-          // the STANDARD .btn scale (34px / text-sm): they must never read as
+          // the STANDARD .btn scale (36px / text-sm): they must never read as
           // smaller than the body's controls (e.g. the strategy toggle).
           const editFooterEl = (
             <>
@@ -2305,7 +2306,7 @@ export const TiersPage: React.FC = () => {
                 disabled={savingTier !== null}
                 onClick={() => void cancelEdit(tier)}
               >
-                <X size={13} />
+                <X size={ICON_SIZE['sm']} />
                 <span>{t('tierPolicy.cancelEdit')}</span>
               </button>
               <button
@@ -2314,7 +2315,7 @@ export const TiersPage: React.FC = () => {
                 disabled={savingTier !== null || loading || !draftDirty(tier)}
                 onClick={() => void saveTier(tier)}
               >
-                <Save size={13} />
+                <Save size={ICON_SIZE['sm']} />
                 <span>{savingTier === tier ? t('common.loading') : t('tierPolicy.saveTierBtn')}</span>
               </button>
             </>
@@ -2378,7 +2379,7 @@ export const TiersPage: React.FC = () => {
         <Dialog
           title={
             <span style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-              {modalTierMeta && <modalTierMeta.icon size={15} color={modalTierMeta.color} />}
+              {modalTierMeta && <modalTierMeta.icon size={ICON_SIZE['md']} color={modalTierMeta.color} />}
               <span>
                 {modalTierMeta ? t(modalTierMeta.labelKey) : ''} ·{' '}
                 {t('tierPolicy.poolTitleBase', {
@@ -2406,7 +2407,7 @@ export const TiersPage: React.FC = () => {
                       >
                         {t(m === 'preview' ? 'tierPolicy.poolTabPreview' : 'tierPolicy.poolTabLive')}
                         {poolMode === m && poolsLoadingMode === m && (
-                          <span style={{ marginLeft: 6, fontSize: 'var(--text-3xs)', animation: 'ocr-spin 0.9s linear infinite', display: 'inline-block' }}>↻</span>
+                          <span style={{ marginLeft: 6, fontSize: 'var(--text-2xs)', animation: 'ocr-spin 0.9s linear infinite', display: 'inline-block' }}>↻</span>
                         )}
                       </button>
                     ))}
@@ -2446,7 +2447,7 @@ export const TiersPage: React.FC = () => {
                     onClick={() => void (poolMode === 'live' ? loadLivePools() : loadPools())}
                   >
                     <RefreshCw
-                      size={13}
+                      size={ICON_SIZE['sm']}
                       style={poolsLoadingMode === poolMode ? { animation: 'ocr-spin 0.9s linear infinite' } : undefined}
                     />
                     <span>{t('tierPolicy.refresh')}</span>
@@ -2461,7 +2462,7 @@ export const TiersPage: React.FC = () => {
 
               <div style={{ position: 'relative', flexShrink: 0 }}>
                 <Search
-                  size={13}
+                  size={ICON_SIZE['sm']}
                   style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }}
                 />
                 <input
@@ -2500,7 +2501,7 @@ export const TiersPage: React.FC = () => {
                     disabled={poolsLoadingMode !== null}
                     onClick={() => void loadPools()}
                   >
-                    <RefreshCw size={13} />
+                    <RefreshCw size={ICON_SIZE['sm']} />
                     <span>{t('tierPolicy.poolRetry')}</span>
                   </button>
                 </div>
@@ -2518,7 +2519,7 @@ export const TiersPage: React.FC = () => {
                       padding: '4px 8px',
                       borderBottom: '1px solid var(--divider)',
                       fontSize: 'var(--text-2xs)',
-                      fontWeight: 'var(--font-bold)',
+                      fontWeight: 'var(--font-semibold)',
                       color: 'var(--text-dim)',
                       flexShrink: 0,
                     }}
@@ -2601,7 +2602,7 @@ export const TiersPage: React.FC = () => {
                                 <span
                                   style={{
                                     flexShrink: 0,
-                                    fontSize: 'var(--text-3xs)',
+                                    fontSize: 'var(--text-2xs)',
                                     padding: '1px 5px',
                                     borderRadius: 999,
                                     border: '1px solid var(--accent)',
@@ -2628,7 +2629,7 @@ export const TiersPage: React.FC = () => {
                                     data-tip={t('tierPolicy.excludeBtnHint')}
                                     onClick={() => addToExclude(m.id)}
                                   >
-                                    <X size={12} />
+                                    <X size={ICON_SIZE['xs']} />
                                     <span>{t('tierPolicy.excludeBtn')}</span>
                                   </button>
                                 )}
@@ -2683,7 +2684,7 @@ export const TiersPage: React.FC = () => {
                         style={{
                           cursor: 'pointer',
                           fontSize: 'var(--text-xs)',
-                          fontWeight: 'var(--font-bold)',
+                          fontWeight: 'var(--font-semibold)',
                           color: 'var(--accent-rose)',
                           userSelect: 'none',
                           padding: '6px 10px',
@@ -2695,7 +2696,7 @@ export const TiersPage: React.FC = () => {
                           listStyle: 'none',
                         }}
                       >
-                        <span aria-hidden style={{ fontSize: 'var(--text-3xs)', width: 10, display: 'inline-block' }}>▼</span>
+                        <span aria-hidden style={{ fontSize: 'var(--text-2xs)', width: 10, display: 'inline-block' }}>▼</span>
                         {t('tierPolicy.excludedTitle')} ({modalVisibleExcluded.length})
                       </summary>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginTop: '6px', padding: '0 8px 8px' }}>
@@ -2786,7 +2787,7 @@ export const TiersPage: React.FC = () => {
                     className="btn"
                     onClick={() => clearEffortMap(mapTarget.tier, mapTarget.index)}
                   >
-                    <X size={13} />
+                    <X size={ICON_SIZE['sm']} />
                     <span>{t('tierPolicy.clearEffortMap')}</span>
                   </button>
                 </div>
@@ -2818,14 +2819,14 @@ export const TiersPage: React.FC = () => {
                         alignItems: 'center',
                         gap: '5px',
                         fontSize: 'var(--text-sm)',
-                        fontWeight: 'var(--font-bold)',
+                        fontWeight: 'var(--font-semibold)',
                         color: tierMeta.color,
                         overflow: 'hidden',
                         whiteSpace: 'nowrap',
                         textOverflow: 'ellipsis',
                       }}
                     >
-                      <tierMeta.icon size={12} />
+                      <tierMeta.icon size={ICON_SIZE['xs']} />
                       <span>{t(tierMeta.labelKey)}</span>
                     </span>
                     <span
@@ -2890,12 +2891,11 @@ export const TiersPage: React.FC = () => {
           width={560}
           footerRight={
             <>
-              <button className="btn" style={{ padding: '5px 14px', fontSize: 'var(--text-sm)' }} onClick={() => setSaveWarnings(null)}>
+              <button className="btn" onClick={() => setSaveWarnings(null)}>
                 {t('tierPolicy.saveCheckBack')}
               </button>
               <button
-                className="btn btn-primary"
-                style={{ padding: '5px 14px', fontSize: 'var(--text-sm)' }}
+                className="btn btn-primary btn-sm"
                 onClick={() => {
                   const tier = pendingSaveTier;
                   setSaveWarnings(null);
@@ -2911,7 +2911,7 @@ export const TiersPage: React.FC = () => {
           <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)' }}>{t('tierPolicy.saveCheckIntro')}</div>
           <ul style={{ margin: 0, paddingLeft: '18px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
             {saveWarnings.map((w, i) => (
-              <li key={i} style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-amber, var(--accent))', lineHeight: 'var(--leading-snug)' }}>
+              <li key={i} style={{ fontSize: 'var(--text-sm)', color: 'var(--accent-amber, var(--accent))', lineHeight: 'var(--leading-snug)'}}>
                 {w.kind === 'deadCombo'
                   ? t('tierPolicy.saveCheckDeadCombo', { tier: w.tier ?? '', combo: (w.pattern ?? '').slice('combo:'.length) })
                   : w.kind === 'windowBelowRung'

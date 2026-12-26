@@ -10,6 +10,7 @@ import { api } from '../lib/api';
 import { FONT_MONO } from '../lib/fonts';
 import { DEFAULT_THEME, isLightTheme } from '../lib/theme';
 import { useI18n } from '../i18n/I18nContext';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Track the app-level `data-theme` attribute (set by Layout) so the editor follows theme switches. */
 const useAppTheme = (): string => {
@@ -231,7 +232,7 @@ const ghostComments = (dict: Record<string, string>, truncatedSuffix: string) =>
 /** Editor chrome (bg / gutters / selection / caret) driven by the app's CSS variables. */
 const appChrome = EditorView.theme({
   '&': { backgroundColor: 'var(--input-bg)', color: 'var(--text-main)', fontSize: 'var(--text-md)' },
-  '.cm-content': { fontFamily: editorFont, lineHeight: 'var(--leading-normal)' },
+  '.cm-content': { fontFamily: editorFont, lineHeight: 'var(--leading-normal)'},
   '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--text-dim)', border: 'none', fontFamily: editorFont },
   '.cm-activeLine': { backgroundColor: 'rgba(127, 127, 127, 0.12)' },
   '.cm-activeLineGutter': { backgroundColor: 'rgba(127, 127, 127, 0.18)' },
@@ -516,11 +517,11 @@ export const YamlPage: React.FC = () => {
                 color: open ? 'var(--accent)' : 'var(--text-dim)',
               }}
             >
-              {open ? <FolderOpen size={13} /> : <Folder size={13} />}
+              {open ? <FolderOpen size={ICON_SIZE['sm']} /> : <Folder size={ICON_SIZE['sm']} />}
             </span>
           ) : (
             <span style={{ display: 'inline-flex', flexShrink: 0, opacity: 0.4 }}>
-              <FileText size={13} />
+              <FileText size={ICON_SIZE['sm']} />
             </span>
           )}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -579,7 +580,7 @@ export const YamlPage: React.FC = () => {
               padding: 0,
             }}
           >
-            {children.length > 0 ? open ? <ChevronDown size={12} /> : <ChevronRight size={12} /> : null}
+            {children.length > 0 ? open ? <ChevronDown size={ICON_SIZE['xs']} /> : <ChevronRight size={ICON_SIZE['xs']} /> : null}
           </button>
           {row}
         </div>
@@ -593,16 +594,16 @@ export const YamlPage: React.FC = () => {
       <div className="card" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
         <div className="card-header">
           <div className="card-title">
-            <FileCode2 size={18} color="var(--accent)" />
+            <FileCode2 size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('yaml.title')}</span>
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
             <button className="btn btn-sm" onClick={loadYaml} disabled={loading}>
-              <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['xs']} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('yaml.reload')}</span>
             </button>
             <button className="btn btn-primary btn-sm" onClick={handleSave}>
-              <Save size={12} />
+              <Save size={ICON_SIZE['xs']} />
               <span>{t('yaml.save')}</span>
             </button>
           </div>
@@ -637,7 +638,7 @@ export const YamlPage: React.FC = () => {
               marginBottom: '16px',
             }}
           >
-            {notice.type === 'success' ? <Check size={16} /> : <AlertCircle size={16} />}
+            {notice.type === 'success' ? <Check size={ICON_SIZE['md']} /> : <AlertCircle size={ICON_SIZE['md']} />}
             <span>{notice.text}</span>
           </div>
         )}
@@ -728,7 +729,7 @@ export const YamlPage: React.FC = () => {
               onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--btn-bg)')}
               onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
             >
-              <PanelRightOpen size={12} />
+              <PanelRightOpen size={ICON_SIZE['xs']} />
             </button>
             )}
 
@@ -770,7 +771,7 @@ export const YamlPage: React.FC = () => {
                   onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--btn-bg)')}
                   onMouseLeave={(e) => (e.currentTarget.style.background = 'transparent')}
                 >
-                  <PanelRightClose size={12} />
+                  <PanelRightClose size={ICON_SIZE['xs']} />
                 </button>
               </div>
               {cursorPath && commentDict[cursorPath] ? (
@@ -806,7 +807,7 @@ export const YamlPage: React.FC = () => {
                             color: 'var(--text-dim)',
                             fontSize: 'var(--text-xl)',
                             lineHeight: 'var(--leading-12)',
-                            fontWeight: 'var(--font-bold)',
+                            fontWeight: 'var(--font-semibold)',
                           }}
                         >
                           ·
@@ -864,7 +865,7 @@ export const YamlPage: React.FC = () => {
                   })}
                 </div>
               ) : (
-                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 'var(--leading-normal)' }}>{t('yaml.commentsHint')}</div>
+                <div style={{ whiteSpace: 'pre-wrap', lineHeight: 'var(--leading-normal)'}}>{t('yaml.commentsHint')}</div>
               )}
             </aside>
             )}

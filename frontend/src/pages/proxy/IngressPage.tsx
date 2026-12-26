@@ -23,6 +23,7 @@ import { ScrollTable, type ScrollTableColumn } from '../../components/ScrollTabl
 import { IngressFamilyNav, type IngressTab } from './IngressFamilyNav';
 import { IngressLogPage } from './IngressLogPage';
 import { IngressHostsPage } from './IngressHostsPage';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
  * Proxy Access — the SETTINGS side of the inbound ingress proxy (HTTP_PROXY /
@@ -101,10 +102,10 @@ const EgressNote: React.FC<{ tone: 'warn' | 'info'; text: string; action?: React
       background: tone === 'warn' ? 'rgba(248,113,113,0.10)' : 'var(--well-bg)',
       color: tone === 'warn' ? '#f87171' : 'var(--text-dim)',
       fontSize: 'var(--text-xs)',
-      lineHeight: 1.5,
+      lineHeight: 'var(--leading-snug)',
     }}
   >
-    {tone === 'warn' && <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 1 }} />}
+    {tone === 'warn' && <AlertTriangle size={ICON_SIZE['sm']} style={{ flexShrink: 0, marginTop: 1 }} />}
     <div style={{ minWidth: 0 }}>
       <span>{text}</span>
       {/* Plain inline wrapper: the action is text, so it must stay in the
@@ -155,7 +156,7 @@ const TrustCmdRow: React.FC<{ os: string; cmd: string; hint?: string }> = ({ os,
         className="badge"
         style={{
           flexShrink: 0, minWidth: '60px', justifyContent: 'center',
-          textTransform: 'none', letterSpacing: 0, whiteSpace: 'nowrap',
+          textTransform: 'none', letterSpacing: 'var(--tracking-normal)', whiteSpace: 'nowrap',
           color: 'var(--text-muted)', border: '1px solid var(--card-border)',
         }}
       >
@@ -238,11 +239,11 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
     <div className={embedded ? 'sub-card' : 'card'}>
       <div className="card-header">
         <div className="card-title">
-          <MonitorCog size={18} color="var(--accent)" />
+          <MonitorCog size={ICON_SIZE['lg']} color="var(--accent)" />
           <span>{t('proxyLog.sysTitle')}</span>
           {st && (
             <span className="badge" style={{ fontSize: 'var(--text-2xs)', border: '1px solid var(--divider)', color: stateColor, background: 'var(--chip-bg)' }}>
-              {(st.state === 'stale' || st.state === 'external') && <AlertTriangle size={11} aria-hidden />}
+              {(st.state === 'stale' || st.state === 'external') && <AlertTriangle size={ICON_SIZE['xs']} aria-hidden />}
               <span>{t(badgeKey)}</span>
             </span>
           )}
@@ -255,11 +256,11 @@ const GlobalProxyCard: React.FC<{ embedded?: boolean }> = ({ embedded = false })
               </span>
             )}
             <Link to="/proxy/global" className="btn btn-sm">
-              <MonitorCog size={12} />
+              <MonitorCog size={ICON_SIZE['xs']} />
               <span>{t('proxyLog.sysOpenPage')}</span>
             </Link>
             <button className="btn btn-danger btn-sm" disabled={busy || (st.state !== 'on' && st.state !== 'stale')} onClick={() => void clearProxy()}>
-              <Eraser size={12} />
+              <Eraser size={ICON_SIZE['xs']} />
               <span>{t('proxyLog.sysClearBtn')}</span>
             </button>
           </div>
@@ -290,7 +291,7 @@ const stepCircle = (active: boolean): React.CSSProperties => ({
   background: active ? 'var(--btn-primary-bg)' : 'var(--surface-hover)',
   color: active ? 'var(--btn-primary-text)' : 'var(--text-dim)',
   fontSize: 'var(--text-sm)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -957,8 +958,8 @@ const IngressSettingsPage: React.FC = () => {
   const caInvPanel = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-        <button className="btn btn-sm" style={{ gap: '6px' }} disabled={caInvBusy} onClick={detectInstalledCas}>
-          <ScanSearch size={12} style={caInvBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+        <button className="btn btn-sm" disabled={caInvBusy} onClick={detectInstalledCas}>
+          <ScanSearch size={ICON_SIZE['xs']} style={caInvBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
           <span>{t('ingressProxy.caInvDetect')}</span>
         </button>
         {caInv?.state === 'ok' && (
@@ -1037,7 +1038,7 @@ const IngressSettingsPage: React.FC = () => {
                       title={row.removeCommand}
                       onClick={() => copyRemoveCommand(row.removeCommand!)}
                     >
-                      <Copy size={12} />
+                      <Copy size={ICON_SIZE['xs']} />
                     </button>
                     {row.removeHint && (
                       <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>{caInvHintText(row.removeHint)}</span>
@@ -1090,20 +1091,19 @@ const IngressSettingsPage: React.FC = () => {
         {caTrustLabel}
       </span>
       <InfoTip text={t('ingressProxy.caTrustHint')} />
-      <button className="btn btn-sm" style={{ gap: '6px' }} disabled={caTrustBusy} onClick={() => loadCaTrust(true)}>
-        <RefreshCw size={12} style={caTrustBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+      <button className="btn btn-sm" disabled={caTrustBusy} onClick={() => loadCaTrust(true)}>
+        <RefreshCw size={ICON_SIZE['xs']} style={caTrustBusy ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
         <span>{t('ingressProxy.caTrustRecheck')}</span>
       </button>
       {caTrust?.trusted === false && !wizardOpen && (
         <button
           className="btn btn-sm"
-          style={{ gap: '6px' }}
           onClick={() => {
             setStep('1');
             setWizardOpen(true);
           }}
         >
-          <BookOpen size={12} />
+          <BookOpen size={ICON_SIZE['xs']} />
           <span>{t('ingressProxy.caTrustOpenWizard')}</span>
         </button>
       )}
@@ -1113,8 +1113,8 @@ const IngressSettingsPage: React.FC = () => {
    *  `.btn-sm` next to Export CA — the same weight as the other card-level
    *  action, instead of a tiny link dangling after the trust row's recheck. */
   const caInvEntry = (
-    <button type="button" className="btn btn-sm" style={{ gap: '6px' }} onClick={openCaInventory}>
-      <ScanSearch size={12} />
+    <button type="button" className="btn btn-sm" onClick={openCaInventory}>
+      <ScanSearch size={ICON_SIZE['xs']} />
       <span>{t('ingressProxy.caInvOpen')}</span>
     </button>
   );
@@ -1132,8 +1132,8 @@ const IngressSettingsPage: React.FC = () => {
       <span style={{ color: 'var(--text-dim)' }}>
         {t(sysStatus.mode === 'tun' ? 'proxyLog.gpModeTunStaleHint' : 'proxyLog.sysClearBarHint')}
       </span>
-      <button className="btn btn-sm" style={{ gap: '6px' }} disabled={clearing} onClick={() => void clearOsProxy()}>
-        <Eraser size={12} />
+      <button className="btn btn-sm" disabled={clearing} onClick={() => void clearOsProxy()}>
+        <Eraser size={ICON_SIZE['xs']} />
         <span>{t('proxyLog.sysClearBarBtn')}</span>
       </button>
     </div>
@@ -1172,7 +1172,7 @@ const IngressSettingsPage: React.FC = () => {
                   >
                     <summary style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', listStyle: 'none' }}>
                       <ChevronDown
-                        size={12}
+                        size={ICON_SIZE['xs']}
                         style={{ flexShrink: 0, transform: removeOpen ? 'none' : 'rotate(-90deg)', transition: 'transform 0.15s' }}
                       />
                       <span>{t('ingressProxy.sysRemoveTitle')}</span>
@@ -1204,7 +1204,7 @@ const IngressSettingsPage: React.FC = () => {
             >
               <summary style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', listStyle: 'none' }}>
                 <ChevronDown
-                  size={12}
+                  size={ICON_SIZE['xs']}
                   style={{ flexShrink: 0, transform: caDetailsOpen ? 'none' : 'rotate(-90deg)', transition: 'transform 0.15s' }}
                 />
                 <span>{t('ingressProxy.caCardDetails')}</span>
@@ -1219,7 +1219,7 @@ const IngressSettingsPage: React.FC = () => {
                     style={{ flexShrink: 0 }}
                     onClick={() => void copyToClipboard(caMeta.fingerprintSha256).then(ok => { if (ok) toast.success(t('ingressProxy.caCardCopied')); })}
                   >
-                    <Copy size={12} />
+                    <Copy size={ICON_SIZE['xs']} />
                   </button>
                 </div>
                 <div>{t('ingressProxy.caCardValidUntil', { date: new Date(caMeta.notAfter).toLocaleDateString() })}</div>
@@ -1257,7 +1257,7 @@ const IngressSettingsPage: React.FC = () => {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '720px' }}>
                 <Combobox value={envShell} onChange={v => setEnvShell(v as EnvShell)} options={ENV_SHELLS.map(s => ({ value: s, label: s }))} style={{ width: '160px' }} />
                 <CodePre flush text={setSnippet(`http://127.0.0.1:${port}`, `socks5h://127.0.0.1:${socksPort}`, caPath)[envShell]} />
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>{t('ingressProxy.socksEnvNote')}</div>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>{t('ingressProxy.socksEnvNote')}</div>
               </div>
             </>
           ) : (
@@ -1302,7 +1302,7 @@ const IngressSettingsPage: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px', minWidth: 0, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
               <div className="card-title">
-                <ShieldCheck size={18} color="var(--accent)" />
+                <ShieldCheck size={ICON_SIZE['lg']} color="var(--accent)" />
                 <span>{t('ingressProxy.title')}</span>
               </div>
               {/* Live runtime status — pinned to the fixed header so it stays in
@@ -1334,19 +1334,19 @@ const IngressSettingsPage: React.FC = () => {
                 primary action alone on the right. */}
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
               {lifecycleActionable && (
-                <button className="btn btn-sm" style={{ gap: '6px' }} onClick={handleApplyNow} disabled={applying}>
-                  <RefreshCw size={13} style={applying ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                <button className="btn btn-sm" onClick={handleApplyNow} disabled={applying}>
+                  <RefreshCw size={ICON_SIZE['sm']} style={applying ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                   <span>{lifecycleLabel}</span>
                 </button>
               )}
-              <button className="btn btn-sm" style={{ gap: '6px' }} onClick={() => { setStep('1'); setWizardOpen(true); }}>
-                <BookOpen size={13} />
+              <button className="btn btn-sm" onClick={() => { setStep('1'); setWizardOpen(true); }}>
+                <BookOpen size={ICON_SIZE['sm']} />
                 <span>{t('ingressProxy.helpTitle')}</span>
               </button>
             </div>
           </div>
           <button className="btn btn-primary" style={{ marginLeft: 'auto', flexShrink: 0 }} onClick={handleSave} disabled={saving}>
-            <Save size={14} />
+            <Save size={ICON_SIZE['sm']} />
             <span>{t('ingressProxy.saveBtn')}</span>
           </button>
         </div>
@@ -1385,7 +1385,7 @@ const IngressSettingsPage: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr)', gap: '12px', alignItems: 'stretch' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {t('ingressProxy.port')}
                     <InfoTip text={t('ingressProxy.portHint')} />
                   </label>
@@ -1402,7 +1402,7 @@ const IngressSettingsPage: React.FC = () => {
                   />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {t('ingressProxy.socksPort')}
                     <InfoTip text={`${t('ingressProxy.socksPortHint')} ${t('ingressProxy.socksPortNote')}`} />
                   </label>
@@ -1419,7 +1419,7 @@ const IngressSettingsPage: React.FC = () => {
                   />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {t('ingressProxy.maxConnections')}
                     <InfoTip text={`${t('ingressProxy.maxConnectionsRange')} ${t('ingressProxy.maxConnectionsHint')}`} />
                   </label>
@@ -1438,7 +1438,7 @@ const IngressSettingsPage: React.FC = () => {
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {t('ingressProxy.forwardTcp')}
                     <InfoTip text={t('ingressProxy.forwardHint')} />
                   </label>
@@ -1454,7 +1454,7 @@ const IngressSettingsPage: React.FC = () => {
                   />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                     {t('ingressProxy.forwardUdp')}
                     <InfoTip text={t('ingressProxy.forwardHint')} />
                   </label>
@@ -1483,15 +1483,14 @@ const IngressSettingsPage: React.FC = () => {
               {claimedHosts.length > 0 && (
                 <button
                   className="btn btn-sm"
-                  style={{ gap: '6px' }}
                   onClick={() => { setClaimPlugin(''); setClaimsOpen(true); }}
                 >
-                  <ShieldCheck size={13} />
+                  <ShieldCheck size={ICON_SIZE['sm']} />
                   <span>{t('ingressProxy.ruleClaimsBtn', { n: String(claimedHosts.length) })}</span>
                 </button>
               )}
             </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '12px', lineHeight: 1.5 }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '12px', lineHeight: 'var(--leading-snug)'}}>
               {t('ingressProxy.ruleTableHint')}
             </div>
             {/* Interception posture (ADR-0018 Revision 4). Default `claims`:
@@ -1501,7 +1500,7 @@ const IngressSettingsPage: React.FC = () => {
             <label className="toggle-row" style={{ alignItems: 'flex-start', marginBottom: '12px' }}>
               <span style={{ display: 'block', minWidth: 0 }}>
                 <span style={{ fontSize: 'var(--text-sm)' }}>{t('ingressProxy.interceptAll')}</span>
-                <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px', lineHeight: 'var(--leading-normal)' }}>
+                <span style={{ display: 'block', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px', lineHeight: 'var(--leading-normal)'}}>
                   {t('ingressProxy.interceptAllHint', { claimed: String(claimedHosts.length) })}
                 </span>
               </span>
@@ -1613,29 +1612,26 @@ const IngressSettingsPage: React.FC = () => {
                       </div>
                       <div className="ingress-cell-actions">
                         <button
-                          className="btn btn-sm"
-                          style={{ padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
                           title={t('ingressProxy.ruleMoveUp')}
                           disabled={idx === 0}
                           onClick={() => setRuleRows(moveRule(ruleRows, idx, -1))}
                         >
-                          <ArrowUp size={14} />
+                          <ArrowUp size={ICON_SIZE['sm']} />
                         </button>
                         <button
-                          className="btn btn-sm"
-                          style={{ padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
                           title={t('ingressProxy.ruleMoveDown')}
                           disabled={idx === ruleRows.length - 1}
                           onClick={() => setRuleRows(moveRule(ruleRows, idx, 1))}
                         >
-                          <ArrowDown size={14} />
+                          <ArrowDown size={ICON_SIZE['sm']} />
                         </button>
                         <button
-                          className="btn btn-danger btn-sm"
-                          style={{ padding: '4px 8px' }}
+                          className="btn btn-danger btn-xs btn-icon"
                           onClick={() => setRuleRows(ruleRows.filter((_, i) => i !== idx))}
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={ICON_SIZE['sm']} />
                         </button>
                       </div>
                       {rowWarnings.map((w, wi) => {
@@ -1644,7 +1640,7 @@ const IngressSettingsPage: React.FC = () => {
                         return (
                           <div
                             key={wi}
-                            style={{ gridColumn: '1 / -1', marginTop: '-4px', marginLeft: '24px', fontSize: 'var(--text-xs)', color: '#f87171', lineHeight: 1.5 }}
+                            style={{ gridColumn: '1 / -1', marginTop: '-4px', marginLeft: '24px', fontSize: 'var(--text-xs)', color: '#f87171', lineHeight: 'var(--leading-snug)'}}
                           >
                             {text}
                           </div>
@@ -1657,10 +1653,10 @@ const IngressSettingsPage: React.FC = () => {
             )}
             <button
               className="btn btn-sm"
-              style={{ alignSelf: 'flex-start', gap: '6px', marginTop: ruleRows.length > 0 ? '10px' : 0 }}
+              style={{ alignSelf: 'flex-start', marginTop: ruleRows.length > 0 ? '10px' : 0 }}
               onClick={() => setRuleRows(insertRule(ruleRows, (c) => ({ match: '', ingress: 'intercept', egress: c?.egress ?? 'auto' })))}
             >
-              <Plus size={14} />
+              <Plus size={ICON_SIZE['sm']} />
               <span>{t('ingressProxy.ruleAdd')}</span>
             </button>
             {/* Probe — an ordered table is only readable if you can ask it a
@@ -1714,7 +1710,7 @@ const IngressSettingsPage: React.FC = () => {
           >
             <summary style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <ChevronDown
-                size={14}
+                size={ICON_SIZE['sm']}
                 color="var(--text-dim)"
                 style={{ flexShrink: 0, transform: fold.log ? 'none' : 'rotate(-90deg)', transition: 'transform 0.15s' }}
               />
@@ -1778,7 +1774,7 @@ const IngressSettingsPage: React.FC = () => {
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {caTrustRow}
-              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+              <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                 {t('ingressProxy.caHint')}
               </div>
             </div>
@@ -1808,9 +1804,8 @@ const IngressSettingsPage: React.FC = () => {
                 className="btn btn-sm"
                 disabled={stepIndex <= 0}
                 onClick={() => setStep(steps[Math.max(0, stepIndex - 1)].id)}
-                style={{ gap: '6px' }}
               >
-                <ChevronLeft size={13} />
+                <ChevronLeft size={ICON_SIZE['sm']} />
                 <span>{t('ingressProxy.wizardPrev')}</span>
               </button>
               <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
@@ -1823,10 +1818,9 @@ const IngressSettingsPage: React.FC = () => {
               className="btn btn-primary btn-sm"
               disabled={stepIndex >= steps.length - 1}
               onClick={() => setStep(steps[Math.min(steps.length - 1, stepIndex + 1)].id)}
-              style={{ gap: '6px' }}
             >
               <span>{t('ingressProxy.wizardNext')}</span>
-              <ChevronRight size={13} />
+              <ChevronRight size={ICON_SIZE['sm']} />
             </button>
           ) : undefined}
         >
@@ -1984,7 +1978,7 @@ const IngressSettingsPage: React.FC = () => {
                     <td colSpan={claimColumns.length - 1} style={{ padding: '6px 10px', borderTop: '1px solid var(--divider)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                         <ChevronDown
-                          size={13}
+                          size={ICON_SIZE['sm']}
                           style={{
                             flexShrink: 0,
                             color: 'var(--text-dim)',
@@ -2129,7 +2123,7 @@ const IngressSettingsPage: React.FC = () => {
               the settings drawer edits (Revision 8). Host rows stay read-only —
               they are the resolved answer, not a second config plane. */}
           {claimSources.length > 0 && (
-            <div style={{ marginTop: '12px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 1.5 }}>
+            <div style={{ marginTop: '12px', fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-snug)'}}>
               {t('ingressProxy.ruleClaimsEgressDrawerHint')}
             </div>
           )}

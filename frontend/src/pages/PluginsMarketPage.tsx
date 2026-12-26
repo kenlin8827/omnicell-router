@@ -32,6 +32,7 @@ import { useSwr, primeSwr } from '../lib/swr-store';
 import { PluginFamilyNav, usePendingPluginUpdates } from '../components/PluginFamilyNav';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * /plugins/market — the plugin MARKETPLACE (ADR-0037).
@@ -49,7 +50,9 @@ import { useToast } from '../components/ToastProvider';
 
 const TITLE: React.CSSProperties = {
   fontSize: 'var(--text-xl)',
-  fontWeight: 'var(--font-bold)',
+  fontWeight: 'var(--font-semibold)',
+  lineHeight: 'var(--leading-24)',
+  letterSpacing: 'var(--tracking-tight)',
   display: 'flex',
   alignItems: 'center',
   gap: 8,
@@ -235,7 +238,7 @@ const InstallAction: React.FC<{
     const peers = row.conflict.repos.filter((repo) => repo !== row.repo);
     return (
       <button className="btn btn-sm" disabled title={t('pluginMarket.conflictHint', { id: row.conflict.id, repos: peers.join(', ') })}>
-        <TriangleAlert size={12} aria-hidden />
+        <TriangleAlert size={ICON_SIZE['xs']} aria-hidden />
         {t('pluginMarket.conflictBadge')}
       </button>
     );
@@ -243,7 +246,7 @@ const InstallAction: React.FC<{
   if (row.error) {
     return (
       <button className="btn btn-sm" disabled title={row.error}>
-        <TriangleAlert size={12} aria-hidden />
+        <TriangleAlert size={ICON_SIZE['xs']} aria-hidden />
         {t('pluginMarket.unreadable')}
       </button>
     );
@@ -288,7 +291,7 @@ const InstallAction: React.FC<{
         disabled={busy || !installable}
         title={row.packageError}
       >
-        <Download size={12} aria-hidden />
+        <Download size={ICON_SIZE['xs']} aria-hidden />
         {busy ? t('pluginPage.installing') : t('pluginMarket.update', { version: row.version ?? '' })}
       </button>
     );
@@ -296,7 +299,7 @@ const InstallAction: React.FC<{
   if (state) {
     return (
       <button className="btn btn-sm btn-success" disabled title={t('pluginMarket.installedDetail', { version: state.version })}>
-        <BadgeCheck size={12} aria-hidden />
+        <BadgeCheck size={ICON_SIZE['xs']} aria-hidden />
         {t('pluginMarket.installed')}
       </button>
     );
@@ -308,7 +311,7 @@ const InstallAction: React.FC<{
       disabled={busy || !installable}
       title={row.packageError}
     >
-      <Download size={12} aria-hidden />
+      <Download size={ICON_SIZE['xs']} aria-hidden />
       {busy ? t('pluginPage.installing') : t('pluginMarket.install')}
     </button>
   );
@@ -602,7 +605,7 @@ export function PluginsMarketPage(): React.ReactElement {
         <PluginFamilyNav pendingUpdates={pendingUpdates} />
         <div style={HEADER}>
           <div style={TITLE}>
-            <Puzzle size={16} aria-hidden />
+            <Puzzle size={ICON_SIZE['md']} aria-hidden />
             {t('pluginMarket.title')}
           </div>
           {/* ONE band for the whole action row. `stretch`, not a per-control
@@ -631,7 +634,7 @@ export function PluginsMarketPage(): React.ReactElement {
             onClick={() => setSourcesOpen(true)}
             title={t(sourceCount > 0 ? 'pluginMarket.sourceHintOn' : 'pluginMarket.sourceHintOff')}
           >
-            <FolderGit2 size={13} aria-hidden />
+            <FolderGit2 size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginMarket.sourceButton')}
             {scannedCount > 0 ? <span className="badge badge-info">{scannedCount}</span> : null}
           </button>
@@ -640,7 +643,7 @@ export function PluginsMarketPage(): React.ReactElement {
             onClick={() => openExternal(PLUGIN_AUTHORING_GUIDE_URL)}
             title={t('pluginMarket.authorGuideHint')}
           >
-            <BookOpen size={13} aria-hidden />
+            <BookOpen size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginMarket.authorGuide')}
           </button>
           <button
@@ -649,11 +652,11 @@ export function PluginsMarketPage(): React.ReactElement {
             disabled={refreshing || egressBusy}
             title={t('pluginMarket.refreshHint')}
           >
-            <RefreshCw size={13} aria-hidden style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             {t('pluginMarket.refresh')}
           </button>
           <Link className="btn" to="/plugins/installed">
-            <ArrowLeft size={13} aria-hidden />
+            <ArrowLeft size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginMarket.backToInstalled')}
           </Link>
         </div>
@@ -693,7 +696,7 @@ export function PluginsMarketPage(): React.ReactElement {
             color: 'inherit',
           }}
         >
-          {registryPanelOpen ? <ChevronUp size={13} aria-hidden /> : <ChevronDown size={13} aria-hidden />}
+          {registryPanelOpen ? <ChevronUp size={ICON_SIZE['sm']} aria-hidden /> : <ChevronDown size={ICON_SIZE['sm']} aria-hidden />}
           <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', flexShrink: 0 }}>
             {t('pluginMarket.registryUrlTitle')}
           </span>
@@ -716,7 +719,7 @@ export function PluginsMarketPage(): React.ReactElement {
           </code>
           {registrySync?.lastError ? (
             <span className="badge" title={registrySync.lastError} style={{ color: 'var(--accent-amber)', flexShrink: 0 }}>
-              <TriangleAlert size={10} aria-hidden />
+              <TriangleAlert size={ICON_SIZE['2xs']} aria-hidden />
               {t('pluginMarket.registrySyncFailed')}
             </span>
           ) : registrySync?.syncedAt ? (
@@ -740,12 +743,12 @@ export function PluginsMarketPage(): React.ReactElement {
                 ]}
               />
               {registrySaving ? (
-                <RefreshCw size={13} aria-hidden style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
+                <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={{ animation: 'ocr-spin 0.8s linear infinite' }} />
               ) : null}
             </div>
             {registrySync?.lastError ? (
               <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 'var(--text-xs)', color: 'var(--accent-amber)' }}>
-                <TriangleAlert size={11} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
+                <TriangleAlert size={ICON_SIZE['xs']} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
                 <span>
                   {t('pluginMarket.registrySyncFailed')}: {registrySync.lastError}
                   {registrySync.lastErrorAt
@@ -778,14 +781,14 @@ export function PluginsMarketPage(): React.ReactElement {
       */}
       {market.error && !snapshot ? (
         <div className="sub-card" style={{ borderColor: 'color-mix(in srgb, var(--accent-rose) 45%, transparent)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)' }}>
-            <TriangleAlert size={14} aria-hidden />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)'}}>
+            <TriangleAlert size={ICON_SIZE['sm']} aria-hidden />
             {t('pluginMarket.loadFail')}
           </div>
           <p style={{ margin: '8px 0 0', ...SUBTLE }}>{market.error.message}</p>
           <div style={{ marginTop: 10 }}>
             <button className="btn btn-sm" onClick={() => void load(true)} disabled={refreshing}>
-              <RefreshCw size={12} aria-hidden style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['xs']} aria-hidden style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               {t('pluginMarket.refresh')}
             </button>
           </div>
@@ -797,8 +800,8 @@ export function PluginsMarketPage(): React.ReactElement {
         // scrolls in the SAME region the grid does — one scroll owner per page.
         <div style={CARD_SCROLL}>
         <div className="sub-card" style={{ borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, transparent)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)' }}>
-            <TriangleAlert size={14} aria-hidden />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)'}}>
+            <TriangleAlert size={ICON_SIZE['sm']} aria-hidden />
             {t(`pluginMarket.problem.${problem.code}.title`)}
           </div>
           <p style={{ margin: '8px 0 6px', ...SUBTLE }}>{t(`pluginMarket.problem.${problem.code}.desc`)}</p>
@@ -828,9 +831,9 @@ export function PluginsMarketPage(): React.ReactElement {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--divider)' }}>
             <span style={SUBTLE}>{t('pluginMarket.authorGuideLead')}</span>
             <button className="btn btn-sm" onClick={() => openExternal(PLUGIN_AUTHORING_GUIDE_URL)}>
-              <BookOpen size={12} aria-hidden />
+              <BookOpen size={ICON_SIZE['xs']} aria-hidden />
               {t('pluginMarket.authorGuide')}
-              <ExternalLink size={11} aria-hidden />
+              <ExternalLink size={ICON_SIZE['xs']} aria-hidden />
             </button>
           </div>
         </div>
@@ -846,8 +849,8 @@ export function PluginsMarketPage(): React.ReactElement {
               className="sub-card"
               style={{ borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, transparent)', margin: '0 0 14px' }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)' }}>
-                <TriangleAlert size={14} aria-hidden />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 'var(--font-semibold)'}}>
+                <TriangleAlert size={ICON_SIZE['sm']} aria-hidden />
                 {t(`pluginMarket.problem.${problem.code}.title`)}
               </div>
               <p style={{ margin: '8px 0 0', ...SUBTLE }}>{t('pluginMarket.problem.sourceOnly')}</p>
@@ -859,7 +862,7 @@ export function PluginsMarketPage(): React.ReactElement {
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '0 0 14px', flexWrap: 'wrap' }}>
             <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
               <Search
-                size={13}
+                size={ICON_SIZE['sm']}
                 style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }}
               />
               <input
@@ -889,7 +892,7 @@ export function PluginsMarketPage(): React.ReactElement {
               aria-pressed={onlyInstalled}
               onClick={() => setOnlyInstalled((v) => !v)}
             >
-              <BadgeCheck size={12} aria-hidden />
+              <BadgeCheck size={ICON_SIZE['xs']} aria-hidden />
               {t('pluginMarket.filterInstalled')}
             </button>
             {scannedCount > 0 ? (
@@ -899,7 +902,7 @@ export function PluginsMarketPage(): React.ReactElement {
                 onClick={() => setOnlySource((v) => !v)}
                 title={t('pluginMarket.filterScannedHint')}
               >
-                <Sparkles size={12} aria-hidden />
+                <Sparkles size={ICON_SIZE['xs']} aria-hidden />
                 {t('pluginMarket.filterScanned', { n: scannedCount })}
               </button>
             ) : null}
@@ -965,7 +968,7 @@ export function PluginsMarketPage(): React.ReactElement {
                           {row.version ? <span style={{ flexShrink: 0 }}>v{row.version}</span> : null}
                           {row.stars !== null ? (
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }} title={t('pluginMarket.stars', { n: row.stars })}>
-                              <Star size={10} aria-hidden />
+                              <Star size={ICON_SIZE['2xs']} aria-hidden />
                               {row.stars}
                             </span>
                           ) : null}
@@ -1070,7 +1073,7 @@ export function PluginsMarketPage(): React.ReactElement {
                         title={row.url}
                         style={{ marginLeft: 'auto' }}
                       >
-                        <Github size={12} aria-hidden />
+                        <Github size={ICON_SIZE['xs']} aria-hidden />
                         {t('pluginMarket.source')}
                       </button>
                     </div>

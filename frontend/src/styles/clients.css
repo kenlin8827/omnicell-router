@@ -130,10 +130,10 @@
 }
 
 .client-name {
-  font-size: var(--text-base);
-  font-weight: var(--font-bold);
+  font-size: var(--text-md);
+  font-weight: var(--font-semibold);
   letter-spacing: var(--tracking-tight);
-  line-height: var(--leading-title);
+  line-height: var(--leading-20);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -271,9 +271,9 @@
   color: var(--text-dim);
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
-  font-weight: 400;
+  font-weight: var(--font-regular);
   text-transform: none;
-  letter-spacing: 0;
+  letter-spacing: var(--tracking-normal);
 }
 
 .client-version[data-warn='true'] {
@@ -309,7 +309,7 @@
   font-family: var(--font-mono);
   font-size: var(--text-2xs);
   text-transform: none;
-  letter-spacing: 0;
+  letter-spacing: var(--tracking-normal);
   text-decoration: none;
   cursor: pointer;
 }

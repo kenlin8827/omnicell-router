@@ -33,6 +33,7 @@ import {
   parseDsn,
   type DsnFields,
 } from '../lib/dsn';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Monospace for the subtitle flag and the raw/preview strings — references the single font token. */
 const MONO: React.CSSProperties = { fontFamily: FONT_MONO };
@@ -379,7 +380,7 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
               {t('harness.mcpDsnParams')}
             </span>
             <button type="button" className="btn btn-sm" onClick={addParam}>
-              <Plus size={12} aria-hidden /> {t('harness.mcpDsnParamAdd')}
+              <Plus size={ICON_SIZE['xs']} aria-hidden /> {t('harness.mcpDsnParamAdd')}
             </button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -403,12 +404,12 @@ export const DsnBuilder: React.FC<DsnBuilderProps> = ({ name, value, onClose, on
                 />
                 <button
                   type="button"
-                  className="btn btn-sm"
-                  style={{ flex: '0 0 auto', padding: '4px 6px' }}
+                  className="btn btn-xs btn-icon"
+                  style={{ flex: '0 0 auto' }}
                   title={t('common.delete')}
                   onClick={() => removeParam(i)}
                 >
-                  <Trash2 size={12} aria-hidden />
+                  <Trash2 size={ICON_SIZE['xs']} aria-hidden />
                 </button>
               </div>
             ))}

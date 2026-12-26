@@ -4,6 +4,7 @@ import { useI18n } from '../i18n/I18nContext';
 import { FONT_MONO } from '../lib/fonts';
 import { SegGroup } from './SegGroup';
 import type { SessionMessageTree, SessionTreeNode, SessionTreeCommit } from '../lib/api';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /**
  * Message-level conversation view: ONE transcript, TWO readings (ADR-0039 §view).
@@ -163,7 +164,7 @@ const Chip: React.FC<{ color: string; children: React.ReactNode }> = ({ color, c
       // band, no `vertical-align`, no hand-measured `translateY` nudges. The
       // border box just wraps the label's 16 px line box.
       display: 'inline-block',
-      lineHeight: '16px',
+      lineHeight: 'var(--leading-16)',
       whiteSpace: 'nowrap',
     }}
   >
@@ -191,7 +192,7 @@ const NodeBody: React.FC<{ node: SessionTreeNode; view: NodeView; expanded: bool
           style={{
             minWidth: 0,
             flex: 1,
-            lineHeight: '18px',
+            lineHeight: 'var(--leading-18)',
             whiteSpace: 'nowrap',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -199,7 +200,7 @@ const NodeBody: React.FC<{ node: SessionTreeNode; view: NodeView; expanded: bool
         >
           <Chip color={KIND_COLOR[node.kind]}>{(t as (k: string) => string)(KIND_LABEL_KEY[node.kind]!)}</Chip>
           {isTool && (
-            <Wrench size={11} style={{ color: 'var(--text-dim)', marginLeft: 6, verticalAlign: 'middle' }} />
+            <Wrench size={ICON_SIZE['xs']} style={{ color: 'var(--text-dim)', marginLeft: 6, verticalAlign: 'middle' }} />
           )}
           {!expanded && body && (
             <span
@@ -225,22 +226,14 @@ const NodeBody: React.FC<{ node: SessionTreeNode; view: NodeView; expanded: bool
           <button
             type="button"
             onClick={() => onToggle(node.id)}
-            className="btn btn-sm"
+            className="btn btn-sm btn-xs"
             style={{
               marginLeft: 8,
               flexShrink: 0,
-              // Overrides `.btn-sm`'s toolbar min-height (30 px, shell.css): a
-              // 22 px box keeps the 34 px row pitch intact.
-              height: 22,
-              minHeight: 22,
-              padding: '0 7px',
-              gap: 3,
-              borderRadius: 6,
-              fontSize: 'var(--text-xs)',
               color: 'var(--text-dim)',
             }}
           >
-            {expanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+            {expanded ? <ChevronUp size={ICON_SIZE['xs']} /> : <ChevronDown size={ICON_SIZE['xs']} />}
             {expanded ? t('captures.collapse') : t('captures.expand')}
           </button>
         )}
@@ -306,7 +299,7 @@ const NodeBody: React.FC<{ node: SessionTreeNode; view: NodeView; expanded: bool
                   padding: '2px 6px',
                 }}
               >
-                <ImageIcon size={11} />
+                <ImageIcon size={ICON_SIZE['xs']} />
                 {m.mimeType}
               </a>
             )
@@ -519,14 +512,14 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(function MessageRow({
               visibility: fork ? 'visible' : 'hidden',
             }}
           >
-            {forkCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            {forkCollapsed ? <ChevronRight size={ICON_SIZE['xs']} /> : <ChevronDown size={ICON_SIZE['xs']} />}
           </button>
         ) : branch ? (
-          <GitBranch size={11} style={{ color: 'var(--accent-amber)' }} />
+          <GitBranch size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber)' }} />
         ) : reverted ? (
-          <Undo2 size={11} style={{ color: 'var(--accent-rose)' }} />
+          <Undo2 size={ICON_SIZE['xs']} style={{ color: 'var(--accent-rose)' }} />
         ) : outcome === 'aborted' || outcome === 'failed' ? (
-          <CircleSlash2 size={11} style={{ color: 'var(--accent-amber)' }} />
+          <CircleSlash2 size={ICON_SIZE['xs']} style={{ color: 'var(--accent-amber)' }} />
         ) : null}
       </span>
       <NodeBody node={node} view={view} expanded={bodyExpanded} onToggle={onToggleBody} />
@@ -673,7 +666,7 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
           Left edge = information only (counts and the branch/abort/revert chips);
           right edge = the reading controls (bulk body expand + list/tree view). */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', flexShrink: 0 }}>
+        <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', flexShrink: 0 }}>
           {t('sessions.messagesTitle', { count: String(linear.length) })}
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -682,7 +675,7 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
               title={t('sessions.messagesBranched')}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--accent-amber)', fontSize: 'var(--text-2xs)' }}
             >
-              <GitBranch size={11} />
+              <GitBranch size={ICON_SIZE['xs']} />
               {t('sessions.messagesBranched')}
             </span>
           )}
@@ -691,7 +684,7 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
               title={t('sessions.msgInterruptedCount', { n: String(interrupted) })}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--accent-amber)', fontSize: 'var(--text-2xs)' }}
             >
-              <CircleSlash2 size={11} />
+              <CircleSlash2 size={ICON_SIZE['xs']} />
               {interrupted}
             </span>
           )}
@@ -700,7 +693,7 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
               title={t('sessions.msgRevertedCount', { n: String(revertedCount) })}
               style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: 'var(--accent-rose)', fontSize: 'var(--text-2xs)' }}
             >
-              <Undo2 size={11} />
+              <Undo2 size={ICON_SIZE['xs']} />
               {revertedCount}
             </span>
           )}
@@ -733,7 +726,7 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
                 justifyContent: 'center',
               }}
             >
-              <ChevronsUpDown size={11} />
+              <ChevronsUpDown size={ICON_SIZE['xs']} />
             </button>
           )}
           {/* View toggle: the principal reading control, but it must not out-weigh
@@ -752,8 +745,8 @@ export const SessionMessageView: React.FC<{ tree: SessionMessageTree }> = React.
             size="sm"
             height={24}
             options={[
-              { value: 'list', label: t('sessions.msgViewList'), icon: <List size={11} /> },
-              { value: 'tree', label: t('sessions.msgViewTree'), icon: <ListTree size={11} /> },
+              { value: 'list', label: t('sessions.msgViewList'), icon: <List size={ICON_SIZE['xs']} /> },
+              { value: 'tree', label: t('sessions.msgViewTree'), icon: <ListTree size={ICON_SIZE['xs']} /> },
             ]}
           />
         </span>

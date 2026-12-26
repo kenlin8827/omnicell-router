@@ -2,6 +2,7 @@ import React from 'react';
 import { Loader2, Play, SlidersHorizontal } from 'lucide-react';
 import { Dialog } from '../../../components/Dialog';
 import { SegGroup } from '../../../components/SegGroup';
+import { ICON_SIZE } from '../../../lib/icon-size';
 import { DEFAULT_MIHOMO_TEST_URL } from '../../../lib/defaults';
 import { DEFAULT_TEST_PRESET_IDS, EndpointLogo, ProbeStatus, SPIN, TEST_URL_PRESETS, endpointHost, fieldLabel, type ProbeRoute } from './shared';
 import { useMihomoPanel } from './context';
@@ -41,7 +42,7 @@ export const EndpointTestDialog: React.FC = () => {
           ]}
         />
         <button className="btn btn-sm" onClick={openPresetManager}>
-          <SlidersHorizontal size={12} />
+          <SlidersHorizontal size={ICON_SIZE['xs']} />
           <span>{t('proxy.testManagePresets')}</span>
         </button>
         <button
@@ -51,7 +52,7 @@ export const EndpointTestDialog: React.FC = () => {
           title={probeRoute === 'tunnel' && !coreReady ? t('proxy.testNeedsCore') : undefined}
           onClick={() => void probeEveryUrl()}
         >
-          {urlBatch.running ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
+          {urlBatch.running ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
           <span>
             {urlBatch.running
               ? t('proxy.testUrlBatchRunning', { done: urlBatch.done, n: urlBatch.total })
@@ -171,7 +172,7 @@ export const EndpointTestDialog: React.FC = () => {
                     : probe?.state === 'testing' ? t('proxy.testUrlRunning') : undefined}
                   onClick={() => void probeUrl(preset.url)}
                 >
-                  {probe?.state === 'testing' ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
+                  {probe?.state === 'testing' ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
                   <span>{t('proxy.testUrlBtn')}</span>
                 </button>
               </div>
@@ -197,7 +198,7 @@ export const EndpointTestDialog: React.FC = () => {
             : probeOf(customTestUrl.trim())?.state === 'testing' ? t('proxy.testUrlRunning') : undefined}
           onClick={() => void probeUrl(customTestUrl.trim())}
         >
-          {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={12} style={SPIN} /> : <Play size={12} />}
+          {probeOf(customTestUrl.trim())?.state === 'testing' ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Play size={ICON_SIZE['xs']} />}
           <span>{t('proxy.testUrlBtn')}</span>
         </button>
       </div>

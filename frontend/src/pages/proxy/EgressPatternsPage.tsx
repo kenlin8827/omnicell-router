@@ -9,6 +9,7 @@ import { Combobox } from '../../components/Combobox';
 import { Dialog } from '../../components/Dialog';
 import { PatternListEditor } from '../../components/PatternListEditor';
 import './egress-patterns.css';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 // This page owns only the model-side rules. Endpoint controls live on Outbound Proxy.
 const GROUPS = ['excludes', 'includes'] as const;
@@ -90,12 +91,12 @@ function RuleOverview({ group, patterns, onOpen }: {
         <div className="egress-patterns__actions">
           <button type="button" className={`btn btn-sm${group === 'includes' ? ' btn-primary' : ''}`}
             onClick={event => onOpen('add', event.currentTarget)}>
-            <Plus size={14} aria-hidden="true" /> {t(text.add)}
+            <Plus size={ICON_SIZE['sm']} aria-hidden="true" /> {t(text.add)}
           </button>
           {patterns.length > 0 && (
             <button type="button" className="btn btn-sm" aria-label={`${t('common.edit')}: ${t(text.title)}`}
               onClick={event => onOpen('edit', event.currentTarget)}>
-              <Pencil size={13} aria-hidden="true" /> {t('common.edit')}
+              <Pencil size={ICON_SIZE['sm']} aria-hidden="true" /> {t('common.edit')}
             </button>
           )}
         </div>
@@ -171,7 +172,7 @@ function RulesDialog({ target, rules, models, onSave, onClose }: {
       footerRight={<>
         <button type="button" className="btn btn-sm" disabled={saving} onClick={onClose}>{t('common.cancel')}</button>
         <button type="button" className="btn btn-primary btn-sm" disabled={saving || !dirty} onClick={() => void submit()}>
-          <Save size={14} aria-hidden="true" /> {t(saving ? 'proxyPatterns.saving' : 'common.save')}
+          <Save size={ICON_SIZE['sm']} aria-hidden="true" /> {t(saving ? 'proxyPatterns.saving' : 'common.save')}
         </button>
       </>}>
       <div className="egress-patterns__actions">
@@ -254,10 +255,10 @@ export const EgressPatternsPage: React.FC = () => {
       <div className="card">
         <div className="card-header egress-patterns__row">
           <h2 className="card-title" ref={overviewHeading} tabIndex={-1}>
-            <ListFilter size={18} color="var(--accent)" aria-hidden="true" /> {t('proxyPatterns.title')}
+            <ListFilter size={ICON_SIZE['lg']} color="var(--accent)" aria-hidden="true" /> {t('proxyPatterns.title')}
           </h2>
           <Link to="/proxy/egress" className="btn btn-sm">
-            {t('proxyPatterns.endpointManage')} <ArrowUpRight size={14} aria-hidden="true" />
+            {t('proxyPatterns.endpointManage')} <ArrowUpRight size={ICON_SIZE['sm']} aria-hidden="true" />
           </Link>
         </div>
         {!policy || !status ? (
@@ -285,7 +286,7 @@ export const EgressPatternsPage: React.FC = () => {
               setEditor({ group, intent });
             }} />)}
           <p className="egress-patterns__note egress-patterns__fallback">
-            <ArrowDown size={14} aria-hidden="true" /> {t('proxyPatterns.defaultDirect')}
+            <ArrowDown size={ICON_SIZE['sm']} aria-hidden="true" /> {t('proxyPatterns.defaultDirect')}
           </p>
         </div>}
       </div>

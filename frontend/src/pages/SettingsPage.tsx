@@ -14,6 +14,7 @@ import { Dialog } from '../components/Dialog';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH, DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
 import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
+import { ICON_SIZE } from '../lib/icon-size';
 
 // UI mirror of the backend's resolveDirectivePrefix (backend/src/pipeline/
 // directives.ts) — the console must display the SAME fallback the gateway
@@ -526,31 +527,31 @@ export const SettingsPage: React.FC = () => {
       <div className="card" style={{ flexShrink: 0 }}>
         <div className="card-header settings-header">
           <div className="card-title">
-            <Sliders size={18} color="var(--accent)" />
+            <Sliders size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('settings.title')}</span>
           </div>
           <div className="settings-nav" style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
             {NAV.map(({ key, label, icon: NavIcon, color }) => (
               <button
                 key={key}
-                className="btn"
-                style={{ padding: '4px 10px', fontSize: 'var(--text-xs)', color }}
+                className="btn btn-sm"
+                style={{ color }}
                 onClick={() => jumpTo(key)}
               >
-                <NavIcon size={12} />
+                <NavIcon size={ICON_SIZE['xs']} />
                 <span>{label}</span>
               </button>
             ))}
           </div>
           <button className="btn btn-primary settings-save" onClick={handleSave}>
-            <Save size={14} />
+            <Save size={ICON_SIZE['sm']} />
             <span>{t('settings.saveBtn')}</span>
           </button>
         </div>
 
         {savedNotice && (
           <div style={{ padding: '10px 14px', borderRadius: '8px', background: 'color-mix(in srgb, var(--accent-emerald) 15%, transparent)', border: '1px solid color-mix(in srgb, var(--accent-emerald) 30%, transparent)', color: 'var(--accent-emerald)', fontSize: 'var(--text-md)', display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
-            <Check size={16} />
+            <Check size={ICON_SIZE['md']} />
             <span>{t('settings.savedNotice')}</span>
           </div>
         )}
@@ -561,8 +562,8 @@ export const SettingsPage: React.FC = () => {
         <div className="settings-cards" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
           {/* Section 1: Server & Network */}
           <div id="settings-net" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Globe size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Globe size={ICON_SIZE['sm']} />
               {t('settings.netTitle')}
             </div>
             <div>
@@ -600,13 +601,13 @@ export const SettingsPage: React.FC = () => {
               rides the same header save through its own endpoint (a typed
               draft is flushed by handleSave; clear is its own action). */}
           <div id="settings-github" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Github size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Github size={ICON_SIZE['sm']} />
               {t('settings.githubTitle')}
             </div>
             <div>
-              <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
-                <Waypoints size={13} />
+              <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
+                <Waypoints size={ICON_SIZE['sm']} />
                 {t('settings.githubMirrorsTitle')}
                 <InfoTip text={t('settings.githubMirrorsHint')} />
               </div>
@@ -639,30 +640,30 @@ export const SettingsPage: React.FC = () => {
                           </span>
                         )}
                         <button
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
+                          style={{ flexShrink: 0 }}
                           disabled={index === 0}
                           onClick={() => moveGithubMirror(index, -1)}
                           title={t('settings.githubMirrorsMoveUp')}
                         >
-                          <ChevronUp size={13} />
+                          <ChevronUp size={ICON_SIZE['sm']} />
                         </button>
                         <button
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
+                          style={{ flexShrink: 0 }}
                           disabled={index === ghMirrors.length - 1}
                           onClick={() => moveGithubMirror(index, 1)}
                           title={t('settings.githubMirrorsMoveDown')}
                         >
-                          <ChevronDown size={13} />
+                          <ChevronDown size={ICON_SIZE['sm']} />
                         </button>
                         <button
-                          className="btn btn-sm"
-                          style={{ flexShrink: 0, padding: '4px 6px' }}
+                          className="btn btn-xs btn-icon"
+                          style={{ flexShrink: 0 }}
                           onClick={() => removeGithubMirror(mirror)}
                           title={t('settings.githubMirrorsRemove')}
                         >
-                          <X size={13} />
+                          <X size={ICON_SIZE['sm']} />
                         </button>
                       </div>
                     ))}
@@ -672,7 +673,7 @@ export const SettingsPage: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                     <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrorsPresets')}</span>
                     <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
-                      <Gauge size={13} />
+                      <Gauge size={ICON_SIZE['sm']} />
                       <span>{mirrorProbing ? t('settings.githubMirrorsTesting') : t('settings.githubMirrorsTest')}</span>
                     </button>
                   </div>
@@ -691,7 +692,7 @@ export const SettingsPage: React.FC = () => {
                           onClick={() => (added ? removeGithubMirror(preset) : addGithubMirror(preset))}
                           disabled={full}
                         >
-                          {added ? <Check size={12} /> : <Plus size={12} />}
+                          {added ? <Check size={ICON_SIZE['xs']} /> : <Plus size={ICON_SIZE['xs']} />}
                           <span>{preset.replace(/^https:\/\//, '').replace(/\/$/, '')}</span>
                           {probe && (
                             <span style={{ marginLeft: '2px', fontWeight: 'var(--font-semibold)', color: added ? 'inherit' : probe.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
@@ -727,14 +728,14 @@ export const SettingsPage: React.FC = () => {
                       if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
                     }}
                   >
-                    <Plus size={13} />
+                    <Plus size={ICON_SIZE['sm']} />
                     <span>{t('settings.githubMirrorsAdd')}</span>
                   </button>
                 </div>
               </div>
             </div>
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px' }}>
-              <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
+              <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                   {t('settings.githubTokenLabel')}
                   <InfoTip text={t('settings.githubHint')} />
@@ -770,8 +771,8 @@ export const SettingsPage: React.FC = () => {
 
           {/* Section 1b: Outbound client identity (gateway-level, hot-applied) */}
           <div id="settings-identity" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ShieldCheck size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={ICON_SIZE['sm']} />
               {t('settings.ciTitle')}
               <InfoTip text={t('settings.ciHint')} />
             </div>
@@ -818,8 +819,8 @@ export const SettingsPage: React.FC = () => {
 
           {/* Section 2: Request Capture (hot-applied — no restart needed) */}
           <div id="settings-capture" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Archive size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Archive size={ICON_SIZE['sm']} />
               {t('settings.capTitle')}
             </div>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
@@ -848,9 +849,9 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPolicyOpen(v => !v)}
-                style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '100%', background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)', fontFamily: 'inherit', textAlign: 'left' }}
+                style={{ display: 'flex', alignItems: 'center', gap: '6px', width: '100%', background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)', fontFamily: 'inherit', textAlign: 'left' }}
               >
-                {policyOpen ? <ChevronDown size={14} style={{ flexShrink: 0 }} /> : <ChevronRight size={14} style={{ flexShrink: 0 }} />}
+                {policyOpen ? <ChevronDown size={ICON_SIZE['sm']} style={{ flexShrink: 0 }} /> : <ChevronRight size={ICON_SIZE['sm']} style={{ flexShrink: 0 }} />}
                 <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{t('settings.capPolicyGroup')}</span>
                 {!policyOpen && (
                   // Summary truncates with ellipsis when the card is narrow;
@@ -920,13 +921,13 @@ export const SettingsPage: React.FC = () => {
               )}
             </div>
             </>)}
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('settings.capHotHint')}
             </div>
           {/* Body admission caps (ADR-0008) — one inference ceiling for all wires, one admin ceiling. */}
           <div id="settings-bodylimits" style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ShieldCheck size={13} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={ICON_SIZE['sm']} />
               {t('settings.bodyLimits')}
               <InfoTip text={t('settings.bodyLimitsHint')} />
             </div>
@@ -972,8 +973,8 @@ export const SettingsPage: React.FC = () => {
               one canonical-request record per completed model request, not a
               byte-faithful debug log. */}
           <div id="settings-snapshots" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Archive size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Archive size={ICON_SIZE['sm']} />
               {t('settings.snapTitle')}
             </div>
             <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'var(--text-md)', cursor: 'pointer' }}>
@@ -1017,7 +1018,7 @@ export const SettingsPage: React.FC = () => {
                 </div>
               </div>
             )}
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
               {t('settings.snapHotHint')}
             </div>
           </div>
@@ -1033,8 +1034,8 @@ export const SettingsPage: React.FC = () => {
               `lite` alias is the tail and `auto` never enters the chain
               unsolicited, ADR-0015). */}
           <div id="settings-defaults" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Cpu size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Cpu size={ICON_SIZE['sm']} />
               {t('settings.defaultsTitle')}
             </div>
             <div>
@@ -1044,7 +1045,7 @@ export const SettingsPage: React.FC = () => {
                   checked={config.autoResyncFollowCatalogs ?? DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS}
                   onChange={(e) => setConfig({ ...config, autoResyncFollowCatalogs: e.target.checked })}
                 />
-                <span style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                   {t('settings.autoResyncFollowCatalogs')}
                   <InfoTip text={t('settings.autoResyncFollowCatalogsHint')} />
                 </span>
@@ -1069,12 +1070,12 @@ export const SettingsPage: React.FC = () => {
                   />
                 </div>
                 <button
-                  className="btn"
+                  className="btn btn-xs"
                   onClick={handleSysoneProbe}
                   disabled={probing}
-                  style={{ padding: '6px 12px', fontSize: 'var(--text-xs)', flexShrink: 0 }}
+                  style={{ flexShrink: 0 }}
                 >
-                  <Zap size={12} />
+                  <Zap size={ICON_SIZE['xs']} />
                   <span>{t('settings.probeBtn')}</span>
                 </button>
               </div>
@@ -1097,12 +1098,12 @@ export const SettingsPage: React.FC = () => {
                   />
                 </div>
                 <button
-                  className="btn"
+                  className="btn btn-xs"
                   onClick={handleProbe}
                   disabled={probing}
-                  style={{ padding: '6px 12px', fontSize: 'var(--text-xs)', flexShrink: 0 }}
+                  style={{ flexShrink: 0 }}
                 >
-                  <Zap size={12} />
+                  <Zap size={ICON_SIZE['xs']} />
                   <span>{t('settings.probeBtn')}</span>
                 </button>
               </div>
@@ -1110,8 +1111,8 @@ export const SettingsPage: React.FC = () => {
           </div>
           {/* Routing semantics — effort fallback and the directive namespace. */}
           <div id="settings-route" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Sliders size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Sliders size={ICON_SIZE['sm']} />
               {t('settings.routingTitle')}
             </div>
             <div>
@@ -1184,13 +1185,13 @@ export const SettingsPage: React.FC = () => {
             </div>
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <AtSign size={13} />
+                <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-sm)', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <AtSign size={ICON_SIZE['sm']} />
                   {t('settings.dirTitle')}
                   <InfoTip text={`${t('settings.dirEnableHint')}\n${t('settings.dirPrefixHint')}\n${t('settings.reDirectiveHint', { prefix: directivePrefix })}`} />
                 </div>
                 <button className="btn btn-sm" onClick={() => setShowDirCheat(true)}>
-                  <BookOpen size={13} />
+                  <BookOpen size={ICON_SIZE['sm']} />
                   <span>{t('settings.dirCheatBtn')}</span>
                 </button>
               </div>
@@ -1221,8 +1222,8 @@ export const SettingsPage: React.FC = () => {
 
           {/* Route experience table (routeEntries.*) — prompt-memory facts. */}
           <div id="settings-routeentries" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Waypoints size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Waypoints size={ICON_SIZE['sm']} />
               {t('settings.reTitle')}
             </div>
             <div>
@@ -1275,13 +1276,13 @@ export const SettingsPage: React.FC = () => {
                     background: 'var(--bg-elev)',
                     borderBottom: '1px solid var(--divider)',
                     fontSize: 'var(--text-xs)',
-                    fontWeight: 'var(--font-bold)',
+                    fontWeight: 'var(--font-medium)',
                     color: 'var(--text-dim)',
                     textTransform: 'uppercase',
                     letterSpacing: 'var(--tracking-wide)',
                   }}
                 >
-                  <th style={{ padding: '8px 12px', width: '46%', whiteSpace: 'nowrap' }}>{t('settings.dirCheatThToken')}</th>
+                  <th style={{ padding: '8px 12px', width: '46%', whiteSpace: 'normal' }}>{t('settings.dirCheatThToken')}</th>
                   <th style={{ padding: '8px 12px' }}>{t('settings.dirCheatThEffect')}</th>
                 </tr>
               </thead>
@@ -1293,7 +1294,7 @@ export const SettingsPage: React.FC = () => {
                       style={{
                         padding: '10px 12px 4px',
                         fontSize: 'var(--text-xs)',
-                        fontWeight: 'var(--font-bold)',
+                        fontWeight: 'var(--font-medium)',
                         letterSpacing: 'var(--tracking-wide)',
                         color: 'var(--accent-violet)',
                         textTransform: 'uppercase',
@@ -1333,8 +1334,8 @@ export const SettingsPage: React.FC = () => {
             here is invisible to the header save. */}
         <div id="settings-webauth" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <ShieldCheck size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <ShieldCheck size={ICON_SIZE['sm']} />
               <span>{t('settings.waTitle')}</span>
               {waDirty && (
                 <span
@@ -1361,7 +1362,7 @@ export const SettingsPage: React.FC = () => {
               title={waDirty ? undefined : t('settings.waUnsavedHint')}
               style={waDirty ? { boxShadow: '0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent)' } : undefined}
             >
-              <Save size={13} />
+              <Save size={ICON_SIZE['sm']} />
               <span>{t('settings.waSave')}</span>
             </button>
           </div>
@@ -1380,7 +1381,7 @@ export const SettingsPage: React.FC = () => {
               </label>
 
               {waConfig.forced && (
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', lineHeight: 'var(--leading-normal)'}}>
                   {t('settings.waForcedHint')}
                 </div>
               )}
@@ -1427,12 +1428,12 @@ export const SettingsPage: React.FC = () => {
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                   {t('settings.waHint')}
                 </div>
                 {waConfig.active && (
                   <button className="btn btn-sm" onClick={handleWebAuthLogout}>
-                    <LogOut size={13} />
+                    <LogOut size={ICON_SIZE['sm']} />
                     <span>{t('settings.waLogout')}</span>
                   </button>
                 )}
@@ -1449,8 +1450,8 @@ export const SettingsPage: React.FC = () => {
               put a hint exactly as far from its own label as from the next
               setting, so nothing read as grouped once the switch grew to 30px. */}
           <div id="settings-menu" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            <div style={{ fontWeight: 'var(--font-bold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <LayoutGrid size={14} />
+            <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <LayoutGrid size={ICON_SIZE['sm']} />
               {t('settings.menuTitle')}
             </div>
             <div>
@@ -1481,7 +1482,7 @@ export const SettingsPage: React.FC = () => {
                     onChange={(value) => applyNavPreference({ railLabels: value })}
                   />
                 </label>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                   {t('settings.menuRailLabelsHint')}
                 </div>
               </div>
@@ -1496,7 +1497,7 @@ export const SettingsPage: React.FC = () => {
                     onChange={(value) => applyNavPreference({ density: value ? 'compact' : 'comfortable' })}
                   />
                 </label>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                   {t('settings.menuDensityHint')}
                 </div>
               </div>
@@ -1508,7 +1509,7 @@ export const SettingsPage: React.FC = () => {
                     onChange={(value) => applyNavPreference({ collapsible: value })}
                   />
                 </label>
-                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+                <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
                   {t('settings.menuCollapsibleHint')}
                 </div>
               </div>

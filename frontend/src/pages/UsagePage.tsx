@@ -16,7 +16,6 @@ import {
   Gauge,
   Cable,
   Send,
-  RefreshCw,
 } from 'lucide-react';
 import {
   api,
@@ -31,12 +30,13 @@ import {
 } from '../lib/api';
 import { formatCost, formatCostCompact, formatCompactTokens, formatTzLabel, shortId, decodeRate, formatRate, fmtLatency } from '../lib/format';
 import { Combobox } from '../components/Combobox';
-import { Switch } from '../components/Switch';
+import { RefreshControl } from '../components/RefreshControl';
 import { UsageStackedBarChart, type StackedChartMetric } from '../components/UsageStackedBarChart';
 import { ActivityHeatmap } from '../components/ActivityHeatmap';
 import { DimensionMatrixHeatmap } from '../components/DimensionMatrixHeatmap';
 import { useI18n } from '../i18n/I18nContext';
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 
 const REFRESH_INTERVAL_MS = 30_000;
 const AUTO_REFRESH_KEY = 'ocr.usage.autoRefresh';
@@ -63,14 +63,14 @@ const TIME_RANGE_OPTIONS: { value: RangePreset; labelKey: string; shortKey: stri
 ];
 
 const DIMENSIONS: { value: UsageGroupBy; labelKey: string; mono: boolean; icon: React.ReactNode }[] = [
-  { value: 'model', labelKey: 'usage.dimModel', mono: true, icon: <Cpu size={14} /> },
-  { value: 'provider', labelKey: 'usage.dimProvider', mono: true, icon: <Plug size={14} /> },
-  { value: 'client', labelKey: 'usage.dimClient', mono: false, icon: <MonitorSmartphone size={14} /> },
-  { value: 'key', labelKey: 'usage.dimKey', mono: false, icon: <KeyRound size={14} /> },
-  { value: 'tier', labelKey: 'usage.dimTier', mono: true, icon: <Layers size={14} /> },
-  { value: 'effort', labelKey: 'usage.dimEffort', mono: true, icon: <Gauge size={14} /> },
-  { value: 'wire', labelKey: 'usage.dimWire', mono: true, icon: <Cable size={14} /> },
-  { value: 'egress', labelKey: 'usage.dimEgress', mono: false, icon: <Send size={14} /> },
+  { value: 'model', labelKey: 'usage.dimModel', mono: true, icon: <Cpu size={ICON_SIZE['sm']} /> },
+  { value: 'provider', labelKey: 'usage.dimProvider', mono: true, icon: <Plug size={ICON_SIZE['sm']} /> },
+  { value: 'client', labelKey: 'usage.dimClient', mono: false, icon: <MonitorSmartphone size={ICON_SIZE['sm']} /> },
+  { value: 'key', labelKey: 'usage.dimKey', mono: false, icon: <KeyRound size={ICON_SIZE['sm']} /> },
+  { value: 'tier', labelKey: 'usage.dimTier', mono: true, icon: <Layers size={ICON_SIZE['sm']} /> },
+  { value: 'effort', labelKey: 'usage.dimEffort', mono: true, icon: <Gauge size={ICON_SIZE['sm']} /> },
+  { value: 'wire', labelKey: 'usage.dimWire', mono: true, icon: <Cable size={ICON_SIZE['sm']} /> },
+  { value: 'egress', labelKey: 'usage.dimEgress', mono: false, icon: <Send size={ICON_SIZE['sm']} /> },
 ];
 const PRIMARY_DIMS = DIMENSIONS.slice(0, 4);
 const EXTRA_DIMS = DIMENSIONS.slice(4);
@@ -81,7 +81,7 @@ const DIMENSION_BY_ID = Object.fromEntries(DIMENSIONS.map((d) => [d.value, d])) 
 const FILTER_DIMS = DIMENSIONS.map((d) => d.value);
 
 const SCOPED_GRID = '64px 64px 30px minmax(90px, 1fr) 56px 56px 60px 86px 52px 44px';
-const TH_STYLE: React.CSSProperties = { padding: '10px 14px', whiteSpace: 'nowrap' };
+const TH_STYLE: React.CSSProperties = { padding: '10px 14px', whiteSpace: 'normal', overflowWrap: 'break-word' };
 const NUM_TH: React.CSSProperties = { ...TH_STYLE, textAlign: 'right' };
 const NUM_TD: React.CSSProperties = { padding: '10px 14px', fontFamily: FONT_MONO, textAlign: 'right' };
 
@@ -817,13 +817,13 @@ export const UsagePage: React.FC = () => {
                 title={t('usage.back')}
                 aria-label={t('usage.back')}
               >
-                <ArrowLeft size={17} />
+                <ArrowLeft size={ICON_SIZE['md']} />
               </button>
             )}
             <h1>{sessionFilter ? t('usage.sessionTitle') : modelFilter ? t('usage.modelTitle') : t(pageTitleKey)}</h1>
             {selectedDay && !sessionFilter && (
               <span className="active-filter">
-                <Calendar size={12} style={{ color: 'var(--accent)' }} />
+                <Calendar size={ICON_SIZE['xs']} style={{ color: 'var(--accent)' }} />
                 {selectedDay}
                 <button
                   type="button"
@@ -831,7 +831,7 @@ export const UsagePage: React.FC = () => {
                   title={t('usage.clearDay')}
                   onClick={clearDaySelection}
                 >
-                  <X size={12} />
+                  <X size={ICON_SIZE['xs']} />
                 </button>
               </span>
             )}
@@ -846,7 +846,7 @@ export const UsagePage: React.FC = () => {
                       title={t('usage.clearFilter')}
                       onClick={() => removeParam('session')}
                     >
-                      <X size={12} />
+                      <X size={ICON_SIZE['xs']} />
                     </button>
                   </span>
                 )}
@@ -859,7 +859,7 @@ export const UsagePage: React.FC = () => {
                       title={t('usage.clearFilter')}
                       onClick={() => removeParam('modelId')}
                     >
-                      <X size={12} />
+                      <X size={ICON_SIZE['xs']} />
                     </button>
                   </span>
                 )}
@@ -873,7 +873,7 @@ export const UsagePage: React.FC = () => {
                       title={t('usage.clearFilter')}
                       onClick={() => removeParam(d.value)}
                     >
-                      <X size={12} />
+                      <X size={ICON_SIZE['xs']} />
                     </button>
                   </span>
                 ))}
@@ -885,7 +885,7 @@ export const UsagePage: React.FC = () => {
                     title={t('usage.clearFilter')}
                     aria-label={t('usage.clearFilter')}
                   >
-                    <X size={14} />
+                    <X size={ICON_SIZE['sm']} />
                   </button>
                 )}
               </>
@@ -907,33 +907,16 @@ export const UsagePage: React.FC = () => {
               />
             </>
           )}
-          <label
-            title={t('usage.autoHint')}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              minHeight: 30,
-              padding: '0 6px',
-              fontSize: 'var(--text-xs)',
-              color: autoRefresh ? 'var(--text-main)' : 'var(--text-dim)',
-              cursor: 'pointer',
-              userSelect: 'none',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <Switch size="sm" checked={autoRefresh} onChange={setAutoRefresh} />
-            <span>{t('usage.autoRefresh')}</span>
-          </label>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => { void refreshAll(); }}
-            disabled={refreshing}
-          >
-            <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
-            <span>{t('usage.refresh')}</span>
-          </button>
+          <RefreshControl
+            size="md"
+            autoRefresh={autoRefresh}
+            onAutoRefreshChange={setAutoRefresh}
+            autoLabel={t('usage.autoRefresh')}
+            autoHint={t('usage.autoHint')}
+            refreshLabel={t('usage.refresh')}
+            onRefresh={() => { void refreshAll(); }}
+            loading={refreshing}
+          />
         </div>
       </section>
 
@@ -1002,7 +985,7 @@ export const UsagePage: React.FC = () => {
                   <span className="usage-dim-count">{dimCounts[activeExtraDim.value]}</span>
                 )}
                 <ChevronDown
-                  size={14}
+                  size={ICON_SIZE['sm']}
                   style={{
                     transition: 'transform 0.14s ease',
                     transform: moreMenuOpen ? 'rotate(180deg)' : undefined,
@@ -1035,7 +1018,7 @@ export const UsagePage: React.FC = () => {
                           {typeof count === 'number' && count > 0 && (
                             <span className="usage-dim-count">{count}</span>
                           )}
-                          {selected && <Check size={14} />}
+                          {selected && <Check size={ICON_SIZE['sm']} />}
                         </span>
                       </button>
                     );
@@ -1284,7 +1267,7 @@ export const UsagePage: React.FC = () => {
                   t('sessions.colMs'),
                   t('usage.thToks'),
                 ].map((label, i) => (
-                  <span key={i} style={{ color: 'var(--text-dim)', fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-bold)', textTransform: 'uppercase' }}>
+                  <span key={i} style={{ color: 'var(--text-dim)', fontSize: 'var(--text-2xs)', fontWeight: 'var(--font-medium)', textTransform: 'uppercase' }}>
                     {label}
                   </span>
                 ))}
@@ -1381,7 +1364,7 @@ export const UsagePage: React.FC = () => {
             <div className="usage-table-tools">
               <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
                 <Search
-                  size={13}
+                  size={ICON_SIZE['sm']}
                   style={{ position: 'absolute', left: 9, color: 'var(--text-dim)', pointerEvents: 'none' }}
                 />
                 <input
@@ -1404,9 +1387,8 @@ export const UsagePage: React.FC = () => {
                 className="btn btn-sm"
                 onClick={handleExportCsv}
                 disabled={exportCount === 0}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', height: '30px' }}
               >
-                <Download size={13} />
+                <Download size={ICON_SIZE['sm']} />
                 <span>{t('usage.exportCsv')}</span>
               </button>
             </div>
@@ -1428,7 +1410,7 @@ export const UsagePage: React.FC = () => {
                         background: 'var(--bg-elev)',
                         borderBottom: '1px solid var(--divider)',
                         fontSize: 'var(--text-xs)',
-                        fontWeight: 'var(--font-bold)',
+                        fontWeight: 'var(--font-medium)',
                         color: 'var(--text-dim)',
                         textTransform: 'uppercase',
                         letterSpacing: 'var(--tracking-wide)',
@@ -1508,7 +1490,7 @@ export const UsagePage: React.FC = () => {
                       background: 'var(--bg-elev)',
                       borderBottom: '1px solid var(--divider)',
                       fontSize: 'var(--text-xs)',
-                      fontWeight: 'var(--font-bold)',
+                      fontWeight: 'var(--font-medium)',
                       color: 'var(--text-dim)',
                       textTransform: 'uppercase',
                       letterSpacing: 'var(--tracking-wide)',

@@ -9,6 +9,7 @@ import { copyToClipboard } from '../../lib/clipboard';
 import { pluginClientText } from '../../lib/warnings';
 import type { ClientArtifact, ClientStatus, PluginClientText } from '../../lib/api';
 import { MODEL_CHIP_LIMIT, launchCommandsOf } from './helpers';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 export const ClientArtifactRow: React.FC<{ artifact: ClientArtifact }> = ({ artifact }) => (
   <div
@@ -24,9 +25,9 @@ export const ClientArtifactRow: React.FC<{ artifact: ClientArtifact }> = ({ arti
     }}
   >
     {artifact.exists ? (
-      <Check size={12} color="var(--accent-emerald)" style={{ flexShrink: 0 }} />
+      <Check size={ICON_SIZE['xs']} color="var(--accent-emerald)" style={{ flexShrink: 0 }} />
     ) : (
-      <X size={12} color="var(--text-dim)" style={{ flexShrink: 0 }} />
+      <X size={ICON_SIZE['xs']} color="var(--text-dim)" style={{ flexShrink: 0 }} />
     )}
     <span>{artifact.path}</span>
   </div>
@@ -79,7 +80,7 @@ export const ClientLaunchCommands: React.FC<{ client: ClientStatus }> = ({ clien
           title={t('clients.manualCopied')}
           onClick={() => void copy(cmd)}
         >
-          <Copy size={11} />
+          <Copy size={ICON_SIZE['xs']} />
         </button>
       </div>
     </div>
@@ -87,7 +88,7 @@ export const ClientLaunchCommands: React.FC<{ client: ClientStatus }> = ({ clien
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)' }}>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontWeight: 'var(--font-semibold)'}}>
         {t('clients.launchCmdLabel')}
       </div>
       <div
@@ -102,7 +103,7 @@ export const ClientLaunchCommands: React.FC<{ client: ClientStatus }> = ({ clien
         {row(t('clients.launchCmdDesktop'), cmds.primary)}
         {cmds.alt ? row(t('clients.launchCmdAlt'), cmds.alt) : null}
       </div>
-      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
         {t('clients.launchCmdQuit', { client: client.displayName })}
       </div>
     </div>
@@ -164,7 +165,7 @@ export const ClientUpdateBadge: React.FC<{ client: ClientStatus }> = ({ client }
       title={t('clients.updateAvailableTip', { latest: u.latest, current: client.version?.current ?? '?' })}
       onClick={(e) => e.stopPropagation()}
     >
-      <ArrowUpRight size={11} />
+      <ArrowUpRight size={ICON_SIZE['xs']} />
       {u.latest}
     </a>
   );
@@ -189,7 +190,7 @@ export const ClientLastActive: React.FC<{ client: ClientStatus }> = ({ client })
   if (!at || !parts) return null;
   return (
     <span className="client-stamp" title={`${t('sessions.thActive')} · ${new Date(at).toLocaleString()}`}>
-      <Activity size={11} />
+      <Activity size={ICON_SIZE['xs']} />
       {parts.date ? `${parts.date} ${parts.time}` : parts.time}
     </span>
   );
@@ -210,7 +211,7 @@ export const ClientFollowSyncBadge: React.FC<{ client: ClientStatus }> = ({ clie
   return (
     <>
       <span className="badge client-sync" data-tone={failed ? 'failed' : 'pending'}>
-        <AlertTriangle size={10} />
+        <AlertTriangle size={ICON_SIZE['2xs']} />
         {t(failed ? 'clients.followSyncChipFailed' : 'clients.followSyncChipPending')}
       </span>
       <InfoTip variant={failed ? 'danger' : 'warning'} text={detail} />
@@ -247,7 +248,7 @@ export const ClientModelChips: React.FC<{
               onClick={() => onRemove(id)}
               style={{ display: 'inline-flex', cursor: 'pointer', color: 'var(--text-dim)', background: 'none', border: 'none', padding: 0 }}
             >
-              <X size={10} />
+              <X size={ICON_SIZE['2xs']} />
             </button>
           )}
         </span>

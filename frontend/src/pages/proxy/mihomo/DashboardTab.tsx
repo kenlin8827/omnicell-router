@@ -9,6 +9,7 @@ import { ScrollTable } from '../../../components/ScrollTable';
 import { SearchInput } from '../../../components/SearchInput';
 import { sectionTitle } from './shared';
 import { useMihomoPanel } from './context';
+import { ICON_SIZE } from '../../../lib/icon-size';
 
 const HISTORY_LIMIT = 60;
 const CHART_W = 600;
@@ -120,10 +121,10 @@ export const DashboardTab: React.FC = () => {
         <div className="pane-section-scroll">
           <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px', alignItems: 'flex-start' }}>
             <div style={sectionTitle}>
-              <Cpu size={14} />
+              <Cpu size={ICON_SIZE['sm']} />
               <span>{t('proxy.dashOfflineTitle')}</span>
             </div>
-            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)' }}>
+            <div style={{ color: 'var(--text-dim)', fontSize: 'var(--text-sm)', lineHeight: 'var(--leading-normal)'}}>
               {t('proxy.dashOfflineHint')}
             </div>
             <button className="btn btn-primary" onClick={() => setTab('general')}>
@@ -168,10 +169,10 @@ export const DashboardTab: React.FC = () => {
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-          <DashStat label={t('proxy.dashDownloadRate')} value={fmtRate(rates.down)} icon={<ArrowDown size={13} style={{ color: 'var(--accent-emerald)' }} />} />
-          <DashStat label={t('proxy.dashUploadRate')} value={fmtRate(rates.up)} icon={<ArrowUp size={13} style={{ color: 'var(--accent-amber)' }} />} />
-          <DashStat label={t('proxy.dashActiveConnections')} value={String(connections.length)} icon={<Network size={13} />} />
-          <DashStat label={t('proxy.dashMemory')} value={snapshot?.memory != null ? fmtBytes(snapshot.memory) : '—'} icon={<Cpu size={13} />} />
+          <DashStat label={t('proxy.dashDownloadRate')} value={fmtRate(rates.down)} icon={<ArrowDown size={ICON_SIZE['sm']} style={{ color: 'var(--accent-emerald)' }} />} />
+          <DashStat label={t('proxy.dashUploadRate')} value={fmtRate(rates.up)} icon={<ArrowUp size={ICON_SIZE['sm']} style={{ color: 'var(--accent-amber)' }} />} />
+          <DashStat label={t('proxy.dashActiveConnections')} value={String(connections.length)} icon={<Network size={ICON_SIZE['sm']} />} />
+          <DashStat label={t('proxy.dashMemory')} value={snapshot?.memory != null ? fmtBytes(snapshot.memory) : '—'} icon={<Cpu size={ICON_SIZE['sm']} />} />
           <div className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '6px', padding: '12px 14px' }}>
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('proxy.dashTotalTraffic')}</span>
             <span style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)', fontVariantNumeric: 'tabular-nums' }}>
@@ -186,10 +187,10 @@ export const DashboardTab: React.FC = () => {
             <div className="card-title"><span>{t('proxy.dashTrafficTitle')}</span></div>
             <div style={{ display: 'flex', gap: '14px', alignItems: 'center', fontSize: 'var(--text-xs)', fontVariantNumeric: 'tabular-nums' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--accent-emerald)' }}>
-                <ArrowDown size={12} />{fmtRate(rates.down)}
+                <ArrowDown size={ICON_SIZE['xs']} />{fmtRate(rates.down)}
               </span>
               <span style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--accent-amber)' }}>
-                <ArrowUp size={12} />{fmtRate(rates.up)}
+                <ArrowUp size={ICON_SIZE['xs']} />{fmtRate(rates.up)}
               </span>
             </div>
           </div>

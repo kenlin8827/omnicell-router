@@ -14,6 +14,7 @@ import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nContext';
 import { ModelFamilyLogo } from '../../components/ModelFamilyLogo';
 import { InfoTip } from '../../components/InfoTip';
+import { ICON_SIZE } from '../../lib/icon-size';
 
 export interface ModelCardProps {
   repo: string;
@@ -67,7 +68,7 @@ export const ModelCard: React.FC<ModelCardProps> = ({
           title={titleAttr}
         >
           <span className="catalog-chevron" data-open={open ? 'true' : 'false'}>
-            {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+            {open ? <ChevronDown size={ICON_SIZE['sm']} aria-hidden /> : <ChevronRight size={ICON_SIZE['sm']} aria-hidden />}
           </span>
           <ModelFamilyLogo name={title} repo={repo} size={36} />
           <span className="catalog-family-title">{title}</span>
@@ -90,7 +91,7 @@ export const ModelCard: React.FC<ModelCardProps> = ({
             title={t('localModels.openOnHub')}
             aria-label={t('localModels.openOnHub')}
           >
-            <ExternalLink size={13} aria-hidden />
+            <ExternalLink size={ICON_SIZE['sm']} aria-hidden />
           </a>
         )}
       </div>

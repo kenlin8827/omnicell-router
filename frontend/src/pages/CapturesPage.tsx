@@ -40,6 +40,7 @@ import { DEFAULT_MAX_BODY_BYTES, DEFAULT_RETENTION_DAYS } from '../lib/defaults'
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
 
 import { FONT_MONO } from '../lib/fonts';
+import { ICON_SIZE } from '../lib/icon-size';
 /**
  * Best-effort completion-token extraction from a captured response wire body.
  * Non-streaming JSON carries usage once; streaming SSE repeats it, and the
@@ -292,7 +293,7 @@ export function JsonBlock({ value }: { value: unknown }) {
     alignItems: 'center',
     gap: 5,
     fontSize: 'var(--text-xs)',
-    fontWeight: 'var(--font-bold)',
+    fontWeight: 'var(--font-semibold)',
     color: 'var(--text-dim)',
     margin: '0 0 3px',
     letterSpacing: 'var(--tracking-label)',
@@ -307,7 +308,7 @@ export function JsonBlock({ value }: { value: unknown }) {
             onClick={() => setMode(m => (m === 'merged' ? 'wire' : 'merged'))}
             title={t('captures.mergeHint')}
           >
-            <Combine size={12} />
+            <Combine size={ICON_SIZE['xs']} />
             {t('captures.merge')}
           </button>
         )}
@@ -317,7 +318,7 @@ export function JsonBlock({ value }: { value: unknown }) {
             onClick={() => setMode(m => (m === 'parsed' ? 'wire' : 'parsed'))}
             title={t('captures.parseRenderHint')}
           >
-            <FileText size={12} />
+            <FileText size={ICON_SIZE['xs']} />
             {t('captures.parseRender')}
           </button>
         )}
@@ -327,12 +328,12 @@ export function JsonBlock({ value }: { value: unknown }) {
             onClick={() => setFormatted(f => !f)}
             title={formatted ? t('captures.showRaw') : t('captures.formatJson')}
           >
-            <Braces size={12} />
+            <Braces size={ICON_SIZE['xs']} />
             {formatted ? t('captures.showRaw') : t('captures.formatJson')}
           </button>
         )}
         <button style={btnStyle} onClick={handleCopy} title={t('captures.copy')}>
-          {copied ? <Check size={12} /> : <Copy size={12} />}
+          {copied ? <Check size={ICON_SIZE['xs']} /> : <Copy size={ICON_SIZE['xs']} />}
           {copied ? t('captures.copied') : t('captures.copy')}
         </button>
       </div>
@@ -355,7 +356,7 @@ export function JsonBlock({ value }: { value: unknown }) {
             <div key={i} style={{ marginBottom: i < parsed.toolCalls.length - 1 ? 10 : 0 }}>
               <div style={sectionLabelStyle}>
                 <span className="badge badge-amber">
-                  <Wrench size={9} style={{ flexShrink: 0 }} />
+                  <Wrench size={ICON_SIZE['2xs']} style={{ flexShrink: 0 }} />
                   {t('captures.toolCallLabel')}
                 </span>
                 {c.name ? <span style={{ fontFamily: FONT_MONO }}>{c.name}</span> : null}
@@ -657,7 +658,7 @@ const CaptureDrawer: React.FC<{
             <EgressIcon
               egress="proxy"
               proxy={request.upstreamRequest.proxy}
-              size={13}
+              size="sm"
               style={{ marginLeft: 2 }}
             />
           )}
@@ -668,7 +669,7 @@ const CaptureDrawer: React.FC<{
               title={`${t('captures.clientLatency')} · ${request.clientLatencyMs} ms`}
               style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
             >
-              <ArrowDownRight size={12} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.clientLatencyMs)}
+              <ArrowDownRight size={ICON_SIZE['xs']} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.clientLatencyMs)}
               <span title={[t('captures.timingTip'), sideTimingTip(request, 'client')].filter(Boolean).join(' · ')}>
                 {sideTimingText(request, 'client')}
               </span>
@@ -681,7 +682,7 @@ const CaptureDrawer: React.FC<{
               title={`${t('captures.upstreamLatency')} · ${request.upstreamLatencyMs} ms`}
               style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', fontFamily: FONT_MONO }}
             >
-              <ArrowUpRight size={12} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}
+              <ArrowUpRight size={ICON_SIZE['xs']} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}
               <span title={[t('captures.timingTip'), sideTimingTip(request, 'upstream')].filter(Boolean).join(' · ')}>
                 {sideTimingText(request, 'upstream')}
               </span>
@@ -702,7 +703,7 @@ const CaptureDrawer: React.FC<{
                 fontSize: 'var(--text-2xs)',
               }}
             >
-              <Scale size={10} style={{ verticalAlign: '-1px', marginRight: '3px' }} />
+              <Scale size={ICON_SIZE['2xs']} style={{ verticalAlign: '-1px', marginRight: '3px' }} />
               {t('captures.decisionBadge')}
               {request.decisionLatencyMs !== undefined && ` · ${fmtLatency(request.decisionLatencyMs)}`}
               {request.decisionRequest.model !== request.model && ` · ${request.decisionRequest.model}`}
@@ -711,7 +712,7 @@ const CaptureDrawer: React.FC<{
           {/* Decision-pair protocol tag, beside the decision latency badge. */}
           {decisionStream !== undefined && <StreamChip stream={decisionStream} tip={t('sessions.outboundStreamTip')} />}
           <button className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={onClose} aria-label={t('common.close')}>
-            <X size={14} />
+            <X size={ICON_SIZE['sm']} />
           </button>
         </div>
 
@@ -759,7 +760,7 @@ const CaptureDrawer: React.FC<{
               gap: '8px',
             }}
           >
-            <AlertTriangle size={14} />
+            <AlertTriangle size={ICON_SIZE['sm']} />
             <span>{request.error}</span>
           </div>
         )}
@@ -806,7 +807,7 @@ const CaptureDrawer: React.FC<{
         <div style={{ flex: 1, overflow: 'auto', padding: '14px 16px', minHeight: 0 }}>
           {loading ? (
             <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
-              <RefreshCw size={14} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-2px', marginRight: 6 }} />
+              <RefreshCw size={ICON_SIZE['sm']} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-2px', marginRight: 6 }} />
               {t('captures.requestLoading')}
             </div>
           ) : !active?.ev ? (
@@ -826,7 +827,7 @@ const CaptureDrawer: React.FC<{
                     padding: '0 0 10px',
                   }}
                 >
-                  <AlertTriangle size={12} />
+                  <AlertTriangle size={ICON_SIZE['xs']} />
                   <span>{t('captures.requestOutOfRange')}</span>
                 </div>
               )}
@@ -944,7 +945,7 @@ const WireBlock: React.FC<{ event: CaptureEvent }> = ({ event }) => {
               onClick={copyCurl}
               title={t('chat.copyCurl')}
             >
-              {curlCopied ? <Check size={12} /> : <Terminal size={12} />}
+              {curlCopied ? <Check size={ICON_SIZE['xs']} /> : <Terminal size={ICON_SIZE['xs']} />}
               {curlCopied ? t('chat.curlCopied') : t('chat.copyCurl')}
             </button>
           )}
@@ -961,7 +962,7 @@ const WireBlock: React.FC<{ event: CaptureEvent }> = ({ event }) => {
               disabled={replaying}
               title={t('captures.replayHint')}
             >
-              <Send size={12} />
+              <Send size={ICON_SIZE['xs']} />
               {replaying ? t('captures.replaying') : t('captures.replay')}
             </button>
           )}
@@ -994,7 +995,7 @@ const WireBlock: React.FC<{ event: CaptureEvent }> = ({ event }) => {
             fontFamily: FONT_MONO,
           }}
         >
-          <Globe size={12} style={{ flexShrink: 0, verticalAlign: '-2px' }} /> {t('captures.viaProxy')}: {event.proxy}
+          <Globe size={ICON_SIZE['xs']} style={{ flexShrink: 0, verticalAlign: '-2px' }} /> {t('captures.viaProxy')}: {event.proxy}
         </div>
       )}
       <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', margin: '14px 0 6px', fontFamily: FONT_MONO }}>
@@ -1083,8 +1084,8 @@ const ReplayResultDialog: React.FC<{
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Send size={16} color="var(--accent)" />
-          <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{t('captures.replayResult')}</span>
+          <Send size={ICON_SIZE['md']} color="var(--accent)" />
+          <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('captures.replayResult')}</span>
           <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 6 }}>
             <button
               className="btn btn-sm"
@@ -1092,7 +1093,7 @@ const ReplayResultDialog: React.FC<{
               disabled={busy}
               title={t('captures.replayHint')}
             >
-              <Send size={12} />
+              <Send size={ICON_SIZE['xs']} />
               <span>{busy ? t('captures.replaying') : t('captures.replay')}</span>
             </button>
             <button
@@ -1104,11 +1105,11 @@ const ReplayResultDialog: React.FC<{
               }}
               title={t('captures.replayCopyCurlPosix')}
             >
-              <Terminal size={12} />
+              <Terminal size={ICON_SIZE['xs']} />
               <span>cURL</span>
             </button>
             <button className="btn btn-sm" onClick={onClose} title={t('common.close')}>
-              <X size={12} />
+              <X size={ICON_SIZE['xs']} />
               <span>{t('common.close')}</span>
             </button>
           </span>
@@ -1126,7 +1127,7 @@ const ReplayResultDialog: React.FC<{
         <div style={{ overflow: 'auto', minHeight: 0 }}>
           {result.status === 'loading' ? (
             <div style={{ padding: '48px', textAlign: 'center', color: 'var(--text-dim)', fontSize: 'var(--text-sm)' }}>
-              <RefreshCw size={16} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
+              <RefreshCw size={ICON_SIZE['md']} style={{ animation: 'ocr-spin 0.8s linear infinite', verticalAlign: '-3px', marginRight: 8 }} />
               {t('captures.replaying')}
             </div>
           ) : result.status === 'error' ? (
@@ -1241,8 +1242,8 @@ const ExportDialog: React.FC<{
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Download size={16} color="var(--accent)" />
-          <span style={{ fontSize: 'var(--text-base)', fontWeight: 'var(--font-bold)' }}>{t('captures.exportOptionsTitle')}</span>
+          <Download size={ICON_SIZE['md']} color="var(--accent)" />
+          <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('captures.exportOptionsTitle')}</span>
         </div>
         <div
           style={{
@@ -1287,7 +1288,7 @@ const ExportDialog: React.FC<{
           <span>{t('captures.exportIncludeImages')}</span>
           <Switch checked={withImages} onChange={setWithImages} ariaLabel={t('captures.exportIncludeImages')} />
         </label>
-        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)' }}>
+        <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)', lineHeight: 'var(--leading-normal)'}}>
           {t('captures.exportOptionsHint')}
         </div>
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
@@ -2159,7 +2160,7 @@ export const CapturesPage: React.FC = () => {
       <div className="card" style={{ flexShrink: 0 }}>
         <div className="card-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
           <div className="card-title">
-            <Archive size={18} color="var(--accent)" />
+            <Archive size={ICON_SIZE['lg']} color="var(--accent)" />
             <span>{t('captures.title')}</span>
           </div>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -2175,7 +2176,7 @@ export const CapturesPage: React.FC = () => {
               />
             </label>
             <button className="btn btn-sm" onClick={handleRefreshAll} disabled={loading || refreshing}>
-              <RefreshCw size={12} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+              <RefreshCw size={ICON_SIZE['xs']} style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
               <span>{t('captures.refresh')}</span>
             </button>
           </div>
@@ -2185,7 +2186,7 @@ export const CapturesPage: React.FC = () => {
             <div style={{ color: 'var(--text-dim)', marginBottom: '10px' }}>{t('captures.hotHint')}</div>
           )}
           {status && !status.enabled && (
-            <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-loose)' }}>
+            <div style={{ color: 'var(--text-dim)', lineHeight: 'var(--leading-loose)'}}>
               <div>{t('captures.disabledHint')}</div>
             </div>
           )}
@@ -2259,7 +2260,7 @@ export const CapturesPage: React.FC = () => {
                     style={{ marginLeft: 'auto', color: '#ef4444' }}
                     onClick={() => handleDeleteDate(selectedDate)}
                   >
-                    <Trash2 size={12} />
+                    <Trash2 size={ICON_SIZE['xs']} />
                     <span>{t('captures.deleteDate')}</span>
                   </button>
                 )}
@@ -2542,7 +2543,7 @@ export const CapturesPage: React.FC = () => {
                                 gap: '3px',
                               }}
                             >
-                              <CirclePlus size={10} aria-hidden />
+                              <CirclePlus size={ICON_SIZE['2xs']} aria-hidden />
                               {s.spanDates.length}d
                               {/* This shard is NOT the conversation's opening day
                                   (spanDates is newest-first, last = earliest). */}
@@ -2583,7 +2584,7 @@ export const CapturesPage: React.FC = () => {
                             onMouseEnter={e => (e.currentTarget.style.color = 'var(--accent)')}
                             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
                           >
-                            <Download size={13} />
+                            <Download size={ICON_SIZE['sm']} />
                           </span>
                           <span
                             role="button"
@@ -2602,7 +2603,7 @@ export const CapturesPage: React.FC = () => {
                             onMouseEnter={e => (e.currentTarget.style.color = '#ef4444')}
                             onMouseLeave={e => (e.currentTarget.style.color = 'var(--text-dim)')}
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={ICON_SIZE['sm']} />
                           </span>
                         </span>
                       </div>
@@ -2646,7 +2647,7 @@ export const CapturesPage: React.FC = () => {
                           flexShrink: 0,
                         }}
                       >
-                        <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)' }}>{t('captures.detailTitle')}</span>
+                        <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('captures.detailTitle')}</span>
                         <span
                           title={
                             t('captures.requestsCountHint', {
@@ -2693,7 +2694,7 @@ export const CapturesPage: React.FC = () => {
                               flexShrink: 0,
                             }}
                           >
-                            <CirclePlus size={10} aria-hidden />
+                            <CirclePlus size={ICON_SIZE['2xs']} aria-hidden />
                             {fragmentDates}d
                           </span>
                         )}
@@ -2727,7 +2728,7 @@ export const CapturesPage: React.FC = () => {
                             color: 'var(--text-dim)',
                             flexShrink: 0,
                             textTransform: 'uppercase',
-                            letterSpacing: '0.04em',
+                            letterSpacing: 'var(--tracking-wide)',
                           }}
                         >
                           {t('captures.turnsUnit')}
@@ -2783,7 +2784,7 @@ export const CapturesPage: React.FC = () => {
                               onClick={() => setChatFull(v => !v)}
                               title={chatFull ? t('captures.chatExitFullscreen') : t('captures.chatFullscreen')}
                             >
-                              {chatFull ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                              {chatFull ? <Minimize2 size={ICON_SIZE['xs']} /> : <Maximize2 size={ICON_SIZE['xs']} />}
                             </button>
                           )}
                           {/* Auto tail-refresh toggle for this detail pane —
@@ -2799,7 +2800,7 @@ export const CapturesPage: React.FC = () => {
                                 : undefined
                             }
                           >
-                            <Zap size={12} />
+                            <Zap size={ICON_SIZE['xs']} />
                             <span>{t('captures.autoRefresh')}</span>
                           </button>
                           {/* Session-level refresh: re-read the CURRENT page
@@ -2815,7 +2816,7 @@ export const CapturesPage: React.FC = () => {
                             disabled={loading}
                             title={t('captures.refreshRequestsHint')}
                           >
-                            <RefreshCw size={12} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+                            <RefreshCw size={ICON_SIZE['xs']} style={loading ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
                             <span>{t('captures.refresh')}</span>
                           </button>
                         </div>
@@ -2848,7 +2849,7 @@ export const CapturesPage: React.FC = () => {
                               padding: '4px 0 8px',
                             }}
                           >
-                            <AlertTriangle size={12} />
+                            <AlertTriangle size={ICON_SIZE['xs']} />
                             <span>{t('captures.fileTruncatedHint')}</span>
                           </div>
                         )}
@@ -3049,14 +3050,14 @@ export const CapturesPage: React.FC = () => {
                                   {request.promptSummary ? (
                                     request.promptSummary
                                   ) : (
-                                    <Wrench size={10} style={{ flexShrink: 0 }} />
+                                    <Wrench size={ICON_SIZE['2xs']} style={{ flexShrink: 0 }} />
                                   )}
                                 </span>
                                 {request.upstreamRequest?.proxy && (
                                   <EgressIcon
                                     egress="proxy"
                                     proxy={request.upstreamRequest.proxy}
-                                    size={12}
+                                    size="xs"
                                   />
                                 )}
                                 {/* Compact side chips: latency + decode rate inline; TTFT,
@@ -3071,7 +3072,7 @@ export const CapturesPage: React.FC = () => {
                                     ].filter(Boolean).join('\n')}
                                     style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0 }}
                                   >
-                                    <ArrowDownRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.clientLatencyMs)}{sideRateText(request, 'client')}
+                                    <ArrowDownRight size={ICON_SIZE['xs']} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.clientLatencyMs)}{sideRateText(request, 'client')}
                                   </span>
                                 )}
                                 {request.upstreamLatencyMs !== undefined && (
@@ -3083,7 +3084,7 @@ export const CapturesPage: React.FC = () => {
                                     ].filter(Boolean).join('\n')}
                                     style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: FONT_MONO, flexShrink: 0 }}
                                   >
-                                    <ArrowUpRight size={11} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}{sideRateText(request, 'upstream')}
+                                    <ArrowUpRight size={ICON_SIZE['xs']} strokeWidth={2.75} style={{ verticalAlign: '-1px', color: 'var(--text-main)' }} /> {fmtLatency(request.upstreamLatencyMs)}{sideRateText(request, 'upstream')}
                                   </span>
                                 )}
                                 {/* routing judge: one compact badge — latency inline,
@@ -3103,7 +3104,7 @@ export const CapturesPage: React.FC = () => {
                                       cursor: 'pointer',
                                     }}
                                   >
-                                    <Scale size={10} style={{ verticalAlign: '-1px', marginRight: '3px' }} />
+                                    <Scale size={ICON_SIZE['2xs']} style={{ verticalAlign: '-1px', marginRight: '3px' }} />
                                     {request.decisionLatencyMs !== undefined ? fmtLatency(request.decisionLatencyMs) : t('captures.decisionBadge')}
                                   </span>
                                 )}
@@ -3195,7 +3196,7 @@ export const CapturesPage: React.FC = () => {
                 flexShrink: 0,
               }}
             >
-              <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)' }}>{t('captures.viewChat')}</span>
+              <span style={{ fontSize: 'var(--text-md)', fontWeight: 'var(--font-semibold)'}}>{t('captures.viewChat')}</span>
               <span
                 style={{
                   fontFamily: FONT_MONO,
@@ -3212,7 +3213,7 @@ export const CapturesPage: React.FC = () => {
                 onClick={() => setChatFull(false)}
                 title={t('captures.chatExitFullscreen')}
               >
-                <Minimize2 size={12} />
+                <Minimize2 size={ICON_SIZE['xs']} />
                 <span>{t('captures.chatExitFullscreen')}</span>
               </button>
             </div>

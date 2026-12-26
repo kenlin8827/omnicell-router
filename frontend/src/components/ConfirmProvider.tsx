@@ -3,6 +3,7 @@ import { AlertTriangle, HelpCircle } from 'lucide-react';
 import { useI18n } from '../i18n/I18nContext';
 import { useBodyScrollLock } from '../lib/useBodyScrollLock';
 import { useBackdropDismiss } from '../lib/useBackdropDismiss';
+import { ICON_SIZE } from '../lib/icon-size';
 
 export interface ConfirmOptions {
   title: string;
@@ -158,10 +159,10 @@ export const ConfirmProvider: React.FC<{ children: React.ReactNode }> = ({ child
                   color: danger ? 'var(--accent-rose)' : warn ? 'var(--accent-amber)' : 'var(--accent)',
                 }}
               >
-                {danger || warn ? <AlertTriangle size={18} /> : <HelpCircle size={18} />}
+                {danger || warn ? <AlertTriangle size={ICON_SIZE['lg']} /> : <HelpCircle size={ICON_SIZE['lg']} />}
               </div>
               <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-bold)', color: 'var(--text-main)', lineHeight: 'var(--leading-tight)', wordBreak: 'break-word' }}>
+                <div style={{ fontSize: 'var(--text-lg)', fontWeight: 'var(--font-semibold)', color: 'var(--text-main)', lineHeight: 'var(--leading-24)', letterSpacing: 'var(--tracking-tight)', wordBreak: 'break-word' }}>
                   {o.title}
                 </div>
                 {o.description && (

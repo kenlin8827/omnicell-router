@@ -38,6 +38,7 @@ import { fmtDur, fmtGiB, fmtLatency, formatSpeed, lastActiveParts } from '../lib
 import { LOCAL_MONITOR_POLL_MS } from '../lib/defaults';
 import { ResourceProgress } from '../components/ResourceProgress';
 import { resourceUsage } from '../lib/resource-usage';
+import { ICON_SIZE } from '../lib/icon-size';
 
 /** Spinner keyframes (the launcher's own constant; a delete in flight uses it). */
 const SPIN: React.CSSProperties = { animation: 'ocr-spin 0.8s linear infinite' };
@@ -285,11 +286,11 @@ const MachineCard: React.FC<{
   return (
     <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
-        <Cpu size={13} style={{ color: 'var(--text-dim)' }} />
+        <Cpu size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)' }} />
         {/* A SECTION title, not a figure caption: the three gauges below are the
             card's figures, and styling this label like them made the title read
             as a fourth measurement. */}
-        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)' }}>{t('localMonitor.hostTitle')}</span>
+        <span style={{ fontSize: 'var(--text-sm)', fontWeight: 'var(--font-semibold)'}}>{t('localMonitor.hostTitle')}</span>
         {/* Identity, not a detail: the platform and CPU are what the gauges
             below are readings OF, so they sit beside the title instead of
             behind the Details toggle. A driver-reported CPU name keeps its
@@ -330,7 +331,7 @@ const MachineCard: React.FC<{
             {gpuName}
           </span>
         )}
-        {pressure && <AlertTriangle size={12} style={{ color: 'var(--accent-rose, var(--danger))' }} />}
+        {pressure && <AlertTriangle size={ICON_SIZE['xs']} style={{ color: 'var(--accent-rose, var(--danger))' }} />}
         <span
           style={{
             marginLeft: 'auto',
@@ -386,7 +387,7 @@ const MachineCard: React.FC<{
             paddingTop: 10,
           }}
         >
-          <AlertTriangle size={13} style={{ marginTop: 2, flexShrink: 0, color: 'var(--accent-rose, var(--danger))' }} />
+          <AlertTriangle size={ICON_SIZE['sm']} style={{ marginTop: 2, flexShrink: 0, color: 'var(--accent-rose, var(--danger))' }} />
           <span style={{ wordBreak: 'break-word' }}>{reason}</span>
         </div>
       )}
@@ -582,7 +583,7 @@ const RunCard: React.FC<{
 
       {localRunErrorMessage(run, t) && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 'var(--text-xs)', color: 'var(--accent-rose, var(--danger))' }}>
-          <AlertTriangle size={13} style={{ marginTop: 2, flexShrink: 0 }} />
+          <AlertTriangle size={ICON_SIZE['sm']} style={{ marginTop: 2, flexShrink: 0 }} />
           <span style={{ wordBreak: 'break-word' }}>{localRunErrorMessage(run, t)}</span>
         </div>
       )}
@@ -732,8 +733,8 @@ const HistoryRow: React.FC<{
             title={t('localModels.runLogs')}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text-dim)', fontSize: 'var(--text-xs)' }}
           >
-            {showLogs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <ScrollText size={12} />
+            {showLogs ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+            <ScrollText size={ICON_SIZE['xs']} />
             <span>{t('localModels.runLogs')}</span>
           </button>
           {showLogs && logLines.length > 0 && (
@@ -751,7 +752,7 @@ const HistoryRow: React.FC<{
             disabled={deleting}
             title={t('localMonitor.deleteHint')}
           >
-            {deleting ? <Loader2 size={12} style={SPIN} /> : <Trash2 size={12} />}
+            {deleting ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Trash2 size={ICON_SIZE['xs']} />}
             <span>{t('localMonitor.delete')}</span>
           </button>
         </span>
@@ -779,7 +780,7 @@ const HistoryRow: React.FC<{
 
       {reason && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 'var(--text-xs)', color: 'var(--accent-rose, var(--danger))' }}>
-          <AlertTriangle size={13} style={{ marginTop: 2, flexShrink: 0 }} />
+          <AlertTriangle size={ICON_SIZE['sm']} style={{ marginTop: 2, flexShrink: 0 }} />
           <span style={{ wordBreak: 'break-word' }}>{reason}</span>
         </div>
       )}
@@ -1011,7 +1012,7 @@ export const LocalMonitorPage: React.FC = () => {
       <div className="pane-section">
         <div className="pane-section-scroll">
           <div className="card" style={{ display: 'flex', gap: 8, alignItems: 'center', color: 'var(--text-dim)' }}>
-            <AlertTriangle size={14} />
+            <AlertTriangle size={ICON_SIZE['sm']} />
             <span>{t('localMonitor.unsupported')}</span>
           </div>
         </div>
@@ -1069,20 +1070,20 @@ export const LocalMonitorPage: React.FC = () => {
             occupying a column whose width the other figures had to share. */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', gap: 9, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
-            <Activity size={15} style={{ color: 'var(--accent)' }} />
-            <span style={{ fontWeight: 'var(--font-semibold)' }}>{t('localMonitor.title')}</span>
+            <Activity size={ICON_SIZE['sm']} style={{ color: 'var(--accent)' }} />
+            <span style={{ fontWeight: 'var(--font-semibold)'}}>{t('localMonitor.title')}</span>
             {summary && (
               <span
                 className="badge"
                 style={{ textTransform: 'none', letterSpacing: 'var(--tracking-normal)', fontVariantNumeric: 'tabular-nums' }}
                 title={t('localMonitor.gatewayPortHint')}
               >
-                <Server size={11} />
+                <Server size={ICON_SIZE['xs']} />
                 {t('localMonitor.gatewayPort')} {summary.gatewayPort}
               </span>
             )}
             <Link to="/local-run" className="btn btn-sm" style={{ textDecoration: 'none', marginLeft: 'auto' }}>
-              <Play size={13} />
+              <Play size={ICON_SIZE['sm']} />
               <span>{t('localModels.runAction')}</span>
             </Link>
           </div>
@@ -1132,10 +1133,10 @@ export const LocalMonitorPage: React.FC = () => {
           // the line the eye is already reading, left-aligned like every other
           // row on the page.
           <div className="card" style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--text-dim)', padding: '14px 20px' }}>
-            <Gauge size={16} />
+            <Gauge size={ICON_SIZE['md']} />
             <span style={{ minWidth: 0 }}>{t('localMonitor.empty')}</span>
             <Link to="/local-run" className="btn btn-sm" style={{ textDecoration: 'none', marginLeft: 'auto' }}>
-              <Play size={13} />
+              <Play size={ICON_SIZE['sm']} />
               <span>{t('localModels.runAction')}</span>
             </Link>
           </div>
@@ -1168,7 +1169,7 @@ export const LocalMonitorPage: React.FC = () => {
         {historyRows.length > 0 && (
           <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', gap: 9, alignItems: 'center', flexWrap: 'wrap', minWidth: 0 }}>
-              <History size={15} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
+              <History size={ICON_SIZE['sm']} style={{ color: 'var(--text-dim)', flexShrink: 0 }} />
               {/* The title itself toggles, and the chevron is an svg: the `⌃` /
                   `⌄` glyphs inherit the label's baseline and sit visibly
                   off-centre beside CJK. */}
@@ -1176,10 +1177,10 @@ export const LocalMonitorPage: React.FC = () => {
                 type="button"
                 onClick={() => setShowHistory((v) => !v)}
                 aria-expanded={showHistory}
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text)', fontWeight: 'var(--font-semibold)', lineHeight: 1 }}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--text)', fontWeight: 'var(--font-semibold)', lineHeight: 'var(--leading-none)'}}
               >
                 <span>{t('localMonitor.history', { n: historyRows.length })}</span>
-                {showHistory ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                {showHistory ? <ChevronUp size={ICON_SIZE['sm']} /> : <ChevronDown size={ICON_SIZE['sm']} />}
               </button>
               {showHistory && historyRows.length > 1 && (
                 <button
@@ -1188,7 +1189,7 @@ export const LocalMonitorPage: React.FC = () => {
                   disabled={clearingHistory}
                   onClick={() => void clearHistory()}
                 >
-                  {clearingHistory ? <Loader2 size={12} style={SPIN} /> : <Trash2 size={12} />}
+                  {clearingHistory ? <Loader2 size={ICON_SIZE['xs']} style={SPIN} /> : <Trash2 size={ICON_SIZE['xs']} />}
                   <span>{t('localMonitor.historyClearAll')}</span>
                 </button>
               )}
@@ -1216,13 +1217,13 @@ export const LocalMonitorPage: React.FC = () => {
             them while an adopted run keeps serving). */}
         {summary && activeRows.some((row) => row.run.status === 'ready') && (
           <div style={{ display: 'flex', gap: 7, alignItems: 'flex-start', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-            <Server size={13} style={{ marginTop: 2, flexShrink: 0 }} />
+            <Server size={ICON_SIZE['sm']} style={{ marginTop: 2, flexShrink: 0 }} />
             <span>{t('localMonitor.clientHint', { port: summary.gatewayPort })}</span>
           </div>
         )}
         {rows.some((row) => (row.stats?.requests ?? 0) > 0) && (
           <div style={{ display: 'flex', gap: 7, alignItems: 'flex-start', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>
-            <Cpu size={12} style={{ marginTop: 2, flexShrink: 0 }} />
+            <Cpu size={ICON_SIZE['xs']} style={{ marginTop: 2, flexShrink: 0 }} />
             <span>{t('localMonitor.windowHint')}</span>
           </div>
         )}
