@@ -80,6 +80,9 @@ jobs:
           bun scripts/verify-retired-vocabulary.ts
           bun scripts/verify-frozen-wire-keys.ts
 
+      - name: Guard — console i18n keys, key order and generated types
+        run: bun --no-env-file scripts/verify-frontend-i18n.ts
+
       - name: Build backend + frontend dist
         run: bun run build
 

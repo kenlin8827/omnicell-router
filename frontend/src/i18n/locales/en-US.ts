@@ -2,18 +2,26 @@ import type { TranslationDict } from '../types';
 
 export const enUS: TranslationDict = {
   combobox: {
+    /** Multi-select trigger aria-label: number of currently selected options. */
     selectedCount: '{n} selected',
+    /** Multi-select panel toggle: show only the selected options. */
     showSelectedOnly: 'Selected only',
+    /** Multi-select panel action: select every currently visible option. */
     selectAll: 'Select all',
+    /** Multi-select panel action: deselect every currently visible option. */
     deselectAll: 'Deselect all',
+    /** Multi-select panel header × button that closes the panel. */
     close: 'Close',
   },
+  /** Unit labels for the shared DurationInput (components/DurationInput.tsx). */
   duration: {
     ms: 'ms',
     s: 's',
     min: 'min',
     h: 'h',
   },
+  /** Section titles shared by the configuration dialogs (model editor, OCR
+   * source editor) so both forms group their fields the same way. */
   form: {
     identity: 'Identity',
     capability: 'Capabilities',
@@ -52,9 +60,20 @@ export const enUS: TranslationDict = {
     requiredFields: 'Name and path are required',
     dismissToast: 'Dismiss',
   },
+  /** Outbound-egress glyph shared by every surface that shows where a request
+   *  left the machine (components/EgressIcon.tsx). One icon per row; the
+   *  endpoint and the gloss ride the hover tip. */
   egress: {
+    /** PROXY glyph: through the outbound proxy (the redacted endpoint is
+     *  appended on its own tip line by the component). */
     proxy: 'Through the outbound proxy',
+    /** DIRECT glyph: the model-scoped allowlist did not select the proxy for
+     *  this model. NOT a claim about the machine's own address — the runtime's
+     *  `fetch` still honours HTTP_PROXY/HTTPS_PROXY from the environment. */
     direct: 'Direct — the allowlist does not select the proxy for this model',
+    /** Unobserved egress — legacy row, or a transport that owns its own socket
+     *  (e.g. a plugin's spawned vendor daemon) and reports no egress. Never
+     *  worded as "direct". */
     unknown: 'Egress unknown: a legacy row, or a transport that owns its own socket (e.g. a plugin\'s spawned vendor daemon) and reports no route.',
   },
   pagination: {
@@ -62,10 +81,16 @@ export const enUS: TranslationDict = {
     next: 'Next page',
     page: 'Page {n}',
     summary: 'Showing {from}–{to} of {total}',
+    /** Same figures, for a source that publishes no total: `{total}` is a LOWER BOUND (rows known to
+     *  exist), never a fabricated exact count. */
     summaryAtLeast: 'Showing {from}–{to} of at least {total}',
+    /** Same figures with the caller's own unit word (`{unit}`), for pagers
+     *  whose `total` counts something other than plain rows (capture: turns). */
     summaryUnit: 'Showing {from}–{to} of {total} {unit}',
     perPage: '{n} / page',
   },
+  /** Live client-simulation chat page (/chat): one turn per gateway call,
+   *  carrying the X-OCR facts the response reports back to a real client. */
   chat: {
     title: 'Chat Test',
     tabChat: 'Chat',
@@ -111,11 +136,17 @@ export const enUS: TranslationDict = {
     stop: 'Stop',
     clear: 'Clear chat',
     clearConfirm: 'Clears every turn on this page (gateway records are untouched).',
+    /** Responses-only: compress the conversation via POST /v1/responses/compact. */
     compact: 'Compress context',
+    /** Button label while the compaction request is in flight. */
     compactBusy: 'Compressing…',
+    /** Marker + toast: {before} input items → {after} compacted-window items. */
     compactDone: 'Context compacted: {before} → {after} items',
+    /** Toast when compaction fails; {error} carries the status/message. */
     compactFailed: 'Compaction failed: {error}',
+    /** Marker action: drop the compacted window and replay the full transcript. */
     compactRestore: 'Undo compaction',
+    /** Tooltip: what the action does and which wire supports it. */
     compactTip: 'Calls /v1/responses/compact to turn the current context into a replayable window (openai-responses only; costs one upstream call).',
     copyCurl: 'Copy cURL',
     curlCopied: 'cURL copied',
@@ -149,11 +180,15 @@ export const enUS: TranslationDict = {
     noKey: 'Select or enter an API key first',
     factModel: 'model',
     factTier: 'tier',
+    /** OUTBOUND protocol id of the served attempt (the provider protocol). */
     factProtocol: 'protocol',
+    /** Tooltip: outbound protocol vs the inbound surface the page called. */
     factProtocolTip:
       'This turn’s protocol pair: the surface the client called → the protocol the gateway actually spoke upstream. A converted turn shows two different ids.',
     factLatency: 'latency',
+    /** Decode-TPS chip label (the value is the formatted rate only). */
     factRate: 'tok/s',
+    /** Tooltip: gateway-measured decode window and why buffered turns show '—'. */
     factRateTip:
       'Completion tokens ÷ decode window (first chunk → end); excludes TTFT. Buffered turns show —.',
     factFailover: 'failover',
@@ -161,6 +196,7 @@ export const enUS: TranslationDict = {
     factBreaker: 'breaker',
     factRequest: 'request',
     factSession: 'session',
+    /** Tooltip: the session chip links to /sessions pre-filtered on this id. */
     factSessionTip: "Open this session on the Sessions page (its search is pre-filled with this id).",
     factTokens: 'tokens in/out/total',
     factTokensUnknown: 'the upstream reported no token usage for this turn',
@@ -178,26 +214,36 @@ export const enUS: TranslationDict = {
     toolSandboxResetDone: 'sandbox files restored',
     toolSandboxHint: "In-memory files only — your disk is never touched.",
     toolSandboxHintTip: 'The sandbox is an in-page Map: tools only read/write it. There is no shell tool — tool arguments are untrusted model output.',
+    /** Shown when the tool selection is empty — the request then carries no
+     *  `tools` field at all, which is a real state, not a neutral one. */
     toolNoneHint: 'No tools selected — this request carries no tool definitions at all.',
     toolSelectAll: "Select all",
     toolClearAll: "Clear",
     toolRan: 'executed',
     regenerate: "Regenerate this answer",
     toolNotRun: 'not executed — the model asked, nothing ran',
+    /** Send blocked: last assistant turn still has tool calls with no results. */
     toolPendingBlock: 'Run or clear the pending tool calls before sending another message',
+    /** Tool card whose result is an `error: ...` string — the failed path. */
     toolFailed: 'failed',
+    /** Turn-level bulk action for a long tool loop. */
     toolsExpandAll: 'Expand all',
     toolsCollapseAll: 'Collapse all',
     historyTitle: 'History',
     historyNew: 'New conversation',
     historyEmpty: 'No saved conversations',
+    /** Toast after adopting another conversation from the history dialog. */
     historySwitched: 'Switched to: {title}',
     historyDelete: 'Delete',
     historyUntitled: 'Untitled',
+    /** History row: manual rename of a conversation. */
     historyRename: 'Rename',
+    /** History row: regenerate the title from a summary of the conversation. */
     historyRetitle: 'Regenerate title from summary',
+    /** Rename dialog header. */
     titleDialogTitle: 'Conversation title',
     titlePlaceholder: 'Title',
+    /** Manual title regeneration failed (the old title stays). */
     titleGenFailed: 'Could not generate a title from this conversation',
     cardTitle: 'Conversation',
     wide: 'Wide',
@@ -205,21 +251,40 @@ export const enUS: TranslationDict = {
     expand: 'Expand chat',
     collapse: 'Restore chat',
     expandMessage: 'Expand message',
+    /** Bubble action: copy this turn and everything before it into a NEW
+     *  conversation (the source transcript stays untouched). */
     forkFrom: 'Fork from here into a new conversation',
+    /** Toast after a fork — names the branch it switched to. */
     forkCreated: 'Forked into a new conversation: {title}',
+    /** Appended to the copied title so the two history rows stay tellable
+     *  apart once the branch has a title of its own. */
     forkTitleSuffix: ' · fork',
+    /** Bubble action: keep everything up to this turn and drop the rest. */
     revertTo: 'Revert to here (drops everything after)',
     revertConfirmTitle: 'Revert to this message?',
+    /** `{count}` is the number of turns about to be dropped. */
     revertConfirmDesc: 'The {count} turn(s) after this one will be discarded and cannot be recovered. Use Fork instead to keep them.',
+    /** Bubble action on a USER turn: un-send this prompt — it goes back into
+     *  the composer (offered even while its answer is generating). */
     revertPrompt: 'Un-send this prompt (back to the input)',
     revertPromptConfirmTitle: 'Un-send this prompt?',
+    /** `{count}` is the number of completed turns after the prompt about to be
+     *  dropped; the prompt itself is recovered into the composer. */
     revertPromptConfirmDesc: 'The prompt returns to the input box; the {count} turn(s) after it will be discarded and cannot be recovered. Use Fork instead to keep them.',
+    /** Some attachments were elided before the store write, so they could not
+     *  be put back into the composer with the prompt text. */
     revertPromptImageLost: 'Some attachments no longer have their bytes stored here and were not restored to the input',
+    /** Expanded-message header: copies the message TEXT (markdown source for an
+     *  assistant reply, the typed text for a user turn). */
     copyMessageText: 'Copy message text',
   },
+  /** Session replay sidecar (`components/SessionReplayDialog.tsx`): re-sends a
+   *  stored session's user prompts through the gateway one at a time. */
   sessionReplay: {
+    /** Header button that opens the dialog. */
     button: 'Replay',
     title: 'Replay session prompts',
+    /** One paragraph: what is replayed, what is skipped, how turns are paced. */
     hint: 'Sends each stored user prompt in order and waits for the answer before the next one. Only typed user text is replayed — injected context, tool steps and the original replies are skipped, so the answers are fresh generations under the model and wire chosen here.',
     sessionLabel: 'Session',
     pickSession: 'Pick a session to replay its user prompts.',
@@ -227,17 +292,25 @@ export const enUS: TranslationDict = {
     keyEmpty: 'No API key selected',
     modelLabel: 'Model',
     protocolLabel: 'Wire',
+    /** No snapshot transcript exists for the session (plane off / predates it). */
     noTranscript: 'No snapshot transcript for this session (snapshot plane off, or recorded before it existed).',
     noPrompts: 'No user prompts in this session.',
+    /** `noTranscript`'s sibling: the snapshot is missing later turns. */
     incomplete: 'This snapshot is incomplete — later turns may be missing.',
+    /** `{n}` = number of extracted user prompts. */
     promptCount: '{n} user prompts',
     start: 'Start replay',
+    /** Title of the new conversation the run opens; `{id}` = short source id. */
     runTitle: 'Replay · {id}',
+    /** `{done}` / `{total}` completed turns while running. */
     progress: '{done}/{total}',
+    /** `{count}` = turns replayed. */
     statusDone: 'Replay finished — {count} turns',
     statusStopped: 'Replay stopped at {done}/{total}',
     statusFailed: 'Replay stopped on a failed turn ({done}/{total})',
   },
+  /** Decision wire tab (`POST /v1/systemone`): one state evaluated against
+   *  typed questions, answered with values + probabilities. */
   decision: {
     title: 'Decision Test',
     tabDecision: 'Decision',
@@ -267,12 +340,24 @@ export const enUS: TranslationDict = {
     scoreNeedsLevels: 'A score question needs at least two non-empty levels',
     presetLabel: 'Classic use case',
     presetHint: 'Picking a preset replaces both state and questions. The routing presets take their criteria from the gateway, not from this form — editing them here never changes what routes a request.',
+    /** Tooltip of the state field: the wire contract — what a state may be
+     *  and that it is sent as-is. */
     stateHint: 'The content to evaluate, sent with the decision request exactly as written: plain text, a JSON object, or an array.',
+    /** Shown when the drafts were edited, so the ladder on screen is no longer
+     *  the one the routing judge reads. */
     liveCriteriaEdited: 'These criteria were edited, so they no longer match what the routing judge reads.',
+    /** Shown when the criteria could not be read, so a routing preset has no
+     *  questions at all. */
     liveCriteriaFailed: 'The routing judge criteria could not be read, so this preset has no questions. Reload the page to retry.',
+    /** Shown while the playground renders a variant OTHER than the one this
+     *  install routes with. `{variant}` = the rendered variant, `{configured}` =
+     *  the configured profile's variant — both localized names. */
     liveCriteriaPreviewOther: 'Previewing the {variant} criteria — this install routes with {configured}. Preview only; the routing profile is set on the Auto page.',
+    /** Label of the preview-variant selector in the decision tab. */
     criteriaProfileLabel: 'Criteria variant',
+    /** Tooltip of that selector: what it switches, and that it is preview-only. */
     criteriaProfileHint: 'Which of the three criteria variants the live questions are built from. The effort ladder is the same for all of them. Preview only — routing keeps using the profile configured on the Auto page.',
+    /** The three criteria variants, as the selector names them. */
     criteriaProfileBalanced: 'Neutral',
     criteriaProfileCoding: 'Coding',
     criteriaProfileGeneral: 'General',
@@ -290,6 +375,7 @@ export const enUS: TranslationDict = {
     historyDelete: 'Delete',
     historyUntitled: 'Untitled',
   },
+  /** Ready-to-run System One use cases for the playground (per language). */
   playgroundPresets: [
     {
       id: 'tier',
@@ -364,15 +450,18 @@ export const enUS: TranslationDict = {
     playground: 'API Playground',
     clients: 'Client Hub',
     proxyAccess: 'Inbound Proxy',
+    /** Tab label: the inbound-proxy family's settings view. */
     proxySettings: 'Proxy Settings',
     guardrails: 'Circuit Breakers',
     breakerRules: 'Breaker Rules',
     sessions: 'Sessions',
     usage: 'Usage',
+    /** Nav label: the same usage dashboard mounted under Observability. */
     usageObservation: 'Usage Insights',
     logs: 'Gateway Logs',
     rateLimit: 'Rate Limits',
     failures: 'Failures',
+    /** Nav / rail tooltip: unread failure rows since the operator last opened Failures. */
     failuresUnread: '{count} unread failures',
     quota: 'Quota',
     captures: 'Request Capture',
@@ -385,14 +474,28 @@ export const enUS: TranslationDict = {
     auto: 'Auto Routing',
     combos: 'Model Combos',
     proxy: 'Outbound Proxy',
+    /** Nav label: the Upstream group's model-scoped proxy pattern page. */
     proxyPatterns: 'Proxy Patterns',
+    /** Nav label: the built-in proxy core panel under Proxy Management. */
+/** Nav label: the machine-wide Global Proxy page (one slot; the target is
+     *  always the inbound ingress proxy). */
     globalProxy: 'Global Proxy',
+    /** Nav label: the inbound proxy's traffic log page (the observation half
+     *  of the inbound capability; the settings page owns the rules). Kept to
+     *  one short word pair — the card header carries the full name. */
     proxyLog: 'Inbound Log',
+    /** Nav label: the ingress proxy's per-host summary page. */
     proxyHosts: 'Inbound Hosts',
+    /** Nav label: the local inference engines page. */
     localEngines: 'Inference Engines',
+    /** Nav label: the local-run launch console. */
     localRun: 'Run Models',
+    /** Nav label: the local run monitor (live runs + gateway-side counters).
+     *  "Run Monitor" — it monitors RUNS, not the machine (no GPU/VRAM sampling). */
     localMonitor: 'Run Monitor',
+    /** Nav label: the HuggingFace model marketplace page. */
     modelMarket: 'Model Marketplace',
+    /** Nav label: the installed-models registry page (downloaded GGUF files). */
     installedModels: 'Local Models',
     localSettings: 'Local Settings',
     tokenSaver: 'Token Saver',
@@ -401,10 +504,12 @@ export const enUS: TranslationDict = {
     grpTraffic: 'Traffic & Logic',
     grpUpstream: 'Upstream',
     grpAccess: 'Client Access',
+    /** Heading of the Proxy Management first-level group (capability home). */
     grpProxy: 'Proxy Management',
     grpSafety: 'Safety & Resilience',
     grpObservability: 'Observability',
     grpHarness: 'Harness Enhancements',
+    /** Heading of the Local Models first-level group (engine management). */
     grpLocal: 'Local Models',
     skills: 'Skills Management',
     mcp: 'MCP Management',
@@ -415,27 +520,40 @@ export const enUS: TranslationDict = {
     shortOverview: 'Overview',
     shortAccess: 'Access',
     shortUpstream: 'Upstream',
+    /** Rail caption (<= 76px) for the Proxy Management group. */
     shortProxy: 'Proxy',
     shortTraffic: 'Routing',
     shortSafety: 'Safety',
     shortObservability: 'Metrics',
     shortHarness: 'Harness',
+    /** Rail caption (<= 76px) for the Local Models group. */
     shortLocal: 'Local',
     shortSystem: 'System',
     searchPlaceholder: 'Search menus...',
     collapse: 'Collapse navigation',
     expand: 'Expand navigation',
     openMenu: 'Open navigation',
+    /** Brand header tagline suffix; interpolates the runtime gateway version. */
     version: 'v{version}',
     consoleTag: 'Gateway Console',
+    /** Sidebar footer dot tooltip while the gateway status poll succeeds. */
     footerOnline: 'gateway online',
+    /** Sidebar footer dot tooltip / fallback line when the gateway is unreachable. */
     footerOffline: 'gateway offline',
+    /** Sidebar footer port chip tooltip; interpolates the copyable base URL. */
     footerCopyUrl: 'Copy {url}',
+    /** Sidebar footer toast after the gateway base URL is copied. */
     footerUrlCopied: 'Gateway URL copied',
+    /** Quota-peek chip (sidebar footer right slot): panel title (also the
+     *  chip's aria-label prefix), sync-off notice, empty-directory line, and
+     *  the chip's word for a pair whose cash balance is used up. */
     quotaPeekTitle: 'Quota',
     quotaPeekOff: 'Quota sync is off — showing the last snapshot only',
     quotaPeekNoPairs: 'No covered pairs yet',
     quotaPeekBalanceEmpty: 'Balance empty',
+    /** The explicit "balance left: {amount}" wording of a funded balance,
+     *  carried on the chip's title/aria-label (and the hover panel's row); the
+     *  chip itself is the wallet icon + amount + localized unit only. */
     quotaPeekBalanceShortTitle: 'Balance left: {amount}',
   },
   header: {
@@ -445,6 +563,7 @@ export const enUS: TranslationDict = {
     restartFailed: 'Failed to send restart signal — run `ocr start` manually',
     restartTimeout: 'Gateway did not come back in time — check the log or run `ocr start` manually',
     switchLang: 'Switch language',
+    /** Frameless title-bar controls (components/WindowControls.tsx). */
     minimize: 'Minimize',
     maximize: 'Maximize',
     restore: 'Restore',
@@ -470,10 +589,13 @@ export const enUS: TranslationDict = {
     },
     avgLatency: 'Gateway Routing Latency',
     latencySub: 'Mean per-request routing time within the window',
+    /** Trend-line aria label: interpolates the metric name via {metric}. */
     trendAria: '{metric} trend over the selected window',
+    /** Rate cards row (second KPI line): cache hit rate + degraded rate. */
     cacheRate: 'Cache Rate',
     cacheRateSub: 'Share of input served from cache',
     degradedRate: 'Resilience Rate',
+    /** Interpolates {n} (degraded request count) via the plural-safe sub line. */
     degradedRateSub: '{n} requests needed fallback or failover',
     noData: 'No data in window',
     tokenMixTitle: 'Token Mix',
@@ -482,6 +604,7 @@ export const enUS: TranslationDict = {
     tokenMixCached: 'Cache read',
     tokenMixInput: 'Uncached input',
     tokenMixOutput: 'Output',
+    /** Interpolates {label} and {pct} for the per-segment native tooltip. */
     tokenMixSegmentTip: '{label}: {pct}%',
     clientsCardTitle: 'Client Interception Hub',
     manage: 'Manage',
@@ -494,15 +617,23 @@ export const enUS: TranslationDict = {
     timelineTitle: 'Usage Timeline',
     openFullUsage: 'Heatmap & full breakdown',
   },
+  /** Dismissible "star the repository on GitHub" nudge on the Overview page
+   *  (components/StarReminder.tsx). */
   starReminder: {
     title: 'Enjoying OmniCellRouter?',
     body: 'If the gateway saves you time, a star on GitHub helps other operators find it.',
     cta: 'Star on GitHub',
     dismiss: 'Hide for now',
+    /** Header repository button tooltip before the CTA was used. */
     footerStar: 'Star us on GitHub',
+    /** Same tooltip after the operator starred — neutral wording. */
     footerRepo: 'GitHub repository',
   },
+  /** Release update strip between the header and the page canvas
+   *  (components/Layout.tsx); the async check lives on the gateway
+   *  (backend/src/update/check.ts). */
   update: {
+    /** Interpolates {version} (newest release) and {current} (this gateway). */
     banner: 'v{version} is available — you are on v{current}.',
     openRelease: 'View release',
     dismiss: 'Dismiss until the next version',
@@ -511,18 +642,25 @@ export const enUS: TranslationDict = {
     title: 'Tier Composition Policies',
     saveTierBtn: 'Save tier',
     savedTier: '{tier} saved — candidate pools recompute immediately',
+    /** View-mode → edit-mode entry point (per tier card). */
     editBtn: 'Edit',
+    /** Auto rung: opens the editor for selection only. */
     editStrategyBtn: 'Strategy',
+    /** Edit-mode exit without saving. */
     cancelEdit: 'Cancel',
+    /** Amber chip on a tier card whose draft differs from the committed policy. */
     unsavedBadge: 'Unsaved',
+    /** Confirm discarding a dirty draft on cancel-edit. {tier} = tier label. */
     discardConfirmTitle: 'Discard unsaved changes?',
     discardConfirmDesc: 'Changes to "{tier}" have not been saved. Canceling edit will discard them.',
     discardConfirmBtn: 'Discard',
+    /** Confirm leaving the page with unsaved drafts (in-app nav guard). */
     leaveConfirmTitle: 'Unsaved changes',
     leaveConfirmDesc: 'Tier policies have unsaved changes. Leaving this page will discard them.',
     leaveConfirmBtn: 'Leave & discard',
     testBtn: 'Test',
     testBtnHint: 'Sends one real minimal completion through the tier alias ({tier}) — consumes quota, lands in logs.',
+    /** {n} slot receives a fmtLatency duration label ("3.5s"), not raw ms. */
     testOk: 'Tier {tier}: answered by {model} in {n}',
     testOkFailover: ' (failover path: {path})',
     testFailed: 'Tier {tier}: {error}',
@@ -588,6 +726,7 @@ export const enUS: TranslationDict = {
     effortMapEditTitle: 'Thinking-level map',
     effortPassthrough: 'Passthrough',
     effortMapHint: 'Maps the requested level to the one this model uses; unmapped levels pass through, higher ones are lowered.',
+    /** One-click floor fill in the effort-map dialog. */
     minEffortBtn: 'Set minimum level',
     clearEffortMap: 'Clear all mappings',
     moveUp: 'Move up',
@@ -701,6 +840,7 @@ export const enUS: TranslationDict = {
     updateKeyTip: 'This store keeps one credential per provider: the new key replaces the existing one.',
     keyAlreadyExists: 'This key already belongs to {label}; nothing added',
     deleteBtn: 'Delete',
+    /** Provider-card action labels: icon + short text; tooltips keep the long verb keys. */
     actCredential: 'Keys',
     actModels: 'Models',
     actTest: 'Test',
@@ -738,7 +878,10 @@ export const enUS: TranslationDict = {
     connectLocalNoLogin: 'No local CLI login detected — connecting may fail. You can still try; if it fails, run that CLI’s login first, or use the browser sign-in or an access token.',
     connectLocalNoLoginInDialog: 'No local CLI login file found, so connecting may fail. Try Connect anyway; if it fails, run that CLI’s login in a terminal, or switch to the browser sign-in or Key tab.',
     connectLocalRefused: "Not connected: this machine's CLI is not logged in (or its login expired). You can retry, or use another credential method.",
+    /** The retry action on a failed connect attempt (plugin connect card). */
     retryConnect: "Retry connection",
+    /** The action that switches a credential's auth method (key ↔ web login). */
+/** Tooltip for the method switch: what moving between doors changes. */
     switchMethodTip: "Go back to the credential-method switch above and pick another.",
     switchToWebLogin: 'Switch to browser sign-in',
     loginReady: "This machine's CLI is logged in — ready to connect.",
@@ -746,7 +889,10 @@ export const enUS: TranslationDict = {
     connectModelsFailed: "Connected, but the model list could not be pulled: {reason}",
     testBtn: 'Test',
     testing: 'Testing...',
+    /** {n} slot receives a fmtLatency duration label ("3.5s"), not raw ms. */
     testOkMsg: 'Reachable · {model} · {n}',
+    /** Success chip on the provider card: verdict word only — model, latency
+     *  and credential ride the hover tip, so the grid stays quiet. */
     probeOkChip: 'Reachable',
     testFailMsg: 'Test failed',
     probeDetailTitle: 'Test failure details',
@@ -754,13 +900,18 @@ export const enUS: TranslationDict = {
     probeDetailCopied: 'Failure details copied',
     testAllBtn: 'Test All',
     testAllRunning: 'Testing {done}/{n}',
+    /** Probe credential pin (models dialog): trigger placeholder = "gateway default". */
     pmTestCredentialDefault: 'Default credential (first usable)',
+    /** Tooltip on the batch-test button once a credential is pinned ({credential} = masked label). */
     pmTestCredentialTip: 'Test every model with {credential} — this run skips the default credential.',
+    /** Probe protocol pin (models dialog): trigger placeholder when unset. */
     pmTestProtocolDefault: 'Default protocol',
+    /** Tooltip on the batch-test button once a protocol is pinned ({protocol} = wire id). */
     pmTestProtocolTip: 'Probe every model on {protocol} — this run pins that wire instead of the provider primary.',
     testAllDone: 'Batch test done: {ok}/{n} reachable',
     testAllConfirmTitle: 'Test all {n} models?',
     testAllConfirmDesc: 'Sends one real probe request upstream per model (~16 tokens each) — minor cost may apply.',
+    /** Probe failure classification labels (short categories, from backend hintCodes). */
     probeHintRegion: 'Geo-blocked (egress IP)',
     probeHintAuth: 'Authentication failed',
     probeHintProtocol: 'Model does not support this protocol wire',
@@ -769,7 +920,9 @@ export const enUS: TranslationDict = {
     probeHintUpstream: 'Upstream service error',
     probeHintBusiness: 'Rejected by upstream API',
     probeHintNotFound: 'Endpoint not found',
+    /** The provider axle REFUSED because the proxy was demanded and absent. */
     probeHintEgressRefused: 'Outbound proxy not configured — request refused',
+    /** {n} slot receives a fmtLatency duration label ("30s"), not raw ms. */
     probeTimeout: 'Request timed out ({n})',
     probeUnreachable: 'Cannot reach {url}: {cause}',
     probeUnroutableUnknownPkg: 'Unrecognized upstream protocol id ({npm}) — direct gateway routing not yet supported (explicitly unroutable)',
@@ -777,13 +930,17 @@ export const enUS: TranslationDict = {
       'This provider SDK package builds and signs its own endpoints ({npm}), so direct gateway routing is not supported — explicitly unroutable.',
     testRotated: 'rotated through {n} candidate models: {models}',
     testRotatedCredentials: 'rotated through {n} credentials: {credentials}',
+    /** Test-route 400 precondition reasonCodes. */
     reasonNoTestableModel: 'No testable model for {provider} — add a model first',
     reasonNoBaseUrl: 'Cannot resolve the baseURL for {provider} — configure a custom provider with a baseURL first',
     reasonCredentialNotTestable:
       'No testable credential row {credential} under {provider} (unknown id, or an oauth/non-routable row)',
     reasonNoEnabledCredential: 'Every credential for {provider} is disabled — enable one before testing',
+    /** Test 400: body.protocol did not canonicalize to a known wire id. */
     reasonProtocolInvalid: 'Protocol {protocol} is not a known wire id',
+    /** Test 400: body.protocol is not in the provider's declared protocols[]. */
     reasonProtocolNotDeclared: 'Protocol {protocol} is not in {provider}\'s declared protocols',
+    /** Model-pull failures (pull_* reasonCodes). */
     pullHttp: '{url} → HTTP {status}',
     pullNonJson: '{url} returned non-JSON content',
     catalogEmpty: 'Catalog unavailable (offline, no cache yet)',
@@ -801,6 +958,7 @@ export const enUS: TranslationDict = {
     fKeyOptionalTip: 'This protocol logs in through its own plugin, so the key may stay empty; a value is stored as a credential.',
     fKeyBoundTip: 'A credential is already bound to this id, so the key may stay empty — the definition is added without touching the stored key.',
     fNpmLabel: 'Protocols',
+    /** Ordered outbound protocol set — prefer-native dial. */
     fNpmTip: 'Ordered outbound protocols this provider can dial; a listed inbound match wins under prefer-native, otherwise declaration order. An empty field dials openai-chat. Once a key is entered, detection fills this list with every protocol the host answers as its own — and never touches one you already declared.',
     detectProbing: 'Detecting protocols…',
     detectLabel: 'Answered',
@@ -810,12 +968,19 @@ export const enUS: TranslationDict = {
     detectRetry: 'Re-check',
     detectNone: 'The host refused every protocol endpoint (404 / 405) — this URL speaks none of the five',
     detectUnknown: 'Inconclusive — the URL did not answer (timeout, redirect or upstream error)',
+    /** Edit dialog: the manual trigger beside the protocol field (never automatic). */
     detectEditAction: 'Detect protocols',
+    /** Edit dialog: protocol field hint — a click probes the SAVED url with the bound credential. */
     detectEditTip: 'Ordered outbound protocols this provider can dial; a listed inbound match wins under prefer-native, otherwise declaration order. An empty field dials openai-chat. Detection here starts only on a click, never automatically: it probes the saved base URL with the credential already bound to this provider, and a verdict only adds or promotes when you click it.',
+    /** Edit dialog: the trigger is disabled because baseURL has unsaved changes. */
     detectEditSaveFirst: 'The base URL has unsaved changes — save them first; detection probes the saved URL with the bound credential.',
+    /** Edit dialog: the probe could not run — no credential is bound to this provider. */
     detectEditNoKey: 'No credential is bound to this provider, so the host cannot be asked.',
+    /** Edit dialog: the probe could not run — every stored credential is disabled. */
     detectEditNoCredential: 'Every credential stored for this provider is disabled — enable one before detecting.',
+    /** Edit dialog: the probe could not run — the def has no saved baseURL. */
     detectEditNoBaseUrl: 'This provider has no saved base URL to probe.',
+    /** Operator-uploaded provider logo (provider-logos.ts). */
     fLogo: 'Logo (optional)',
     fLogoPick: 'Upload logo…',
     fLogoReplace: 'Replace…',
@@ -859,6 +1024,7 @@ export const enUS: TranslationDict = {
     filterOriginBuiltin: 'Builtin',
     filterOriginCustom: 'Custom',
     filterOriginPlugin: 'Any plugin',
+    /** Connected-tab takedown filter (all / enabled / disabled providers). */
     filterStatus: 'Status',
     filterStatusAll: 'All statuses',
     filterStatusEnabled: 'Enabled',
@@ -872,11 +1038,14 @@ export const enUS: TranslationDict = {
     idAndUrlRequired: 'Provider ID and Base URL are required',
     keyRequired: 'API Key is required — a provider with no credential cannot route and never appears in the list',
     emptyConnected: 'No providers connected yet — connect one from the catalog or create a custom one.',
+    /** Connected tab empty state when a filter (status / origin / query) hides every connected provider; {n} = count hidden. */
     emptyFiltered: 'No connected provider matches the current filters — {n} hidden by them.',
     pmManage: 'Manage models',
+    /** Provider-level operator takedown (whole provider out of routing). */
     providerDisable: 'Disable provider',
     providerEnable: 'Enable provider',
     providerDisableConfirmTitle: 'Disable provider {id}?',
+    /** {n} = number of models leaving the pool; nothing is deleted. */
     providerDisableConfirmDesc: 'All {n} models leave the pool immediately and combos lose them as members. Nothing is deleted; re-enabling restores the pool.',
     providerDisabledBadge: 'Provider disabled',
     providerDisabledToast: '{id} disabled — its models are out of routing',
@@ -889,6 +1058,7 @@ export const enUS: TranslationDict = {
     providerPriorityDialogHint: 'Drag the grip or type a rank to move a provider; ↑/↓ nudge one step. Confirm saves once; ranks are global, so filters never renumber them.',
     providerPriorityReset: 'Reset priority',
     providerPrioritySaved: 'Provider priority saved',
+    /** A NEW credential lifted the provider's takedown (not a deduped reconnect). */
     providerAutoEnabled: '{id} was disabled — the new credential re-enabled it; its models are back in routing',
     pmNotInCatalog: 'No models for this provider in the models.dev / OpenRouter catalog — check baseURL/key and retry, or add manually',
     pmTitle: 'Model Management',
@@ -896,6 +1066,7 @@ export const enUS: TranslationDict = {
     pmAddId: 'Model ID',
     pmModelID: 'Actual model ID (modelID — the name sent to the API)',
     pmSettingsReasoning: 'Thinking level (reasoningEffort)',
+    /** Save-time validation: default effort is outside the declared levels. */
     pmEffortNotInLadder: 'Default thinking level {effort} is not among the selected thinking levels',
     pmTemperature: 'Temperature',
     pmEfforts: 'Thinking levels (reasoningOptions)',
@@ -958,16 +1129,21 @@ export const enUS: TranslationDict = {
     pmFilterPlaceholder: 'Filter by ID / name…',
     pmNoMatch: 'No models match the filter',
     pmEmptyBadgeTip: "This provider's node has no models yet (nothing routes) — click to pull or add",
+    /** Bound credential store — status badge kind labels. */
     storeKindOpencodeV2: 'Upstream v2',
     storeKindOpencodeV2Readonly: 'Upstream v2 · read-only',
     storeKindOcr: 'OCR local store',
+    /** Fallback for degraded codes this build does not know (loud raw-code display is the last resort). */
     storeDegradedGeneric: 'upstream credential source unavailable',
     storeCredentialFile: 'credential store',
+    /** Boot/reconcile exclusion list rendered under the status badge. */
     excludedTitle: 'Not in the routing pool ({n})',
     exclDbUnreadable: 'credential unreadable in the upstream database',
     exclNoRoutable: 'no routable credential (missing or OAuth-only)',
     exclReconcilePushFailed: 'reconcile push failed — key still stored locally only',
+    /** Honest error notice when a purgeAuth delete left credentials behind (Decision 8). */
     purgeFailed: 'Delete finished with purge failures — the key may still live in the upstream credential store: {detail}',
+    /** Fallback detail when the store reports a failed purge without per-credential entries. */
     purgeFailedUnknown: 'the credential store reported a failed purge without per-credential detail',
     pushOpencodeV2Unreachable: 'Push failed: the upstream service is not reachable right now — start it, then retry',
     pushOpencodeV2DbUnreadable: 'Push failed: the upstream credential database is unreadable — cannot dedup or confirm the push target',
@@ -1015,24 +1191,37 @@ export const enUS: TranslationDict = {
     syncToastOk: '{label} complete: {summary}',
     syncToastFail: '{label} failed: {summary}',
     syncEmpty: 'no sync clients available',
+    /** gap #8 tail: 'bind_failed' badge (degraded status + exclusion row). */
     storeDegradedBind: 'Credential store binding failed — running on the local store (see the service log)',
     exclBindFailed: 'credential store binding failed (see the warning badge)',
+    /** Per-credential write route reasonCodes (activate / rename / disconnect). */
     reasonCredentialNotFound: 'That credential is gone — the credential store changed underneath us. Refresh the page.',
     reasonCapabilityUnsupported: 'The bound credential store does not support this operation.',
+    /** opencode v2 service does not recognize the provider's integration id (409). */
     reasonIntegrationUnmatched: 'The upstream service has no integration for this id, so the write was refused (existing keys still route). Service builds without the reload endpoint ignore the auto-reload: restart it and add the key again, or use a {env:VAR} reference in the provider definition.',
+    /** Pre-write gate tooltip: the sink has no integration for this provider id. */
     integrationMissingTip: 'No upstream integration for this id: keys cannot be added or rotated here (existing ones keep routing). Create the provider definition first, or use a {env:VAR} reference.',
     reasonInvalidLabel: 'Invalid label: use a non-empty name of at most 80 characters.',
+    /** Takedown refused: a row without a key hash has no Decision 5 identity. */
     reasonNoKeyIdentity: 'This record carries no API key (OAuth / wellknown), so there is no key fingerprint to anchor a takedown on.',
     reasonInvalidReason: 'Invalid note: keep the reason under 200 characters.',
     reasonStoreReadonly: 'The credential store is read-only right now — writes are refused until the upstream service is reachable again.',
     reasonStoreUnreadable: 'The credential store cannot be read — its database or schema is unavailable.',
     reasonWriteFailed: 'The credential store refused the write — nothing was changed.',
+    /** Per-credential drill-down (ProvidersPage provider cards). */
+/** Chain head = opencode's own key + failover priority head, not the only serving row. */
     credentialDefaultTip: 'Default credential: failover starts here; the others still serve their bound sessions.',
+    /** Tip for the pin-to-top affordance (credential reorder). */
     credentialPinTip: 'Move to the front — failover starts here; also sets the active flag the upstream CLI follows.',
+    /** Spread-weight column header / editor label. */
     credentialWeight: 'Weight',
+    /** Weight tooltip: what the number shapes (and what it never touches). */
     credentialWeightTip: 'New sessions spread by weight (w slots); failover order and sync ignore it.',
+    /** Toast: weight committed. */
     credentialWeightSet: '{label} weight set to {weight}',
+    /** Under-list line: several credentials DO serve at once (per-session spread). */
     credentialsSpreadHint: '{n} credentials spread across sessions; #1 is the default credential.',
+    /** Operator takedown (OCR credential state; reversible, never destructive). */
     credentialDisabled: 'disabled',
     credentialDisabledTip: 'Taken down manually: not routed, not probed, never a failover target. The key stays in the store.',
     credentialDisable: 'Disable',
@@ -1042,24 +1231,33 @@ export const enUS: TranslationDict = {
     credentialDisabledOk: '{label} taken out of routing',
     credentialEnabled: '{label} is serving again',
     credentialsAllDisabledTip: 'Requests fail over elsewhere; enable one to restore service.',
+    /** Per-provider credential maintenance (enlarged table dialog on ProvidersPage). */
     credentialManage: 'Manage credentials',
     pmEmptyBadge: 'No models',
     noBaseUrl: 'No endpoint',
     credentialZoomDesc: 'All credentials of this provider, enlarged — headers are labeled, actions stay icon-only.',
+    /** Zoom table: dim 'normal' word shown when a row carries no badges. */
     credentialZoomStatusNormal: 'OK',
+    /** Header status for a provider card that has no credential yet. */
     credentialsNone: 'No credentials',
     credentialZoomColName: 'Name',
     credentialZoomColKey: 'Key',
     credentialZoomColStatus: 'Status',
+    /** Short action-column headers for the fixed-width zoom table. The full
+     *  action name stays on the button's title / aria-label and on the header
+     *  tooltip, so these only need to fit one narrow column. */
     credentialZoomColToggle: 'On / Off',
     credentialZoomColPin: 'Pin',
     credentialZoomColTest: 'Test',
     credentialZoomColLimits: 'Limits',
     credentialZoomColDisconnect: 'Disconnect',
+    /** Full explanation behind the ⊘ icon (the two-word badge answered nothing). */
     credentialNotRoutableTip: 'Not an API key (OAuth/wellknown/empty); the gateway never forwards with it.',
     credentialSuspectTip: 'Auth failure — held out of routing. Cleared only by reconnecting or pushing upstream, not by a breaker reset.',
     credentialSuspectBadge: 'Suspect (out of routing)',
     credentialOpenPairs: '{n} model × credential pair(s) tripped',
+    /** Per-credential quota tracking badge — display-only, never
+     *  gates routing. */
     quotaLeft: '{pct}% left',
     quotaLeftAbs: '{remaining} left of {total}',
     quotaBalance: '{amount} left',
@@ -1067,33 +1265,44 @@ export const enUS: TranslationDict = {
     quotaResets: 'resets in {when}',
     quotaNoData: 'no window data',
     quotaBadgeDeclared: 'declared',
+    /** Tooltip lines: staleness cause, and the covered-but-not-yet-synced state. */
     quotaStaleSince: 'stale since {when} — last sync failed or the snapshot aged out',
     quotaUnverified: 'quota not synced yet — coverage is on, first sync has not returned',
     quotaVerified: 'verified {when}',
     quotaPlan: 'plan: {plan}',
     credentialPrefixTip: 'Fingerprint {prefix} — display-safe, never key material · id {id}',
+    /** Button: move this credential to the head of the chain (reorder). */
     credentialPin: 'Pin to top',
+    /** Per-credential connectivity probe (multi-credential: the provider-level Test rotates the enabled chain instead of stopping at the head row). */
     credentialTest: 'Test this credential',
     credentialTestTip: 'Probes upstream with exactly this credential, bypassing default and file-key precedence.',
+    /** Toast: credential was pinned to the default credential position. */
     credentialPinned: '{label} is now the default credential',
     credentialRename: 'Rename',
     credentialLabelPlaceholder: 'Name (max 80; empty clears)',
     credentialRenamed: 'Label updated to {label}',
+    /** Neutral stand-in for an unlabeled credential (OCR never invents a name). */
     credentialUnnamed: 'unnamed',
+    /** The `ocr:machine` row: this machine's own CLI login, not a real secret. */
     credentialMachineLogin: "This machine's login (no credential)",
     credentialMachineLoginFixedName: "This machine's login has a fixed name and cannot be renamed",
     credentialMachineLoginQuotaTip: "This row has no quota of its own — the account's usage is the \"CLI login\" row on the quota page (one account, counted once)",
+    /** Confirm button tooltip when the draft is empty = remove the name. */
     credentialClearLabel: 'Clear the name',
     credentialLabelCleared: 'Name cleared',
+    /** Fallback sink name when the bound store is unknown (status endpoint failed). */
     credentialStoreNeutral: 'credential store',
+    /** Adding a key must not steal the default credential slot (opencode's own active credential). */
     headPreserved: 'Added {added}; {head} stays the default credential (pin another row to switch)',
     credentialDisconnect: 'Disconnect',
     credentialDisconnected: 'Disconnected credential {label}',
     credentialRevokedEverywhere: 'Revoked {label}: removed from the OCR file and deleted on {client}',
     credentialRevokeClientFailed: '{label} is gone from the OCR file, but the client copy could not be deleted ({reason}) — remove it in the client itself',
     credentialRevokeClientSkipped: '{label} removed from the OCR file; the client keeps its copy ({reason})',
+    /** Decision 8 step 1 on a non-opencode v2 binding — store-neutral wording. */
     credentialDisconnectPurge:
       'and deletes its credential from the bound store. The key is also anchored as taken down (a pull returns it PARKED, never routable) and removed upstream so it stops serving there too.',
+    /** Decision 8 step 1 — same shape as the provider delete confirm. */
     credentialDisconnectConfirm: 'Disconnect credential "{label}"?',
     credentialClearSuspect: 'Clear suspect flag',
     credentialLimits: 'Rate limits',
@@ -1108,6 +1317,7 @@ export const enUS: TranslationDict = {
     credentialSuspectNone: '{label} was not flagged suspect',
     reasonGeneric: 'Failed: {message}',
     reasonGenericCode: 'Failed [{code}]: {message}',
+    /** Password-gated raw-key copy (row action + dialog). */
     credentialCopyKey: 'Copy key',
     credentialCopyNeedsAuthTip: 'Enable console password login (Settings) before copying keys',
     copyKeyTitle: 'Copy key — {label}',
@@ -1141,28 +1351,44 @@ export const enUS: TranslationDict = {
     thSource: 'Source',
     badgeReasoning: 'thinking',
     badgeToolCall: 'tool calls',
+    /** Hint shown under the effort ladder when reasoning is explicitly off. */
     reasoningOffHint: 'Marked as not supporting reasoning — the thinking levels are ignored.',
+    /** Row action: hide the model from the catalog. */
     copyFullId: 'Copy full model id (provider/model)',
     hideFromCatalog: 'Hide from clients',
+    /** Row action: show a hidden model in the catalog again. */
     showInCatalog: 'Show to clients',
+    /** Row badge for a model hidden from the catalog. */
     hiddenBadge: 'Hidden',
+    /** Toast after toggling the hide flag (the pool is rebuilt at boot). */
     hiddenToast: 'Hidden {id}: clients can no longer see or call it after a restart (console keeps it restorable)',
     shownToast: 'Restored {id}: clients can call it again after a restart',
     badgeVision: 'vision',
     badgeAudio: 'audio',
     badgeVideo: 'video',
     badgeTemperature: 'temperature',
+    /** Kind filter label ("All Kinds"). */
     filterAllTypes: 'All Kinds',
+    /** Capability facet: chip tooltip with the number of models declaring it. */
     capHint: '{n} models declare this',
+    /** Capability facet: the label of the switch that keeps undeclared rows. */
     capUndeclared: 'include undeclared',
+    /** Why undeclared rows are a separate switch instead of a third chip state. */
     capUndeclaredHint: 'Also keeps models whose data does not state this capability — a catalog flag is often missing, not negative.',
+    /** Empty-state line: models hidden only because their flags are unset. */
     capNearMiss: '{n} models do not declare the selected capabilities and are hidden — turn on include-undeclared to see them.',
+    /** Placeholders of the two numeric bound fields (price / context window). */
     rangeMin: 'min',
     rangeMax: 'max',
+    /** Tooltip of the input-price bounds: unit, inclusivity, and what an
+     *  undeclared price does to the row. */
     priceRangeHint: 'Filter by input price in USD per 1M tokens, bounds inclusive. A model whose price the catalog never declared is hidden while a bound is set.',
+    /** Tooltip of the context-window bounds: `128k` / `1m` shorthand accepted. */
     contextRangeHint: 'Filter by context window in tokens — 128k and 1m are accepted, bounds inclusive. A model with no declared window is hidden while a bound is set.',
+    /** Action pill that resets every filter axis on the page. */
     clearFilters: 'Clear filters',
     clearFiltersHint: 'Reset search, provider, kind, capabilities, price / context bounds and the flag chips',
+    /** Tooltip explaining that a non-chat kind never joins the text pool. */
     typeHint: 'Model kind — a non-chat model never joins the text routing pool',
     type_chat: 'chat',
     type_image: 'image',
@@ -1241,6 +1467,7 @@ export const enUS: TranslationDict = {
     catClient: 'Client error',
     catManual: 'Manual trip',
     catUnknown: 'Unknown',
+    /** Scope-aware manual trip / reset. */
     scopeModel: 'Scope: model',
     scopeCredential: 'Scope: credential',
     scopePair: 'Scope: model × credential',
@@ -1257,6 +1484,7 @@ export const enUS: TranslationDict = {
     resetProviderConfirmTitle: 'Reset all breakers for provider {provider}?',
     resetProviderConfirmDesc:
       'Recovers this provider\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
+    /** The (model × credential) matrix grid. */
     singlePoint: 'single point',
     singlePointTip: 'Only 1 usable credential pair remains for this model — one more trip leaves no fallback layer',
     resetPairSuccess: 'Pair breaker for {model} on #{credential} recovered!',
@@ -1276,6 +1504,7 @@ export const enUS: TranslationDict = {
     resetModelScopeSuccess: 'Model {model} breaker reset across every credential',
     emptyMatrix: 'The breaker matrix is empty: connect a model provider first — it fills in dynamically as registered models × credentials.',
     emptyMatrixCta: 'Connect a model provider',
+    /** Structured trip-reason templates (backend BreakerReasonCode). */
     tierBadge: 'auto routing pool: effort translation and auto/escalation pick only from this pool',
     singleCredHint: 'single-credential chain: failures land on the model breaker',
     reasonManualConsole: 'Manual trip via console',
@@ -1291,12 +1520,15 @@ export const enUS: TranslationDict = {
     /** Entry link to the breaker-rules page — observe → configure loop. */
     editRulesLink: 'Edit breaker rules →',
   },
+  /** Breaker-rules page (spec docs/design/circuit-breaker-rules-config.md UX contract). */
   breakerRules: {
     sectionTitle: 'Breaker rules',
     blockA: 'A · When upstream fails this way',
     blockB: 'B · When "counted" failures trip',
     blockC: 'C · How a tripped model comes back',
+    /** Collapsed-block badge: block A classes with a non-ignore disposition (of 6). */
     badgeHandled: '{n}/6 handled',
+    /** Collapsed-block badge: enabled detectors in block B (of 2). */
     badgeDetectors: '{n}/2 on',
     thClass: 'Error class',
     thDisposition: 'Disposition',
@@ -1327,6 +1559,8 @@ export const enUS: TranslationDict = {
     markSuspect: 'and flag SUSPECT',
     markSuspectWarn:
       'Off stops NEW suspect flags only — credentials already flagged keep gating selection until cleared manually.',
+    /** Shown in the auth row's params cell when disposition is "ignore": the
+     *  penalty-free guarantee (backend gates SUSPECT on auth.enabled && markSuspect). */
     authIgnoreHint: 'Ignored 401s keep flowing with no penalty — no trip, no counting, no SUSPECT flag.',
     notRecommended: 'not recommended',
     clientParamsNote: 'no own params — block B ladder applies',
@@ -1396,12 +1630,17 @@ export const enUS: TranslationDict = {
     kDebounce: 'state flush debounce',
     kHardBoundary: '429 hard/counted boundary',
     kHardBoundaryNote: 'Owned by the retry family (retry.inplace.maxRateLimitWaitMs) — read-only here.',
+    /** Read-only classifier reference dialog (ADR-0004 §1) — class → trigger →
+     *  default blast radius. Deliberately no disposition copy: block A owns it. */
     clsTitle: 'Error classifier reference',
     clsBadge: 'read-only',
     clsHint:
       'How upstream errors are classified before your rules apply — reference only, not configuration.',
     clsThTrigger: 'Trigger',
     clsThRadius: 'Default radius ({auto})',
+    /** Wire term for the "inherit the class default" scope. Identical in every
+     *  locale — config says `auto` (like kindAuto / modelAuto), so it is a key
+     *  rather than a literal baked into the sentence above. */
     clsAutoScope: 'Automatic',
     clsTriggerQuota: '402 · insufficient_quota / balance / credit wording',
     clsTriggerAuth: '401 · invalid_api_key / unauthorized wording',
@@ -1410,6 +1649,7 @@ export const enUS: TranslationDict = {
       'Request-fault 4xx by status: every 400–499 except 403/404/408/410/425 (401/402/429 are their own classes) — e.g. 400, 413, 415, 422',
     clsTriggerServer: '5xx · 408 · 425 · network jitter (timeout / reset / DNS / TLS)',
     clsTriggerUnknown: '403 · 404 · 410 · anything unclassified',
+    /** Variant notes; clsHostNote/clsCredNote interpolate a {scope} label. */
     clsHostNote: 'host-level connection failure → {scope}',
     clsCredNote: 'credential-budget wording → {scope}',
     clsClientNote: 'counted only when client-error counting is ON',
@@ -1421,8 +1661,11 @@ export const enUS: TranslationDict = {
     back: 'Back',    thRequests: 'Requests',
     thAvgMs: 'Avg Latency',
     thToks: 'tok/s',
+    /** Decode-TPS tooltip: generation-window denominator, streamed turns only. */
     toksTip: 'Completion tokens ÷ generation time (first chunk → end); TTFT excluded. Streamed turns only.',
+    /** Detail-grid column label for time-to-first-token. */
     ttft: 'TTFT',
+    /** TTFT tooltip: user-perceived first-token wait, failed attempts included. */
     ttftTip: 'Request start → first chunk of the committed attempt, including routing, queueing and prefill.',
     anonymous: 'Unattributed (master key)',
     empty: 'No request traces in the selected window — aggregates appear as traffic arrives.',
@@ -1511,12 +1754,17 @@ export const enUS: TranslationDict = {
   sessions: {
     sessionsTitle: 'Sessions & Ratchet',
     sessionsDesc: 'Each session is pinned to one model and tier; the tier only ratchets up to preserve prompt-cache hits.',
+    /** Tooltip for the credential-affinity chip (Decision 7 binding). */
     boundCredentialTip: 'This session is pinned to the credential with fingerprint {prefix} (bound {time}).',
     copiedSessionId: 'Full Session ID copied',
     copiedPrompt: 'Prompt copied',
+    /** Toast after copying the client-minted conversation id (alias half). */
     copiedClientRef: 'Client conversation ID copied',
+    /** Tooltip on the client conversation id under the gateway session id. */
     clientRefTooltip: 'Client-side conversation id ({kind}): {id}. Routing uses the gateway session id above.',
+    /** Chip on a subagent session row naming its parent conversation id. */
     subagentChip: 'agent branch · {id}',
+    /** Tooltip: the owning agent id and the full parent session id. */
     subagentChipTip: 'Subagent session (agent id: {agent}); parent session {parent}.',
     copyFailed: 'Copy failed',
     clearAll: 'Clear',
@@ -1534,41 +1782,84 @@ export const enUS: TranslationDict = {
     autoRefreshHint: 'Quietly refresh every 5 seconds; paused while the tab is hidden',
     thTokensIn: 'Input Tokens',
     thTokensOut: 'Output Tokens',
+    /** Sessions table: volume column header (In/Out/Cached/Hit 2×2). */
     thTokens: 'Tokens',
+    /**
+     * Sessions table: speed column header — industry TTFT/TPS pair
+     * (avg first-token wait over decode rate), streamed turns only.
+     */
     thSpeed: 'Speed',
+    /** Tooltip for thSpeed: what the two stacked figures mean. */
     thSpeedTip:
       'Streamed turns only: TTFT P50/P95 (queueing, network, prefill) and output speed (tokens ÷ decode window).',
+    /** Session-detail summary card: its fold header. */
     summaryTitle: 'Summary',
+    /** Sessions table: labels inside the merged tokens cell (2×2 stat grid). */
     tokenIn: 'In',
     tokenOut: 'Out',
     tokenCached: 'Cached',
     tokenHit: 'Hit',
+    /** Percentile qualifier appended to the TTFT value (e.g. "(P95)"); the
+     *  metric name itself is the row label, never the percentile. */
     speedP95: '(P95)',
+    /** Label for the output-speed row (tokens ÷ decode window). */
     speedOutput: 'Out',
+    /** Short phase label for the decode-rate figure in the summary card. */
     speedDecode: 'Dec',
+    /** Label for the stall-ratio figure (share of decode time spent in felt pauses). */
     speedStallRatio: 'Stall ratio',
+    /** Tooltip for speedStallRatio: what counts as output and as a pause, why a share, and what "—" means. */
     speedStallRatioTip:
       'Share of streaming time spent in ≥1 s pauses between output chunks; amber at 10%. — when a turn had fewer than two chunks.',
+    /** Tooltip for the TTFT P50 row: percentile definition + sample size. */
     ttftP50Tip:
       'Median request start → first chunk: routing, queueing, network, prefill and first decode step.',
+    /** Tooltip for the P95 row: why the tail is the number that matters. */
     ttftP95Tip:
       'The threshold the slowest 5% of turns cross; hidden below 2 samples.',
+    /** Tooltip for the output-speed row: window boundary + OpenRouter caveat. */
     speedOutputTip:
       'Completion tokens ÷ decode window (first chunk → end), TTFT excluded. OpenRouter\'s Throughput includes TTFT — not comparable.',
+    /** Sample-size suffix, e.g. "n = {n} streamed turns". */
     samples: '{n} streamed turns',
     thTokensCached: 'Cached Tokens',
     cacheHitRate: 'Hit rate {pct}%',
+    /** Session token cell: label of the FIXED-prefix overhead advisory row. */
     prefixShare: 'Prefix ≈',
+    /** Tooltip of that row: the estimated share, its KB size, the byte/token
+     *  caveat, and the CLIENT-side levers (the gateway forwards the prefix
+     *  unchanged). */
     prefixShareTip: 'About {pct}% of the prompt this session sent was the SAME fixed prefix — roughly {kb} KB of instructions and tool definitions re-sent on every request (estimated from bytes, not the model\'s tokenizer). The gateway forwards it unchanged; the levers are on the client: switch off MCP servers, skills and monitors this agent never uses, or run a model with a larger context window. See docs/design/prefix-overhead.md.',
+    /** Aria-label of the trailing advisory mark on the tokens cell/tile: how many
+     *  advisories this session triggered. Every definition rides the hover card. */
     advisoryMark: '{count} advisory item(s) in this session — hover for detail',
+    /** Session row label: how many cache controls (breakpoints or a request-level
+     *  key) the served wire dropped (never refused) over the traces that dropped
+     *  at least one. */
     cacheDropped: 'Cache markers',
+    /** Tooltip of that row: how many requests dropped a control, why a wire drops
+     *  it (it caches the same prefix on its own, or has no key-addressed cache),
+     *  and that this row is the only place the drop is visible (ADR-0053). */
     cacheDroppedTip: 'On {count} request(s) in this session the client sent cache breakpoints or a cache key the wire that actually served it cannot use, so the gateway dropped them — either that wire caches the same prefix on its own or it has no key-addressed cache. Nothing failed; this row is the only place the drop is visible.',
+    /** Session row label: non-text tool-result content parts replaced with
+     *  `[<kind> omitted]` placeholders by a text-only served tool slot. */
     toolResultDegraded: 'Degraded attachments',
+    /** Tooltip of that row: that the call/result pair survived while the
+     *  attachment did not reach the model (ADR-0054 §4). */
     toolResultDegradedTip: 'On {count} request(s) in this session a tool result carried non-text parts the served wire\'s tool slot cannot carry (text only), so the gateway replaced them with [<kind> omitted] placeholders. The call/result pair survived; the attachment itself did not reach the model.',
+    /** Session row/card/summary label: builtin/custom tool definitions the
+     *  served portable Chat wire dropped (ADR-0033 amendment). */
     droppedTools: 'Dropped tools',
+    /** Tooltip: affected request count, dropped definition count, and that
+     *  function tools survived while the response still succeeded. */
     droppedToolsTip: 'On {count} request(s) in this session the gateway dropped {defs} tool definition(s) the served portable Chat wire cannot carry (builtin/custom). Function tools survived and the client still received a successful response.',
+    /** Per-request detail tooltip: same fact for one trace; names follow. */
     droppedToolsTraceTip: 'This request carried {defs} tool definition(s) the served portable Chat wire cannot carry, so the gateway dropped them. Function tools survived.',
+    /** Session row/card label: signed reasoning / tool-call metadata the
+     *  chat surface stripped on the output direction (ADR-0033 amendment). */
     signatureStripped: 'Signatures Stripped',
+    /** Tooltip: affected request count and that the answer survived while
+     *  the unreplayable signature did not. */
     signatureStrippedTip: 'On {count} request(s) in this session the chat surface stripped signed reasoning / tool-call metadata the client cannot replay. Reasoning text and tool arguments were kept; the count is also reported as X-OCR-Stripped-Signatures.',
     nativeChain: 'Native chain',
     nativeChainTip: 'On {requests} request(s) in this session the protocol-native chain snapshot was enabled for a cross-protocol route: initialized {initialized}, attached {attached}, rebased {rebased}, failed {failed}, disabled {disabled}; restored {restored} opaque item(s), dropped {dropped} native item(s), committed {committed} update(s), cleaned {cleanup} old-protocol scope(s). No opaque payloads or credentials are shown.',
@@ -1576,31 +1867,50 @@ export const enUS: TranslationDict = {
     nativeChainTraceTip: 'Native chain: {outcome}{reason} · restored {restored} · dropped {dropped}',
     nativeChainCommitted: 'Snapshot committed for this response.',
     nativeChainCleanup: 'Old protocol scopes cleaned:',
+    /** Gateway compression stage label and counts (RTK, headroom, caveman). */
     compression: 'Compression',
+    /** Tooltip: per-stage run counts, savings and fail-open headroom skips. */
     compressionTip: 'Gateway compression ran on {turns} requests in this session: RTK {rtkTurns} (saved {rtkSaved} B), headroom {headroomTurns} (saved {headroomSaved} tokens, replayed prefix {replayed}), caveman {caveman}; headroom skipped {skipped} times.',
+    /** Tooltip suffix listing headroom skip reasons with counts. */
     compressionSkippedReasons: 'Headroom skip reasons: {reasons}',
+    /** Per-request tooltip: RTK byte reduction and rewrite kinds. */
     compressionRtk: 'RTK saved {bytes} B ({kinds})',
+    /** Per-request tooltip: headroom token reduction. */
     compressionHeadroom: 'Headroom saved {tokens} tokens ({before} → {after})',
+    /** Per-request tooltip: headroom replayed the cached session prefix. */
     compressionHeadroomReplayed: 'Headroom replayed the cached session prefix',
+    /** Per-request tooltip: headroom skipped with a reason. */
     compressionSkipped: 'Headroom skipped: {reason}',
+    /** Per-request tooltip: caveman prompt level injected. */
     compressionCaveman: 'Caveman level: {level}',
     thTokensTotal: 'Total Tokens',
     tokensTotalTip: 'Total = input + output; cached tokens are a subset of input and are not double-counted.',
     thCost: 'Cost',
+    /** Cost cell/column qualifier when only a subset of turns had a published price. */
     costPriced: 'Priced',
     costUnknownTip: 'This model has no published dollar price, so its turns are excluded from the total. The figure shown is a floor, not the real spend.',
     requestsTitle: 'Request detail ({count})',
+    /** Session-detail summary label: the per-model cost split (multi-model only). */
     thCostByModel: 'Cost by Model',
+    /** One model's request count in the cost split, e.g. "12 requests". */
     modelReqCount: '{n} requests',
+    /** One model's unpriced request count in the cost split. */
     modelUnpriced: '{n} unpriced',
+    /** Request-detail filter chip that clears the model filter. */
     allModels: 'All models',
     requestsSortAsc: 'Oldest first',
     requestsSortDesc: 'Newest first',
+    /** Parent-band label for the `turnIndex: null` bucket — requests that
+     *  carried no user prompt (one-shot helper calls, ADR-0024). */
     noTurnGroup: 'No turn',
+    /** Expand/collapse every turn band of the request-detail tree at once. */
     expandAllTurns: 'Expand all turns',
     collapseAllTurns: 'Collapse all turns',
+    /** View-mode toggle for the request-detail list — each string names the
+     *  shape a click switches TO (tree bands vs one flat grid). */
     viewTree: 'Tree view',
     viewFlat: 'Flat view',
+    /** Message-level view (ADR-0039): the transcript, not the request list. */
     messagesTitle: 'Messages ({count})',
     messagesBranched: 'branched',
     msgViewList: 'List',
@@ -1652,22 +1962,39 @@ export const enUS: TranslationDict = {
     colStart: 'Start',
     colEnd: 'End',
     colModel: 'Model',
+    /** Detail-grid thinking-level column: header + cell tooltip. */
     colThink: 'Think',
     colPrompt: 'Prompt',
+    /** Transport-map column header + its tooltip: client shape → the shape the
+     *  provider path actually ran on (`JSON→SSE`, `SSE→SSE`, em dash = unknown). */
     colStream: 'Stream',
     colStreamTip: 'Client shape → provider path shape. JSON→SSE = buffered client, streamed provider; SSE→JSON = the reverse; — = untagged.',
+    /** Protocol-map column header (inbound surface → outbound wireKind). */
     colProtocol: 'Protocol',
+    /** Outbound-egress column header (direct / proxy / unknown). */
     colEgress: 'Egress',
+    /** Egress column tooltip: the three glyphs (see `egress.*`). */
     colEgressTip: 'Where this turn left: globe = through the outbound proxy; straight arrow = the allowlist did not pick it; dash = unknown (legacy row, or a transport with its own socket).',
     promptFallbackTip: 'Not a fresh text prompt: tool-result continuation, media-only input or unparseable body.',
+    /** Stream-tag tooltip (inbound / client side): SSE vs buffered JSON. */
     inboundStreamTip: 'SSE = the gateway answered the client with a stream; JSON = one buffered body. — = untagged.',
+    /** Stream-tag tooltip (outbound / provider side): SSE vs buffered call. */
     outboundStreamTip: 'SSE = the provider path streamed; JSON = one buffered provider call. — = untagged.',
+    /** Protocol-map tooltip (inbound surface → outbound wireKind). */
     protocolTip: 'Inbound client protocol → outbound provider protocol (e.g. openai-chat, openai-responses, anthropic-messages).',
+    /**
+     * Model cell: members the pool stood down BEFORE dialing, because the
+     * request could not be encoded on their outbound wire (ADR-0033
+     * amendment). Absent from the trace when every member was dialable.
+     */
     structuralSkipTip: 'Members stood down before any attempt: the request could not be encoded on their outbound wire (they never dialed, so they cost no failover slot).',
+    /** Summary-card row: first request's protocol + transport map. */
     firstRequestTip: 'First request of the session: inbound surface → outbound wire and stream transport.',
     firstRequestLabel: 'first request',
     protocolMixed: 'mixed',
     protocolMixedTip: "The inbound protocol surface changed during this session; the badge shows the FIRST request's wire.",
+    /** Ask-provenance attribution (ADR-0012): "source: X" tooltip line, the
+     *  five author names, and the prefix marking a gateway-decided level. */
     thinkSource: 'Asked by: {source}',
     thinkSrcClient: 'client',
     thinkSrcJudge: 'Routing judge',
@@ -1677,6 +2004,8 @@ export const enUS: TranslationDict = {
     thinkAutoMark: 'auto·',
     thinkAutoTip: 'Level decided by the gateway (see the source line in the hover tooltip).',
     thinkClientTip: 'Level specified by the client.',
+    /** Tier-cell tooltip suffix: the latest turn's effort as a sample line
+     *  ("last turn: X"), never worded as a session-level lock. */
     thinkLast: 'Last turn thinking: {effort}',
     colIn: 'In',
     colOut: 'Out',
@@ -1685,9 +2014,13 @@ export const enUS: TranslationDict = {
     colMs: 'E2E',
     thSessionId: 'Session ID',
     thApps: 'Apps',
+    /** Session-table client badge tooltip — carries the raw User-Agent. */
     clientTip: 'Client: {id}',
+    /** Client-family selector: the "all clients" entry. */
     clientAll: 'All clients',
+    /** Client-family selector: the fallback family for unrecognized User-Agents. */
     clientOther: 'Other',
+    /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
     tierAll: 'All tiers',
     daysAll: 'All time',
     daysToday: 'Today',
@@ -1697,6 +2030,7 @@ export const enUS: TranslationDict = {
     daysTodayTip: 'Sessions active within the last 24 hours.',
     days7Tip: 'Sessions active in the last 7 days.',
     days30Tip: 'Sessions active in the last 30 days.',
+    /** Sessions-table column: the last model that actually served the session (execution view — no pin semantics). */
     thCurrent: 'Current Model',
     thTier: 'Current Tier',
     tierNameLite: 'Lite',
@@ -1705,6 +2039,7 @@ export const enUS: TranslationDict = {
     tierNameUltra: 'Ultra',
     entryModeCombo: 'Combo',
     entryModeComboHint: 'Combo session — the composition IS the decision, no gateway tier lock',
+    /** Manual vs automatic routing badge in the sessions list and switch dialog. */
     decisionModeManual: 'Manual',
     decisionModeAuto: 'Auto',
     decisionModeMixed: 'Mixed',
@@ -1713,6 +2048,7 @@ export const enUS: TranslationDict = {
     decisionModeMixedHint: 'Mixed routing — this session has both manual and automatic routing turns',
     thSwitches: 'Switch',
     thTurns: 'Turns',
+    /** Tooltip: turns = distinct user prompts; tool-loop requests excluded */
     thTurnsTip: 'User prompts sent by the client; tool-loop follow-ups within one prompt are not counted.',
     thRequests: 'Requests',
     thActive: 'Last Active',
@@ -1727,36 +2063,50 @@ export const enUS: TranslationDict = {
     switchEmpty: 'No trajectory recorded for this session.',
     switchLoadFailed: 'Failed to load switch timeline',
     switchProviderTip: 'All models share this provider prefix (omitted below); hover an entry for the full ref.',
+    /** Legend beside the shared provider chip: rows below omit that prefix. */
     switchPrefixLegend: 'entries below omit this prefix',
     filterPlaceholder: 'Filter: session ID / model / first prompt…',
+    /** Body-layout toggle: the sessions table vs one card per session. */
     viewModeLabel: 'View mode',
     viewModeList: 'List',
     viewModeCards: 'Cards',
     apiKeyAll: 'All apps',
     hideInternal: 'Hide internal',
     hideInternalTip: 'Hides gateway-internal sessions (console translation/probe loopback calls).',
+    /** Toggle: hide genuine single-exchange conversations. */
     hideOneShot: 'Hide one-shot',
     hideOneShotTip:
       'Hides genuine single-exchange conversations. Helper calls (title, summary, classification) are never sessions.',
+    /** Toggle: list root conversations only, folding subagent branches. */
     hideSubagents: 'Hide subagents',
     hideSubagentsTip: 'Shows root conversations only; subagent branches are hidden (totals follow the filter).',
+    /** Toggle: keep only sessions that own at least one subagent branch. */
     hasChildren: 'Only with subagents',
     hasChildrenTip: 'Shows sessions that own at least one subagent branch, together with their whole branch (totals follow the filter).',
+    /** Branch caret labels on a parent row with subagent children. */
     branchExpand: 'Expand subagent branches',
     branchCollapse: 'Collapse subagent branches',
+    /** Table empty state while {@link hideSubagents} hides every visible root. */
     emptySubagentsHidden: 'Only subagent branches exist here — uncheck “Hide subagents” to list them.',
+    /** Table empty state while {@link hideOneShot} hides every visible row. */
     emptyOneShotHidden: 'Only single-request sessions exist here — uncheck “Hide one-shot” to list them.',
+    /** Table empty state while {@link hasChildren} filters out every row. */
     emptyWithChildren: 'No session with subagent branches exists here — uncheck “Only with subagents” to list everything.',
     /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: "gateway",
     idSourceClient: "client",
+    /** Tooltips: gateway = cold start / content anchor; client = explicit
+     *  session header, embedded user id or request.user adopted verbatim. */
     idSourceGatewayTip: "The gateway minted this session id (cold start / content anchor).",
     idSourceClientTip: 'The client supplied this session id (header / user id / request.user); the gateway adopted it verbatim.',
+    /** Row badge on an internal session, shown only while the filter is off. */
     internalBadge: 'internal',
+    /** Badge tooltip — the reserved `ocr-internal:` prefix explains the classification. */
     internalBadgeTip: 'Gateway-internal session (reserved ocr-internal: id): the console translation/probe loopback calls.',
     filterEmpty: 'No matching sessions.',
     emptySessions: 'No active session records found.',
   },
+  /** Operator-facing wording for the gateway's machine-readable routing reasons. */
   routing: {
     reason: {
       forced: 'Pinned to {tier} by request settings',
@@ -1803,6 +2153,7 @@ export const enUS: TranslationDict = {
     clearFailed: 'Failed to clear logs:',
     clearWarning: 'Logs cleared, but',
   },
+  /** Rate-limit observability page: triggered-cap event ledger + live windows. */
   rateLimitPage: {
     eventsTitle: 'Triggered Rate Limits',
     windowsTitle: 'Live Windows',
@@ -1845,6 +2196,7 @@ export const enUS: TranslationDict = {
     colUsed: 'Used / Limit',
     colFill: 'Fill',
     fmtKey: 'key {name}',
+    /** {n} slots receive a fmtLatency duration label ("12s"), not raw ms. */
     noteGraceExhausted: 'grace wait {n} exhausted',
     noteGraceWait: 'grace wait {n}',
     noteKeepBound: 'keep-bound session',
@@ -1858,6 +2210,8 @@ export const enUS: TranslationDict = {
     resetFailed: 'Failed to reset window:',
     upstream429Cooldown: 'Upstream 429 — shaping cooldown active, {time} remaining',
   },
+  /** Model-call failure observability page: per-(model × credential) pair
+   *  aggregation strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
     overviewTab: 'Failure Overview',
     eventsTitle: 'Failure Events',
@@ -1933,49 +2287,89 @@ export const enUS: TranslationDict = {
     refreshNow: 'Refresh',
     autoRefresh: 'Auto-refresh',
     autoRefreshHint: 'Quietly refresh every 60 seconds; paused while the tab is hidden or a dialog is open',
+    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+     *
+     *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
+     *  console's health-check vocabulary (breaker half-open probes, model test,
+     *  node latency), and the backend mechanism name `QuotaProber` stays
+     *  internal — the UI must not spend the same word on two different things. */
     refreshPair: 'Refresh this pair only (one upstream request)',
+    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
+     *  request, the re-read snapshot already carries their fresh numbers. */
     refreshDone: 'Synced {n} pair(s)',
+    /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
+     *  left due for the regular scheduler tick. */
     refreshPartial: 'Synced {n} pair(s); {pending} exceeded this budget and will land on the next sync tick',
+    /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
     refreshRateLimited: 'Upstream answered 429 — syncing paused by the engine-level backoff, retrying automatically',
+    /** Toast when another cycle (tick or a second refresh) held the slot past
+     *  the request budget — nothing was synced this time. */
     refreshBusy: 'A quota sync is already running (or another refresh is in flight) — try again in a moment',
+    /** Toast when this scope was already refreshed inside the cooldown window:
+     *  nothing was synced and the snapshot is shown instead. `sec` = seconds
+     *  until the scope may sync again. */
     refreshCooldown: 'Synced moments ago — this scope cools down for {sec}s before it can sync again',
+    /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: 'Sync unavailable — showing stored snapshots only',
     searchPlaceholder: 'search provider / credential',
     pairsEmpty: 'No connected pairs yet — add a credential for a covered provider',
+    /** Pair identity for a provider that logs in through the machine CLI, not an OCR key. */
     cliLogin: 'CLI login',
+    /** Status segmented control next to the search: healthy (default —
+     *  hides sync-failed pairs), failed only, or everything. */
     filterOk: 'Healthy',
     filterFailed: 'Sync failed',
     filterAll: 'All',
+    /** Summary strip chips: covered-pair count, nearly-drained window count,
+     *  and the earliest upcoming window reset. (Failed-sync pairs are counted
+     *  on the status segment's filterFailed, not repeated here.) */
     sumPairs: '{n} covered pairs',
     sumLow: '{n} low-quota windows',
     sumNextReset: 'next reset in {when}',
+    /** Badge words. `probed` is the backend badge STATE name; the wording is
+     *  "synced" (see `refreshPair`). */
     stateProbed: 'synced',
     stateDeclared: 'declared',
     stateUnverified: 'unverified',
     stateStale: 'not updating',
+    /** State word for a covered pair whose last attempt has a recorded
+     *  verdict (never "unverified" — that word means "not tried yet"). */
     stateFailed: 'sync failed',
+    /** A covered pair with no numbers and no failure record. */
     neverProbed: 'not synced yet',
+    /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: 'credential rejected',
     failStatus: 'upstream refused',
     failShape: 'unrecognized response',
     failNetwork: 'network error',
     failTimeout: 'sync timed out',
     failHttp: 'HTTP {status}',
+    /** Failure VERDICT words — the closed backend `QuotaFailureVerdict`
+     *  vocabulary, assigned server-side from structured signals (HTTP status,
+     *  envelope codes, declaration `refusalIf`), never from upstream prose.
+     *  These are what a user acts on; the `fail*` words above only name the
+     *  transport shape and are the fallback for pre-verdict records. */
     verdictCredential: 'credential rejected — check the key',
     verdictNoPlan: 'no active plan — renew or subscribe',
     verdictGone: 'quota endpoint gone — the upstream API changed',
     verdictRateLimited: 'rate limited — backing off, will retry',
     verdictUpstream: 'upstream error — the provider is failing the call',
     verdictUnreadable: 'answer could not be parsed into quota windows',
+    /** Prefix for the upstream's own sentence, quoted verbatim as evidence. */
     upstreamSaid: 'upstream: {msg}',
+    /** Qualifies meters that are the last good read while the sync fails. */
     staleNumbers: 'sync failing for {when} — numbers below are the last good read',
+    /** Window value: absolute used/total plus the remaining percent, labeled. */
     windowUsedOf: 'used {used} / {total} · {pct}% left',
+    /** Window value when only a percent is known. */
     windowPctLeft: '{pct}% left',
     windowNoCap: 'no cap',
+    /** Display-only unit names for a window's upstream currency token. */
     unitCredits: 'credits',
     unitUsd: 'USD',
     unitCny: 'CNY',
     windowResets: ' · resets {when}',
+    /** Quota-peek countdown (no leading separator — it stands alone). */
     peekResets: 'resets in {when}',
     windowExpired: " · last period's data, this period not yet reported",
     agoLine: '{when} ago',
@@ -1984,10 +2378,13 @@ export const enUS: TranslationDict = {
       monthly: 'Monthly',
       rolling: 'Rolling',
       credits: 'Credits',
+      /** WorkBuddy CreditGroup kinds (summary face). */
       planBase: 'Plan base',
       planBonus: 'Plan bonus',
       addonCredits: 'Purchased credits',
       benefitCredits: 'Platform rewards',
+      /** Org/team credit package (Qoder Teams: `orgResourcePackage`) — the
+       *  second pool behind the account's own quota. */
       orgPool: 'Org pool',
       balance: 'Balance ({n})',
       sessionHours: 'Session ({n}h)',
@@ -2031,6 +2428,10 @@ export const enUS: TranslationDict = {
     copyPrompt: 'Copy prompt snippet (first 200 chars, as stored)',
     copyPromptOk: 'Snippet copied.',
     copyPromptFailed: 'Failed to copy:',
+    /** Enum glosses for the tier/effort editors: the wire identifier stays the
+     *  label's anchor (`lite · <zh gloss>` — see zh-CN.ts); a locale whose
+     *  readers need no gloss (English — the identifiers ARE English) keeps
+     *  the empty string. */
     glossTierLite: '',
     glossTierPlus: '',
     glossTierPro: '',
@@ -2052,9 +2453,17 @@ export const enUS: TranslationDict = {
     delete: 'Delete this entry',
     gateDisabled: 'The experience table is off (routeEntries.enabled: false) — rows are frozen as-is; flip the switch in Configuration to resume learning.',
     directiveNote: 'Escalation is explicit: put directives in your last user message. They are stripped every turn, apply to that turn only and never write back.',
+    /** Install context above the table: the CONFIGURED work mode plus the fact
+     *  that a learned row is scoped to the variant it was learned under
+     *  (switching modes stops serving other variants' rows) while a human row
+     *  answers every variant. `{profile}` is a localized mode label. */
     workProfileNote: 'Work mode on this install: {profile} — each request resolves its criteria variant from it (auto resolves per request). A learned row is served only under the variant it was learned under, so switching modes stops serving judgments made under another ladder; a human row answers every variant.',
+    /** Per-row scope of a learned row: `{variant}` is the localized criteria
+     *  variant the row belongs to (it hits only while a request resolves to it). */
     criteriaScopedTo: 'Learned under {variant} — served only there',
+    /** Per-row scope of a human row: applies to every criteria variant. */
     criteriaHumanScope: 'Human row — answers every variant',
+    /** Hover text: a learned row's variant scope; editing turns it human. */
     criteriaScopeHint: 'A learned row belongs to the criteria variant that earned it: it hits only while this request resolves to that variant. Edit it and it becomes a human row that applies to every variant.',
   },
 
@@ -2084,22 +2493,33 @@ export const enUS: TranslationDict = {
     pickSession: 'Pick a session archive on the left to browse its captured requests on the timeline.',
     detailTitle: 'Session Detail',
     refreshRequestsHint: 'Re-read the latest requests of this session archive',
+    /** Detail-pane auto-refresh toggle label + title hint. */
     autoRefresh: 'Auto-refresh',
     autoRefreshHint: 'Quietly re-read this session every 3s. Paused while a request drawer is open or the tab is hidden.',
+    /** Detail header: user-prompt round count and client-request count are
+     *  separate axes and must never share a label. */
     turnsUnit: 'turns',
     requestsUnit: 'requests',
+    /** Prompt-round navigator: "all rounds" option + labels. */
     turnAll: 'All turns',
     turnNoPrompt: '(no prompt · turn starts on an earlier page)',
     turnRequests: '{n} requests',
+    /** Header tally tooltip: page requests vs the archive-wide exact count. */
     requestsCountHint: 'Showing {shown} of {total} requests. Paging counts requests; one turn may span pages.',
+    /** Header tally tooltip: user-prompt rounds over the whole archive. */
     turnsCountHint: 'Archive: {turns} user-prompt turns (one prompt plus every request it drove).',
+    /** Row tooltips explaining the two independent numbering axes. */
     turnSeqHint: 'Prompt turn: one user message plus every request it drove.',
     requestSeqHint: 'Request sequence: every client request counts, including tool-loop continuations.',
+    /** Timeline header summary: total gateway latency over the displayed turns. */
     totalTime: 'total',
     totalTimeHint: 'Sum of gateway latency over the {n} displayed requests (idle gaps between requests excluded)',
     emptyRecords: 'No captured records for this session.',
+    /** Cross-midnight stitching: session continues across N date archives. */
     spansDays: 'Continues across {n} days',
+    /** Badge on a shard that is NOT the conversation's opening day. */
     continuedFrom: 'continued',
+    /** Header hint when the timeline was merged from N date archives. */
     stitchedHint: 'Timeline stitched from {n} date archives (conversation crossed midnight).',
     stitchedFiles: 'Merged from {n} archive shards (session id churned; regrouped by conversation).',
     statusOk: 'OK',
@@ -2110,6 +2530,7 @@ export const enUS: TranslationDict = {
     tabReqOut: 'Upstream Request',
     tabResp: 'Responses',
     tabEmpty: 'Nothing recorded for this view (a failed request without an upstream snapshot never reached any upstream candidate).',
+    /** Tooltip of the caller correlation id chip in the capture drawer (ADR-0021). */
     clientRequestId: 'Caller correlation id (from the inbound header; may cover several requests)',
     inboundModel: 'Inbound model (as requested by the client)',
     outboundModel: 'Outbound model (actually executed upstream)',
@@ -2121,6 +2542,7 @@ export const enUS: TranslationDict = {
     tabDecisionResponse: 'Decision Response',
     decisionBadge: 'Routing Decision',
     decisionHint: 'The judge model call fired while routing this turn — click to inspect the wire.',
+    /** Inbound-protocol badge (every recognized surface; legacy = unbadged). */
     protocolChat: 'Chat',
     protocolAnthropic: 'Anthropic',
     protocolResponses: 'Responses',
@@ -2129,14 +2551,19 @@ export const enUS: TranslationDict = {
     protocolTip: 'Inbound API surface: {protocol}',
     clientLatency: 'Client latency',
     upstreamLatency: 'Upstream latency',
+    /** Tooltip for the capture chips' TTFT + tok/s segments (decode-TPS basis). */
     timingTip: 'TTFT: request → first chunk. tok/s: completion tokens ÷ decode window (first chunk → end). Absent on buffered replies.',
     copy: 'Copy',
     copied: 'Copied',
     formatJson: 'Format',
     showRaw: 'Raw',
+    /** Toggle label: merge streamed chunks into the non-stream response body. */
     merge: 'Merge',
+    /** Tooltip for the merge toggle (target shape + merged fields). */
     mergeHint: 'Merge streamed chunks into the equivalent non-stream body (full message, finish_reason, usage).',
+    /** Toggle label: parse the body and render the final text. */
     parseRender: 'Parse',
+    /** Tooltip for the parse-and-render toggle (the rendered sections). */
     parseRenderHint: 'Parse the stream (or buffered body) and render the final text, thinking and tool calls.',
     viaProxy: 'via proxy',
     replay: 'Replay request',
@@ -2162,6 +2589,7 @@ export const enUS: TranslationDict = {
     apiKeyTooltip: 'App key: {name} ({id})',
     noMatchSessions: 'No session archives match the filter.',
     sessionNotFound: 'No capture archive found for this session (capture may be off, or the session was never captured).',
+    /** Conversation replay (chat lens) keys. */
     viewTimeline: 'Timeline',
     viewChat: 'Conversation',
     chatFullscreen: 'Read fullscreen',
@@ -2202,6 +2630,7 @@ export const enUS: TranslationDict = {
     reqUnparsedNote: 'Request body is not a parseable messages array (truncated or non-chat endpoint).',
     outputUnparsedNote: 'Response body could not be parsed as assistant content — open Raw wire to inspect.',
     nothingNote: 'No new conversation content in this turn.',
+    /** Scrubbed [MEDIA …] placeholder rendering. */
     mediaOmitted: 'Media {info} not stored',
     mediaStoreOff: 'Media storage is off (or the write failed) — the payload was replaced by a placeholder but never kept on disk.',
     mediaDateMissing: 'Archive date unknown — the media file cannot be resolved from this view.',
@@ -2468,6 +2897,7 @@ export const enUS: TranslationDict = {
     mcpValueEditorTitle: 'Edit parameter value',
     mcpValueEditorHint: 'Read and edit long values here in full; Save writes it back to the parameter table.',
     mcpValueEditorSave: 'Save',
+    /** DSN builder: a `dsn`-format param edits a connection string in a structured dialog (ADR-0015 §D11). */
     mcpDsnExpand: 'Build connection string',
     mcpDsnBuilderTitle: 'Build connection string',
     mcpDsnDriver: 'Driver',
@@ -2531,10 +2961,10 @@ export const enUS: TranslationDict = {
     railFilter: 'Filter harnesses…',
     railNoMatch: 'No harness matches that filter.',
     noBrowsableSource: 'No browsable source serves this harness — nothing was searched.',
-    /** Curated row with no published package name: the install handle belongs to the npm source. */
     installGateTitle: 'Confirm running third-party code',
     installGateDesc:
       'Installing runs third-party npm lifecycle scripts in the runtime\'s package manager. The exact command is shown below; nothing written yet.',
+    /** Provenance column header on the market table. */
     source: 'Source',
     sourceNames: {
       piDev: 'Pi (official)',
@@ -2576,13 +3006,16 @@ export const enUS: TranslationDict = {
       hostsDetected: 'Hosts',
       hostsNone: 'none',
       sharedEntry: 'Shared',
+      /** Offered only after a check detected several supporting harnesses. */
       scopePinned: 'This harness only',
       scopeShared: 'Share with all supporting harnesses',
+      /** Phase-1 note: the add click probed first and found several hosts. */
       sharePrompt: 'This repository supports several harnesses ({hosts}) — choose where to register it:',
       scopeTitle: 'Choose registration scope',
       srcUnsupportedHere: 'This repository publishes no form for this harness (detected: {hosts}) — nothing to add here.',
       removeConfirm: 'Remove source {slug}?',
       addPlugin: 'Add Market',
+      /** Skill sources are global: their own title/copy never says "plugin" or a harness name. */
       titleSkill: 'Skill Sources',
       subtitleSkill: 'Skill sources are global — every agent shares one registry. ClawHub is built in; an extension source is a Git repo that publishes SKILL.md.',
       emptySkill: 'No extension skill source yet — add a GitHub repository that publishes SKILL.md; it applies to every agent.',
@@ -2590,6 +3023,7 @@ export const enUS: TranslationDict = {
       globalScope: 'Global',
       checkSkillOk: 'Reachable: {skills} skill(s)',
       emptyPlugin: 'No default market for this harness, and no custom markets configured.',
+      /** Shown when built-in markets exist but no custom source is registered. */
       emptyPluginCustom: 'Built-in markets exist for this harness, but no custom sources yet.',
       emptyStepSync: 'Click "Sync with Agents" (top right) to import marketplaces from your local agents.',
       emptyStepAdd: 'Add a Git / NPM market below.',
@@ -2599,13 +3033,16 @@ export const enUS: TranslationDict = {
       typeGithub: 'GitHub',
       typePypi: 'PyPI',
       placeholderPypi: 'PyPI project, e.g. mcp-server-fetch',
+      /** MCP sources are packages: this placeholder names the two ecosystems, never a repository. */
       placeholderMcpPackage: 'npm package, e.g. @modelcontextprotocol/server-filesystem',
+      /** MCP sources carry server packages only, so their own title/copy says so. */
       titleMcp: 'MCP Sources',
       subtitleMcp:
         'MCP sources are packages — one npm or PyPI package each — shared by every runtime with an MCP landing; only the install target differs. Versions resolve at install time.',
       emptyMcp: 'No MCP package source yet — add an npm or PyPI package that launches an MCP server.',
       addMcp: 'Add MCP Source',
       checkMcpOk: 'Reachable: {count} MCP package(s)',
+      /** Source add/check outcomes (backend `reason` + `params`) — never echo backend English. */
       srcRegistered: '{repo} registered as {slug}',
       srcRegisteredScoped: '{repo} registered for {harness} as {slug} (other agents keep their own sources)',
       srcAlreadyShared: '{repo} is already configured as {slug} (shared source)',
@@ -2648,10 +3085,15 @@ export const enUS: TranslationDict = {
   clients: {
     title: 'Client Interception & Rollback Hub',
     refresh: 'Refresh Status',
+    /** Back bar of the drilled-in detail card: returns to the roster. */
     backToList: 'Back to list',
+    /** Roster layout toggle: table-style rows. */
     viewList: 'List',
+    /** Roster layout toggle: tile grid. */
     viewCard: 'Cards',
     configPath: 'Config Location:',
+    /** Cursor owns launcher scripts, not a config file: the card lists every
+     *  launcher path (primary + CLI) under this label. */
     launcherPaths: 'Launcher files:',
     fileExists: 'Target config exists:',
     backupMissingWarn: 'Original config backup missing — teardown cannot restore it',
@@ -2660,10 +3102,19 @@ export const enUS: TranslationDict = {
     none: 'None',
     teardownBtn: 'Teardown',
     rehookBtn: 'Re-hook (Re-apply Setup)',
+    /** Hover detail for the re-hook action: the setup re-runs with the
+     *  currently selected key (follow mode re-snapshots its model list; the
+     *  context window stays as remembered). */
     rehookTitle: 'Re-runs setup on the hooked client with the selected key and slots: follow mode re-snapshots the model list and alias metadata is re-resolved. The context window is untouched.',
     setupBtn: 'Take Over',
+    /** Launcher hooks (cursor/qoder) only publish a start script — no client
+     *  state is taken over until `ocr <client>` actually launches it. Their
+     *  action buttons share the unified takeover vocabulary; only the status
+     *  badge and launcher-path heading stay launcher-scoped. */
     launcherHookedBadge: '✓ Launcher ready',
     launcherNotHookedBadge: 'No launcher',
+    /** Launch-command block shown once a launcher is ready: the primary
+     *  command is the actionable next step (not the launcher script path). */
     launchCmdLabel: 'Start it with this command',
     launchCmdQuit: 'Quit {client} fully before starting.',
     launchCmdAlt: 'CLI version',
@@ -2690,21 +3141,29 @@ export const enUS: TranslationDict = {
     apiKeyRequired: 'Select an API key to write first',
     apiKeyUnusable: 'This API key is disabled or expired — OCR routing would be refused; pick a usable key',
     gatewayKeyRequired: 'Bind a usable API key before hooking this client — every OCR-routed turn is charged to it',
+    /** WorkBuddy's config dir differs between editions; the card names the
+     *  resolved file and the merge/reopen semantics. */
     workbuddyHint: 'OCR merges its rows into the user-level models.json and keeps yours; teardown removes only OCR rows. Reopen the model picker after setup.',
     zcodeHint: 'OCR adds its own provider to ~/.zcode/v2/provider_config.json and keeps yours; teardown removes only OCR entries. ZCode hot-reloads the file within a second.',
+    /** Codex: one hook for CLI + Desktop (custom BYOK provider + picker catalog merging OCR ids and routable official models, ChatGPT login untouched). */
     codexHint: 'One hook covers Codex CLI and ChatGPT Desktop (~/.codex): adds an OCR custom provider (base URL → gateway, gateway key as bearer token) and one picker catalog — your selected OCR models first, then official models the gateway can route (pull them into the Codex CLI provider to list them); ChatGPT login untouched. Relaunch both after setup.',
     versionOk: 'Installed CLI version meets the minimum-compatible floor',
+    /** Version probe found no such command on this machine. */
     versionMissing: 'Not installed',
     versionMissingTip: 'No version command for this client on this machine — it is not installed (or not on PATH)',
+    /** The command exists but reported no usable version. */
     versionUnknown: 'Version unknown',
     versionUnknownTip: 'The command exists but reported no usable version (timeout, non-zero exit or a broken install) — that is not the same as "not installed"',
+    /** Newest published version chip (opens the vendor's own page). */
     updateAvailableTip: '{latest} is published, this machine runs {current}. Opens the vendor release page — OCR never upgrades a client for you',
+    /** Manual "check for new client versions" button. */
     checkUpdates: 'Check for updates',
     checkingUpdates: 'Checking…',
     checkUpdatesTip: 'Ask the release sources each hook declares, right now (hooked clients first). Display-only — nothing is installed',
     updateCheckBehind: 'Check done: {n} client(s) have a newer version',
     updateCheckUpToDate: 'Check done: the checked clients are up to date',
     updateCheckFailed: 'Check failed — verify network or proxy settings',
+    /** Generic hook hint for clients whose package declares no `clientText.hint`. */
     caHint: 'The hook takes over at start time — a plain start of the client stays a direct connection.',
     versionBelow: 'Installed CLI version is older than the minimum-compatible version {min} — the setup may write options this build ignores or rejects',
     clientErrTakeoverLost: 'Nothing to undo: the config backup is gone and the IDE truststore has no CA alias — the IDE rewrote its settings from memory on exit. Quit it and run setup again.',
@@ -2722,8 +3181,10 @@ export const enUS: TranslationDict = {
     mappingRowRemove: 'Remove row',
     mappingRowToggle: 'Toggle mapping row',
     mappingToggleAll: 'Toggle all mappings',
+    /** Placeholder for the permanent blank add-row at the bottom of the mapping table. */
     mappingAddRowPlaceholder: 'Type or pick to add…',
     mappingCatalogEmpty: 'No client models observed yet — OCR pulls the catalog itself about a minute after start, or type an id by hand.',
+    /** Chip on a client-model row the plugin shipped ready-made (a preset), not one the client reported. */
     mappingApplyPresets: 'Add preset rows',
     mappingPresetsAllApplied: 'All preset rows are already in the mapping table',
     mappingSmartLabel: "Smart add rows",
@@ -2758,14 +3219,20 @@ export const enUS: TranslationDict = {
     gatewayPluginNotLoaded: 'The {client} Gateway plugin is installed but failed to load — check Plugins for the error.',
     gatewayPluginRequired: 'Install and enable the {client} Gateway plugin before taking over.',
     warnIdeRunning: 'The IDE is running: the hook lands on its next start, and it rewrites proxy.settings.xml from memory on exit. Run setup again after quitting it so the hook cannot be lost.',
+    /** Consent dialog title: a client is running while the operator asks to hook/unhook it. */
     ideRunningTitle: 'This client is running',
+    /** Dialog body for setup: the hook lands but the app rewrites its settings on exit. */
     ideRunningSetup: '{products} is running. The takeover lands, but the app rewrites its proxy settings from memory on exit, so the hook can be silently undone. Quit it first, or continue.',
+    /** Dialog body for teardown: the restore can be undone the same way. */
     ideRunningTeardown: '{products} is running. The original proxy settings are restored, but it may write its in-memory state back on exit. Quit it first, or continue anyway.',
+    /** Confirm button on that dialog ("hook anyway"). */
     ideRunningContinue: 'Continue anyway',
     warnCaNotTrusted: 'The OS trust store does not contain the CA — HTTPS clients will fail TLS until you import {path}.',
     warnCaTrustUnknown: 'Launcher ready, but CA trust could not be verified on this platform — if HTTPS fails, check the Inbound Proxy setup wizard.',
     warnProxyNotRunning: 'Launcher ready, but the ingress proxy is not running on port {port} — start the gateway before launching.',
+    /** IDE install's truststore is read-only: the CA lives in a copy its vmoptions point at. */
     warnIdeTruststoreReadonly: 'The IDE’s own truststore is read-only, so the MITM CA went into {path} and its vmoptions point there — restart the IDE to load it.',
+    /** A plugin-owned advisory code with no text declared in its package. */
     warnUndeclaredAdvisory: 'Setup finished, but the hook reported “{code}” and its plugin declares no text for that code — update or reinstall the plugin.',
     vscodeSecretTitle: 'Save API Key in VS Code',
     vscodeSecretDesc: 'External tools cannot write directly to VS Code’s encrypted SecretStorage. If VS Code reports “Invalid API key” or 502, save the key once inside VS Code:',
@@ -2794,6 +3261,7 @@ export const enUS: TranslationDict = {
     followLoading: 'Reading the models this key can use…',
     followCount: '{n} models currently available to this key',
     followSnapshot: 'Follow mode snapshots the key’s usable models at setup. With auto-resync on, key or pool changes rewrite the list; a running client waits until idle or a manual sync.',
+    /** Banner when auto-resync queued clients that were running */
     followSyncPending: '{n} client model list(s) waiting to refresh (the app was running).',
     followSyncNow: 'Sync now',
     followSyncToast: 'Model list sync: synced {synced}, skipped {skipped}, failed {failed}',
@@ -2805,17 +3273,22 @@ export const enUS: TranslationDict = {
     followSyncCardPending: 'Model list waiting to sync: the app was running. Close it or re-hook / Sync now.',
     followSyncCardKeyUnusable: 'Model list sync failed: the bound API key is disabled, expired or no longer exists.',
     followSyncCardFailed: 'Model list sync failed: {reason}',
+    /** Short roster PILL; the long cause rides the InfoTip beside it */
     followSyncChipFailed: 'Sync failed',
     followSyncChipPending: 'Sync pending',
+    /** Truncation toggle for long model-chip walls (follow/custom lists) */
     modelsMore: 'more',
     modelsClear: 'Clear all',
     modelsClearHint: 'Empty the whole custom draft, tier chips included (applies on next setup)',
     modelsShowAll: 'Show all {n} models',
     modelsCollapse: 'Collapse',
     reset: 'Revert to last applied',
+    /** Claude one-click slot fill (auto + the four role-stage defaults) */
     autoSetup: 'Auto setup',
     autoSetupTip: 'Fill the slot drafts with the default mapping (main=auto, Haiku=lite, Sonnet=plus, Opus=pro, Fable=ultra). Review, then commit with "Take Over".',
+    /** Claude/clients slot-section header */
     slotsTitle: 'Model slots',
+    /** Smart-assign dialog (decider model picks slot/role models) */
     smartBtn: 'Smart assign',
     smartTitle: 'Smart model assignment',
     smartSubtitle: 'Pick a decider model; it fills the drafts for {n} slots/roles. Review, then save via "Setup".',
@@ -2835,14 +3308,19 @@ export const enUS: TranslationDict = {
     smartScopeKey: "Scoped to the client's selected API key model access",
     smartScopeNone: 'No API key picked yet: showing all routable models — the selected key governs access after setup',
     smartScopeEmpty: 'The selected API key has no usable models — adjust the key policy or pick another key',
+    /** Proxy-tab prerequisite banners (inbound ingress proxy off / not running) */
     fpPrereqOff: 'The inbound ingress proxy (ingressProxy) is off — proxy hookup needs it to intercept traffic. Set ingressProxy.enabled: true and keep the gateway running.',
     fpPrereqDown: 'The inbound ingress proxy is not running — proxy hookup depends on it to intercept traffic. Check its status on the Inbound Proxy page or restart the gateway.',
+    /** Hook-tab roster filter placeholder */
     filterPh: 'Filter clients by name or config path…',
+    /** Agent inventory fetch in flight (opencode). */
     rowsLoading: 'Loading agent inventory…',
+    /** Inventory fetch failed: explanatory line + retry button. */
     rowsError: 'Agent inventory failed to load — setup will not touch any agent binding until it loads.',
     rowsRetry: 'Retry',
     rowsEmpty: 'No agents detected.',
     rowsNone: '— inherit the default model —',
+    /** Binding table ergonomics (25+ agents): filter box + mode groups. */
     rowsFilter: 'Filter agents…',
     rowsClear: 'Clear rows',
     rowsClearHint: 'Clears every row in this table (draft only — takes effect on apply)',
@@ -2850,6 +3328,7 @@ export const enUS: TranslationDict = {
     rowsGroupSubagent: 'Subagents',
     rowsGroupAll: 'Other',
     rowsNoMatch: 'No matching agents.',
+    /** Row-order button group: by agent name, or cluster rows by the name's last / first hyphen segment. */
     rowsSortLabel: 'Sort:',
     rowsSortName: 'Name',
     rowsSortSuffix: 'Suffix',
@@ -2857,15 +3336,23 @@ export const enUS: TranslationDict = {
     rowsSortHint: 'Row order: by agent name, or grouped by name prefix / suffix to batch-pick same-kind agents.',
     rowsCurrentModel: 'Current model in the client config',
     rowsHint: 'Per row: pick a gateway model directly, or leave empty to inherit the default model.',
+    /** pi variant: picks land in settings.json agentOverrides; presets are the default. */
     rowsHintPi: 'Per row: pick a gateway model directly, or leave empty to use the tier preset default.',
     rowsHintOmp: 'Per row: pick a gateway model directly, or leave empty to use the tier preset default.',
+    /** Short header-row label naming what the table binds (Subagent). */
     rowsLabel: 'Subagents',
+    /** pi form hint: models.json entries are written with full model metadata. */
     piMetaHint: 'Written with full metadata — thinking levels, context window, max output, pricing — from the gateway catalog.',
     ompMetaHint: 'Written with full metadata — effort ladder, context window, max output, pricing — from the gateway catalog.',
+    /** Switch-OFF explanatory line. */
     rowsOffHint: 'Off = subagents unconfigured; existing picks are kept and takeovers never change them.',
+    /** Static "Other clients" row: manual hookup guide for non-hooked clients. */
     tabHook: 'Config hookup',
     tabProxy: 'Proxy hookup',
     tabManual: 'Manual hookup',
+    /** Header count badge: hooked clients out of the roster visible on the
+     *  active access-mode tab (launcher-proxy clients count as a group for the
+     *  proxy tab; manual hookup has no roster and shows nothing). */
     hookedCount: '{hooked} hooked / {total} total',
     manualKeyPh: 'API key (optional)',
     manualTest: 'Test',
@@ -2880,6 +3367,8 @@ export const enUS: TranslationDict = {
     otherOpenaiAuth: 'Auth header: Authorization: Bearer <key>',
     otherAnthropicAuth: 'Auth headers: both x-api-key and Authorization: Bearer are accepted',
     otherStep3: 'Set the model to a virtual routing alias (auto / lite / plus / pro / ultra) or any concrete model ID registered in the model catalog.',
+    /** BrowserKitten unpacked-extension bridge: one manual Reload at
+     *  chrome://extensions finishes setup/teardown; errors for the adapter. */
     bkReloadApplyNotice: 'Bridge written into the BrowserKitten extension folder. At chrome://extensions, click the reload icon (⟳) on BrowserKitten\'s card (or top-right of its details page) to finish hookup; this page refreshes itself once the bridge checks in.',
     bkReloadRemoveNotice: 'Removal written. At chrome://extensions, click the reload icon (⟳) on BrowserKitten\'s card (or top-right of its details page) to finish disconnecting; this page refreshes itself once the bridge checks in.',
     bkErrNotInstalled: 'BrowserKitten extension not detected; install it with "Load unpacked" at chrome://extensions first.',
@@ -3048,6 +3537,7 @@ export const enUS: TranslationDict = {
     waPasswordRequired: 'Enabling console login requires a password (at least 6 characters)',
     waMismatch: 'Passwords do not match',
     waTooShort: 'Password must be at least 6 characters',
+    /** Outbound client identity (gateway-level, every provider/wire). */
     ciTitle: 'Client identity (outbound)',
     ciHint: 'Shapes request HEADERS at the LAST hop only — immediately before the upstream dial. Inbound is untouched: client profiling, routing and request capture all still see the original request. The request BODY is never rewritten (the body is the operator\'s prompt; a gateway has no business editing it). Applies to every provider and every wire; takes effect on save.',
     ciStrip: 'Request headers to strip',
@@ -3068,6 +3558,7 @@ export const enUS: TranslationDict = {
     submitting: 'Signing in…',
     failed: 'Login failed — check your username or password',
     locked: 'Too many failed attempts — temporarily locked, retry in {n}s',
+    /** Shown when the gate re-appears because a live session died (401). */
     expired: 'Your console session expired (the login timed out, or the gateway re-issued its secret on restart). Sign in again — you will land back on this page.',
   },
   /** Model-side proxy patterns (Upstream group): the proxy.includes /
@@ -3100,6 +3591,9 @@ export const enUS: TranslationDict = {
     patternHint: 'For finer control, use provider/model or a model ID. Use * for any number of characters and ? for one; without wildcards, a partial match counts.',
     loadFailed: 'Could not load the saved routing rules.',
   },
+  /** The inbound ingress-proxy ACCESS page (IngressPage): CA trust, the
+   *  setup wizard and the OS-proxy controls. Rule-table keys live under
+   *  `ingressProxy`. */
   proxy: {
     title: 'Outbound Proxy',
     saveBtn: 'Save Proxy Policy',
@@ -3115,6 +3609,7 @@ export const enUS: TranslationDict = {
     url: 'Global Proxy URL (empty = direct)',
     addPattern: 'Add Pattern',
     pattern: 'pattern, e.g. anthropic/* or claude-*',
+    /** Core card: run policy, orthogonal to the outbound mode. */
     mihomoAutoStart: 'Keep the core running with the gateway',
     mihomoAutoStartHint: 'The core can stay up independently of the outbound mode. When off, a gateway restart leaves it stopped.',
     tabGeneral: 'General',
@@ -3178,6 +3673,8 @@ export const enUS: TranslationDict = {
     stopFirst: 'Stop the core before re-downloading',
     tabSubscriptions: 'Subscriptions',
     tabNodes: 'Nodes',
+    /** Title of the endpoint-probe dialog and label of its opener button on the
+     *  nodes header (and the general page's probe-URL link). */
     endpointTestTitle: 'Connectivity',
     endpointTestBtn: 'Connectivity',
     modeManual: 'Manual proxy URL',
@@ -3226,12 +3723,14 @@ export const enUS: TranslationDict = {
     logsAdopted: 'The running core was adopted, so its output is not captured. Restart it from this gateway to start recording.',
     dnsLogsHint: 'The core is raised to debug while the DNS section is open and each poll renews the lease; leaving the section, letting the lease lapse or a core restart restores warning and clears the capture log. Only the newest 1000 lines are kept, for a gateway-started core only.',
     dnsLogsEmpty: 'No DNS lookup lines captured yet.',
+    /** DNS test dialog: one lookup through the live core's resolver. */
     dnsTestBtn: 'Test lookup',
     dnsTestTitle: 'Test DNS lookup',
     dnsTestHint: 'Resolves the domain through the running proxy core\'s DNS resolver, so the configured nameservers and proxy routing are exercised. The lookup also appears in the log below.',
     dnsTestDomain: 'Domain',
     dnsTestRun: 'Resolve',
     dnsTestRunning: 'Resolving…',
+    /** Non-zero DNS RCODE; `{code}` is the mnemonic (NXDOMAIN, SERVFAIL, …). */
     dnsTestFailed: 'Lookup failed: {code}',
     dnsTestEmpty: 'The resolver returned no records.',
     dnsTestGeoUnavailable: 'Location info unavailable',
@@ -3266,19 +3765,26 @@ export const enUS: TranslationDict = {
     rulesSelectRow: 'Select rule {n}',
     rulesClearSel: 'Clear selection',
     errImport: 'Import failed: the subscription could not be downloaded — usually a rejected certificate. Start the core once to seed the local cache, then import again.',
+    /** Save/start refused: a GEOIP/GEOSITE row without the geo databases. */
     errGeoMissing: 'GEOIP/GEOSITE rules need the geo databases — add the CN preset first, which downloads them.',
+    /** The explicit geo-data download failed (network / HTTP / disk). */
     errGeoDownload: 'Geo data download failed — check the network and try again.',
+    /** Geo database card (basic settings): installed files and their sync. */
     geoSyncTitle: 'Geo databases',
     geoSyncHint: 'GEOIP / GEOSITE rules read these two files, and the gateway never updates them on its own — while they are missing, saving a geo rule or starting the core is refused.',
     geoSyncRouteMachine: 'Machine network',
     geoSyncRouteNode: 'Via node',
+    /** The node route needs a running core; doubles as its tooltip and hint. */
     geoSyncNodeNeedsCore: 'Core is not running — start it first, or use "Machine network".',
     geoSyncRouteHint: 'Machine network: through the OS system proxy when enabled (bypass list honoured), direct otherwise. Via node: through the proxy core mixed port.',
     geoSyncAction: 'Sync',
+    /** `{file}` = geo asset key (geoip / geosite); the percentage is appended by the page. */
     geoSyncDownloading: 'Downloading geo data ({file})…',
     geoSyncDone: 'Geo databases synced',
     geoFileMissing: 'Not downloaded',
+    /** `{time}` = localized timestamp of the installed copy. */
     geoUpdatedAt: 'Updated {time}',
+    /** Advisory: the installed copy is past the re-sync window. */
     geoStale: 'Sync suggested',
     rulesImportCacheNote: '(read from the core provider cache, no network)',
     rulesImportNetNote: '(downloaded from the subscription)',
@@ -3289,7 +3795,9 @@ export const enUS: TranslationDict = {
     rulesSource: 'Source',
     rulesSourceAll: 'All sources',
     rulesSourceManual: 'Manual',
+    /** Provenance of a seeded row (`source: 'default'`). */
     rulesSourceDefault: 'Built-in default',
+    /** Provenance of a one-click preset row (`source: 'preset'`). */
     rulesSourcePreset: 'CN preset',
     rulesPreset: 'Default rules',
     rulesPresetTitle: 'Default direct rules',
@@ -3303,6 +3811,7 @@ export const enUS: TranslationDict = {
     rulesPresetApply: 'Add selected',
     rulesPresetAdded: '{n} added to the draft — save to apply',
     rulesPresetNothing: 'Those rules are already in the list',
+    /** `{file}` = geo asset key (geoip / geosite); the percentage is appended by the page. */
     rulesPresetDownloading: 'Downloading geo data ({file})…',
     rulesShown: 'Showing {n}',
     rulesViewEdit: 'Rule editor',
@@ -3369,7 +3878,9 @@ export const enUS: TranslationDict = {
     subNodes: '{count} nodes',
     subUpdated: 'Updated {time}',
     subNever: 'Not updated yet',
+    /** Partial failure of a refresh-all: `{ok}` refreshed, `{failed}` failed. */
     subRefreshPartial: 'Refreshed {ok} subscription(s); {failed} failed',
+    /** Delay-test timeout: the node did not answer the controller's probe. */
     nodeTestTimeout: 'Latency measurement timed out — the node or the probe URL is unreachable',
     nodeUdp: 'UDP relay',
     nodeVmessCipher: 'Encryption',
@@ -3402,16 +3913,30 @@ export const enUS: TranslationDict = {
     nodeSelected: 'Active',
     nodeCurrent: 'Current node',
     nodeNone: 'No node selected',
+    /** AXIS 2 — ACTION: measure one node's LATENCY (ADR-0022 "latency"). It is
+     *  never the word for the connectivity verdict (`testUrlBtn`) or for the
+     *  direct-TCP port check (`tcpProbe`); mixing them costs a node. */
     nodeTest: 'Measure latency',
     nodeTestAll: 'Measure all',
+    /** In-flight label for a latency measurement (`nodeTest` / `nodeTestAll`). */
     nodeTesting: 'Measuring…',
+    /** AXIS 3 — ACTION: direct TCP connect to an unsaved node's server:port.
+     *  This is the only check a row that is not in the config yet can answer,
+     *  and it proves nothing about the proxy (ADR-0022). */
     tcpProbe: 'Direct TCP check',
+    /** In-flight label for `tcpProbe`. */
     tcpProbeRunning: 'Checking…',
+    /** `tcpProbe` outcome: the port accepted a direct socket. */
     tcpOk: 'Port reachable · {ms} ms',
+    /** `tcpProbe` outcome: the direct socket failed. `{error}`. */
     tcpFail: 'Port unreachable: {error}',
+    /** Says out loud what `tcpProbe` does NOT prove, and where the real answer
+     *  lives. Without it an operator reads "port reachable" as "this node
+     *  works" and saves a node that cannot carry traffic. */
     tcpProbeHint: 'A direct TCP connect to the node’s server:port. It never touches the proxy, so it proves nothing about the tunnel or the credentials — use the Connectivity check for that.',
     nodeTestUrl: 'Probe URL',
     nodeTestUrlHint: 'Shared by the core health check, every latency measurement and every connectivity check; saving writes it into the config and restarts the core.',
+    /** DNS settings card: upstream resolvers and leak policy. */
     dnsSection: 'DNS',
     dnsViaProxy: 'DNS via proxy',
     dnsViaProxyHint: 'Send upstream DNS queries through the selected proxy core group (or the TUN upstream proxy) so real resolutions never touch the local DNS path. Turning this off dials the resolvers directly.',
@@ -3419,6 +3944,7 @@ export const enUS: TranslationDict = {
     dnsNameserversHint: 'One per line. Use IP-literal endpoints (https://1.1.1.1/dns-query, tls://8.8.8.8, 223.5.5.5) or system for the OS resolver; hostname resolvers are dropped because resolving them would itself leak. Leave empty to restore the encrypted defaults.',
     dnsLeakHint: 'LAN and localhost names still resolve through the OS resolver, and proxy node hostnames use it for bootstrap. In Global Proxy system-proxy mode the OS resolves DNS before traffic reaches the proxy core, so only TUN capture can intercept those queries.',
     nodeDelay: '{ms} ms',
+    /** Column header: the latency reading, not the action. */
     nodeColDelay: 'Latency',
     nodeSortDelay: 'Sort by latency (unmeasured nodes last)',
     nodeType: 'Type',
@@ -3449,30 +3975,62 @@ export const enUS: TranslationDict = {
     nodeModeYaml: 'YAML',
     nodeYamlHint: 'One Clash proxy mapping or a list (a profile\'s proxies: block works). Unmodeled keys are kept as written.',
     nodeRawFormHint: 'This node uses a protocol the form does not model. Edit it in the YAML tab.',
+    /** AXIS 1 — ACTION: fetch one endpoint THROUGH the proxy (ADR-0022
+     *  "connectivity"). The answer is a verdict about the proxy, not a node
+     *  ranking, so its result string never shares a word with AXIS 2. */
     testUrlBtn: 'Probe',
+    /** In-flight label for `testUrlBtn`. */
     testUrlRunning: 'Probing…',
+    /** `testUrlBtn` outcome: the tunnel carried the request. `{ms}` is the
+     *  round trip through the proxy, spelled as such so it is never read as a
+     *  node latency. */
     connOk: 'Reachable through the proxy · {ms} ms round trip',
+    /** `testUrlBtn` outcome: the proxy did not carry the request. `{error}`. */
     connFail: 'Not reachable through the proxy: {error}',
+    /** Machine-route outcome: the machine's own egress reached the endpoint.
+     *  `{ms}` is the machine's round trip, never read as node latency. */
     connMachineOk: 'Reachable from this machine · {ms} ms round trip',
+    /** Machine-route outcome: the machine's own egress failed. `{error}`. */
     connMachineFail: 'Not reachable from this machine: {error}',
+    /** Suffix on a machine-route outcome when the request left through the OS
+     *  system proxy: which endpoint carried it. `{proxy}`. */
     connMachineViaProxy: 'via system proxy {proxy}',
+    /** Endpoint-check route: through the proxy core node (default). */
     testRouteTunnel: 'Via proxy core node',
+    /** Endpoint-check route: the machine's own egress — through the OS system
+     *  proxy when one is enabled, directly otherwise. Needs no running core. */
     testRouteMachine: 'Machine network',
+    /** Shown while the machine route is active: how it leaves this machine and
+     *  what its result compared with the tunnel answers. */
     testRouteMachineHint: 'The machine route leaves as your other apps do: OS proxy when one is set, direct otherwise. Compare it with the tunnel to see if the fault is the node or this machine.',
+    /** Disabled-reason tooltip and inline hint when the tunnel route is
+     *  selected but the proxy core is not running. */
     testNeedsCore: 'Proxy core is not running — start it in General, or switch to Machine network to probe.',
+    /** Shown while the machine route is active AND the OS system proxy is held by
+     *  proxy core: the route follows that proxy, so it shares the node path. */
     testCurrentNode: 'Current node',
     testInUse: 'In use',
     testCustomLabel: 'Custom endpoint',
     testCustomHint: 'A probe runs on the selected route (via the proxy core node or the machine\'s own network) and never writes the config; change the probe URL in General.',
+    /** `testUrlBtn` timeout outcome: the short inline verdict. The cause lives
+     *  in `testUrlTimeoutHint` / `testUrlTimeoutMachineHint` (InfoTip). */
     testUrlTimeout: 'Timed out',
+    /** Tunnel-route timeout cause, shown in an InfoTip beside the verdict. */
     testUrlTimeoutHint: 'The proxy could not reach this URL',
+    /** Machine-route timeout cause, shown in an InfoTip beside the verdict. */
     testUrlTimeoutMachineHint: 'This machine could not reach this URL',
+    /** Batch of `testUrlBtn` over every candidate endpoint. Node latency is
+     *  AXIS 2 and lives on the nodes tab only. */
     testUrlBatch: 'Probe every endpoint',
+    /** {done} of {n} endpoints probed so far. */
     testUrlBatchRunning: 'Probing {done}/{n}',
+    /** Opens the preset picker as its own dialog layer over the endpoint dialog. */
     testManagePresets: 'Manage sites',
     testManageTitle: 'Test sites',
+    /** Selection persists in this browser only; it never edits config. */
     testManageHint: 'Tick the sites shown under Endpoint probe; the selection is stored in this browser only and can be changed anytime.',
     testManageReset: 'Restore defaults',
+    /** Empty grid state when every preset is unticked. */
     testPresetsEmpty: 'No sites selected — click "Manage sites" to pick the presets to show.',
     coreHint: 'Listens on 127.0.0.1 only; the controller port is never sent through the proxy.',
     notRunning: 'Proxy core is not running',
@@ -3504,6 +4062,7 @@ export const enUS: TranslationDict = {
     forwardHint: 'Controls non-HTTP TCP and UDP arriving through the SOCKS5 ingress (including TUN capture). HTTP/HTTPS requests are always decided row by row in the rule table. UDP "forward to outbound proxy" needs a UDP-capable upstream (mihomo mixed port or socks5://).',
     ruleTable: 'Rules',
     ruleTableHint: 'Top-down, first match wins — the order IS the semantics. “Passthrough” tunnels the bytes without decrypting; the exit still follows the same row’s “Egress” column. Loopback is always direct + passthrough.',
+    /** Column labels of the rule table's head row (ADR-0018). */
     ruleColMatch: 'host pattern',
     ruleColIngress: 'ingress',
     ruleColEgress: 'egress',
@@ -3579,7 +4138,9 @@ export const enUS: TranslationDict = {
     caCardCopied: 'Copied',
     // Installed-root detection (read-only pass, on demand). The backend answers
     // with machine tokens only; every word below is rendered here.
+    /** Installed-root DETECTION (read-only, on demand — never monitoring). */
     caInvDetect: 'Detect installed certs',
+    /** Config-card entry into the inventory dialog + its title. */
     caInvOpen: 'Check installed certs',
     caInvDialogTitle: 'Installed CA certificates',
     caInvHint: 'Reads this machine\'s trust stores and lists every OCR root they hold. Detection only — nothing is changed or deleted.',
@@ -3625,6 +4186,7 @@ export const enUS: TranslationDict = {
     caTrustOpenWizard: 'Open the Setup Wizard',
     caHint: 'Download ca.pem and install it into the proxied clients\' trust stores.',
     hostNote: 'Binds 127.0.0.1 (local only)',
+    /** Wizard heading (trust the CA → configure clients → verify). */
     helpTitle: 'Setup Wizard',
     wizardPrev: 'Previous',
     wizardNext: 'Next',
@@ -3632,8 +4194,11 @@ export const enUS: TranslationDict = {
     step2Title: 'Trust the CA certificate',
     helpStep2: 'Click "Export CA Certificate"; proxied clients must trust it or all their HTTPS fails.',
     helpStep2Code: '# Node tools (most AI CLIs)\nNODE_EXTRA_CA_CERTS="{caPath}"\n\n# Python (requests / httpx)\nREQUESTS_CA_BUNDLE="{caPath}"\nSSL_CERT_FILE="{caPath}"',
+    /** Trust-route sub-tab labels (step 1): store install for shell clients
+     *  vs process-env injection for code clients. */
     trustTabShell: 'Shell clients',
     trustTabCode: 'Code clients',
+    /** One-line note under the code tab: what the env route does. */
     trustTabCodeHint: 'Process-level env injection — the system trust store is not touched.',
     sysInstallTitle: 'System-level install:',
     sysInstallWinCmd: 'certutil -user -addstore ROOT "{caPath}"',
@@ -3647,6 +4212,7 @@ export const enUS: TranslationDict = {
     sysRemoveMacHint: '(omit sudo and use ~/Library/Keychains/login.keychain-db for the login-keychain import)',
     sysRemoveLinuxCmd: 'sudo rm -f /usr/local/share/ca-certificates/ca.pem && sudo update-ca-certificates --fresh',
     sysRemoveNote: 'Removes every OCR root from the user store; MITM clients lose trust until the CA is imported again.',
+    /** Wizard step 2 client-routing sub-tabs: env vars (default) / OS proxy (optional). */
     clientTabEnv: 'Environment variables (default)',
     clientTabOs: 'System proxy (optional)',
     step3Title: 'Point clients at the proxy',
@@ -3660,6 +4226,7 @@ export const enUS: TranslationDict = {
     statusStopPending: 'Running · {host}:{port} · disabled — stops after a gateway restart, or press Apply now',
     statusDisabled: 'Disabled',
     statusError: 'Start failed: {error}',
+    /** The two listeners a start failure can name (ADR-0060 revision 2026-12-19). */
     listenerHttp: 'HTTP listener',
     listenerSocks5: 'SOCKS5 listener',
     failPortInUse: '{listener} {host}:{port} — the port is already in use',
@@ -3765,6 +4332,8 @@ export const enUS: TranslationDict = {
     onChip: 'recording',
     offChip: 'off',
     auto: 'Auto-refresh',
+    /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
+     *  the state vocabulary without its own "system proxy" prefix. */
     autoHint: 'Refresh every 4 seconds',
     refresh: 'Refresh',
     clear: 'Clear',
@@ -3801,6 +4370,7 @@ export const enUS: TranslationDict = {
     tabRes: 'Response',
     sortTimeHint: 'Toggle time ascending / descending',
     captureEmpty: '(nothing captured)',
+    /** Link label in the settings page's log section: opens the log page. */
     openLog: 'Open log',
     hexLoadFailed: 'Failed to load the body file (it may have been cleaned up)',
     copyUrl: 'Copy URL',
@@ -3821,6 +4391,8 @@ export const enUS: TranslationDict = {
     sysStateUnsupported: 'unsupported on this platform',
     sysStateUnreadable: 'System proxy unreadable',
     sysStaleHint: 'The OS proxy no longer points at OCR. "Clear proxy" wipes the current OS proxy settings outright.',
+    /** Config-tab warning when the ingress proxy is off but the OS proxy still
+     *  points at OCR (or a snapshot is pending): badge / hint / direct clear. */
     sysClearBarTitle: 'Clear needed',
     sysClearBarHint: 'The ingress proxy is off but the OS proxy still points at OCR; the machine may lose connectivity. Clearing the OS proxy restores direct access.',
     sysClearBarBtn: 'Clear now',
@@ -3830,8 +4402,11 @@ export const enUS: TranslationDict = {
     sysClearBtn: 'Clear proxy',
     sysOverrideLabel: 'Bypass:',
     sysUnsupportedNote: 'Global Proxy control supports Windows / macOS / GNOME; use the env snippet elsewhere.',
+    /** Dedicated Global Proxy page: one machine-wide slot, ONE OCR target
+     *  (the ingress proxy). */
     sysPageIntro: 'Global Proxy routes machine-wide traffic into the OCR ingress rule table. Choose System proxy or TUN mode; captured traffic follows the ingress rule table\'s egress decisions, and the outbound core\'s mixed port is never exposed as a proxy target. Clearing exits capture and wipes the OS proxy settings; the recorded pre-OCR settings stay on disk for reference.',
     sysForwardTitle: 'System proxy',
+    /** Global Proxy page: capture-mode chooser (system proxy / TUN). */
     gpModeTitle: 'Capture mode',
     gpModeSystemDesc: 'Captures browsers and applications that honour the operating system proxy settings. No driver or elevation is required.',
     gpModeTunTitle: 'TUN mode',
@@ -3841,6 +4416,7 @@ export const enUS: TranslationDict = {
     gpModeTunReasonPlatform: 'This platform does not support TUN capture.',
     gpModeTunReasonBinary: 'The proxy core binary was not found. Install it or set proxy.mihomo.binaryPath.',
     gpModeTunReasonPrivilege: 'This session cannot ask for the administrator or root authorization TUN capture requires. Restart the gateway elevated.',
+    /** Enabling TUN asks once for administrator authorization of the proxy core; the gateway stays unprivileged. */
     gpModeTunElevationNote: 'Enabling TUN asks once for administrator authorization: only the proxy core runs elevated (until the proxy core next restarts — turning TUN off never restarts it, so connections through it are not interrupted). Declining leaves everything as it was.',
     gpModeTunErrElevationDeclined: 'Administrator authorization was declined; TUN was not enabled.',
     gpModeTunErrElevationUnavailable: 'This session cannot show an authorization dialog. Restart the gateway elevated (Run as administrator / sudo ocr start), then enable TUN.',
@@ -3851,10 +4427,13 @@ export const enUS: TranslationDict = {
     gpModeTunStaleBadge: 'TUN not active',
     gpModeTunStaleHint: 'A TUN ownership marker exists, but capture is not active. Re-enable TUN mode, or clear to exit capture.',
     gpModeTunErrClear: 'Could not clear the system proxy settings for TUN.',
+    /** Another application's TUN is capturing the machine; the device name rides as detail. */
     gpModeTunErrConflict: 'Another application is already capturing this machine with TUN. Turn it off there first — OCR cannot take over a TUN device it does not own.',
+    /** Clearing a system proxy another application set (no capture of ours is active). */
     gpClearExternalTitle: 'Clear the system proxy?',
     gpClearExternalDesc: 'The system proxy was set by another application. It is cleared from the OS settings; that application is not changed and may set it again.',
     gpClearExternalDone: 'System proxy cleared',
+    /** On-demand diagnostic: the TUN adapters on this machine and which one is carrying Internet traffic. */
     gpTunAdaptersBtn: 'Detect TUN adapters',
     gpTunAdaptersTitle: 'TUN adapters on this machine',
     gpTunAdaptersColName: 'Adapter',
@@ -3865,18 +4444,27 @@ export const enUS: TranslationDict = {
     gpTunAdaptersNone: 'No TUN adapters exist on this machine.',
     gpTunAdaptersConflict: 'Another application is capturing this machine through TUN. Turn TUN off in that application first.',
     gpTunAdaptersIdle: 'No adapter is carrying Internet traffic, so nothing is capturing this machine; disconnected leftovers need no action.',
+    /** The routed adapter is OCR's own running capture, not another application's. */
     gpTunAdaptersOwn: 'OCR — own capture',
     gpTunAdaptersOwnHint: 'Internet traffic goes through the TUN capture OCR itself is running; no other application is capturing this machine.',
     gpTunAdaptersFailed: 'Could not list the TUN adapters.',
+    /** Uninstalling the Wintun adapters earlier clients left behind: the
+     *  button opens a dialog, nothing goes unless it is ticked there, one OS
+     *  administrator prompt, the result read back. */
     gpTunAdaptersRemoveBtn: 'Uninstall leftover adapters',
+    /** The dialog's action: how many ticked adapters will be uninstalled. */
     gpTunAdaptersRemoveBtnSelected: 'Uninstall {n} selected adapter(s)',
+    /** Accessible names of the dialog's header box and of a row's box. */
     gpTunAdaptersSelectAll: 'Select every removable adapter',
     gpTunAdaptersSelectOne: 'Select {name}',
+    /** Dialog title (it asks) and its instruction line. */
     gpTunAdaptersRemoveTitle: 'Uninstall leftover adapters?',
     gpTunAdaptersRemoveDesc: 'Tick the adapters to uninstall. Connected or in-use adapters are left alone.',
+    /** Appended when a disconnected adapter will be left alone (TAP-Windows). */
     gpTunAdaptersRemoveTapNote: 'TAP-Windows adapters are not uninstalled here: they usually belong to an installed VPN client, which may stop connecting without one.',
     gpTunAdaptersRemoveDone: 'Uninstalled {n} leftover adapter(s).',
     gpTunAdaptersRemovePartial: 'Uninstalled {n}; {rest} could not be uninstalled.',
+    /** Ticked adapters that were no candidates at the moment of the call. */
     gpTunAdaptersRemoveSkipped: 'Uninstalled {n}; {rest} changed state (connected or in use) and were left alone.',
     gpTunAdaptersRemoveNothing: 'Nothing ticked can be uninstalled any more (connected, in use or already gone); nothing was uninstalled.',
     gpTunAdaptersRemoveDeclined: 'The administrator prompt was cancelled; nothing was uninstalled.',
@@ -3900,6 +4488,7 @@ export const enUS: TranslationDict = {
     shellGuideHint: 'Point terminal clients at the ingress proxy via environment variables; the clear block removes them again.',
     shellGuideSetLabel: 'Set proxy (paste into the shell)',
     shellGuideClearLabel: 'Clear proxy (per-session; not written to any profile)',
+    /** Global Proxy page: read-only URL path probe dialog. */
     gpProbeOpen: 'Probe URL',
     gpProbeTitle: 'URL path probe',
     gpProbeSubtitle: 'See what OCR would do with a URL: capture mode, DNS, ingress rule and egress.',
@@ -3943,17 +4532,26 @@ export const enUS: TranslationDict = {
     gpProbeEgressBlockedNoEndpoint: 'Blocked — routed to the outbound proxy, but no outbound proxy is configured.',
     gpProbeEgressBlockedDirect: 'Blocked — direct dial is unavailable while TUN capture is active.',
     gpProbeEgressBlockedUpstream: 'Blocked — the outbound proxy cannot be reached while TUN capture is active.',
+    /** Global Proxy page: unified exit action (optional deep cleanup). */
     gpExitTitle: 'Exit Global Proxy?',
     gpExitDesc: 'Stops the active capture mode and clears the OS proxy settings OCR wrote. The pre-OCR snapshot stays on disk for reference and is never replayed.',
     gpExitDeepOption: 'Also reset all proxy settings on this machine',
     gpExitDone: 'Exited Global Proxy',
     gpExitFailed: 'Could not clear the OS proxy settings',
+    /** Global Proxy page: machine-wide leftover cleanup. */
     gpCleanupBtn: 'Reset proxy settings',
     gpCleanupTitle: 'Reset proxy settings?',
     gpCleanupDesc: 'Clears proxy environment variables and the system proxy settings on this machine, and exits Global Proxy capture if it is active. Administrator permission is requested only when a setting needs it. Restart running programs and browsers to apply the change.',
     gpCleanupDone: 'Reset {n} proxy setting(s)',
     gpCleanupNone: 'No proxy settings to reset',
-    gpCleanupPartial: 'Reset {cleared}; {rest} could not be reset (administrator rights may be required)',    gpCleanupDeclined: 'Reset {cleared}; {rest} left alone — the administrator consent was declined.',    gpCleanupUnavailable: 'Reset {cleared}; {rest} left alone — this session cannot show the administrator prompt.',
+    gpCleanupPartial: 'Reset {cleared}; {rest} could not be reset (administrator rights may be required)',
+    
+    /** Deep cleanup needed an administrator consent the operator declined. */
+    gpCleanupDeclined: 'Reset {cleared}; {rest} left alone — the administrator consent was declined.',
+    
+    /** Deep cleanup needed a consent this session cannot show. */
+    gpCleanupUnavailable: 'Reset {cleared}; {rest} left alone — this session cannot show the administrator prompt.',
+    /** Heading over the copyable manual commands that finish what was left behind. */
     gpCleanupManualHint: 'Run these in an administrator terminal (Windows: PowerShell as administrator; macOS/Linux: sudo) to finish the reset:',
     sysForwardOff: 'Enable the inbound ingress proxy first',
     sysForwardRestartPending: 'The inbound ingress proxy is enabled but not listening yet — press Apply now on the Inbound Proxy page, or restart the gateway',
@@ -3966,38 +4564,55 @@ export const enUS: TranslationDict = {
     saveBtn: 'Save Combos',
     savedNotice: 'Model combos saved and applied immediately',
     addCombo: 'Add Combo',
+    /** Header action that groups the physical catalog by display name and
+     *  lets the operator check which groups become combos. */
     autoCreate: 'Auto-create',
     autoTitle: 'Auto-create combos',
     autoHint: "Groups the current models by display name (no name uses the id tail; a name that only repeats the id counts as unnamed). Models that resolve to the same OCR catalog family are merged under the family's catalog name; everything else falls back to name/id. Checked groups become priority combos; an existing combo with the derived id is updated in place, reserved names get a suffix, and model-id shadows stay disabled.",
+    /** Auto-create default order (first = leader); existing combos keep theirs. */
     autoOrderHint: 'Member order is the priority/failover chain. New combos save it as displayed; an existing combo keeps its saved order. Reorder either in the combo editor.',
+    /** Points at the Providers page, where the Priority dialog lives. */
     autoProviderPriorityFromCards: 'Provider priority is edited on the Providers page: open the Priority button above the provider cards.',
     autoSelectAll: 'Select all',
     autoClear: 'Clear selection',
+    /** {count} = number of checked groups. */
     autoCreateBtn: 'Create {count} combo(s)',
     autoEmpty: 'No registered models to group yet.',
+    /** Filter box over auto-create groups (matches label, id or member id). */
     autoFilterPlaceholder: 'Filter by name, id or member',
     autoFilterClear: 'Clear filter',
+    /** Auto-create empty result after filtering. */
     autoNoMatch: 'No groups match this filter.',
+    /** Auto-create found an existing combo with the derived id. */
     autoUpdateExisting: 'Updates the existing combo — strategy, weights, effort maps and note are kept',
+    /** Auto-create row disabled because the derived id is empty. */
     autoConflictEmpty: 'The derived id is empty — give the model a usable name first',
+    /** Tooltip marking a member whose provider has no live credential. */
     autoOfflineMember: 'provider not connected',
+    /** Header action that opens the AI regrouping dialog. */
     smartCreate: 'Smart create',
     smartTitle: 'Smart create combos',
     smartHint: 'Let a decider model propose a complete grouping of the current models, review the groups, then create the checked combos.',
+    /** Button inside the name-based picker that opens the AI regroup view. */
     autoAiOpen: 'AI grouping',
     autoAiHint: 'Ask a decider model to group ALL current physical models in one pass. The filter is not applied; suggestions only — nothing is saved until you create the combos.',
     autoAiDecider: 'Decider model',
     autoAiRun: 'Start grouping',
+    /** Re-run label once an AI preview already exists. */
     autoAiRerun: 'Regroup',
     autoAiBusy: 'Grouping…',
+    /** Shown before the first AI run. */
     autoAiPrompt: 'Start AI grouping to preview the proposed groups.',
+    /** {count} = number of groups in the AI's proposed partition. */
     autoAiApplied: 'AI grouped the models into {count} group(s) — review before creating.',
     autoAiBadge: 'Grouped by AI',
     autoAiFailed: 'AI grouping failed',
     newCombo: 'New Combo',
     edit: 'Edit Combo',
+    /** Card action: apply the saved provider preference to one member chain. */
     reorderByPriority: 'Reorder by provider priority',
     reorderTitle: 'Reorder combo members',
+    /** {combo} slot receives the combo id. */
     reorderConfirm: 'Apply provider priority to "{combo}"? Member weights and effort maps are kept.',
     reorderUnchanged: 'Members already follow the provider priority.',
     reorderNoPriority: 'Set a provider priority in Auto-create first.',
@@ -4010,15 +4625,22 @@ export const enUS: TranslationDict = {
     selWeighted: "Weighted Round Robin",
     selRoundRobin: "Round Robin",
     members: 'Members (order = failover chain)',
+    /** Placeholder for the always-present blank add-row at the list bottom. */
     addRowPlaceholder: 'Type or pick a model to add…',
     memberCount: '{count} member(s)',
+    /** Add-row toggle that swaps the model picker for the wildcard input. */
     quickAdd: 'Quick Add',
     patternPlaceholder: 'Wildcard match, e.g. anthropic/* or *haiku*',
+    /** Commit-button label while the wildcard box has no usable hit yet. */
     patternAdd: 'Add',
+    /** Tooltip of the quick-add toggle: preview first, existing members skipped. */
     patternHint: 'Bulk-add members by wildcard. Hits are previewed before they are appended, and models already in the chain are skipped.',
+    /** Caption for the preview chips that are already in the chain. */
     patternSkipped: 'already in chain',
+    /** Wildcard hit, but nothing left to add. */
     patternAllPresent: 'Every match is already in the chain',
     patternAdded: 'Added {count} member(s)',
+    /** Live hit-list line before the operator confirms the bulk append. */
     patternPreview: 'Will add {count} · {skipped} already in the chain are skipped',
     patternConfirm: 'Add {count}',
     patternNoMatch: 'No connected model matches this pattern',
@@ -4042,17 +4664,22 @@ export const enUS: TranslationDict = {
     warnEmptyId: 'Combo id must not be empty',
     warnDupId: 'Duplicate combo id',
     warnNoMembers: 'A combo needs at least one member',
+    /** Every configured member failed the registration probe — the routing
+     *  path fail-fasts this combo; the card names the provider re-pull fix. */
     warnAllUnregistered: 'No member registered — this combo is unroutable (re-pull the member providers\' model lists?)',
     warnEmptyMember: 'A member row has no model selected',
     warnDupMember: 'Duplicate member model',
     showMoreMembers: '+{count} more',
     collapseMembers: 'Show less',
     testBtn: 'End-to-end test — one real minimal completion through the full pipeline (burns quota, appears in logs)',
+    /** {n} slot receives a fmtLatency duration label ("3.5s"), not raw ms. */
     testOk: 'Combo {combo}: served by {model} in {n}',
     testOkFailover: ' (after failover: {path})',
     testFailed: 'Combo {combo}: {error}',
     testInactive: 'Combo is inactive — save it again first; fix its id only if that fails',
   },
+  /** The registry-driven marketplace (ADR-0037): one card per GitHub repository
+   *  the operator's `plugins/registry.json` names. */
   pluginMarket: {
     title: 'Plugin Market',
     desc: 'Plugins published from the repositories named in the plugin registry. Install downloads the package the repository publishes and lands it exactly like an uploaded .zip.',
@@ -4060,16 +4687,25 @@ export const enUS: TranslationDict = {
     refreshHint: 'Re-reads the listed repositories now instead of waiting for the cache to expire. Discovers nothing new — scan the sources for that.',
     loadFail: 'Could not read the plugin market',
     backToInstalled: 'Installed plugins',
+    /** Entry point for a plugin AUTHOR: the guide that explains how to write a
+     *  plugin and get the repository listed (a GitHub URL — a packaged install
+     *  has no local `docs/`). */
     authorGuide: 'Write a plugin',
     authorGuideHint: 'How to write a plugin and get your repository listed in this market',
     authorGuideLead: 'New to plugins? The guide covers the manifest, packaging, and how to submit your repository.',
     empty: 'No plugins match',
     noMatch: 'No plugins match',
     count: '{n} plugins',
+    /** The same label for EXACTLY one. English and the Romance/Germanic locales
+     *  inflect, so `{n} plugins` renders as "1 plugins" — this key exists to say
+     *  "1 plugin" without a pluralization library. Rendered with NO arguments. */
     countOne: '1 plugin',
     searchPlaceholder: 'Filter by name / description / repository…',
     filterInstalled: 'Installed only',
+    /** Only the plugins a SOURCE scan found — the official registry's rows are
+     *  excluded. `{n}` is how many the current market has. */
     filterScanned: 'Third-party ({n})',
+    /** Tooltip: what "third-party" means, since the label is now a category. */
     filterScannedHint: 'Only plugins found by scanning your sources, not listed in the official registry',
     install: 'Install',
     update: 'Update to {version}',
@@ -4080,6 +4716,8 @@ export const enUS: TranslationDict = {
     incompatibleHint: 'This gateway implements a different plugin contract than {apiVersion} — the card says whether this package can run here.',
     unreadable: 'No manifest',
     noDescription: 'No description in plugin.json.',
+    /** Same plugin `id` claimed by more than one repository — the id is the
+     *  install identity, so neither card is installable until one is removed. */
     conflictBadge: 'ID conflict',
     conflictHint: '“{id}” is also declared by {repos} — one id must come from one repository. Remove one of them from the registry or the sources, then install.',
     noPackage: 'This repository publishes no installable package yet — the author must attach a .zip to a release.',
@@ -4087,12 +4725,18 @@ export const enUS: TranslationDict = {
     fromRelease: 'GitHub release',
     fromRepo: 'Committed zip',
     stars: '{n} GitHub stars',
+    /** Where the registry was read from — `{origin}` is one of the three
+     *  `registryOrigin` labels, `{file}` the absolute path. */
     registryFrom: 'Registry: {origin} — {file}',
     registryOrigin: {
       env: 'OCR_PLUGIN_REGISTRY',
       home: 'OCR home',
       repo: 'checkout',
     },
+    /** The OFFICIAL registry pull (ADR-0037 §12): the read-only URL, the switch
+     *  and the last attempt's verdict. A failed pull keeps the local file
+     *  serving, so the failure is reported beside this field and never as a
+     *  market problem. */
     registryUrlTitle: 'Official registry',
     registryUrlDesc:
       'The gateway keeps a snapshot of the official plugin list and refreshes it in the background. A successful pull overwrites the local registry.json (the OCR home tier); a failed pull keeps the file you already have and is reported here, never on the market itself.',
@@ -4101,6 +4745,7 @@ export const enUS: TranslationDict = {
     registrySyncOff: 'off',
     registrySyncOffHint: 'Never fetch the official list. The registry.json already on disk — hand-written or from an earlier sync — keeps serving.',
     registrySynced: 'Registry synced',
+    /** The collapsed panel's toggle (it is closed by default). */
     registryPanelExpand: 'Expand the official registry panel',
     registryPanelCollapse: 'Collapse the official registry panel',
     registrySyncedAt: 'synced {time}',
@@ -4108,12 +4753,14 @@ export const enUS: TranslationDict = {
     registrySaveFail: 'Could not change the registry sync setting',
     stale: 'some cards are cached — GitHub could not be reached',
     fetchedAt: 'read {time}',
+    /** The market's egress switch: read GitHub directly or through the outbound proxy. */
     egressDirect: 'direct',
     egressDirectHint: 'Not through the outbound proxy: the system’s own network settings decide the path. The default — the market is console traffic, not provider traffic, so the model-scoped proxy split is never consulted.',
     egressProxy: 'via proxy',
     egressProxyHint: 'Read GitHub through the outbound proxy configured under Egress. Refused — never a silent direct call — when no endpoint is configured.',
     egressSaved: 'Market now reads GitHub through the selected route',
     egressSaveFail: 'Could not save the market route',
+    /** How the registry entry is installed: the published zip, or a source build. */
     method: {
       release: 'release',
       code: 'source',
@@ -4122,10 +4769,12 @@ export const enUS: TranslationDict = {
       release: 'Installs the packaged zip this repository publishes — nothing is built here.',
       code: 'Builds from the repository source with git + bun on this machine, then installs the result.',
     },
+    /** `code` rows: where the build reads from, and whether it can run here. */
     buildFromSource: 'builds from source @ {branch}',
     buildToolsReady: 'git and bun are available, so a source build can run here',
     buildToolsMissing: 'A source build needs git and bun on this machine. Install them, or use a repository that publishes a release zip.',
     buildToolsMissingShort: 'git/bun missing',
+    /** `code` rows: the version picker (latest = the branch, older = a tag). */
     versionLatest: 'latest ({branch})',
     versionTag: 'tag',
     /* ── SOURCES: where plugins are discovered from (ADR-0037 §9/11) ──── */
@@ -4135,10 +4784,14 @@ export const enUS: TranslationDict = {
     fromSourceHint: 'Found by scanning the source “{source}”',
     fromSource: 'from {source}',
     officialHint: 'From the plugin registry committed with this checkout',
+    /** Why re-scanning costs an API call per repository, and that it REPLACES
+     *  the previous index. Used as the sync button's tooltip. */
     sourceSyncHint: 'Reads every configured source: one API call per candidate repository. Only the LOCAL index is rebuilt — nothing is written to GitHub.',
+    /** Sync button in-progress label and the result/failure toasts. */
     sourceSyncing: 'Scanning…',
     sourceSynced: 'Indexed {found} plugins from {scanned} repositories',
     sourceSyncFail: 'Could not scan the sources',
+    /** Visible but not a plugin — answers "I authorised a lot, why so few?". */
     sourceSyncNotPlugins: '{n} visible repositories are not plugins (no plugin.json)',
     sourceSyncSummary: '{found} plugins from {scanned} repositories',
     sourceSyncNotBuilt: 'No index yet — scan your sources',
@@ -4157,6 +4810,7 @@ export const enUS: TranslationDict = {
     sourceTokenClear: 'Clear the token (public repositories only)',
     sourceScanOk: 'Scanned {scanned} · found {found}',
     sourceScanNotPlugins: '{n} without a usable plugin.json',
+    /** Visible in the listing but not READABLE (`403`) — a permission answer. */
     sourceScanForbidden: '{n} listed but not readable \u2014 the token needs Contents: Read-only on them',
     sourceScanNever: 'Not scanned yet',
     sourceTitle: 'Plugin sources',
@@ -4188,9 +4842,12 @@ export const enUS: TranslationDict = {
     sourceHintOn: 'A source is configured — open to add, remove or scan',
     sourceHintOff: 'Add a repository or owner to discover its plugins',
     /* ── Drawer form state ──────────────────────────────────── */
+    /** Drawer form state. */
     sourceSaving: 'Saving…',
     problem: {
+      /** The copy-paste registry shape shown when none is found. */
       sample: 'The file is a list of GitHub repositories:',
+      /** A broken OFFICIAL registry beside cards a source scan still produced. */
       sourceOnly: 'The official registry is unavailable — the cards below come from your scanned sources.',
       'no-registry': {
         title: 'No plugin registry',
@@ -4204,6 +4861,7 @@ export const enUS: TranslationDict = {
         title: 'The plugin registry is empty',
         desc: 'The registry file declares no repositories. Add at least one owner/repo entry.',
       },
+      /** `egress: 'proxy'` with no usable endpoint — refused, never direct. */
       'egress-unavailable': {
         title: 'The market cannot reach the proxy',
         desc: 'The market is set to read through the outbound proxy, but no usable endpoint is configured.',
@@ -4228,11 +4886,13 @@ export const enUS: TranslationDict = {
     install: 'Install Plugin',
     installing: 'Installing…',
     installOk: 'Plugin {name} installed',
+    /** An upload stored on disk but refused at load (ADR-0036 parking). */
     installParked: 'Plugin {name} stored but not loaded — {reason}',
     uninstall: 'Uninstall',
     uninstallConfirm: 'Uninstall plugin {name}?',
     uninstallConfirmDetail:
       'Deletes the package, its unpacked copy, every artifact it wrote, its providers and their models. Credentials and vendor logins are kept; settings are kept unless you tick below.',
+    /** Uninstall also removes the provider defs the package registered. */
     uninstallPurgeConfig: 'Also delete this plugin\'s settings',
     uninstallOk: 'Plugin {name} uninstalled',
     uninstallFail: 'Uninstall failed',
@@ -4297,8 +4957,14 @@ export const enUS: TranslationDict = {
     configInvalid: 'Settings error',
     configWarnings: 'Saved with warnings',
     configEmpty: 'This plugin declares no settings.',
+    /** The core-injected outbound-egress switch (ADR-0018 Revision 5) on a
+     *  client-gateway: its host-egress sentence and the three state labels. */
     egressTitle: 'Egress for claimed hosts',
     egressDesc: 'Where these hosts leave the machine: “follow” lets the plugin decide per host, “proxy” forces the outbound proxy (refused when off, never direct), “direct” bypasses it.',
+    /** The same switch on a MODEL-SERVICE package, where the traffic is the
+     *  wire's own dials rather than claimed hosts (ADR-0022 amendment). A
+     *  separate pair because "every host this plugin claims" would be a false
+     *  sentence on a package that claims no host. */
     egressWireTitle: 'Egress for plugin traffic',
     egressWireDesc: 'Where this plugin’s own traffic goes (inference, pulls, sign-in, quota): follow the split, force the proxy (refused when off, never direct), or bypass it.',
     egressInherit: 'follow',
@@ -4338,6 +5004,7 @@ export const enUS: TranslationDict = {
     checkedAt: 'Checked {time}',
     toMarket: 'Plugin market',
   },
+  /** Job-level plugin activity log (day JSONL under plugins/activity/<id>/). */
   pluginActivity: {
     title: 'Plugin log',
     desc: 'Job-level plugin activity (kept {days} days on disk; shows the last 7 days by default). Not request capture.',
@@ -4457,6 +5124,7 @@ export const enUS: TranslationDict = {
     ocrEditNpm: 'Protocols',
     ocrEditAddVariant: 'Add variant',
     ocrEditDefaultEffort: 'Default thinking level (pinned when the client omits it)',
+    /** Save-time validation: default effort is outside the declared levels. */
     ocrDefaultEffortNotInLadder: 'Default thinking level {effort} is not among the selected thinking levels',
     ocrEditRemoveVariant: 'Remove variant',
     ocrEditNpmHint: 'Outbound protocols for this model (ordered multi-select; prefer-native dial picks one per attempt). Empty = follow catalog/provider.',
@@ -4509,6 +5177,7 @@ export const enUS: TranslationDict = {
     ocrNoHidden: 'No hidden models — click the 👁 after a model id to hide it from clients.',
     ocrNoLocked: 'No anchored models — click 🔓 on /models or here to anchor one.',
     ocrLocal: 'local',
+    /** Sort-control label (both tabs of the sources page). */
     sortLabel: 'Sort',
     sortDefault: 'Default order',
     sortPriority: 'Priority (merge order)',
@@ -4585,6 +5254,9 @@ export const enUS: TranslationDict = {
     costEscalationHint: 'Cost First only. Escalate on failure lifts a failing Lite answer to Plus after the failure — never above Plus, never preemptively. Never keeps everything on Lite.',
     judgeTitle: 'Routing judge',
     judgeEnable: 'Enable the routing judge (LLM tier call)',
+    /** `routing.auto.workProfile` selector — which criteria variant the judge
+     *  reads (ADR-0001 §4a). Criteria TEXT only: it never moves the default
+     *  tier, the adoption floor, the allowed tiers or the cost ceiling. */
     workProfileLabel: 'Criteria profile',
     workProfileAuto: 'Auto',
     workProfileCoding: 'Coding',
@@ -4618,6 +5290,7 @@ export const enUS: TranslationDict = {
     title: 'config.yaml Raw Configuration Editor',
     reload: 'Reload from Disk',
     save: 'Save & Apply YAML',
+    /** Optional: only zh-CN and en ship the comment-panel copy; other locales fall back to en. */
     commentsTitle: 'Field comments',
     commentsHint: 'Place the cursor on any config key to see its full documentation here (in the current UI language).',
     commentsTruncated: '(full text in the comment panel on the right)',
@@ -4625,6 +5298,7 @@ export const enUS: TranslationDict = {
     savedNotice: 'YAML validated and persisted with config.yaml.bak backup created!',
     filterPlaceholder: 'Filter key paths…',
   },
+  /** Local Models console: engine catalog, dependency probe, install/uninstall. */
   localModels: {
     moreEngines: 'More engines',
     description: 'Download and manage local inference engines that serve OpenAI-compatible model backends on this machine.',
@@ -4647,6 +5321,7 @@ export const enUS: TranslationDict = {
     targetAuto: 'Follow recommendation',
     install: 'Download & Install',
     reinstall: 'Reinstall',
+    /** Upgrade an installed build to the version the current release ships. */
     update: 'Update',
     updateAvailableHint: 'Installed {from}, the current release ships {to}',
     updateHint: 'Downloads the newer build and removes the version it replaces once nothing is running from it',
@@ -4656,7 +5331,10 @@ export const enUS: TranslationDict = {
     uninstallConfirmTitle: 'Uninstall this engine?',
     uninstallConfirmDesc: 'Deletes the engine install directory and its version record. Downloaded model files are untouched.',
     binariesLabel: 'Binaries',
+    /** A declared companion file (a vision encoder) that this
+     *  build no longer ships; `{part}` is the file name. */
     buildMissing: 'missing {part}',
+    /** Why the row says it: the feature degrades, and a reinstall restores it. */
     buildMissingHint: 'This build does not include {part}. Runs still start, but the feature it powers is silently off — reinstall the build to restore it.',
     installedAt: 'Installed',
     stageResolve: 'Resolving release…',
@@ -4682,11 +5360,16 @@ export const enUS: TranslationDict = {
     installFailed: 'Engine install failed',
     uninstalled: 'Engine uninstalled',
     resumableHint: 'Cancelling or losing the connection keeps the staged bytes; installing again resumes instead of restarting.',
+    /** Installation assets (ADR-0045 §7): the front-end runtime every launch
+     *  goes through, and the per-geometry shape engines. */
     assetTitle: 'Runtime components',
     assetHint: 'Parts of this engine’s installation: the front-end runtime every launch goes through, and the engines compiled for one model geometry. They live outside the model files and can be repaired or removed here.',
+    /** Shared row titles; the engine's declaration names the key. */
     assetVersionUnknown: 'version unknown',
     assetPinned: 'pinned path',
     assetPinnedHint: 'The engine setup pins this path, so the gateway neither reinstalls nor deletes it. Clear the pin to let the gateway manage it.',
+    /** Derived asset (auto-written by installing the engine, not a separate
+     *  download): shown as a status detail with no install/remove action. */
     assetDerivedHint: 'Generated automatically when the engine is installed; no separate install needed',
     assetNoArchive: 'The pinned table carries no archive for this platform and build target.',
     assetRemove: 'Remove',
@@ -4696,42 +5379,65 @@ export const enUS: TranslationDict = {
     assetRemoved: '{name} removed',
     assetInstallDone: '{name} installed',
     assetInstallFailed: '{name} install failed',
+    /** Modal shown when an engine's install preflight reports missing build tools. */
     toolchainGuideTitle: 'Missing build tools',
     toolchainGuideIntro: 'The official llm.asm runtime is built from source. Install the missing build tools on this machine first:',
     toolchainGuideCommand: 'Install command',
     toolchainGuideHint: 'After installing, return to this page and click Install again.',
     toolchainGuideClose: 'Got it',
     descLlamacpp: 'Official llama.cpp prebuilt binaries; llama-server speaks the OpenAI-compatible API. CPU / Vulkan / CUDA / ROCm / SYCL / Metal.',
+    /** HuggingFace marketplace (search → expand repo → download a GGUF). */
     marketTitle: 'Model Marketplace',
     marketSource: 'Model source (switch mirrors via the HF_ENDPOINT env var)',
+    /** The Hub search row's source-site icon: opens the repo on the hub host. */
     openOnHub: 'Open on HuggingFace',
+    /** Installed-row repo id: opens the model's version ladder in the market. */
     openInMarket: 'Open in Model Marketplace',
     marketSearchPlaceholder: 'Search HuggingFace models (GGUF)…',
     marketHint: 'GGUF model repos ranked by downloads; expand a repo to pick a quant and download — resumable, stored in the local models directory.',
+    /** Search tab: the button that opens the hot-keyword / history dialog. */
     marketHot: 'Hot keywords',
+    /** Recent queries kept client-side; `Empty` when none ran yet, `Clear` empties them. */
     marketHistory: 'Search history',
     marketHistoryEmpty: 'No searches yet.',
     marketHistoryClear: 'Clear',
     searchAction: 'Search',
+    /** Shown (with a spinner) while a market search is in flight. */
     searching: 'Searching…',
     marketEmpty: 'No matching models; try another keyword.',
+    /** The use-case pills hid every result ({cat} is the pill's label) — the
+     *  query itself matched, so the copy must not blame the keyword. */
     marketCatEmpty: 'No {cat} models in these results.',
+    /** The engine's own catalog tab, labelled with the engine's own name plus
+     *  the engine axis. "Official" was dropped: the table is the vendor's
+     *  declaration, not a gateway endorsement. */
     tabEngine: '{engine} engine',
     catalogHint: 'Built-in table shipped with the gateway (repository, pinned commit, sizes and SHA-256 per file). Downloading or running needs the matching engine or shape component.',
+    /** Shown (with a spinner) inside the catalog tab while its table loads. */
     catalogLoading: 'Loading the engine catalog…',
+    /** The named engine ships no model table in this build. */
     catalogUnavailable: '{engine} ships no model catalog in this build.',
     catalogSearchPlaceholder: 'Filter families, sizes and repositories…',
+    /** Shows the query back when the filter keeps no family and no size. */
     catalogNoMatch: 'No family or size matches “{query}”.',
+    /** Accessible label of the compatibility filter's chip group. */
     catalogKindLabel: 'Model compatibility',
     catalogKindAll: 'All',
+    /** GGUF: llama.cpp serves it directly; this engine reads or packs it. */
     catalogKindGeneral: 'General (GGUF)',
     catalogKindGeneralHint: 'GGUF files: llama.cpp serves them directly, and this engine reads them in place or packs them.',
+    /** Engine-native pack (.bin): only this engine runs it. */
     catalogKindDedicated: 'Dedicated (engine pack)',
     catalogKindDedicatedHint: 'Engine-native artefacts (.bin): only the engine that publishes this table runs them.',
+    /** Short row tag for a general family (the filter chip keeps the long label). */
     catalogKindGeneralTag: 'GGUF',
+    /** Short row tag for a dedicated family. */
     catalogKindDedicatedTag: 'Engine pack',
+    /** The kind filter kept nothing ({kind} is the chip's label). */
     catalogKindEmpty: 'This table has no {kind} models.',
+    /** Accessible name of the catalog's use-case pill group. */
     catalogCatLabel: 'Use case',
+    /** The use-case filter kept nothing ({cat} is the pill's label). */
     catalogCatEmpty: 'This table has no {cat} models.',
     catalogReinstall: 'Download again',
 
@@ -4741,27 +5447,54 @@ export const enUS: TranslationDict = {
     catalogLayoutReady: 'ships as a ready pack · {roles}',
     catalogLayoutShape: 'needs {component} · {roles}',
     catalogLayoutCheckpoint: 'exports the HF checkpoint · builds after download',
+    /** Catalog provenance line (ADR-0056): the committed seed, never revalidated yet. */
     catalogSwrSeed: 'seed table · not revalidated yet',
+    /** Revalidated snapshot, still fresh ({when} = local date-time). */
     catalogSwrFresh: 'revalidated {when}',
+    /** Revalidated snapshot past its TTL; a background pass is due ({when}).
+     *  The stale table keeps serving until a pass succeeds. */
     catalogSwrStale: 'snapshot from {when} · revalidation due',
+    /** A revalidation pass is in flight. */
     catalogSwrRefreshing: 'revalidating against the authors’ Hub…',
+    /** The newest pass failed; the previous table keeps serving ({message}). */
     catalogSwrError: 'revalidation failed, previous table kept: {message}',
+    /** Tooltip of the provenance line: what revalidation reads and pins. */
     catalogSwrHint: 'The gateway revalidates this table against the engine’s upstream sources in the background and pins every newly discovered row by commit and file digest; the previous table keeps serving when a pass fails.',
     catalogGateEngineOld: 'Needs engine {version} or newer',
     catalogGateNeedsNvidia: 'NVIDIA only — this machine has no NVIDIA driver',
     catalogGateRequirement: 'Needs {requirement}',
     catalogGateShapeEngine: 'The {component} shape engine is not installed',
     catalogGateFrontEnd: 'Missing {part}',
+    /** A gate naming a part whose CODE this build has no copy for: the generic
+     *  sentence ({part} is the part's literal name). The jump still comes from
+     *  the gate's `part.asset`, so a new engine needs no console edit. */
     catalogGatePart: 'Missing installation part: {part}',
+    /** A coded engine refusal (ADR-0045 §7): the copy the console shows instead
+     *  of the backend's English prose, because the fix is an installable part. */
     engineVerdictFrontEnd: '{part} is missing or incomplete — every launch goes through it.',
+    /** Same, for a shape family's compiled engine ({component} is its id). */
     engineVerdictShape: 'The {component} shape engine is not installed.',
+    /** Same, for a file llama.cpp merged its tensors in — not installable, so no part. */
     engineVerdictMergedTensors: 'This file uses llama.cpp’s merged tensors — their expert rows cannot be packed. Serve it with llama.cpp.',
+    /** A `.gguf` that is a LoRA adapter, not a checkpoint. */
     engineVerdictAdapter: "This is a LoRA adapter, not weights: llama.cpp applies it with --lora beside a model, and it cannot run on its own.",
+    /** A `.gguf` that is a control (steering) vector, not a checkpoint. */
     engineVerdictControlVector: "This is a control vector, not weights: llama.cpp applies it with --control-vector beside a model, and it cannot run on its own.",
+    /** A file no dedicated-pack family pins: the Strata engine serves its own
+     *  packs only and names PolyStrata / llama.cpp for generic GGUF. */
     engineVerdictDedicatedPack: 'The Strata engine serves only its dedicated packs (a ready-made pack or a shape-engine pack) — this file is not one. Generic GGUF models run on the PolyStrata engine or llama.cpp.',
+    /** Same, for a refusal whose code this build has no copy for ({part} is the
+     *  part's literal name). */
     engineVerdictPart: 'This model needs an installation part that is missing: {part}.',
+    /** Action beside a row whose prerequisite is missing: opens the engines
+     *  page, the ONE place runtime parts are installed. The row's own download
+     *  stays offered — the weights do not need the part, only the launch does. */
     catalogInstallDependency: 'Install in Engines',
+    /** Tooltip of that action: it opens the engines page ON the missing part,
+     *  and says the size can already be downloaded. */
     catalogInstallDependencyHint: 'Opens the engines page at this part’s install button — the size downloads now, but it cannot run until this is installed',
+    /** Badge / blocked-engine reason for an engine whose scan verdict says it
+     *  serves this model while no build of it is installed on this host. */
     engineNotInstalled: 'This engine supports this model, but its build is not installed on this host.',
     catalogGateEngineMissing: 'The {engine} engine is not installed',
     catalogDetails: 'Show details',
@@ -4769,12 +5502,14 @@ export const enUS: TranslationDict = {
     catalogSizeHint: 'Download size (all shards, plus the vision projector)',
     catalogVariantsOne: '1 size',
     catalogVariants: '{n} sizes',
+    /** Provenance labels inside one expanded model: curated vs Hub scan. */
     catalogSourceCurated: 'Engine catalog',
     catalogSourceCuratedHint: 'Sizes declared by the engine vendor, with quant semantics and dependency info',
     catalogSourceHub: 'Hub scan',
     catalogSourceHubHint: 'Supplemental sizes discovered on the Hub — file bytes only, no quant semantics',
     catalogRam: '{gb} GB RAM',
     catalogRamHint: 'System RAM the engine plans for this model (the engine’s own figure).',
+    /** Micro-badge tooltip for a size whose download carries a projector. */
     catalogVisionHint: 'This size’s download carries the picture reader (the vision projector).',
     catalogPleBadge: 'PLE table',
     catalogRoleHint: '{role}: {files}',
@@ -4801,17 +5536,27 @@ export const enUS: TranslationDict = {
     fitSplit: 'Needs VRAM+RAM offload',
     fitRam: 'Mostly RAM/CPU',
     tabRecommended: 'Recommended',
+    /** Recommended tab: the live Hub-trending source label. */
     marketTrending: 'Hub trending',
+    /** Recommended tab: when the snapshot was fetched (`{time}`). */
     marketTrendingUpdated: 'Updated {time}',
+    /** Recommended tab: the refresh failed and the cache is still shown. */
     marketTrendingStale: 'Trending refresh failed; showing the last snapshot',
     marketSearchStale: 'Search refresh failed; showing cached results',
+    /** Recommended tab: the Hub is unreachable, so the built-in picks show. */
     marketOfflineSeed: 'Hub unavailable; showing built-in picks',
+    /** Badge on a gated repo that needs an HF token. */
     marketGatedToken: 'Needs HF token',
+    /** Badge on a pinned curated pick. */
     marketPinned: 'Pinned',
+    /** Recommended tab: local filter field (name / repo / vendor / description). */
     marketFilterPlaceholder: 'Filter by name, repo, or description…',
+    /** Recommended tab: no row survives the local filter (`{query}`). */
     marketFilterEmpty: 'No recommended model matches “{query}”.',
     tabSearch: 'HuggingFace',
+    /** Title fallback for a GGUF file with no parseable quant tag. */
     quantOther: 'Other',
+    /** Badge on a collapsed split-weight entry (`{n}` = shard count). */
     shardBadge: '{n} shards',
     shardBadgeRange: '{min}–{max} shards',
     shardPartBadge: 'Shard {i}/{n}',
@@ -4825,32 +5570,59 @@ export const enUS: TranslationDict = {
     speedSmooth: 'Smooth',
     speedRunnable: 'OK',
     speedStruggling: 'Slow',
+    /** Rough decode-speed estimate, e.g. `est. ~{n} tok/s`. */
     estSpeed: 'est. ~{n} tok/s',
+    /** The card header's banded range, e.g. `est. {min}–{max} tok/s`. */
     estSpeedRange: 'est. {min}–{max} tok/s',
+    /** Tooltip on a Hub card's range: which quants and whose hardware. */
     estSpeedHint: '4–8 bit quants · estimated on this machine',
+    /** Tooltip on an engine catalog card's range: per-size, engine plan. */
     estSpeedHintCatalog: "per size · estimated from the engine's RAM plan",
+    /** Tooltip when an engine catalog declares neither a speed nor a RAM plan. */
     catalogNoSpeed: 'This engine publishes no speed estimate for this size',
+    /** Badge on the row `pickDefaultFile` recommends. */
     quantBest: 'Recommended',
+    /** Replaces the speed estimate on a row this machine cannot hold. */
     fitTooBig: "Doesn't fit",
+    /** Empty option of the inline drafter picker. */
     companionNone: 'No drafter',
+    /** Expands the drafter menu past the one closest head per kind; `{n}` is
+     *  how many extra rows the expansion adds. */
     drafterShowAll: 'Show all {n} drafters',
+    /** Appended to the market hint when the VRAM probe has a reading. */
     fitHintOn: 'Fit hints are on: every file shows how it fits your VRAM.',
     modelDownload: 'Download & install',
     modelDownloadDone: 'Model file downloaded',
+    /** Button on an active model download: stop the stream but keep the staged
+     *  bytes and the task entry so it can be resumed later. */
     modelDownloadPause: 'Pause',
+    /** Button on a paused model download: re-run the request plan; the gateway
+     *  resumes from `.part` over Range/If-Range. */
     modelDownloadResume: 'Resume',
+    /** Button on a transfer: discard the staged `.part` / parallel ledger and
+     *  fetch the asset again from byte zero. */
     modelDownloadRestart: 'Restart',
+    /** State label / badge for a paused model download. */
     modelDownloadPaused: 'Paused',
     companionsButton: "Extra files · {n}",
+    /** How many extra files are currently selected, e.g. `2 selected`. */
     companionsSelected: "{n} selected",
+    /** Dialog action: drop every extra file (weights-only download). */
     companionsClear: "Clear extras",
     companionsTitle: "Download with the weights",
     companionsHint: "Select the drafters, vision projectors, LoRA adapters and control vectors the repository ships beside the weights. One or more may be chosen; deselecting all downloads the weights alone.",
+    /** Standalone mode (opened from the footer extra-files button): the
+     *  dialog downloads the ticked files THEMSELVES, no weights. */
     companionsDownloadTitle: "Download extra files",
     companionsStandaloneHint: "Select the extra files (drafters, vision projectors, LoRA adapters, control vectors) to download on their own. They are stored in the models directory — a later weights download that carries the same picks reuses them — and this selection is remembered. Files already on disk and verified are never fetched again.",
+    /** Confirm action for a standalone companion download; `{n}` = files. */
     companionsDownload: "Download {n} files",
+    /** Row badge: this file is already on disk (verified) and will not be
+     *  fetched again. */
     companionsOnDisk: "Downloaded",
+    /** Standalone confirm when every ticked file is already on disk. */
     companionsAllDownloaded: "All downloaded",
+    /** Toast after a standalone download that transferred nothing. */
     companionsAlreadyLocal: "Files are already on disk — nothing to download",
     companionsDownloaded: "Extra files downloaded",
     companionsDownloadFailed: "Failed to download extra files",
@@ -4877,23 +5649,34 @@ export const enUS: TranslationDict = {
     modelDownloadFailed: 'Model download failed',
     modelRemove: 'Remove',
     modelRemoveConfirmTitle: 'Remove this model file?',
+    /** Confirm body for DOWNLOAD-installed rows: the delete is physical
+     *  (weights, shards, packs and sidecars) and cannot be undone. */
     modelRemoveBody: 'The model weights will be deleted from disk (including shards, packs and verification files). This cannot be undone and requires re-downloading.',
+    /** Confirm body for imported rows (repo `local-import`): only the
+     *  registry entry is dropped — the file on disk is never touched. */
     modelRemoveImportedBody: 'Only unregisters the model — the file on disk is not deleted.',
     modelRemoved: 'Model file removed',
+    /** Row action: rename the model (the name IS the gateway id `local/<name>`
+     *  and the row title — one token, ADR-0044 §7). */
     modelNameAction: 'Set a name (gateway id: local/<name>)',
+    /** Row action: copy the model file's absolute path to the clipboard. */
     modelPathCopy: 'Copy model path',
     modelNamePlaceholder: 'Name (empty = reset to the derived name), e.g. qwen3-32b',
     modelNameSave: 'Save',
     modelNameSaved: 'Model name saved',
     modelNameFailed: 'Failed to save the model name',
+    /** The rename landed but config spots still reference the OLD gateway id. */
     modelNameRefsWarning: 'Saved, but {n} config entries still reference the old id {from} — update them to {to}',
+    /** Status filter chips on the installed-models list (enable/disable). */
     statusAll: 'All',
     statusEnabled: 'Enabled',
     statusDisabled: 'Disabled',
+    /** Per-row enable/disable switch labels and actions. */
     modelEnable: 'Enable',
     modelDisable: 'Disable',
     modelEnableAction: 'Enable the model (restores local/<id> and the run picker)',
     modelDisableAction: 'Disable the model (leaves the catalog and the run picker; the file stays on disk)',
+    /** Pack button label (the model's engine still needs its build). */
     modelPackAction: 'Build the engine artifact this model still lacks, then run it',
     modelDisabledHint: 'Disabled — enable it to run it or address it from clients',
     modelDisabledToast: 'Model {name} disabled — it left the client catalog and the run picker',
@@ -4910,28 +5693,39 @@ export const enUS: TranslationDict = {
     columnCapabilities: "Capabilities",
     columnStorage: "Storage & source",
     columnActions: "Actions",
+    /** Drafters the installed-models row shows for one file. */
     installedDrafts: 'Drafts',
     installedDraftsNone: 'Not detected',
     installedDraftsEmpty: 'No usable draft',
     installedDraftsDone: 'Drafts rechecked',
     installedNone: 'No local models yet; download one from the marketplace or import GGUF files from this disk.',
+    /** Skeleton line while the registry read is still in flight — the page shell renders before it. */
     installedLoading: 'Reading the model registry…',
+    /** Filter box on the installed-models list. */
     installedSearchPlaceholder: 'Search models (filename / repo / quant)…',
     installedSearchEmpty: 'No matching models',
     diskUsage: 'Disk used',
+    /** The share of `diskUsage` an interrupted download staged ({size} interpolated);
+     *  the retention sweep reclaims it after a week. */
     partialBytes: '{size} of unfinished downloads — reclaimed automatically after a week',
+    /** Import on-disk .gguf files (register in place, never copied). */
     importAction: 'Import local model',
+    /** Import source switch: Path / LM Studio / Ollama. */
     importSourcePath: 'Path',
     importSourceHuggingFace: 'HuggingFace',
     importSourceLmStudio: 'LM Studio',
     importSourceOllama: 'Ollama',
+    /** Library probe status: {n} models at {path}. */
     importLibraryReady: '{n} model(s) at {path}',
+    /** Library probe: product not installed ({name}). */
     importLibraryMissing: 'No {name} library found on this machine',
+    /** Library folder exists but no importable GGUF. */
     importLibraryEmpty: 'Library found, but no GGUF models to import',
     importPlaceholder: 'Absolute path to a .gguf file or folder…',
     importDone: 'Imported {n} model file(s)',
     importDuplicate: 'Those files are already in the list',
     importNoneFound: 'No .gguf files found',
+    /** Settings page: background import from known model libraries (ADR-0043). */
     librarySyncTitle: 'Model library sync',
     librarySyncHint: 'When a library is on, the gateway scans it periodically and registers new GGUF files in place — nothing is copied. Files removed by the other tool stay listed and must be removed manually.',
     librarySyncToggle: 'Automatically import new models from this library',
@@ -4943,19 +5737,25 @@ export const enUS: TranslationDict = {
     librarySyncNever: 'Not synced yet',
     librarySyncAdded: '+{n} new',
     librarySyncErrors: '{n} error(s)',
+    /** Display name for rows whose repo is the `local-import` marker. */
     importedRepo: 'Imported',
+    /** Source label for registry-downloaded rows (ADR-0044 §7 meta line). */
     downloadedRepo: 'Downloaded',
+    /** Provenance filter labels (ADR-0043): where an installed row came from. */
     sourceAll: 'All sources',
     sourceDownload: 'Downloaded',
     sourceHuggingFace: 'HuggingFace cache',
     sourceLmStudio: 'LM Studio',
     sourceOllama: 'Ollama',
     sourcePath: 'Local path',
+    /** Family filter on the installed registry and every marketplace tab. */
     familyAll: 'All model families',
     familyOther: 'Other',
     familyEmpty: 'No models in {family}.',
+    /** Settings page (mirror / token / storage dir). */
     settingsTitle: 'Local Model Settings',
     settingsSubtitle: 'HuggingFace mirror, access token and model storage directory; changes apply immediately, no gateway restart.',
+    /** DFlash2 drafter fetch on an engine card (ADR-0045 §13). */
     drafterTitle: 'DFlash2 drafter',
     drafterHint: 'Uses the mirror saved in Local Model Settings. About 1.2 GB, packed into this engine\'s data directory. Starting a model never downloads it. The MTP draft layer is a different file and is not fetched here.',
     drafterReady: 'On this computer',
@@ -4985,15 +5785,23 @@ export const enUS: TranslationDict = {
     sourceSetting: 'Console',
     sourceEnv: 'Environment',
     sourceDefault: 'Default',
+    /** Mirror preset list (latency probe + one-click apply). */
     mirrorPresets: 'Mirrors (add your own; probe latency, download from the nearest)',
+    /** Open the add-mirror dialog (URL + required chip label). */
     mirrorAdd: 'Add mirror',
+    /** Dialog title for a new mirror row. */
     mirrorAddTitle: 'Add mirror',
+    /** Dialog field: the mirror's base URL. */
     mirrorUrlLabel: 'Mirror URL',
     mirrorUrlHint: 'Base URL of a Hub mirror, starting with http:// or https://',
+    /** Inline dialog error: the URL is not an http(s) base URL. */
     mirrorUrlInvalid: 'The URL must start with http:// or https://',
+    /** Inline dialog error: the URL is already a row. */
     mirrorDuplicate: 'This URL is already in the list',
+    /** Dialog field: the row's chip label, ≤10 characters. */
     mirrorNameLabel: 'Label',
     mirrorNameHint: 'At most 10 characters; shown as the row’s chip',
+    /** Drop an operator-added row; the effective mirror is unchanged. */
     mirrorRemove: 'Remove this preset from the list',
     pingAction: 'Test latency',
     pinging: 'Testing…',
@@ -5001,22 +5809,32 @@ export const enUS: TranslationDict = {
     useMirror: 'Use',
     mirrorInUse: 'In use',
     mirrorOfficial: 'Official',
+    /** Country badge on a regional endpoint preset — the country NAME only,
+     *  never "domestic/local": the row that wins is whichever is fastest here. */
     mirrorChina: 'China',
+    /** The egress-switch field label (local-settings form row). */
     egressLabel: 'Download route',
+    /** The market's egress switch: direct dial vs the outbound proxy. */
     egressDirect: 'Direct',
     egressProxy: 'Proxy',
     egressDirectHint: 'The model list and download do not use the gateway’s outbound proxy; the system’s own network settings decide the path',
     egressProxyHint: 'Route the model list and downloads through the outbound proxy (proxy.enabled); the mirror above still picks which host is asked, so both can be combined',
     egressSaved: 'Market egress saved',
     egressStaleList: 'This list was read over “{egress}” — press Refresh to re-read over the new route',
+    /** Toast after the market mirror picker saves a new endpoint. */
     mirrorSaved: 'Model mirror switched',
     mirrorSaveFail: 'Could not switch the mirror',
+    /** Stale-list notice shown when the rows on screen predate a mirror switch. */
     mirrorStaleList: 'This list was read from “{mirror}” — press Refresh to re-read from the new mirror',
     egressSaveFail: 'Could not save the egress',
     egressNoEndpoint: 'The outbound proxy is selected but no usable endpoint is configured — configure proxy.enabled or switch back to direct',
+    /** Short row label for a failed repo tree load (full error rides an InfoTip). */
     loadFailed: 'Load failed',
+    /** HuggingFace rate limit notice with a live countdown until retry is allowed. */
     rateLimited: 'HuggingFace rate limited requests — retry in {seconds} s',
+    /** Retry action beside a load-failure message. */
     retry: 'Retry',
+    /** Folder picker (server-side browse). */
     browse: 'Browse…',
     pickerTitleDir: 'Choose a folder',
     pickerTitleFile: 'Choose a file',
@@ -5024,28 +5842,41 @@ export const enUS: TranslationDict = {
     pickerHome: 'Home',
     pickerDrives: 'This PC',
     pickerFavorites: 'Favorites',
+    /** Sidebar section for the flexible quick-jump directory list. */
     pickerPlaces: 'Places',
     pickerRecents: 'Recents',
     pickerEmpty: 'This folder is empty',
     pickerLoading: 'Loading…',
     pickerChooseDir: 'Choose this folder',
     pickerChooseFile: 'Choose file',
+    /** Editable path-bar placeholder (paste a path + Enter jumps there). */
     pickerPathHint: 'Type or paste a path and press Enter to jump there',
+    /** Places row for OCR's GGUF storage directory. */
     pickerModelsDir: 'Models',
+    /** Role-aware picker: filter toggle, empty-role message, role badges. */
     pickerFilteredRole: 'Show {role} files only',
     pickerNoRoleMatch: 'No {role} files in this folder',
     pickerRoleModel: 'Weights',
     pickerRoleShard: 'Shard',
+    /** Run console — model pick, layered plan, launch options. */
     runAction: 'Run',
     runManage: 'Manage models',
     runSelectModel: 'Pick a model to run…',
     runEngine: 'Inference engine',
+    /** Caption over the engine pick's FIRST axis (the engine rows). */
     runEngineLabel: 'Engine',
+    /** Caption over the engine pick's SECOND axis: the builds (targets) the
+     *  picked engine offers for this model. */
     runBuildTarget: 'Build target',
+    /** Group legend: the ctx ladder + resource mode + layer split, i.e. the
+     *  three inputs the plan column's GPU/RAM bars are computed from. */
     runGroupResources: 'Context & resources',
+    /** Group legend: spec decoding, vision, thinking, acceleration. */
     runGroupOptions: 'Inference options',
     runNoEngine: 'No installed engine can serve this model.',
     runGoEngines: 'Install one →',
+    /** Collapsed blocked-engine toggle: the count of installed engines that
+     *  cannot serve the selected model. */
     runBlockedCount: '{count} engine(s) cannot run this model',
     runPlanTitle: 'Automatic layer plan',
     runPlanLoading: 'Computing the placement…',
@@ -5066,38 +5897,62 @@ export const enUS: TranslationDict = {
     runGpuDetailFull: 'All {layers} layers · KV cache ({ctx} context)',
     runGpuDetailSplit: '{gpuLayers} / {layers} layers on the GPU · KV cache ({ctx})',
     runRamLabel: 'RAM',
+    /** `{layers}` offloaded + `{reserve}` kept for the OS (resource switch). */
     runRamDetailSplit: '{layers} layers carried by RAM · {reserve} kept for the system',
+    /** `{reserve}` kept for the OS (resource switch). */
     runRamDetailCpu: 'All weights and the KV cache · {reserve} kept for the system',
     runRamDetailIdle: 'Weights all on the GPU — RAM barely participates',
+    /** The machine card ("this computer") on the run console. */
     runMachine: 'This computer',
     runMachineNoGpu: 'No discrete GPU',
+    /** `{free}` available of `{total}` (VRAM / RAM availability rows). */
     runMachineFree: '{free} free of {total}',
+    /** What this launch would spend: `{vram}` VRAM + `{ram}` RAM. */
     runMachineUse: 'This launch would use about {vram} VRAM and {ram} RAM',
+    /** CPU-only spend line: `{ram}` RAM. */
     runMachineUseCpu: 'This launch would use about {ram} RAM (CPU inference)',
+    /** Shown by the start button when free VRAM or RAM is below the estimate.
+     *  The plan is not recomputed. */
     runMachineTight: 'Free memory is below this estimate. The layer plan stays as computed — stop another run if the card is already in use.',
+    /** The drafter's own cost, already counted in the totals above. */
     runDraftFootprint: 'Drafter {name}: +{vram} VRAM, counted in the total above',
     runDraftFootprintRam: 'Drafter {name}: {bytes}, counted in the total above',
+    /** The model file's directory readout under the machine card. */
     runModelFiles: 'Model files',
     runStorageSsd: 'SSD',
     runStorageHdd: 'HDD',
     runStorageNetwork: 'Network',
     runStorageHddWarn: 'Model files are on a mechanical HDD ({target}): cold loads take minutes and cache misses or direct I/O will drop speed sharply. Moving the model to an NVMe SSD is strongly recommended.',
     runStorageNetworkWarn: 'Model files are on a network share ({target}): remote loading and cache misses will severely slow startup and inference. Moving the model to a local SSD is strongly recommended.',
+    /** Speculative-draft switch (engines whose `accepts.spec` is true). */
     runSpec: 'Speculative draft',
     runSpecAuto: 'Automatic (recommended)',
     runSpecOff: 'Off',
+    /** Re-pair this model with the drafters currently on disk. */
     runSpecDetect: 'Detect',
+    /** Button label once a pairing already exists (rescan, not first detect). */
     runSpecRescan: 'Rescan',
+    /** Tooltip on the drafter block's collapse toggle. */
     runSpecToggle: 'Collapse or expand the drafter settings',
+    /** Title of the ADVANCED drawer's drafter group: the knobs of the picked
+     *  type (the run page owns the type itself). */
     runSpecTuning: 'Drafter tuning',
+    /** Title of the ADVANCED drawer's launch group: knobs the launch itself
+     *  reads (reasoning parsing, flash attention, CPU threads). */
     runLaunchParams: 'Launch parameters',
+    /** llama.cpp's `--jinja --reasoning-format auto` toggle. */
     runThinking: 'Thinking mode',
     runThinkingHint: 'Think first, then answer — sharper but slower (only on models that support it)',
+    /** llama.cpp's `--flash-attn` (`on` / `off`). */
     runFlashAttn: 'Flash attention',
+    /** llama.cpp's `--threads`; 0 leaves the engine default. */
     runThreads: 'CPU threads (0 = engine default)',
+    /** Collapsed summary: the pick reads a GGUF that is not chosen yet. */
     runSpecNoFile: 'No draft file chosen yet',
+    /** Badge when Auto has resolved a concrete drafter: `{name}`. */
     runSpecAutoUsing: 'Using {name}',
     runSpecHint: 'Keep Automatic unless you need a specific drafter. Off uses none.',
+    /** llama.cpp's draft list (`--spec-type`), not another engine's modes. */
     runSpecLlamaHint: 'Keep Automatic. It pairs a draft GGUF when one matches — installed, sitting next to the weights, or in the models drafts folder. MTP reads the MTP heads inside the main model (no file); EAGLE-3, DFlash and a plain draft model read the file below; n-gram needs none. Off uses none.',
     runSpecDraftSimple: 'Small draft model',
     runSpecNgramSimple: 'n-gram (simple)',
@@ -5105,16 +5960,22 @@ export const enUS: TranslationDict = {
     runSpecNgramMapK: 'n-gram (map-k)',
     runSpecNgramMapK4v: 'n-gram (map-k4v)',
     runSpecNgramMod: 'n-gram (mod)',
+    /** Additional `--spec-type` values stored beside the primary pick. */
+/** Path of the GGUF a llama.cpp `draft-*` type reads. */
     runDraftModel: 'Draft file',
     runDraftModelHint: 'The GGUF a draft-* type reads. Any installed or browsed GGUF works; its vocabulary must match the main model.',
+    /** One-line paired-file status: `{name}` is the draft GGUF basename. */
     runDraftPaired: 'Paired: {name}',
+    /** Reveal the hand-edit path field under the paired status. */
     runDraftEditPath: 'Edit path',
     runDraftSourceBuiltin: "Built into the model",
     runDraftSourceEngine: "Engine mode",
     runDraftSourceFile: "External drafter",
     runDraftAutoNone: "Automatic · no usable drafter",
     runDraftUnavailable: "Unavailable",
+    /** Hover of the UNAVAILABLE chip: the drafter's file is not on disk. */
     runDraftUnavailableMissing: "The drafter file is not on disk — it is paired with this model, but this machine does not have the file.",
+    /** Hover of the UNAVAILABLE chip: the drafter's vocabulary would be refused. */
     runDraftUnavailableVocab: "The drafter vocabulary does not match the target model, so the load would be refused.",
     runCompanionCustom: "Custom",
     runDraftNgl: 'Draft GPU layers',
@@ -5137,9 +5998,11 @@ export const enUS: TranslationDict = {
     runNgramSizeMHint: '--spec-ngram-*-size-m. Tokens proposed per hit. Empty = engine default.',
     runNgramMinHits: 'n-gram minimum hits',
     runNgramMinHitsHint: '--spec-ngram-*-min-hits. How many matching contexts are needed before proposing. Empty = engine default.',
+    /** Vision-sidecar switch (engines whose `accepts.vision` is true). */
     runVision: 'Image recognition',
     runVisionLabel: 'Enable the vision sidecar',
     runVisionHint: 'Reads images when a projector (mmproj) is on disk; off runs text-only.',
+    /** Resource-mode switch (gateway-owned placement only). */
     runResources: 'Computer resources',
     runResourcesBalanced: 'Leave room for my work',
     runResourcesPerf: 'Full performance',
@@ -5152,6 +6015,7 @@ export const enUS: TranslationDict = {
     runCtxTitle: 'Context length · {n} now',
     runCtxAuto: 'Automatic',
     runCtxHint: 'Longer context reads longer documents but costs more VRAM. Automatic picks the largest lossless value.',
+    /** Tooltip on a ctx chip that exists only because Tune picked it. */
     runCtxMeasured: 'Picked by auto-tune',
     runNglTitle: 'GPU layers · {n} now',
     runNglTotal: 'of {n} layers',
@@ -5164,27 +6028,41 @@ export const enUS: TranslationDict = {
     runKvQ8Hint: 'Halves cache memory with barely any quality loss',
     runAutoRestart: 'Restart on crash',
     runEstSpeed: 'Estimated speed',
+    /** Under the estimate: draft acceleration is not in this number. */
     runEstSpeedNote: 'Base only — draft speed needs Measure',
+    /** ...replaced when the launch cannot draft at all (off, no drafter
+     *  paired, engine without draft control), so nothing is left to measure. */
     runEstSpeedNoDraft: 'No draft acceleration in play — the estimate is base speed',
+    /** ...replaced when the engine's experts do not fit in RAM: they stream
+     *  off the drive and the number is a different product. */
     runEstSpeedDiskNote: 'Experts need {need} GiB in RAM, only {free} GiB can stay free — they stream off the drive, so prompts take many times longer',
+    /** The speed card's heading/note once a real reading exists for this model. */
     runMeasuredSpeed: 'Measured speed',
     runMeasuredSpeedNote: 'Measured locally · ctx {ctx} · temperature 0 (greedy)',
+    /** One fixed-prompt speed reading of the running model. */
     runBenchmark: 'Measure speed',
     runBenchmarkDone: 'Measured {n} tok/s ({tokens} tokens)',
+    /** "Tune this model": measured candidate launches, fastest kept. */
     runTune: 'Auto-tune and measure',
     runTuneHint: 'Tries a few context and resource-mode pairs, measures each, and saves the fastest on this model. Every candidate reloads the model — seconds to minutes each.',
+    /** The one-line cost note under the button (before it runs). */
     runTuneShort: 'Reloads the model once per candidate and measures each; the fastest is saved (cancellable)',
+    /** Opt-in extra axis: also measure with the draft layer disabled. */
     runTuneAxisDrafting: 'Also compare with the draft layer off',
     runTuneAxisDraftingHint: 'Adds one launch at the same context and resource mode with the drafter disabled — the only way to price what it is costing you',
+    /** Shown next to the winning reading after a tune. */
     runTuneSaved: 'Saved; the model restarted on these settings',
     runTuneProgress: 'Candidate {i} of {n}: loading and measuring…',
     runTuneDone: 'Tuned: fastest {n} tok/s at ctx {ctx}; saved and restarted',
     runTuneNotSaved: 'Measured: fastest {n} tok/s at ctx {ctx}. The form is updated and remembered for the next Start; this engine does not store them in its launch profile.',
     runTuneMeasuredNote: 'measured only — launch remembered, no engine profile',
     runTuneCancelled: 'Tune cancelled',
+    /** The winner's mean and spread, e.g. "42.1 tok/s ± 1.3". */
     runTuneReading: '{n} tok/s ± {spread}',
+    /** Caption over the measured-candidate list. */
     runTuneCandidates: 'Candidates measured — the winner is checked',
     runTuneSkipped: 'could not launch on this machine',
+    /** Explains a winner that was NOT the fastest reading (inside the noise band). */
     runTuneNearest: 'Kept {ctx} at {n} tok/s; the {fastCtx} reading reached {fast} tok/s, which is inside the measurement spread — not a real win',
     runFirstLoad: 'First load',
     runFirstLoadValue: '~{n} min',
@@ -5195,49 +6073,78 @@ export const enUS: TranslationDict = {
     runStop: 'Stop',
     runStopFailed: 'Stop failed',
     runFailed: 'Launch failed',
+    /** Confirmation dialog for the host-RAM launch gate (ADR-0055): the
+     *  shortfall sentence rides as the description, this is its title and the
+     *  explicit-override button. */
     runHostRamTitle: "This launch may exhaust system memory",
     runHostRamForce: "Start anyway",
     runCopy: 'Copy',
     runCopied: 'Copied to the clipboard',
     runCopyFailed: 'Copy failed',
+    /** Ready-state block: the gateway-facing model id a client calls. */
     runGatewayTitle: 'Use it through the gateway',
+    /** How to point a client at the gateway ({base} = the gateway /v1 URL). */
     runGatewayHint: 'Point the client\'s base URL at {base} and send the model ID above — routing, capture and protocol conversion all apply. A ready run is callable immediately; no gateway restart needed.',
+    /** Label of the demoted raw engine endpoint row. */
     runGatewayDirect: 'Direct engine endpoint (bypasses the gateway — debug only)',
+    /** Caption of the copyable cURL quick-call sample. */
     runGatewayCurl: 'cURL quick call (replace <API_KEY> with a gateway API key)',
+    /** Blocked-engine action: the engine builds its missing input, then runs. */
     runBuild: 'Build & run',
+    /** A build job is running. */
     runBuilding: 'Building pack…',
     runBuildStarted: 'Build started — the launch fires automatically when it finishes',
+    /** Toast: the build finished and the launch is firing. */
     runBuildDone: 'Build finished — launching',
+    /** Status badge of a finished build. */
     runBuildDoneShort: 'Built',
     runBuildFailed: 'Build failed',
+    /** The build-log drawer toggle. */
     runBuildLogs: 'Build logs',
+    /** Models-page pack action: the engine builds its missing launch input
+     *  (the pack) WITHOUT launching — Run appears once it finishes (ADR-0045 §9). */
     packAction: 'Build pack',
     runNotRunnableHint: 'No engine can run this file yet — build a pack or install a supported engine',
+    /** Toast: the pack build job started from the models page. */
     packStarted: 'Pack build started',
+    /** Toast: the pack finished; the model row now offers Run. */
     packDone: 'Pack built — the model can run now',
+    /** Search tab: the dropdown's "no engine filter" option. */
     compatEngineAll: 'All engines',
+    /** Search tab: empty state when the selected engine removed every row. */
     compatEngineEmpty: 'No results are compatible with {engine}',
     runLogs: 'Run logs',
     runLogsEmpty: 'No logs yet',
+    /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: 'Enlarge logs',
+    /** Clear one run's transcript (memory ring + on-disk snapshot). */
     runLogsClear: 'Clear logs',
     runLogsClearConfirmTitle: 'Clear this log?',
     runLogsClearConfirmDesc: "Deletes this run's captured engine output from memory and its snapshot on disk. The run record and counters stay, and a live run keeps capturing new output.",
     runLogsCleared: 'Logs cleared',
     runLogsClearFailed: 'Failed to clear logs:',
+    /** Live runs (ready or starting) listed above the picker. */
     runLiveModels: 'Running models',
+    /** Title on a live-run name: select that model in the picker below. */
     runPickLive: 'Select this model below',
+    /** Tooltip of the MoE badge when the family matches an engine's targets. */
     moeHint: "Mixture-of-Experts checkpoint: only part of the experts fire per token, so memory follows the active set rather than the headline parameter count.",
+    /** Chip on an installed model whose serving engine pairs a projector with it
+     *  (ADR-0045 capability tag). */
     capVision: "Vision",
+    /** Tooltip of the capability chip; `{engines}` names who declared it. */
     capVisionHint: "The engine serving this model pairs a vision projector with it ({engines}), so image inputs are accepted.",
     runEngineNeedsProfile: "The engine is installed, but this model has no launch profile yet — add one to run it here.",
     runEngineForeignFamily: "The engine only serves its curated MoE families; this file’s architecture is not one of them.",
     runAddProfile: "Add profile",
     runPlanDeclared: "The engine runtime owns placement, so these are declared parameters — there is no layer plan to preview.",
+    /** The full command a launch will spawn (both placement modes). */
     runCommandTitle: 'Command',
     runCommandHint: 'The exact process this launch will spawn — the port is the next free one, and the launch re-allocates it.',
     runCommandCwd: 'Working directory',
+    /** A file the launch writes and hands to the process (a run config). */
     runCommandWrites: 'Written at launch',
+    /** Maximize / restore the command dialog (a long argv needs the width). */
     runCommandExpand: 'Maximize',
     runCommandCollapse: 'Restore',
     runDeclaredMtp: "MTP draft head",
@@ -5251,23 +6158,38 @@ export const enUS: TranslationDict = {
     runMmprojHint: "Saved on this model for this engine, not on the engine install. Empty uses an mmproj beside the model file or under the data models directory; several files, the closest name.",
     runMmprojAutoNone: 'No projector found for this model',
     runMmprojReadOnlyHint: 'This engine pairs the projector itself when it scans the model folder; this row only shows what it will pair.',
+    /** Projector picker: the engine resolves the file itself. */
     runMmprojAuto: 'Auto',
+    /** The file Auto resolves, shown under the select rather than in its label. */
     runMmprojAutoUsing: 'Auto will use: {name}',
+    /** Where a projector candidate came from, in the operator's terms. */
     runMmprojSourceModel: 'Downloaded with the model',
     runMmprojSourceCatalog: 'Catalog pin',
     runMmprojSourceScan: 'Found on disk',
+    /** A stored override the current scan does not list. */
     runMmprojSourceOverride: 'Entered path',
+    /** Hover of a projector row's UNAVAILABLE chip: the file is not on disk. */
     runMmprojUnavailableMissing: 'This projector is paired with the model, but the file is not on this machine — it may not have been downloaded with the model, or it was moved.',
+    /** Refusal when the browsed projector path is not an mmproj-named GGUF. */
     runMmprojPickInvalid: 'A projector must be a GGUF named after mmproj (e.g. mmproj-F16.gguf) — weight checkpoints and checksum files cannot serve as one.',
     engineSwitchesTitle: 'Engines',
     engineSwitchesHint: 'A disabled engine stays installed and registered but refuses to install, build or launch, and its models fall back to the engines that remain enabled. Applies immediately — no restart.',
+    /** The engine card's ordering note (ADR-0045 amendment 2026-12-13): the
+     *  list order is the run console's engine priority. */
     engineOrderHint: 'The list order is the engine priority: engines higher up are picked first when the gateway chooses one automatically, and the run console lists them first. Applies immediately — no restart.',
+    /** Aria/tooltip of an engine row's move-up arrow. */
     engineMoveUp: 'Move up',
+    /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
     engineSetupTitle: "Engine setup",
+    /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: "Auto-discovered",
+    /** Tooltip of a setup field's directory-picker button. */
     engineSetupBrowse: "Browse for a directory",
+    /** Toast: engine setup saved. */
     engineSetupSaved: "Engine setup saved",
+    /** Label of the engine setup form's save button. */
     engineSetupSave: "Save settings",
+    /** Intro line of an engine's setup (declared by the engine). */
     engineProfileSave: "Save parameters",
     engineProfileClear: "Clear parameters",
     engineProfileSaved: "{engine} launch profile saved",
@@ -5278,21 +6200,32 @@ export const enUS: TranslationDict = {
     engineFieldUnset: "Default",
     engineFieldOn: "On",
     engineFieldOff: "Off",
+    /** A `customizable` select's extra entry: swaps the dropdown for a typed
+     *  path input. */
     engineFieldCustom: "Custom path…",
+    /** Leaves the typed input and returns to the preset dropdown. */
     engineFieldPresets: "Back to presets",
+    /** Localized text for a run's `lastErrorCode` — the raw backend sentence in
+     *  `lastError` is never shown to the operator as-is. */
     runErrEngineDied: "The engine exited before it finished loading the model.",
     runErrLoadTimeout: "The engine did not become ready in time ({min} min) and was stopped.",
     runErrEngineExited: "The engine exited (code {exit}).",
     runErrCrashedRestarting: "The engine crashed (exit {exit}); restarting ({n}/{max}).",
     runErrSpawnFailed: "The engine process could not be started: {detail}",
     runErrGatewayRestarted: "The gateway restarted while this engine was running.",
+    /** The free-RAM guard stopped the engine (ADR-0055) — the machine, not the
+     *  operator, closed the run. */
     runErrMemoryGuard: "The engine was stopped because free system RAM stayed below the safety floor while it was loading.",
+    /** Localized `LocalRunStatus` labels — a status is never shown as its wire
+     *  token (`ready` -> Ready). */
     runStatusStarting: "Starting",
     runStatusReady: "Ready",
     runStatusStopping: "Stopping",
     runStatusStopped: "Stopped",
     runStatusFailed: "Failed",
+    /** Localized engine build-job error ({step} / {exit} interpolated). */
     buildErrStepExited: "Build step {step} failed (exit code {exit}).",
+    /** Smart Select / launch recommendation controls on LocalRunPage. */
     smartDetails: "Smart recommendation details",
     smartModeBalanced: "Balanced",
     smartModePerformance: "Performance",
@@ -5313,63 +6246,104 @@ export const enUS: TranslationDict = {
     smartUnavailable: "Unavailable",
     smartApply: "Apply",
   },
+  /** Local run monitor board (ADR-0046): live runs with gateway-side counters. */
   localMonitor: {
     title: 'Local run monitor',
+    /** Summary strip: runs that can answer right now. */
     liveRuns: 'Live',
+    /** Summary strip: every run the registry still remembers. */
     totalRuns: 'Total runs',
+    /** Gauge: requests currently being served. */
     inFlight: 'In flight',
     inFlightHint: 'Requests this run is serving right now.',
     requests: 'Requests',
     errors: 'Errors',
     inputTokens: 'Input tok',
     outputTokens: 'Output tok',
+    /** Decode speed (tok/s) over the first-delta → stream-end window. */
     decode: 'Decode',
+    /** Time to first token. */
     ttft: 'TTFT',
+    /** Tooltip on a rolling average (replaces {avg} / {n}). */
     rateHint: 'avg {avg} over {n} samples',
+    /** Tooltip when the headline is a single observation — states that one
+     *  sample is not a trend (ADR-0046 §3). */
     rateOneSample: 'Based on a single sample — the next request may differ.',
+    /** TTFT caveat for a run whose requests were all buffered. */
     ttftBuffered: 'Every request was buffered, so this figure covers the whole response, not just the first token.',
+    /** Uptime label for a LIVE run. */
     uptime: 'up',
     restarts: 'restarts',
+    /** Shown on a live run that has served nothing yet. */
     noTraffic: 'No traffic yet — nothing has called this model since the gateway started.',
+    /** Summary strip: total decode speed across live runs. */
     aggregate: 'Throughput',
     aggregateHint: 'Sum of every live run\'s most recent decode speed.',
+    /** The gateway's listen port (summary chip). */
     gatewayPort: 'Gateway port',
     gatewayPortHint: 'Clients call the gateway on this port; the engine\'s own port is loopback-only.',
+    /** Where clients should point ({port} = the gateway port). */
     clientHint: 'Point clients at the gateway (: {port}), never at the engine\'s port.',
+    /** Title of the ready-run port link (the engine page on this machine). */
     openEngine: 'Open the engine page on this machine. Clients still call the gateway.',
+    /** Counters are process-local — states the window. */
     windowHint: 'Counters are counted by this gateway process; a restart starts the window over.',
+    /** Host card title. Says "gateway host" so a remote viewer never reads it
+     *  as the browser's own machine. */
     hostTitle: 'Gateway host',
+    /** Age of the host reading ({age} = a formatted duration). */
     hostSampled: 'sampled {age} ago',
+    /** Shown before the first reading lands. */
     hostSampling: 'Sampling…',
     hostRam: 'RAM',
     hostCpu: 'CPU',
     hostVram: 'VRAM',
+    /** Logical cores busy / total ({busy} and {total} interpolated). */
     hostCores: '{busy} / {total} cores',
+    /** No discrete GPU answered the probe. */
     hostNoGpu: 'No discrete GPU detected',
+    /** GPU utilisation unit ("51% util"). */
     hostUtil: 'util',
+    /** Legend entry for VRAM held by processes outside the gateway. */
     hostOther: 'Other processes',
+    /** Shown under the gauges when the driver reports no per-process VRAM. */
     hostNoAttribution: 'This driver does not report per-process VRAM, so the bar shows host-wide usage only.',
+    /** Threshold explanation ({name} run, {size} a formatted VRAM figure). */
     hostPressureVram: 'VRAM is nearly full — {name} holds {size}. Another launch of this size would spill to system RAM.',
+    /** Same, when no gateway run holds the VRAM ({used} / {total}). */
     hostPressureVramGeneric: 'VRAM is nearly full ({used} / {total}), and no gateway run owns it — something else on this host is using the card.',
+    /** Threshold explanation ({used} / {total} interpolated). */
     hostPressureRam: 'System RAM is nearly full ({used} / {total}); decode slows sharply once it starts swapping.',
     hostPressureCpu: 'Every CPU core is busy, so requests are queueing behind each other.',
+    /** Empty board. */
     empty: 'Nothing is running. Start a model from Run Models.',
+    /** Gateway predates the monitor route. */
     unsupported: 'This gateway predates the monitor board — update it to see live counters.',
     stopTitle: 'Stop this run?',
     stopDesc: 'Stop {name}? Clients calling it will get local_run_inactive until it is started again.',
     stopping: 'Stopping…',
+    /** Uptime label for an ENDED run — the span it actually ran, which must not
+     *  keep ticking after the process is gone. */
     ranFor: 'for',
+    /** History row: the wall-clock instant the run ended ("ended 14:03"). */
     endedAt: 'ended',
+    /** History row whose counters this process never observed ({since} = the
+     *  instant counting began). Null is not zero — say so, never print 0. */
     uncounted: 'Not counted by this gateway process — counting began at {since}.',
+    /** Collapsible history section header ({n} = number of ended runs). */
     history: 'History ({n})',
+    /** Delete ONE history record ({name} interpolated). */
     delete: 'Delete',
     deleteTitle: 'Delete this record?',
     deleteDesc: 'The run record for {name} will be removed from the registry. The model and engine are untouched.',
     deleteHint: 'Remove this record from history',
     deleteFailed: 'Could not delete the record.',
+    /** Bulk clear of every ended record. */
     historyClearAll: 'Clear all history',
     clearAllDesc: 'Every stopped and failed run record will be removed. The models and engines are untouched.',
+    /** Backend delete refusal: the run is still live (409 `run-live`). */
     deleteErrRunLive: 'The run is still live — stop it before deleting its record.',
+    /** Backend delete answer: the record was already gone (404 `not-found`). */
     deleteErrNotFound: 'That record is already gone.',
   },
   apiKeys: {
@@ -5482,6 +6456,11 @@ export const enUS: TranslationDict = {
     quickConnectPickerCancel: 'Cancel',
     quickConnectPickerNoKeysTitle: 'Create an API key first',
   },
+  /**
+   * Environments admin ("book-sets"): one named, fully isolated
+   * config + data set the gateway boots with. `badge.*` keys are shared with
+   * the Layout top-bar env chip.
+   */
   env: {
     title: 'Environments',
     subtitle: 'Each environment is a complete, isolated set: config, keys, sessions and captures are never shared, and the gateway boots exactly one at a time.',

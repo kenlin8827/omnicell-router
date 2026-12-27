@@ -453,6 +453,14 @@ reports `dangling` and `declared-but-unreferenced` — both must be
   that renders `<I18nProvider>` imports it from `i18n/testing.tsx` (static dictionaries,
   same `ocr_lang` resolution), never from `i18n/I18nContext.tsx` (whose provider
   requires `initialLang` / `initialDict`).
+- **`en-US.ts` owns the key tree, its order and every per-key doc comment.**
+  `i18n/types.ts` is GENERATED from it (`bun --no-env-file scripts/gen-i18n-types.ts`,
+  `--check` fails when stale) — never hand-edit it; add a key's JSDoc next to its
+  English text. The other seven locales keep keys in en-US order (verifier rule), so
+  the files diff line-by-line. `Lang` and the playground preset shapes live in
+  `i18n/base.ts`, re-exported by `types.ts`. One guard runs all of it:
+  `bun --no-env-file scripts/verify-frontend-i18n.ts` (also in the desktop CI
+  workflow) — run it after touching any locale table, key or namespace.
 - **Tables that scroll: always `ScrollTable`, and never a sticky `<th>`.** The header is a normal
   row OUTSIDE the scrolling body, so the scrollbar belongs to the body and rows never slide under a
   floating head; column widths are measured from the body's first row, so the head stays aligned
