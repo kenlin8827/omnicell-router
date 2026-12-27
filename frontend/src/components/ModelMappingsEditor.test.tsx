@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ModelMappingsEditor } from './ModelMappingsEditor';
 import type { ClientModelOption } from '../lib/api';
 import type { MappingRow } from '../lib/plugin-config';

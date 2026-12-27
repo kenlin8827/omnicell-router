@@ -818,10 +818,15 @@ export type GlobalProxyTunUnavailableReason =
   | 'privilege-required'
   | 'driver-missing';
 
+/** How the core gets the privilege TUN needs: the gateway already has it, or
+ *  enabling TUN asks for it (one consent dialog, the gateway stays unprivileged). */
+export type GlobalProxyTunElevation = 'granted' | 'prompt' | 'none';
+
 export interface GlobalProxyTunInfo {
   /** True when this machine can activate TUN capture now. */
   available: boolean;
   reason?: GlobalProxyTunUnavailableReason;
+  elevation: GlobalProxyTunElevation;
   /** True when the core is reachable and reports `tun.enable: true`. */
   active: boolean;
   /** True when a persisted ownership marker exists (active or stale). */
@@ -868,10 +873,53 @@ export interface MachineProxyCleanupResult {
   cleared: string[];
   skipped: string[];
   failed: string[];
+  /** How the privileged part got its privilege: nothing needed it, the
+   *  operator consented, declined the dialog, or the session cannot ask. */
+  elevation: 'none' | 'granted' | 'declined' | 'unavailable';
+  /** Commands to run by hand to finish what is left over (present only
+   *  when something remains; empty on a clean machine). */
+  manual: string[];
 }
 
 /** Global Proxy exit response: `cleanup` is present only when `deep` was requested. */
 export type GlobalProxyExitResult = GlobalProxyStatus & { cleanup?: MachineProxyCleanupResult };
+
+/** One TUN-kind adapter on this machine (backend ingress-proxy/global-tun.ts). */
+export interface TunAdapter {
+  device: string;
+  /** The adapter description where the platform has one (Windows). */
+  description?: string;
+  /** Windows and Linux only; macOS does not say whether a utun is in use. */
+  status?: 'connected' | 'disconnected';
+  /** The OS routes general Internet traffic through it: the one sign that it
+   *  is capturing the machine. An adapter merely existing is no conflict. */
+  defaultRoute: boolean;
+  /** The default route belongs to OCR's own running TUN capture. */
+  own?: boolean;
+  /** Windows only: a disconnected Wintun adapter an earlier client left behind,
+   *  which the console may uninstall on request. TAP-Windows adapters are never
+   *  offered, and neither is anything connected or carrying traffic. */
+  removable?: boolean;
+}
+
+/** On-demand TUN adapter diagnostic (backend `listTunAdapters`). */
+export interface TunAdapterList {
+  /** False where the platform has no adapter listing. */
+  supported: boolean;
+  adapters: TunAdapter[];
+}
+
+/** Outcome of uninstalling the ticked leftover Wintun adapters (backend
+ *  `removeDisconnectedWintunAdapters`), read back from a fresh listing. */
+export interface TunAdapterRemovalResult {
+  /** Interface names that are gone. */
+  removed: string[];
+  /** Candidates still present afterwards. */
+  failed: string[];
+  /** Ticked names that were not candidates at the moment of the call —
+   *  connected, carrying traffic or already gone. Never attempted. */
+  skipped: string[];
+}
 
 /** Why a URL would (or would not) be captured by Global Proxy
  *  (backend ingress-proxy/path-probe.ts). */
@@ -2669,6 +2717,9 @@ export interface MihomoStatus {
   running: boolean;
   managed: boolean;
   adopted: boolean;
+  /** The live core is held by the privileged supervisor rather than by a child
+   *  handle of the gateway. Implied by `managed`. */
+  supervised: boolean;
   pid: number | null;
   mode: 'manual' | 'mihomo';
   /** The outbound master switch (`proxy.enabled`) — not a core-run signal. */
@@ -5460,7 +5511,7 @@ export const api = {
     return res.json();
   },
 
-  /** Exit Global Proxy capture; `deep` (Windows only) also cleans machine proxy leftovers. */
+  /** Exit Global Proxy capture; `deep` also cleans machine proxy leftovers on every platform. */
   async exitGlobalProxy(deep = false): Promise<GlobalProxyExitResult> {
     const res = await fetch('/api/admin/proxy/global/exit', {
       method: 'POST',
@@ -5481,6 +5532,46 @@ export const api = {
       const err = new Error(code) as Error & { detail?: string };
       if (detail) err.detail = detail;
       throw err;
+    }
+    return res.json();
+  },
+
+  /** List this machine's TUN adapters and which one carries the route to the
+   *  Internet. On demand only — one platform command per call, never polled. */
+  async listTunAdapters(): Promise<TunAdapterList> {
+    const res = await fetch('/api/admin/proxy/global/tun-adapters');
+    if (!res.ok) {
+      // The route answers a code body (`probe-failed`) — surface the code so
+      // the console can localize it.
+      let code = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { code?: string };
+        if (body?.code) code = body.code;
+      } catch {}
+      throw new Error(code);
+    }
+    return res.json();
+  },
+
+  /** Uninstall the leftover Wintun adapters that were ticked (`device` names
+   *  from the listing). The backend recomputes who is a candidate from a fresh
+   *  listing — the tick can only narrow — and on an unprivileged gateway the
+   *  OS asks for the administrator once. */
+  async removeTunAdapterLeftovers(devices: string[]): Promise<TunAdapterRemovalResult> {
+    const res = await fetch('/api/admin/proxy/global/tun-adapters/remove-leftovers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ devices }),
+    });
+    if (!res.ok) {
+      // The route answers a code body (`elevation-declined`, `nothing-to-remove`,
+      // …) — surface the code so the console can localize it.
+      let code = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { code?: string };
+        if (body?.code) code = body.code;
+      } catch {}
+      throw new Error(code);
     }
     return res.json();
   },

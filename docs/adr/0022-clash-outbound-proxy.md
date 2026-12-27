@@ -960,7 +960,8 @@ set — that shape predates `mode` and still asks for the core.
 > port after the operator asked OCR to let go), and in the `stale` state it
 > overwrites whatever the OS currently holds — including a proxy another
 > application re-asserted after OCR's ownership lapsed. The exit action
-> (`disable`, the console's clear button, and the TUN pre-enable hand-off)
+> (`disable`, the console's clear button, and the TUN hand-off to capture — its
+> timing moved to after capture is confirmed on, ADR-0018 Revision 11)
 > therefore clears the OS proxy outright — proxy off, fields wiped, a PAC
 > picked up during ownership removed with them — and deletes the snapshot only
 > after the clear succeeded, so a failed attempt stays retryable. The machine
@@ -970,12 +971,16 @@ set — that shape predates `mode` and still asks for the core.
 > marker, and the retired-Clash boot restore, which still RESTORES because a
 > machine stranded on the sealed mixed port returns to its actual pre-Clash
 > state. The no-snapshot no-op stands: without a snapshot Global Proxy owns
-> nothing and never blind-offs a proxy it did not set. The practical loss is
+> nothing and never blind-offs a proxy it did not set (superseded 2026-12-27:
+> the exit now clears a proxy another application set as well — see the
+> amendment "the exit asks nobody whose proxy it is" below). The practical loss is
 > small by construction — proxy applications in this ecosystem re-assert their
 > own system proxy on launch — and the pre-OCR record stays on disk for manual
 > recovery. Console vocabulary follows the behavior: the action is named
 > clear everywhere (`sysClearBtn` / `sysClearBar*` / `gpModeTunErrClear`), and
-> the TUN precondition error code is `system-proxy-clear-failed`.
+> the TUN precondition error code is `system-proxy-clear-failed` (no longer a
+> precondition since 2026-12-27 — the clear runs after capture is up, ADR-0018
+> Revision 11).
 
 > **Amendment (2026-12) — WinINET backend and failure containment.** On
 > Windows, WinINET reads/writes use PowerShell's .NET
@@ -1011,7 +1016,8 @@ set — that shape predates `mode` and still asks for the core.
 > The separate `disable` and `reset` endpoints are folded into a single
 > `POST /api/admin/proxy/global/exit` taking `{ deep?: boolean }`. Plain exit
 > keeps the snapshot-gated semantics above (stop TUN capture, clear the OS
-> proxy OCR owns, no-op without a snapshot). `deep: true` is the explicit
+> proxy OCR owns, no-op without a snapshot; the snapshot gate was dropped on
+> 2026-12-27 — see the next amendment). `deep: true` is the explicit
 > operator reset for Windows proxy settings: it removes user/machine
 > `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `FTP_PROXY` / `NO_PROXY`
 > environment variables, the WinINET system proxy, and the WinHTTP proxy —
@@ -1028,6 +1034,57 @@ set — that shape predates `mode` and still asks for the core.
 > `gpCleanup*` keys: active exit is "Clear proxy", idle reset is "Reset proxy
 > settings"). "Reset" here means resetting the OS/env proxy configuration to
 > direct — never replaying the pre-OCR snapshot.
+
+> **Amendment (2026-12-27) — deep cleanup is cross-platform and may ask for
+> elevation once.** The clear amendment above scoped `deep: true` to Windows
+> and refused every other platform with `unsupported-platform`. Deep cleanup
+> now runs on win32, darwin and linux (the 400 is kept only for a platform
+> outside those three), and it applies to each platform's own layer: the
+> `HTTP(S)_PROXY`-style variables in their environment (Windows User +
+> Machine, macOS launchd user env, Linux systemd user environment) plus
+> Windows WinINET/WinHTTP, macOS `networksetup` per service and Linux GNOME
+> `gsettings`. The privilege each platform needs is requested at most ONCE
+> per run and only when a setting actually requires it — see ADR-0065's
+> 2026-12-27 deep-cleanup amendment for the consent, script-constant and
+> read-back rules. The response's `cleanup` gains
+> `elevation: 'none' | 'granted' | 'declined' | 'unavailable'` plus
+> `manual` (the copyable commands that finish what is left over — empty on a
+> clean machine), and the
+> console's deep-cleanup checkbox (still default off) and its idle "Reset
+> proxy settings" button are now offered on every supported host, not only
+> Windows.
+
+> **Amendment (2026-12-27) — the exit asks nobody whose proxy it is.** The
+> clear amendment above kept one gate — "without a snapshot Global Proxy owns
+> nothing", so the exit was a no-op — and the gate failed the operator in the
+> one case it was written for: another application (Clash Verge, a corporate
+> agent) sets the OS proxy, the console reads `external`, and "Clear proxy"
+> offered nothing to press. A TUN enable, likewise, cleared only a pointer OCR
+> had written and left that proxy set beside TUN capture (ADR-0018 Revision
+> 11). The OS proxy pointer is ONE machine-wide resource, and a switch or an
+> exit here must take effect over whoever wrote it last:
+>
+> - `disable` — the plain `/exit` and the console's clear action — clears the
+>   proxy that is present, owned or not. It is a no-op only when nothing is set
+>   AND no snapshot exists, because then there is nothing to write. An OS read
+>   that fails with no snapshot is not written over either (clearing a key this
+>   process cannot read would be a guess); the status reports `unreadable`.
+>   With a snapshot present the clear still runs and the snapshot is still kept
+>   when it fails, exactly as before.
+> - The console reaches "Clear proxy" in the `external` state as well. Its
+>   confirm says the proxy was set by another application and that OCR clears
+>   it from the OS settings without changing that application (it may set it
+>   again), and the success toast says the system proxy was cleared
+>   (`gpClearExternal*`) rather than that a capture mode was exited.
+> - Tests never offer the exit the operator's real settings: Windows redirects
+>   the WinINET key to a throwaway, macOS and GNOME answer through injected
+>   executors (`setMacExecForTests`, `setGnomeExecForTests`), and the TUN
+>   controller's hand-off is answered by `setTunSystemProxyTakeoverForTests`.
+> - Regression surface: `backend/tests/proxy/global-proxy-hardening.test.ts` (a
+>   foreign proxy cleared on each platform, nothing written when nothing is
+>   set, the snapshot kept on a failed clear),
+>   `backend/tests/proxy/global-proxy-route.test.ts` (the plain exit isolated
+>   from the real key).
 
 > **Amendment — the mixed port is sealed.** The generated mihomo config carries
 > an `authentication` entry derived from the persisted `controllerSecret`
@@ -1336,6 +1393,34 @@ set — that shape predates `mode` and still asks for the core.
 > Proxy system-proxy mode the OS resolves DNS before traffic reaches the core —
 > only TUN capture can intercept those queries.
 
+> **Amendment — DIRECT dials resolve on the OS resolver, in both modes
+> (2026-12-27).** The block above left `nameserver` as the core's ONLY
+> resolver. Its entries ride the outbound group by design, and the group is a
+> `select`: when it sits on `DIRECT`, or the selected node is unreachable, the
+> encrypted upstreams are dialed from the local network — where 1.1.1.1 and
+> 8.8.8.8 are commonly blocked — so the core resolved NO name at all. That was
+> invisible in system-proxy mode (the OS resolves before traffic reaches the
+> core) and fatal under TUN, where the core is the machine's resolver: every
+> connection's real resolution failed, the gateway's own sealed `ocr-direct`
+> egress included, i.e. the whole machine offline; subscription pulls
+> (`dial DIRECT mihomo → <subscription host>`) failed the same way. Both
+> configs now render `direct-nameserver: [system]` beside `nameserver`. A
+> name dialed DIRECT resolves on the OS resolver — exactly how the gateway's
+> own direct dials resolve without TUN — in every mode and regardless of
+> `viaProxy`; a direct connection is plaintext on the local network anyway, so
+> this leaks nothing the connection itself does not. Leak protection is
+> unchanged where it applies: a proxied name still never resolves locally (the
+> node resolves it remotely), and `nameserver` is untouched. With this a dead
+> encrypted upstream degrades under TUN exactly as it does without TUN — only
+> the destinations that need the proxy fail — which is also why there is no
+> "DNS must work" precondition gate on enabling TUN (ADR-0065, amendment of
+> the same day). No TUN rule resolves an IP (ports, inbound type, `no-resolve`
+> CIDRs), so `nameserver` under TUN serves only the fake-ip exemptions.
+> Verified against the pinned core in isolation: with the dead upstream a
+> throwaway core answered 502 after 5 s, and 200 in 35 ms once
+> `direct-nameserver` was added (`proxy/mihomo-config.test.ts` pins both
+> blocks).
+
 > **Amendment — DNS lookup log source with a bounded debug lease (2026-12-19).**
 > The proxy core panel gains a dedicated DNS section (`/proxy/egress/mihomo/dns`, nav
 > `DNS Lookup`) that combines the DNS leak-protection settings card (moved out of
@@ -1479,3 +1564,23 @@ set — that shape predates `mode` and still asks for the core.
 > only the topmost layer, leaving the endpoint dialog beneath). Leaving the Nodes section closes the
 > dialog. The retired `/proxy/egress/mihomo/test` (and `/clash/test`) address
 > redirects to `/proxy/egress/mihomo/nodes` and opens the dialog.
+
+## Revision (2026-12-27) — a third owner: `supervised` (ADR-0065)
+
+The `owner` marker gains `supervised` beside `spawned` / `adopted`: a core the
+PRIVILEGED proxy-core supervisor holds so that TUN capture works while this
+gateway stays unprivileged. This process can neither wait on nor kill it —
+`pidAlive` reports an elevated core as dead, because the probe opens the
+process with terminate rights — so liveness, stop and exit bookkeeping go
+through the supervisor's status file, and a heartbeat written here is what
+keeps the core alive.
+
+The "dies with the gateway" rule above is kept by other means: a stopped
+heartbeat tears the core down after 30 s, unless a controlled restart
+re-adopts the session inside that window (no second consent dialog). A stop
+is a request the supervisor must confirm by leaving `running`; an
+unconfirmed one is `kill-failed`, never "stopped". The exit hook never stops a
+supervised core, and `restartMihomoSidecar` takes a live supervised core
+through a controller reload instead of a stop. `mihomo.pid` / `owner` stay
+gateway-written for every owner — on POSIX a root-owned marker is one the
+unprivileged gateway could no longer replace. See ADR-0065.

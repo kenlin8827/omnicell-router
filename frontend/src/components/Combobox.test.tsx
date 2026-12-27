@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { modelOption } from '../lib/model-options';
 import { Combobox } from './Combobox';
 

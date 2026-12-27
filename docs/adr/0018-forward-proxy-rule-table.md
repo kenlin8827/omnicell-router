@@ -47,6 +47,173 @@ complaint: one host's outcome lived in two lists, and the word "decrypt" became 
 first-class config concept. Interception is the product's default posture, not a
 mode — so it belongs in a DEFAULT, not in a table of its own.
 
+## Revision 12 — Leftover Wintun adapters can be uninstalled from the console
+
+Revision 11 made the console list the machine's TUN adapters and said that
+leftover, disconnected ones are harmless. They are, but a machine accumulates
+them (five on the measured host, all `Wintun Userspace Tunnel`, from earlier
+client versions that created a fresh adapter per run), and the operator asked
+for a way to get rid of them. A Wintun adapter is a PnP device, and removing one
+needs the administrator.
+
+- **The action.** `POST /api/admin/proxy/global/tun-adapters/remove-leftovers`
+  uninstalls the adapters the console TICKED, in ONE consent. An unprivileged
+  gateway (ADR-0065 keeps it so) runs one elevated Windows PowerShell —
+  `Start-Process -Verb RunAs … -Wait` — that calls `pnputil /remove-device`
+  per device; a gateway that already holds the administrator runs the same
+  script directly. The console offers it as one button on the listing whenever
+  a removable adapter is listed; the button opens a dialog where the operator
+  ticks what goes.
+- **What may be removed** (`isRemovableWinTunAdapter`): a Wintun adapter that
+  is neither connected nor carrying traffic and has a well-formed device
+  instance id. Never a TAP-Windows adapter — "disconnected" is an installed
+  VPN client's normal idle state there, and those clients usually do not
+  recreate a deleted adapter (OpenVPN needs a repair install) — and never
+  anything in use. Today's Wintun clients (mihomo, sing-box, Tailscale,
+  WireGuard) create or re-open their adapter on start, so the disconnected ones
+  are what EARLIER versions left behind.
+- **Nothing is ticked by default, and the tick lives in the dialog.** The
+  operator asked that removal be deliberate — one button that took every
+  leftover was refused as too easy to fire by mistake — and then that the
+  tick not sit in the listing: the listing is a diagnostic, and a checkbox
+  column appearing in it was refused as abrupt. The button opens a dialog
+  listing only the removable adapters (an adapter in use or a TAP adapter is
+  not even offered), every box empty; a header box ticks every row at once,
+  and the action is disabled until something is ticked and names the count.
+  The dialog owns the tick: closing it discards the selection, so nothing is
+  carried over from an earlier view of the machine.
+- **A tick only narrows.** The body is `{ devices: [names] }` — interface
+  names from the console's own listing, never a device address. Inside the
+  call the candidates come from a FRESH listing at the moment of the call and
+  the tick is intersected with them: an adapter that came up between the
+  console's listing and the click is no candidate any more, is never
+  attempted, and is reported under `skipped`; with nothing ticked being a
+  candidate the route answers 409 `nothing-to-remove` before the administrator
+  is asked, and a body that is not a selection (empty, not names, more names
+  than any listing could hold) is 400 `invalid-devices`. The console's listing
+  (`GET …/tun-adapters`) carries `removable` per adapter so only those rows
+  can be ticked; the device instance id never reaches the console
+  (`listTunAdapters` strips it, `listAddressableTunAdapters` keeps it for the
+  removal).
+- **Only the id crosses the consent**, spelled strictly (`ROOT\WINTUN\000n`
+  from the older driver, `SWD\Wintun\{GUID}` from the current one — measured),
+  and the script is one line of single quotes only; the launcher hands it over
+  as ONE CRT-quoted `Start-Process -ArgumentList` element (the ADR-0065 quoting
+  rule — round-tripped through a real PowerShell with both id shapes).
+- **The result is read back.** The adapters are listed again afterwards and
+  each candidate is reported by whether it is gone: `{ removed: [names],
+  failed: [names], skipped: [names] }`, never from `pnputil`'s exit code. A
+  dismissed consent is 409 `elevation-declined` (the console keeps the dialog
+  with its tick, so trying again is one click), a session that cannot ask 409
+  `elevation-unavailable`, nothing ticked being a candidate 409
+  `nothing-to-remove` (the console then lists again: the listing on screen
+  described a moment that is over), a body that is not a selection 400
+  `invalid-devices`,
+  any other platform 400 `unsupported-platform` (a `utun` or a tun device
+  exists only while a process holds it — mihomo's Linux TUN is opened with
+  `TUNSETIFF` alone and never made persistent, so no core of ours leaves one
+  behind), a run that failed 500 `removal-failed`.
+- Regression surface: `backend/tests/proxy/tun-adapter-removal.test.ts` (script
+  spelling, launcher shape, the tick only narrows, read-back, the three
+  answers, elevated gateway, platform), `backend/tests/proxy/tun-adapters.test.ts`
+  (what is removable, the id spelling, the console never sees an address),
+  `backend/tests/proxy/global-proxy-route.test.ts` (the selection narrows, a
+  malformed selection, the status codes),
+  `frontend/src/pages/proxy/GlobalProxyPage.test.tsx` (the listing carries no
+  box, nothing is ticked when the dialog opens, only removable adapters are
+  listed, the header box, a dismissed consent keeps the dialog and its tick,
+  a skipped adapter is reported).
+
+## Revision 11 — TUN takes the machine over from whoever holds it, and never fights another TUN
+
+The Decision below says the mode is "mutually exclusive with the OS
+system-proxy mode (enabling TUN first clears a gateway-owned OS pointer)".
+Both halves are revised (2026-12-27, together with ADR-0022's exit amendment):
+
+- **The hand-off is not gated on ownership.** The OS proxy pointer is one
+  machine-wide resource, and other applications set it too (Clash Verge, a
+  corporate agent). An enable used to clear only a pointer OCR had written, so
+  another application's proxy stayed set beside TUN capture — every
+  proxy-aware application kept the other route while TUN took the rest. A TUN
+  enable now clears whatever system proxy is present, owned or not.
+- **The hand-off runs only once capture is CONFIRMED on.** The clear used to
+  precede the start (a "TUN precondition"), so a declined consent dialog or a
+  failed start had already removed the operator's working proxy and left the
+  machine with no capture at all. Now everything above the clear — the
+  availability check, the foreign-TUN refusal, the consent, the core start and
+  the controller's confirmation that TUN is enabled — leaves the previous
+  capture exactly as it was. Only then is the pointer cleared; a pointer that
+  cannot be cleared rolls TUN back (marker cleared, core reconciled to its
+  saved run policy) and answers `system-proxy-clear-failed`, because two
+  capture modes on one machine is the one outcome worse than neither. An
+  enable while this gateway already captures (the idempotent re-enable) clears
+  the pointer again: another application can assert one while TUN is up, and
+  the operator pressing TUN again means the machine is TUN's.
+- **Another application's TUN is refused by name.** A TUN device belongs to the
+  process that opened it; it cannot be taken over, and two auto-routing TUNs
+  fight over the default route and the DNS hijack with no predictable winner.
+  So before anything starts, `foreignTunCapture()` (ingress-proxy/global-tun.ts)
+  asks the OS which interface it routes Internet traffic through —
+  `Find-NetRoute` on Windows, `route -n get <address>` on macOS,
+  `ip -o route get <address>` on Linux, one address per family — and an enable
+  is refused with 409 `tun-conflict`, its `detail` naming the device. The OS's
+  own lookup is asked instead of a prefix list being guessed: mihomo on Windows
+  installs no literal default route at all but a chain of nested prefixes
+  (`0.0.0.0/2`, `64.0.0.0/3`, … `128.0.0.0/1` at metric 0 — measured), other
+  clients write `0.0.0.0/0` or a `/1` pair, and all answer the same lookup.
+  The adapter's KIND is read the same way — from the interface type and driver
+  on Windows (`IF_TYPE_TUNNEL`, the `Wintun` / `tap*` component ids), never
+  from `InterfaceDescription`: mihomo names its adapter "Meta Tunnel" and only
+  the Wintun leftovers read "Wintun Userspace Tunnel", so a description filter
+  listed six dead adapters and missed the one carrying every packet (measured
+  with this gateway's own capture running). An adapter merely EXISTING is no
+  signal — a machine accumulates disconnected Wintun adapters from every TUN
+  client ever installed (measured on a host with six, none routed) — so
+  presence alone never refuses and a machine with several TUN adapters is
+  never nagged. A probe that cannot run answers "none seen": it
+  protects against a conflict, and its own failure must not refuse the feature.
+- **The console lists the TUN adapters when its TUN card is opened.**
+  `GET /api/admin/proxy/global/tun-adapters` answers
+  `{ supported, adapters: [{ device, description?, status?, defaultRoute, own?, removable? }] }`
+  from the SAME listing (`listTunAdapters`), so the diagnostic and the refusal
+  can never disagree. One platform command (about a second on Windows): it
+  runs when the card is opened — a page load that lands on it, every switch
+  to it — once more right after TUN was enabled, on the "Detect TUN adapters"
+  button (a refresh), and at enable; never in the 5 s status poll. The page
+  lists the adapters and says which one is capturing; a routed adapter is `own`
+  while this gateway's capture is running and exactly one TUN adapter is
+  routed (with two, nothing tells them apart and neither is claimed). Unlike
+  the refusal, a listing that fails is reported (500 `probe-failed`) — an
+  explicit diagnostic that answered "none seen" would be a lie — but in place
+  of the listing, never a toast: an opening nobody clicked must not pop one.
+  The button and the next opening retry it.
+- Regression surface: `backend/tests/proxy/tun-adapters.test.ts` (the listing
+  on every platform from fixtures, the `/1` route answer, own marking, fail
+  open vs. fail loud), `backend/tests/proxy/global-tun.test.ts` (hand-off after
+  confirmation, never after a failed start, rollback, `tun-conflict`),
+  `backend/tests/proxy/global-proxy-route.test.ts` (`tun-conflict` carries its
+  `detail`; the listing endpoint; the status payload carries no adapter list).
+
+## Revision 10 — TUN privilege can be requested on demand (ADR-0065)
+
+The precondition list in the Decision below ("privileges (administrator /
+root …)" → `privilege-required`) is revised. An unprivileged gateway is no
+longer refused when the session can show a consent dialog:
+`checkTunAvailability` answers `{ available: true, elevation: 'prompt' }`,
+enabling TUN then starts the core through the privileged proxy-core
+supervisor — one consent dialog, asked BEFORE the running core is stopped,
+so a declined dialog changes nothing — and `privilege-required` remains only
+where nothing can ask (SSH, a Linux session without a display or a polkit
+agent), with the manual elevated start still the only path there. Two codes
+join the 409 family: `elevation-declined` (the operator dismissed the
+dialog; nothing changed) and `elevation-unavailable` (this session cannot
+show one). "Requires a core spawned by the gateway" now means a core the
+gateway OWNS — its own child, or one the supervisor holds for it under its
+heartbeat; an operator core is still never reloaded with TUN. At
+ingress-ready on the `prompt` path the marker is cleared first (capture
+confirmed off) and activation runs as a fresh enable, so the fail-closed
+egress boundary never sits over an unanswered dialog.
+
 ## Revision 9 — `egress: auto`: proxy when available, otherwise direct
 
 The egress axis had two explicit values and one implicit behaviour. `proxy` is a
@@ -911,8 +1078,9 @@ bypass list even when its egress was "via proxy".
 > TUN activation is a machine-wide ownership: it requires a core spawned by
 > the gateway (an adopted operator core is refused, never reloaded with TUN,
 > so gateway exit cannot leave the machine captured), the mode is mutually
-> exclusive with the OS system-proxy mode (enabling TUN first clears a
-> gateway-owned OS pointer; enabling system proxy or clearing exits TUN),
+> exclusive with the OS system-proxy mode (enabling TUN clears the OS proxy —
+> whoever wrote it — once capture is confirmed on, Revision 11; enabling
+> system proxy or clearing exits TUN),
 > and the marker `<ocrHome>/ingress-proxy/tun.json` (platform, ingress port,
 > direct bypass port and listener name) drives crash/boot/ingress-ready
 > recovery. Activation is confirmed from the core controller reporting TUN
@@ -925,8 +1093,9 @@ bypass list even when its egress was "via proxy".
 > /api/admin/proxy/global/enable` with `{ mode: 'tun' }` answers precondition
 > refusals as 409 (`ingress-not-running`, `platform-unsupported`,
 > `binary-missing`, `privilege-required`, `driver-missing`,
-> `system-proxy-clear-failed`, `port-alloc-failed`) and activation failures
-> as 500 (`tun-start-failed`, `core-start-failed`); an unknown mode is 400
+> `system-proxy-clear-failed`, `port-alloc-failed`, and `tun-conflict` with a
+> `detail` naming the device, Revision 11) and activation failures as 500
+> (`tun-start-failed`, `core-start-failed`); an unknown mode is 400
 > `invalid-mode`. The console renders the concrete reason and never implies
 > TUN is active unless the backend reports it active.
 > The dedicated Global Proxy page (`/proxy/global`) is the only surface that

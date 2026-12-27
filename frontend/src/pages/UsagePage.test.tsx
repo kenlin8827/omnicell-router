@@ -8,7 +8,7 @@ const { getSessionTraces, getTracesByModel, getUsageStats, getUsageHeatmap } = v
 vi.mock('../lib/api', () => ({ api: { getSessionTraces, getTracesByModel, getUsageStats, getUsageHeatmap } }));
 
 import { UsagePage } from './UsagePage';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 
 describe('usage refresh', () => {
   beforeEach(() => {

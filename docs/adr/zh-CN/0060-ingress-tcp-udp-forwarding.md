@@ -118,3 +118,9 @@ HTTP/HTTPS TCP 仍进入解密的 HTTP 入站（由规则表决定解密或盲�
 - **`wintun.dll` 只有匹配固定的官方摘要才会被接受。** zip 的 SHA-256 校验下载；各架构 DLL 的 SHA-256 校验 TUN 将加载的文件，无论它位于核心旁、System32 还是 PATH。自行写入的 `.sha256` 旁路文件不是信任根。未通过校验的核心旁文件会从经过校验的下载替换。
 - **网关捕获会脱敏 UTF-8 正文。** 请求与响应旁路文件在写入 `.bin` 之前，用请求头调用 `redactUpstreamBody`（`maxChars: 0`，`collapseWhitespace: false`）。二进制正文保持字节不变。
 - **SOCKS5 UDP ASSOCIATE 在客户端声明了端口时遵守该端口。** 非零 DST.PORT 把关联钉在 TCP 对端地址与该端口上。端口 0 仍由 TCP 对端的首个数据报钉住。之后来自另一个本地套接字的数据报不能抢走该关联。
+
+## 修订（2026-12-27）— 提权不再是手动的（ADR-0065）
+
+“Linux 上 `/dev/net/tun` 与提权仍为手动”这一表述予以修订：提权改为按需申请，且只为代理核心申请。`/dev/net/tun` 检查不变，仍先于权限判断。原来的“权限”现在是 `elevation`——网关自身已提权时为 `granted`，可以请系统启动提权核心监管者时为 `prompt`——而 `privilege-required` 只保留给无法显示授权对话框的会话（SSH、无显示器或无 polkit agent 的 Linux 会话）。
+
+“所有权只在捕获被确认关闭后才清除”不变。对受监管的核心，“已停止”的正面证明是其监管者的状态离开 `running`，因为本进程根本看不到被提权的 pid。

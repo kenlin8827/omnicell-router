@@ -30,7 +30,7 @@ vi.mock('../lib/api', () => ({
 }));
 
 import { AutoPage } from './AutoPage';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ToastProvider } from '../components/ToastProvider';
 
 if (!('ResizeObserver' in globalThis)) {

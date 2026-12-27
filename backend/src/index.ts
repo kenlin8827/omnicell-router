@@ -42,6 +42,7 @@ import { bootIngressProxy } from './ingress-proxy/lifecycle.js';
 import { flushProxyAccessLogPersistenceSync } from './ingress-proxy/access-log.js';
 import { defaultBreakerStateStore } from './resilience/breaker-state.js';
 import { startHeadroomSidecar } from './compression/headroom-sidecar.js';
+import { SUPERVISOR_ROLE_FLAG } from './egress-proxy/core-elevation.js';
 import { wireFor } from './providers/wire.js';
 import { normalizeProtocols, primaryProtocol } from './providers/protocols-field.js';
 import { getModelServicePluginEntry } from './plugins/host.js';
@@ -60,6 +61,23 @@ const cliMode = process.argv.includes('--cli');
 if (cliMode) {
   const { cliReady } = await import('./cli/index.js');
   await cliReady;
+}
+
+// Privileged proxy-core supervisor (ADR-0065): the same binary under
+// `--proxy-core-supervisor <spec> <sha256-of-spec>`, started by the OS consent
+// dialog on the gateway's request. It holds the TUN-capable core and answers
+// through files (`egress-proxy/core-supervisor-spec.ts`); it must never boot
+// the gateway. The digest is the gateway's own statement of what it wrote,
+// carried on the command line because that is the one input that crosses the
+// consent boundary — the spec file itself sits in a user-writable dir.
+// The import stays conditional for the same reason as the CLI above.
+const supervisorFlagIndex = process.argv.indexOf(SUPERVISOR_ROLE_FLAG);
+const supervisorMode = supervisorFlagIndex !== -1;
+if (supervisorMode) {
+  const specPath = process.argv[supervisorFlagIndex + 1];
+  const specSha256 = process.argv[supervisorFlagIndex + 2] ?? '';
+  const { runProxyCoreSupervisor } = await import('./egress-proxy/core-supervisor.js');
+  process.exit(await runProxyCoreSupervisor(specPath!, specSha256));
 }
 
 /**
@@ -649,4 +667,4 @@ async function main() {
   });
 }
 
-if (!cliMode) main();
+if (!cliMode && !supervisorMode) main();

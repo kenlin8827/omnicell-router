@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ModelPicker, type ModelPickerProps } from './ModelPicker';
 
 // jsdom has no layout engine; the panel's scroll-the-active-row effect needs it.

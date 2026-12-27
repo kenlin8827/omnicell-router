@@ -13,7 +13,7 @@ vi.mock('../../lib/api', () => ({
 }));
 
 import { IngressHostsPage } from './IngressHostsPage';
-import { I18nProvider } from '../../i18n/I18nContext';
+import { I18nProvider } from '../../i18n/testing';
 
 if (!('ResizeObserver' in globalThis)) {
   vi.stubGlobal(

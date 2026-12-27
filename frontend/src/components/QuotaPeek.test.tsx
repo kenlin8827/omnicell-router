@@ -16,7 +16,7 @@ vi.mock('../lib/useQuotaRefresh', () => ({
 }));
 
 import { QuotaPeek } from './QuotaPeek';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import type { CredentialQuotaView, QuotaOverview, QuotaPairRow, QuotaWindow } from '../lib/api';
 
 function windowWith(nameCode: string, remainingPct: number | null, resetAt: number | null, extra: Partial<QuotaWindow> = {}): QuotaWindow {

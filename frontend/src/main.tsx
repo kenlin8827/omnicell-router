@@ -2,7 +2,8 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { App } from './App';
-import { I18nProvider } from './i18n/I18nContext';
+import { I18nProvider, resolveInitialLang } from './i18n/I18nContext';
+import { loadLocale } from './i18n/locales';
 import { resolveStoredTheme, THEME_STORAGE_KEY } from './lib/theme';
 import { installExternalOpenInterceptor } from './lib/openExternal';
 import { installSessionGuard } from './lib/sessionGuard';
@@ -39,12 +40,26 @@ installExternalOpenInterceptor();
 // /api/admin/* (dead session) then re-locks the console instead of each page
 // rendering its own "HTTP 401" failure.
 installSessionGuard();
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <I18nProvider>
-      <BrowserRouter basename={import.meta.env.BASE_URL}>
-        <App />
-      </BrowserRouter>
-    </I18nProvider>
-  </React.StrictMode>
-);
+// Boot: the active language is known synchronously (stored preference → browser
+// locale), so await exactly ONE locale chunk and only then mount. Every locale
+// table is a dynamic chunk (i18n/locales/index.ts) — the entry bundle carries
+// no translation copy — and mounting after the await keeps `t()` and the raw
+// dictionary synchronous with zero first-frame flash.
+const bootstrap = async (): Promise<void> => {
+  const { lang, dict } = await loadLocale(resolveInitialLang());
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <I18nProvider initialLang={lang} initialDict={dict}>
+        <BrowserRouter basename={import.meta.env.BASE_URL}>
+          <App />
+        </BrowserRouter>
+      </I18nProvider>
+    </React.StrictMode>
+  );
+};
+
+void bootstrap().catch((err) => {
+  // Only reachable when even the English fallback chunk cannot load — the
+  // built assets are broken (stale hash, missing dist). Log loudly.
+  console.error('[boot] failed to load the console locale bundle', err);
+});

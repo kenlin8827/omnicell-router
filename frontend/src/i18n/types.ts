@@ -1,36 +1,9 @@
-/** The eight supported UI languages (classic global set chosen 2026-10):
- *  Chinese, English, Spanish, French, German, Japanese, Korean, Portuguese.
- *  Wire codes stay two-letter; locale file names carry the full region
- *  (es-ES.ts, pt-BR.ts, …). Endonym labels live in i18n/languages.ts. */
-export type Lang = 'zh' | 'en' | 'es' | 'fr' | 'de' | 'ja' | 'ko' | 'pt';
-
-/** One question inside a playground decision preset. Mirrors the System One
- *  request shape the builder produces (see backend protocols/systemone/types). */
-export interface PlaygroundPresetQuestion {
-  id: string;
-  type: 'choice' | 'noul' | 'score';
-  instructions: string;
-  /** choice → options (key → description); noul → empty. */
-  choices: { key: string; desc: string }[];
-  /** score → ordered level descriptions (index 0 = lowest); others empty. */
-  levels: string[];
-}
-
-/** A ready-to-run System One use case for the playground's decision tab.
- *  Lives in the i18n tables because the operator reads AND edits it in the
- *  form — the payload is user-facing content, not an opaque fixture.
- *
- *  `live` declares which of its questions are NOT carried here at all: the
- *  gateway's routing-judge criteria own them (ADR-0001 §4a), so the table keeps
- *  no copy that could drift from what actually routes a request. The decision
- *  tab builds those questions from `GET /api/admin/decider/criteria`. */
-export interface PlaygroundPreset {
-  id: string;
-  label: string;
-  state: string;
-  questions: PlaygroundPresetQuestion[];
-  live?: 'tier' | 'effort' | 'tier+effort';
-}
+// AUTO-GENERATED from i18n/locales/en-US.ts — do NOT edit by hand.
+// Regenerate with `bun --no-env-file scripts/gen-i18n-types.ts`; the console
+// i18n verifier fails when this file is stale. Per-key doc comments live next
+// to the English text in en-US.ts and are copied here verbatim.
+import type { PlaygroundPreset } from './base';
+export type { Lang, PlaygroundPreset, PlaygroundPresetQuestion } from './base';
 
 export interface TranslationDict {
   combobox: {
@@ -88,8 +61,8 @@ export interface TranslationDict {
     copy: string;
     copied: string;
     copyFailed: string;
-    dismissToast: string;
     requiredFields: string;
+    dismissToast: string;
   };
   /** Outbound-egress glyph shared by every surface that shows where a request
    *  left the machine (components/EgressIcon.tsx). One icon per row; the
@@ -187,11 +160,11 @@ export interface TranslationDict {
     thinkingLabel: string;
     detailsLabel: string;
     reqLabel: string;
-    respLabel: string;
-    jsonExpand: string;
     jsonCopy: string;
     jsonCopied: string;
     jsonCopyFailed: string;
+    jsonExpand: string;
+    respLabel: string;
     emptyTitle: string;
     emptyHint: string;
     composerPlaceholder: string;
@@ -366,14 +339,6 @@ export interface TranslationDict {
     questionDuplicateId: string;
     choiceNeedsOption: string;
     scoreNeedsLevels: string;
-    upstreamNative: string;
-    upstreamConverted: string;
-    factStatus: string;
-    factUpstream: string;
-    emptyTitle: string;
-    emptyHint: string;
-    footerHint: string;
-    send: string;
     presetLabel: string;
     presetHint: string;
     /** Tooltip of the state field: the wire contract — what a state may be
@@ -397,13 +362,20 @@ export interface TranslationDict {
     criteriaProfileBalanced: string;
     criteriaProfileCoding: string;
     criteriaProfileGeneral: string;
+    upstreamNative: string;
+    upstreamConverted: string;
+    factStatus: string;
+    factUpstream: string;
+    emptyTitle: string;
+    emptyHint: string;
+    footerHint: string;
+    send: string;
     historyTitle: string;
     historyNew: string;
     historyEmpty: string;
     historyDelete: string;
     historyUntitled: string;
   };
-
   /** Ready-to-run System One use cases for the playground (per language). */
   playgroundPresets: PlaygroundPreset[];
   nav: {
@@ -446,6 +418,12 @@ export interface TranslationDict {
     /** Nav label: the machine-wide Global Proxy page (one slot; the target is
      *  always the inbound ingress proxy). */
     globalProxy: string;
+    /** Nav label: the inbound proxy's traffic log page (the observation half
+     *  of the inbound capability; the settings page owns the rules). Kept to
+     *  one short word pair — the card header carries the full name. */
+    proxyLog: string;
+    /** Nav label: the ingress proxy's per-host summary page. */
+    proxyHosts: string;
     /** Nav label: the local inference engines page. */
     localEngines: string;
     /** Nav label: the local-run launch console. */
@@ -458,12 +436,6 @@ export interface TranslationDict {
     /** Nav label: the installed-models registry page (downloaded GGUF files). */
     installedModels: string;
     localSettings: string;
-    /** Nav label: the inbound proxy's traffic log page (the observation half
-     *  of the inbound capability; the settings page owns the rules). Kept to
-     *  one short word pair — the card header carries the full name. */
-    proxyLog: string;
-    /** Nav label: the ingress proxy's per-host summary page. */
-    proxyHosts: string;
     tokenSaver: string;
     catalogSources: string;
     grpOverview: string;
@@ -498,9 +470,9 @@ export interface TranslationDict {
     collapse: string;
     expand: string;
     openMenu: string;
-    consoleTag: string;
     /** Brand header tagline suffix; interpolates the runtime gateway version. */
     version: string;
+    consoleTag: string;
     /** Sidebar footer dot tooltip while the gateway status poll succeeds. */
     footerOnline: string;
     /** Sidebar footer dot tooltip / fallback line when the gateway is unreachable. */
@@ -547,7 +519,11 @@ export interface TranslationDict {
     tokensOut: string;
     tokensOutSub: string;
     rangeLabel: string;
-    range: { '5h': string; '24h': string; '7d': string };
+    range: {
+      '5h': string;
+      '24h': string;
+      '7d': string;
+    };
     avgLatency: string;
     latencySub: string;
     /** Trend-line aria label: interpolates the metric name via {metric}. */
@@ -640,7 +616,6 @@ export interface TranslationDict {
     excludedReasonHint: string;
     addedToExclude: string;
     removedFromExclude: string;
-    alreadyExcluded: string;
     reasonExclude: string;
     poolTitle: string;
     poolTitleBase: string;
@@ -656,6 +631,7 @@ export interface TranslationDict {
     poolFilteredCount: string;
     poolRange: string;
     excludedTitle: string;
+    alreadyExcluded: string;
     poolUnhealthy: string;
     viewPool: string;
     poolUnavailable: string;
@@ -692,16 +668,17 @@ export interface TranslationDict {
     clearEffortMap: string;
     moveUp: string;
     moveDown: string;
+    dragSort: string;
     removeMember: string;
     clearMembers: string;
     clearMembersHint: string;
     clearMembersConfirmTitle: string;
     clearMembersConfirmDesc: string;
-    dragSort: string;
     membersEmpty: string;
     saveCheckTitle: string;
     saveCheckIntro: string;
     saveCheckOrphan: string;
+    saveCheckWindowBelowRung: string;
     saveCheckContinue: string;
     saveCheckBack: string;
     membersCount: string;
@@ -711,7 +688,6 @@ export interface TranslationDict {
     comboBadge: string;
     comboMemberCount: string;
     saveCheckDeadCombo: string;
-    saveCheckWindowBelowRung: string;
     membershipMode: string;
     membershipAuto: string;
     membershipManual: string;
@@ -791,9 +767,6 @@ export interface TranslationDict {
     badgeOauth: string;
     modelsCount: string;
     updateKey: string;
-    /** The action that switches a credential's auth method (key ↔ web login). */
-    /** Tooltip for the method switch: what moving between doors changes. */
-    switchMethodTip: string;
     saveKey: string;
     updateKeyPrompt: string;
     keyUpdated: string;
@@ -809,11 +782,11 @@ export interface TranslationDict {
     actModels: string;
     actTest: string;
     deleteConfirm: string;
-    deletePurge: string;
     deleteConfirmCredOnly: string;
+    deletePurge: string;
     deletePurgeCredOnly: string;
-    deletedCredOnly: string;
     deleted: string;
+    deletedCredOnly: string;
     connectDesc: string;
     searchCatalog: string;
     refreshCatalog: string;
@@ -839,11 +812,14 @@ export interface TranslationDict {
     webLoginSubmitBtn: string;
     connectOk: string;
     connectLocalOk: string;
-    /** The retry action on a failed connect attempt (plugin connect card). */
-    retryConnect: string;
     connectLocalNoLogin: string;
     connectLocalNoLoginInDialog: string;
     connectLocalRefused: string;
+    /** The retry action on a failed connect attempt (plugin connect card). */
+    retryConnect: string;
+    /** The action that switches a credential's auth method (key ↔ web login). */
+    /** Tooltip for the method switch: what moving between doors changes. */
+    switchMethodTip: string;
     switchToWebLogin: string;
     loginReady: string;
     connectModelsFilled: string;
@@ -960,8 +936,6 @@ export interface TranslationDict {
     saveDefDone: string;
     cancelDefEdit: string;
     fNpm: string;
-    copyBaseUrl: string;
-    baseUrlCopied: string;
     fNpmCustom: string;
     fPullPattern: string;
     phPullPattern: string;
@@ -975,6 +949,8 @@ export interface TranslationDict {
     tabConnected: string;
     alreadyConnected: string;
     tabCatalog: string;
+    copyBaseUrl: string;
+    baseUrlCopied: string;
     tabCustom: string;
     filterAll: string;
     filterUnconnected: string;
@@ -1106,7 +1082,6 @@ export interface TranslationDict {
     purgeFailedUnknown: string;
     pushOpencodeV2Unreachable: string;
     pushOpencodeV2DbUnreadable: string;
-    // ---- Credential sync (client ⇄ OCR file; the OCR file is the single truth) ----
     syncTab: string;
     syncDesc: string;
     syncDescModes: string;
@@ -1172,14 +1147,14 @@ export interface TranslationDict {
     credentialDefaultTip: string;
     /** Tip for the pin-to-top affordance (credential reorder). */
     credentialPinTip: string;
-    /** Under-list line: several credentials DO serve at once (per-session spread). */
-    credentialsSpreadHint: string;
     /** Spread-weight column header / editor label. */
     credentialWeight: string;
     /** Weight tooltip: what the number shapes (and what it never touches). */
     credentialWeightTip: string;
     /** Toast: weight committed. */
     credentialWeightSet: string;
+    /** Under-list line: several credentials DO serve at once (per-session spread). */
+    credentialsSpreadHint: string;
     /** Operator takedown (OCR credential state; reversible, never destructive). */
     credentialDisabled: string;
     credentialDisabledTip: string;
@@ -1187,21 +1162,18 @@ export interface TranslationDict {
     credentialDisableTip: string;
     credentialEnable: string;
     credentialEnableTip: string;
-    /** The `ocr:machine` row: this machine's own CLI login, not a real secret. */
-    credentialMachineLogin: string;
-    credentialMachineLoginFixedName: string;
-    credentialMachineLoginQuotaTip: string;
     credentialDisabledOk: string;
     credentialEnabled: string;
+    credentialsAllDisabledTip: string;
     /** Per-provider credential maintenance (enlarged table dialog on ProvidersPage). */
     credentialManage: string;
-    /** Header status for a provider card that has no credential yet. */
-    credentialsNone: string;
     pmEmptyBadge: string;
     noBaseUrl: string;
     credentialZoomDesc: string;
     /** Zoom table: dim 'normal' word shown when a row carries no badges. */
     credentialZoomStatusNormal: string;
+    /** Header status for a provider card that has no credential yet. */
+    credentialsNone: string;
     credentialZoomColName: string;
     credentialZoomColKey: string;
     credentialZoomColStatus: string;
@@ -1213,7 +1185,6 @@ export interface TranslationDict {
     credentialZoomColTest: string;
     credentialZoomColLimits: string;
     credentialZoomColDisconnect: string;
-    credentialsAllDisabledTip: string;
     /** Full explanation behind the ⊘ icon (the two-word badge answered nothing). */
     credentialNotRoutableTip: string;
     credentialSuspectTip: string;
@@ -1236,16 +1207,20 @@ export interface TranslationDict {
     credentialPrefixTip: string;
     /** Button: move this credential to the head of the chain (reorder). */
     credentialPin: string;
-    /** Toast: credential was pinned to the default credential position. */
-    credentialPinned: string;
     /** Per-credential connectivity probe (multi-credential: the provider-level Test rotates the enabled chain instead of stopping at the head row). */
     credentialTest: string;
     credentialTestTip: string;
+    /** Toast: credential was pinned to the default credential position. */
+    credentialPinned: string;
     credentialRename: string;
     credentialLabelPlaceholder: string;
     credentialRenamed: string;
     /** Neutral stand-in for an unlabeled credential (OCR never invents a name). */
     credentialUnnamed: string;
+    /** The `ocr:machine` row: this machine's own CLI login, not a real secret. */
+    credentialMachineLogin: string;
+    credentialMachineLoginFixedName: string;
+    credentialMachineLoginQuotaTip: string;
     /** Confirm button tooltip when the draft is empty = remove the name. */
     credentialClearLabel: string;
     credentialLabelCleared: string;
@@ -1317,7 +1292,7 @@ export interface TranslationDict {
     /** Row action: show a hidden model in the catalog again. */
     showInCatalog: string;
     /** Row badge for a model hidden from the catalog. */
-hiddenBadge: string;
+    hiddenBadge: string;
     /** Toast after toggling the hide flag (the pool is rebuilt at boot). */
     hiddenToast: string;
     shownToast: string;
@@ -1458,9 +1433,9 @@ hiddenBadge: string;
     resetModelScopeSuccess: string;
     emptyMatrix: string;
     emptyMatrixCta: string;
-    singleCredHint: string;
     /** Structured trip-reason templates (backend BreakerReasonCode). */
     tierBadge: string;
+    singleCredHint: string;
     reasonManualConsole: string;
     reasonManual: string;
     reasonQuota: string;
@@ -1606,7 +1581,8 @@ hiddenBadge: string;
   usage: {
     sessionTitle: string;
     modelTitle: string;
-    back: string;    thRequests: string;
+    back: string;
+    thRequests: string;
     thAvgMs: string;
     thToks: string;
     /** Decode-TPS tooltip: generation-window denominator, streamed turns only. */
@@ -1704,6 +1680,27 @@ hiddenBadge: string;
     sessionsDesc: string;
     /** Tooltip for the credential-affinity chip (Decision 7 binding). */
     boundCredentialTip: string;
+    copiedSessionId: string;
+    copiedPrompt: string;
+    /** Toast after copying the client-minted conversation id (alias half). */
+    copiedClientRef: string;
+    /** Tooltip on the client conversation id under the gateway session id. */
+    clientRefTooltip: string;
+    /** Chip on a subagent session row naming its parent conversation id. */
+    subagentChip: string;
+    /** Tooltip: the owning agent id and the full parent session id. */
+    subagentChipTip: string;
+    copyFailed: string;
+    clearAll: string;
+    clearConfirmTitle: string;
+    clearConfirmDesc: string;
+    clearDone: string;
+    deleteSession: string;
+    deleteConfirmTitle: string;
+    deleteConfirmDesc: string;
+    deleteConflict: string;
+    deleteDone: string;
+    thActions: string;
     refresh: string;
     autoRefresh: string;
     autoRefreshHint: string;
@@ -1831,6 +1828,7 @@ hiddenBadge: string;
     /** View-mode toggle for the request-detail list — each string names the
      *  shape a click switches TO (tree bands vs one flat grid). */
     viewTree: string;
+    viewFlat: string;
     /** Message-level view (ADR-0039): the transcript, not the request list. */
     messagesTitle: string;
     messagesBranched: string;
@@ -1877,7 +1875,6 @@ hiddenBadge: string;
     handoffTrimmed: string;
     handoffSummarized: string;
     handoffSummarizing: string;
-    viewFlat: string;
     detailTitle: string;
     viewDetail: string;
     viewUsage: string;
@@ -1924,6 +1921,8 @@ hiddenBadge: string;
     thinkSrcDirective: string;
     thinkSrcDefault: string;
     thinkAutoMark: string;
+    thinkAutoTip: string;
+    thinkClientTip: string;
     /** Tier-cell tooltip suffix: the latest turn's effort as a sample line
      *  ("last turn: X"), never worded as a session-level lock. */
     thinkLast: string;
@@ -1936,6 +1935,20 @@ hiddenBadge: string;
     thApps: string;
     /** Session-table client badge tooltip — carries the raw User-Agent. */
     clientTip: string;
+    /** Client-family selector: the "all clients" entry. */
+    clientAll: string;
+    /** Client-family selector: the fallback family for unrecognized User-Agents. */
+    clientOther: string;
+    /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
+    tierAll: string;
+    daysAll: string;
+    daysToday: string;
+    days7: string;
+    days30: string;
+    daysAllTip: string;
+    daysTodayTip: string;
+    days7Tip: string;
+    days30Tip: string;
     /** Sessions-table column: the last model that actually served the session (execution view — no pin semantics). */
     thCurrent: string;
     thTier: string;
@@ -1952,16 +1965,6 @@ hiddenBadge: string;
     decisionModeManualHint: string;
     decisionModeAutoHint: string;
     decisionModeMixedHint: string;
-    /** Sessions filter: tier dropdown "all" entry + exact tier selector. */
-    tierAll: string;
-    daysAll: string;
-    daysToday: string;
-    days7: string;
-    days30: string;
-    daysAllTip: string;
-    daysTodayTip: string;
-    days7Tip: string;
-    days30Tip: string;
     thSwitches: string;
     thTurns: string;
     /** Tooltip: turns = distinct user prompts; tool-loop requests excluded */
@@ -1987,10 +1990,6 @@ hiddenBadge: string;
     viewModeList: string;
     viewModeCards: string;
     apiKeyAll: string;
-    /** Client-family selector: the "all clients" entry. */
-    clientAll: string;
-    /** Client-family selector: the fallback family for unrecognized User-Agents. */
-    clientOther: string;
     hideInternal: string;
     hideInternalTip: string;
     /** Toggle: hide genuine single-exchange conversations. */
@@ -2011,44 +2010,19 @@ hiddenBadge: string;
     emptyOneShotHidden: string;
     /** Table empty state while {@link hasChildren} filters out every row. */
     emptyWithChildren: string;
-    /** Row badge on an internal session, shown only while the filter is off. */
-    internalBadge: string;
-    /** Badge tooltip — the reserved `ocr-internal:` prefix explains the classification. */
-    internalBadgeTip: string;
-    /** Minting-side markers for the session id itself (SessionIdSource in
-     *  backend/src/session/session-row.ts): 'gateway' when the gateway minted
-     *  it, 'client' when an earlier identity layer adopted a client value. */
+    /** Who minted the session id — see SessionIdSource (backend session-row.ts). */
     idSourceGateway: string;
     idSourceClient: string;
     /** Tooltips: gateway = cold start / content anchor; client = explicit
      *  session header, embedded user id or request.user adopted verbatim. */
     idSourceGatewayTip: string;
     idSourceClientTip: string;
+    /** Row badge on an internal session, shown only while the filter is off. */
+    internalBadge: string;
+    /** Badge tooltip — the reserved `ocr-internal:` prefix explains the classification. */
+    internalBadgeTip: string;
     filterEmpty: string;
     emptySessions: string;
-    copiedSessionId: string;
-    copiedPrompt: string;
-    /** Toast after copying the client-minted conversation id (alias half). */
-    copiedClientRef: string;
-    /** Tooltip on the client conversation id under the gateway session id. */
-    clientRefTooltip: string;
-    /** Chip on a subagent session row naming its parent conversation id. */
-    subagentChip: string;
-    /** Tooltip: the owning agent id and the full parent session id. */
-    subagentChipTip: string;
-    thinkAutoTip: string;
-    thinkClientTip: string;
-    copyFailed: string;
-    clearAll: string;
-    clearConfirmTitle: string;
-    clearConfirmDesc: string;
-    clearDone: string;
-    deleteSession: string;
-    deleteConfirmTitle: string;
-    deleteConfirmDesc: string;
-    deleteConflict: string;
-    deleteDone: string;
-    thActions: string;
   };
   /** Operator-facing wording for the gateway's machine-readable routing reasons. */
   routing: {
@@ -2322,14 +2296,14 @@ hiddenBadge: string;
       monthly: string;
       rolling: string;
       credits: string;
-      /** Org/team credit package (Qoder Teams: `orgResourcePackage`) — the
-       *  second pool behind the account's own quota. */
-      orgPool: string;
       /** WorkBuddy CreditGroup kinds (summary face). */
       planBase: string;
       planBonus: string;
       addonCredits: string;
       benefitCredits: string;
+      /** Org/team credit package (Qoder Teams: `orgResourcePackage`) — the
+       *  second pool behind the account's own quota. */
+      orgPool: string;
       balance: string;
       sessionHours: string;
       session5h: string;
@@ -2410,7 +2384,6 @@ hiddenBadge: string;
     /** Hover text: a learned row's variant scope; editing turns it human. */
     criteriaScopeHint: string;
   };
-
   captures: {
     title: string;
     loadFailed: string;
@@ -2474,12 +2447,12 @@ hiddenBadge: string;
     tabReqOut: string;
     tabResp: string;
     tabEmpty: string;
+    /** Tooltip of the caller correlation id chip in the capture drawer (ADR-0021). */
+    clientRequestId: string;
     inboundModel: string;
     outboundModel: string;
     tabClientRequest: string;
     tabClientResponse: string;
-    /** Tooltip of the caller correlation id chip in the capture drawer (ADR-0021). */
-    clientRequestId: string;
     tabUpstreamRequest: string;
     tabUpstreamResponse: string;
     tabDecisionRequest: string;
@@ -2870,9 +2843,9 @@ hiddenBadge: string;
     mcpPlanAdd: string;
     mcpPlanChange: string;
     mcpEdit: string;
+    mcpEditTitle: string;
     mcpEditConfirm: string;
     mcpEditSave: string;
-    mcpEditTitle: string;
     mcpEditSubtitle: string;
     mcpEditLoadFailed: string;
     mcpEditGone: string;
@@ -2915,6 +2888,11 @@ hiddenBadge: string;
       placeholder: string;
       check: string;
       add: string;
+      catalog: string;
+      catalogPlaceholder: string;
+      defaultCatalog: string;
+      configuredCount: string;
+      currentHost: string;
       remove: string;
       builtin: string;
       operatorSources: string;
@@ -2923,38 +2901,12 @@ hiddenBadge: string;
       addOk: string;
       removed: string;
       fail: string;
-      typeGithub: string;
-      typeNpm: string;
-      typePypi: string;
-      placeholderNpm: string;
-      placeholderPypi: string;
-      /** MCP sources are packages: this placeholder names the two ecosystems, never a repository. */
-      placeholderMcpPackage: string;
-      titlePlugin: string;
-      emptyPlugin: string;
-      /** Shown when built-in markets exist but no custom source is registered. */
-      emptyPluginCustom: string;
-      emptyStepSync: string;
-      emptyStepAdd: string;
-      addPlugin: string;
-      /** MCP sources carry server packages only, so their own title/copy says so. */
-      titleMcp: string;
-      subtitleMcp: string;
-      emptyMcp: string;
-      addMcp: string;
-      checkMcpOk: string;
-      /** Skill sources are global: their own title/copy never says "plugin" or a harness name. */
-      titleSkill: string;
-      subtitleSkill: string;
-      emptySkill: string;
-      addSkill: string;
-      globalScope: string;
-      checkSkillOk: string;
-      catalog: string;
-      catalogPlaceholder: string;
-      defaultCatalog: string;
-      configuredCount: string;
-      currentHost: string;
+      syncFailed: string;
+      syncSynced: string;
+      syncImported: string;
+      syncDiscovered: string;
+      syncOk: string;
+      syncMarketplaces: string;
       hostsDetected: string;
       hostsNone: string;
       sharedEntry: string;
@@ -2966,12 +2918,33 @@ hiddenBadge: string;
       scopeTitle: string;
       srcUnsupportedHere: string;
       removeConfirm: string;
-      syncMarketplaces: string;
-      syncOk: string;
-      syncDiscovered: string;
-      syncImported: string;
-      syncSynced: string;
-      syncFailed: string;
+      addPlugin: string;
+      /** Skill sources are global: their own title/copy never says "plugin" or a harness name. */
+      titleSkill: string;
+      subtitleSkill: string;
+      emptySkill: string;
+      addSkill: string;
+      globalScope: string;
+      checkSkillOk: string;
+      emptyPlugin: string;
+      /** Shown when built-in markets exist but no custom source is registered. */
+      emptyPluginCustom: string;
+      emptyStepSync: string;
+      emptyStepAdd: string;
+      titlePlugin: string;
+      placeholderNpm: string;
+      typeNpm: string;
+      typeGithub: string;
+      typePypi: string;
+      placeholderPypi: string;
+      /** MCP sources are packages: this placeholder names the two ecosystems, never a repository. */
+      placeholderMcpPackage: string;
+      /** MCP sources carry server packages only, so their own title/copy says so. */
+      titleMcp: string;
+      subtitleMcp: string;
+      emptyMcp: string;
+      addMcp: string;
+      checkMcpOk: string;
       /** Source add/check outcomes (backend `reason` + `params`) — never echo backend English. */
       srcRegistered: string;
       srcRegisteredScoped: string;
@@ -2984,8 +2957,8 @@ hiddenBadge: string;
       srcNotARepo: string;
       srcInvalidSource: string;
       srcInvalidLayer: string;
-      srcNoSkill: string;
       srcProbeFailed: string;
+      srcNoSkill: string;
     };
     browseError: {
       network: string;
@@ -3005,8 +2978,7 @@ hiddenBadge: string;
       skillsShSearch: string;
       dshPluginNet: string;
     };
-  },
-
+  };
   clients: {
     title: string;
     refresh: string;
@@ -3052,6 +3024,7 @@ hiddenBadge: string;
     slotDelegationTip: string;
     agentMatrixTitle: string;
     agentMatrixTip: string;
+    slotDelegation: string;
     slotOpus: string;
     slotSonnet: string;
     slotHaiku: string;
@@ -3060,7 +3033,6 @@ hiddenBadge: string;
     slotFallback: string;
     slotUtility: string;
     slotDecision: string;
-    slotDelegation: string;
     apiKey: string;
     apiKeySelect: string;
     apiKeyRequired: string;
@@ -3091,8 +3063,8 @@ hiddenBadge: string;
     /** Generic hook hint for clients whose package declares no `clientText.hint`. */
     caHint: string;
     versionBelow: string;
-    clientErrNotActive: string;
     clientErrTakeoverLost: string;
+    clientErrNotActive: string;
     gatewayModels: string;
     gatewayModelsInfo: string;
     gatewayReplace: string;
@@ -3143,7 +3115,6 @@ hiddenBadge: string;
     gatewayPluginDisabled: string;
     gatewayPluginNotLoaded: string;
     gatewayPluginRequired: string;
-    warnCaNotTrusted: string;
     warnIdeRunning: string;
     /** Consent dialog title: a client is running while the operator asks to hook/unhook it. */
     ideRunningTitle: string;
@@ -3153,6 +3124,7 @@ hiddenBadge: string;
     ideRunningTeardown: string;
     /** Confirm button on that dialog ("hook anyway"). */
     ideRunningContinue: string;
+    warnCaNotTrusted: string;
     warnCaTrustUnknown: string;
     warnProxyNotRunning: string;
     /** IDE install's truststore is read-only: the CA lives in a copy its vmoptions point at. */
@@ -3233,11 +3205,11 @@ hiddenBadge: string;
     smartScopeKey: string;
     smartScopeNone: string;
     smartScopeEmpty: string;
-    /** Hook-tab roster filter placeholder */
-    filterPh: string;
     /** Proxy-tab prerequisite banners (inbound ingress proxy off / not running) */
     fpPrereqOff: string;
     fpPrereqDown: string;
+    /** Hook-tab roster filter placeholder */
+    filterPh: string;
     /** Agent inventory fetch in flight (opencode). */
     rowsLoading: string;
     /** Inventory fetch failed: explanatory line + retry button. */
@@ -3264,11 +3236,11 @@ hiddenBadge: string;
     /** pi variant: picks land in settings.json agentOverrides; presets are the default. */
     rowsHintPi: string;
     rowsHintOmp: string;
+    /** Short header-row label naming what the table binds (Subagent). */
+    rowsLabel: string;
     /** pi form hint: models.json entries are written with full model metadata. */
     piMetaHint: string;
     ompMetaHint: string;
-    /** Short header-row label naming what the table binds (Subagent). */
-    rowsLabel: string;
     /** Switch-OFF explanatory line. */
     rowsOffHint: string;
     /** Static "Other clients" row: manual hookup guide for non-hooked clients. */
@@ -3292,7 +3264,6 @@ hiddenBadge: string;
     otherOpenaiAuth: string;
     otherAnthropicAuth: string;
     otherStep3: string;
-    otherMore: string;
     /** BrowserKitten unpacked-extension bridge: one manual Reload at
      *  chrome://extensions finishes setup/teardown; errors for the adapter. */
     bkReloadApplyNotice: string;
@@ -3300,6 +3271,7 @@ hiddenBadge: string;
     bkErrNotInstalled: string;
     bkErrWriteFailed: string;
     bkCopyExtensionsUrl: string;
+    otherMore: string;
   };
   settings: {
     title: string;
@@ -3360,7 +3332,6 @@ hiddenBadge: string;
     capStoreMedia: string;
     capRedactSecrets: string;
     capPrivacyHint: string;
-    capHotHint: string;
     snapTitle: string;
     snapEnable: string;
     snapRetention: string;
@@ -3368,6 +3339,7 @@ hiddenBadge: string;
     snapMaxTurn: string;
     snapPrivacyHint: string;
     snapHotHint: string;
+    capHotHint: string;
     bodyLimits: string;
     capGatewayBytes: string;
     capAdminBytes: string;
@@ -3486,7 +3458,9 @@ hiddenBadge: string;
     /** Shown when the gate re-appears because a live session died (401). */
     expired: string;
   };
-  /** The model-scoped proxy pattern page (Upstream group): proxyPatterns.* */
+  /** Model-side proxy patterns (Upstream group): the proxy.includes /
+   *  proxy.excludes editor. The endpoint itself is capability config on the
+   *  Outbound Proxy page (Proxy Management group). */
   proxyPatterns: {
     title: string;
     endpointManage: string;
@@ -3636,14 +3610,6 @@ hiddenBadge: string;
     errInstallChecksum: string;
     errInstallInterrupted: string;
     portsLocked: string;
-    pacLabel: string;
-    pacHint: string;
-    outboundSection: string;
-    pacOpen: string;
-    pacSummary: string;
-    pacCopyUrl: string;
-    pacPreview: string;
-    pacPreviewUnavailable: string;
     nodeAllSources: string;
     nodeAllTypes: string;
     tabRules: string;
@@ -3677,10 +3643,6 @@ hiddenBadge: string;
     rulesAddConfirm: string;
     rulesApply: string;
     rulesCustomEmpty: string;
-    rulesMoveUp: string;
-    rulesMoveDown: string;
-    rulesDelete: string;
-    rulesPayloadRequired: string;
     rulesImport: string;
     rulesImportTitle: string;
     rulesImportSubtitle: string;
@@ -3753,6 +3715,10 @@ hiddenBadge: string;
     rulesViewLive: string;
     rulesFilterPlaceholder: string;
     rulesFilterEmpty: string;
+    rulesMoveUp: string;
+    rulesMoveDown: string;
+    rulesDelete: string;
+    rulesPayloadRequired: string;
     rulesCount: string;
     rulesEffective: string;
     rulesSystemTitle: string;
@@ -3760,6 +3726,7 @@ hiddenBadge: string;
     rulesType: string;
     rulesPayload: string;
     rulesTarget: string;
+    pacLabel: string;
     routingModeLabel: string;
     routingRule: string;
     routingGlobal: string;
@@ -3777,6 +3744,13 @@ hiddenBadge: string;
     groupTolerance: string;
     nodePickAuto: string;
     nodeAutoBadge: string;
+    pacHint: string;
+    outboundSection: string;
+    pacOpen: string;
+    pacSummary: string;
+    pacCopyUrl: string;
+    pacPreview: string;
+    pacPreviewUnavailable: string;
     secretSet: string;
     secretMissing: string;
     subName: string;
@@ -3805,6 +3779,30 @@ hiddenBadge: string;
     subRefreshPartial: string;
     /** Delay-test timeout: the node did not answer the controller's probe. */
     nodeTestTimeout: string;
+    nodeUdp: string;
+    nodeVmessCipher: string;
+    nodeGrpcService: string;
+    nodeRealityPublicKey: string;
+    nodeRealityShortId: string;
+    nodeAlpn: string;
+    nodeFingerprint: string;
+    nodePlugin: string;
+    nodeOptionNone: string;
+    nodePluginMode: string;
+    nodePluginHost: string;
+    nodePluginPath: string;
+    nodeObfs: string;
+    nodeObfsPassword: string;
+    nodeUp: string;
+    nodeDown: string;
+    nodeTfo: string;
+    nodeIpVersion: string;
+    nodeH2Host: string;
+    nodeH2Path: string;
+    nodePluginTls: string;
+    nodePorts: string;
+    nodeFieldInvalid: string;
+    nodeUnmodeled: string;
     group: string;
     nodeSearch: string;
     nodeEmpty: string;
@@ -3874,30 +3872,6 @@ hiddenBadge: string;
     nodeModeYaml: string;
     nodeYamlHint: string;
     nodeRawFormHint: string;
-    nodeUdp: string;
-    nodeVmessCipher: string;
-    nodeGrpcService: string;
-    nodeRealityPublicKey: string;
-    nodeRealityShortId: string;
-    nodeAlpn: string;
-    nodeFingerprint: string;
-    nodePlugin: string;
-    nodeOptionNone: string;
-    nodePluginMode: string;
-    nodePluginHost: string;
-    nodePluginPath: string;
-    nodeObfs: string;
-    nodeObfsPassword: string;
-    nodeUp: string;
-    nodeDown: string;
-    nodeTfo: string;
-    nodeIpVersion: string;
-    nodeH2Host: string;
-    nodeH2Path: string;
-    nodePluginTls: string;
-    nodePorts: string;
-    nodeFieldInvalid: string;
-    nodeUnmodeled: string;
     /** AXIS 1 — ACTION: fetch one endpoint THROUGH the proxy (ADR-0022
      *  "connectivity"). The answer is a verdict about the proxy, not a node
      *  ranking, so its result string never shares a word with AXIS 2. */
@@ -4068,10 +4042,10 @@ hiddenBadge: string;
     caInvSummary: string;
     caInvError: string;
     caInvUnknown: string;
-    caInvOrphanWarn: string;
-    caInvActiveMissing: string;
     caInvCheckedAt: string;
     caInvTruncated: string;
+    caInvActiveMissing: string;
+    caInvOrphanWarn: string;
     caInvEmpty: string;
     caInvCopied: string;
     caInvActiveLocked: string;
@@ -4112,6 +4086,7 @@ hiddenBadge: string;
     wizardPrev: string;
     wizardNext: string;
     wizardDisabledHint: string;
+    step2Title: string;
     helpStep2: string;
     helpStep2Code: string;
     /** Trust-route sub-tab labels (step 1): store install for shell clients
@@ -4135,13 +4110,12 @@ hiddenBadge: string;
     /** Wizard step 2 client-routing sub-tabs: env vars (default) / OS proxy (optional). */
     clientTabEnv: string;
     clientTabOs: string;
+    step3Title: string;
     helpStep3: string;
+    step4Title: string;
     helpStep4: string;
     helpStep4Code: string;
     helpNotes: string;
-    step2Title: string;
-    step3Title: string;
-    step4Title: string;
     statusRunning: string;
     statusRestartPending: string;
     statusStopPending: string;
@@ -4206,16 +4180,6 @@ hiddenBadge: string;
     sortDesc: string;
   };
   proxyLog: {
-    clearPersistHint: string;
-    clearPersistNote: string;
-    clearPersistScope: string;
-    deleting: string;
-    deleteProgress: string;
-    deleteBusy: string;
-    histFilterHint: string;
-    modeLive: string;
-    modeHistory: string;
-    histEmpty: string;
     clearLiveNote: string;
     clearLiveDone: string;
     rpcMethodHint: string;
@@ -4250,13 +4214,67 @@ hiddenBadge: string;
     protoWs: string;
     title: string;
     hint: string;
-    /** Link label in the settings page's log section: opens the log page. */
-    openLog: string;
+    clearPersistHint: string;
+    clearPersistNote: string;
+    clearPersistScope: string;
+    deleting: string;
+    deleteProgress: string;
+    deleteBusy: string;
+    histFilterHint: string;
+    modeLive: string;
+    modeHistory: string;
+    histEmpty: string;
     onChip: string;
-    switch: string;
-    switchHint: string;
     offChip: string;
     auto: string;
+    /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
+     *  the state vocabulary without its own "system proxy" prefix. */
+    autoHint: string;
+    refresh: string;
+    clear: string;
+    clearConfirmTitle: string;
+    clearConfirmDesc: string;
+    persistSwitch: string;
+    persistHint: string;
+    persistDays: string;
+    clearDone: string;
+    empty: string;
+    colTime: string;
+    colKind: string;
+    colStatus: string;
+    colMs: string;
+    kindHttp: string;
+    kindConnect: string;
+    reqHeaders: string;
+    resHeaders: string;
+    reqBody: string;
+    resBody: string;
+    truncated: string;
+    detailNone: string;
+    detailTitle: string;
+    search: string;
+    fKind: string;
+    noBodyStatus: string;
+    fMethod: string;
+    fStatus: string;
+    fHost: string;
+    fPath: string;
+    fReset: string;
+    noMatch: string;
+    tabReq: string;
+    tabRes: string;
+    sortTimeHint: string;
+    captureEmpty: string;
+    /** Link label in the settings page's log section: opens the log page. */
+    openLog: string;
+    hexLoadFailed: string;
+    copyUrl: string;
+    urlCopied: string;
+    copyCurl: string;
+    curlCopied: string;
+    copyFailed: string;
+    switch: string;
+    switchHint: string;
     sysTitle: string;
     sysHint: string;
     gpSocksLabel: string;
@@ -4283,11 +4301,6 @@ hiddenBadge: string;
      *  (the ingress proxy). */
     sysPageIntro: string;
     sysForwardTitle: string;
-    sysForwardOff: string;
-    sysForwardRestartPending: string;
-    sysOpenPage: string;
-    sysActiveBtn: string;
-    sysCurrentLabel: string;
     /** Global Proxy page: capture-mode chooser (system proxy / TUN). */
     gpModeTitle: string;
     gpModeSystemDesc: string;
@@ -4298,6 +4311,10 @@ hiddenBadge: string;
     gpModeTunReasonPlatform: string;
     gpModeTunReasonBinary: string;
     gpModeTunReasonPrivilege: string;
+    /** Enabling TUN asks once for administrator authorization of the proxy core; the gateway stays unprivileged. */
+    gpModeTunElevationNote: string;
+    gpModeTunErrElevationDeclined: string;
+    gpModeTunErrElevationUnavailable: string;
     gpModeTunReasonDriver: string;
     gpModeTunGuideTitle: string;
     gpModeTunGuideWin: string;
@@ -4305,6 +4322,49 @@ hiddenBadge: string;
     gpModeTunStaleBadge: string;
     gpModeTunStaleHint: string;
     gpModeTunErrClear: string;
+    /** Another application's TUN is capturing the machine; the device name rides as detail. */
+    gpModeTunErrConflict: string;
+    /** Clearing a system proxy another application set (no capture of ours is active). */
+    gpClearExternalTitle: string;
+    gpClearExternalDesc: string;
+    gpClearExternalDone: string;
+    /** On-demand diagnostic: the TUN adapters on this machine and which one is carrying Internet traffic. */
+    gpTunAdaptersBtn: string;
+    gpTunAdaptersTitle: string;
+    gpTunAdaptersColName: string;
+    gpTunAdaptersColStatus: string;
+    gpTunAdaptersUp: string;
+    gpTunAdaptersDown: string;
+    gpTunAdaptersCapturing: string;
+    gpTunAdaptersNone: string;
+    gpTunAdaptersConflict: string;
+    gpTunAdaptersIdle: string;
+    /** The routed adapter is OCR's own running capture, not another application's. */
+    gpTunAdaptersOwn: string;
+    gpTunAdaptersOwnHint: string;
+    gpTunAdaptersFailed: string;
+    /** Uninstalling the Wintun adapters earlier clients left behind: the
+     *  button opens a dialog, nothing goes unless it is ticked there, one OS
+     *  administrator prompt, the result read back. */
+    gpTunAdaptersRemoveBtn: string;
+    /** The dialog's action: how many ticked adapters will be uninstalled. */
+    gpTunAdaptersRemoveBtnSelected: string;
+    /** Accessible names of the dialog's header box and of a row's box. */
+    gpTunAdaptersSelectAll: string;
+    gpTunAdaptersSelectOne: string;
+    /** Dialog title (it asks) and its instruction line. */
+    gpTunAdaptersRemoveTitle: string;
+    gpTunAdaptersRemoveDesc: string;
+    /** Appended when a disconnected adapter will be left alone (TAP-Windows). */
+    gpTunAdaptersRemoveTapNote: string;
+    gpTunAdaptersRemoveDone: string;
+    gpTunAdaptersRemovePartial: string;
+    /** Ticked adapters that were no candidates at the moment of the call. */
+    gpTunAdaptersRemoveSkipped: string;
+    gpTunAdaptersRemoveNothing: string;
+    gpTunAdaptersRemoveDeclined: string;
+    gpTunAdaptersRemoveUnavailable: string;
+    gpTunAdaptersRemoveFailed: string;
     gpModeTunErrPort: string;
     gpModeTunErrStart: string;
     gpModeTunErrStop: string;
@@ -4367,63 +4427,30 @@ hiddenBadge: string;
     gpProbeEgressBlockedNoEndpoint: string;
     gpProbeEgressBlockedDirect: string;
     gpProbeEgressBlockedUpstream: string;
-    /** Global Proxy page: unified exit action (optional deep cleanup on Windows). */
+    /** Global Proxy page: unified exit action (optional deep cleanup). */
     gpExitTitle: string;
     gpExitDesc: string;
     gpExitDeepOption: string;
     gpExitDone: string;
     gpExitFailed: string;
-    /** Global Proxy page: Windows-only machine-wide leftover cleanup. */
+    /** Global Proxy page: machine-wide leftover cleanup. */
     gpCleanupBtn: string;
     gpCleanupTitle: string;
     gpCleanupDesc: string;
     gpCleanupDone: string;
     gpCleanupNone: string;
     gpCleanupPartial: string;
-    /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
-     *  the state vocabulary without its own "system proxy" prefix. */
-    autoHint: string;
-    refresh: string;
-    clear: string;
-    clearConfirmTitle: string;
-    clearConfirmDesc: string;
-    clearDone: string;
-    empty: string;
-    colTime: string;
-    colKind: string;
-    colStatus: string;
-    colMs: string;
-    kindHttp: string;
-    kindConnect: string;
-    reqHeaders: string;
-    resHeaders: string;
-    reqBody: string;
-    resBody: string;
-    truncated: string;
-    detailNone: string;
-    detailTitle: string;
-    search: string;
-    fKind: string;
-    fMethod: string;
-    fStatus: string;
-    fHost: string;
-    noBodyStatus: string;
-    fPath: string;
-    fReset: string;
-    tabReq: string;
-    tabRes: string;
-    noMatch: string;
-    sortTimeHint: string;
-    captureEmpty: string;
-    hexLoadFailed: string;
-    persistSwitch: string;
-    persistHint: string;
-    persistDays: string;
-    copyUrl: string;
-    urlCopied: string;
-    copyCurl: string;
-    curlCopied: string;
-    copyFailed: string;
+    /** Deep cleanup needed an administrator consent the operator declined. */
+    gpCleanupDeclined: string;
+    /** Deep cleanup needed a consent this session cannot show. */
+    gpCleanupUnavailable: string;
+    /** Heading over the copyable manual commands that finish what was left behind. */
+    gpCleanupManualHint: string;
+    sysForwardOff: string;
+    sysForwardRestartPending: string;
+    sysOpenPage: string;
+    sysActiveBtn: string;
+    sysCurrentLabel: string;
   };
   combos: {
     title: string;
@@ -4475,6 +4502,13 @@ hiddenBadge: string;
     autoAiFailed: string;
     newCombo: string;
     edit: string;
+    /** Card action: apply the saved provider preference to one member chain. */
+    reorderByPriority: string;
+    reorderTitle: string;
+    /** {combo} slot receives the combo id. */
+    reorderConfirm: string;
+    reorderUnchanged: string;
+    reorderNoPriority: string;
     deleteTitle: string;
     comboId: string;
     membersUnit: string;
@@ -4498,10 +4532,10 @@ hiddenBadge: string;
     patternSkipped: string;
     /** Wildcard hit, but nothing left to add. */
     patternAllPresent: string;
+    patternAdded: string;
     /** Live hit-list line before the operator confirms the bulk append. */
     patternPreview: string;
     patternConfirm: string;
-    patternAdded: string;
     patternNoMatch: string;
     noteLabel: string;
     notePlaceholder: string;
@@ -4517,13 +4551,6 @@ hiddenBadge: string;
     disabledWarn: string;
     disableBtn: string;
     enableBtn: string;
-    /** Card action: apply the saved provider preference to one member chain. */
-    reorderByPriority: string;
-    reorderTitle: string;
-    /** {combo} slot receives the combo id. */
-    reorderConfirm: string;
-    reorderUnchanged: string;
-    reorderNoPriority: string;
     warnReservedId: string;
     warnShadowModel: string;
     empty: string;
@@ -4543,113 +4570,6 @@ hiddenBadge: string;
     testOkFailover: string;
     testFailed: string;
     testInactive: string;
-  };
-  /** The plugin family's tab strip: one nav entry, four views of one subject. */
-  pluginFamily: {
-    label: string;
-    installed: string;
-    market: string;
-    updates: string;
-    activity: string;
-  };
-  pluginPage: {
-    title: string;
-    desc: string;
-    reload: string;
-    reloadOk: string;
-    reloadRegistered: string;
-    reloadFail: string;
-    colLoadedAt: string;
-    install: string;
-    installing: string;
-    installOk: string;
-    /** An upload stored on disk but refused at load (ADR-0036 parking). */
-    installParked: string;
-    installFail: string;
-    download: string;
-    downloadFail: string;
-    downloadOk: string;
-    uninstall: string;
-    uninstallConfirm: string;
-    /** Uninstall also removes the provider defs the package registered. */
-    uninstallPurgeConfig: string;
-    uninstallConfirmDetail: string;
-    uninstallOk: string;
-    uninstallFail: string;
-    empty: string;
-    searchPlaceholder: string;
-    noMatch: string;
-    colName: string;
-    colVersion: string;
-    apiVersionLabel: string;
-    apiVersionTip: string;
-    colType: string;
-    colWires: string;
-    colStatus: string;
-    colActions: string;
-    statusAll: string;
-    statusLoaded: string;
-    statusError: string;
-    sourceDev: string;
-    sourcePackaged: string;
-    statusDisabled: string;
-    statusIncompatible: string;
-    incompatibleHint: string;
-    envTitle: string;
-    envCheck: string;
-    envCheckHint: string;
-    envChecking: string;
-    envOk: string;
-    envCheckedAt: string;
-    envStale: string;
-    envOptional: string;
-    envHint: string;
-    envBadge: string;
-    envAck: string;
-    envUnack: string;
-    envAckHint: string;
-    disable: string;
-    disableOk: string;
-    disableFail: string;
-    enable: string;
-    enableOk: string;
-    enableFail: string;
-    typeModelService: string;
-    typeClientGateway: string;
-    typeClientAdapter: string;
-    typeLocalEngine: string;
-    typeAll: string;
-    settings: string;
-    changelog: string;
-    changelogTitle: string;
-    changelogCurrent: string;
-    configTitle: string;
-    configSave: string;
-    configSaved: string;
-    gatewayModelsMoved: string;
-    cursorOpenClients: string;
-    configInvalid: string;
-    configWarnings: string;
-    configEmpty: string;
-    /** The core-injected outbound-egress switch (ADR-0018 Revision 5) on a
-     *  client-gateway: its host-egress sentence and the three state labels. */
-    egressTitle: string;
-    egressDesc: string;
-    /** The same switch on a MODEL-SERVICE package, where the traffic is the
-     *  wire's own dials rather than claimed hosts (ADR-0022 amendment). A
-     *  separate pair because "every host this plugin claims" would be a false
-     *  sentence on a package that claims no host. */
-    egressWireTitle: string;
-    egressWireDesc: string;
-    egressInherit: string;
-    egressProxy: string;
-    egressDirect: string;
-    captureTitle: string;
-    captureDesc: string;
-    configAddModel: string;
-    configModeQuick: string;
-    configModeAdvanced: string;
-    configExpand: string;
   };
   /** The registry-driven marketplace (ADR-0037): one card per GitHub repository
    *  the operator's `plugins/registry.json` names. */
@@ -4716,10 +4636,10 @@ hiddenBadge: string;
     registrySyncOnHint: string;
     registrySyncOff: string;
     registrySyncOffHint: string;
+    registrySynced: string;
     /** The collapsed panel's toggle (it is closed by default). */
     registryPanelExpand: string;
     registryPanelCollapse: string;
-    registrySynced: string;
     registrySyncedAt: string;
     registrySyncFailed: string;
     registrySaveFail: string;
@@ -4749,17 +4669,6 @@ hiddenBadge: string;
     /** `code` rows: the version picker (latest = the branch, older = a tag). */
     versionLatest: string;
     versionTag: string;
-    problem: {
-      /** The copy-paste registry shape shown when none is found. */
-      sample: string;
-      /** A broken OFFICIAL registry beside cards a source scan still produced. */
-      sourceOnly: string;
-      'no-registry': { title: string; desc: string };
-      'malformed-registry': { title: string; desc: string };
-      'empty-registry': { title: string; desc: string };
-      /** `egress: 'proxy'` with no usable endpoint — refused, never direct. */
-      'egress-unavailable': { title: string; desc: string };
-    };
     sourceButton: string;
     sourceSync: string;
     official: string;
@@ -4795,14 +4704,12 @@ hiddenBadge: string;
     /** Visible in the listing but not READABLE (`403`) — a permission answer. */
     sourceScanForbidden: string;
     sourceScanNever: string;
-    sourceListEmpty: string;
-    /** Drawer form state. */
-    sourceSaving: string;
     sourceTitle: string;
     sourceSubtitle: string;
     sourceDesc: string;
     sourceListTitle: string;
     sourceListDesc: string;
+    sourceListEmpty: string;
     sourceTarget: string;
     sourceTargetPlaceholder: string;
     sourceTargetHint: string;
@@ -4825,8 +4732,140 @@ hiddenBadge: string;
     sourceAuthHint: string;
     sourceHintOn: string;
     sourceHintOff: string;
+    /** Drawer form state. */
+    sourceSaving: string;
+    problem: {
+      /** The copy-paste registry shape shown when none is found. */
+      sample: string;
+      /** A broken OFFICIAL registry beside cards a source scan still produced. */
+      sourceOnly: string;
+      'no-registry': {
+        title: string;
+        desc: string;
+      };
+      'malformed-registry': {
+        title: string;
+        desc: string;
+      };
+      'empty-registry': {
+        title: string;
+        desc: string;
+      };
+      /** `egress: 'proxy'` with no usable endpoint — refused, never direct. */
+      'egress-unavailable': {
+        title: string;
+        desc: string;
+      };
+    };
   };
-  /** The version monitor (ADR-0037 §7): installed plugins vs. their repositories. */
+  /** The plugin family's tab strip: one nav entry, four views of one subject. */
+  pluginFamily: {
+    label: string;
+    installed: string;
+    market: string;
+    updates: string;
+    activity: string;
+  };
+  pluginPage: {
+    title: string;
+    desc: string;
+    reload: string;
+    reloadOk: string;
+    reloadRegistered: string;
+    install: string;
+    installing: string;
+    installOk: string;
+    /** An upload stored on disk but refused at load (ADR-0036 parking). */
+    installParked: string;
+    uninstall: string;
+    uninstallConfirm: string;
+    uninstallConfirmDetail: string;
+    /** Uninstall also removes the provider defs the package registered. */
+    uninstallPurgeConfig: string;
+    uninstallOk: string;
+    uninstallFail: string;
+    installFail: string;
+    download: string;
+    downloadFail: string;
+    downloadOk: string;
+    reloadFail: string;
+    colLoadedAt: string;
+    empty: string;
+    searchPlaceholder: string;
+    noMatch: string;
+    colName: string;
+    colVersion: string;
+    apiVersionLabel: string;
+    apiVersionTip: string;
+    colType: string;
+    colWires: string;
+    colStatus: string;
+    colActions: string;
+    statusAll: string;
+    statusLoaded: string;
+    statusIncompatible: string;
+    incompatibleHint: string;
+    envTitle: string;
+    envCheck: string;
+    envCheckHint: string;
+    envChecking: string;
+    envOk: string;
+    envCheckedAt: string;
+    envStale: string;
+    envOptional: string;
+    envHint: string;
+    envBadge: string;
+    envAck: string;
+    envUnack: string;
+    envAckHint: string;
+    statusError: string;
+    sourceDev: string;
+    sourcePackaged: string;
+    statusDisabled: string;
+    disable: string;
+    disableOk: string;
+    disableFail: string;
+    enable: string;
+    enableOk: string;
+    enableFail: string;
+    typeModelService: string;
+    typeClientGateway: string;
+    typeClientAdapter: string;
+    typeLocalEngine: string;
+    typeAll: string;
+    settings: string;
+    changelog: string;
+    changelogTitle: string;
+    changelogCurrent: string;
+    configTitle: string;
+    configSave: string;
+    configSaved: string;
+    gatewayModelsMoved: string;
+    cursorOpenClients: string;
+    configInvalid: string;
+    configWarnings: string;
+    configEmpty: string;
+    /** The core-injected outbound-egress switch (ADR-0018 Revision 5) on a
+     *  client-gateway: its host-egress sentence and the three state labels. */
+    egressTitle: string;
+    egressDesc: string;
+    /** The same switch on a MODEL-SERVICE package, where the traffic is the
+     *  wire's own dials rather than claimed hosts (ADR-0022 amendment). A
+     *  separate pair because "every host this plugin claims" would be a false
+     *  sentence on a package that claims no host. */
+    egressWireTitle: string;
+    egressWireDesc: string;
+    egressInherit: string;
+    egressProxy: string;
+    egressDirect: string;
+    captureTitle: string;
+    captureDesc: string;
+    configAddModel: string;
+    configModeQuick: string;
+    configModeAdvanced: string;
+    configExpand: string;
+  };
+  /** The version monitor: installed plugins vs. their repositories. */
   pluginUpdates: {
     title: string;
     desc: string;
@@ -5139,13 +5178,13 @@ hiddenBadge: string;
     title: string;
     reload: string;
     save: string;
+    /** Optional: only zh-CN and en ship the comment-panel copy; other locales fall back to en. */
+    commentsTitle: string;
+    commentsHint: string;
+    commentsTruncated: string;
     desc: string;
     savedNotice: string;
     filterPlaceholder: string;
-    /** Optional: only zh-CN and en ship the comment-panel copy; other locales fall back to en. */
-    commentsTitle?: string;
-    commentsHint?: string;
-    commentsTruncated?: string;
   };
   /** Local Models console: engine catalog, dependency probe, install/uninstall. */
   localModels: {
@@ -5288,9 +5327,9 @@ hiddenBadge: string;
     catalogCatLabel: string;
     /** The use-case filter kept nothing ({cat} is the pill's label). */
     catalogCatEmpty: string;
+    catalogReinstall: string;
     catalogPreparing: string;
     catalogPrepareManual: string;
-    catalogReinstall: string;
     catalogLayoutInplace: string;
     catalogLayoutReady: string;
     catalogLayoutShape: string;
@@ -5308,6 +5347,9 @@ hiddenBadge: string;
     catalogSwrError: string;
     /** Tooltip of the provenance line: what revalidation reads and pins. */
     catalogSwrHint: string;
+    catalogGateEngineOld: string;
+    catalogGateNeedsNvidia: string;
+    catalogGateRequirement: string;
     catalogGateShapeEngine: string;
     catalogGateFrontEnd: string;
     /** A gate naming a part whose CODE this build has no copy for: the generic
@@ -5342,15 +5384,26 @@ hiddenBadge: string;
      *  serves this model while no build of it is installed on this host. */
     engineNotInstalled: string;
     catalogGateEngineMissing: string;
-    catalogGateEngineOld: string;
-    catalogGateNeedsNvidia: string;
-    catalogGateRequirement: string;
+    catalogDetails: string;
+    catalogDetailsHint: string;
+    catalogSizeHint: string;
+    catalogVariantsOne: string;
+    catalogVariants: string;
+    /** Provenance labels inside one expanded model: curated vs Hub scan. */
+    catalogSourceCurated: string;
+    catalogSourceCuratedHint: string;
+    catalogSourceHub: string;
+    catalogSourceHubHint: string;
     catalogRam: string;
     catalogRamHint: string;
     /** Micro-badge tooltip for a size whose download carries a projector. */
     catalogVisionHint: string;
     catalogPleBadge: string;
     catalogRoleHint: string;
+    catalogFilesTitle: string;
+    catalogFilesHint: string;
+    catalogFileAnchor: string;
+    catalogFileWeight: string;
     catalogRolePack: string;
     catalogRoleDense: string;
     catalogRoleEmbd: string;
@@ -5358,20 +5411,6 @@ hiddenBadge: string;
     catalogRoleVision: string;
     catalogRoleTokenizer: string;
     catalogRoleTemplate: string;
-    catalogFilesTitle: string;
-    catalogFilesHint: string;
-    catalogFileAnchor: string;
-    catalogFileWeight: string;
-    catalogVariants: string;
-    catalogVariantsOne: string;
-    /** Provenance labels inside one expanded model: curated vs Hub scan. */
-    catalogSourceCurated: string;
-    catalogSourceCuratedHint: string;
-    catalogSourceHub: string;
-    catalogSourceHubHint: string;
-    catalogSizeHint: string;
-    catalogDetails: string;
-    catalogDetailsHint: string;
     catalogMinEngine: string;
     downloadsLabel: string;
     likesLabel: string;
@@ -5457,22 +5496,6 @@ hiddenBadge: string;
     /** Dialog action: drop every extra file (weights-only download). */
     companionsClear: string;
     companionsTitle: string;
-    companionsOnlyHint: string;
-    companionsInstalled: string;
-    companionsInstalledNone: string;
-    companionsAttach: string;
-    companionsAttachHint: string;
-    companionsAttachPath: string;
-    companionsAttachRepo: string;
-    companionsAttachFile: string;
-    companionsAttachSourcePath: string;
-    companionsAttachSourceRepo: string;
-    companionsAttached: string;
-    companionsAlready: string;
-    companionsDetach: string;
-    companionsDetachConfirmTitle: string;
-    companionsDetachConfirmBody: string;
-    companionsDetached: string;
     companionsHint: string;
     /** Standalone mode (opened from the footer extra-files button): the
      *  dialog downloads the ticked files THEMSELVES, no weights. */
@@ -5489,6 +5512,22 @@ hiddenBadge: string;
     companionsAlreadyLocal: string;
     companionsDownloaded: string;
     companionsDownloadFailed: string;
+    companionsOnlyHint: string;
+    companionsInstalled: string;
+    companionsInstalledNone: string;
+    companionsAttach: string;
+    companionsAttachHint: string;
+    companionsAttachPath: string;
+    companionsAttachRepo: string;
+    companionsAttachFile: string;
+    companionsAttachSourcePath: string;
+    companionsAttachSourceRepo: string;
+    companionsAttached: string;
+    companionsAlready: string;
+    companionsDetach: string;
+    companionsDetachConfirmTitle: string;
+    companionsDetachConfirmBody: string;
+    companionsDetached: string;
     companionDrafter: string;
     companionProjector: string;
     companionLora: string;
@@ -5667,14 +5706,14 @@ hiddenBadge: string;
     egressDirectHint: string;
     egressProxyHint: string;
     egressSaved: string;
-    egressSaveFail: string;
-    egressNoEndpoint: string;
     egressStaleList: string;
     /** Toast after the market mirror picker saves a new endpoint. */
     mirrorSaved: string;
     mirrorSaveFail: string;
     /** Stale-list notice shown when the rows on screen predate a mirror switch. */
     mirrorStaleList: string;
+    egressSaveFail: string;
+    egressNoEndpoint: string;
     /** Short row label for a failed repo tree load (full error rides an InfoTip). */
     loadFailed: string;
     /** HuggingFace rate limit notice with a live countdown until retry is allowed. */
@@ -5715,16 +5754,16 @@ hiddenBadge: string;
     /** Caption over the engine pick's SECOND axis: the builds (targets) the
      *  picked engine offers for this model. */
     runBuildTarget: string;
-    runNoEngine: string;
-    runGoEngines: string;
-    /** Collapsed blocked-engine toggle: the count of installed engines that
-     *  cannot serve the selected model. */
-    runBlockedCount: string;
     /** Group legend: the ctx ladder + resource mode + layer split, i.e. the
      *  three inputs the plan column's GPU/RAM bars are computed from. */
     runGroupResources: string;
     /** Group legend: spec decoding, vision, thinking, acceleration. */
     runGroupOptions: string;
+    runNoEngine: string;
+    runGoEngines: string;
+    /** Collapsed blocked-engine toggle: the count of installed engines that
+     *  cannot serve the selected model. */
+    runBlockedCount: string;
     runPlanTitle: string;
     runPlanLoading: string;
     runPlanFullGpu: string;
@@ -5920,6 +5959,11 @@ hiddenBadge: string;
     runStop: string;
     runStopFailed: string;
     runFailed: string;
+    /** Confirmation dialog for the host-RAM launch gate (ADR-0055): the
+     *  shortfall sentence rides as the description, this is its title and the
+     *  explicit-override button. */
+    runHostRamTitle: string;
+    runHostRamForce: string;
     runCopy: string;
     runCopied: string;
     runCopyFailed: string;
@@ -5951,11 +5995,11 @@ hiddenBadge: string;
     packStarted: string;
     /** Toast: the pack finished; the model row now offers Run. */
     packDone: string;
-    runLogs: string;
     /** Search tab: the dropdown's "no engine filter" option. */
     compatEngineAll: string;
     /** Search tab: empty state when the selected engine removed every row. */
     compatEngineEmpty: string;
+    runLogs: string;
     runLogsEmpty: string;
     /** Enlarge the run or build log preview into a readable dialog. */
     runLogsExpand: string;
@@ -5998,10 +6042,10 @@ hiddenBadge: string;
     llamacppProfileIntro: string;
     runMmprojPath: string;
     runMmprojHint: string;
-    /** Projector picker: the engine resolves the file itself. */
-    runMmprojAuto: string;
     runMmprojAutoNone: string;
     runMmprojReadOnlyHint: string;
+    /** Projector picker: the engine resolves the file itself. */
+    runMmprojAuto: string;
     /** The file Auto resolves, shown under the select rather than in its label. */
     runMmprojAutoUsing: string;
     /** Where a projector candidate came from, in the operator's terms. */
@@ -6014,8 +6058,6 @@ hiddenBadge: string;
     runMmprojUnavailableMissing: string;
     /** Refusal when the browsed projector path is not an mmproj-named GGUF. */
     runMmprojPickInvalid: string;
-    /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
-    engineSetupTitle: string;
     engineSwitchesTitle: string;
     engineSwitchesHint: string;
     /** The engine card's ordering note (ADR-0045 amendment 2026-12-13): the
@@ -6023,6 +6065,8 @@ hiddenBadge: string;
     engineOrderHint: string;
     /** Aria/tooltip of an engine row's move-up arrow. */
     engineMoveUp: string;
+    /** Engine setup section (ADR-0045 §10) — installation facts per engine. */
+    engineSetupTitle: string;
     /** Placeholder of a setup field: discovery owns the empty value. */
     engineSetupAuto: string;
     /** Tooltip of a setup field's directory-picker button. */
@@ -6058,11 +6102,6 @@ hiddenBadge: string;
     /** The free-RAM guard stopped the engine (ADR-0055) — the machine, not the
      *  operator, closed the run. */
     runErrMemoryGuard: string;
-    /** Confirmation dialog for the host-RAM launch gate (ADR-0055): the
-     *  shortfall sentence rides as the description, this is its title and the
-     *  explicit-override button. */
-    runHostRamTitle: string;
-    runHostRamForce: string;
     /** Localized `LocalRunStatus` labels — a status is never shown as its wire
      *  token (`ready` -> Ready). */
     runStatusStarting: string;
@@ -6120,29 +6159,6 @@ hiddenBadge: string;
     ttftBuffered: string;
     /** Uptime label for a LIVE run. */
     uptime: string;
-    /** Uptime label for an ENDED run — the span it actually ran, which must not
-     *  keep ticking after the process is gone. */
-    ranFor: string;
-    /** Collapsible history section header ({n} = number of ended runs). */
-    history: string;
-    /** History row: the wall-clock instant the run ended ("ended 14:03"). */
-    endedAt: string;
-    /** History row whose counters this process never observed ({since} = the
-     *  instant counting began). Null is not zero — say so, never print 0. */
-    uncounted: string;
-    /** Delete ONE history record ({name} interpolated). */
-    delete: string;
-    deleteTitle: string;
-    deleteDesc: string;
-    deleteHint: string;
-    deleteFailed: string;
-    /** Bulk clear of every ended record. */
-    historyClearAll: string;
-    clearAllDesc: string;
-    /** Backend delete refusal: the run is still live (409 `run-live`). */
-    deleteErrRunLive: string;
-    /** Backend delete answer: the record was already gone (404 `not-found`). */
-    deleteErrNotFound: string;
     restarts: string;
     /** Shown on a live run that has served nothing yet. */
     noTraffic: string;
@@ -6192,6 +6208,29 @@ hiddenBadge: string;
     stopTitle: string;
     stopDesc: string;
     stopping: string;
+    /** Uptime label for an ENDED run — the span it actually ran, which must not
+     *  keep ticking after the process is gone. */
+    ranFor: string;
+    /** History row: the wall-clock instant the run ended ("ended 14:03"). */
+    endedAt: string;
+    /** History row whose counters this process never observed ({since} = the
+     *  instant counting began). Null is not zero — say so, never print 0. */
+    uncounted: string;
+    /** Collapsible history section header ({n} = number of ended runs). */
+    history: string;
+    /** Delete ONE history record ({name} interpolated). */
+    delete: string;
+    deleteTitle: string;
+    deleteDesc: string;
+    deleteHint: string;
+    deleteFailed: string;
+    /** Bulk clear of every ended record. */
+    historyClearAll: string;
+    clearAllDesc: string;
+    /** Backend delete refusal: the run is still live (409 `run-live`). */
+    deleteErrRunLive: string;
+    /** Backend delete answer: the record was already gone (404 `not-found`). */
+    deleteErrNotFound: string;
   };
   apiKeys: {
     title: string;

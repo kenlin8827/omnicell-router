@@ -2,12 +2,21 @@ import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { OS_PROXY_CMD_TIMEOUT_MS } from '../config/defaults.js';
+import {
+  canRequestElevation,
+  elevationOutcomeFor,
+  runCapturedCommand,
+  winArgumentList,
+  type CapturedRun,
+} from '../egress-proxy/core-elevation.js';
 import { getRuntimeConfigRef } from '../config/runtime.js';
 import { caCertPath } from './ca.js';
 import { ingressProxyDataPath } from './data-dir.js';
 import { liveIngressListenPorts } from './ports.js';
+import { osCommandEnv } from '../utils/run-command.js';
 import {
   checkTunAvailability,
+  gatewayHasTunPrivilege,
   probeTunRuntime,
   readTunCaptureState,
   type TunUnavailableReason,
@@ -22,7 +31,11 @@ import {
  * through the same policy instead of reaching the outbound core's mixed port
  * directly (that listener is sealed with authentication).
  *
- * Model — snapshot-and-CLEAR, never blind-off (2026-12 amendment, ADR-0022):
+ * Model — snapshot-and-CLEAR (2026-12 amendment, ADR-0022; the ownership
+ * question dropped from the exit later the same day): the OS proxy pointer is
+ * ONE machine-wide resource, and a mode switch or an exit here must take
+ * effect over whoever wrote it last — this gateway or another application
+ * (Clash Verge, a corporate agent).
  *  - `enable` reads the CURRENT OS proxy settings (whatever they point at),
  *    snapshots them to `<ocrHome>/ingress-proxy/global-proxy.json`, then
  *    points the OS proxy at 127.0.0.1:<port> with a bypass list.
@@ -38,8 +51,11 @@ import {
  *    removed once the clear succeeded) as the record of what was overwritten,
  *    and still feeds the retired-Clash boot restore below — that boot path is
  *    EXEMPT from this amendment.
- *  - Without a snapshot Global Proxy owns nothing, so disable is a NO-OP — it
- *    never blind-offs a proxy it did not set.
+ *  - Ownership is NOT asked on the way out. With no snapshot but a proxy
+ *    another application set, `disable` clears that too: the operator asked
+ *    for OCR's exit to take effect, and a no-op would leave the machine
+ *    captured by something they just asked to leave. It is a no-op only when
+ *    nothing is set and no snapshot exists — then there is nothing to write.
  *  - The snapshot file doubles as crash detection: if it exists while the OS
  *    no longer points at our target, the state reads `stale` and the console
  *    offers one-click clear.
@@ -64,6 +80,10 @@ export interface GlobalProxyTunInfo {
   /** This machine can activate TUN capture right now. */
   available: boolean;
   reason?: TunUnavailableReason;
+  /** How the core gets the privilege TUN needs (ADR-0065): the gateway
+   *  already has it, or enabling TUN asks for it through the privileged core
+   *  supervisor. `none` while capture is unavailable. */
+  elevation: 'granted' | 'prompt' | 'none';
   /** TUN capture is active in the running core right now. */
   active: boolean;
   /** A TUN capture marker exists (active or awaiting restore). */
@@ -103,14 +123,14 @@ interface WinSnapshot {
   ProxyOverride: string;
   AutoConfigURL: string;
 }
-interface MacServiceSnapshot {
+export interface MacServiceSnapshot {
   service: string;
   web: { enabled: boolean; host: string; port: number };
   secure: { enabled: boolean; host: string; port: number };
   socks?: { enabled: boolean; host: string; port: number };
   bypass: string[];
 }
-interface GnomeSnapshot {
+export interface GnomeSnapshot {
   mode: string;
   http: { host: string; port: number };
   https: { host: string; port: number };
@@ -168,9 +188,11 @@ function clearSnapshot(): void {
   }
 }
 
-/** True when OCR holds an OS-proxy ownership snapshot (Global Proxy set, or
- *  once set, the OS pointer). */
-export function hasOwnedSystemProxySnapshot(): boolean {
+/** Cheap check for residue of the system-proxy capture mode: an ownership
+ *  snapshot (canonical or legacy) on disk. The TUN watchdog runs once every
+ *  few seconds, so it consults this instead of reading the OS proxy settings
+ *  on every tick. */
+export function hasSystemProxySnapshot(): boolean {
   return readSnapshot() !== undefined;
 }
 
@@ -368,14 +390,10 @@ export function winProxyPsArgs(
   if (needsPayload && (!payload || typeof payload !== 'object' || Array.isArray(payload))) {
     throw new Error(`WinINET ${op} requires an object payload`);
   }
-  // PowerShell needs only the OS runtime variables — never provider tokens or
-  // other gateway secrets from process.env.
+  // PowerShell needs only the OS runtime variables (`osCommandEnv`) — never
+  // provider tokens or other gateway secrets from process.env.
   const env: NodeJS.ProcessEnv = {
-    ...(process.env.PATH !== undefined ? { PATH: process.env.PATH } : {}),
-    ...(process.env.SYSTEMROOT !== undefined ? { SYSTEMROOT: process.env.SYSTEMROOT } : {}),
-    ...(process.env.TEMP !== undefined ? { TEMP: process.env.TEMP } : {}),
-    ...(process.env.TMP !== undefined ? { TMP: process.env.TMP } : {}),
-    ...(process.env.PATHEXT !== undefined ? { PATHEXT: process.env.PATHEXT } : {}),
+    ...osCommandEnv(),
     OCR_WIN_REG_KEY: keyPath,
     OCR_WIN_REG_OP: op,
     OCR_WIN_REG_WRITE: op === 'read' ? '0' : '1',
@@ -497,41 +515,197 @@ async function winClear(): Promise<void> {
 }
 
 /** Machine-level proxy leftovers a reset clears (both cases matter: Windows
- *  env names are case-insensitive, but other tools read either spelling). */
-const WIN_PROXY_ENV_NAMES = [
+ *  env names are case-insensitive, but other tools read either spelling).
+ *  macOS and Linux read them case-sensitively, so BOTH spellings are probed
+ *  there too. */
+const PROXY_ENV_NAMES = [
   'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'FTP_PROXY', 'NO_PROXY',
   'http_proxy', 'https_proxy', 'all_proxy', 'ftp_proxy', 'no_proxy',
 ];
 
-// Deletes the proxy variables from HKCU\Environment (User) and, when elevated,
-// HKLM (Machine). [Environment]::SetEnvironmentVariable broadcasts
-// WM_SETTINGCHANGE so Explorer and new shells pick up the removal.
-const WIN_ENV_CLEANUP_PS = [
-  '$ErrorActionPreference="SilentlyContinue"',
-  `$names=@(${WIN_PROXY_ENV_NAMES.map(n => `'${n}'`).join(',')})`,
-  '$admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+/** The names as one PowerShell array literal. Every script that rides
+ *  through the elevated launcher is ONE line of SINGLE quotes only —
+ *  it survives as a single `Start-Process -ArgumentList` element, where
+ *  only double quotes group (the ADR-0065 quoting rule). */
+const PS_ENV_NAMES = `@(${PROXY_ENV_NAMES.map(n => `'${n}'`).join(',')})`;
+
+/** Which of the names are set, per scope: one `set|<scope>|<name>` line
+ *  per present value. The probe decides whether a consent dialog is
+ *  worth showing at all — nothing privileged to clear, no prompt. */
+const WIN_ENV_PROBE_PS = [
+  "$ErrorActionPreference='SilentlyContinue'",
+  `$names=${PS_ENV_NAMES}`,
   '$out=@()',
-  'foreach($s in @("User","Machine")){',
-  '  foreach($n in $names){',
-  '    $v=[Environment]::GetEnvironmentVariable($n,$s)',
-  '    if([string]::IsNullOrEmpty($v)){ continue }',
-  '    if($s -eq "Machine" -and -not $admin){ $out += "skipped|$s|$n"; continue }',
-  '    try {',
-  '      [Environment]::SetEnvironmentVariable($n,$null,$s)',
-  '      $after=[Environment]::GetEnvironmentVariable($n,$s)',
-  '      if([string]::IsNullOrEmpty($after)){ $out += "removed|$s|$n" } else { $out += "failed|$s|$n" }',
-  '    } catch { $out += "failed|$s|$n" }',
-  '  }',
-  '}',
+  "foreach($s in @('User','Machine')){ foreach($n in $names){ $v=[Environment]::GetEnvironmentVariable($n,$s); if(-not [string]::IsNullOrEmpty($v)){ $out += ('set|'+$s+'|'+$n) } } }",
   '$out -join [char]10',
-].join('\n');
+].join('; ');
+
+/** Delete the proxy variables from the given scopes (HKCU\Environment for
+ *  User, HKLM for Machine — the caller only ever passes scopes this
+ *  process is entitled to write). One line, single quotes only.
+ *  Reports `removed|<scope>|<name>` / `failed|...` per PRESENT value.
+ *  [Environment]::SetEnvironmentVariable broadcasts WM_SETTINGCHANGE so
+ *  Explorer and new shells pick up the removal. */
+export function winEnvCleanupPs(scopes: readonly string[]): string {
+  return [
+    "$ErrorActionPreference='SilentlyContinue'",
+    `$names=${PS_ENV_NAMES}`,
+    '$out=@()',
+    `foreach($s in @(${scopes.map(s => `'${s}'`).join(',')})){ foreach($n in $names){ $v=[Environment]::GetEnvironmentVariable($n,$s); if([string]::IsNullOrEmpty($v)){ continue }; try { [Environment]::SetEnvironmentVariable($n,$null,$s); $a=[Environment]::GetEnvironmentVariable($n,$s); $out += if([string]::IsNullOrEmpty($a)){('removed|'+$s+'|'+$n)}else{('failed|'+$s+'|'+$n)} } catch { $out += ('failed|'+$s+'|'+$n) } } }`,
+    '$out -join [char]10',
+  ].join('; ');
+}
+
+/** The privileged one-shot (ADR-0065): delete the Machine-scope proxy
+ *  variables and reset WinHTTP in one consent. The verdict comes from a
+ *  fresh read-back, never from this script's output. */
+const WIN_PRIVILEGED_CLEANUP_PS = [
+  "$ErrorActionPreference='Continue'",
+  `$names=${PS_ENV_NAMES}`,
+  "foreach($n in $names){ $v=[Environment]::GetEnvironmentVariable($n,'Machine'); if([string]::IsNullOrEmpty($v)){ continue }; try { [Environment]::SetEnvironmentVariable($n,$null,'Machine') } catch { } }",
+  'netsh winhttp reset proxy *> $null',
+  'exit 0',
+].join('; ');
+
+export interface CleanupCommand {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+}
+
+/** The direct privileged run — for a gateway that already holds the
+ *  administrator, so no consent is needed. */
+export function winPrivilegedCleanupCommand(): CleanupCommand {
+  return { command: 'powershell', args: ['-NoProfile', '-NonInteractive', '-Command', WIN_PRIVILEGED_CLEANUP_PS] };
+}
+
+/** The launcher the unprivileged gateway runs: asks for the consent and
+ *  waits. On a refusal it prints the same `ERR=…|NATIVE=…` line the
+ *  core-elevation launcher does, so the one classifier tells the
+ *  operator's "no" from a session that cannot even ask. */
+export function winElevatedCleanupCommand(): CleanupCommand {
+  const argumentList = winArgumentList(['-NoProfile', '-NonInteractive', '-Command', WIN_PRIVILEGED_CLEANUP_PS]);
+  const ps = [
+    "$ErrorActionPreference = 'Stop'",
+    'try {',
+    `  $p = Start-Process -FilePath 'powershell.exe' -ArgumentList ${argumentList} -Verb RunAs -WindowStyle Hidden -Wait -PassThru`,
+    '  "EXIT=" + $p.ExitCode',
+    '} catch {',
+    '  $i = $_.Exception.InnerException',
+    '  $hr = if ($i) { $i.HResult } else { $_.Exception.HResult }',
+    '  $native = if ($i -and $i.NativeErrorCode) { $i.NativeErrorCode } else { 0 }',
+    '  $type = if ($i) { $i.GetType().FullName } else { $_.Exception.GetType().FullName }',
+    '  "ERR=" + $hr + "|NATIVE=" + $native + "|TYPE=" + $type + "|" + $_.Exception.Message',
+    '  exit 1',
+    '}',
+  ].join('\n');
+  return { command: 'powershell', args: ['-NoProfile', '-NonInteractive', '-Command', ps] };
+}
+
+/** Parse the env probe output: which names are set per scope. Pure. */
+export function parseWinEnvProbe(stdout: string): { user: string[]; machine: string[] } {
+  const user: string[] = [];
+  const machine: string[] = [];
+  for (const line of String(stdout).split(/\r?\n/)) {
+    const [action, scope, name] = line.trim().split('|');
+    if (action !== 'set' || !scope || !name) continue;
+    if (scope === 'User') user.push(name);
+    else if (scope === 'Machine') machine.push(name);
+  }
+  return { user, machine };
+}
+
+export type CleanupElevation = 'none' | 'granted' | 'declined' | 'unavailable';
 
 export interface MachineProxyCleanupResult {
   /** Settings that were present and are now cleared (e.g. `User HTTP_PROXY`, `WinINET`). */
   cleared: string[];
-  /** Present but left alone (needs elevation, or WinHTTP refused). */
+  /** Present but left alone (needs elevation, or the consent was
+   *  declined / could not be shown). */
   skipped: string[];
   failed: string[];
+  /** How the privileged part got its privilege: nothing needed it
+   *  (`none`), the operator consented (`granted`), declined the dialog
+   *  (`declined`) or the session cannot show one (`unavailable`). */
+  elevation: CleanupElevation;
+  /** What the operator can run by hand to finish what is left over —
+   *  commands for THIS platform, in an administrator / root terminal
+   *  where one is needed. Filled only when something is left behind, so
+   *  an empty list means the machine is clean. */
+  manual: string[];
+}
+
+
+/** The commands that finish what this run could not. Platform knowledge
+ *  stays here — one place builds both the automated path and the manual
+ *  one — and nothing is offered when the machine is clean. */
+function fillManualCommands(
+  platform: 'win32' | 'darwin' | 'linux',
+  result: MachineProxyCleanupResult,
+  macDirty: readonly string[] = [],
+): MachineProxyCleanupResult {
+  const left = [...result.skipped, ...result.failed];
+  if (!left.length) return result;
+  const has = (re: RegExp): boolean => left.some(label => re.test(label));
+  if (platform === 'win32') {
+    // The whole set at once: setting an unset name to $null is a no-op, so
+    // the command is safe to paste even when only one name was reported.
+    if (has(/^Machine /)) {
+      result.manual.push(`powershell -NoProfile -Command "foreach($n in ${PS_ENV_NAMES}){ [Environment]::SetEnvironmentVariable($n,$null,'Machine') }"`);
+    }
+    if (has(/^WinHTTP$/)) result.manual.push('netsh winhttp reset proxy');
+  } else if (platform === 'darwin') {
+    if (has(/^macOS proxy$/)) {
+      for (const svc of macDirty) {
+        const q = shellSingleQuote(svc);
+        result.manual.push(
+          `networksetup -setwebproxystate ${q} off; networksetup -setsecurewebproxystate ${q} off; networksetup -setsocksfirewallproxystate ${q} off`,
+        );
+      }
+    }
+  } else {
+    if (has(/^GNOME proxy$/)) result.manual.push("gsettings set org.gnome.system.proxy mode 'none'");
+    const envLeft = left.filter(label => (PROXY_ENV_NAMES as readonly string[]).includes(label));
+    if (envLeft.length || has(/^Environment$/)) {
+      const names = envLeft.length ? envLeft.join(' ') : PROXY_ENV_NAMES.join(' ');
+      result.manual.push(`systemctl --user unset-environment ${names}`);
+    }
+  }
+  return result;
+}
+
+export interface MachineCleanupDeps {
+  platform?: NodeJS.Platform;
+  /** Whether this gateway already holds the administrator/root, so no
+   *  consent is needed. Default: the TUN privilege probe. */
+  elevated?: () => Promise<boolean>;
+  /** Whether this session can show the consent at all. Default: `canRequestElevation`. */
+  canAsk?: () => boolean;
+  /** Run one OS command, captured. Default: the sandboxed OS exec. */
+  run?: (command: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+  /** Run the consent launcher. Injectable so no suite ever raises a real
+   *  consent dialog. Default: `runCapturedCommand` from core-elevation. */
+  runLauncher?: (command: CleanupCommand) => Promise<CapturedRun>;
+  /** WinINET clear-and-verify (Windows). Injectable so a suite never
+   *  touches the operator's real Internet Settings; resolves to whether
+   *  the key WAS dirty. Default: `winClear` behind a read. */
+  winInet?: () => Promise<boolean>;
+  /** macOS service snapshot. Default: `macReadAllServices`. */
+  macSnapshots?: () => Promise<MacServiceSnapshot[]>;
+  /** macOS clear of the named services. Default: `macClear`. */
+  macClearServices?: (services: string[]) => Promise<void>;
+  /** GNOME settings read (Linux). Default: `gnomeRead`. */
+  gnomeSnapshot?: () => Promise<GnomeSnapshot>;
+  /** GNOME clear (Linux). Default: `gnomeClear`. */
+  gnomeClearSettings?: () => Promise<void>;
+}
+
+let cleanupDepsOverride: MachineCleanupDeps | null = null;
+
+/** Tests only: answer the probes, the privilege and the launcher
+ *  without touching a machine. */
+export function setMachineCleanupDepsForTests(deps: MachineCleanupDeps | null): void {
+  cleanupDepsOverride = deps;
 }
 
 /** Parse the PowerShell env-cleanup output: one `action|scope|name` per line. */
@@ -550,17 +724,34 @@ export function parseEnvProxyCleanup(stdout: string): { cleared: string[]; skipp
   return { cleared, skipped, failed };
 }
 
-/**
- * Clean up machine-wide proxy leftovers that OCR did not necessarily set: user /
- * machine `HTTP(S)_PROXY`-style environment variables, the Windows WinINET
- * proxy and the WinHTTP proxy. Running processes keep their inherited
- * environment until restarted.
- */
-export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanupResult> {
-  if (process.platform !== 'win32') throw new Error('unsupported-platform');
-  const result: MachineProxyCleanupResult = { cleared: [], skipped: [], failed: [] };
+function defaultCleanupRun(command: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return exec(command, args, {
+    env: osCommandEnv(),
+    windowsHide: process.platform === 'win32',
+    timeout: OS_PROXY_CMD_TIMEOUT_MS,
+  });
+}
+
+function cleanupRun(deps: MachineCleanupDeps): (command: string, args: string[]) => Promise<{ stdout: string; stderr: string }> {
+  return deps.run ?? defaultCleanupRun;
+}
+
+async function clearWinInetAndVerify(): Promise<boolean> {
+  const snap = await winRead();
+  const dirty = snap.ProxyEnable !== 0 || Boolean(snap.ProxyServer.trim()) || Boolean(snap.AutoConfigURL.trim());
+  await winClear();
+  return dirty;
+}
+
+async function cleanupWindows(
+  deps: MachineCleanupDeps,
+): Promise<MachineProxyCleanupResult> {
+  const run = cleanupRun(deps);
+  const result: MachineProxyCleanupResult = { cleared: [], skipped: [], failed: [], elevation: 'none', manual: [] };
+  // User-scope env vars and WinINET are user-level: no consent. The
+  // scripts self-report which values were present.
   try {
-    const { stdout } = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_ENV_CLEANUP_PS], { windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
+    const { stdout } = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', winEnvCleanupPs(['User'])]);
     const env = parseEnvProxyCleanup(String(stdout));
     result.cleared.push(...env.cleared);
     result.skipped.push(...env.skipped);
@@ -569,24 +760,264 @@ export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanup
     result.failed.push('Environment');
   }
   try {
-    const snap = await winRead();
-    const dirty = snap.ProxyEnable !== 0 || Boolean(snap.ProxyServer.trim()) || Boolean(snap.AutoConfigURL.trim());
-    await winClear();
-    if (dirty) result.cleared.push('WinINET');
+    const wasDirty = await (deps.winInet ?? clearWinInetAndVerify)();
+    if (wasDirty) result.cleared.push('WinINET');
   } catch {
     result.failed.push('WinINET');
   }
+
+  // The privileged part asks only when something is there: a probe
+  // that cannot answer keeps its item out of any prompt and out of
+  // the cleared set — `skipped` is the honest bucket.
+  let machineSet: string[] | null = null;
   try {
+    const { stdout } = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_ENV_PROBE_PS]);
+    machineSet = parseWinEnvProbe(String(stdout)).machine;
+  } catch {
+    machineSet = null;
+    result.skipped.push('Machine environment');
+  }
+  let winhttpDirty = false;
+  try {
+    const { stdout } = await run('netsh', ['winhttp', 'show', 'proxy']);
     // `show proxy` localizes its "direct access" line, but any configured
-    // proxy names a host:port — that ports regex is locale-independent.
-    const shown = await exec('netsh', ['winhttp', 'show', 'proxy'], { windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
-    const configured = /:\d{2,5}\b/.test(String(shown.stdout));
-    await exec('netsh', ['winhttp', 'reset', 'proxy'], { windowsHide: true, timeout: OS_PROXY_CMD_TIMEOUT_MS });
-    if (configured) result.cleared.push('WinHTTP');
+    // proxy names a host:port — that port regex is locale-independent.
+    winhttpDirty = /:\d{2,5}\b/.test(String(stdout));
   } catch {
     result.skipped.push('WinHTTP');
   }
-  return result;
+  const privilegedDirty = (machineSet?.length ?? 0) > 0 || winhttpDirty;
+  if (!privilegedDirty) return fillManualCommands('win32', result);
+
+  const markSkipped = (): void => {
+    for (const name of machineSet ?? []) result.skipped.push(`Machine ${name}`);
+    if (winhttpDirty) result.skipped.push('WinHTTP');
+  };
+
+  const elevated = await (deps.elevated ?? gatewayHasTunPrivilege)();
+  if (elevated) {
+    // Already holding the administrator: the privileged command runs
+    // directly, and no consent is ever shown.
+    try {
+      await run('powershell', winPrivilegedCleanupCommand().args);
+    } catch {
+      // The read-back below reports the truth either way.
+    }
+  } else {
+    if (!(deps.canAsk ?? canRequestElevation)()) {
+      result.elevation = 'unavailable';
+      markSkipped();
+      return fillManualCommands('win32', result);
+    }
+    let runResult: CapturedRun;
+    try {
+      runResult = await (deps.runLauncher ?? runCapturedCommand)(winElevatedCleanupCommand());
+    } catch {
+      result.elevation = 'unavailable';
+      markSkipped();
+      return fillManualCommands('win32', result);
+    }
+    const verdict = elevationOutcomeFor('win32', runResult);
+    if (verdict.outcome !== 'granted') {
+      // The operator's "no" — or a session that cannot even ask —
+      // leaves the items untouched, never half-cleared.
+      result.elevation = verdict.outcome;
+      markSkipped();
+      return fillManualCommands('win32', result);
+    }
+  }
+  result.elevation = 'granted';
+  // Read back: the verdict comes from the machine, never the exit code.
+  if (machineSet?.length) {
+    let after: string[];
+    try {
+      const { stdout } = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', WIN_ENV_PROBE_PS]);
+      after = parseWinEnvProbe(String(stdout)).machine;
+    } catch {
+      after = machineSet; // unreadable: report the honest failure
+    }
+    for (const name of machineSet) {
+      const label = `Machine ${name}`;
+      if (after.includes(name)) {
+        if (!result.failed.includes(label)) result.failed.push(label);
+      } else if (!result.cleared.includes(label)) {
+        result.cleared.push(label);
+      }
+    }
+  }
+  if (winhttpDirty) {
+    try {
+      const { stdout } = await run('netsh', ['winhttp', 'show', 'proxy']);
+      if (/:\d{2,5}\b/.test(String(stdout))) result.failed.push('WinHTTP');
+      else result.cleared.push('WinHTTP');
+    } catch {
+      result.failed.push('WinHTTP');
+    }
+  }
+  return fillManualCommands('win32', result);
+}
+
+async function cleanupMacos(
+  deps: MachineCleanupDeps,
+): Promise<MachineProxyCleanupResult> {
+  const run = cleanupRun(deps);
+  const result: MachineProxyCleanupResult = { cleared: [], skipped: [], failed: [], elevation: 'none', manual: [] };
+  // User launchd environment: unprivileged.
+  try {
+    const set: string[] = [];
+    for (const name of PROXY_ENV_NAMES) {
+      const { stdout } = await run('launchctl', ['getenv', name]);
+      if (String(stdout).trim() !== '') set.push(name);
+    }
+    for (const name of set) {
+      try {
+        await run('launchctl', ['unsetenv', name]);
+        const { stdout } = await run('launchctl', ['getenv', name]);
+        if (String(stdout).trim() === '') result.cleared.push(name);
+        else result.failed.push(name);
+      } catch {
+        result.failed.push(name);
+      }
+    }
+  } catch {
+    result.failed.push('Environment');
+  }
+  // OS proxy settings: `networksetup` writes need the admin group;
+  // an administrator runs them directly, anyone else gets ONE
+  // authorization dialog for the whole set.
+  const snapshots = deps.macSnapshots ?? macReadAllServices;
+  const clearServices = deps.macClearServices ?? macClear;
+  let dirty: string[] = [];
+  try {
+    invalidateMacReadCache();
+    dirty = macDirtyServices(await snapshots());
+  } catch {
+    dirty = [];
+  }
+  if (!dirty.length) return fillManualCommands('darwin', result, dirty);
+  const markSkipped = (): void => {
+    result.skipped.push('macOS proxy');
+  };
+  let isAdmin = false;
+  try {
+    isAdmin = sessionUserIsAdmin(String((await run('id', ['-Gn'])).stdout));
+  } catch {
+    isAdmin = false;
+  }
+  if (isAdmin) {
+    try {
+      await clearServices(dirty);
+      result.cleared.push('macOS proxy');
+    } catch {
+      result.failed.push('macOS proxy');
+    }
+    return fillManualCommands('darwin', result, dirty);
+  }
+  const elevated = await (deps.elevated ?? gatewayHasTunPrivilege)();
+  if (elevated) {
+    // Already root: the same writes run directly, no consent shown.
+    try {
+      await clearServices(dirty);
+      result.cleared.push('macOS proxy');
+    } catch {
+      result.failed.push('macOS proxy');
+    }
+    return fillManualCommands('darwin', result, dirty);
+  }
+  if (!(deps.canAsk ?? canRequestElevation)()) {
+    result.elevation = 'unavailable';
+    markSkipped();
+    return fillManualCommands('darwin', result, dirty);
+  }
+  try {
+    const runResult = await (deps.runLauncher ?? runCapturedCommand)(darwinElevatedClearCommand(darwinPrivilegedClearScript(dirty)));
+    const verdict = elevationOutcomeFor('darwin', runResult);
+    if (verdict.outcome !== 'granted') {
+      result.elevation = verdict.outcome;
+      markSkipped();
+      return fillManualCommands('darwin', result, dirty);
+    }
+  } catch {
+    result.elevation = 'unavailable';
+    markSkipped();
+    return fillManualCommands('darwin', result, dirty);
+  }
+  result.elevation = 'granted';
+  try {
+    invalidateMacReadCache();
+    const after = macDirtyServices(await snapshots());
+    if (after.length === 0) result.cleared.push('macOS proxy');
+    else result.failed.push('macOS proxy');
+  } catch {
+    result.failed.push('macOS proxy');
+  }
+  return fillManualCommands('darwin', result, dirty);
+}
+
+async function cleanupLinux(
+  deps: MachineCleanupDeps,
+): Promise<MachineProxyCleanupResult> {
+  const run = cleanupRun(deps);
+  const result: MachineProxyCleanupResult = { cleared: [], skipped: [], failed: [], elevation: 'none', manual: [] };
+  // GNOME settings: user-level, and only when a GNOME session is here
+  // to answer. No other Linux proxy surface is touched.
+  try {
+    const snap = await (deps.gnomeSnapshot ?? gnomeRead)();
+    if (snap.mode !== 'none') {
+      await (deps.gnomeClearSettings ?? gnomeClear)();
+      result.cleared.push('GNOME proxy');
+    }
+  } catch {
+    // No GNOME session (or an unreadable one): nothing to clear there.
+  }
+  // The systemd user environment: user-level too. An absent binary or user
+  // manager (a server, a container, a system service without logind) is a
+  // machine shape, not a failure: the read probe is silent, and only a
+  // mutation that fails after a real listing is reported.
+  try {
+    const { stdout } = await run('systemctl', ['--user', 'show-environment']);
+    const set = parseSystemdUserEnv(String(stdout));
+    if (set.length) {
+      try {
+        await run('systemctl', ['--user', 'unset-environment', ...set]);
+        const { stdout: after } = await run('systemctl', ['--user', 'show-environment']);
+        const remain = new Set(parseSystemdUserEnv(String(after)));
+        for (const name of set) {
+          if (remain.has(name)) result.failed.push(name);
+          else result.cleared.push(name);
+        }
+      } catch {
+        result.failed.push('Environment');
+      }
+    }
+  } catch {
+    // No systemd user manager / user bus: nothing to clear, nothing to report.
+  }
+  // Everything here is user-level, so a consent is NEVER shown.
+  return fillManualCommands('linux', result);
+}
+
+/**
+ * Clean up machine-wide proxy leftovers that OCR did not necessarily
+ * set: user / machine `HTTP(S)_PROXY`-style environment variables and
+ * the OS proxy settings (WinINET / WinHTTP on Windows, `networksetup`
+ * on macOS, GNOME `gsettings` on Linux). Running processes keep their
+ * inherited environment until restarted.
+ *
+ * Each platform elevates ONLY what genuinely needs it: Windows asks
+ * for one consent when machine-scope variables or WinHTTP are present;
+ * macOS asks when the session user is not an administrator and services
+ * are set; Linux needs no privilege at all and never asks. Nothing
+ * operator-supplied crosses any consent — every script is fixed
+ * constants (ADR-0065 one-shot elevated maintenance).
+ */
+export async function cleanupMachineProxySettings(): Promise<MachineProxyCleanupResult> {
+  const deps = cleanupDepsOverride ?? {};
+  const platform = deps.platform ?? process.platform;
+  if (platform === 'win32') return cleanupWindows(deps);
+  if (platform === 'darwin') return cleanupMacos(deps);
+  if (platform === 'linux') return cleanupLinux(deps);
+  throw new GlobalProxyUnsupportedError(`deep cleanup not supported on ${platform}`);
 }
 
 /* ── darwin ────────────────────────────────────────────────────────────── */
@@ -773,6 +1204,43 @@ export function macClearArgs(services: string[]): OsCommand[] {
 
 async function macClear(services: string[]): Promise<void> {
   await macRunWrites(macClearArgs(services));
+}
+
+/** POSIX shell single-quoted literal (the only quoting that never
+ *  interpolates). Used by the macOS privileged clear script. */
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The services a macOS clear would touch: any proxy field on. Pure. */
+export function macDirtyServices(snaps: readonly MacServiceSnapshot[]): string[] {
+  return snaps
+    .filter(s => s.web.enabled || !!s.web.host
+      || s.secure.enabled || !!s.secure.host
+      || !!s.socks?.enabled || !!s.socks?.host)
+    .map(s => s.service);
+}
+
+/** `id -Gn` word check: the session user is an administrator iff the
+ *  `admin` group is among the groups. Pure. */
+export function sessionUserIsAdmin(stdout: string): boolean {
+  return /\badmin\b/.test(stdout.trim());
+}
+
+/** One shell line per `networksetup` write (single quotes throughout) —
+ *  the script that crosses the macOS authorization dialog. Pure. */
+export function darwinPrivilegedClearScript(services: readonly string[]): string {
+  return macClearArgs([...services])
+    .map(([cmd, args]) => [cmd, ...args].map(shellSingleQuote).join(' '))
+    .join('; ');
+}
+
+/** osascript asks with the authorization dialog and waits (ADR-0065).
+ *  The shell script ends with `exit 0` so a failed `networksetup` write
+ *  reads as the authorization GRANTED and the caller's read-back — not
+ *  osascript's error code — decides what was cleared. */
+export function darwinElevatedClearCommand(script: string): CleanupCommand {
+  return { command: 'osascript', args: ['-e', `do shell script ${shellSingleQuote(`${script}; exit 0`)} with administrator privileges`] };
 }
 
 /* ── linux GNOME ───────────────────────────────────────────────────────── */
@@ -975,10 +1443,23 @@ export function parseGnomeIgnoreHosts(raw: string): string[] {
   return parseGnomeIgnoreHostsResult(raw).hosts;
 }
 
+let gnomeExecImpl: OsCommandExec | undefined;
+
+/** Test-only executor swap — keeps the GNOME contract verifiable on any host
+ *  and keeps a suite off the developer's own dconf. */
+export function setGnomeExecForTests(fn: OsCommandExec | undefined): void {
+  gnomeExecImpl = fn;
+}
+
+/** Every `gsettings` spawn goes through here, reads and writes alike. */
+function gnomeExec(command: string, args: string[]): Promise<{ stdout: string }> {
+  const run = gnomeExecImpl ?? ((c, a) => exec(c, a, { env: gnomeExecEnv(), timeout: OS_PROXY_CMD_TIMEOUT_MS }));
+  return run(command, args);
+}
+
 async function gnomeRead(): Promise<GnomeSnapshot> {
-  const env = gnomeExecEnv();
   const g = async (key: string): Promise<string> => {
-    const { stdout } = await exec('gsettings', ['get', 'org.gnome.system.proxy', key], { env, timeout: OS_PROXY_CMD_TIMEOUT_MS });
+    const { stdout } = await gnomeExec('gsettings', ['get', 'org.gnome.system.proxy', key]);
     return stdout.trim();
   };
   const parseHost = (v: string): string => (/^['"](.*)['"]$/.exec(v)?.[1] ?? v);
@@ -999,9 +1480,8 @@ async function gnomeRead(): Promise<GnomeSnapshot> {
 
 async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: string): Promise<void> {
   const [host, port] = server.split(':');
-  const env = gnomeExecEnv();
   const s = async (key: string, val: string): Promise<void> => {
-    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env, timeout: OS_PROXY_CMD_TIMEOUT_MS });
+    await gnomeExec('gsettings', ['set', 'org.gnome.system.proxy', key, val]);
   };
   await s('mode', "'manual'");
   await s('http.host', `'${host}'`);
@@ -1017,9 +1497,8 @@ async function gnomeSet(server: string, ignoreHosts: string[], socksServer?: str
 }
 
 async function gnomeRestore(snap: GnomeSnapshot): Promise<void> {
-  const env = gnomeExecEnv();
   const set = async (key: string, val: string): Promise<void> => {
-    await exec('gsettings', ['set', 'org.gnome.system.proxy', key, val], { env, timeout: OS_PROXY_CMD_TIMEOUT_MS });
+    await gnomeExec('gsettings', ['set', 'org.gnome.system.proxy', key, val]);
   };
   await set('mode', `'${snap.mode === 'manual' ? 'manual' : 'none'}'`);
   if (snap.mode === 'manual') {
@@ -1048,7 +1527,19 @@ export function gnomeClearArgs(): [string, string[]] {
 
 async function gnomeClear(): Promise<void> {
   const [cmd, args] = gnomeClearArgs();
-  await exec(cmd, args, { env: gnomeExecEnv(), timeout: OS_PROXY_CMD_TIMEOUT_MS });
+  await gnomeExec(cmd, args);
+}
+
+/** Keys set in the systemd user environment that name a proxy variable.
+ *  Lines are `KEY=val`; names are case-sensitive here, so both spellings
+ *  of every name are probed. Pure. */
+export function parseSystemdUserEnv(stdout: string): string[] {
+  const wanted = new Set(PROXY_ENV_NAMES);
+  return String(stdout).split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l => l && l.includes('='))
+    .map(l => l.slice(0, l.indexOf('=')))
+    .filter(n => wanted.has(n));
 }
 
 /* ── public surface ────────────────────────────────────────────────────── */
@@ -1206,6 +1697,7 @@ export async function getGlobalProxyStatus(targetPort: number, bypassList: strin
   const tun: GlobalProxyTunInfo = {
     available: tunAvailability.available,
     ...(tunAvailability.reason ? { reason: tunAvailability.reason } : {}),
+    elevation: tunAvailability.elevation ?? 'none',
     active: tunActive,
     configured: tunState !== null,
     ...(tunState ? { ingressPort: tunState.ingressPort, directPort: tunState.directPort } : {}),
@@ -1298,8 +1790,9 @@ export async function commitGlobalProxyOwnership(
       persistSnapshot();
     } catch (err) {
       // The OS now points at us but the capture record could not be written
-      // (disk full / permissions): leaving it captured with no snapshot would
-      // make status read `external` and turn disable into a no-op.
+      // (disk full / permissions): a capture with no snapshot cannot be told
+      // apart from another application's proxy, so roll back to the pre-OCR
+      // state instead of leaving the pointer set without an owner record.
       const verdict = `OS proxy ownership snapshot could not be saved: ${sanitizeOsProxyDetail(err)}`;
       await undoOrReport(verdict);
       throw new Error(verdict);
@@ -1437,16 +1930,25 @@ export async function restoreRetiredClashProxy(): Promise<boolean> {
  * ADR-0022 — the action never replays the snapshot): a verbatim restore could
  * re-point the OS at a proxy that no longer runs, or clobber whatever another
  * application re-asserted while the state read `stale`.
+ *
+ * Ownership is not asked. The pointer is one machine-wide resource, and this
+ * is the exit of a mode the operator is leaving: a proxy another application
+ * set (no snapshot, state `external`) is cleared exactly like OCR's own, so a
+ * switch and an exit take effect regardless of who wrote the pointer last.
+ * With nothing set and no snapshot there is nothing to write, so none is.
  */
 export async function disableGlobalProxy(targetPort: number, bypassList: string[]): Promise<GlobalProxyStatus> {
   const platform = process.platform;
   const snapshot = readSnapshot();
-  if (!snapshot) {
-    // Nothing owned — deliberately a no-op: without a snapshot Global Proxy
-    // never held the pointer, so touching the OS proxy here could blind-off
-    // a proxy OCR never set (a user's clash/v2ray).
-    return getGlobalProxyStatus(targetPort, bypassList);
+  let current: string | undefined;
+  try {
+    current = await readCurrentServer(platform);
+  } catch {
+    // Unreadable OS settings: the status reports `unreadable`. Writing a clear
+    // over a key this process cannot read would be a guess, so it is not made.
+    current = undefined;
   }
+  if (!snapshot && !current) return getGlobalProxyStatus(targetPort, bypassList);
   // Keep the snapshot if the OS clear fails: it is the only copy of the
   // pre-OCR state and the console offers a retry through the same action.
   if (platform === 'win32') await winClear();
@@ -1454,37 +1956,4 @@ export async function disableGlobalProxy(targetPort: number, bypassList: string[
   else await gnomeClear();
   clearSnapshot();
   return getGlobalProxyStatus(targetPort, bypassList);
-}
-
-/**
- * Remove every residue of the system-proxy capture mode before TUN takes
- * over. An ownership snapshot (including the legacy `system-proxy.json`) is
- * cleared through the verified disable path; a still-set OS pointer to our
- * ingress raises so TUN is never armed while the machine is captured twice.
- * Without an ownership snapshot OCR never armed the OS proxy, so an external
- * proxy is deliberately left untouched.
- */
-export async function clearSystemProxyResidueBeforeTun(targetPort: number, bypassList: string[]): Promise<void> {
-  const snapshot = readSnapshot();
-  if (!snapshot) return;
-  await disableGlobalProxy(targetPort, bypassList);
-  if (readSnapshot()) {
-    throw new Error('the OS proxy ownership snapshot could not be cleared');
-  }
-  if (!platformSupported(process.platform)) return;
-  const livePorts = liveIngressListenPorts({
-    ...(getRuntimeConfigRef()?.ingressProxy ?? {}),
-    port: targetPort,
-  });
-  const targetServer = `127.0.0.1:${livePorts.port}`;
-  let current: string | undefined;
-  let readable = true;
-  try {
-    current = await readCurrentServer(process.platform);
-  } catch {
-    readable = false;
-  }
-  if (readable && current === targetServer) {
-    throw new Error(`the OS proxy still points at ${targetServer} after clearing the system-proxy mode`);
-  }
 }

@@ -641,6 +641,9 @@ describe('mihomo sidecar', () => {
     expect(result.code).toBe('not-ready');
     expect(fs.readFileSync(path.join(dir, 'mihomo.pid'), 'utf8')).toBe('6113');
     expect(fs.readFileSync(path.join(dir, 'owner'), 'utf8')).toBe('spawned');
+    // The child is still alive, so the result makes no statement the TUN
+    // controller could take as a disarm proof.
+    expect(result.coreStopped).toBeUndefined();
     setMihomoSidecarDepsForTests(null);
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -783,6 +786,9 @@ describe('mihomo sidecar', () => {
       fetchImpl,
       tunState,
       ingressRunning: () => true,
+      // This suite pins the privileged-gateway path (the core as OUR child);
+      // the supervisor path has its own suite.
+      gatewayElevated: () => true,
       readyTimeoutMs: 2000,
       pollIntervalMs: 10,
       persistSecret: () => {},

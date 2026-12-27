@@ -1,6 +1,6 @@
 {
   "name": "omnicell-router",
-  "version": "0.13.1",
+  "version": "0.13.2",
   "description": "High-performance OmniCellRouter (OCR) & Cascading Gateway",
   "publishConfig": {
     "access": "public"
@@ -50,6 +50,8 @@
     "check:typography": "node frontend/scripts/check-typography.mjs",
     "verify:frozen-keys": "bun --no-env-file scripts/verify-frozen-wire-keys.ts",
     "verify:vocabulary": "bun --no-env-file scripts/verify-retired-vocabulary.ts",
+    "verify:i18n": "bun --no-env-file scripts/verify-frontend-i18n.ts",
+    "gen:i18n-types": "bun --no-env-file scripts/gen-i18n-types.ts",
     "typecheck": "tsc -p backend --noEmit && tsc -p frontend --noEmit && bun --no-env-file scripts/typecheck-plugins.ts",
     "verify:package": "bun --no-env-file scripts/verify-package.ts",
     "prepublishOnly": "bun run build && bun run verify:package",

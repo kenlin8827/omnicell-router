@@ -31,7 +31,7 @@ vi.mock('../lib/api', async (importOriginal) => {
 });
 
 import { ModelsPage } from './ModelsPage';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ToastProvider } from '../components/ToastProvider';
 import { ConfirmProvider } from '../components/ConfirmProvider';
 import type { OpenCodeModelView } from '../lib/api';

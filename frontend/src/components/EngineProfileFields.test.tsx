@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ToastProvider } from './ToastProvider';
 import { EngineProfileFields } from './EngineProfileFields';
 import { api, type LocalEngineProfileGroup, type LocalInstalledModel } from '../lib/api';

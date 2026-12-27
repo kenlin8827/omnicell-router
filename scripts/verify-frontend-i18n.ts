@@ -2,7 +2,8 @@
 // as the standing guard for it). Runs outside the app graph:
 //   bun run scripts/verify-frontend-i18n.ts
 // Exits 1 when a rule is broken: asymmetric dictionary keys across ANY of the
-// eight locales, a {placeholder} set that drifted between locales, a t() key
+// eight locales, a locale whose key ORDER drifted from en-US, a stale generated
+// i18n/types.ts, a {placeholder} set that drifted between locales, a t() key
 // that resolves in no dictionary, a declared-but-unreferenced key, or a native
 // <select> element (AGENTS.md: every dropdown goes through Combobox).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
@@ -16,6 +17,7 @@ import { deDE } from '../frontend/src/i18n/locales/de-DE';
 import { jaJP } from '../frontend/src/i18n/locales/ja-JP';
 import { koKR } from '../frontend/src/i18n/locales/ko-KR';
 import { ptBR } from '../frontend/src/i18n/locales/pt-BR';
+import { checkTypesUpToDate } from './gen-i18n-types';
 
 const srcRoot = join(dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'src');
 
@@ -113,6 +115,36 @@ const placeholderDrift = Object.entries(LOCALES).flatMap(([lang, dict]) => {
     .map((k) => `${lang}:${k}`);
 });
 
+// 4b) Interpolation is single-brace (`str.split('{k}').join(v)`), so a
+// `{{name}}` written from another engine's habit is NOT a placeholder: it
+// renders literally as `{1}` — the same way in every locale, which is why the
+// drift check above cannot see it. One key shipped that way before this check.
+const doubleBrace = Object.entries({ en: enUS, ...LOCALES }).flatMap(([lang, dict]) => {
+  const leaves = flatLeaves(dict);
+  return Object.keys(leaves)
+    .filter((k) => typeof leaves[k] === 'string' && /\{\{|\}\}/.test(leaves[k] as string))
+    .map((k) => `${lang}:${k}`);
+});
+
+// 4c) Key ORDER parity: every locale lists its keys in en-US order so the eight
+// files diff line-by-line (and an insert in one place in en-US shows up in the
+// other seven). types.ts is generated from en-US and must not be stale.
+const orderDrift: string[] = [];
+const enOrderKeys = Object.keys(enLeaves);
+for (const [lang, dict] of Object.entries(LOCALES)) {
+  const keys = Object.keys(flatLeaves(dict));
+  if (keys.length !== enOrderKeys.length) continue; // length drift is reported by parity
+  let first = -1;
+  let count = 0;
+  keys.forEach((k, i) => {
+    if (k === enOrderKeys[i]) return;
+    count++;
+    if (first < 0) first = i;
+  });
+  if (first >= 0) orderDrift.push(`${lang}:${count}@${first} (${keys[first]} vs ${enOrderKeys[first]})`);
+}
+const typesStale = checkTypesUpToDate();
+
 // 5) Same-object duplicate keys: a repeated key in one object literal silently
 // drops a value, which the flattened parity above cannot see. Locale files and
 // the dict interface are one entry per line, so a brace-depth walk suffices
@@ -167,7 +199,10 @@ console.log(`locale parity violations=${parity.length} ${JSON.stringify(parity)}
 console.log(`keys referenced in code=${used.size} dangling=${dangling.length} ${JSON.stringify(dangling)}`);
 console.log(`declared-but-unreferenced=${unused.length} ${JSON.stringify(unused)}`);
 console.log(`dynamic key prefixes (checked by hand)=${JSON.stringify(dynamic)}`);
+console.log(`key order drift=${orderDrift.length} ${JSON.stringify(orderDrift)}`);
+console.log(`generated types.ts stale=${typesStale.length} ${JSON.stringify(typesStale)}`);
 console.log(`placeholder drift=${placeholderDrift.length} ${JSON.stringify(placeholderDrift)}`);
+console.log(`double-brace placeholders=${doubleBrace.length} ${JSON.stringify(doubleBrace)}`);
 console.log(`env keys declared=${envDeclared.length} unreferenced=${envUnused.length} ${JSON.stringify(envUnused)}`);
 console.log(`same-object duplicate keys=${dupes.length} ${JSON.stringify(dupes)}`);
 console.log(`native <select> occurrences=${selects.length} ${JSON.stringify(selects)}`);
@@ -176,7 +211,10 @@ const fail =
   parity.length ||
   dangling.length ||
   unused.length ||
+  orderDrift.length ||
+  typesStale.length ||
   placeholderDrift.length ||
+  doubleBrace.length ||
   selects.length ||
   envUnused.length ||
   dupes.length;

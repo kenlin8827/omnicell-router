@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../../i18n/I18nContext';
+import { I18nProvider } from '../../i18n/testing';
 import { ToastProvider } from '../../components/ToastProvider';
 import { EgressPatternsPage } from './EgressPatternsPage';
 
