@@ -21,7 +21,7 @@ vi.mock('../lib/api', () => ({
 }));
 
 import { BreakerRulesPage } from './BreakerRulesPage';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ToastProvider } from '../components/ToastProvider';
 import { ConfirmProvider } from '../components/ConfirmProvider';
 import type { ClassifierTaxonomyEntry } from '../lib/api';

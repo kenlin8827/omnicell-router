@@ -22,7 +22,7 @@ vi.mock('../lib/api', () => ({
 }));
 
 import { FailuresPage } from './FailuresPage';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { ToastProvider } from '../components/ToastProvider';
 import { ConfirmProvider } from '../components/ConfirmProvider';
 

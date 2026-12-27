@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ApiKeyItem, SessionMessageTree, SessionRecord } from '../lib/api';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 
 const { apiMock } = vi.hoisted(() => ({
   apiMock: {

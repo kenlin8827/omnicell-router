@@ -17,7 +17,7 @@ vi.mock('../../../../lib/api', () => ({
   },
 }));
 
-import { I18nProvider } from '../../../../i18n/I18nContext';
+import { I18nProvider } from '../../../../i18n/testing';
 import { ToastProvider } from '../../../../components/ToastProvider';
 import { TimelineDialog } from './TimelineDialog';
 

@@ -37,7 +37,7 @@ vi.mock('../../lib/api', () => ({
 
 import { EgressPage } from './EgressPage';
 import { api } from '../../lib/api';
-import { I18nProvider } from '../../i18n/I18nContext';
+import { I18nProvider } from '../../i18n/testing';
 import { ToastProvider } from '../../components/ToastProvider';
 import { ConfirmProvider } from '../../components/ConfirmProvider';
 

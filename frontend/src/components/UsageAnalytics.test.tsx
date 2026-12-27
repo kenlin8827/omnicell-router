@@ -1,6 +1,6 @@
 import { render, fireEvent, cleanup } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n/I18nContext';
+import { I18nProvider } from '../i18n/testing';
 import { UsageStackedBarChart } from './UsageStackedBarChart';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import { DimensionMatrixHeatmap } from './DimensionMatrixHeatmap';
