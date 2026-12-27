@@ -46,8 +46,7 @@ installSessionGuard();
 // no translation copy — and mounting after the await keeps `t()` and the raw
 // dictionary synchronous with zero first-frame flash.
 const bootstrap = async (): Promise<void> => {
-  const lang = resolveInitialLang();
-  const dict = await loadLocale(lang);
+  const { lang, dict } = await loadLocale(resolveInitialLang());
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <I18nProvider initialLang={lang} initialDict={dict}>

@@ -119,10 +119,12 @@ const defaultDeps: Required<CoreSupervisorDeps> = {
   logFdClose: (fd) => fs.closeSync(fd),
   isRoot: () => typeof process.getuid === 'function' && process.getuid() === 0,
   chownImpl: (target, uid, gid) => {
-    // `chown` follows a link and `lchown` changes the link itself, so the kind
-    // of the target decides which one is safe to call on it.
-    if (fs.lstatSync(target).isDirectory()) fs.chownSync(target, uid, gid);
-    else fs.lchownSync(target, uid, gid);
+    // `lchown` never follows a link in `target`; on a real directory it is
+    // identical to `chown`. Classifying with `lstat` and calling `chown` left
+    // a window where a directory swapped for a link after the check would be
+    // dereferenced as root, so the one call that cannot follow is used for
+    // every kind the walk reaches.
+    fs.lchownSync(target, uid, gid);
   },
 };
 

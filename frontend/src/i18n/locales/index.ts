@@ -21,18 +21,23 @@ const LOADED = new Map<Lang, TranslationDict>();
 /** Load one locale and cache the resolved table, so boot pays for exactly one
  *  chunk and switching back to an already-loaded language is instant. A chunk
  *  that fails to load (stale hash after an update, disk error) degrades to
- *  English instead of leaving the console untranslated or blank. */
-export const loadLocale = async (lang: Lang): Promise<TranslationDict> => {
+ *  English instead of leaving the console untranslated or blank — and the
+ *  caller receives the language that ACTUALLY loaded, so the switcher never
+ *  shows one language over another's text. The failed language is left
+ *  uncached, so picking it again retries the chunk. */
+export const loadLocale = async (
+  lang: Lang,
+): Promise<{ lang: Lang; dict: TranslationDict }> => {
   const cached = LOADED.get(lang);
-  if (cached) return cached;
-  let table: TranslationDict;
+  if (cached) return { lang, dict: cached };
+  let dict: TranslationDict;
   try {
-    table = await LOCALE_LOADERS[lang]();
+    dict = await LOCALE_LOADERS[lang]();
   } catch (err) {
     if (lang === 'en') throw err;
     console.warn(`[i18n] failed to load locale "${lang}", falling back to English`, err);
-    table = await LOCALE_LOADERS.en();
+    return loadLocale('en');
   }
-  LOADED.set(lang, table);
-  return table;
+  LOADED.set(lang, dict);
+  return { lang, dict };
 };

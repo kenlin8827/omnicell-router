@@ -3803,7 +3803,7 @@ export const esES: TranslationDict = {
     gpModeTunStaleBadge: 'Captura TUN inactiva',
     gpModeTunStaleHint: 'Existe una marca de propiedad de TUN, pero la captura no está activa. Vuelve a activar el modo TUN o borra para salir de la captura.',
     gpModeTunErrClear: 'No se pudo borrar el proxy del sistema para TUN.',
-    gpModeTunErrConflict: 'Otra aplicación ya está capturando este equipo con TUN. Desactívela allí primero: OCR no puede tomar el control de un dispositivo TUN que no es suyo.',
+    gpModeTunErrConflict: 'Otra aplicación ya está capturando este equipo con TUN. Desactívela allí primero: OCR no puede tomar el control de un dispositivo TUN que no es suyo',
     gpClearExternalTitle: '¿Borrar el proxy del sistema?',
     gpClearExternalDesc: 'El proxy del sistema lo estableció otra aplicación. Se borra de los ajustes del sistema; esa aplicación no se modifica y puede volver a establecerlo.',
     gpClearExternalDone: 'Proxy del sistema borrado',

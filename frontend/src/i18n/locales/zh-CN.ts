@@ -3797,7 +3797,7 @@ export const zhCN: TranslationDict = {
     gpModeTunStaleBadge: 'TUN 捕获未生效',
     gpModeTunStaleHint: '检测到 TUN 占用标记，但捕获层当前未生效；可重新启用 TUN 或清空以退出捕获。',
     gpModeTunErrClear: '无法为 TUN 清空系统代理设置。',
-    gpModeTunErrConflict: '已有其他应用通过 TUN 接管本机，请先在那个应用里关闭——OCR 无法接管不属于自己的 TUN 设备。',
+    gpModeTunErrConflict: '已有其他应用通过 TUN 接管本机，请先在那个应用里关闭——OCR 无法接管不属于自己的 TUN 设备',
     gpClearExternalTitle: '清除系统代理？',
     gpClearExternalDesc: '系统代理是由其他应用设置的。这里只会从系统设置中清除它，不会改动那个应用，它之后可能会再次设置。',
     gpClearExternalDone: '已清除系统代理',

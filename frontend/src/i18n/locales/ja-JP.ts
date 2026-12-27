@@ -3805,7 +3805,7 @@ export const jaJP: TranslationDict = {
     gpModeTunStaleBadge: 'TUN キャプチャ無効',
     gpModeTunStaleHint: 'TUN の所有マーカーがありますがキャプチャは有効ではありません。TUN モードを再度有効化するか、クリアしてキャプチャを終了してください。',
     gpModeTunErrClear: 'TUN のためにシステムプロキシ設定を解除できませんでした。',
-    gpModeTunErrConflict: '他のアプリケーションがすでに TUN でこのマシンをキャプチャしています。まずそのアプリケーションでオフにしてください。OCR は自分のものではない TUN デバイスを引き継げません。',
+    gpModeTunErrConflict: '他のアプリケーションがすでに TUN でこのマシンをキャプチャしています。まずそのアプリケーションでオフにしてください。OCR は自分のものではない TUN デバイスを引き継げません',
     gpClearExternalTitle: 'システムプロキシを解除しますか？',
     gpClearExternalDesc: 'システムプロキシは他のアプリケーションによって設定されています。OS の設定から解除するだけで、そのアプリケーションは変更されず、再び設定されることがあります。',
     gpClearExternalDone: 'システムプロキシを解除しました',

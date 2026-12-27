@@ -4428,7 +4428,7 @@ export const enUS: TranslationDict = {
     gpModeTunStaleHint: 'A TUN ownership marker exists, but capture is not active. Re-enable TUN mode, or clear to exit capture.',
     gpModeTunErrClear: 'Could not clear the system proxy settings for TUN.',
     /** Another application's TUN is capturing the machine; the device name rides as detail. */
-    gpModeTunErrConflict: 'Another application is already capturing this machine with TUN. Turn it off there first — OCR cannot take over a TUN device it does not own.',
+    gpModeTunErrConflict: 'Another application is already capturing this machine with TUN. Turn it off there first — OCR cannot take over a TUN device it does not own',
     /** Clearing a system proxy another application set (no capture of ours is active). */
     gpClearExternalTitle: 'Clear the system proxy?',
     gpClearExternalDesc: 'The system proxy was set by another application. It is cleared from the OS settings; that application is not changed and may set it again.',

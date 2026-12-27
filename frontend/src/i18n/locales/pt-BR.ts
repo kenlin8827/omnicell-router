@@ -3805,7 +3805,7 @@ export const ptBR: TranslationDict = {
     gpModeTunStaleBadge: 'Captura TUN inativa',
     gpModeTunStaleHint: 'Existe um marcador de posse TUN, mas a captura não está ativa. Reative o modo TUN ou limpe para sair da captura.',
     gpModeTunErrClear: 'Não foi possível limpar as configurações de proxy do sistema para o TUN.',
-    gpModeTunErrConflict: 'Outro aplicativo já está capturando esta máquina com TUN. Desative-o lá primeiro — OCR não pode assumir um dispositivo TUN que não é dele.',
+    gpModeTunErrConflict: 'Outro aplicativo já está capturando esta máquina com TUN. Desative-o lá primeiro — OCR não pode assumir um dispositivo TUN que não é dele',
     gpClearExternalTitle: 'Limpar o proxy do sistema?',
     gpClearExternalDesc: 'O proxy do sistema foi definido por outro aplicativo. Ele é removido das configurações do sistema; esse aplicativo não é alterado e pode defini-lo novamente.',
     gpClearExternalDone: 'Proxy do sistema removido',

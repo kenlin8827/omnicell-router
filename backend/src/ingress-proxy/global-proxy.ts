@@ -1790,8 +1790,9 @@ export async function commitGlobalProxyOwnership(
       persistSnapshot();
     } catch (err) {
       // The OS now points at us but the capture record could not be written
-      // (disk full / permissions): leaving it captured with no snapshot would
-      // make status read `external` and turn disable into a no-op.
+      // (disk full / permissions): a capture with no snapshot cannot be told
+      // apart from another application's proxy, so roll back to the pre-OCR
+      // state instead of leaving the pointer set without an owner record.
       const verdict = `OS proxy ownership snapshot could not be saved: ${sanitizeOsProxyDetail(err)}`;
       await undoOrReport(verdict);
       throw new Error(verdict);

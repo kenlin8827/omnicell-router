@@ -3805,7 +3805,7 @@ export const koKR: TranslationDict = {
     gpModeTunStaleBadge: 'TUN 캡처 비활성',
     gpModeTunStaleHint: 'TUN 소유 마커가 있지만 캡처가 활성 상태가 아닙니다. TUN 모드를 다시 켜거나 지워 캡처를 종료하세요.',
     gpModeTunErrClear: 'TUN을 위해 시스템 프록시 설정을 지울 수 없습니다.',
-    gpModeTunErrConflict: '다른 애플리케이션이 이미 TUN으로 이 컴퓨터를 캡처하고 있습니다. 먼저 그곳에서 꺼 주세요. OCR은 자신이 소유하지 않은 TUN 장치를 넘겨받을 수 없습니다.',
+    gpModeTunErrConflict: '다른 애플리케이션이 이미 TUN으로 이 컴퓨터를 캡처하고 있습니다. 먼저 그곳에서 꺼 주세요. OCR은 자신이 소유하지 않은 TUN 장치를 넘겨받을 수 없습니다',
     gpClearExternalTitle: '시스템 프록시를 해제할까요?',
     gpClearExternalDesc: '시스템 프록시는 다른 애플리케이션이 설정한 것입니다. OS 설정에서 해제할 뿐 해당 애플리케이션은 변경되지 않으며 다시 설정될 수 있습니다.',
     gpClearExternalDone: '시스템 프록시를 해제했습니다',

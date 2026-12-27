@@ -3805,7 +3805,7 @@ export const frFR: TranslationDict = {
     gpModeTunStaleBadge: 'Capture TUN inactive',
     gpModeTunStaleHint: 'Un marqueur de possession TUN existe, mais la capture n’est pas active. Réactivez le mode TUN ou effacez pour quitter la capture.',
     gpModeTunErrClear: 'Impossible d’effacer les paramètres du proxy système pour TUN.',
-    gpModeTunErrConflict: 'Une autre application capture déjà cette machine via TUN. Désactivez-la d’abord là-bas — OCR ne peut pas prendre le contrôle d’un périphérique TUN qui ne lui appartient pas.',
+    gpModeTunErrConflict: 'Une autre application capture déjà cette machine via TUN. Désactivez-la d’abord là-bas — OCR ne peut pas prendre le contrôle d’un périphérique TUN qui ne lui appartient pas',
     gpClearExternalTitle: 'Effacer le proxy système ?',
     gpClearExternalDesc: 'Le proxy système a été défini par une autre application. Il est effacé des réglages du système ; cette application n’est pas modifiée et peut le redéfinir.',
     gpClearExternalDone: 'Proxy système effacé',

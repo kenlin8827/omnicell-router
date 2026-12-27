@@ -3805,7 +3805,7 @@ export const deDE: TranslationDict = {
     gpModeTunStaleBadge: 'TUN-Erfassung inaktiv',
     gpModeTunStaleHint: 'Eine TUN-Besitzmarkierung existiert, aber die Erfassung ist nicht aktiv. Aktiviere den TUN-Modus erneut oder leere, um die Erfassung zu beenden.',
     gpModeTunErrClear: 'Die Systemproxy-Einstellungen konnten für TUN nicht gelöscht werden.',
-    gpModeTunErrConflict: 'Eine andere Anwendung erfasst diesen Rechner bereits über TUN. Schalte sie dort zuerst aus – OCR kann ein TUN-Gerät nicht übernehmen, das ihm nicht gehört.',
+    gpModeTunErrConflict: 'Eine andere Anwendung erfasst diesen Rechner bereits über TUN. Schalte sie dort zuerst aus – OCR kann ein TUN-Gerät nicht übernehmen, das ihm nicht gehört',
     gpClearExternalTitle: 'Systemproxy löschen?',
     gpClearExternalDesc: 'Der Systemproxy wurde von einer anderen Anwendung gesetzt. Er wird aus den Systemeinstellungen entfernt; die Anwendung selbst bleibt unverändert und kann ihn erneut setzen.',
     gpClearExternalDone: 'Systemproxy gelöscht',

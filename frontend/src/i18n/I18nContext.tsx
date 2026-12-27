@@ -47,10 +47,14 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({ children, initialLan
     if (wanted.current === next) return;
     wanted.current = next;
     void loadLocale(next)
-      .then((table) => {
+      .then(({ lang: resolved, dict }) => {
         if (wanted.current !== next) return;
-        localStorage.setItem('ocr_lang', next);
-        setState({ lang: next, dict: table });
+        // A chunk that failed to load resolves to English; commit THAT
+        // language so the switcher and the rendered text agree, and keep the
+        // stored preference untouched so the next boot retries it.
+        wanted.current = resolved;
+        if (resolved === next) localStorage.setItem('ocr_lang', resolved);
+        setState({ lang: resolved, dict });
       })
       .catch((err) => {
         console.warn(`[i18n] failed to switch language to "${next}"`, err);
