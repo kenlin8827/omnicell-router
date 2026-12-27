@@ -4299,6 +4299,53 @@ hiddenBadge: string;
     gpModeTunReasonBinary: string;
     gpModeTunReasonPrivilege: string;
     gpModeTunReasonDriver: string;
+    /** Enabling TUN asks once for administrator authorization of the proxy core; the gateway stays unprivileged. */
+    gpModeTunElevationNote: string;
+    gpModeTunErrElevationDeclined: string;
+    gpModeTunErrElevationUnavailable: string;
+    /** Another application's TUN is capturing the machine; the device name rides as detail. */
+    gpModeTunErrConflict: string;
+    /** Clearing a system proxy another application set (no capture of ours is active). */
+    gpClearExternalTitle: string;
+    gpClearExternalDesc: string;
+    gpClearExternalDone: string;
+    /** On-demand diagnostic: the TUN adapters on this machine and which one is carrying Internet traffic. */
+    gpTunAdaptersBtn: string;
+    gpTunAdaptersTitle: string;
+    gpTunAdaptersColName: string;
+    gpTunAdaptersColStatus: string;
+    gpTunAdaptersUp: string;
+    gpTunAdaptersDown: string;
+    gpTunAdaptersCapturing: string;
+    gpTunAdaptersNone: string;
+    gpTunAdaptersConflict: string;
+    gpTunAdaptersIdle: string;
+    /** The routed adapter is OCR's own running capture, not another application's. */
+    gpTunAdaptersOwn: string;
+    gpTunAdaptersOwnHint: string;
+    gpTunAdaptersFailed: string;
+    /** Uninstalling the Wintun adapters earlier clients left behind: the
+     *  button opens a dialog, nothing goes unless it is ticked there, one OS
+     *  administrator prompt, the result read back. */
+    gpTunAdaptersRemoveBtn: string;
+    /** The dialog's action: how many ticked adapters will be uninstalled. */
+    gpTunAdaptersRemoveBtnSelected: string;
+    /** Accessible names of the dialog's header box and of a row's box. */
+    gpTunAdaptersSelectAll: string;
+    gpTunAdaptersSelectOne: string;
+    /** Dialog title (it asks) and its instruction line. */
+    gpTunAdaptersRemoveTitle: string;
+    gpTunAdaptersRemoveDesc: string;
+    /** Appended when a disconnected adapter will be left alone (TAP-Windows). */
+    gpTunAdaptersRemoveTapNote: string;
+    gpTunAdaptersRemoveDone: string;
+    gpTunAdaptersRemovePartial: string;
+    /** Ticked adapters that were no candidates at the moment of the call. */
+    gpTunAdaptersRemoveSkipped: string;
+    gpTunAdaptersRemoveNothing: string;
+    gpTunAdaptersRemoveDeclined: string;
+    gpTunAdaptersRemoveUnavailable: string;
+    gpTunAdaptersRemoveFailed: string;
     gpModeTunGuideTitle: string;
     gpModeTunGuideWin: string;
     gpModeTunGuideUnix: string;
@@ -4367,19 +4414,25 @@ hiddenBadge: string;
     gpProbeEgressBlockedNoEndpoint: string;
     gpProbeEgressBlockedDirect: string;
     gpProbeEgressBlockedUpstream: string;
-    /** Global Proxy page: unified exit action (optional deep cleanup on Windows). */
+    /** Global Proxy page: unified exit action (optional deep cleanup). */
     gpExitTitle: string;
     gpExitDesc: string;
     gpExitDeepOption: string;
     gpExitDone: string;
     gpExitFailed: string;
-    /** Global Proxy page: Windows-only machine-wide leftover cleanup. */
+    /** Global Proxy page: machine-wide leftover cleanup. */
     gpCleanupBtn: string;
     gpCleanupTitle: string;
     gpCleanupDesc: string;
     gpCleanupDone: string;
     gpCleanupNone: string;
     gpCleanupPartial: string;
+    /** Deep cleanup needed an administrator consent the operator declined. */
+    gpCleanupDeclined: string;
+    /** Deep cleanup needed a consent this session cannot show. */
+    gpCleanupUnavailable: string;
+    /** Heading over the copyable manual commands that finish what was left behind. */
+    gpCleanupManualHint: string;
     /** Short state tokens for the Mihomo page header pill ("OS proxy · <token>"):
      *  the state vocabulary without its own "system proxy" prefix. */
     autoHint: string;

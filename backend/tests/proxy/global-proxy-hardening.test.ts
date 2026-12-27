@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, afterEach, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as gp from '../../src/ingress-proxy/global-proxy.js';
+import { setTunAvailabilityForTests } from '../../src/ingress-proxy/global-tun.js';
+import { ingressProxyDataPath } from '../../src/ingress-proxy/data-dir.js';
 
 const exec = promisify(execFile);
 
@@ -115,8 +117,8 @@ describe('global proxy ownership commit', () => {
   it('rolls the OS proxy back when ownership cannot be confirmed', async () => {
     // Pre-fix: `apply()` already pointed the OS at OCR, the read-back fails,
     // the snapshot is never written — the machine is captured, status reads
-    // `external`, and `disableGlobalProxy` becomes a no-op. On macOS/Linux
-    // there is no deep-cleanup escape hatch, so the machine stays proxied.
+    // `external`, and `disableGlobalProxy` becomes a no-op — the machine
+    // would stay proxied until the operator ran a manual reset by hand.
     const order: string[] = [];
     await assert.rejects(call(
       'commitGlobalProxyOwnership',
@@ -569,6 +571,163 @@ describe('win32 registry backend round-trip (throwaway key)', { skip: process.pl
       assert.equal(after.ProxyEnable, 0);
     } finally {
       await ps('$ErrorActionPreference="SilentlyContinue"; [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($env:OCR_TEST_KEY)');
+    }
+  });
+});
+
+/* ── the exit asks nobody whose proxy it is (ADR-0022, 2026-12 amendment) ── */
+
+describe('the exit clears a system proxy another application set', () => {
+  // Pre-amendment `disableGlobalProxy` was gated on the ownership snapshot: a
+  // proxy Clash Verge or a corporate agent had set (state `external`) survived
+  // the operator's exit, and so did a mode switch to TUN. The pointer is one
+  // machine-wide resource; the exit clears whatever is there.
+
+  /** Runs a case as another platform: the branch under test, not the host's. */
+  const withPlatform = async <T>(platform: NodeJS.Platform, fn: () => Promise<T>): Promise<T> => {
+    const prevPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+    try {
+      return await fn();
+    } finally {
+      Object.defineProperty(process, 'platform', prevPlatform);
+    }
+  };
+
+  beforeEach(() => {
+    // No snapshot of ours anywhere in this block: that is the whole point.
+    fs.rmSync(path.join(ingressProxyDataPath(), 'global-proxy.json'), { force: true });
+    // The status call inside the exit probes TUN availability; answer it here
+    // so no case spawns the host's privilege probes.
+    setTunAvailabilityForTests({ available: false, reason: 'platform-unsupported' });
+  });
+
+  afterEach(() => {
+    gp.setMacExecForTests(undefined);
+    gp.resetMacReadCacheForTests();
+    gp.setGnomeExecForTests(undefined);
+    gp.setWinProxyKeyPathForTests(undefined);
+    setTunAvailabilityForTests(undefined);
+  });
+
+  it('win32: a foreign proxy in the key is cleared, and nothing is written over a key that is already clear', { skip: process.platform !== 'win32' }, async () => {
+    const key = `Software\\OmniCellRouterTest\\foreign-exit-${process.pid}-${Date.now()}`;
+    const ps = async (script: string): Promise<void> => {
+      await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        env: { ...process.env, OCR_TEST_KEY: key },
+        windowsHide: true,
+      });
+    };
+    const invoke = async (op: 'read' | 'set' | 'clear', payload?: Record<string, unknown>): Promise<string> => {
+      const inv = gp.winProxyPsArgs(op, payload, key);
+      return String((await exec(inv.command, inv.args, { env: inv.env, windowsHide: true })).stdout);
+    };
+
+    await ps('$ErrorActionPreference="Stop"; [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($env:OCR_TEST_KEY).Close()');
+    try {
+      await invoke('set', { server: 'http=127.0.0.1:7890', override: '' });
+      gp.setWinProxyKeyPathForTests(key);
+      const status = await gp.disableGlobalProxy(4555, []);
+      const after = gp.parseWinProxyRead(await invoke('read'));
+      assert.equal(status.state, 'off', 'the exit leaves the machine direct');
+      assert.equal(status.snapshot, undefined, 'no snapshot was ever written');
+      assert.equal(after.ProxyEnable, 0);
+      assert.equal(after.ProxyServer, '');
+    } finally {
+      gp.setWinProxyKeyPathForTests(undefined);
+      await ps('$ErrorActionPreference="SilentlyContinue"; [Microsoft.Win32.Registry]::CurrentUser.DeleteSubKeyTree($env:OCR_TEST_KEY)');
+    }
+  });
+
+  it('macOS: no snapshot of ours and a proxy on the wire — every service is cleared', async () => {
+    const recorded: string[][] = [];
+    let enabled = true;
+    gp.resetMacReadCacheForTests();
+    gp.setMacExecForTests(async (_cmd, args) => {
+      recorded.push(args);
+      switch (args[0]) {
+        case '-listallnetworkservices':
+          return { stdout: 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n' };
+        case '-getwebproxy':
+          return { stdout: enabled ? 'Enabled: Yes\nServer: 127.0.0.1\nPort: 7890\n' : 'Enabled: No\nServer: \nPort: 0\n' };
+        case '-setwebproxystate':
+          enabled = false;
+          return { stdout: '' };
+        default:
+          return { stdout: 'Enabled: No\nServer: \nPort: 0\n' };
+      }
+    });
+    await withPlatform('darwin', async () => {
+      const status = await gp.disableGlobalProxy(4555, []);
+      assert.deepEqual(
+        recorded.filter((a) => a[0].startsWith('-set')).map((a) => a.slice(0, 2)),
+        [['-setwebproxystate', 'Wi-Fi'], ['-setsecurewebproxystate', 'Wi-Fi'], ['-setsocksfirewallproxystate', 'Wi-Fi']],
+        'the clear must run although this gateway wrote no snapshot',
+      );
+      assert.equal(status.state, 'off');
+      assert.equal(status.snapshot, undefined);
+    });
+  });
+
+  it('GNOME: no snapshot of ours and a manual proxy — mode is set to none', async () => {
+    const recorded: string[][] = [];
+    let mode = 'manual';
+    gp.setGnomeExecForTests(async (_cmd, args) => {
+      recorded.push(args);
+      if (args[0] === 'get') {
+        if (args[2] === 'mode') return { stdout: `'${mode}'` };
+        if (args[2] === 'http.host') return { stdout: "'127.0.0.1'" };
+        if (args[2] === 'http.port') return { stdout: '7890' };
+      }
+      if (args[0] === 'set' && args[2] === 'mode') mode = args[3] === "'none'" ? 'none' : mode;
+      return { stdout: "''" };
+    });
+    await withPlatform('linux', async () => {
+      await gp.disableGlobalProxy(4555, []);
+      assert.deepEqual(recorded.filter((a) => a[0] === 'set'), [['set', 'org.gnome.system.proxy', 'mode', "'none'"]]);
+      assert.equal(mode, 'none');
+    });
+  });
+
+  it('writes nothing when no proxy is set and no snapshot exists', async () => {
+    // The other side of the amendment: ownership is not asked, but an exit over
+    // a machine that is already direct has nothing to write and writes nothing.
+    const recorded: string[][] = [];
+    gp.resetMacReadCacheForTests();
+    gp.setMacExecForTests(async (_cmd, args) => {
+      recorded.push(args);
+      if (args[0] === '-listallnetworkservices') return { stdout: 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n' };
+      return { stdout: 'Enabled: No\nServer: \nPort: 0\n' };
+    });
+    await withPlatform('darwin', async () => {
+      const status = await gp.disableGlobalProxy(4555, []);
+      assert.equal(status.state, 'off');
+      assert.equal(recorded.some((a) => a[0].startsWith('-set')), false, 'no write may run');
+    });
+  });
+
+  it('still clears a proxy the OS cannot be read for when a snapshot exists, and keeps the snapshot on failure', async () => {
+    // The snapshot is the only copy of the pre-OCR state: a clear that fails
+    // must not delete it, or the console could no longer offer a retry.
+    const snapshot = path.join(ingressProxyDataPath(), 'global-proxy.json');
+    fs.mkdirSync(ingressProxyDataPath(), { recursive: true });
+    fs.writeFileSync(snapshot, JSON.stringify({ platform: 'darwin', setAt: Date.now(), targetServer: '127.0.0.1:4555', mac: [] }));
+    const recorded: string[][] = [];
+    gp.resetMacReadCacheForTests();
+    gp.setMacExecForTests(async (_cmd, args) => {
+      recorded.push(args);
+      // The services list answers; every proxy read and every write is refused.
+      if (args[0] === '-listallnetworkservices') return { stdout: 'An asterisk (*) denotes that a network service is disabled.\nWi-Fi\n' };
+      throw new Error('networksetup: authorization refused');
+    });
+    try {
+      await withPlatform('darwin', async () => {
+        await assert.rejects(gp.disableGlobalProxy(4555, []), /authorization refused/);
+        assert.equal(fs.existsSync(snapshot), true, 'the snapshot survives a failed clear');
+        assert.equal(recorded.some((a) => a[0].startsWith('-set')), true, 'the clear was attempted despite the unreadable proxy');
+      });
+    } finally {
+      fs.rmSync(snapshot, { force: true });
     }
   });
 });

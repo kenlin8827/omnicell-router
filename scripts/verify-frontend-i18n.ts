@@ -113,6 +113,17 @@ const placeholderDrift = Object.entries(LOCALES).flatMap(([lang, dict]) => {
     .map((k) => `${lang}:${k}`);
 });
 
+// 4b) Interpolation is single-brace (`str.split('{k}').join(v)`), so a
+// `{{name}}` written from another engine's habit is NOT a placeholder: it
+// renders literally as `{1}` — the same way in every locale, which is why the
+// drift check above cannot see it. One key shipped that way before this check.
+const doubleBrace = Object.entries({ en: enUS, ...LOCALES }).flatMap(([lang, dict]) => {
+  const leaves = flatLeaves(dict);
+  return Object.keys(leaves)
+    .filter((k) => typeof leaves[k] === 'string' && /\{\{|\}\}/.test(leaves[k] as string))
+    .map((k) => `${lang}:${k}`);
+});
+
 // 5) Same-object duplicate keys: a repeated key in one object literal silently
 // drops a value, which the flattened parity above cannot see. Locale files and
 // the dict interface are one entry per line, so a brace-depth walk suffices
@@ -168,6 +179,7 @@ console.log(`keys referenced in code=${used.size} dangling=${dangling.length} ${
 console.log(`declared-but-unreferenced=${unused.length} ${JSON.stringify(unused)}`);
 console.log(`dynamic key prefixes (checked by hand)=${JSON.stringify(dynamic)}`);
 console.log(`placeholder drift=${placeholderDrift.length} ${JSON.stringify(placeholderDrift)}`);
+console.log(`double-brace placeholders=${doubleBrace.length} ${JSON.stringify(doubleBrace)}`);
 console.log(`env keys declared=${envDeclared.length} unreferenced=${envUnused.length} ${JSON.stringify(envUnused)}`);
 console.log(`same-object duplicate keys=${dupes.length} ${JSON.stringify(dupes)}`);
 console.log(`native <select> occurrences=${selects.length} ${JSON.stringify(selects)}`);
@@ -177,6 +189,7 @@ const fail =
   dangling.length ||
   unused.length ||
   placeholderDrift.length ||
+  doubleBrace.length ||
   selects.length ||
   envUnused.length ||
   dupes.length;

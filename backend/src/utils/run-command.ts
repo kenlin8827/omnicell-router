@@ -57,6 +57,26 @@ function isRunnableFile(file: string): boolean {
 }
 
 /**
+ * The environment for an OS-level probe — PowerShell reading the registry or
+ * the route table, `route`, `ip`: only what the OS runtime itself needs, never
+ * provider tokens or other gateway secrets from `process.env`. The one
+ * definition, for every such invocation.
+ */
+export function osCommandEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  // The user-session bus variables are how `systemctl --user` (deep cleanup)
+  // reaches the user manager; without them the command fails to connect even
+  // in a normal desktop session.
+  for (const name of [
+    'PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'PATHEXT',
+    'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
+  ]) {
+    if (process.env[name] !== undefined) env[name] = process.env[name];
+  }
+  return env;
+}
+
+/**
  * Would the shell resolve this command name? Locale-independent on purpose (see
  * {@link COMMAND_NOT_FOUND_RE}) and consulted ONLY after a run has already
  * failed, so it can never turn a working command into a "missing" one.

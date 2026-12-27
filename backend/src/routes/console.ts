@@ -73,6 +73,8 @@ import { getGlobalProxyStatus, enableGlobalProxy, disableGlobalProxy, cleanupMac
 import { probeProxyPath } from '../ingress-proxy/path-probe.js';
 import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { disableTunCapture, enableTunCapture, TunCaptureError } from '../ingress-proxy/global-tun-controller.js';
+import { listTunAdapters } from '../ingress-proxy/global-tun.js';
+import { TunAdapterRemovalError, parseRemovalRequest, removeDisconnectedWintunAdapters } from '../ingress-proxy/tun-adapter-removal.js';
 import { pacUrlFor } from '../egress-proxy/mihomo-pac.js';
 import { RouterConfig, type ComboModelRef, type CredentialLimitConfig, type ModelRegistration, type RateLimitRule } from '../config/types.js';
 
@@ -1925,7 +1927,9 @@ export function registerConsoleRoutes(
         const code = err instanceof TunCaptureError ? err.code : 'tun-start-failed';
         const preconditionFailure = code !== 'tun-start-failed' && code !== 'core-start-failed';
         reply.code(preconditionFailure ? 409 : 500);
-        return { status: 'error', code };
+        // A conflict names the device the operator has to turn off elsewhere.
+        const detail = code === 'tun-conflict' && err instanceof TunCaptureError ? err.message : undefined;
+        return { status: 'error', code, ...(detail ? { detail } : {}) };
       }
       return globalProxyPayload(req);
     }
@@ -1951,14 +1955,60 @@ export function registerConsoleRoutes(
     return globalProxyPayload(req);
   });
 
-  // ONE Global Proxy teardown path. Plain exit clears only the OS proxy OCR
-  // owns (snapshot-gated no-op otherwise). `deep: true` (Windows only) is the
-  // explicit operator wipe: it also removes user/machine HTTP_PROXY-style env
-  // vars, WinINET and WinHTTP leftovers — even ones OCR never set.
+  // On-demand diagnostic, never polled (one platform command, about a second
+  // on Windows): the TUN adapters on this machine and which one the OS routes
+  // Internet traffic through. An adapter merely existing is no conflict — the
+  // page reads that verdict off this answer.
+  app.get('/api/admin/proxy/global/tun-adapters', async (req, reply) => {
+    try {
+      return await listTunAdapters();
+    } catch (err) {
+      req.log.error({ err }, 'TUN adapter listing failed');
+      reply.code(500);
+      return { status: 'error', code: 'probe-failed' };
+    }
+  });
+
+  // Explicit request only: uninstall the Wintun adapters earlier proxy clients
+  // left behind. The body names the adapters the console TICKED, by interface
+  // name; inside the call that selection can only narrow a set recomputed from
+  // a fresh listing (a device id is never accepted here), and removing a device
+  // needs the administrator — on an unprivileged gateway this is one OS consent
+  // dialog for the whole selection.
+  app.post('/api/admin/proxy/global/tun-adapters/remove-leftovers', async (req, reply) => {
+    const devices = parseRemovalRequest((req.body as { devices?: unknown } | undefined)?.devices);
+    if (!devices) {
+      reply.code(400);
+      return { status: 'error', code: 'invalid-devices' };
+    }
+    try {
+      const result = await removeDisconnectedWintunAdapters(devices);
+      if (result.failed.length > 0) {
+        req.log.warn({ removed: result.removed.length, failed: result.failed.length, skipped: result.skipped.length }, 'TUN adapter removal left devices behind');
+      }
+      return result;
+    } catch (err) {
+      const code = err instanceof TunAdapterRemovalError ? err.code : 'removal-failed';
+      if (code === 'removal-failed') req.log.error({ err }, 'TUN adapter removal failed');
+      // 400: the platform never has leftovers. 409: nothing ticked is a
+      // candidate any more, or the operator's own answer to the consent.
+      // 500: it ran and failed.
+      reply.code(code === 'unsupported-platform' ? 400 : code === 'removal-failed' ? 500 : 409);
+      return { status: 'error', code };
+    }
+  });
+
+  // ONE Global Proxy teardown path. Plain exit stops TUN capture and clears
+  // whatever system proxy is present, whoever set it — OCR or another
+  // application. `deep: true` is the explicit operator wipe on any
+  // supported platform: it also removes user/machine HTTP_PROXY-style env
+  // vars and the OS-level proxy leftovers — even ones OCR never set. Each
+  // platform asks for a privilege only when something actually needs it
+  // (one consent for the whole set, ADR-0065 one-shot maintenance).
   app.post('/api/admin/proxy/global/exit', async (req, reply) => {
     const body = (req.body ?? {}) as { deep?: unknown };
     const deep = body.deep === true;
-    if (deep && process.platform !== 'win32') {
+    if (deep && !['win32', 'darwin', 'linux'].includes(process.platform)) {
       reply.code(400);
       return { status: 'error', code: 'unsupported-platform' };
     }

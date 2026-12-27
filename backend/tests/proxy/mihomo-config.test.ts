@@ -571,6 +571,7 @@ describe('renderMihomoConfig', () => {
       'enhanced-mode': 'fake-ip',
       'fake-ip-range6': 'fc00::/18',
       nameserver: DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#${rendered.group}`),
+      'direct-nameserver': ['system'],
       'proxy-server-nameserver': ['system'],
       'nameserver-policy': {
         '+.lan': 'system',
@@ -772,6 +773,7 @@ describe('renderMihomoConfig', () => {
       enable: true,
       ipv6: false,
       nameserver: DEFAULT_MIHOMO_DNS_NAMESERVERS.map((s) => `${s}#${rendered.group}`),
+      'direct-nameserver': ['system'],
       'proxy-server-nameserver': ['system'],
       'nameserver-policy': {
         '+.lan': 'system',
@@ -803,5 +805,21 @@ describe('renderMihomoConfig', () => {
     // `system` cannot carry a `#proxy` fragment; the explicit do-not-append rule
     // keeps it as the OS resolver while the encrypted entry rides the group.
     expect(viaProxy.dns.nameserver).toEqual(['system', 'tls://8.8.8.8#PROXY']);
+  });
+
+  test('a DIRECT dial resolves on the OS resolver in both modes — a dead encrypted upstream never takes a TUN machine offline', () => {
+    // The incident (2026-12-27): the group sat on DIRECT and 1.1.1.1 / 8.8.8.8
+    // were unreachable from the local network, so `nameserver` — the only
+    // resolver in the file — answered nothing. Under TUN every connection's
+    // real resolution failed, including the gateway's sealed direct egress.
+    const withoutTun = parse(renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret }).yaml) as any;
+    expect(withoutTun.dns['direct-nameserver']).toEqual(['system']);
+    // Same rule in TUN, and for every DNS setting: leak protection is the
+    // `nameserver` list; the DIRECT resolver is what keeps direct traffic up.
+    for (const dns of [undefined, { viaProxy: true, nameservers: DEFAULT_MIHOMO_DNS_NAMESERVERS }, { viaProxy: false, nameservers: ['223.5.5.5'] }]) {
+      const tun = parse(renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret, dns, tun: { ingressPort: 4555, directPort: 4666 } }).yaml) as any;
+      expect(tun.dns['direct-nameserver']).toEqual(['system']);
+      expect(tun.dns['enhanced-mode']).toBe('fake-ip');
+    }
   });
 });

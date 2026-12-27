@@ -118,3 +118,17 @@ A loopback-address exclusion alone does not prevent a TUN loop. With `proxy.mode
 - **A `wintun.dll` is accepted only when it matches the pinned official digest.** The zip SHA-256 authenticates the download; each architecture's DLL SHA-256 authenticates the file TUN will load, whether it sits beside the core, in System32, or on PATH. A self-written `.sha256` sidecar is not a trust root. An unverified beside-core file is replaced from the checked download.
 - **Gateway capture redacts UTF-8 bodies.** Request and response sidecars run `redactUpstreamBody` with the request headers (`maxChars: 0`, `collapseWhitespace: false`) before the `.bin` is written. Binary bodies stay byte-identical.
 - **SOCKS5 UDP ASSOCIATE honours a declared client port.** A non-zero DST.PORT pins the association to the TCP peer address and that port. Port 0 still pins the first datagram from the TCP peer. A later datagram from another local socket cannot steal the association.
+
+## Revision (2026-12-27) — elevation is no longer manual (ADR-0065)
+
+"On Linux `/dev/net/tun` and elevation remain manual" is revised: elevation
+is requested on demand, for the proxy core alone. The `/dev/net/tun` check is
+unchanged and still precedes the privilege answer. What was "privilege" is now
+`elevation` — `granted` when the gateway itself is elevated, `prompt` when the
+OS can be asked to start the privileged core supervisor — and
+`privilege-required` stays only for a session that cannot show a consent
+dialog (SSH, a Linux session without a display or a polkit agent).
+
+"Ownership is cleared only after capture is confirmed off" is unchanged. For
+a supervised core the positive proof of "stopped" is its supervisor's status
+leaving `running`, because this process cannot see the elevated pid at all.

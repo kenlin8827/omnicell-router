@@ -13,10 +13,12 @@ import {
   activeTunUpstreamProxyUrl,
   checkTunAvailability,
   clearTunCaptureState,
+  isTunCaptureActive,
   markTunCaptureActive,
   readTunCaptureState,
   resetTunCaptureStateCacheForTests,
   resetTunPrivilegeCacheForTests,
+  setTunAdapterProbeForTests,
   setTunAvailabilityForTests,
   setTunDirectProxyUrlForTests,
   setTunUpstreamProxyUrlForTests,
@@ -34,6 +36,7 @@ import {
   resumeTunAfterIngressReady,
   runTunCaptureWatchdogTick,
   setGlobalTunControllerFetchForTests,
+  setTunSystemProxyTakeoverForTests,
   withTunAutoRecoveryPaused,
 } from '../../src/ingress-proxy/global-tun-controller.js';
 import { mihomoDirectProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
@@ -79,6 +82,7 @@ function fakeCore(opts: {
   ignoreTunPatch?: boolean;
   pid?: number;
   capturedLines?: string[];
+  diesOnKill?: boolean;
 } = {}) {
   let running = false;
   let tun = false;
@@ -145,6 +149,13 @@ function fakeCore(opts: {
     stop: () => { running = false; tun = false; },
     reloadCount: () => reloads,
     running: () => running,
+    // With `diesOnKill` the controller falls silent the moment the core is
+    // killed, as a real process does; by default the fake keeps answering.
+    kill: (pid: number): boolean => {
+      killed.push(pid);
+      if (opts.diesOnKill) running = false;
+      return true;
+    },
   };
 }
 
@@ -156,6 +167,7 @@ function wireCore(target: ReturnType<typeof fakeCore>, pid: number, workDir: str
     workDir,
     fetchImpl: target.fetchImpl,
     spawnImpl: target.spawnImpl,
+    gatewayElevated: () => true,
     pidByPortImpl: () => pid,
     killTreeImpl: (p) => {
       target.killed.push(p);
@@ -230,6 +242,8 @@ describe('checkTunAvailability', () => {
   test('reports each concrete refusal reason in order', async () => {
     expect(await checkTunAvailability({ platform: 'aix' })).toEqual({ available: false, reason: 'platform-unsupported' });
     const okBin = () => ({ path: '/opt/mihomo', source: 'configured' as const });
+    // A session that cannot show a consent dialog keeps the manual-start refusal.
+    const noPrompt = () => false;
     expect(await checkTunAvailability({
       platform: 'linux',
       hasTunDevice: () => false,
@@ -245,6 +259,7 @@ describe('checkTunAvailability', () => {
       platform: 'win32',
       resolveBinary: okBin,
       privilegeCheck: () => false,
+      canRequestElevation: noPrompt,
     })).toEqual({ available: false, reason: 'privilege-required' });
     expect(await checkTunAvailability({
       platform: 'win32',
@@ -257,13 +272,13 @@ describe('checkTunAvailability', () => {
       resolveBinary: okBin,
       privilegeCheck: () => true,
       hasWintun: () => true,
-    })).toEqual({ available: true });
+    })).toEqual({ available: true, elevation: 'granted' });
     expect(await checkTunAvailability({
       platform: 'linux',
       hasTunDevice: () => true,
       resolveBinary: okBin,
       privilegeCheck: () => true,
-    })).toEqual({ available: true });
+    })).toEqual({ available: true, elevation: 'granted' });
     // macOS TUN relies on the built-in utun device (no separate driver probe),
     // so only the core binary and root privilege gate availability.
     expect(await checkTunAvailability({
@@ -275,12 +290,46 @@ describe('checkTunAvailability', () => {
       platform: 'darwin',
       resolveBinary: okBin,
       privilegeCheck: () => false,
+      canRequestElevation: noPrompt,
     })).toEqual({ available: false, reason: 'privilege-required' });
     expect(await checkTunAvailability({
       platform: 'darwin',
       resolveBinary: okBin,
       privilegeCheck: () => true,
-    })).toEqual({ available: true });
+    })).toEqual({ available: true, elevation: 'granted' });
+  });
+
+  test('an unprivileged gateway that can ask for elevation is offered TUN as a prompt (ADR-0065)', async () => {
+    const okBin = () => ({ path: '/opt/mihomo', source: 'configured' as const });
+    // Windows: the consent dialog is always available to a desktop session.
+    expect(await checkTunAvailability({
+      platform: 'win32',
+      resolveBinary: okBin,
+      privilegeCheck: () => false,
+      hasWintun: () => true,
+    })).toEqual({ available: true, elevation: 'prompt' });
+    // The driver refusal still comes AFTER the privilege answer, prompt or not.
+    expect(await checkTunAvailability({
+      platform: 'win32',
+      resolveBinary: okBin,
+      privilegeCheck: () => false,
+      hasWintun: () => false,
+    })).toEqual({ available: false, reason: 'driver-missing' });
+    // Linux: a display-less or SSH session has nothing to show the dialog.
+    expect(await checkTunAvailability({
+      platform: 'linux',
+      hasTunDevice: () => true,
+      resolveBinary: okBin,
+      privilegeCheck: () => false,
+      canRequestElevation: () => true,
+    })).toEqual({ available: true, elevation: 'prompt' });
+    expect(await checkTunAvailability({
+      platform: 'linux',
+      hasTunDevice: () => true,
+      resolveBinary: okBin,
+      privilegeCheck: () => false,
+      canRequestElevation: () => false,
+    })).toEqual({ available: false, reason: 'privilege-required' });
   });
 });
 
@@ -358,6 +407,11 @@ describe('global TUN controller', () => {
     resetTunCaptureStateCacheForTests();
     setTunAvailabilityForTests({ available: true });
     setupRuntime();
+    // The machine this suite runs on is not the machine under test: a TUN
+    // enable asks it for foreign TUN adapters (a platform command) and clears
+    // its system proxy once capture is up. Both are answered here instead.
+    setTunAdapterProbeForTests(async () => ({ supported: true, adapters: [] }));
+    setTunSystemProxyTakeoverForTests(async () => {});
     core = fakeCore();
     globalThis.fetch = core.fetchImpl;
     // MihomoClient defaults to the raw loopback transport; route its controller
@@ -372,6 +426,9 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: core.fetchImpl,
       spawnImpl: core.spawnImpl,
+      // These tests exercise the privileged-gateway path (the core as OUR
+      // child); the supervisor path has its own suite.
+      gatewayElevated: () => true,
       // The spawn path's controller-identity check must resolve to the fake
       // core's pid — a real lookup here would race a sibling worker's
       // listeners and could report the fake core as a foreign holder.
@@ -392,6 +449,8 @@ describe('global TUN controller', () => {
     setGlobalTunControllerFetchForTests(null);
     setMihomoSidecarDepsForTests(null);
     setTunAvailabilityForTests(undefined);
+    setTunAdapterProbeForTests(null);
+    setTunSystemProxyTakeoverForTests(null);
     setIngressProxyStatus({ running: false });
     registerRuntimeConfigRef(undefined);
     clearTunCaptureState();
@@ -478,6 +537,7 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: denied.fetchImpl,
       spawnImpl: denied.spawnImpl,
+      gatewayElevated: () => true,
       pidByPortImpl: () => 5555,
       killTreeImpl: (pid) => {
         denied.killed.push(pid);
@@ -494,6 +554,38 @@ describe('global TUN controller', () => {
     expect(readTunCaptureState()).toBeNull();
     expect(denied.killed).toContain(5555);
     expect(denied.tunState()).toBe(false);
+  }, 10_000);
+
+  test('a failed start that left no core running clears the marker and brings the core back without TUN', async () => {
+    // The fake above keeps answering its controller after being "killed", so
+    // the rollback disarms through a PATCH. A real core is silent from the
+    // moment it dies: with no controller to PATCH and no owner marker left to
+    // confirm, the marker used to be kept fail-closed over a machine that had
+    // no core at all, and TUN could no longer be turned off. The sidecar's own
+    // statement that it reaped its child is the proof in that case.
+    const dying = fakeCore({ tunEverEnabled: false, diesOnKill: true });
+    globalThis.fetch = dying.fetchImpl;
+    setMihomoSidecarDepsForTests({
+      config: baseProxy(),
+      workDir,
+      fetchImpl: dying.fetchImpl,
+      spawnImpl: dying.spawnImpl,
+      gatewayElevated: () => true,
+      killTreeImpl: dying.kill,
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      persistSecret: () => {},
+      readyTimeoutMs: 1000,
+      pollIntervalMs: 10,
+    });
+    const err = await enableTunCapture({ ingressPort: INGRESS_PORT }).catch((e) => e);
+    expect(err.code).toBe('tun-start-failed');
+    expect(readTunCaptureState()).toBeNull();
+    // The core came back as the gateway's own child, without the TUN layer.
+    expect(dying.spawned).toHaveLength(2);
+    expect(dying.tunState()).toBe(false);
+    expect(fs.readFileSync(path.join(workDir, 'owner'), 'utf8')).toBe('spawned');
+    // TUN is off, so a later disable is the plain no-op instead of a refusal.
+    expect(await disableTunCapture()).toEqual({ stopped: false, state: null });
   }, 10_000);
 
   test('disable disarms TUN, clears the marker and reconciles the core', async () => {
@@ -515,6 +607,7 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: stalled.fetchImpl,
       spawnImpl: stalled.spawnImpl,
+      gatewayElevated: () => true,
       pidByPortImpl: () => 5555,
       killTreeImpl: (pid) => {
         stalled.killed.push(pid);
@@ -634,6 +727,7 @@ describe('global TUN controller', () => {
       workDir,
       fetchImpl: stubborn.fetchImpl,
       spawnImpl: stubborn.spawnImpl,
+      gatewayElevated: () => true,
       pidByPortImpl: () => stubborn.running() ? process.pid : null,
       killTreeImpl: (pid) => {
         stubborn.killed.push(pid);
@@ -724,6 +818,61 @@ describe('global TUN controller', () => {
     expect(readTunCaptureState()).toBeNull();
   });
 
+  test('a TUN enable hands the machine over to TUN only once capture is confirmed up, whoever wrote the system proxy', async () => {
+    // The snapshot is the record of a system proxy OCR itself wrote, and the
+    // takeover must not consult it: a proxy another application set is cleared
+    // just the same. It is cleared AFTER the core reports TUN on — one cleared
+    // before the start would leave the machine with no capture at all when the
+    // start then fails.
+    const snapshot = path.join(ingressProxyDataPath(), 'global-proxy.json');
+    fs.rmSync(snapshot, { force: true });
+    const takeovers: Array<{ tun: boolean; marker: boolean; snapshot: boolean; port: number }> = [];
+    setTunSystemProxyTakeoverForTests(async (port) => {
+      takeovers.push({ tun: core.tunState(), marker: readTunCaptureState() !== null, snapshot: fs.existsSync(snapshot), port });
+    });
+    const state = await enableTunCapture({ ingressPort: INGRESS_PORT });
+    expect(takeovers).toEqual([{ tun: true, marker: true, snapshot: false, port: INGRESS_PORT }]);
+    expect(readTunCaptureState()).toEqual(state);
+    expect(isTunCaptureActive()).toBe(true);
+  });
+
+  test('an enable while already capturing still clears the system proxy', async () => {
+    // Another application can assert a system proxy while TUN is already up;
+    // the operator clicking TUN again means the machine is TUN's.
+    await enableTunCapture({ ingressPort: INGRESS_PORT });
+    const takeovers: number[] = [];
+    setTunSystemProxyTakeoverForTests(async () => { takeovers.push(1); });
+    const again = await enableTunCapture({ ingressPort: INGRESS_PORT });
+    expect(again).toEqual(readTunCaptureState());
+    expect(core.spawned).toHaveLength(1);
+    expect(takeovers).toHaveLength(1);
+  });
+
+  test('a failed start never reaches the system proxy', async () => {
+    const denied = fakeCore({ tunEverEnabled: false });
+    globalThis.fetch = denied.fetchImpl;
+    setMihomoSidecarDepsForTests({
+      config: baseProxy(),
+      workDir,
+      fetchImpl: denied.fetchImpl,
+      spawnImpl: denied.spawnImpl,
+      gatewayElevated: () => true,
+      killTreeImpl: (pid) => {
+        denied.killed.push(pid);
+        return true;
+      },
+      binaryResolver: () => ({ path: '/opt/mihomo', source: 'configured' }),
+      persistSecret: () => {},
+      readyTimeoutMs: 1000,
+      pollIntervalMs: 10,
+    });
+    const takeovers: number[] = [];
+    setTunSystemProxyTakeoverForTests(async () => { takeovers.push(1); });
+    const err = await enableTunCapture({ ingressPort: INGRESS_PORT }).catch((e) => e);
+    expect(err.code).toBe('tun-start-failed');
+    expect(takeovers).toHaveLength(0);
+  }, 10_000);
+
   test('watchdog disarms immediately when TUN is still active but the ingress stopped', async () => {
     const live = fakeCore({ pid: process.pid });
     wireCore(live, process.pid, workDir);
@@ -791,5 +940,48 @@ describe('global TUN controller', () => {
     await expect(paused).resolves.toBe('stopped');
     await runTunCaptureWatchdogTick();
     expect(live.tunState()).toBe(true);
+  });
+
+  test('a system proxy that cannot be cleared rolls TUN back and leaves no marker', async () => {
+    setTunSystemProxyTakeoverForTests(async () => { throw new Error('registry key locked'); });
+    const err = await enableTunCapture({ ingressPort: INGRESS_PORT }).catch((e) => e);
+    expect(err).toBeInstanceOf(TunCaptureError);
+    expect(err.code).toBe('system-proxy-clear-failed');
+    expect(err.message).toContain('registry key locked');
+    // Two capture modes at once is the one outcome worse than neither: the
+    // machine is handed back to the owner it had, and nothing of ours remains.
+    expect(readTunCaptureState()).toBeNull();
+    expect(isTunCaptureActive()).toBe(false);
+    expect(core.tunState()).toBe(false);
+    expect(await disableTunCapture()).toEqual({ stopped: false, state: null });
+  }, 10_000);
+
+  test('a TUN enable refuses while another application carries the default route, naming the device', async () => {
+    setTunAdapterProbeForTests(async () => ({
+      supported: true,
+      adapters: [
+        // A merely existing adapter is no conflict; the routed one is.
+        { device: 'eth9', status: 'disconnected', defaultRoute: false },
+        { device: 'utun9', status: 'connected', defaultRoute: true },
+      ],
+    }));
+    const takeovers: number[] = [];
+    setTunSystemProxyTakeoverForTests(async () => { takeovers.push(1); });
+    const err = await enableTunCapture({ ingressPort: INGRESS_PORT }).catch((e) => e);
+    expect(err).toBeInstanceOf(TunCaptureError);
+    expect(err.code).toBe('tun-conflict');
+    expect(err.message).toBe('utun9');
+    expect(core.spawned).toHaveLength(0);
+    expect(readTunCaptureState()).toBeNull();
+    expect(takeovers).toHaveLength(0);
+  });
+
+  test('a probe that cannot run never refuses the enable', async () => {
+    // The probe protects against a conflict; its own failure must not refuse
+    // the feature.
+    setTunAdapterProbeForTests(async () => { throw new Error('powershell not found'); });
+    const state = await enableTunCapture({ ingressPort: INGRESS_PORT });
+    expect(state.ingressPort).toBe(INGRESS_PORT);
+    expect(isTunCaptureActive()).toBe(true);
   });
 });

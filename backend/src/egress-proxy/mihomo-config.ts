@@ -133,6 +133,21 @@ function resolveDnsNameservers(dns: MihomoDnsConfig | undefined, outbound: strin
   ));
 }
 
+/**
+ * The resolver behind every DIRECT dial, in BOTH modes. A direct connection
+ * is plaintext on the local network anyway, so resolving its name there leaks
+ * nothing the connection itself does not — and it is exactly how the gateway's
+ * own direct dials resolve without TUN. Without this, `nameserver` was the
+ * only resolver: with the group on DIRECT, or on an unreachable node, the
+ * encrypted upstreams (1.1.1.1 / 8.8.8.8) cannot be reached from networks that
+ * block them, the core resolves NO name, and under TUN that is the whole
+ * machine offline — the gateway's own sealed direct egress included. With it,
+ * a dead upstream degrades exactly as it does without TUN: only destinations
+ * that need the proxy fail. Proxied names still never resolve locally (the
+ * node resolves them remotely), so leak protection is unchanged.
+ */
+const DIRECT_DNS_NAMESERVERS = ['system'];
+
 function assertPort(label: string, value: number): number {
   if (!Number.isInteger(value) || value < 1 || value > 65535) {
     throw new Error(`${label} must be an integer between 1 and 65535`);
@@ -480,6 +495,9 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
         // configured, otherwise the selected group) so real resolutions do not
         // leave through the local resolver in plaintext.
         nameserver: resolveDnsNameservers(input.dns, upstreamProxyName ?? group),
+        // A name dialed DIRECT (the gateway's sealed `ocr-direct` egress above
+        // all) resolves on the OS resolver — see DIRECT_DNS_NAMESERVERS.
+        'direct-nameserver': [...DIRECT_DNS_NAMESERVERS],
         // Bootstrap only: proxy server hostnames must resolve before any tunnel
         // exists; this resolves node/upstream hostnames, not request domains.
         'proxy-server-nameserver': ['system'],
@@ -559,11 +577,14 @@ export function renderMihomoConfig(input: RenderMihomoInput): RenderedMihomoConf
     ...(tun ? {} : {
       // Even without TUN the core resolves names for rules, provider refreshes
       // and health checks; pin those to the encrypted upstream through the
-      // group instead of the core's built-in defaults.
+      // group instead of the core's built-in defaults. DIRECT dials (a group
+      // on DIRECT, subscription pulls) resolve on the OS resolver like every
+      // other direct connection — see DIRECT_DNS_NAMESERVERS.
       dns: {
         enable: true,
         ipv6: false,
         nameserver: resolveDnsNameservers(input.dns, group),
+        'direct-nameserver': [...DIRECT_DNS_NAMESERVERS],
         'proxy-server-nameserver': ['system'],
         'nameserver-policy': { ...LOCAL_DNS_POLICY },
       },

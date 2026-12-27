@@ -1,15 +1,26 @@
 /**
- * mihomo sidecar lifecycle (ADR-0022).
+ * mihomo sidecar lifecycle (ADR-0022, ADR-0065).
  *
  * The gateway owns the process it spawns: pid file + an `owner` marker
- * (`spawned` vs `adopted`) live under `<env>/mihomo/`. A controller that is
- * already healthy is adopted; one this gateway spawned — including an orphan
- * left by a hard-killed previous gateway — stays BOUND to the current
- * gateway's lifetime and is killed on its exit. Every failed start reaps the
- * process it just spawned, so a refused start never leaks a deaf listener into
- * the next one. When the run policy turns the core off, only a process this
- * gateway spawned is stopped — an operator's own mihomo (`adopted`) is never
- * touched.
+ * (`spawned` vs `supervised` vs `adopted`) live under `<env>/mihomo/`. A
+ * controller that is already healthy is adopted; one this gateway spawned —
+ * including an orphan left by a hard-killed previous gateway — stays BOUND to
+ * the current gateway's lifetime and is killed on its exit. Every failed
+ * start reaps the process it just spawned, so a refused start never leaks a
+ * deaf listener into the next one. When the run policy turns the core off,
+ * only a process this gateway owns is stopped — an operator's own mihomo
+ * (`adopted`) is never touched.
+ *
+ * `supervised` is the third owner (ADR-0065): a core the PRIVILEGED proxy-core
+ * supervisor (`core-supervisor.ts`) holds so that TUN capture works while this
+ * gateway stays unprivileged. This process can neither wait on nor kill it —
+ * `pidAlive` even reports such a core as dead, because the probe opens the
+ * process with terminate rights — so liveness, stop and exit bookkeeping all
+ * go through the supervisor's status file, and a heartbeat written here is
+ * what keeps the core alive: a crashed gateway stops heartbeating and the
+ * supervisor tears the core down (a controlled restart re-adopts the session
+ * instead, without a second consent dialog). `mihomo.pid` / `owner` stay
+ * gateway-written for every owner alike.
  *
  * Run policy is `proxy.mihomo.autoStart`, NOT the outbound mode. The core is an
  * independent capability: it can serve a manual-URL outbound setup (pre-warm
@@ -39,7 +50,7 @@ import {
 } from '../config/defaults.js';
 import type { ProxyConfig } from '../config/types.js';
 import { restoreRetiredClashProxy } from '../ingress-proxy/global-proxy.js';
-import { markTunCaptureActive, readTunCaptureState, tunRenderInputFor, type TunCaptureState } from '../ingress-proxy/global-tun.js';
+import { gatewayHasTunPrivilege, markTunCaptureActive, readTunCaptureState, tunRenderInputFor, type TunCaptureState } from '../ingress-proxy/global-tun.js';
 import { liveIngressListenPorts } from '../ingress-proxy/ports.js';
 import { getIngressProxyStatus } from '../ingress-proxy/status.js';
 import { initProxyConfig } from '../utils/proxy.js';
@@ -50,6 +61,22 @@ import { mihomoConfigSummary, renderMihomoConfig } from './mihomo-config.js';
 import { geoAssetsPresent, rulesNeedGeo } from './mihomo-geo.js';
 import { appendMihomoCoreLog, attachMihomoCoreLog, clearMihomoCoreLogs, clearMihomoDnsLogs } from './mihomo-logs.js';
 import { reapplyMihomoDnsCaptureLevel, resetMihomoDnsCaptureState } from './mihomo-dns-capture.js';
+import {
+  SUPERVISOR_HEARTBEAT_MS,
+  clearSupervisorHeartbeat,
+  clearSupervisorStop,
+  newSupervisorToken,
+  readSupervisorStatus,
+  requestSupervisorStop,
+  sha256File,
+  supervisorFilesFor,
+  supervisorIsRunning,
+  supervisorStatusIsFresh,
+  touchSupervisorHeartbeat,
+  writeSupervisorSpec,
+  type SupervisorStatus,
+} from './core-supervisor-spec.js';
+import { requestCoreElevation, type ElevationRequest, type ElevationResult, type ElevationOutcome } from './core-elevation.js';
 
 export type MihomoSidecarCode =
   | 'disabled'
@@ -64,7 +91,10 @@ export type MihomoSidecarCode =
   | 'pid-unknown'
   | 'kill-failed'
   | 'reload-failed'
-  | 'tun-failed';
+  | 'tun-failed'
+  | 'elevation-declined'
+  | 'elevation-unavailable'
+  | 'supervisor-unavailable';
 
 export interface MihomoChildLike {
   pid?: number;
@@ -96,6 +126,21 @@ export interface MihomoSidecarDeps {
   ingressRunning?: () => boolean;
   readyTimeoutMs?: number;
   pollIntervalMs?: number;
+  /** Whether THIS gateway can create the TUN device itself. The default is
+   *  the memoized privilege probe (`global-tun.ts`); an unprivileged gateway
+   *  starts the core through the privileged supervisor instead. Tests pin it so
+   *  a spawn assertion never depends on the suite's own integrity level. */
+  gatewayElevated?: () => boolean | Promise<boolean>;
+  /** Asks the OS to start the privileged core supervisor (tests stub the
+   *  consent dialog). The default is `core-elevation.ts`. */
+  elevationImpl?: (request: ElevationRequest, workDir: string) => Promise<ElevationResult>;
+  /** Poll step of the supervisor hand-over and stop waits. */
+  supervisorPollMs?: number;
+  /** Session tick (heartbeat + status check) for a supervised core. Tests
+   *  shrink it; production runs the protocol cadence. */
+  supervisorTickMs?: number;
+  /** How long a stop waits for the supervisor to confirm teardown. */
+  supervisorStopWaitMs?: number;
 }
 
 export interface MihomoStatus {
@@ -104,6 +149,9 @@ export interface MihomoStatus {
   running: boolean;
   managed: boolean;
   adopted: boolean;
+  /** The live core is held by the privileged supervisor (ADR-0065), not by a
+   *  child handle of this process. Implied by `managed`. */
+  supervised: boolean;
   pid: number | null;
   mode: 'manual' | 'mihomo';
   enabled: boolean;
@@ -123,6 +171,13 @@ export interface MihomoOpResult {
   version: string | null;
   error: string | null;
   code: MihomoSidecarCode | null;
+  /** A FAILED start that positively established that no core owned by this
+   *  gateway is left running: it spawned nothing, reaped its own child, or the
+   *  supervisor confirmed the teardown, AND no earlier core of ours is alive.
+   *  The TUN controller takes this as its disarm proof — a dead core owns no
+   *  routes, so the capture marker must not outlive the failure as a
+   *  fail-closed boundary over nothing. Absent whenever a core may still run. */
+  coreStopped?: boolean;
 }
 
 const PROBE_TIMEOUT_MS = 1500;
@@ -143,6 +198,7 @@ export function setMihomoSidecarDepsForTests(deps: MihomoSidecarDeps | null): vo
   testDeps = deps;
   lastError = { error: null, code: null };
   spawnedPid = null;
+  stopSupervisedSession();
   clearMihomoCoreLogs();
   clearMihomoDnsLogs();
   resetMihomoDnsCaptureState();
@@ -254,16 +310,20 @@ function writePid(file: string, pid: number): void {
   fs.writeFileSync(file, String(pid), 'utf8');
 }
 
-function ownerOf(dir: string): 'spawned' | 'adopted' | null {
+/** Who holds the live core: a child of this process, the privileged supervisor
+ *  (ADR-0065), or the operator. */
+export type MihomoCoreOwner = 'spawned' | 'supervised' | 'adopted';
+
+function ownerOf(dir: string): MihomoCoreOwner | null {
   try {
     const raw = fs.readFileSync(path.join(dir, 'owner'), 'utf8').trim();
-    return raw === 'spawned' || raw === 'adopted' ? raw : null;
+    return raw === 'spawned' || raw === 'supervised' || raw === 'adopted' ? raw : null;
   } catch {
     return null;
   }
 }
 
-function writeOwner(dir: string, owner: 'spawned' | 'adopted'): void {
+function writeOwner(dir: string, owner: MihomoCoreOwner): void {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, 'owner'), owner, 'utf8');
 }
@@ -272,6 +332,265 @@ function writeOwner(dir: string, owner: 'spawned' | 'adopted'): void {
 function removeMarkers(dir: string): void {
   for (const name of ['mihomo.pid', 'owner']) {
     try { fs.unlinkSync(path.join(dir, name)); } catch { /* already gone */ }
+  }
+}
+
+/* ── privileged supervisor session (ADR-0065) ──────────────────────────── */
+
+/** How long a stop request waits for the supervisor to confirm teardown. */
+const SUPERVISOR_STOP_WAIT_MS = 10_000;
+/** How long consent may take to produce a status file once granted. */
+const SUPERVISOR_APPEAR_WAIT_MS = 15_000;
+/** Core start through the supervisor: the process is already running when the
+ *  status says so; this bounds the wait for that status alone. */
+const SUPERVISOR_START_WAIT_MS = 20_000;
+const SUPERVISOR_POLL_DEFAULT_MS = 200;
+
+interface SupervisedSession {
+  dir: string;
+  token: string;
+  corePid: number;
+  timer: ReturnType<typeof setInterval>;
+  /** How far the core log file has been fed into the console's log ring. */
+  logOffset: number;
+  logRemainder: string;
+}
+
+/** The session this gateway heartbeats for. Unlike `spawnedPid` it names no
+ *  child of this process: the core belongs to the supervisor, and a stopped
+ *  heartbeat — not a kill — is what retires it. */
+let supervised: SupervisedSession | null = null;
+
+function supervisedCoreStatus(dir: string, token?: string): (SupervisorStatus & { corePid: number }) | null {
+  const status = readSupervisorStatus(dir);
+  return supervisorIsRunning(status, token) ? status : null;
+}
+
+/** True while the privileged supervisor holds a live core under the work dir. */
+export function supervisedCoreIsLive(extra?: MihomoSidecarDeps): boolean {
+  const dir = mihomoWorkDir(extra);
+  return ownerOf(dir) === 'supervised' && supervisedCoreStatus(dir) !== null;
+}
+
+function stopSupervisedSession(): void {
+  if (!supervised) return;
+  clearInterval(supervised.timer);
+  supervised = null;
+}
+
+/** New text of the supervised core's log since the last tick, as whole lines. */
+function readNewCoreLogLines(session: SupervisedSession): { lines: string[]; offset: number; remainder: string } {
+  const file = supervisorFilesFor(session.dir).coreLog;
+  let text = '';
+  let size = 0;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      size = fs.fstatSync(fd).size;
+      if (size < session.logOffset) session.logOffset = 0;
+      if (size > session.logOffset) {
+        const buf = Buffer.alloc(size - session.logOffset);
+        fs.readSync(fd, buf, 0, buf.length, session.logOffset);
+        text = session.logRemainder + buf.toString('utf8');
+      } else {
+        text = session.logRemainder;
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { lines: [], offset: session.logOffset, remainder: session.logRemainder };
+  }
+  const parts = text.split('\n');
+  const remainder = parts.pop() ?? '';
+  return { lines: parts, offset: size, remainder };
+}
+
+/**
+ * Same bookkeeping the spawned child's `exit` handler does, driven by the
+ * status file instead of a process event: capture is no longer ours to vouch
+ * for, markers that name THIS core leave, the DNS capture lease resets. The
+ * status is null when the supervisor itself is gone, and it may name a core
+ * that outlived its teardown (`stop-failed`): either way nothing is holding
+ * the core for us any more. If it is still alive it is an orphan, which the
+ * next start treats as the operator's — never as ours, never claimed stopped.
+ */
+function onSupervisedCoreGone(dir: string, token: string, corePid: number, status: SupervisorStatus | null): void {
+  if (supervised?.token === token) stopSupervisedSession();
+  markTunCaptureActive(false);
+  resetMihomoDnsCaptureState();
+  const state = status?.state ?? 'supervisor gone';
+  appendMihomoCoreLog('gateway', `supervised core is no longer held by its supervisor (${state}${status?.exitCode != null ? `, code ${status.exitCode}` : ''})`);
+  if (readPid(path.join(dir, 'mihomo.pid')) === corePid) removeMarkers(dir);
+}
+
+/** Last lines of the supervised core's file log — mihomo's own diagnosis of a
+ *  failed TUN start, where the spawned path reads them from its pipes. */
+function tailCoreLog(dir: string, maxLines = 40): string[] {
+  try {
+    return fs.readFileSync(supervisorFilesFor(dir).coreLog, 'utf8').split('\n').filter((line) => line.trim()).slice(-maxLines);
+  } catch {
+    return [];
+  }
+}
+
+/** Token of the spec this gateway last wrote under the work dir, if any. */
+function readSupervisorSpecToken(dir: string): string | null {
+  try {
+    const rec = JSON.parse(fs.readFileSync(supervisorFilesFor(dir).spec, 'utf8')) as { token?: unknown };
+    return typeof rec.token === 'string' ? rec.token : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Begin (or resume, after a controlled restart) heartbeating for a supervised
+ * core. The heartbeat IS the gateway's liveness signal to the supervisor, so
+ * it is written at once and then on the session cadence; the same tick feeds
+ * the core's file log into the console's log ring and notices the core's exit.
+ */
+function startSupervisedSession(dir: string, token: string, corePid: number, tickMs: number = SUPERVISOR_HEARTBEAT_MS): void {
+  stopSupervisedSession();
+  const session: SupervisedSession = { dir, token, corePid, timer: null as unknown as ReturnType<typeof setInterval>, logOffset: 0, logRemainder: '' };
+  session.timer = setInterval(() => {
+    const status = readSupervisorStatus(dir);
+    if (!supervisorIsRunning(status, token) || status.corePid !== corePid) {
+      onSupervisedCoreGone(dir, token, corePid, status);
+      return;
+    }
+    touchSupervisorHeartbeat(dir, token);
+    const fed = readNewCoreLogLines(session);
+    session.logOffset = fed.offset;
+    session.logRemainder = fed.remainder;
+    for (const line of fed.lines) appendMihomoCoreLog('stdout', line);
+  }, tickMs);
+  session.timer.unref?.();
+  supervised = session;
+  touchSupervisorHeartbeat(dir, token);
+}
+
+/** Liveness of a recorded core, by owner. A supervised core is alive while its
+ *  supervisor says so — `pidAlive` cannot see an elevated process. */
+function coreAliveFor(dir: string, owner: MihomoCoreOwner | null, pid: number): boolean {
+  if (owner === 'supervised') {
+    const status = supervisedCoreStatus(dir);
+    return status !== null && status.corePid === pid;
+  }
+  return pidAlive(pid);
+}
+
+/**
+ * Stop a core this gateway owns, by owner. A supervised core is asked: the
+ * stop flag names its token and the supervisor confirms by leaving `running`.
+ * A supervisor that no longer runs leaves an elevated orphan this process
+ * cannot touch — reported, never claimed as stopped.
+ */
+async function stopCoreFor(deps: MihomoSidecarDeps, dir: string, owner: MihomoCoreOwner | null, pid: number): Promise<boolean> {
+  if (owner !== 'supervised') return (deps.killTreeImpl ?? defaultKill)(pid);
+  const status = readSupervisorStatus(dir);
+  // A stop is a REQUEST only a live supervisor can confirm, by ending the
+  // session with `stopped`. No status, or one gone stale, means nobody is
+  // there to read the flag: whatever still answers is an elevated orphan this
+  // process cannot touch — `kill-failed`, never claimed as stopped.
+  if (!status || !supervisorStatusIsFresh(status)) return false;
+  if (status.state === 'stopped' || status.state === 'exited') return true;
+  requestSupervisorStop(dir, status.token);
+  stopSupervisedSession();
+  const step = deps.supervisorPollMs ?? SUPERVISOR_POLL_DEFAULT_MS;
+  const deadline = Date.now() + (deps.supervisorStopWaitMs ?? SUPERVISOR_STOP_WAIT_MS);
+  while (Date.now() < deadline) {
+    const now = readSupervisorStatus(dir);
+    // Confirmed only by the supervisor's own terminal verdict under the token
+    // the request named; a status merely going quiet is not a confirmation.
+    if (now?.token === status.token && (now.state === 'stopped' || now.state === 'exited')) return true;
+    if (now?.token === status.token && now.state === 'stop-failed') return false;
+    await new Promise((r) => setTimeout(r, step));
+  }
+  return false;
+}
+
+async function waitFor<T>(probe: () => T | null, timeoutMs: number, stepMs: number): Promise<T | null> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = probe();
+    if (value !== null) return value;
+    if (Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+}
+
+async function gatewayIsElevated(deps: MihomoSidecarDeps): Promise<boolean> {
+  return deps.gatewayElevated ? deps.gatewayElevated() : gatewayHasTunPrivilege();
+}
+
+/**
+ * Ask the OS to start the privileged supervisor, PAUSED: it writes a
+ * `waiting` status and touches nothing until this gateway heartbeats. The
+ * operator's consent therefore changes nothing by itself — a declined dialog
+ * leaves the running core exactly as it was. The token ties the session to
+ * this gateway: heartbeats, stop flags and status reads under any other token
+ * belong to someone else and are ignored.
+ */
+async function launchPausedSupervisor(
+  deps: MihomoSidecarDeps,
+  dir: string,
+  binaryPath: string,
+): Promise<{ outcome: ElevationOutcome; detail: string; token: string | null }> {
+  const files = supervisorFilesFor(dir);
+  const token = newSupervisorToken();
+  let digest: string;
+  try {
+    digest = sha256File(binaryPath);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'unreadable';
+    return { outcome: 'unavailable', detail: `the core binary could not be read (${message})`, token: null };
+  }
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : undefined;
+  // The spec sits in a user-writable dir for as long as the consent dialog is
+  // up, so the role must be able to tell the bytes THIS gateway wrote from a
+  // rewrite: the digest is taken from the string in hand and rides on the
+  // command line, the one input that crosses the consent boundary.
+  const spec = writeSupervisorSpec(dir, {
+    v: 1,
+    token,
+    binary: { path: binaryPath, sha256: digest },
+    args: ['-d', dir, '-f', path.join(dir, 'config.yaml')],
+    cwd: dir,
+    coreLog: files.coreLog,
+    ...(uid !== undefined ? { ownerUid: uid } : {}),
+    ...(gid !== undefined ? { ownerGid: gid } : {}),
+  });
+  clearSupervisorStop(dir);
+  clearSupervisorHeartbeat(dir);
+  const request = await elevationRequestFor(spec.path, spec.sha256, files.coreLog);
+  if (!request) return { outcome: 'unavailable', detail: 'this build cannot relaunch itself', token: null };
+  const result = deps.elevationImpl
+    ? await deps.elevationImpl(request, dir)
+    : await requestCoreElevation(request, {
+        statusAppeared: () => {
+          const status = readSupervisorStatus(dir);
+          return status !== null && status.token === token;
+        },
+      });
+  return { outcome: result.outcome, detail: result.detail, token };
+}
+
+/** This binary as the elevated side must start it. Imported lazily: the
+ *  runtime resolver lives in the CLI graph, which this module never needs otherwise.
+ *  `process.execPath` is absolute in both shapes (the compiled sidecar, or bun
+ *  in a dev tree); a bare `bun` would depend on the elevated PATH. The working
+ *  directory is pinned for the same reason — an elevated launch starts
+ *  elsewhere (System32 on Windows), and nothing may depend on that. */
+async function elevationRequestFor(specPath: string, specSha256: string, logPath: string): Promise<ElevationRequest | null> {
+  try {
+    const { resolveRuntimeBinary } = await import('../cli/daemon.js');
+    const { args } = resolveRuntimeBinary();
+    const cwd = args.length > 0 ? path.dirname(args[args.length - 1]) : path.dirname(process.execPath);
+    return { runtime: { bin: process.execPath, args, cwd }, specPath, specSha256, logPath };
+  } catch {
+    return null;
   }
 }
 
@@ -443,9 +762,19 @@ function defaultKill(pid: number): boolean {
   }
 }
 
-function fail(code: MihomoSidecarCode, error: string): MihomoOpResult {
+function fail(code: MihomoSidecarCode, error: string, extra: Pick<MihomoOpResult, 'coreStopped'> = {}): MihomoOpResult {
   remember(error, code);
-  return { ok: false, action: 'noop', reused: false, pid: null, version: null, error, code };
+  // Only a positive statement rides along; an absent field means "unknown".
+  return {
+    ok: false,
+    action: 'noop',
+    reused: false,
+    pid: null,
+    version: null,
+    error,
+    code,
+    ...(extra.coreStopped === true ? { coreStopped: true } : {}),
+  };
 }
 
 async function cleanupRetiredClashProxy(deps: MihomoSidecarDeps): Promise<void> {
@@ -499,7 +828,22 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     return fail('disabled', 'the proxy core is marked stopped (proxy.mihomo.autoStart is false)');
   }
   const { mixed, controller } = portsOf(proxy);
-  if (mixed === controller) return fail('port-collision', 'proxy core mixedPort and controllerPort must differ');
+  const dir = mihomoWorkDir(deps);
+  const pidFile = path.join(dir, 'mihomo.pid');
+  /** No core owned by this gateway is alive right now: the markers name none,
+   *  or name one whose process is gone. Evaluated at the failure, so it sees
+   *  the reap that failure performed. */
+  const noOwnedCoreAlive = (): boolean => {
+    const recorded = readPid(pidFile);
+    return recorded == null || !coreAliveFor(dir, ownerOf(dir), recorded);
+  };
+  /** A failed start. `ownStopped` says whether THIS attempt left nothing
+   *  running (it spawned nothing, or reaped / stopped what it did); the TUN
+   *  controller may take the result as its disarm proof only when no earlier
+   *  core of ours is alive either. */
+  const startFail = (code: MihomoSidecarCode, error: string, ownStopped = true): MihomoOpResult =>
+    fail(code, error, { coreStopped: ownStopped && noOwnedCoreAlive() });
+  if (mixed === controller) return startFail('port-collision', 'proxy core mixedPort and controllerPort must differ');
   if (tunState) {
     // Do NOT disarm the bypass here. During a reload the old core may still
     // own the OS routes; a raw fallback in that window is precisely the loop
@@ -519,7 +863,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       livePorts.socksPort,
     ];
     if (new Set(ports).size !== ports.length) {
-      return fail('tun-failed', 'proxy core TUN capture ports must differ from the mixed and controller ports');
+      return startFail('tun-failed', 'proxy core TUN capture ports must differ from the mixed and controller ports');
     }
   }
   const secret = ensureSecret(proxy, deps);
@@ -527,27 +871,26 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   // runtime snapshot now, before the first egress dial or ingress tunnel lands.
   initProxyConfig(proxy);
   await cleanupRetiredClashProxy(deps);
-  const dir = mihomoWorkDir(deps);
   let written: { yamlPath: string; summary: string; changed: boolean };
   try {
     written = writeGeneratedConfig(dir, proxy, secret, tunState);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'config write failed';
-    if (tunState) return fail('tun-failed', `could not write the proxy core config for TUN capture (${message})`);
-    return fail('spawn-failed', `could not write the proxy core config (${message})`);
+    if (tunState) return startFail('tun-failed', `could not write the proxy core config for TUN capture (${message})`);
+    return startFail('spawn-failed', `could not write the proxy core config (${message})`);
   }
   const fetchImpl = deps.fetchImpl ?? loopbackFetch;
-  const pidFile = path.join(dir, 'mihomo.pid');
   // GEOIP / GEOSITE rows make the core download its geo databases while parsing
   // the config, and a failed download is fatal ("can't download MMDB"). The
   // files are an explicit console action, so a missing pair stops the start /
   // reload here with a code the console can explain, instead of a dead core.
   if (rulesNeedGeo(proxy.mihomo?.rules) && !geoAssetsPresent(dir)) {
-    return fail('geo-missing', 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first');
+    return startFail('geo-missing', 'GEOIP/GEOSITE rules need the geo databases — download them in the proxy core panel first');
   }
   const health = await probe(fetchImpl, controller, secret);
   if (health.ok) {
-    if (tunState && ownerOf(dir) !== 'spawned') {
+    const liveSupervised = supervisedCoreStatus(dir);
+    if (tunState && ownerOf(dir) !== 'spawned' && !liveSupervised) {
       // TUN routes the whole machine into the ingress proxy, so the core that
       // owns it must die with the gateway. Reloading TUN into an operator's
       // core would leave the machine captured after this process exits.
@@ -590,7 +933,14 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     if (reloaded) await reapplyMihomoDnsCaptureLevel(client);
     const recorded = readPid(pidFile);
     const owner = ownerOf(dir);
-    if (!owner) writeOwner(dir, 'adopted');
+    if (liveSupervised && (owner === 'supervised' || !owner)) {
+      // A controlled restart lands here: the supervisor and its core outlived
+      // the previous gateway inside the heartbeat window. Adopt the session —
+      // resume the heartbeat, never a second consent dialog.
+      if (recorded !== liveSupervised.corePid) writePid(pidFile, liveSupervised.corePid);
+      if (owner !== 'supervised') writeOwner(dir, 'supervised');
+      startSupervisedSession(dir, liveSupervised.token, liveSupervised.corePid, deps.supervisorTickMs);
+    } else if (!owner) writeOwner(dir, 'adopted');
     else if (owner === 'spawned') {
       // An orphan this gateway shape spawned (a previous gateway was hard-killed)
       // is taken over: from here it is ours to kill on exit. Markers naming a
@@ -598,6 +948,10 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       // operator's core and the marker must say so.
       if (recorded != null && pidAlive(recorded)) spawnedPid = recorded;
       else writeOwner(dir, 'adopted');
+    } else if (owner === 'supervised') {
+      // The supervisor is gone; whatever still answers the controller is an
+      // elevated orphan this process cannot stop. It is the operator's now.
+      writeOwner(dir, 'adopted');
     }
     await applySelection(proxy, controller, secret, fetchImpl);
     if (tunState) markTunCaptureActive(true);
@@ -607,7 +961,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       ok: true,
       action: reloaded ? 'reload' : 'adopt',
       reused: true,
-      pid: recorded && pidAlive(recorded) ? recorded : null,
+      pid: recorded != null && coreAliveFor(dir, ownerOf(dir), recorded) ? recorded : null,
       version: health.version,
       error: null,
       code: null,
@@ -624,15 +978,23 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     const pidOfPort = deps.pidByPortImpl ?? pidByPort;
     const holdsPort = (await pidOfPort(mixed)) === recorded || (await pidOfPort(controller)) === recorded;
     if (!holdsPort) {
-      (deps.killTreeImpl ?? defaultKill)(recorded);
-      if (spawnedPid === recorded) spawnedPid = null;
-      removeMarkers(dir);
-      appendMihomoCoreLog('gateway', `reaped unresponsive core (pid ${recorded})`);
+      // Markers leave only with a core that is really gone: a failed kill
+      // leaves a live process the next start must still find.
+      if ((deps.killTreeImpl ?? defaultKill)(recorded)) {
+        if (spawnedPid === recorded) spawnedPid = null;
+        removeMarkers(dir);
+        appendMihomoCoreLog('gateway', `reaped unresponsive core (pid ${recorded})`);
+      }
     }
   }
 
   const resolved = (deps.binaryResolver ?? resolveMihomoBinary)(proxy.mihomo?.binaryPath);
-  if (!resolved.path) return fail('binary-missing', 'Proxy core binary not found — install it or set proxy.mihomo.binaryPath');
+  if (!resolved.path) return startFail('binary-missing', 'Proxy core binary not found — install it or set proxy.mihomo.binaryPath');
+  if (tunState && !(await gatewayIsElevated(deps))) {
+    // TUN needs a privilege this process does not have: the core is started by
+    // the privileged supervisor instead of as our child (ADR-0065).
+    return startSupervisedUnlocked(deps, dir, resolved.path, written, startFail);
+  }
   const spawnImpl = deps.spawnImpl ?? defaultSpawn;
   const spawnState = { error: null as Error | null, exitCode: null as number | null };
   let child: MihomoChildLike;
@@ -649,7 +1011,7 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'spawn failed';
-    return fail('spawn-failed', `failed to spawn the proxy core (${message})`);
+    return startFail('spawn-failed', `failed to spawn the proxy core (${message})`);
   }
   const captured: string[] = [];
   attachMihomoCoreLog(child, (line) => {
@@ -658,25 +1020,29 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   });
   resetMihomoDnsCaptureState();
   const childPid = child.pid ?? null;
-  const reap = (): void => {
-    // A kill that failed leaves a LIVE process behind; its markers must stay so
-    // the next start's self-heal — or the exit teardown — can find it again.
-    const killed = childPid == null || (deps.killTreeImpl ?? defaultKill)(childPid);
-    if (!killed) return;
-    if (childPid != null && childPid === spawnedPid) spawnedPid = null;
+  /** Kill this attempt's child. Resolves true once nothing it spawned is left
+   *  running — nothing was, the exit / error event landed, or the kill
+   *  succeeded; false when a live process remains and its markers must stay. */
+  const reap = (): boolean => {
+    if (childPid == null) return true;
+    const killed = (deps.killTreeImpl ?? defaultKill)(childPid);
+    const gone = spawnState.exitCode !== null || spawnState.error !== null || killed;
+    if (!gone) return false;
+    if (childPid === spawnedPid) spawnedPid = null;
     // Only markers that name THIS child leave with it — a pre-existing core's
     // markers are not ours to delete.
-    if (childPid != null && readPid(pidFile) === childPid) removeMarkers(dir);
+    if (readPid(pidFile) === childPid) removeMarkers(dir);
+    return true;
   };
   /** mihomo's bind refusal is the useful diagnosis whenever the core dies. */
-  const bindFailure = (): MihomoOpResult | null => {
+  const bindFailure = (): { code: MihomoSidecarCode; error: string } | null => {
     const bind = captured.find((line) => BIND_FAILURE_RE.test(line));
     if (!bind) return null;
     const port = /:(\d{2,5})\b/.exec(bind)?.[1] ?? null;
-    return fail(
-      'port-in-use',
-      `the proxy core could not bind ${port ? `127.0.0.1:${port}` : 'its ports'} — another program is holding it`,
-    );
+    return {
+      code: 'port-in-use',
+      error: `the proxy core could not bind ${port ? `127.0.0.1:${port}` : 'its ports'} — another program is holding it`,
+    };
   };
   child.on?.('error', (err: Error) => {
     spawnState.error = err;
@@ -709,13 +1075,22 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
   for (;;) {
     if (spawnState.error) {
       const code = (spawnState.error as NodeJS.ErrnoException).code;
-      reap();
-      return bindFailure()
-        ?? fail('spawn-exited', `the proxy core exited immediately (${spawnState.error.message}${code ? ` [${code}]` : ''})`);
+      const gone = reap();
+      const bind = bindFailure();
+      return startFail(
+        bind?.code ?? 'spawn-exited',
+        bind?.error ?? `the proxy core exited immediately (${spawnState.error.message}${code ? ` [${code}]` : ''})`,
+        gone,
+      );
     }
     if (spawnState.exitCode !== null) {
-      reap();
-      return bindFailure() ?? fail('spawn-exited', `the proxy core exited immediately (code ${spawnState.exitCode})`);
+      const gone = reap();
+      const bind = bindFailure();
+      return startFail(
+        bind?.code ?? 'spawn-exited',
+        bind?.error ?? `the proxy core exited immediately (code ${spawnState.exitCode})`,
+        gone,
+      );
     }
     const again = await probe(fetchImpl, controller, secret);
     if (again.ok) {
@@ -730,23 +1105,24 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       // fails the start as port-in-use.
       const holder = await (deps.pidByPortImpl ?? pidByPort)(controller);
       if (holder != null && holder !== childPid) {
-        reap();
-        return (
-          bindFailure() ??
-          fail(
-            'port-in-use',
-            `the controller port 127.0.0.1:${controller} is answered by another process (pid ${holder}) — the spawned core (pid ${childPid ?? 'unknown'}) never took its port`,
-          )
+        const gone = reap();
+        const bind = bindFailure();
+        return startFail(
+          bind?.code ?? 'port-in-use',
+          bind?.error
+            ?? `the controller port 127.0.0.1:${controller} is answered by another process (pid ${holder}) — the spawned core (pid ${childPid ?? 'unknown'}) never took its port`,
+          gone,
         );
       }
       if (tunState) {
         const enabled = await waitForTunEnabled(clientFor(controller, secret, fetchImpl), TUN_ACTIVATE_WAIT_MS);
         if (!enabled) {
           const detail = capturedTunFailure(captured, secret);
-          reap();
-          return fail(
+          const gone = reap();
+          return startFail(
             'tun-failed',
             detail ?? 'the proxy core did not enable TUN capture (run with administrator/root privileges and check the TUN device)',
+            gone,
           );
         }
       }
@@ -759,9 +1135,9 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
     if (Date.now() >= deadline) {
       // The core's own words decide the code: a listener that could not take
       // its port is a configuration/ownership conflict, not a slow start.
-      reap();
+      const gone = reap();
       const bind = bindFailure();
-      if (bind) return bind;
+      if (bind) return startFail(bind.code, bind.error, gone);
       // A child that never exited AND holds its controller port is a healthy
       // listener the probe could not see — the gateway's own dial is broken,
       // not the core. Bun honours HTTP_PROXY/HTTPS_PROXY for loopback targets
@@ -769,12 +1145,148 @@ async function startUnlocked(deps: MihomoSidecarDeps): Promise<MihomoOpResult> {
       // behind its clients starves that probe, so the failure names the
       // interceptor instead of reporting a bare timeout.
       if (childPid != null && (await portProbe(controller))) {
-        return fail(
+        return startFail(
           'probe-blocked',
           `the proxy core (pid ${childPid}) is listening on 127.0.0.1:${controller} but this gateway's readiness probe could not reach it — loopback HTTP is being intercepted (machine HTTP_PROXY/HTTPS_PROXY without a NO_PROXY loopback exemption, or a saturated ingress proxy)`,
+          gone,
         );
       }
-      return fail('not-ready', `the proxy core did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`);
+      return startFail('not-ready', `the proxy core did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`, gone);
+    }
+    await new Promise((r) => setTimeout(r, pollIntervalMs));
+  }
+}
+
+/**
+ * Start the TUN-capable core through the privileged supervisor (ADR-0065),
+ * for a gateway that holds no privilege of its own. The consent dialog has
+ * either just been answered (`restartMihomoSidecar` asks BEFORE stopping the
+ * unprivileged core, so a declined dialog costs nothing) or is asked here.
+ * The heartbeat is the hand-over; from then on readiness, port identity and
+ * TUN confirmation are the same proofs the spawned path demands, with the
+ * supervisor's reported pid standing in for a child handle.
+ */
+async function startSupervisedUnlocked(
+  deps: MihomoSidecarDeps,
+  dir: string,
+  binaryPath: string,
+  written: { yamlPath: string; summary: string },
+  startFail: (code: MihomoSidecarCode, error: string, ownStopped?: boolean) => MihomoOpResult,
+): Promise<MihomoOpResult> {
+  const proxy = proxyOf(deps);
+  const { controller, secret } = portsOf(proxy);
+  const fetchImpl = deps.fetchImpl ?? loopbackFetch;
+  const step = deps.supervisorPollMs ?? SUPERVISOR_POLL_DEFAULT_MS;
+  const pidFile = path.join(dir, 'mihomo.pid');
+  /** A supervisor verdict that names its core as gone — its own exit, or a
+   *  teardown the supervisor confirmed. The only states that mean "stopped". */
+  const terminal = (status: SupervisorStatus | null): boolean => status?.state === 'exited' || status?.state === 'stopped';
+  const launchFailed = (outcome: ElevationOutcome, detail: string): MihomoOpResult => startFail(
+    outcome === 'declined' ? 'elevation-declined' : 'elevation-unavailable',
+    outcome === 'declined'
+      ? 'administrator authorization was declined; the proxy core was left as it was'
+      : `administrator authorization could not be requested (${detail || 'no interactive session'})`,
+  );
+  const statusWithToken = (token: string): SupervisorStatus | null => {
+    const status = readSupervisorStatus(dir);
+    return status && status.token === token ? status : null;
+  };
+
+  // 1. Reuse a supervisor this gateway's consent already paused under the work
+  //    dir; anything else (a foreign token, a stale file) is asked for afresh.
+  const pausedToken = readSupervisorSpecToken(dir);
+  let status = pausedToken ? statusWithToken(pausedToken) : null;
+  let token: string;
+  if (status && supervisorStatusIsFresh(status) && (status.state === 'waiting' || status.state === 'running')) {
+    token = status.token;
+  } else {
+    const launched = await launchPausedSupervisor(deps, dir, binaryPath);
+    if (launched.outcome !== 'granted' || launched.token === null) return launchFailed(launched.outcome, launched.detail);
+    token = launched.token;
+    status = await waitFor(() => statusWithToken(token), SUPERVISOR_APPEAR_WAIT_MS, step);
+    if (!status) return startFail('supervisor-unavailable', 'the privileged proxy-core supervisor did not start');
+    // The role refuses, before anything runs, a core binary that no longer
+    // matches the resolved digest, and a spec that is not the one this gateway
+    // wrote (its digest rides on the command line, across the consent).
+    if (status.state === 'binary-mismatch' || status.state === 'spec-mismatch') {
+      return startFail('supervisor-unavailable', status.detail ?? 'the privileged proxy-core supervisor refused what it was asked to run');
+    }
+  }
+
+  // 2. Hand-over: the heartbeat tells the paused supervisor to start the core.
+  touchSupervisorHeartbeat(dir, token);
+  const running = await waitFor(() => supervisedCoreStatus(dir, token), SUPERVISOR_START_WAIT_MS, step);
+  if (!running) {
+    const last = statusWithToken(token);
+    requestSupervisorStop(dir, token);
+    // Only the supervisor's own terminal verdict proves nothing is left
+    // running; a wedged or vanished one may still hold a core.
+    return startFail(
+      'supervisor-unavailable',
+      `the privileged proxy-core supervisor did not start the core (${last?.detail ?? last?.state ?? 'no status'})`,
+      terminal(last),
+    );
+  }
+  const corePid = running.corePid;
+  resetMihomoDnsCaptureState();
+  startSupervisedSession(dir, token, corePid, deps.supervisorTickMs);
+
+  // 3. Readiness, identity and TUN confirmation.
+  const readyTimeoutMs = deps.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
+  const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const portProbe = deps.portProbeImpl ?? loopbackPortListening;
+  const deadline = Date.now() + readyTimeoutMs;
+  for (;;) {
+    const current = statusWithToken(token);
+    if (!current || !supervisorStatusIsFresh(current) || terminal(current)) {
+      onSupervisedCoreGone(dir, token, corePid, current ?? null);
+      // A stale or missing status means the supervisor is gone and its core is
+      // an orphan this process cannot see — never a confirmation.
+      return startFail(
+        'spawn-exited',
+        `the proxy core exited before it was ready (${current?.detail ?? current?.state ?? 'the supervisor is gone'})`,
+        terminal(current),
+      );
+    }
+    const again = await probe(fetchImpl, controller, secret);
+    if (again.ok) {
+      // "Ready" is not "OURS" (same rule as the spawn path): a foreign holder
+      // of the controller port means the supervised core never bound.
+      const holder = await (deps.pidByPortImpl ?? pidByPort)(controller);
+      if (holder != null && holder !== corePid) {
+        const stopped = await stopCoreFor(deps, dir, 'supervised', corePid);
+        return startFail(
+          'port-in-use',
+          `the controller port 127.0.0.1:${controller} is answered by another process (pid ${holder}) — the supervised core (pid ${corePid}) never took its port`,
+          stopped,
+        );
+      }
+      const enabled = await waitForTunEnabled(clientFor(controller, secret, fetchImpl), TUN_ACTIVATE_WAIT_MS);
+      if (!enabled) {
+        const detail = capturedTunFailure(tailCoreLog(dir), secret);
+        const stopped = await stopCoreFor(deps, dir, 'supervised', corePid);
+        if (stopped) removeMarkers(dir);
+        return startFail('tun-failed', detail ?? 'the proxy core did not enable TUN capture (check the TUN device)', stopped);
+      }
+      await applySelection(proxy, controller, secret, fetchImpl);
+      markTunCaptureActive(true);
+      writePid(pidFile, corePid);
+      writeOwner(dir, 'supervised');
+      remember(null, null);
+      console.log(`[Mihomo] started supervised ${written.summary} pid=${corePid}`);
+      return { ok: true, action: 'start', reused: false, pid: corePid, version: again.version, error: null, code: null };
+    }
+    if (Date.now() >= deadline) {
+      const stopped = await stopCoreFor(deps, dir, 'supervised', corePid);
+      if (stopped) removeMarkers(dir);
+      if (await portProbe(controller)) {
+        return startFail(
+          'probe-blocked',
+          `the supervised proxy core (pid ${corePid}) is listening on 127.0.0.1:${controller} but this gateway's readiness probe could not reach it — loopback HTTP is being intercepted`,
+          stopped,
+        );
+      }
+      return startFail('not-ready', `the proxy core did not become ready within ${Math.round(readyTimeoutMs / 1000)}s`, stopped);
     }
     await new Promise((r) => setTimeout(r, pollIntervalMs));
   }
@@ -787,11 +1299,15 @@ async function stopUnlocked(deps: MihomoSidecarDeps, onlySpawned: boolean): Prom
   const pidFile = path.join(dir, 'mihomo.pid');
   const recorded = readPid(pidFile);
   const owner = ownerOf(dir);
-  if (onlySpawned && owner !== 'spawned') {
+  if (onlySpawned && owner !== 'spawned' && owner !== 'supervised') {
     return { ok: true, action: 'noop', reused: false, pid: null, version: null, error: null, code: null };
   }
-  const kill = deps.killTreeImpl ?? defaultKill;
-  let pid = recorded && pidAlive(recorded) ? recorded : null;
+  let pid = recorded != null && coreAliveFor(dir, owner, recorded) ? recorded : null;
+  if (owner === 'supervised' && pid == null) {
+    // The status file leads the markers during a start; it is the truth here.
+    const status = supervisedCoreStatus(dir);
+    if (status) pid = status.corePid;
+  }
   if (pid == null && !onlySpawned) {
     const fetchImpl = deps.fetchImpl ?? loopbackFetch;
     const secret = (proxy.mihomo?.controllerSecret || '').trim();
@@ -809,7 +1325,7 @@ async function stopUnlocked(deps: MihomoSidecarDeps, onlySpawned: boolean): Prom
     remember(null, null);
     return { ok: true, action: 'noop', reused: false, pid: null, version: null, error: null, code: null };
   }
-  if (!kill(pid)) return fail('kill-failed', `failed to terminate the proxy core process ${pid}`);
+  if (!await stopCoreFor(deps, dir, owner, pid)) return fail('kill-failed', `failed to terminate the proxy core process ${pid}`);
   removeMarkers(dir);
   spawnedPid = null;
   markTunCaptureActive(false);
@@ -827,6 +1343,11 @@ async function stopUnlocked(deps: MihomoSidecarDeps, onlySpawned: boolean): Prom
  * there. An adopted (operator-owned) core never has an entry here and is left
  * running; a hard-killed gateway cannot run any handler, and the next boot
  * adopts the survivor (taking ownership) or reaps it if it holds no port.
+ *
+ * A supervised core (ADR-0065) is deliberately NOT stopped here either: the
+ * gateway's heartbeat simply stops, and the supervisor tears the core down
+ * once it goes stale — unless a controlled restart re-adopts the session
+ * inside that window, which is the point of not killing it.
  */
 export function stopSpawnedMihomoSync(kill: (pid: number) => boolean = defaultKill): void {
   resetMihomoDnsCaptureState();
@@ -852,14 +1373,16 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
   const resolved = (deps.binaryResolver ?? resolveMihomoBinary)(proxy.mihomo?.binaryPath);
   const dir = mihomoWorkDir(deps);
   const recorded = readPid(path.join(dir, 'mihomo.pid'));
-  const alive = recorded != null && pidAlive(recorded);
   const owner = ownerOf(dir);
+  const alive = recorded != null && coreAliveFor(dir, owner, recorded);
+  const supervisedLive = owner === 'supervised' && alive;
   return probe(deps.fetchImpl ?? loopbackFetch, controller, secret).then((health) => ({
     installed: resolved.path != null,
     binaryPath: resolved.path,
     running: health.ok,
-    managed: owner === 'spawned' && alive,
+    managed: (owner === 'spawned' || supervisedLive) && alive,
     adopted: owner === 'adopted' && (health.ok || alive),
+    supervised: supervisedLive,
     pid: alive ? recorded : null,
     mode: proxy.mode === 'mihomo' ? 'mihomo' : 'manual',
     /** The outbound master switch — what `proxy.enabled` means, unchanged. */
@@ -877,10 +1400,12 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
 }
 
 /**
- * Positive proof that a previously OCR-spawned core is gone. A failed HTTP
+ * Positive proof that a previously OCR-owned core is gone. A failed HTTP
  * probe alone is NOT such proof: a live core with a wrong secret, a stalled
  * controller or a firewall error answers exactly the same way. Only a stale
- * spawned-owner PID plus no live controller satisfies the fail-closed contract.
+ * owned PID plus no live controller satisfies the fail-closed contract — for
+ * a supervised core the supervisor's own status is that proof, since this
+ * process cannot see the elevated pid at all.
  */
 export async function confirmSpawnedMihomoCoreStopped(extra?: MihomoSidecarDeps): Promise<boolean> {
   const deps = merged(extra);
@@ -891,8 +1416,11 @@ export async function confirmSpawnedMihomoCoreStopped(extra?: MihomoSidecarDeps)
   const owner = ownerOf(dir);
   const status = await getMihomoStatus(deps);
   if (status.running || status.managed || status.adopted || status.pid !== null) return false;
-  // The classic proof: the gateway recorded a spawned pid and that pid is dead.
-  if (owner === 'spawned' && recorded != null && !pidAlive(recorded)) return true;
+  if (owner === 'spawned' || owner === 'supervised') {
+    // A supervised core is dead when its supervisor no longer reports it —
+    // `pidAlive` cannot see an elevated process in the first place.
+    return recorded != null && !coreAliveFor(dir, owner, recorded);
+  }
   // A core that exited on its own removes its pid/owner markers in the exit
   // handler (`removeMarkers`), so the proof above disappears exactly when a
   // crash most needs recovery. With the controller secret configured (so the
@@ -922,6 +1450,30 @@ export function stopMihomoSidecar(extra?: MihomoSidecarDeps): Promise<MihomoOpRe
 export function restartMihomoSidecar(extra?: MihomoSidecarDeps): Promise<MihomoOpResult> {
   const deps = merged(extra);
   return enqueue(async () => {
+    const dir = mihomoWorkDir(deps);
+    // A live supervised core takes the new config by controller reload (the
+    // healthy branch of startUnlocked): stopping it would cost a consent
+    // dialog for nothing.
+    if (ownerOf(dir) === 'supervised' && supervisedCoreStatus(dir) !== null) {
+      return startUnlocked(deps);
+    }
+    if (includeTunFor(deps) && !(await gatewayIsElevated(deps))) {
+      // TUN needs a privileged core and this gateway has none. Consent comes
+      // BEFORE the stop, so a declined dialog leaves the running unprivileged
+      // core exactly as it was; the paused supervisor it starts is handed over
+      // by startUnlocked.
+      const resolved = (deps.binaryResolver ?? resolveMihomoBinary)(proxyOf(deps).mihomo?.binaryPath);
+      if (!resolved.path) return fail('binary-missing', 'Proxy core binary not found — install it or set proxy.mihomo.binaryPath');
+      const launched = await launchPausedSupervisor(deps, dir, resolved.path);
+      if (launched.outcome !== 'granted' || launched.token === null) {
+        return fail(
+          launched.outcome === 'declined' ? 'elevation-declined' : 'elevation-unavailable',
+          launched.outcome === 'declined'
+            ? 'administrator authorization was declined; the proxy core was left as it was'
+            : `administrator authorization could not be requested (${launched.detail || 'no interactive session'})`,
+        );
+      }
+    }
     const stopped = await stopUnlocked(deps, false);
     if (!stopped.ok) return stopped;
     return startUnlocked(deps);
@@ -944,13 +1496,15 @@ export async function reconcileMihomoSidecar(proxy?: ProxyConfig, extra?: Mihomo
   return startMihomoSidecar(deps);
 }
 
-/** True when a live core this gateway spawned is recorded under the work dir. */
+/** True while a live core this gateway OWNS is recorded under the work dir —
+ *  a child it spawned, or one the privileged supervisor holds for it. */
 export function mihomoCoreIsSpawnedOwned(extra?: MihomoSidecarDeps): boolean {
   const deps = merged(extra);
   const dir = mihomoWorkDir(deps);
-  if (ownerOf(dir) !== 'spawned') return false;
+  const owner = ownerOf(dir);
+  if (owner !== 'spawned' && owner !== 'supervised') return false;
   const recorded = readPid(path.join(dir, 'mihomo.pid'));
-  return recorded != null && pidAlive(recorded);
+  return recorded != null && coreAliveFor(dir, owner, recorded);
 }
 
 /**

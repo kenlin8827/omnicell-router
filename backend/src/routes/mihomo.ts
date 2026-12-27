@@ -245,7 +245,8 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     return { status: 'ok', ...status, routingMode: configured, liveRoutingMode: live };
   });
 
-  // The core's own output, captured from the process this gateway spawned.
+  // The core's own output, captured from the process this gateway spawned, or
+  // tailed from the supervisor's log file for a supervised core (ADR-0065).
   // Memory-only and deliberately independent of the controller: a core that
   // just died still has its last lines here. An adopted core was not spawned
   // by this process, so it contributes nothing.
