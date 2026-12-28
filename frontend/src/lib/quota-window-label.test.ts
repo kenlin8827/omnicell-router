@@ -7,8 +7,12 @@ const TABLE: Record<string, string> = {
   'quotaPage.unitCny': '人民币',
   'quotaPage.wn.balance': '余额（{n}）',
   'quotaPage.wn.limit': '限额（{n}）',
-  'quotaPage.wn.sessionHours': '会话（{n} 小时）',
-  'quotaPage.wn.modelSession': '{n}（会话 5h）',
+  'duration.hours': '{n} 小时',
+  'duration.days': '{n} 天',
+  'quotaPage.wn.sessionHours': '会话（{period}）',
+  'quotaPage.wn.session5h': '会话（{period}）',
+  'quotaPage.wn.weekly7d': '每周（{period}）',
+  'quotaPage.wn.modelSession': '{n}（会话 {period}）',
   'quotaPage.wn.planBase': '套餐基础积分',
   'quotaPage.wn.benefitCredits': '平台奖励积分',
 };
@@ -35,7 +39,12 @@ describe('quotaWindowLabel', () => {
   it('never translates numeric or model-name nameArgs', () => {
     expect(quotaWindowLabel({ name: 'limit 5', nameCode: 'limit', nameArg: '5' }, t)).toBe('限额（5）');
     expect(quotaWindowLabel({ name: 'session 24', nameCode: 'sessionHours', nameArg: '24' }, t)).toBe('会话（24 小时）');
-    expect(quotaWindowLabel({ name: 'glm-4', nameCode: 'modelSession', nameArg: 'glm-4' }, t)).toBe('glm-4（会话 5h）');
+    expect(quotaWindowLabel({ name: 'glm-4', nameCode: 'modelSession', nameArg: 'glm-4' }, t)).toBe('glm-4（会话 5 小时）');
+  });
+
+  it('maps a fixed period through the duration unit table', () => {
+    expect(quotaWindowLabel({ name: 'Session (5h)', nameCode: 'session5h' }, t)).toBe('会话（5 小时）');
+    expect(quotaWindowLabel({ name: 'Weekly (7d)', nameCode: 'weekly7d' }, t)).toBe('每周（7 天）');
   });
 
   it('drops {n} when the code takes no argument', () => {

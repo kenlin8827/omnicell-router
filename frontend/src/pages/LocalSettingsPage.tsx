@@ -60,6 +60,7 @@ import { engineText } from '../lib/engine-text';
 import { useToast } from '../components/ToastProvider';
 import { FilePickerModal } from '../components/FilePickerModal';
 import { Switch } from '../components/Switch';
+import { SecretInput } from '../components/SecretInput';
 import { formatTimestamp } from '../lib/format';
 import { HF_MIRROR_PRESETS as MIRROR_PRESETS } from '../lib/hf-mirrors';
 import { ICON_SIZE } from '../lib/icon-size';
@@ -636,14 +637,12 @@ export const LocalSettingsPage: React.FC = () => {
                   badge={settings ? <SourceBadge source={settings.hfTokenSource} /> : undefined}
                 >
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <input
-                      className="input"
-                      type="password"
-                      style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
+                    <SecretInput
                       value={token}
-                      onChange={(e) => setToken(e.target.value)}
+                      onChange={setToken}
                       placeholder={settings?.hfTokenSet ? `${t('localModels.tokenSetPrefix')} ${settings.hfTokenHint}` : 'hf_...'}
-                      autoComplete="new-password"
+                      style={{ flex: 1 }}
+                      inputStyle={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
                     />
                     {settings?.hfTokenSet && (
                       <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => void clearToken()} title={t('localModels.tokenClear')}>

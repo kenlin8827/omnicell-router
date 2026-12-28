@@ -11,7 +11,7 @@ import { SessionRow } from './SessionRow';
  * with `SessionCardList`, so the page wires both views with one object.
  */
 export const SessionsTable: React.FC<SessionListProps> = (props) => {
-  const { rows, collapsedBranches, onToggleBranch, captureOn, empty } = props;
+  const { rows, collapsedBranches, onToggleBranch, captureOn, empty, highlightSessionId } = props;
   const { t } = useI18n();
   const actions = pickRowActions(props);
 
@@ -58,6 +58,7 @@ export const SessionsTable: React.FC<SessionListProps> = (props) => {
           onToggleBranch={onToggleBranch}
           captureOn={captureOn}
           actions={actions}
+          highlight={highlightSessionId === row.session.id}
         />
       ))}
     </ScrollTable>

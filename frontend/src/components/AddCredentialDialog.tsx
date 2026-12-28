@@ -6,6 +6,7 @@ import { FONT_MONO } from '../lib/fonts';
 import { opencodeApi, type PluginAuthType } from '../lib/api';
 import { WebLoginDialog } from './WebLoginDialog';
 import { ICON_SIZE } from '../lib/icon-size';
+import { SecretInput } from './SecretInput';
 
 type SavedResponse = Awaited<ReturnType<typeof opencodeApi.connectProvider>>;
 
@@ -296,12 +297,12 @@ export const AddCredentialDialog: React.FC<{
             <span>{keyHint}</span>
           </p>
         )}
-        <input
-          className="input"
-          style={{ fontSize: 'var(--text-md)' }}
+        <SecretInput
+          style={{ width: '100%' }}
+          inputStyle={{ fontSize: 'var(--text-md)' }}
           placeholder={t(multiCredential ? 'op.addKeyPrompt' : 'op.updateKeyPrompt')}
           value={key}
-          onChange={(e) => { setKey(e.target.value); setError(''); }}
+          onChange={(value) => { setKey(value); setError(''); }}
           autoFocus
           onKeyDown={(e) => e.key === 'Enter' && save()}
         />

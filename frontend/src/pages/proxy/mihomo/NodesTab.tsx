@@ -6,6 +6,7 @@ import { ScrollTable } from '../../../components/ScrollTable';
 import { SearchInput } from '../../../components/SearchInput';
 import { SegGroup } from '../../../components/SegGroup';
 import { Switch } from '../../../components/Switch';
+import { SecretInput } from '../../../components/SecretInput';
 import { delayColor } from '../../../lib/delay';
 import type { MihomoManualNodeType } from '../../../lib/api';
 import { SPIN, fieldLabel, nodeSourceKey } from './shared';
@@ -307,7 +308,7 @@ export const NodesTab: React.FC = () => {
                         </div>
                         <div>
                           <label style={fieldLabel}>{t('proxy.nodePassword')}</label>
-                          <input className="input" type="password" autoComplete="off" value={nodeDialog.password} onChange={e => patchNodeDraft({ password: e.target.value })} />
+                          <SecretInput value={nodeDialog.password} onChange={value => patchNodeDraft({ password: value })} />
                         </div>
                         <div>
                           <label style={fieldLabel}>{t('proxy.nodePlugin')}</label>
@@ -491,7 +492,7 @@ export const NodesTab: React.FC = () => {
                       <>
                         <div>
                           <label style={fieldLabel}>{t('proxy.nodePassword')}</label>
-                          <input className="input" type="password" autoComplete="off" value={nodeDialog.password} onChange={e => patchNodeDraft({ password: e.target.value })} />
+                          <SecretInput value={nodeDialog.password} onChange={value => patchNodeDraft({ password: value })} />
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                           <div>
@@ -565,7 +566,7 @@ export const NodesTab: React.FC = () => {
                       <>
                         <div>
                           <label style={fieldLabel}>{t('proxy.nodePassword')}</label>
-                          <input className="input" type="password" autoComplete="off" value={nodeDialog.password} onChange={e => patchNodeDraft({ password: e.target.value })} />
+                          <SecretInput value={nodeDialog.password} onChange={value => patchNodeDraft({ password: value })} />
                         </div>
                         <div>
                           <label style={fieldLabel}>{t('proxy.nodeSni')}</label>
@@ -582,7 +583,7 @@ export const NodesTab: React.FC = () => {
                           </div>
                           <div>
                             <label style={fieldLabel}>{t('proxy.nodeObfsPassword')}</label>
-                            <input className="input" type="password" autoComplete="off" value={nodeDialog.obfsPassword} onChange={e => patchNodeDraft({ obfsPassword: e.target.value })} disabled={nodeDialog.obfs !== 'salamander'} />
+                            <SecretInput value={nodeDialog.obfsPassword} onChange={value => patchNodeDraft({ obfsPassword: value })} disabled={nodeDialog.obfs !== 'salamander'} />
                           </div>
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
@@ -629,7 +630,7 @@ export const NodesTab: React.FC = () => {
                         </div>
                         <div>
                           <label style={fieldLabel}>{t('proxy.nodePassword')}</label>
-                          <input className="input" type="password" autoComplete="off" value={nodeDialog.password} onChange={e => patchNodeDraft({ password: e.target.value })} />
+                          <SecretInput value={nodeDialog.password} onChange={value => patchNodeDraft({ password: value })} />
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <Switch checked={nodeDialog.tls} onChange={value => patchNodeDraft({ tls: value })} ariaLabel={t('proxy.nodeTls')} />

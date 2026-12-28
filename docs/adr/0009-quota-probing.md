@@ -168,13 +168,26 @@ computes from the same snapshot.
   is the only definition of the number a compact surface shows. It skips
   unlimited windows, windows without a percentage, and the cash `balance`
   window (which carries no percentage — `quotaAlert` reports it as the balance
-  alert). Among the rest, a **usable** window (`remainingPct > 0`) always
-  outranks an **exhausted** one (`0 %`) regardless of pool class, so 0 % base /
-  0 % bonus beside an 8 % reward pool reports 8 %, never 0 %. Within the same
-  usability class the lowest percentage wins; equal percentages prefer the
-  later reset (unknown = last), then declaration order. The headline is a
-  fresh copy, so callers that drop it from a list must locate its source by
-  content, never by identity (`!==`).
+  alert). The remaining windows are classified by window class into two groups
+  with opposite composition: **period/usage caps** (`session5h`,
+  `sessionHours`, `modelSession`, `rolling`, `weekly`, `weekly7d`,
+  `modelWeekly`, `monthly`; unknown or codeless windows default to this group
+  so an unmapped period can never hide behind a usable sibling) are
+  **conjunctive** — every cap must hold, so the group head is its tightest
+  window and a 0 % cap blocks the pair even beside a 100 % session (a full
+  5 h session beside a drained weekly 7 d allowance reports 0 %, never 100 %);
+  **credit pools** (`credits`, `orgPool`, `planBase`, `planBonus`,
+  `addonCredits`, `benefitCredits`) are **alternative** — exhausted pools are
+  skipped while any pool still holds quota (workbuddy's 0 % base / 0 % bonus
+  beside an 8 % reward reports 8 %), and only an all-exhausted pool group
+  blocks. The one exception to the unknown-window default: when the known
+  windows are all pools and none is a period (Qoder's raw-name personal pool
+  beside `orgPool`), an unknown window joins the pool group. Within a group
+  the lowest percentage wins; equal percentages prefer the later reset
+  (unknown = last), then declaration order. A pair is usable iff neither group
+  is blocked; its headline is the tightest usable group head, or the exhausted
+  blocker when blocked. The headline is a fresh copy, so callers that drop it
+  from a list must locate its source by content, never by identity (`!==`).
 - **Every surface reads that headline**: the sidebar peek chip (`quotaAlert`),
   the peek row, the quota badge number and colour, the Quota page card, and
   the urgency sort (`quotaUrgencyRank`). The Quota page summary's low-quota
@@ -190,6 +203,20 @@ computes from the same snapshot.
 - **Compact balance chip.** The peek chip shows the wallet icon, the amount
   and the localized unit; the leading "Balance" word is dropped for space and
   kept in the chip's tooltip and accessible title.
+- **Every console surface labels the plane it shows.** The percent a surface
+  displays is always the remaining plane and says so; an absolute pair says
+  which plane it counts. The sidebar peek row's headline is `{pct}% left`
+  (`剩 {pct}%`) with a `used {used} / {total}` (`已用 {used} / {total}`)
+  caption; the page meter carries `used {used} / {total} · {pct}% left` (or
+  `{pct}% left` when the total is unknown) and its no-percentage fallback uses
+  the remaining label (`{remaining} left of {total}` / `剩 {remaining} / 共
+  {total}`) instead of a bare ratio; the provider credential badge reads
+  `{pct}% left` (`剩余 {pct}%`); each badge-tooltip window line labels both its
+  remaining percent and amount (`{pct}% left · {remaining} left of {total}`) and
+  the balance carries its localized unit. The peek panel's header pill counts every covered pair, the
+  same total as the Quota page summary, independent of the active status
+  segment. An unlabeled bare percent beside an unlabeled used/total ratio read
+  as an inverted ratio (`9%` next to `5544.96 / 6077`).
 - **Automatic console refresh.** The sidebar and Quota page share the persisted
   refresh preference and a single snapshot timer. Pausing the page pauses the
   timer across both views. Opening the peek and explicit refresh still read on demand.
@@ -198,8 +225,12 @@ computes from the same snapshot.
   identity filter against the headline copy never matched and printed the
   headline twice.
 
-Tests: `frontend/src/lib/quotaRank.test.ts` (usable over exhausted),
-`frontend/src/lib/quota-window-label.test.ts` (label and unit vocabulary),
-`frontend/src/components/QuotaPeek.test.tsx` (chip and row),
-`frontend/src/pages/ProvidersPage.test.tsx` `credential quota badge` (tooltip
-order and no duplicate row).
+Tests: `frontend/src/lib/quotaRank.test.ts` (period caps conjunctive, credit
+  pools alternative, unknown/codeless classification, Qoder raw-name pool
+  beside `orgPool`), `backend/tests/resilience/quota-rank.test.ts` (same rule
+  in the backend runner), `frontend/src/lib/quota-window-label.test.ts` (label
+  and unit vocabulary),
+  `frontend/src/components/QuotaPeek.test.tsx` (chip, labeled row, covered-pair
+  count), `frontend/src/pages/QuotaPage.test.tsx` (every meter shape's labeled
+  value), `frontend/src/pages/ProvidersPage.test.tsx` `credential quota badge`
+  (labeled badge, tooltip order and no duplicate row).

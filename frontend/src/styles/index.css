@@ -268,117 +268,113 @@ td, th {
 /* Common UI Atoms — framing and control geometry live in shell.css, which
    loads after this file and owns the shared card / button / input tiers. */
 
-/* Sessions filter strip (SessionsPage toolbar): the range switch, then the three
-   entity selectors + the free-text search, then the body-layout toggle pinned
-   right. It is a SIZE CONTAINER because the layout below is decided by the
-   STRIP's width, not the window's — the sidebar takes ~380px of a narrow
-   window, so a viewport query would switch layouts at the wrong moment.
-
-   `.session-filter-group` exists to stop the row from breaking BETWEEN the last
-   selector and the search. As loose siblings the three selectors filled the
-   first row (with ~200px left over) and the search was pushed down alone: the
-   toolbar read as two half-rows and the search box — the control people reach
-   for most — looked like an afterthought. As ONE flex item the group moves down
-   whole, and inside it the search keeps the selectors company.
-
-   Three width bands:
-   - wide (≥1100px): one row — range switch | selectors + search | toggle.
-   - narrow (600–1100px): the range switch takes the whole first row, so the
-     group gets a full row of its own and the search is roomy instead of a
-     ~150px stub beside it; the toggle rides the group's row, right
-     aligned. Inside the group nothing wraps — the selectors shrink to their
-     110px floor first, so the search keeps its 150px.
-   - very narrow (≤600px): three pickers at their floor plus a usable search no
-     longer fit beside the toggle, so the group wraps internally — reflow beats
-     pushing a control outside the card (or under the toggle). */
+/* Search leads the session filters; controls wrap as the available panel narrows. */
 .session-filter-strip {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-  margin: 0 0 12px 0;
+  margin: 0 0 12px;
   container-type: inline-size;
-}
-.session-filter-head {
-  flex: 0 0 auto;
 }
 .session-filter-group {
   display: flex;
+  flex: 1 1 500px;
   align-items: center;
-  flex-wrap: nowrap;
-  gap: 8px 12px;
-  /* 320px base keeps the group on the SAME line as the toggle down to a ~400px
-     strip; a larger base pushes the toggle onto a row of its own, which is a
-     whole wasted line for a 67px control. */
-  flex: 1 1 320px;
-  /* The group itself may shrink below its content: the floors that matter are
-     the items' own min-widths (110 / 150), and at ≤600px the group wraps
-     instead. Without this the group's automatic minimum size (the search
-     input's intrinsic width plus three full pickers) pins it wider than the
-     panel and the search box spills outside the card. */
+  flex-wrap: wrap;
+  gap: 8px;
   min-width: 0;
 }
-/* The selectors give way BEFORE the search does: a truncated picker label is a
-   cosmetic loss, a search box squeezed to a stub is a functional one. 110px is
-   the floor that still shows `全部客户端` + the chevron. */
 .session-filter-group > .input {
   flex: 0 1 auto;
   min-width: 110px;
 }
 .session-filter-search {
   position: relative;
-  flex: 1 1 180px;
-  min-width: 150px;
+  flex: 1 1 240px;
+  min-width: 180px;
   max-width: 420px;
 }
-@container (max-width: 1100px) {
-  .session-filter-head {
-    flex-basis: 100%;
-  }
+.session-filter-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin: 0 0 12px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--divider);
 }
 @container (max-width: 600px) {
-  .session-filter-group {
-    flex-wrap: wrap;
-  }
-  /* A wrapped row packs better from a 130px base: three pickers still share
-     the first row (and stretch back toward 180px when there is room) instead
-     of two pickers + a stranded third. */
-  .session-filter-group > .input {
-    flex: 1 1 130px;
-    max-width: 180px;
-    min-width: 0;
-  }
   .session-filter-search {
-    flex: 1 1 150px;
-    min-width: 120px;
+    flex-basis: 100%;
     max-width: none;
   }
+  .session-filter-group > .input {
+    flex: 1 1 120px;
+    max-width: none;
+    min-width: 0;
+  }
 }
-/* Container queries are Chrome 105 / Safari 16 / Firefox 110. Without them the
-   strip would stay on its wide one-row shape at ANY width and the search would
-   be squeezed to its floor beside the chips. Approximate with viewport cuts
-   (strip ≈ window − ~380px sidebar; the sidebar collapses under ~1000px). */
-@supports not (container-type: inline-size) {
-  @media (max-width: 1480px) {
-    .session-filter-head {
-      flex-basis: 100%;
-    }
-  }
-  @media (max-width: 980px) {
-    .session-filter-group {
-      flex-wrap: wrap;
-    }
-    .session-filter-group > .input {
-      flex: 1 1 130px;
-      max-width: 180px;
-      min-width: 0;
-    }
-    .session-filter-search {
-      flex: 1 1 150px;
-      min-width: 120px;
-      max-width: none;
-    }
-  }
+
+/* Date groups and rows form a compact navigation list. */
+.sessions-rail-group {
+  position: relative;
+}
+.sessions-rail-close {
+  flex: none;
+  color: var(--text-main);
+}
+.sessions-rail-day {
+  position: relative;
+}
+.sessions-rail-day:hover {
+  color: var(--text-main) !important;
+}
+.sessions-rail-row {
+  position: relative;
+  margin-bottom: 2px;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+.sessions-rail-row:not([data-rail-active='true']):hover {
+  background: var(--surface-hover) !important;
+}
+.sessions-rail-row:focus-visible,
+.sessions-rail-day:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The chronology rail is a fixed-width navigation aid that makes sense beside a
+   wide table. On a phone (sidebar already a drawer, card is viewport-wide) an
+   inline rail would eat half the width, so the page renders it as a LEFT DRAWER
+   instead — same toggle in the toolbar, same rail component, just mounted inside
+   the overlay below and dismissed again on locate / Escape / scrim press. The
+   breakpoint is owned by `NARROW_RAIL_QUERY` in SessionsPage (one source for the
+   media query and the DOM decision); no CSS rule hides the rail any more, so the
+   portaled copy keeps its own display. */
+.rail-drawer-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  background: var(--scrim);
+  animation: ocr-fade-in 0.15s ease;
+}
+.rail-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 100;
+  display: flex;
+  max-width: calc(100vw - 44px);
+  background: var(--card-bg);
+  box-shadow: 20px 0 60px rgba(0, 0, 0, 0.18);
+  animation: ocr-slide-in-left 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 /* The card list mirrors ScrollTable's shape: a framed box that OWNS the
@@ -446,6 +442,23 @@ td, th {
    is too faint across a wall of stacked cards). */
 .session-card:hover .session-card-title {
   color: var(--accent);
+}
+/* Chronology-rail locate: the target row/card briefly gets a soft accent halo
+   so the operator's eye lands on it after a cross-page jump. Applied by
+   `useScrollHighlight` (which also scrolls the element into view) and removed
+   by the same hook after the animation finishes. */
+.session-highlight-flash {
+  animation: session-highlight-flash 1.4s ease-out;
+}
+@keyframes session-highlight-flash {
+  0% {
+    background: color-mix(in srgb, var(--accent) 28%, var(--card-bg));
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  100% {
+    background: var(--card-bg);
+    box-shadow: 0 0 0 0 transparent;
+  }
 }
 /* Subagent branches render INSIDE the parent card: one rail joins the sibling
    child cards, and the nested panels sit on the elevated surface so the
@@ -3127,6 +3140,44 @@ textarea.input {
   box-shadow: none;
 }
 
+/* SecretInput (components/SecretInput.tsx): an input with a reveal toggle
+   riding inside its right edge. The input keeps its own `.input` frame and
+   focus ring (component sets the extra right padding inline so a caller's
+   inline padding shorthand cannot erase it); only the toggle button is
+   positioned. */
+.secret-input {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.secret-input-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(36px * var(--font-scale, 1));
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  border-radius: 0 calc(8px * var(--font-scale, 1)) calc(8px * var(--font-scale, 1)) 0;
+}
+.secret-input-toggle:hover:not(:disabled) {
+  color: var(--text-main);
+}
+.secret-input-toggle:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.secret-input-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
 /* InfoTip (components/InfoTip.tsx): hover / focus / click shows the portaled
    tooltip bubble — replaces native `title` attribute hints. */
 .info-tip {
@@ -3600,6 +3651,10 @@ tbody tr.is-current,
 }
 @keyframes ocr-slide-in-right {
   from { transform: translateX(48px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes ocr-slide-in-left {
+  from { transform: translateX(-48px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }
 }
 /* One-shot highlight for a freshly added / duplicate-flagged member row

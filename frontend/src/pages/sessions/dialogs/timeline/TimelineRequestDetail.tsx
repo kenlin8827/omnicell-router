@@ -366,7 +366,7 @@ export const TimelineRequestDetail: React.FC<{
                       style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)', flexShrink: 0, whiteSpace: 'nowrap' }}
                     >
                       {new Date(g.start).toLocaleTimeString()} – {new Date(g.end).toLocaleTimeString()}
-                      {g.end > g.start ? ` · ${fmtDur(g.end - g.start)}` : ''}
+                      {g.end > g.start ? ` · ${fmtDur(g.end - g.start, t)}` : ''}
                     </span>
                     {/* The sums sit LEFT of the prompt, not flush right: the band spans
                         every track, so a right-aligned cluster lands past the visible

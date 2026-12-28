@@ -7,6 +7,7 @@ import { HoverCard } from '../../../components/HoverCard';
 import { NO_VALUE } from '../constants';
 import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { useScrollHighlight } from '../hooks/useScrollHighlight';
 import type { SessionRowActions } from '../types';
 import { AdvisoryMark, IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine, speedTip, tokensTip } from './cells';
 import { SessionActions } from './SessionActions';
@@ -92,16 +93,19 @@ export const SessionCard: React.FC<{
   actions: SessionRowActions;
   /** Subagent cards nested INSIDE this card (card view wraps the branch). */
   children?: React.ReactNode;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, children }) => {
+  /** Chronology-rail locate target — scroll into view + flash. */
+  highlight?: boolean;
+}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, children, highlight }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
   const prefix = fixedPrefixAdvisory(s);
   const hasOrigin = Boolean((s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0));
   const nestedChildren = React.Children.count(children) > 0 ? children : null;
+  const cardRef = useScrollHighlight<HTMLDivElement>(!!highlight);
 
   return (
-    <div className="session-card">
+    <div className="session-card" ref={cardRef} data-session-id={s.id}>
       {/* Title band: the conversation's subject leads the card at title weight
           and main-text colour, so stacked cards are told apart by what was
           asked rather than by their machine id. Click copies the full prompt

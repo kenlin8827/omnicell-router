@@ -167,17 +167,23 @@ export const fmtLatency = (ms: number): string => {
   return `${Math.floor(totalMin / 60)}h ${String(totalMin % 60).padStart(2, '0')}m`;
 };
 
-/** Compact duration ("45s" / "3m" / "2h" / "5d") — quota windows and reset
- *  countdowns share this shape. */
-export const fmtDur = (ms: number): string => {
-  if (ms <= 0) return '0s';
+export type DurationTranslator = (key: string, params?: Record<string, string | number>) => string;
+
+/**
+ * Compact duration ("45s" / "3m" / "2h" / "5d") — counts and reset countdowns
+ * share this shape. The unit itself is MAPPED through the locale table
+ * (`duration.seconds` / `minutes` / `hours` / `days`), never hardcoded: the
+ * separator and unit spelling are per-locale facts ("4h" / "4 小时" / "4시간").
+ */
+export const fmtDur = (ms: number, t: DurationTranslator): string => {
+  if (ms <= 0) return t('duration.seconds', { n: 0 });
   const s = ms / 1000;
-  if (s < 60) return `${Math.max(1, Math.round(s))}s`;
+  if (s < 60) return t('duration.seconds', { n: Math.max(1, Math.round(s)) });
   const m = s / 60;
-  if (m < 60) return `${Math.round(m)}m`;
+  if (m < 60) return t('duration.minutes', { n: Math.round(m) });
   const h = m / 60;
-  if (h < 48) return `${Math.round(h)}h`;
-  return `${Math.round(h / 24)}d`;
+  if (h < 48) return t('duration.hours', { n: Math.round(h) });
+  return t('duration.days', { n: Math.round(h / 24) });
 };
 
 /**

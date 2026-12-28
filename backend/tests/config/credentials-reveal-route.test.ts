@@ -194,7 +194,7 @@ describe('revealKey — store unit surface (Decision 10 row-type boundary)', () 
 });
 
 describe('POST …/credentials/:credentialId/reveal — the four gates', () => {
-  it('gate 1: webAuth inactive → 409 webauth_required, never a key', async () => {
+  it('gate 1: no console password set → 409 webauth_required, never a key', async () => {
     const prev = testConfig.webAuth;
     (testConfig as any).webAuth = { enabled: false };
     try {
@@ -206,6 +206,34 @@ describe('POST …/credentials/:credentialId/reveal — the four gates', () => {
       });
       expect(res.statusCode).toBe(409);
       expect(JSON.parse(res.body).reasonCode).toBe('webauth_required');
+    } finally {
+      testConfig.webAuth = prev;
+    }
+  });
+
+  it('gate 1: password set + login disabled (loopback) still reveals — password alone gates copy', async () => {
+    const prev = testConfig.webAuth;
+    (testConfig as any).webAuth = { enabled: false, username: 'tester', passwordHash: hashPassword(PASSWORD) };
+    try {
+      const paths = credPaths();
+      resetCredentialStoreForTests(paths, undefined, undefined, { env: {}, now: () => 1 });
+      seedOcr(paths, { myprov: [{ id: 'c1', key: KEY }] });
+      const res = await app.inject({
+        method: 'POST',
+        url: revealUrl('myprov', 'c1'),
+        headers: bearer(),
+        payload: { password: PASSWORD },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body)).toEqual({ status: 'ok', key: KEY });
+
+      const bad = await app.inject({
+        method: 'POST',
+        url: revealUrl('myprov', 'c1'),
+        headers: bearer(),
+        payload: { password: 'wrong-disabled-login' },
+      });
+      expect(bad.statusCode).toBe(401);
     } finally {
       testConfig.webAuth = prev;
     }

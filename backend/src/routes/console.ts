@@ -118,6 +118,7 @@ import {
   createSessionToken,
   hashPassword,
   hasWebAuthCredentials,
+  hasWebAuthPassword,
   isLoopbackHost,
   isWebAuthActive,
   parseSessionCookie,
@@ -2970,6 +2971,7 @@ export function registerConsoleRoutes(
         active,
         forced: !isLoopbackHost(disk.host),
         enabled: disk.webAuth?.enabled === true,
+        hasPassword: hasWebAuthPassword(disk.webAuth),
       },
       authenticated: !active || verifySessionToken(cookieToken),
     };
@@ -6083,9 +6085,10 @@ export function registerConsoleRoutes(
     /**
      * Controlled credential reveal: the ONLY management
      * route that ever carries a raw key out. Gated by four hard conditions:
-     *  1. webAuth ACTIVE with configured credentials — the gate is a re-entry of
-     *     the console LOGIN password (a secret the browser never holds after
-     *     login); where no password exists there is nothing to confirm (409);
+     *  1. a console password is SET (webAuth.passwordHash) — the gate is a
+     *     re-entry of the console password (a secret the browser never holds),
+     *     independent of the login switch (webAuth.enabled); where no password
+     *     exists there is nothing to confirm (409);
      *  2. the login brute-force bucket is shared — a wrong reveal password counts
      *     as a login failure, so this route is never an offline-guessing machine
      *     (a correct one clears the bucket exactly like a successful login);
@@ -6098,12 +6101,12 @@ export function registerConsoleRoutes(
     credentialReveal: async (req: any, reply: any) => {
       const { id, credentialId } = req.params as { id: string; credentialId: string };
       const disk = getRuntimeConfigRef() || loadConfig(); // same snapshot the login route reads
-      if (!isWebAuthActive(disk) || !hasWebAuthCredentials(disk.webAuth)) {
+      if (!hasWebAuthPassword(disk.webAuth)) {
         return reply.status(409).send({
           status: 'error',
           success: false,
           reasonCode: 'webauth_required',
-          error: 'reveal requires console password login (webAuth) with a configured username/password',
+          error: 'reveal requires a console password to be set (Settings → Console Access)',
         });
       }
       const ip = req.ip || 'unknown';

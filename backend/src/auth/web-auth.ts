@@ -241,3 +241,12 @@ export function validateWebAuthStartup(config: Pick<RouterConfig, 'webAuth' | 'h
 export function hasWebAuthCredentials(wa?: WebAuthConfig): boolean {
   return Boolean(wa?.username?.trim() && wa?.passwordHash);
 }
+
+/**
+ * Password-only check used by the raw-key reveal step-up: copying a key
+ * requires a console password to re-enter, independent of the login switch
+ * (webAuth.enabled only gates console login, not this confirmation).
+ */
+export function hasWebAuthPassword(wa?: WebAuthConfig): boolean {
+  return Boolean(wa?.passwordHash);
+}

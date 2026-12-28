@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useNavigationType } from 'react-router-dom';
 import type { SmartAssignTarget } from '../../components/SmartAssignDialog';
 import {
   getClientUiAdapter,
@@ -65,6 +65,7 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
   const toast = useToast();
   const confirmDialog = useConfirm();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
   const [clients, setClients] = useState<ClientStatus[]>([]);
   /** True once the FIRST roster load has settled (success or failure). Until
    *  then, an empty `clients` array says nothing about whether a deep-linked
@@ -140,12 +141,20 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
   const keyPickerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   /** Detail drill-in/out is NAVIGATION now, so a Back press returns to the
-   *  roster instead of leaving the page, and a deep link names one card. The
-   *  roster decides which tab owns a client — an action can reveal a card
-   *  while the operator is on a different view, and the URL must not lie. */
+   *  previous page instead of leaving the page, and a deep link names one
+   *  card. The roster decides which tab owns a client — an action can reveal
+   *  a card while the operator is on a different view, and the URL must not
+   *  lie. */
   const openClient = (name: string) =>
     navigate(clientsDetailPath(clientsRosterTab(clients.find(c => c.name === name)?.hookKind), name));
-  const closeClient = () => navigate(clientsTabPath(tab));
+  /** Leaving a detail returns to the page that linked in (the overview's
+   *  client card, another tab) via history; only an entry with no pushed
+   *  parent — a fresh deep link or a URL-correction replace — falls back to
+   *  the tab roster. */
+  const closeClient = () => {
+    if (navigationType === 'PUSH') navigate(-1);
+    else navigate(clientsTabPath(tab));
+  };
 
   /** A refused setup flags the key picker AND reveals its card. The card only
    *  exists after the next route commit, so the focus request waits here (a

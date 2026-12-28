@@ -115,6 +115,8 @@ export type ComboboxBaseProps = {
    * readable even when the trigger is narrow; clamped to the viewport.
    */
   panelMinWidth?: number;
+  /** Override the option font for labels that are not technical identifiers. */
+  optionFontFamily?: React.CSSProperties['fontFamily'];
   /**
    * Always render the filter input, even when options.length ≤ FILTER_THRESHOLD.
    * Use sparingly — for pickers where the user expects to search regardless of
@@ -187,7 +189,7 @@ export type ComboboxProps = ComboboxBaseProps &
 const FILTER_THRESHOLD = 8;
 
 export const Combobox: React.FC<ComboboxProps> = (props) => {
-  const { options, placeholder, style, clearable, panelMinWidth, forceFilter, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
+  const { options, placeholder, style, clearable, panelMinWidth, optionFontFamily, forceFilter, multiple, disabled, variant, hideMetaInTrigger, hideSelectedOnly, hoverMetaOnly, invalid, triggerRef: externalTriggerRef } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -647,6 +649,7 @@ export const Combobox: React.FC<ComboboxProps> = (props) => {
                     onClick={() => pick(o)}
                     style={{
                       ...dropdownOptionStyle,
+                      fontFamily: optionFontFamily ?? dropdownOptionStyle.fontFamily,
                       alignItems: showSublabel ? 'flex-start' : 'center',
                       background: isActive && !o.disabled ? 'var(--accent-bg)' : 'transparent',
                       opacity: o.disabled ? 0.55 : 1,

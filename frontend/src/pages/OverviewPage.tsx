@@ -12,6 +12,7 @@ import {
   BarChart3,
   ArrowUpRight,
   RefreshCw,
+  Search,
 } from 'lucide-react';
 import { api, type ClientStatus, type GatewayStatusResponse, type UsageStatsResponse, type UsageBucketRow, type UsageGroupBy } from '../lib/api';
 import { decodeRate, formatRate, fmtLatency, formatCompactTokens } from '../lib/format';
@@ -22,6 +23,7 @@ import { SegmentedBar, type Segment } from '../components/SegmentedBar';
 import { UsageStackedBarChart } from '../components/UsageStackedBarChart';
 import { useI18n } from '../i18n/I18nContext';
 import { ICON_SIZE } from '../lib/icon-size';
+import { clientMatchesFilter, clientsDetailPath, clientsRosterTab } from './clients/shared';
 
 const REFRESH_INTERVAL_MS = 10_000;
 
@@ -71,6 +73,8 @@ export const OverviewPage: React.FC = () => {
   // 3s-polled status no longer carries it. Loaded once per mount; the card
   // is a directory view, not a live monitor.
   const [clients, setClients] = useState<ClientStatus[]>([]);
+  // Overview roster filter — same predicate as the Clients page search box.
+  const [clientFilter, setClientFilter] = useState('');
   useEffect(() => {
     let alive = true;
     api.getClients()
@@ -202,6 +206,7 @@ export const OverviewPage: React.FC = () => {
   // same roster (`hookKind !== 'config'`) the Clients page's proxy tab shows.
   const roster = [...clients].sort((a, b) => Number(b.hooked) - Number(a.hooked));
   const hookedCount = roster.reduce((n, c) => n + (c.hooked ? 1 : 0), 0);
+  const filteredRoster = roster.filter(c => clientMatchesFilter(c, clientFilter));
   const totalBreakers = status?.circuitBreakers?.total || 0;
   const trippedBreakers = status?.circuitBreakers?.tripped || 0;
 
@@ -608,6 +613,18 @@ export const OverviewPage: React.FC = () => {
             )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {clients.length > 0 && (
+              <div style={{ position: 'relative' }}>
+                <Search size={ICON_SIZE['sm']} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)', pointerEvents: 'none' }} />
+                <input
+                  value={clientFilter}
+                  onChange={e => setClientFilter(e.target.value)}
+                  placeholder={t('clients.filterPh')}
+                  aria-label={t('clients.filterPh')}
+                  style={{ width: '220px', maxWidth: '100%', boxSizing: 'border-box', padding: '5px 10px 5px 30px', borderRadius: '8px', border: '1px solid var(--card-border)', background: 'var(--well-bg)', color: 'var(--text-main)', fontSize: 'var(--text-sm)' }}
+                />
+              </div>
+            )}
             <Link
               to="/guardrails"
               title={`${t('overview.totalBreakers')}: ${totalBreakers} · ${t('overview.openBreakers')}: ${trippedBreakers} — ${t('overview.breakersDesc')}`}
@@ -637,25 +654,16 @@ export const OverviewPage: React.FC = () => {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
             gap: '10px',
           }}
         >
-          {roster.map(c => (
-            <div
+          {filteredRoster.map(c => (
+            <Link
               key={c.name}
+              to={clientsDetailPath(clientsRosterTab(c.hookKind), c.name)}
               title={c.configPath || undefined}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '8px',
-                padding: '11px 13px',
-                borderRadius: '8px',
-                background: 'var(--well-bg)',
-                border: '1px solid var(--card-border)',
-                minWidth: 0,
-              }}
+              className="overview-client-card"
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
                 <BrandIcon name={c.icon ?? c.name} size={16} />
@@ -692,10 +700,15 @@ export const OverviewPage: React.FC = () => {
                   </span>
                 )}
               </div>
-            </div>
+            </Link>
           ))}
           {clients.length === 0 && (
             <div style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>...</div>
+          )}
+          {clients.length > 0 && filteredRoster.length === 0 && (
+            <div style={{ gridColumn: '1 / -1', padding: '10px 2px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>
+              {t('common.noResults')}
+            </div>
           )}
         </div>
       </div>

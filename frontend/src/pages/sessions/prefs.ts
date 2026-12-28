@@ -16,6 +16,8 @@ export const HAS_CHILDREN_KEY = 'ocr.sessions.hasChildren';
 export const VIEW_MODE_KEY = 'ocr.sessions.viewMode';
 /** Remembered background-poll switch; an absent key keeps polling on. */
 export const AUTO_REFRESH_KEY = 'ocr.sessions.autoRefresh';
+/** Remembered chronology-rail collapse: an absent key keeps the rail closed. */
+export const TIMELINE_COLLAPSED_KEY = 'ocr.sessions.timelineCollapsed';
 
 export type SessionsViewMode = 'list' | 'cards';
 

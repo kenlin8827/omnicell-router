@@ -13,8 +13,8 @@
  * real password input: the popup returns, but the secret is never shown in
  * clear.
  *
- * Declared once — PlaygroundPage (the manual API key) and PluginSourceDrawer
- * (the PAT) both read the same verdict.
+ * Declared once — `components/SecretInput.tsx` reads this verdict for every
+ * secret field in the console; no call site branches on it itself.
  */
-export const CAN_MASK_TEXT =
+export const canMaskText = (): boolean =>
   typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');

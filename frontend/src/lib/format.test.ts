@@ -10,7 +10,27 @@
  * with no word characters comes back untouched (never an empty heading).
  */
 import { describe, expect, it } from 'vitest';
-import { fmtGiB, humanizeKey } from './format';
+import { fmtDur, fmtGiB, humanizeKey } from './format';
+
+const zhT = (key: string, params?: Record<string, string | number>): string => {
+  const table: Record<string, string> = {
+    'duration.seconds': '{n} 秒',
+    'duration.minutes': '{n} 分钟',
+    'duration.hours': '{n} 小时',
+    'duration.days': '{n} 天',
+  };
+  return (table[key] ?? key).replace(/\{n\}/g, String(params?.n ?? ''));
+};
+
+describe('fmtDur', () => {
+  it('maps the unit through the locale table at every threshold', () => {
+    expect(fmtDur(0, zhT)).toBe('0 秒');
+    expect(fmtDur(45_000, zhT)).toBe('45 秒');
+    expect(fmtDur(180_000, zhT)).toBe('3 分钟');
+    expect(fmtDur(5 * 3_600_000, zhT)).toBe('5 小时');
+    expect(fmtDur(7 * 86_400_000, zhT)).toBe('7 天');
+  });
+});
 
 describe('fmtGiB', () => {
   // The disk guard emits the same 1024^3 unit and label. Mislabelling this as

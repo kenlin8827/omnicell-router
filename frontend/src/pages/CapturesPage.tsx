@@ -2703,7 +2703,7 @@ export const CapturesPage: React.FC = () => {
                             title={t('captures.totalTimeHint', { n: requests.length })}
                             style={{ fontFamily: FONT_MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}
                           >
-                            · {t('captures.totalTime')} {fmtDur(totalLatencyMs)}
+                            · {t('captures.totalTime')} {fmtDur(totalLatencyMs, t)}
                           </span>
                         )}
                       </div>

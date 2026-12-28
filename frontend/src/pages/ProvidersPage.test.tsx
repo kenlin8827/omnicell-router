@@ -536,7 +536,7 @@ describe('credential quota badge', () => {
   // The real workbuddy-cn shape: base and bonus allowances are spent to 0%
   // while the reward pool still holds 505.05 of 5968 (~8.46% → 8%), and
   // TotalCredits (the cash-balance row) mirrors that same 505.05. The badge
-  // must show the usable pool (8%), never the exhausted base pool (0%).
+  // must show the usable pool (8% left), never the exhausted base pool (0%).
   const workbuddyPairQuota: NonNullable<CredentialHealth['quota']> = {
     badge: 'probed',
     windows: [
@@ -568,13 +568,14 @@ describe('credential quota badge', () => {
 
     // Target the badge by its own gauge text — the tooltip of every quota
     // badge on the page mentions "Platform rewards", so the tooltip alone is
-    // not a unique handle; the rendered gauge number is.
+    // not a unique handle; the rendered gauge label is.
     const badge = await waitFor(() => {
       // The dialog inside the overlay is portaled, so the badge can sit outside
-      // the overlay's subtree in the DOM; match by the gauge's own text (8%,
-      // never "18%") and require the full tooltip shape.
+      // the overlay's subtree in the DOM; match by the gauge's own text
+      // ("8% left" — the labeled remaining plane, never "18%" or a bare "8%")
+      // and require the full tooltip shape.
       const el = [...document.querySelectorAll('[title*="Platform rewards"]')].find(
-        (n) => n.textContent?.trim() === '8%' && (n.getAttribute('title') ?? '').includes('Balance (credits)')
+        (n) => n.textContent?.trim() === '8% left' && (n.getAttribute('title') ?? '').includes('Balance (credits)')
       ) as HTMLElement | undefined;
       if (!el) {
         const seen = [...document.querySelectorAll('[title*="Platform rewards"]')].map(
@@ -591,9 +592,9 @@ describe('credential quota badge', () => {
     // headline appears ONCE — the earlier identity filter (`w !== tightest`)
     // never matched (headlineWindow returns a copy) and printed it twice.
     expect(lines).toEqual([
-      'Platform rewards: 8% · 505 left of 5968',
-      'Plan base: 0% · 0 left of 4000',
-      'Plan bonus: 0% · 0 left of 5000',
+      'Platform rewards: 8% left · 505 left of 5968',
+      'Plan base: 0% left · 0 left of 4000',
+      'Plan bonus: 0% left · 0 left of 5000',
       'Balance (credits): 505 credits left',
     ]);
   });

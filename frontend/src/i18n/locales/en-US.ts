@@ -13,12 +13,21 @@ export const enUS: TranslationDict = {
     /** Multi-select panel header × button that closes the panel. */
     close: 'Close',
   },
-  /** Unit labels for the shared DurationInput (components/DurationInput.tsx). */
+  /** Unit labels for the shared DurationInput (components/DurationInput.tsx),
+   *  plus the count+unit templates every compact countdown and quota-window
+   *  period is mapped through (lib/format.ts fmtDur, lib/quota-window-label.ts).
+   *  The unit spelling and its separator are per-locale facts, so a period is
+   *  never baked as "5h"/"7d" into label text. */
   duration: {
     ms: 'ms',
     s: 's',
     min: 'min',
     h: 'h',
+    /** Count+unit for an elapsed/waiting span (countdowns, "ago" lines). */
+    seconds: '{n}s',
+    minutes: '{n}m',
+    hours: '{n}h',
+    days: '{n}d',
   },
   /** Section titles shared by the configuration dialogs (model editor, OCR
    * source editor) so both forms group their fields the same way. */
@@ -59,6 +68,9 @@ export const enUS: TranslationDict = {
     copyFailed: 'Copy failed',
     requiredFields: 'Name and path are required',
     dismissToast: 'Dismiss',
+    /** Reveal / hide toggle on masked secret inputs (components/SecretInput.tsx). */
+    showSecret: 'Show plain text',
+    hideSecret: 'Hide plain text',
   },
   /** Outbound-egress glyph shared by every surface that shows where a request
    *  left the machine (components/EgressIcon.tsx). One icon per row; the
@@ -101,8 +113,6 @@ export const enUS: TranslationDict = {
     keyManualPlaceholder: 'sk-ocr-… or the admin key',
     keyDisabled: 'disabled',
     keyEmpty: 'No API keys yet — create one on the API Keys page, or switch to Manual.',
-    keyShow: 'Show key',
-    keyHide: 'Hide key',
     modelLabel: 'Model',
     modelPlaceholder: 'auto',
     modelsLoadFailed: 'Model list failed to load — a manual model id still works',
@@ -1319,15 +1329,15 @@ export const enUS: TranslationDict = {
     reasonGenericCode: 'Failed [{code}]: {message}',
     /** Password-gated raw-key copy (row action + dialog). */
     credentialCopyKey: 'Copy key',
-    credentialCopyNeedsAuthTip: 'Enable console password login (Settings) before copying keys',
+    credentialCopyNeedsAuthTip: 'Set a console password (Settings) before copying keys',
     copyKeyTitle: 'Copy key — {label}',
     copyKeyDesc: 'Re-enter your console password to copy the raw key; once copied it is outside gateway control.',
-    copyKeyPassword: 'Console login password',
+    copyKeyPassword: 'Console password',
     copyKeyConfirm: 'Copy',
     copyKeyCopying: 'Copying…',
     credentialKeyCopied: 'Key copied to clipboard',
     credentialKeyCopiedUnlocked: 'Key copied — this page keeps the unlock, copy again without the password until reload',
-    reasonWebauthRequired: 'Console password login is not active — enable it in Settings first',
+    reasonWebauthRequired: 'No console password is set — set one in Settings first',
     reasonInvalidPassword: 'Incorrect console password',
     reasonTooManyAttempts: 'Too many failed attempts — wait and retry',
   },
@@ -2086,6 +2096,26 @@ export const enUS: TranslationDict = {
     /** Branch caret labels on a parent row with subagent children. */
     branchExpand: 'Expand subagent branches',
     branchCollapse: 'Collapse subagent branches',
+    /** Chronology rail (left sidebar): title shown at the rail's head. */
+    chronologyTitle: 'Session timeline',
+    /** Chronology rail: expand the collapsed rail back to its full width. */
+    chronologyExpand: 'Expand timeline',
+    /** Chronology rail: collapse the rail to a thin bar. */
+    chronologyCollapse: 'Collapse timeline',
+    /** Chronology rail: empty-state when no sessions match the current filters. */
+    chronologyEmpty: 'No sessions on the timeline.',
+    /** Chronology rail: bucket label for sessions active today. */
+    chronologyToday: 'Today',
+    /** Chronology rail: bucket label for sessions active yesterday. */
+    chronologyYesterday: 'Yesterday',
+    /** Chronology rail: per-bucket count template ({count} sessions). */
+    chronologyCount: '{count} sessions',
+    /** Chronology rail: button to reveal the next batch of nodes. Progressive
+     *  rendering keeps the DOM light; the full set is still fetched so the
+     *  index→page locate math stays exact. */
+    chronologyLoadMore: 'Load more',
+    /** Chronology rail: shown when every node in the filtered set is rendered. */
+    chronologyReachedBottom: 'Reached the bottom',
     /** Table empty state while {@link hideSubagents} hides every visible root. */
     emptySubagentsHidden: 'Only subagent branches exist here — uncheck “Hide subagents” to list them.',
     /** Table empty state while {@link hideOneShot} hides every visible row. */
@@ -2359,6 +2389,9 @@ export const enUS: TranslationDict = {
     upstreamSaid: 'upstream: {msg}',
     /** Qualifies meters that are the last good read while the sync fails. */
     staleNumbers: 'sync failing for {when} — numbers below are the last good read',
+    /** Absolute usage caption (`used / total`), labeled so the counts are not
+     *  read against the remaining-percent headline as an inverted ratio. */
+    usedOf: 'used {used} / {total}',
     /** Window value: absolute used/total plus the remaining percent, labeled. */
     windowUsedOf: 'used {used} / {total} · {pct}% left',
     /** Window value when only a percent is known. */
@@ -2387,12 +2420,15 @@ export const enUS: TranslationDict = {
        *  second pool behind the account's own quota. */
       orgPool: 'Org pool',
       balance: 'Balance ({n})',
-      sessionHours: 'Session ({n}h)',
-      session5h: 'Session (5h)',
-      weekly7d: 'Weekly (7d)',
+      /** `{period}` is a duration.* span (e.g. "5h" / "5 小时"), so the fixed
+       *  windows map their length through the locale unit table, never a
+       *  hardcoded "5h"/"7d". */
+      sessionHours: 'Session ({period})',
+      session5h: 'Session ({period})',
+      weekly7d: 'Weekly ({period})',
       limit: 'Limit ({n})',
-      modelSession: '{n} (5h)',
-      modelWeekly: '{n} (7d)',
+      modelSession: '{n} ({period})',
+      modelWeekly: '{n} ({period})',
     },
     lastProbeTitle: 'Last Sync Response',
     lastProbeBtn: 'Inspect the last sync HTTP response',
@@ -3111,7 +3147,7 @@ export const enUS: TranslationDict = {
      *  state is taken over until `ocr <client>` actually launches it. Their
      *  action buttons share the unified takeover vocabulary; only the status
      *  badge and launcher-path heading stay launcher-scoped. */
-    launcherHookedBadge: '✓ Launcher ready',
+    launcherHookedBadge: '✓ Launcher',
     launcherNotHookedBadge: 'No launcher',
     /** Launch-command block shown once a launcher is ready: the primary
      *  command is the actionable next step (not the launcher script path). */
@@ -3424,6 +3460,7 @@ export const enUS: TranslationDict = {
     githubMirrorsTest: 'Test',
     githubMirrorsTesting: 'Testing…',
     githubMirrorsProbeFail: 'Failed',
+    githubMirrorsManage: 'Manage mirrors',
     capTitle: 'Request Capture Archive',
     capEnable: 'Enable full request/response capture (to disk)',
     capRetention: 'Archive retention (days)',
@@ -3518,7 +3555,7 @@ export const enUS: TranslationDict = {
     dirCheatSwitch: 'Approve session switch: migrate the pinned model when a newly introduced capability is unsupported',
     reMaxEntries: 'Entry cap',
     reMaxEntriesHint: 'LRU by last activity; hand-edited rows are exempt. Invalid values fall back to 5000.',
-    waTitle: 'Console Access (Login Auth)',
+    waTitle: 'Console Access',
     waEnable: 'Require console login (username + password)',
     waForcedHint: 'Non-loopback bind: console login is mandatory. Bind 127.0.0.1 to go password-free.',
     waUsername: 'Login Username',
@@ -3530,7 +3567,7 @@ export const enUS: TranslationDict = {
     waUnsaved: 'Unsaved',
     waUnsavedHint: 'Console-access changes save only via this block\'s own button.',
     waTopSaveConfirmTitle: 'Console access has unsaved changes',
-    waHint: 'Stored as a scrypt hash in config.yaml; forced on for non-loopback binds. Applies immediately.',
+    waHint: 'Stored as a scrypt hash in config.yaml; forced on for non-loopback binds. A saved password also confirms raw-key copy even when login is off. Applies immediately.',
     waLogout: 'Log Out',
     waLogoutConfirmTitle: 'Log out?',
     waLogoutConfirmDesc: 'This clears the login session for this browser — you will need to sign in again to access the console.',

@@ -340,7 +340,7 @@ const MachineCard: React.FC<{
             color: stale ? 'var(--accent-amber, var(--danger))' : 'var(--text-dim)',
           }}
         >
-          {t('localMonitor.hostSampled', { age: fmtDur(age) })}
+          {t('localMonitor.hostSampled', { age: fmtDur(age, t) })}
         </span>
       </div>
 
@@ -765,7 +765,7 @@ const HistoryRow: React.FC<{
             <span aria-hidden>·</span>
           </>
         )}
-        <span>{t('localMonitor.ranFor')} {fmtDur(ranFor)}</span>
+        <span>{t('localMonitor.ranFor')} {fmtDur(ranFor, t)}</span>
         <span aria-hidden>·</span>
         <span>{t('localMonitor.restarts')} {run.restarts}</span>
         <span aria-hidden>·</span>

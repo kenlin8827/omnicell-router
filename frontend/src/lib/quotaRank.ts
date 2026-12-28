@@ -18,6 +18,7 @@ const WINDOW_CLASS_RANK: Record<string, number> = {
   modelWeekly: 1,
   monthly: 2,
   credits: 4,
+  orgPool: 4,
   planBase: 4,
   planBonus: 4,
   addonCredits: 4,
@@ -35,36 +36,17 @@ export function byWindowClass(a: QuotaWindow, b: QuotaWindow): number {
   return windowClassRank(a) - windowClassRank(b);
 }
 
-/**
- * Compact summaries show the tightest USABLE cap across periods — one still
- * spending down — before they fall back to an exhausted one. Usability is the
- * ONLY class axis here: a usable cap outranks an exhausted cap regardless of
- * which pool it is, so a pair whose base/bonus allowance is used up (0%) while
- * a purchased or reward pool still holds 8% shows 8%, never 0%. Among
- * candidates of the same usability the lowest remaining percentage wins; equal
- * percentages prefer the later reset (unknown reset = ∞), then declaration
- * order. The cash-balance window carries no percentage and is never a
- * headline; a pair with only a balance is reported by `quotaAlert` as the
- * balance alert.
- */
-export function headlineWindow(windows: QuotaWindow[]): (QuotaWindow & { remainingPct: number }) | null {
-  let best: (QuotaWindow & { remainingPct: number }) | null = null;
-  for (const w of windows) {
-    if (w.unlimited || w.remainingPct === null || w.nameCode === 'balance') continue;
-    const candidate = { ...w, remainingPct: w.remainingPct };
+type PctWindow = QuotaWindow & { remainingPct: number };
+
+/** Lowest remaining percentage wins; equal percentages prefer the later reset
+ *  (unknown reset = ∞), then declaration order. */
+function pickTightest(list: readonly PctWindow[]): PctWindow | null {
+  let best: PctWindow | null = null;
+  for (const candidate of list) {
     if (!best) {
       best = candidate;
       continue;
     }
-    // A usable window always outranks an exhausted one.
-    const candidateUsable = candidate.remainingPct > 0;
-    const bestUsable = best.remainingPct > 0;
-    if (candidateUsable && !bestUsable) {
-      best = candidate;
-      continue;
-    }
-    if (!candidateUsable && bestUsable) continue;
-    // Both are in the same usability class: the tighter percentage leads.
     if (candidate.remainingPct < best.remainingPct) {
       best = candidate;
       continue;
@@ -75,6 +57,67 @@ export function headlineWindow(windows: QuotaWindow[]): (QuotaWindow & { remaini
     }
   }
   return best;
+}
+
+/**
+ * Compact summaries show the pair's binding cap, honoring what each window
+ * MEANS rather than one global usability ranking:
+ *
+ * - **Period/usage caps are conjunctive** (session 5h / rolling, weekly,
+ *   monthly; class ranks 0–2). Every cap must hold, so the tightest remaining
+ *   percentage across them leads, and an exhausted cap (`remainingPct === 0`)
+ *   blocks the pair even when another period is still full — a full 5h session
+ *   beside a drained weekly 7d allowance means no quota, never 100%.
+ * - **Credit pools are alternative** (base / bonus / add-on / reward / org /
+ *   credits; class rank 4, excluding `balance`). An exhausted pool is skipped
+ *   while another pool still holds quota, so workbuddy's 0% base + 0% bonus +
+ *   8% reward reports 8%; when EVERY pool is exhausted the pair is blocked
+ *   (0%), even beside a usable period cap.
+ * - **Unknown or codeless windows** (class rank 3) default to the conjunctive
+ *   cap group, so an unmapped period can never be hidden behind a usable
+ *   sibling. The one exception is a pair whose known windows are all pools and
+ *   none is a period (Qoder's raw-name personal pool beside `orgPool`): there
+ *   the unknown window joins the pool group, because the pair has no rate cap
+ *   to be conjunctive about.
+ *
+ * A pair is usable iff no group is blocked; its headline is the tightest
+ * usable group head (lowest percentage, later reset, declaration order). When
+ * blocked, the headline is the exhausted blocker (same tie-break). The cash
+ * `balance` window carries no percentage and is never a headline; a pair with
+ * only a balance is reported by `quotaAlert` as the balance alert.
+ */
+export function headlineWindow(windows: QuotaWindow[]): PctWindow | null {
+  const candidates: PctWindow[] = [];
+  for (const w of windows) {
+    if (w.unlimited || w.remainingPct === null || w.nameCode === 'balance') continue;
+    candidates.push({ ...w, remainingPct: w.remainingPct });
+  }
+  const classified = candidates.map((w) => {
+    const rank = w.nameCode !== undefined ? WINDOW_CLASS_RANK[w.nameCode] : undefined;
+    return { w, pool: rank === 4, period: rank !== undefined && rank <= 2 };
+  });
+  const unknownJoinsPools = classified.some((c) => c.pool) && !classified.some((c) => c.period);
+  const periodCaps: PctWindow[] = [];
+  const pools: PctWindow[] = [];
+  for (const { w, pool, period } of classified) {
+    if (pool || (!period && unknownJoinsPools)) pools.push(w);
+    else periodCaps.push(w);
+  }
+  const periodHead = pickTightest(periodCaps);
+  const usablePools = pools.filter((w) => w.remainingPct > 0);
+  const poolHead = pickTightest(usablePools.length > 0 ? usablePools : pools);
+  const periodBlocked = periodHead !== null && periodHead.remainingPct === 0;
+  const poolBlocked = poolHead !== null && poolHead.remainingPct === 0;
+  if (periodBlocked || poolBlocked) {
+    return pickTightest([
+      ...(periodBlocked && periodHead ? [periodHead] : []),
+      ...(poolBlocked && poolHead ? [poolHead] : []),
+    ]);
+  }
+  return pickTightest([
+    ...(periodHead ? [periodHead] : []),
+    ...(poolHead ? [poolHead] : []),
+  ]);
 }
 
 /**
@@ -135,9 +178,8 @@ export type QuotaAlert =
   | { kind: 'balance'; row: QuotaPairRow; window: QuotaWindow; remaining: number };
 
 /** Order two percentage-window candidates: the smallest remaining percentage
- *  wins, an exhausted (0%) window loses to any usable one; ties prefer the
- *  later reset (unknown reset = ∞), then the smaller pair identity so the alert
- *  is deterministic across reloads. */
+ *  wins; ties prefer the later reset (unknown reset = ∞), then the smaller
+ *  pair identity so the alert is deterministic across reloads. */
 function windowBeats(
   pct: number,
   resetAt: number | null,

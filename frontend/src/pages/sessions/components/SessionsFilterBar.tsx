@@ -1,13 +1,16 @@
 import React from 'react';
-import { LayoutGrid, List, Search, Trash2, Users, X } from 'lucide-react';
+import { LayoutGrid, List, MonitorSmartphone, PanelLeft, Search, Trash2, Users, X } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { useI18n } from '../../../i18n/I18nContext';
 import { Combobox } from '../../../components/Combobox';
+import { InfoTip } from '../../../components/InfoTip';
 import { RefreshControl } from '../../../components/RefreshControl';
 import { SegGroup } from '../../../components/SegGroup';
 import { TIER_LABEL } from '../constants';
 import type { SessionFilters } from '../hooks/useSessionFilters';
 import { ICON_SIZE } from '../../../lib/icon-size';
+import { FONT_MONO } from '../../../lib/fonts';
+import { ClientFamilyIcon } from './ClientFamilyIcon';
 
 /**
  * Header, filter strip and row-filter checkboxes of the sessions page.
@@ -22,7 +25,25 @@ export const SessionsFilterBar: React.FC<{
   onAutoRefreshChange: (checked: boolean) => void;
   onClearAll: () => void;
   onRefresh: () => void;
-}> = ({ filters, loading, total, autoRefresh, onAutoRefreshChange, onClearAll, onRefresh }) => {
+  /** Whether the chronology rail is folded. The toolbar toggle owns open/close
+   *  so the rail no longer needs its own header button or an orphan strip. */
+  railCollapsed: boolean;
+  onToggleRail: () => void;
+  /** Timeline node count. It rides the toggle because the inline rail carries no
+   *  header of its own — one panel, one title, one count. */
+  railTotal?: number;
+}> = ({
+  filters,
+  loading,
+  total,
+  autoRefresh,
+  onAutoRefreshChange,
+  onClearAll,
+  onRefresh,
+  railCollapsed,
+  onToggleRail,
+  railTotal,
+}) => {
   const { t } = useI18n();
   return (
     <>
@@ -30,12 +51,32 @@ export const SessionsFilterBar: React.FC<{
         <div className="card-title">
           <Users size={ICON_SIZE['lg']} color="var(--accent-violet)" />
           <span>{t('sessions.sessionsTitle')}</span>
+          {/* Page-scope explanation rides the page TITLE, not the toolbar row:
+              the rail toggle owns that row, and a lone icon beside it read as
+              the timeline's own help instead of the page's. */}
+          <InfoTip text={t('sessions.sessionsDesc')} />
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <button className="btn btn-sm btn-danger" onClick={onClearAll} disabled={loading || total === 0}>
-            <Trash2 size={ICON_SIZE['xs']} />
-            <span>{t('sessions.clearAll')}</span>
-          </button>
+        <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <div className="seg-toggle" role="group" aria-label={t('overview.rangeLabel')}>
+            {(
+              [
+                { value: '', labelKey: 'sessions.daysAll', tipKey: 'sessions.daysAllTip' },
+                { value: '1', labelKey: 'sessions.daysToday', tipKey: 'sessions.daysTodayTip' },
+                { value: '7', labelKey: 'sessions.days7', tipKey: 'sessions.days7Tip' },
+                { value: '30', labelKey: 'sessions.days30', tipKey: 'sessions.days30Tip' },
+              ] as const
+            ).map(({ value, labelKey, tipKey }) => (
+              <button
+                key={value || 'all'}
+                type="button"
+                aria-pressed={filters.daysFilter === value}
+                title={t(tipKey)}
+                onClick={() => filters.setDaysFilter(value)}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+          </div>
           <RefreshControl
             autoRefresh={autoRefresh}
             onAutoRefreshChange={onAutoRefreshChange}
@@ -45,69 +86,16 @@ export const SessionsFilterBar: React.FC<{
             onRefresh={onRefresh}
             loading={loading}
           />
+          <button className="btn btn-sm btn-danger" onClick={onClearAll} disabled={loading || total === 0}>
+            <Trash2 size={ICON_SIZE['xs']} />
+            <span>{t('sessions.clearAll')}</span>
+          </button>
         </div>
       </div>
 
       <div className="session-filter-strip">
-        <div className="session-filter-head">
-          <div className="chip-row" style={{ flexWrap: 'nowrap', gap: 8 }}>
-            <Combobox
-              ariaLabel={t('overview.rangeLabel')}
-              value={filters.daysFilter}
-              onChange={filters.setDaysFilter}
-              options={(
-                [
-                  { value: '', labelKey: 'sessions.daysAll', tipKey: 'sessions.daysAllTip' },
-                  { value: '1', labelKey: 'sessions.daysToday', tipKey: 'sessions.daysTodayTip' },
-                  { value: '7', labelKey: 'sessions.days7', tipKey: 'sessions.days7Tip' },
-                  { value: '30', labelKey: 'sessions.days30', tipKey: 'sessions.days30Tip' },
-                ] as const
-              ).map(({ value, labelKey, tipKey }) => ({
-                value,
-                label: t(labelKey),
-                tip: t(tipKey),
-              }))}
-              style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 140 }}
-            />
-          </div>
-        </div>
-        {/* Selectors + search as ONE unit — see the strip comment above. Under
-            1100px the recency chips take the whole first row, which drops this
-            group onto its own row without spending an empty line on a spacer. */}
+        {/* Search and selectors stay together as the available width changes. */}
         <div className="session-filter-group">
-          <Combobox
-            value={filters.apiKeyFilter}
-            onChange={filters.setApiKeyFilter}
-            options={[
-              { value: '', label: t('sessions.apiKeyAll') },
-              ...filters.apiKeyOptions.map((k) => ({ value: k.id, label: k.name })),
-            ]}
-            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 180 }}
-          />
-          <Combobox
-            value={filters.clientFilter}
-            onChange={filters.setClientFilter}
-            options={[
-              { value: '', label: t('sessions.clientAll') },
-              ...filters.clientOptions.map((o) => ({
-                value: o.id,
-                label: o.id === 'unknown' ? t('sessions.clientOther') : o.label,
-              })),
-            ]}
-            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 180 }}
-          />
-          <Combobox
-            value={filters.tierFilter}
-            onChange={filters.setTierFilter}
-            options={[
-              { value: '', label: t('sessions.tierAll') },
-              ...(Object.keys(TIER_LABEL) as SessionRecord['maxTier'][]).map((tier) => ({
-                value: tier,
-                label: t(TIER_LABEL[tier]),
-              })),
-            ]}
-            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 130 }}
-          />
           {/* Search takes the remaining width; its own label row would be
               noise — the magnifier icon and placeholder already name it. */}
           <div className="session-filter-search">
@@ -145,6 +133,42 @@ export const SessionsFilterBar: React.FC<{
               </button>
             )}
           </div>
+          <Combobox
+            value={filters.apiKeyFilter}
+            onChange={filters.setApiKeyFilter}
+            options={[
+              { value: '', label: t('sessions.apiKeyAll') },
+              ...filters.apiKeyOptions.map((k) => ({ value: k.id, label: k.name })),
+            ]}
+            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 180 }}
+          />
+          <Combobox
+            value={filters.clientFilter}
+            onChange={filters.setClientFilter}
+            optionFontFamily="var(--font-sans)"
+            options={[
+              { value: '', label: t('sessions.clientAll'), icon: <MonitorSmartphone size={ICON_SIZE['md']} aria-hidden /> },
+              ...filters.clientOptions.map((o) => ({
+                value: o.id,
+                label: o.id === 'unknown' ? t('sessions.clientOther') : o.label,
+                icon: <ClientFamilyIcon id={o.id} />,
+              })),
+            ]}
+            style={{ fontFamily: 'var(--font-sans)', fontSize: 'var(--text-sm)', padding: '5px 8px', width: 180 }}
+          />
+          <Combobox
+            value={filters.tierFilter}
+            onChange={filters.setTierFilter}
+            options={[
+              { value: '', label: t('sessions.tierAll') },
+              ...(Object.keys(TIER_LABEL) as SessionRecord['maxTier'][]).map((tier) => ({
+                value: tier,
+                label: t(TIER_LABEL[tier]),
+              })),
+            ]}
+            style={{ fontSize: 'var(--text-sm)', padding: '5px 8px', width: 130 }}
+          />
+
         </div>
         {/* Body layout toggle: table rows vs one full-width card per session.
             The choice is remembered like the row filters, so the operator
@@ -169,27 +193,49 @@ export const SessionsFilterBar: React.FC<{
         </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'flex-start', flexWrap: 'wrap', gap: 16, margin: '0 0 12px 0' }}>
-        <p
+      <div className="session-filter-options">
+        {/* The rail toggle lives here so collapse/expand share one control in
+            the toolbar instead of being split between the rail header and an
+            orphan thin strip when folded. */}
+        <button
+          type="button"
+          className="btn btn-sm sessions-rail-toggle"
+          aria-pressed={!railCollapsed}
+          aria-label={railCollapsed ? t('sessions.chronologyExpand') : t('sessions.chronologyCollapse')}
+          title={railCollapsed ? t('sessions.chronologyExpand') : t('sessions.chronologyCollapse')}
+          onClick={onToggleRail}
           style={{
-            flex: 1,
-            fontSize: 'var(--text-md)',
-            color: 'var(--text-muted)',
-            lineHeight: 'var(--leading-normal)',
-            margin: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '4px 8px',
+            color: railCollapsed ? 'var(--text-dim)' : 'var(--accent)',
           }}
         >
-          {t('sessions.sessionsDesc')}
-        </p>
+          <PanelLeft size={ICON_SIZE['sm']} />
+          <span style={{ fontSize: 'var(--text-sm)' }}>{t('sessions.chronologyTitle')}</span>
+          {/* Count only while the rail is open: the summaries query is disabled
+              when folded, so 0 there would read as an empty timeline. */}
+          {!railCollapsed && typeof railTotal === 'number' && railTotal > 0 && (
+            <span
+              style={{
+                fontSize: 'var(--text-2xs)',
+                color: 'var(--text-dim)',
+                fontFamily: FONT_MONO,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {railTotal.toLocaleString()}
+            </span>
+          )}
+        </button>
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: 16,
-            paddingTop: 2,
-            flexShrink: 0,
-            marginLeft: 'auto',
+            gap: '8px 16px',
+            minWidth: 0,
           }}
         >
           <FilterToggle

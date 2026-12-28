@@ -11,6 +11,7 @@ import { ModelPicker } from '../components/ModelPicker';
 import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
+import { SecretInput } from '../components/SecretInput';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH, DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
 import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
@@ -58,6 +59,9 @@ export const SettingsPage: React.FC = () => {
   const [policyOpen, setPolicyOpen] = useState(false);
   // `@ocr-*` directive cheat-sheet dialog (opened from the namespace group)
   const [showDirCheat, setShowDirCheat] = useState(false);
+  // GitHub mirror picker dialog — presets/custom entry live here so the
+  // settings card stays compact; the active list (if any) stays on the card.
+  const [mirrorsOpen, setMirrorsOpen] = useState(false);
   // Chain-probe in flight (the picker's "test" button).
   const [probing, setProbing] = useState(false);
   // Navigation style — browser-local like the theme, so this card applies on
@@ -134,7 +138,9 @@ export const SettingsPage: React.FC = () => {
         toast.error(t('settings.waPasswordRequired'));
         return;
       }
-      if (waEnabled && waPassword !== '') {
+      // A password can also be saved with login OFF — it still gates raw-key
+      // copy on the Providers page, so its checks apply whenever it is entered.
+      if (waPassword !== '') {
         if (waPassword !== waPassword2) {
           toast.error(t('settings.waMismatch'));
           return;
@@ -612,7 +618,13 @@ export const SettingsPage: React.FC = () => {
                 <InfoTip text={t('settings.githubMirrorsHint')} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrors')}</label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrors')}</label>
+                  <button className="btn btn-sm" style={{ flexShrink: 0 }} onClick={() => setMirrorsOpen(true)}>
+                    <Plus size={ICON_SIZE['sm']} />
+                    <span>{t('settings.githubMirrorsManage')}</span>
+                  </button>
+                </div>
                 {ghMirrors.length === 0 ? (
                   <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', padding: '10px 12px', border: '1px dashed var(--divider)', borderRadius: '8px' }}>
                     {t('settings.githubMirrorsEmpty')}
@@ -669,69 +681,6 @@ export const SettingsPage: React.FC = () => {
                     ))}
                   </div>
                 )}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                    <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrorsPresets')}</span>
-                    <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
-                      <Gauge size={ICON_SIZE['sm']} />
-                      <span>{mirrorProbing ? t('settings.githubMirrorsTesting') : t('settings.githubMirrorsTest')}</span>
-                    </button>
-                  </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
-                    {GITHUB_MIRROR_PRESETS.map(preset => {
-                      const added = ghMirrors.includes(preset);
-                      const full = !added && ghMirrors.length >= GITHUB_MIRRORS_MAX;
-                      const probe = mirrorProbes[preset];
-                      return (
-                        <button
-                          key={preset}
-                          type="button"
-                          className="chip"
-                          aria-pressed={added}
-                          title={probe ? (probe.ok ? preset : `${preset} — ${probe.error ?? ''}`) : added ? t('settings.githubMirrorsRemove') : preset}
-                          onClick={() => (added ? removeGithubMirror(preset) : addGithubMirror(preset))}
-                          disabled={full}
-                        >
-                          {added ? <Check size={ICON_SIZE['xs']} /> : <Plus size={ICON_SIZE['xs']} />}
-                          <span>{preset.replace(/^https:\/\//, '').replace(/\/$/, '')}</span>
-                          {probe && (
-                            <span style={{ marginLeft: '2px', fontWeight: 'var(--font-semibold)', color: added ? 'inherit' : probe.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
-                              {probe.ok ? `${probe.ms}ms` : '✗'}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  <input
-                    className="input"
-                    style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
-                    spellCheck={false}
-                    placeholder={t('settings.githubMirrorsPlaceholder')}
-                    value={mirrorDraft}
-                    onChange={e => setMirrorDraft(e.target.value)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
-                      }
-                    }}
-                    disabled={ghMirrors.length >= GITHUB_MIRRORS_MAX}
-                  />
-                  <button
-                    className="btn btn-sm"
-                    style={{ flexShrink: 0 }}
-                    disabled={!mirrorDraft.trim() || ghMirrors.length >= GITHUB_MIRRORS_MAX}
-                    onClick={() => {
-                      if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
-                    }}
-                  >
-                    <Plus size={ICON_SIZE['sm']} />
-                    <span>{t('settings.githubMirrorsAdd')}</span>
-                  </button>
-                </div>
               </div>
             </div>
             <div style={{ borderTop: '1px solid var(--divider)', paddingTop: '12px' }}>
@@ -750,15 +699,13 @@ export const SettingsPage: React.FC = () => {
                 )}
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input
-                  className="input"
-                  type="password"
-                  style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)', flex: 1 }}
+                <SecretInput
                   value={ghTokenDraft}
-                  onChange={e => setGhTokenDraft(e.target.value)}
+                  onChange={setGhTokenDraft}
                   placeholder="ghp_..."
-                  autoComplete="new-password"
                   disabled={ghTokenSaving}
+                  style={{ flex: 1 }}
+                  inputStyle={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
                 />
                 {ghToken?.githubTokenSet && (
                   <button className="btn btn-sm" style={{ flexShrink: 0 }} disabled={ghTokenSaving} onClick={() => void clearGithubToken()} title={t('localModels.tokenClear')}>
@@ -1328,6 +1275,80 @@ export const SettingsPage: React.FC = () => {
           </Dialog>
         )}
 
+        {mirrorsOpen && (
+          <Dialog
+            title={t('settings.githubMirrorsTitle')}
+            subtitle={<span>{t('settings.githubMirrorsHint')}</span>}
+            onClose={() => setMirrorsOpen(false)}
+            closeLabel={t('common.close')}
+            width={560}
+            headerActions={
+              <button className="btn btn-sm" disabled={mirrorProbing} onClick={() => void testGithubMirrors()}>
+                <Gauge size={ICON_SIZE['sm']} />
+                <span>{mirrorProbing ? t('settings.githubMirrorsTesting') : t('settings.githubMirrorsTest')}</span>
+              </button>
+            }
+          >
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>{t('settings.githubMirrorsPresets')}</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+                {GITHUB_MIRROR_PRESETS.map(preset => {
+                  const added = ghMirrors.includes(preset);
+                  const full = !added && ghMirrors.length >= GITHUB_MIRRORS_MAX;
+                  const probe = mirrorProbes[preset];
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="chip"
+                      aria-pressed={added}
+                      title={probe ? (probe.ok ? preset : `${preset} — ${probe.error ?? ''}`) : added ? t('settings.githubMirrorsRemove') : preset}
+                      onClick={() => (added ? removeGithubMirror(preset) : addGithubMirror(preset))}
+                      disabled={full}
+                    >
+                      {added ? <Check size={ICON_SIZE['xs']} /> : <Plus size={ICON_SIZE['xs']} />}
+                      <span>{preset.replace(/^https:\/\//, '').replace(/\/$/, '')}</span>
+                      {probe && (
+                        <span style={{ marginLeft: '2px', fontWeight: 'var(--font-semibold)', color: added ? 'inherit' : probe.ok ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
+                          {probe.ok ? `${probe.ms}ms` : '✗'}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <input
+                className="input"
+                style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: 'var(--text-sm)' }}
+                spellCheck={false}
+                placeholder={t('settings.githubMirrorsPlaceholder')}
+                value={mirrorDraft}
+                onChange={e => setMirrorDraft(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
+                  }
+                }}
+                disabled={ghMirrors.length >= GITHUB_MIRRORS_MAX}
+              />
+              <button
+                className="btn btn-sm"
+                style={{ flexShrink: 0 }}
+                disabled={!mirrorDraft.trim() || ghMirrors.length >= GITHUB_MIRRORS_MAX}
+                onClick={() => {
+                  if (addGithubMirror(mirrorDraft)) setMirrorDraft('');
+                }}
+              >
+                <Plus size={ICON_SIZE['sm']} />
+                <span>{t('settings.githubMirrorsAdd')}</span>
+              </button>
+            </div>
+          </Dialog>
+        )}
+
         {/* Console Access (webAuth) — narrow group like the siblings; keeps a
             DEDICATED save flow (it is not hot-applied by the header save), see
             handleWebAuthSave. The dirty badge exists because a pending change
@@ -1403,26 +1424,20 @@ export const SettingsPage: React.FC = () => {
                   <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
                     {t('settings.waNewPassword')}
                   </label>
-                  <input
-                    type="password"
+                  <SecretInput
                     value={waPassword}
-                    onChange={e => { setWaPassword(e.target.value); if (e.target.value !== '') setWaEnabled(true); }}
+                    onChange={setWaPassword}
                     placeholder={waConfig.hasPassword ? t('settings.waKeepPassword') : '••••••'}
-                    autoComplete="new-password"
-                    className="input"
                   />
                 </div>
                 <div>
                   <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
                     {t('settings.waConfirm')}
                   </label>
-                  <input
-                    type="password"
+                  <SecretInput
                     value={waPassword2}
-                    onChange={e => setWaPassword2(e.target.value)}
+                    onChange={setWaPassword2}
                     disabled={waPassword === ''}
-                    autoComplete="new-password"
-                    className="input"
                   />
                 </div>
               </div>

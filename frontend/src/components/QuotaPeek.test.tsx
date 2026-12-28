@@ -151,6 +151,43 @@ describe('QuotaPeek — sidebar footer chip', () => {
     expect(chip.textContent).toBe('Quota');
   });
 
+  it('labels the panel row counts as used beside the remaining-percent headline', () => {
+    renderPeek([pairRow('alpha', [windowWith('weekly', 9, null, { used: 91, total: 100 })])]);
+    const chip = screen.getByRole('button', { name: /Quota — alpha/ });
+    fireEvent.mouseEnter(chip.parentElement as HTMLElement);
+    expect(screen.getAllByText('9% left')).toHaveLength(2); // chip + row headline
+    expect(screen.getByText('Weekly · used 91 / 100')).toBeTruthy();
+  });
+
+  it('keeps the covered-pairs pill on coverage across status segments', () => {
+    const failure = { reason: 'auth' as const, at: 1 };
+    renderPeek([
+      pairRow('healthy', [windowWith('weekly', 40, null)]),
+      pairRow('broken', [windowWith('weekly', 0, null)], { badge: 'unverified', lastFailure: failure }),
+    ]);
+    const chip = screen.getByRole('button', { name: /Quota — healthy/ });
+    fireEvent.mouseEnter(chip.parentElement as HTMLElement);
+    expect(screen.getByText('2 covered pairs')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Sync failed' }));
+    expect(screen.getByText('2 covered pairs')).toBeTruthy();
+  });
+
+  it('lets an exhausted weekly cap block a full session window on chip and row', () => {
+    renderPeek([
+      pairRow('minimax-cn-coding-plan', [
+        windowWith('modelSession', 100, null, { name: 'M-series (5h)', nameArg: 'M-series', used: 0, total: 100 }),
+        windowWith('modelWeekly', 0, null, { name: 'M-series (7d)', nameArg: 'M-series', used: 100, total: 100 }),
+      ]),
+    ]);
+    const chip = screen.getByRole('button', { name: /Quota — minimax-cn-coding-plan/ });
+    expect(chip.textContent).toBe('0% left');
+    expect(chip.getAttribute('title')).toContain('M-series (7d)');
+    expect(chip.getAttribute('title')).toContain('0% left');
+    fireEvent.mouseEnter(chip.parentElement as HTMLElement);
+    expect(screen.getAllByText('0% left')).toHaveLength(2); // chip + row headline
+    expect(screen.getByText('M-series (7d) · used 100 / 100')).toBeTruthy();
+  });
+
   it('reports the tightest usable pool, not an exhausted base pool, when credit pools are mixed', () => {
     renderPeek([
       pairRow('workbuddy-cn', [

@@ -8,6 +8,7 @@ import { HoverCard } from '../../../components/HoverCard';
 import { BRANCH_INDENT, BRANCH_RAIL_BASE, NO_VALUE, STALL_RATIO_WARN } from '../constants';
 import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { useScrollHighlight } from '../hooks/useScrollHighlight';
 import type { SessionRowActions } from '../types';
 import {
   AdvisoryMark,
@@ -43,14 +44,16 @@ export const SessionRow: React.FC<{
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   actions: SessionRowActions;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions }) => {
+  highlight?: boolean;
+}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, highlight }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
   const hasOrigin = Boolean((s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0));
+  const rowRef = useScrollHighlight<HTMLTableRowElement>(!!highlight);
 
   return (
-    <tr style={{ borderBottom: '1px solid var(--divider)' }}>
+    <tr ref={rowRef} data-session-id={s.id} style={{ borderBottom: '1px solid var(--divider)' }}>
       <td
         className="session-tree-cell"
         style={{

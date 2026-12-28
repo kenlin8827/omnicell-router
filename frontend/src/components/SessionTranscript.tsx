@@ -820,7 +820,7 @@ const TurnCard: React.FC<{
             )}
             <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: MONO, marginLeft: excerpt ? 0 : 'auto', flexShrink: 0 }}>
               {t('captures.turnStepsUnit', { n: turn.steps.length })}
-              {turn.totalLatencyMs > 0 ? ` · ${fmtDur(turn.totalLatencyMs)}` : ''}
+              {turn.totalLatencyMs > 0 ? ` · ${fmtDur(turn.totalLatencyMs, t)}` : ''}
             </span>
             {onFocus && (
               <button
@@ -962,7 +962,7 @@ const FocusTurnView: React.FC<{
         )}
         <span style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', fontFamily: MONO, marginLeft: 'auto' }}>
           {t('captures.turnStepsUnit', { n: turn.steps.length })}
-          {turn.totalLatencyMs > 0 ? ` · ${fmtDur(turn.totalLatencyMs)}` : ''}
+          {turn.totalLatencyMs > 0 ? ` · ${fmtDur(turn.totalLatencyMs, t)}` : ''}
         </span>
       </div>
       {promptText ? (

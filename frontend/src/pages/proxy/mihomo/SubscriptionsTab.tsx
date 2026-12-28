@@ -77,7 +77,7 @@ export const SubscriptionsTab: React.FC = () => {
                         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sub.url}</div>
                         <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginTop: '4px' }}>
                           {typeof info?.nodeCount === 'number' ? t('proxy.subNodes', { count: info.nodeCount }) : t('proxy.subNever')}
-                          {enabled ? ` · ${t('proxy.subAutoEvery', { every: fmtDur((sub.interval ?? DEFAULT_MIHOMO_SUB_INTERVAL_SEC) * 1000) })}` : null}
+                          {enabled ? ` · ${t('proxy.subAutoEvery', { every: fmtDur((sub.interval ?? DEFAULT_MIHOMO_SUB_INTERVAL_SEC) * 1000, t) })}` : null}
                           {updated ? (
                             <>
                               {' · '}
