@@ -3,6 +3,12 @@ import type { SessionRecord } from '../../lib/api';
 
 export const PAGE_SIZES = [10, 20, 25, 50, 100, 200];
 
+/** Inline chronology-rail width bounds (px), shared by the rail, its splitter,
+ *  and its persisted preference. */
+export const RAIL_DEFAULT_WIDTH = 264;
+export const RAIL_MIN_WIDTH = 200;
+export const RAIL_MAX_WIDTH = 480;
+
 /** Indent step (px) per nesting depth of a subagent branch (table + card views). */
 export const BRANCH_INDENT = 20;
 /** Left offset (px) of the depth-0 guide rail inside the session cell: cell

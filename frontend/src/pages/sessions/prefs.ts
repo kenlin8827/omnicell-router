@@ -18,6 +18,8 @@ export const VIEW_MODE_KEY = 'ocr.sessions.viewMode';
 export const AUTO_REFRESH_KEY = 'ocr.sessions.autoRefresh';
 /** Remembered chronology-rail collapse: an absent key keeps the rail closed. */
 export const TIMELINE_COLLAPSED_KEY = 'ocr.sessions.timelineCollapsed';
+/** Remembered inline chronology-rail width; the drawer keeps its own default. */
+export const RAIL_WIDTH_KEY = 'ocr.sessions.railWidth';
 
 export type SessionsViewMode = 'list' | 'cards';
 

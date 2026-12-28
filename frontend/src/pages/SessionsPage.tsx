@@ -5,10 +5,15 @@ import { useMediaQuery } from '../lib/useMediaQuery';
 import type { SessionRecord } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { Pagination } from '../components/Pagination';
+import { useSplitterWidth, VSplitter } from '../components/Splitter';
 import {
   AUTO_REFRESH_KEY,
   MessagesDialog,
   PAGE_SIZES,
+  RAIL_DEFAULT_WIDTH,
+  RAIL_MAX_WIDTH,
+  RAIL_MIN_WIDTH,
+  RAIL_WIDTH_KEY,
   SessionCardList,
   SessionsChronologyRail,
   SessionsFilterBar,
@@ -91,6 +96,12 @@ export const SessionsPage: React.FC = () => {
   // fetches nothing (the summaries hook's `enabled` is false) and collapses to
   // a thin bar with an expand button.
   const [railCollapsed, setRailCollapsed] = useState(() => readFilterPref(TIMELINE_COLLAPSED_KEY, true));
+  const railSize = useSplitterWidth({
+    storageKey: RAIL_WIDTH_KEY,
+    initial: RAIL_DEFAULT_WIDTH,
+    min: RAIL_MIN_WIDTH,
+    max: RAIL_MAX_WIDTH,
+  });
   useEffect(() => {
     writeFilterPref(TIMELINE_COLLAPSED_KEY, railCollapsed);
   }, [railCollapsed]);
@@ -303,14 +314,28 @@ export const SessionsPage: React.FC = () => {
       />
       <div style={{ display: 'flex', flexDirection: 'row', flex: 1, minHeight: 0, minWidth: 0 }}>
         {!narrowRail && railOpen && (
-          <SessionsChronologyRail
-            summaries={summaries}
-            total={summaryTotal}
-            loading={summariesLoading}
-            currentPageIds={currentPageIds}
-            activeSessionId={activeSessionId}
-            onLocate={onLocate}
-          />
+          <>
+            <SessionsChronologyRail
+              summaries={summaries}
+              total={summaryTotal}
+              loading={summariesLoading}
+              currentPageIds={currentPageIds}
+              activeSessionId={activeSessionId}
+              onLocate={onLocate}
+              width={railSize.width}
+            />
+            <VSplitter
+              hot={railSize.hot}
+              onResizeStart={railSize.onResizeStart}
+              onHotChange={railSize.setHot}
+              onReset={railSize.reset}
+              onNudge={railSize.nudge}
+              label={t('sessions.chronologyTitle')}
+              width={railSize.width}
+              min={RAIL_MIN_WIDTH}
+              max={RAIL_MAX_WIDTH}
+            />
+          </>
         )}
         {/* Narrow layout: the same rail mounted in a left drawer over the table
             (scrim press / Escape / locate / the header chevron all dismiss it). */}
