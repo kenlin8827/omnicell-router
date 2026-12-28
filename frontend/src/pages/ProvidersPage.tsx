@@ -51,6 +51,7 @@ import { Pagination } from '../components/Pagination';
 import { EgressIcon } from '../components/EgressIcon';
 import { Switch } from '../components/Switch';
 import { InfoTip } from '../components/InfoTip';
+import { SecretInput } from '../components/SecretInput';
 import { useModelTest } from '../lib/useModelTest';
 import { fmtLatency } from '../lib/format';
 import { byWindowClass, headlineWindow } from '../lib/quotaRank';
@@ -525,11 +526,13 @@ function formatCountdown(ms: number): string {
 
 /**
  * Per-credential quota badge — four states, display-only (never
- * gates routing). Compact label = the headline window's remaining percent
- * (probed) or a one-word state (declared / unverified); the tooltip lists every
- * window with its reset countdown, plus provenance (plan / entry / verified).
- * Staleness is honest: a probe failure keeps the last values and dims the
- * badge — the store, not the badge, is the source of truth.
+ * gates routing). Compact label = the headline window's remaining percent,
+ * labeled as remaining (`{pct}% left` / `剩 {pct}%`, the same plane wording as
+ * the peek chip and page meter) or a one-word state (declared / unverified);
+ * the tooltip lists every window with its reset countdown, plus provenance
+ * (plan / entry / verified). Staleness is honest: a probe failure keeps the
+ * last values and dims the badge — the store, not the badge, is the source of
+ * truth.
  */
 function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
   const { t } = useI18n();
@@ -541,10 +544,10 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
   if (quota.badge === 'probed') {
     const pct = tightest?.remainingPct ?? null;
     color = pct === null ? 'var(--text-dim)' : pct < 10 ? 'var(--accent-rose)' : pct < 25 ? 'var(--accent-amber)' : 'var(--accent)';
-    label = pct === null ? '•' : `${Math.round(pct)}%`;
+    label = pct === null ? '•' : t('op.quotaLeft', { pct: Math.round(pct) });
   } else if (quota.badge === 'stale') {
     color = 'var(--text-dim)';
-    label = tightest ? `${Math.round(tightest.remainingPct)}%` : '—';
+    label = tightest ? t('op.quotaLeft', { pct: Math.round(tightest.remainingPct) }) : '—';
   } else if (quota.badge === 'declared') {
     label = t('op.quotaBadgeDeclared');
   } else {
@@ -594,8 +597,11 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
         desc = t('op.quotaBalance', { amount: unit ? `${amount} ${unit}` : amount });
       } else if (w.unlimited || w.total === null) desc = t('op.quotaNoCap');
       else if (w.remainingPct !== null && w.total === 100) desc = t('op.quotaLeft', { pct: Math.round(w.remainingPct) });
-      else if (w.remainingPct !== null) desc = `${Math.round(w.remainingPct)}% · ${t('op.quotaLeftAbs', { remaining: fmtNum((w.total ?? 0) - (w.used ?? 0)), total: fmtNum(w.total ?? 0) })}`;
-      else desc = t('op.quotaLeftAbs', { remaining: fmtNum((w.total ?? 0) - (w.used ?? 0)), total: fmtNum(w.total ?? 0) });
+      else if (w.remainingPct !== null) {
+        // Both halves stay labeled as remaining: a bare "8%" before "505 left
+        // of 5968" can still be read as the used share.
+        desc = `${t('op.quotaLeft', { pct: Math.round(w.remainingPct) })} · ${t('op.quotaLeftAbs', { remaining: fmtNum((w.total ?? 0) - (w.used ?? 0)), total: fmtNum(w.total ?? 0) })}`;
+      } else desc = t('op.quotaLeftAbs', { remaining: fmtNum((w.total ?? 0) - (w.used ?? 0)), total: fmtNum(w.total ?? 0) });
       if (w.resetAt && w.resetAt > now) desc += ` · ${t('op.quotaResets', { when: formatCountdown(w.resetAt - now) })}`;
       lines.push(`${quotaWindowLabel(w, t)}: ${desc}`);
     }
@@ -668,10 +674,10 @@ type CredentialZoomRowProps = {
   onToggleDisabled: (a: CredentialHealth) => void;
   onClearSuspect: (a: CredentialHealth) => void;
   /**
-   * Reveal re-enters the console LOGIN password, so the
-   * copy affordance only exists where that password lives (webAuth active).
-   * Disabled-with-reason, never silently absent — a mystery-disabled button is
-   * the same UX bug as an unlabeled one.
+   * Reveal re-enters the console password, so the copy affordance only exists
+   * where that password is set (webAuth.passwordHash — independent of the
+   * login switch). Disabled-with-reason, never silently absent — a
+   * mystery-disabled button is the same UX bug as an unlabeled one.
    */
   canReveal: boolean;
   onCopyKey: (a: CredentialHealth) => void;
@@ -1177,24 +1183,13 @@ const RevealKeyDialog: React.FC<RevealDialogProps> = ({
         </>
       }
     >
-      <input
-        className="input secret-mask"
-        // Re-auth gate. type="password" is unusable here: Chrome treats it
-        // (even with "new-password") as a registration field and pops the
-        // credential dropdown on focus — offering to fill the saved login
-        // (silently satisfying the gate) or to GENERATE a strong password
-        // (a random value that fails verification and may overwrite the
-        // saved credential). No autocomplete value suppresses that dropdown;
-        // the only reliable lever is not being a password field at all
-        // (masking via .secret-mask in styles/index.css).
-        type="text"
-        autoComplete="off"
-        spellCheck={false}
-        autoFocus
-        style={{ fontSize: 'var(--text-sm)', width: '100%', marginBottom: 8 }}
-        placeholder={t('op.copyKeyPassword')}
+      <SecretInput
         value={password}
-        onChange={(e) => onPassword(e.target.value)}
+        onChange={onPassword}
+        autoFocus
+        placeholder={t('op.copyKeyPassword')}
+        style={{ marginBottom: 8 }}
+        inputStyle={{ fontSize: 'var(--text-sm)' }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') onConfirm();
           if (e.key === 'Escape') onCancel();
@@ -1656,11 +1651,11 @@ export const ProvidersPage: React.FC = () => {
   const [ocError, setOcError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  // Controlled key reveal. The gate is a re-entry of
-  // the console LOGIN password (a secret the browser does not keep after
-  // login), so the flow only exists while webAuth is active; the session
-  // probe is the same one App's boot gate uses.
-  const [webAuthActive, setWebAuthActive] = useState(false);
+  // Controlled key reveal. The gate is a re-entry of the console password
+  // (a secret the browser does not keep after login), so the flow exists
+  // whenever a console password is set — whether or not console login is
+  // enabled. The session probe is the same one App's boot gate uses.
+  const [canRevealKey, setCanRevealKey] = useState(false);
   const [revealTarget, setRevealTarget] = useState<CredentialHealth | null>(null);
   const [revealPassword, setRevealPassword] = useState('');
   const [revealError, setRevealError] = useState('');
@@ -2765,8 +2760,8 @@ export const ProvidersPage: React.FC = () => {
     loadCatalog();
     api
       .getAuthSession()
-      .then((s) => setWebAuthActive(Boolean(s.webAuth?.active)))
-      .catch(() => setWebAuthActive(false));
+      .then((s) => setCanRevealKey(Boolean(s.webAuth?.hasPassword)))
+      .catch(() => setCanRevealKey(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -3902,7 +3897,7 @@ export const ProvidersPage: React.FC = () => {
                 : t('op.fKeyOptionalTip')
             }
           >
-            <input className="input" style={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phKey')} value={form.apiKey} onChange={e => setForm({ ...form, apiKey: e.target.value })} />
+            <SecretInput style={{ flex: '1 1 auto', minWidth: 0 }} inputStyle={{ fontSize: 'var(--text-sm)' }} placeholder={t('op.phKey')} value={form.apiKey} onChange={value => setForm({ ...form, apiKey: value })} />
           </FormField>
           {/* Protocol is the last dial fact of the create form, and matches the edit
               dialog order, in a full-width cell so the dropdown, the custom-id lane
@@ -4311,7 +4306,7 @@ export const ProvidersPage: React.FC = () => {
             onDisconnect: handleCredentialDisconnect,
             onToggleDisabled: handleCredentialToggleDisabled,
             onClearSuspect: handleCredentialClearSuspect,
-            canReveal: webAuthActive,
+            canReveal: canRevealKey,
             onCopyKey: handleCredentialCopyKey,
             onEditLimits: (acc: CredentialHealth) => openLimitsDialog(p.id, acc),
             onEditWeight: (acc: CredentialHealth) => setWeightTarget(acc),

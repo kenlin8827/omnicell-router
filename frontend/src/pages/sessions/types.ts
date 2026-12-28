@@ -38,6 +38,10 @@ export interface SessionListProps extends SessionRowActions {
   captureOn: boolean;
   /** Localized empty-state message when `rows` is empty. */
   empty: string;
+  /** Session id to scroll into view and briefly highlight (chronology-rail
+   *  locate). Applied after the page containing it has loaded; cleared by the
+   *  page after a short flash. */
+  highlightSessionId?: string | null;
 }
 
 export type { SessionRowModel };

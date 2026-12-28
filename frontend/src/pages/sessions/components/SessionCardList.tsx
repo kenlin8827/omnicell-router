@@ -9,7 +9,7 @@ import { SessionCard } from './SessionCard';
  * `SessionCard`.
  */
 export const SessionCardList: React.FC<SessionListProps> = (props) => {
-  const { rows, collapsedBranches, onToggleBranch, captureOn, empty } = props;
+  const { rows, collapsedBranches, onToggleBranch, captureOn, empty, highlightSessionId } = props;
   const actions = pickRowActions(props);
 
   if (rows.length === 0) {
@@ -41,6 +41,7 @@ export const SessionCardList: React.FC<SessionListProps> = (props) => {
             onToggleBranch={onToggleBranch}
             captureOn={captureOn}
             actions={actions}
+            highlightSessionId={highlightSessionId}
           />
         ))}
       </div>
@@ -54,13 +55,15 @@ const CardBranch: React.FC<{
   onToggleBranch: (id: string) => void;
   captureOn: boolean;
   actions: ReturnType<typeof pickRowActions>;
-}> = ({ node, collapsedBranches, onToggleBranch, captureOn, actions }) => (
+  highlightSessionId?: string | null;
+}> = ({ node, collapsedBranches, onToggleBranch, captureOn, actions, highlightSessionId }) => (
   <SessionCard
     row={node.row}
     collapsedBranches={collapsedBranches}
     onToggleBranch={onToggleBranch}
     captureOn={captureOn}
     actions={actions}
+    highlight={highlightSessionId === node.row.session.id}
   >
     {node.children.map((child) => (
       <CardBranch
@@ -70,6 +73,7 @@ const CardBranch: React.FC<{
         onToggleBranch={onToggleBranch}
         captureOn={captureOn}
         actions={actions}
+        highlightSessionId={highlightSessionId}
       />
     ))}
   </SessionCard>

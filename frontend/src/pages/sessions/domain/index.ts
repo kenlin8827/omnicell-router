@@ -7,3 +7,4 @@ export * from './metrics';
 export * from './switch-timeline';
 export * from './turns';
 export * from './session-forest';
+export * from './locate';

@@ -13,8 +13,8 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Drawer } from '../components/Drawer';
 import { Dialog } from '../components/Dialog';
+import { SecretInput } from '../components/SecretInput';
 import { FONT_MONO } from '../lib/fonts';
-import { CAN_MASK_TEXT } from '../lib/secret-mask';
 import { ICON_SIZE } from '../lib/icon-size';
 
 /**
@@ -547,21 +547,9 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
 
           <div style={FIELD}>
             <label style={{ ...LABEL, marginBottom: 0 }}>{t('pluginMarket.sourceToken')}</label>
-            <input
-              className="input secret-mask"
-              // `type="password"` is unusable here: Chrome (and any manager on the
-              // same heuristic) treats it as a login field even with
-              // `autoComplete="new-password"` — it prefills a saved site credential
-              // on mount and drapes "save / generate password" over the box. No
-              // autocomplete value suppresses that; not being a password field is
-              // the only reliable lever, `.secret-mask` doing the masking (the
-              // ProvidersPage re-auth gate uses the same recipe). A browser that cannot
-              // mask a text input keeps a real password field instead of showing
-              // the PAT in clear.
-              type={CAN_MASK_TEXT ? 'text' : 'password'}
-              autoComplete="off"
-              spellCheck={false}
-              style={{ width: '100%', fontFamily: FONT_MONO }}
+            <SecretInput
+              value={form.token}
+              onChange={(value) => setForm({ ...form, token: value })}
               // A stored value is never echoed, so an EXISTING token can
               // only be replaced or cleared — its box starts out inert. A row
               // with no token has nothing to protect: the box is simply a
@@ -572,8 +560,7 @@ export const PluginSourceDrawer: React.FC<{ onClose: () => void; onChanged?: () 
                   ? 'pluginMarket.sourceTokenKeep'
                   : 'pluginMarket.sourceTokenPlaceholder'
               )}
-              value={form.token}
-              onChange={(e) => setForm({ ...form, token: e.target.value })}
+              inputStyle={{ fontFamily: FONT_MONO }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void saveForm();
               }}

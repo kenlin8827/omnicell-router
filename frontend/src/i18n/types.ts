@@ -18,12 +18,21 @@ export interface TranslationDict {
     /** Multi-select panel header × button that closes the panel. */
     close: string;
   };
-  /** Unit labels for the shared DurationInput (components/DurationInput.tsx). */
+  /** Unit labels for the shared DurationInput (components/DurationInput.tsx),
+   *  plus the count+unit templates every compact countdown and quota-window
+   *  period is mapped through (lib/format.ts fmtDur, lib/quota-window-label.ts).
+   *  The unit spelling and its separator are per-locale facts, so a period is
+   *  never baked as "5h"/"7d" into label text. */
   duration: {
     ms: string;
     s: string;
     min: string;
     h: string;
+    /** Count+unit for an elapsed/waiting span (countdowns, "ago" lines). */
+    seconds: string;
+    minutes: string;
+    hours: string;
+    days: string;
   };
   /** Section titles shared by the configuration dialogs (model editor, OCR
    * source editor) so both forms group their fields the same way. */
@@ -63,6 +72,9 @@ export interface TranslationDict {
     copyFailed: string;
     requiredFields: string;
     dismissToast: string;
+    /** Reveal / hide toggle on masked secret inputs (components/SecretInput.tsx). */
+    showSecret: string;
+    hideSecret: string;
   };
   /** Outbound-egress glyph shared by every surface that shows where a request
    *  left the machine (components/EgressIcon.tsx). One icon per row; the
@@ -105,8 +117,6 @@ export interface TranslationDict {
     keyManualPlaceholder: string;
     keyDisabled: string;
     keyEmpty: string;
-    keyShow: string;
-    keyHide: string;
     modelLabel: string;
     modelPlaceholder: string;
     modelsLoadFailed: string;
@@ -2004,6 +2014,26 @@ export interface TranslationDict {
     /** Branch caret labels on a parent row with subagent children. */
     branchExpand: string;
     branchCollapse: string;
+    /** Chronology rail (left sidebar): title shown at the rail's head. */
+    chronologyTitle: string;
+    /** Chronology rail: expand the collapsed rail back to its full width. */
+    chronologyExpand: string;
+    /** Chronology rail: collapse the rail to a thin bar. */
+    chronologyCollapse: string;
+    /** Chronology rail: empty-state when no sessions match the current filters. */
+    chronologyEmpty: string;
+    /** Chronology rail: bucket label for sessions active today. */
+    chronologyToday: string;
+    /** Chronology rail: bucket label for sessions active yesterday. */
+    chronologyYesterday: string;
+    /** Chronology rail: per-bucket count template ({count} sessions). */
+    chronologyCount: string;
+    /** Chronology rail: button to reveal the next batch of nodes. Progressive
+     *  rendering keeps the DOM light; the full set is still fetched so the
+     *  index→page locate math stays exact. */
+    chronologyLoadMore: string;
+    /** Chronology rail: shown when every node in the filtered set is rendered. */
+    chronologyReachedBottom: string;
     /** Table empty state while {@link hideSubagents} hides every visible root. */
     emptySubagentsHidden: string;
     /** Table empty state while {@link hideOneShot} hides every visible row. */
@@ -2277,6 +2307,9 @@ export interface TranslationDict {
     upstreamSaid: string;
     /** Qualifies meters that are the last good read while the sync fails. */
     staleNumbers: string;
+    /** Absolute usage caption (`used / total`), labeled so the counts are not
+     *  read against the remaining-percent headline as an inverted ratio. */
+    usedOf: string;
     /** Window value: absolute used/total plus the remaining percent, labeled. */
     windowUsedOf: string;
     /** Window value when only a percent is known. */
@@ -2305,6 +2338,9 @@ export interface TranslationDict {
        *  second pool behind the account's own quota. */
       orgPool: string;
       balance: string;
+      /** `{period}` is a duration.* span (e.g. "5h" / "5 小时"), so the fixed
+       *  windows map their length through the locale unit table, never a
+       *  hardcoded "5h"/"7d". */
       sessionHours: string;
       session5h: string;
       weekly7d: string;
@@ -3321,6 +3357,7 @@ export interface TranslationDict {
     githubMirrorsTest: string;
     githubMirrorsTesting: string;
     githubMirrorsProbeFail: string;
+    githubMirrorsManage: string;
     capTitle: string;
     capEnable: string;
     capRetention: string;

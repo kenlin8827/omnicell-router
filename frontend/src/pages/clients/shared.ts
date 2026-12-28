@@ -22,6 +22,17 @@ export const clientsRosterTab = (hookKind: string | undefined): 'config' | 'prox
 export const clientsDetailPath = (tab: 'config' | 'proxy', name: string): string =>
   `${clientsTabPath(tab)}/${encodeURIComponent(name)}`;
 
+/** Roster search predicate shared by the Clients page and the Overview
+ *  roster card: case-insensitive substring over display name, adapter id and
+ *  config path. An empty (or blank) query matches every client. */
+export const clientMatchesFilter = (
+  c: { displayName: string; name: string; configPath?: string },
+  filter: string,
+): boolean => {
+  const q = filter.trim().toLowerCase();
+  return q === '' || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(q));
+};
+
 /** True for a valid `:tab` segment (anything else lands on `config`). */
 export const isClientsTab = (value: string | undefined): value is ClientsTab =>
   value !== undefined && (CLIENTS_TABS as readonly string[]).includes(value);

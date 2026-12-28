@@ -183,7 +183,7 @@ describe('icon size scale', () => {
     expect(modelsPage.match(/size="toolbar"/g)).toHaveLength(4);
     expect(marketShared).toMatch(/<Chip\r?\n\s+size="toolbar"/);
     expect(marketShared).toContain('<span className="chip chip--toolbar"');
-    expect(sessionsFilter).toContain("ariaLabel={t('overview.rangeLabel')}");
+    expect(sessionsFilter).toContain("aria-label={t('overview.rangeLabel')}");
     expect(sessionsFilter).not.toContain('<Chip');
   });
 });

@@ -1632,6 +1632,11 @@ export function createServer(
       hideSubagents?: string;
       hasChildren?: string;
       activeAfter?: string;
+      /** Summary mode: return a lightweight projection of EVERY filtered session
+       *  (no pagination) for the console chronology rail. The rail needs the full
+       *  filtered set to compute a session's page index, so this branch skips the
+       *  limit/offset slice and emits only the fields the rail renders. */
+      summary?: string;
     };
     const limit = query.limit !== undefined ? parseInt(query.limit, 10) : undefined;
     const offset = query.offset ? parseInt(query.offset, 10) : 0;
@@ -1680,6 +1685,8 @@ export function createServer(
     // stays truthful; absent/invalid values mean "every session".
     const activeAfterMs = Number.parseInt(firstStr(query.activeAfter), 10);
     const activeAfter = Number.isFinite(activeAfterMs) ? activeAfterMs : 0;
+    // Summary mode (chronology rail): projected fields only, no slice. See above.
+    const summary = firstStr(query.summary) === '1';
 
     const traceTracker = orchestrator.getTraceTracker();
     // Live sessions (entity + traces) and sessions that exist only in the
@@ -1871,6 +1878,27 @@ export function createServer(
       filtered = eligible.filter(s => included.has(s.id));
     }
     const all = filtered.sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+
+    // Summary mode: the chronology rail needs the WHOLE filtered set (sorted the
+    // same way as the paged rows) to compute a session's page index, but only a
+    // few display fields per row. Skipping the slice and projecting keeps the
+    // payload small without duplicating the filter pipeline. `total` matches the
+    // paged route's total because it is the same `all` array.
+    if (summary) {
+      const summaries = all.map(s => ({
+        id: s.id,
+        createdAt: s.createdAt,
+        lastActiveAt: s.lastActiveAt,
+        maxTier: s.maxTier,
+        internal: (s as { internal?: boolean }).internal ?? false,
+        agentRole: s.agentRole ?? null,
+        parentSessionId: s.parentSessionId ?? null,
+        firstUserMessage: s.firstUserMessage ?? null,
+        clientFamilies: (s.clientFamilies ?? []).map(({ id, label }) => ({ id, label })),
+      }));
+      return { object: 'list', total: all.length, summaries };
+    }
+
     const data = limit === undefined ? all.slice(offset) : all.slice(offset, offset + limit);
 
     return {

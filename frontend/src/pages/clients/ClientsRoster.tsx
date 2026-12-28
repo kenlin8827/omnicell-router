@@ -40,6 +40,7 @@ import { buildModelOptions } from '../../lib/gateway-models';
 import { useI18n } from '../../i18n/I18nContext';
 import { FONT_MONO } from '../../lib/fonts';
 import type { ClientsCore } from './useClientsCore';
+import { clientMatchesFilter } from './shared';
 import { ICON_SIZE } from '../../lib/icon-size';
 
 /**
@@ -409,8 +410,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
             // Drilled in: the roster is replaced by exactly that client's card.
             if (focusedClient) return c.name === focusedClient;
             const inRoster = mode === 'proxy' ? c.hookKind !== 'config' : c.hookKind === 'config';
-            return inRoster
-              && (!filter || [c.displayName, c.name, c.configPath].some(v => (v || '').toLowerCase().includes(filter.toLowerCase())));
+            return inRoster && clientMatchesFilter(c, filter);
           }).map(c => {
             const adapter = getClientUiAdapter(c.name);
             const open = focusedClient === c.name;

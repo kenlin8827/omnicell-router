@@ -1,10 +1,10 @@
 /* Single source of truth for typography. Components consume these tokens rather
    than declaring local font stacks or hardcoded type-scale values. */
 :root {
-  /* Inter owns Latin metrics; the bundled Noto Sans SC owns CJK on every OS so
-     Chinese and Latin share one weight ladder and one baseline rhythm instead
-     of falling through to whatever system UI font the machine happens to ship. */
-  --font-sans: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'HarmonyOS Sans SC', 'MiSans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  /* Inter keeps Latin text consistent; native CJK UI faces give Chinese text
+     the rendering tuned for each platform. The bundled Noto face remains the
+     offline fallback when none of the preferred system fonts is installed. */
+  --font-sans: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'MiSans', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   /* Monospace stack contains only monospaced faces, with the CJK fallback
      before the generic family so Chinese in code samples keeps the sans glyphs
      instead of a distorted system monospace fallback. */
@@ -86,9 +86,11 @@
   --leading-28: calc(28px * var(--font-scale));
   --leading-32: calc(32px * var(--font-scale));
 
-  --tracking-tight: -0.02em;
+  /* Keep headings compact without crowding full-width CJK glyphs, and give
+     small labels a quieter rhythm across mixed Chinese and Latin text. */
+  --tracking-tight: -0.01em;
   --tracking-normal: 0;
-  --tracking-wide: 0.04em;
-  --tracking-caps: 0.08em;
-  --tracking-label: calc(0.4px * var(--font-scale));
+  --tracking-wide: 0.02em;
+  --tracking-caps: 0.05em;
+  --tracking-label: calc(0.2px * var(--font-scale));
 }

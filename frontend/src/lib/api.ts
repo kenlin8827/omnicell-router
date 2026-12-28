@@ -1949,6 +1949,26 @@ export interface SessionModelCostRow {
   unpricedRequests: number;
 }
 
+/**
+ * Lightweight session projection for the console chronology rail: the rail
+ * needs every filtered session (to compute a target's page index) but only a
+ * few display fields, so the summary mode of `GET /api/admin/sessions`
+ * (`?summary=1`) returns this shape instead of the full `SessionRecord`. Field
+ * semantics match `SessionRecord`; nullable fields use `null` (not absent) so
+ * the rail can branch without `in` checks.
+ */
+export interface SessionSummary {
+  id: string;
+  createdAt: number;
+  lastActiveAt: number;
+  maxTier: 'lite' | 'plus' | 'pro' | 'ultra';
+  internal: boolean;
+  agentRole: SessionRecord['agentRole'] | null;
+  parentSessionId: string | null;
+  firstUserMessage: string | null;
+  clientFamilies: { id: string; label: string }[];
+}
+
 export interface SessionRecord {
   id: string;
   /** Gateway-internal loopback row (reserved `ocr-internal:` session id —
@@ -6769,6 +6789,44 @@ export const api = {
     return { sessions: json.data || [], total: json.total || 0 };
   },
 
+  /**
+   * Every filtered session as a minimal summary (chronology rail source). Same
+   * selectors as {@link getSessions} but no `limit`/`offset`: the backend
+   * `?summary=1` branch skips pagination and projects only the rail's display
+   * fields. The returned order is `lastActiveAt` desc, identical to the paged
+   * route, so a summary's index → page math is exact.
+   */
+  async getSessionSummaries(
+    options: {
+      q?: string;
+      apiKey?: string;
+      client?: string;
+      tier?: string;
+      hideInternal?: boolean;
+      hideOneShot?: boolean;
+      hideSubagents?: boolean;
+      hasChildren?: boolean;
+      activeAfter?: number;
+    } = {}
+  ): Promise<{ summaries: SessionSummary[]; total: number }> {
+    const { q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false, hasChildren = false, activeAfter } = options;
+    const qs = new URLSearchParams({ summary: '1' });
+    qs.set('offset', '0');
+    if (q) qs.set('q', q);
+    if (apiKey) qs.set('apiKey', apiKey);
+    if (client) qs.set('client', client);
+    if (tier) qs.set('tier', tier);
+    qs.set('hideInternal', hideInternal ? '1' : '0');
+    if (hideOneShot) qs.set('hideOneShot', '1');
+    if (hideSubagents) qs.set('hideSubagents', '1');
+    if (hasChildren) qs.set('hasChildren', '1');
+    if (activeAfter) qs.set('activeAfter', String(activeAfter));
+    const res = await fetch(`/api/admin/sessions?${qs.toString()}`);
+    if (!res.ok) return { summaries: [], total: 0 };
+    const json = await res.json();
+    return { summaries: json.summaries || [], total: json.total || 0 };
+  },
+
   /** Full chronological trajectory of one session — source for the switch timeline. */
   async getSessionTraces(sessionId: string): Promise<TraceRecord[]> {
     const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/traces`);
@@ -9464,6 +9522,7 @@ export interface WebAuthStatus {
   active: boolean; // console requires login (enabled or forced by non-loopback bind)
   forced: boolean; // forced on because the gateway binds a non-loopback host
   enabled: boolean; // explicit config toggle
+  hasPassword?: boolean; // session probe only: a console password is set (key reveal available)
 }
 
 export interface AuthSessionResponse {

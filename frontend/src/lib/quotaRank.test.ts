@@ -29,11 +29,31 @@ function balance(total: number, used: number): QuotaWindow {
 }
 
 describe('headlineWindow', () => {
-  it('shows a usable session cap ahead of an exhausted weekly cap', () => {
+  it('lets an exhausted weekly cap block a full session cap — period caps are conjunctive', () => {
     const session = windowWith('session5h', 100, 1000);
     const weekly = windowWith('weekly7d', 0, 2000);
-    expect(headlineWindow([session, weekly])).toEqual(session);
-    expect(headlineWindow([weekly, session])).toEqual(session);
+    expect(headlineWindow([session, weekly])).toEqual(weekly);
+    expect(headlineWindow([weekly, session])).toEqual(weekly);
+  });
+
+  it('lets an exhausted model weekly cap block a full model session cap', () => {
+    const session = windowWith('modelSession', 100, 1000);
+    const weekly = windowWith('modelWeekly', 0, 2000);
+    expect(headlineWindow([session, weekly])).toEqual(weekly);
+  });
+
+  it('treats an unknown or codeless window as a conjunctive cap', () => {
+    const weekly = windowWith('weekly', 80, 2000);
+    const unknown = windowWith('whatever', 0, 1000);
+    expect(headlineWindow([weekly, unknown])).toEqual(unknown);
+    const codeless = windowWith('', 0, 1000, { name: 'Quarterly' });
+    expect(headlineWindow([weekly, codeless])).toEqual(codeless);
+  });
+
+  it('lets an exhausted period cap block a funded credit pool', () => {
+    const weekly = windowWith('weekly7d', 0, 2000);
+    const reward = windowWith('benefitCredits', 8, null);
+    expect(headlineWindow([weekly, reward])).toEqual(weekly);
   });
 
   it('shows the lowest remaining percentage across usable periods', () => {
@@ -58,9 +78,33 @@ describe('headlineWindow', () => {
   it('uses a credit pool headline when no other capped window is reported', () => {
     const balance = windowWith('balance', 100, null);
     const credits = windowWith('planBase', 0, null);
-    const session = windowWith('session5h', 75, 1000);
     expect(headlineWindow([balance, credits])).toEqual(credits);
-    expect(headlineWindow([credits, session])).toEqual(session);
+  });
+
+  it('compares usable period and credit-pool caps by the tightest percentage', () => {
+    const credits = windowWith('credits', 50, null);
+    const session = windowWith('session5h', 75, 1000);
+    expect(headlineWindow([credits, session])).toEqual(credits);
+    const monthly = windowWith('monthly', 20, 3000);
+    const reward = windowWith('benefitCredits', 40, null);
+    expect(headlineWindow([monthly, reward])).toEqual(monthly);
+  });
+
+  it('treats an exhausted credit-pool group as a block beside a usable period cap', () => {
+    const session = windowWith('session5h', 75, 1000);
+    const base = windowWith('planBase', 0, null);
+    expect(headlineWindow([session, base])).toEqual(base);
+    expect(headlineWindow([base, session])).toEqual(base);
+  });
+
+  it('keeps a raw-name personal pool usable while its org pool is funded', () => {
+    const personal = windowWith('', 0, null, { name: 'Allegro' });
+    const org = windowWith('orgPool', 40, null);
+    expect(headlineWindow([personal, org])).toEqual(org);
+    expect(headlineWindow([org, personal])).toEqual(org);
+    const orgExhausted = windowWith('orgPool', 0, null);
+    const personalFunded = windowWith('', 30, null, { name: 'Allegro' });
+    expect(headlineWindow([personalFunded, orgExhausted])).toEqual(personalFunded);
   });
 
   it('prefers a usable credit pool over an exhausted base/bonus pool', () => {
@@ -165,6 +209,17 @@ describe('quotaAlert', () => {
     ]);
     expect(windowOnly?.kind).toBe('window');
     if (windowOnly?.kind === 'window') expect(windowOnly.row.providerId).toBe('beta');
+  });
+
+  it('treats a pair with an exhausted period cap as exhausted even when a full session accompanies it', () => {
+    const alert = quotaAlert([
+      pairRow('minimax', [windowWith('modelSession', 100, 1000), windowWith('modelWeekly', 0, 2000)]),
+      pairRow('cash', [balance(10, 10)]),
+    ]);
+    // The drained weekly cap lands in the exhausted tier — the empty balance
+    // leads that tier (top-up needs the operator), never the 100% session.
+    expect(alert?.kind).toBe('balance');
+    if (alert?.kind === 'balance') expect(alert.row.providerId).toBe('cash');
   });
 
   it('reports a funded cash balance when every percentage window is exhausted', () => {

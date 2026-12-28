@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, ShieldCheck } from 'lucide-react';
+import { SecretInput } from '../components/SecretInput';
 import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { ICON_SIZE } from '../lib/icon-size';
@@ -108,13 +109,7 @@ export const LoginPage: React.FC<{ onSuccess: () => void; expired?: boolean }> =
           <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'block' }}>
             {t('authLogin.password')}
           </label>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            className="input"
-          />
+          <SecretInput mode="login" value={password} onChange={setPassword} />
         </div>
 
         <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: 'var(--text-sm)', color: 'var(--text-dim)', cursor: 'pointer', userSelect: 'none' }}>

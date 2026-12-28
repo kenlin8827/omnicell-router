@@ -525,7 +525,7 @@ kbd {
 .header-breadcrumb { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: var(--text-md); white-space: nowrap; }
 .header-breadcrumb span { overflow: hidden; max-width: 180px; color: var(--text-dim); text-overflow: ellipsis; }
 .header-breadcrumb i { color: var(--divider); font-style: normal; }
-.header-breadcrumb strong { overflow: hidden; color: var(--text-main); font-size: var(--text-lg); font-weight: var(--font-semibold); letter-spacing: var(--tracking-tight); text-overflow: ellipsis; }
+.header-breadcrumb strong { overflow: hidden; color: var(--text-main); font-size: var(--text-md); font-weight: var(--font-semibold); letter-spacing: var(--tracking-tight); text-overflow: ellipsis; }
 .header-health {
   display: inline-flex;
   align-items: center;
@@ -864,10 +864,8 @@ kbd {
 .page-intro { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 0; }
 .page-stack > .page-intro { margin-bottom: 14px; }
 .page-intro-copy { min-width: 0; }
-/* Page title is the display step above .card-title (14px) and the bold header
-   breadcrumb (16px), not a hero billboard: a 20px h1 over 14px prose keeps
-   one compact type scale in the same block. */
-.page-intro h1 { color: var(--text-main); font-size: var(--text-2xl); font-weight: var(--font-semibold); line-height: var(--leading-28); letter-spacing: var(--tracking-tight); }
+/* Keep the page title one step above the breadcrumb and supporting prose. */
+.page-intro h1 { color: var(--text-main); font-size: var(--text-xl); font-weight: var(--font-semibold); line-height: var(--leading-28); letter-spacing: var(--tracking-tight); }
 .page-intro p { max-width: 72ch; margin-top: 6px; color: var(--text-muted); font-size: var(--text-md); line-height: var(--leading-relaxed); }
 .page-intro-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; padding-top: 3px; }
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
@@ -1081,6 +1079,28 @@ kbd {
 }
 .overview-kpi.is-empty {
   background: var(--card-bg);
+}
+.overview-client-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 8px;
+  background: var(--well-bg);
+  border: 1px solid var(--card-border);
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.16s ease, box-shadow 0.2s ease;
+}
+.overview-client-card:hover {
+  border-color: var(--card-border-hover);
+  box-shadow: var(--card-shadow-hover);
+}
+.overview-client-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .overview-kpi-spark {
   flex: 0 1 116px;

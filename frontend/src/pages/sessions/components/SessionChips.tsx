@@ -8,6 +8,7 @@ import { useI18n } from '../../../i18n/I18nContext';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { NO_VALUE } from '../constants';
 import { ICON_SIZE } from '../../../lib/icon-size';
+import { ClientFamilyIcon } from './ClientFamilyIcon';
 
 /**
  * Shared session chips: the small identity / provenance badges rendered by
@@ -184,20 +185,27 @@ export const OriginChips: React.FC<{ s: SessionRecord }> = ({ s }) => {
           key={f.id}
           title={t('sessions.clientTip', { id: f.fingerprints.join(' · ') })}
           style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 4,
+            minWidth: 0,
             fontSize: 'var(--text-2xs)',
             lineHeight: 'var(--leading-14)',
             padding: '1px 4px',
             borderRadius: '4px',
-            background: 'color-mix(in srgb, var(--accent-violet) 10%, transparent)',
-            border: '1px solid color-mix(in srgb, var(--accent-violet) 25%, transparent)',
-            color: 'var(--accent-violet)',
+            background: 'var(--chip-bg)',
+            border: '1px solid var(--divider)',
+            color: 'var(--text-muted)',
             maxWidth: '150px',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
           }}
         >
-          {f.id === 'unknown' ? t('sessions.clientOther') : f.label}
+          <ClientFamilyIcon id={f.id} size={12} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {f.id === 'unknown' ? t('sessions.clientOther') : f.label}
+          </span>
         </span>
       ))}
     </>

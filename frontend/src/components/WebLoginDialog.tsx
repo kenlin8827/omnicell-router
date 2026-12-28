@@ -6,6 +6,7 @@ import { opencodeApi } from '../lib/api';
 import { FONT_MONO } from '../lib/fonts';
 import { copyToClipboard } from '../lib/clipboard';
 import { ICON_SIZE } from '../lib/icon-size';
+import { SecretInput } from './SecretInput';
 
 type Phase = 'starting' | 'waiting' | 'done' | 'failed';
 
@@ -197,12 +198,12 @@ export const WebLoginDialog: React.FC<{
             <div>
               <div style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', margin: '0 0 4px' }}>{t('op.webLoginSubmitLabel')}</div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  className="input"
-                  style={{ fontSize: 'var(--text-sm)', flex: 1 }}
+                <SecretInput
+                  style={{ flex: 1, minWidth: 0 }}
+                  inputStyle={{ fontSize: 'var(--text-sm)' }}
                   placeholder={t('op.webLoginSubmitPlaceholder')}
                   value={code}
-                  onChange={(e) => setCode(e.target.value)}
+                  onChange={setCode}
                   onKeyDown={(e) => e.key === 'Enter' && handleSubmit()}
                 />
                 <button className="btn btn-sm btn-primary" disabled={submitting || !code.trim()} onClick={handleSubmit}>

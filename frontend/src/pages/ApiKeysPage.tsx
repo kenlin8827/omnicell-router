@@ -16,6 +16,7 @@ import {
   BarChart3,
 } from 'lucide-react';
 import { InfoTip } from '../components/InfoTip';
+import { SecretInput } from '../components/SecretInput';
 import { api, type ApiKeyItem, type ApiKeyModelAccess, type GatewayStatusResponse } from '../lib/api';
 import { gatewayBaseUrl } from '../lib/gateway-url';
 import { ModelPicker } from '../components/ModelPicker';
@@ -1382,12 +1383,11 @@ curl ${gwBaseV1}/systemone \\
                 <label style={{ fontSize: 'var(--text-xs)', fontWeight: 'var(--font-semibold)', color: 'var(--text-dim)', display: 'block', marginBottom: '6px' }}>
                   {t('apiKeys.customKeyLabel')}
                 </label>
-                <input
-                  type="text"
+                <SecretInput
                   value={formKey}
-                  onChange={(e) => setFormKey(e.target.value)}
+                  onChange={setFormKey}
                   placeholder={t('apiKeys.customKeyPlaceholder')}
-                  className="input"
+                  style={{ width: '100%' }}
                 />
               </div>
 

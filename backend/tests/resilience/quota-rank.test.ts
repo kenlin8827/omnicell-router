@@ -81,6 +81,7 @@ describe('windowClassRank / byWindowClass', () => {
     expect(windowClassRank(win({ name: 'y' }))).toBe(3);
     expect(windowClassRank(win({ name: 'b', nameCode: 'balance' }))).toBe(4);
     expect(windowClassRank(win({ name: 'c', nameCode: 'credits' }))).toBe(4);
+    expect(windowClassRank(win({ name: 'o', nameCode: 'orgPool' }))).toBe(4);
   });
 
   it('sorts session first and keeps declaration order inside a class', () => {
@@ -99,6 +100,33 @@ describe('headlineWindow', () => {
       win({ name: 'Session (5h)', nameCode: 'session5h', remainingPct: 90 }),
     ];
     expect(headlineWindow(windows)?.name).toBe('Weekly');
+  });
+
+  it('an exhausted weekly blocks a full session — period caps are conjunctive', () => {
+    const windows = [
+      win({ name: 'Session (5h)', nameCode: 'session5h', remainingPct: 100 }),
+      win({ name: 'Weekly', nameCode: 'weekly7d', remainingPct: 0 }),
+    ];
+    expect(headlineWindow(windows)?.name).toBe('Weekly');
+    expect(headlineWindow([...windows].reverse())?.name).toBe('Weekly');
+  });
+
+  it('keeps a usable credit pool over an exhausted pool, and lets an exhausted pool group block', () => {
+    const base = win({ name: 'Plan base', nameCode: 'planBase', remainingPct: 0 });
+    const reward = win({ name: 'Platform rewards', nameCode: 'benefitCredits', remainingPct: 8 });
+    expect(headlineWindow([base, reward])?.name).toBe('Platform rewards');
+    const session = win({ name: 'Session (5h)', nameCode: 'session5h', remainingPct: 75 });
+    expect(headlineWindow([session, base])?.name).toBe('Plan base');
+  });
+
+  it('an unknown or raw-name window is a cap unless the known windows are all pools', () => {
+    const weekly = win({ name: 'Weekly', nameCode: 'weekly', remainingPct: 80 });
+    const codelessCap = win({ name: 'Quarterly', remainingPct: 0 });
+    expect(headlineWindow([weekly, codelessCap])?.name).toBe('Quarterly');
+
+    const personal = win({ name: 'Allegro', remainingPct: 0 });
+    const org = win({ name: 'Org pool', nameCode: 'orgPool', remainingPct: 40 });
+    expect(headlineWindow([personal, org])?.name).toBe('Org pool');
   });
 
   it('within one class the scarcest window wins', () => {

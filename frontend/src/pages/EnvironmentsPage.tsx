@@ -35,6 +35,7 @@ import { isDesktopShell } from '../lib/download';
 import { startDownload } from '../lib/download-manager';
 import { Combobox } from '../components/Combobox';
 import { Switch } from '../components/Switch';
+import { SecretInput } from '../components/SecretInput';
 import { FONT_MONO } from '../lib/fonts';
 import { ICON_SIZE } from '../lib/icon-size';
 
@@ -1127,27 +1128,21 @@ export const EnvironmentsPage: React.FC = () => {
               <div style={{ display: 'flex', gap: 10 }}>
                 <div style={{ flex: 1 }}>
                   <Field label={t('env.export.password')}>
-                    <input
-                      type="password"
-                      className="input"
+                    <SecretInput
                       value={exportPassword}
-                      autoComplete="new-password"
-                      aria-label={t('env.export.password')}
-                      onChange={(e) => setExportPassword(e.target.value)}
-                      style={{ fontFamily: MONO, fontSize: 'var(--text-sm)', padding: '7px 10px' }}
+                      onChange={setExportPassword}
+                      ariaLabel={t('env.export.password')}
+                      inputStyle={{ fontFamily: MONO, fontSize: 'var(--text-sm)', padding: '7px 10px' }}
                     />
                   </Field>
                 </div>
                 <div style={{ flex: 1 }}>
                   <Field label={t('env.export.passwordConfirm')}>
-                    <input
-                      type="password"
-                      className="input"
+                    <SecretInput
                       value={exportPasswordConfirm}
-                      autoComplete="new-password"
-                      aria-label={t('env.export.passwordConfirm')}
-                      onChange={(e) => setExportPasswordConfirm(e.target.value)}
-                      style={{ fontFamily: MONO, fontSize: 'var(--text-sm)', padding: '7px 10px' }}
+                      onChange={setExportPasswordConfirm}
+                      ariaLabel={t('env.export.passwordConfirm')}
+                      inputStyle={{ fontFamily: MONO, fontSize: 'var(--text-sm)', padding: '7px 10px' }}
                     />
                   </Field>
                 </div>
@@ -1248,24 +1243,14 @@ export const EnvironmentsPage: React.FC = () => {
                 }
                 hint={t('env.import.encrypted')}
               >
-                <input
-                  type="text"
-                  className="input secret-mask"
+                <SecretInput
                   value={iPassword}
-                  // Existing-secret prompt, like the copy-key re-auth gate: any
-                  // type="password" makes Chrome pop the credential dropdown
-                  // (fill saved login / generate / save prompt) and Edge inject
-                  // its green key glyph — no autocomplete value suppresses
-                  // either. Masking via .secret-mask (styles/index.css) keeps
-                  // password managers away entirely.
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label={t('env.import.password')}
-                  onChange={(e) => {
-                    setIPassword(e.target.value);
+                  onChange={(value) => {
+                    setIPassword(value);
                     setIError('');
                   }}
-                  style={{ fontFamily: MONO, fontSize: 'var(--text-sm)', padding: '7px 10px' }}
+                  ariaLabel={t('env.import.password')}
+                  inputStyle={{ fontFamily: MONO, fontSize: 'var(--text-sm)', padding: '7px 10px' }}
                 />
               </Field>
             )}

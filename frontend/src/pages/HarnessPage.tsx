@@ -33,6 +33,7 @@ import { ScrollTable, type ScrollTableColumn } from '../components/ScrollTable';
 import { Pagination } from '../components/Pagination';
 import { Dialog } from '../components/Dialog';
 import { DsnBuilder } from '../components/DsnBuilder';
+import { SecretInput } from '../components/SecretInput';
 import { ReadmeMarkdown, readmeBaseHref } from '../lib/readme-markdown';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
@@ -5963,20 +5964,34 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                               value={row.name}
                               onChange={(e) => updateMcpHeaderRow(row.id, { name: e.target.value })}
                             />
-                            <input
-                              className="input"
-                              style={{ flex: '1 1 auto', minWidth: 0 }}
-                              type={row.secret ? 'password' : 'text'}
-                              autoComplete="off"
-                              placeholder={
-                                alreadySet
-                                  ? t('harness.mcpHeaderValueSet')
-                                  : (row.placeholder ?? t('harness.mcpHeaderValue'))
-                              }
-                              title={row.description}
-                              value={row.value}
-                              onChange={(e) => updateMcpHeaderRow(row.id, { value: e.target.value })}
-                            />
+                            {row.secret ? (
+                              <SecretInput
+                                value={row.value}
+                                onChange={(value) => updateMcpHeaderRow(row.id, { value })}
+                                placeholder={
+                                  alreadySet
+                                    ? t('harness.mcpHeaderValueSet')
+                                    : (row.placeholder ?? t('harness.mcpHeaderValue'))
+                                }
+                                title={row.description}
+                                style={{ flex: '1 1 auto', minWidth: 0 }}
+                              />
+                            ) : (
+                              <input
+                                className="input"
+                                style={{ flex: '1 1 auto', minWidth: 0 }}
+                                type="text"
+                                autoComplete="off"
+                                placeholder={
+                                  alreadySet
+                                    ? t('harness.mcpHeaderValueSet')
+                                    : (row.placeholder ?? t('harness.mcpHeaderValue'))
+                                }
+                                title={row.description}
+                                value={row.value}
+                                onChange={(e) => updateMcpHeaderRow(row.id, { value: e.target.value })}
+                              />
+                            )}
                             {row.required && (
                               <span className="badge badge-info" style={{ flex: '0 0 auto' }}>
                                 {t('harness.mcpParamRequired')}

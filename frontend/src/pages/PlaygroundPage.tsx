@@ -24,7 +24,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, Eye, EyeOff, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
+import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api, CRITERIA_PROFILES, type ApiKeyItem, type CriteriaProfile } from '../lib/api';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../lib/defaults';
@@ -44,7 +44,7 @@ import { FONT_MONO } from '../lib/fonts';
 import { HDR_CLIENT_HINT, PG_CLIENT_ID, mintPlaygroundSessionId } from '../lib/playground-client';
 import { SessionReplayDialog, type SessionReplayStart } from '../components/SessionReplayDialog';
 import { runSessionReplay } from '../lib/session-replay';
-import { CAN_MASK_TEXT } from '../lib/secret-mask';
+import { SecretInput } from '../components/SecretInput';
 import { EMPTY_GATEWAY_MODELS, mergeScopedModels, useGatewayModels, type ModelListRow } from '../lib/gateway-models';
 import { localModelGatewayId } from '../lib/local-model';
 import { liveLocalRunStates, localRunBadge, type LiveLocalRunState } from '../lib/local-run-badge';
@@ -1834,17 +1834,6 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
    *  the stored id here would lose it for good. */
   const [keyId, setKeyId] = useState(() => seedChat?.keyId ?? '');
   const [manualKey, setManualKey] = useState('');
-  // The browser fills `type="password"` fields with a saved site credential on
-  // mount no matter what `autoComplete` says. Kept readOnly until the user
-  // actually focuses it: autofill skips readOnly fields, and by the time the
-  // field is writable the fill attempt is already over.
-  const [manualKeyEditable, setManualKeyEditable] = useState(false);
-  const [keyVisible, setKeyVisible] = useState(false);
-  /** The manual-key field must never match the browser's password heuristic,
-   *  or Chrome drapes its saved-credential / "suggest a strong password" popup
-   *  over the box. A plain `text` input (masked by CSS where supported, or
-   *  revealed on demand) sidesteps it entirely. */
-  const keyInputText = CAN_MASK_TEXT || keyVisible;
   const [model, setModel] = useState(() => seedChat?.model ?? 'auto');
   /** Shared gateway catalog: names/kinds/wire/efforts for the picker and the
    *  selected-model checks. Also the fallback list when `/v1/models` cannot be
@@ -4178,50 +4167,18 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
                       }}
                     />
                   ) : (
-                    <>
-                      <input
-                        className="input"
-                        type={keyInputText ? 'text' : 'password'}
-                        readOnly={!keyInputText && !manualKeyEditable}
-                        onFocus={keyInputText ? undefined : () => setManualKeyEditable(true)}
-                        value={manualKey}
-                        onChange={(e) => setManualKey(e.target.value)}
-                        placeholder={t('chat.keyManualPlaceholder')}
-                        autoComplete={keyInputText ? 'off' : 'new-password'}
-                        spellCheck={false}
-                        data-lpignore="true"
-                        data-1p-ignore="true"
-                        data-bwignore="true"
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          width: 'auto',
-                          fontSize: 'var(--text-sm)',
-                          border: 'none',
-                          borderRadius: 0,
-                          background: 'transparent',
-                          ...(CAN_MASK_TEXT && !keyVisible ? { WebkitTextSecurity: 'disc' as const } : {}),
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setKeyVisible((v) => !v)}
-                        aria-pressed={keyVisible}
-                        title={t(keyVisible ? 'chat.keyHide' : 'chat.keyShow')}
-                        aria-label={t(keyVisible ? 'chat.keyHide' : 'chat.keyShow')}
-                        style={{
-                          border: 'none',
-                          background: 'transparent',
-                          color: 'var(--text-dim)',
-                          padding: '0 8px',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                        }}
-                      >
-                        {keyVisible ? <EyeOff size={ICON_SIZE['sm']} /> : <Eye size={ICON_SIZE['sm']} />}
-                      </button>
-                    </>
+                    <SecretInput
+                      value={manualKey}
+                      onChange={setManualKey}
+                      placeholder={t('chat.keyManualPlaceholder')}
+                      style={{ flex: 1, minWidth: 0 }}
+                      inputStyle={{
+                        fontSize: 'var(--text-sm)',
+                        border: 'none',
+                        borderRadius: 0,
+                        background: 'transparent',
+                      }}
+                    />
                   )}
                   <SegGroup
                     value={keySource}

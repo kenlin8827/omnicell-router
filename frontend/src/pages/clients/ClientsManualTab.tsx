@@ -7,6 +7,7 @@ import { copyToClipboard } from '../../lib/clipboard';
 import { FONT_MONO } from '../../lib/fonts';
 import type { ClientsCore } from './useClientsCore';
 import { ICON_SIZE } from '../../lib/icon-size';
+import { SecretInput } from '../../components/SecretInput';
 
 /**
  * Manual hookup tab (`/clients/manual`): the guide for any client that speaks
@@ -70,12 +71,12 @@ export const ClientsManualTab: React.FC<{ core: ClientsCore }> = ({ core }) => {
                 {t('clients.otherStep3')}
               </div>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-                <input
-                  type="text"
+                <SecretInput
                   value={manualKey}
-                  onChange={e => setManualKey(e.target.value)}
+                  onChange={setManualKey}
                   placeholder={t('clients.manualKeyPh')}
-                  style={{ flex: '1 1 220px', minWidth: 0, padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--card-border)', background: 'var(--well-bg)', color: 'var(--text-main)', fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }}
+                  style={{ flex: '1 1 220px', minWidth: 0 }}
+                  inputStyle={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--card-border)', background: 'var(--well-bg)', color: 'var(--text-main)', fontSize: 'var(--text-sm)', fontFamily: FONT_MONO }}
                 />
                 <button
                   className="btn btn-primary btn-sm"

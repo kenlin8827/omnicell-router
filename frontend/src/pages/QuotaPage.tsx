@@ -44,8 +44,8 @@ import { ICON_SIZE } from '../lib/icon-size';
  * filter toolbar (status segment + search) with the aggregate readout (covered
  * pairs / low-quota windows / next reset) and then a responsive card
  * grid — one usage-meter card per covered pair, the standard quota-widget
- * pattern: identity + provenance badge in the header, one full-width burn bar
- * per window (caption line above the bar: window label + reset countdown on
+ * pattern: identity + provenance badge in the header, one full-width bar per
+ * window (caption line above the bar: window label + reset countdown on
  * the left, the value on the right), plan/entry and the last-probe raw-body
  * button in the footer. Full-width bars keep every meter on the same track no
  * matter how long the labels are — the old table squeezed bars into a column
@@ -108,14 +108,16 @@ const BadgePill: React.FC<{ quota: CredentialQuotaView; t: TFn }> = ({ quota, t 
 
 /**
  * One quota window as a usage meter: a caption line (window label + reset
- * countdown left, value right) over a burn bar spanning the full card width.
- * The bar only appears when there is a percentage to burn against.
+ * countdown left, value right) over a REMAINING bar spanning the full card
+ * width — the fill tracks `remainingPct`, the same plane as the labeled
+ * `{pct}% left` beside it, never the used fraction. The bar only appears when
+ * the window carries a percentage.
  */
 const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, string | number>) => string }> = ({ w, t }) => {
   const pct = w.remainingPct;
-  // A cash-balance pool has no cap to burn against — the snapshot flattens it
-  // to used=0 / total=balance, so its percent is always 100 and a bar would be
-  // meaningless. Show the absolute amount instead.
+  // A cash-balance pool has no cap to measure against — the snapshot flattens
+  // it to used=0 / total=balance, so its percent is always 100 and a bar would
+  // be meaningless. Show the absolute amount instead.
   const isBalance = w.nameCode === 'balance' && w.total !== null;
   const amount = Math.max(0, (w.total ?? 0) - (w.used ?? 0));
   const noCap = !isBalance && (w.unlimited || (w.total === null && pct === null));
@@ -143,14 +145,20 @@ const WindowMeter: React.FC<{ w: QuotaWindow; t: (k: string, p?: Record<string, 
         : t('quotaPage.windowPctLeft', { pct: Math.round(pct) });
     valueColor = pctColor(pct);
   } else {
-    value = `${amount.toLocaleString()} / ${(w.total ?? 0).toLocaleString()}`;
+    // No percentage (a total-only or zero-total window): the pair is still the
+    // REMAINING / total counts, so it carries the remaining label — a bare
+    // "91 / 100" next to other meters reads as used/total.
+    value = t('op.quotaLeftAbs', {
+      remaining: amount.toLocaleString(),
+      total: (w.total ?? 0).toLocaleString(),
+    });
     valueColor = 'var(--text-main)';
   }
   let caption = label;
   if (w.resetAt !== null) {
     caption +=
       w.resetAt > Date.now()
-        ? t('quotaPage.windowResets', { when: fmtDur(w.resetAt - Date.now()) })
+        ? t('quotaPage.windowResets', { when: fmtDur(w.resetAt - Date.now(), t) })
         : t('quotaPage.windowExpired');
   }
   return (
@@ -484,7 +492,7 @@ export const QuotaPage: React.FC = () => {
             </span>
             {summary.nextReset !== null && (
               <span style={{ color: 'var(--accent)' }}>
-                {t('quotaPage.sumNextReset', { when: fmtDur(summary.nextReset - Date.now()) })}
+                {t('quotaPage.sumNextReset', { when: fmtDur(summary.nextReset - Date.now(), t) })}
               </span>
             )}
           </div>
@@ -529,7 +537,7 @@ export const QuotaPage: React.FC = () => {
                       )}
                       {row.quota?.verifiedAt && (
                         <span style={{ ...MONO, fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
-                          {t('quotaPage.agoLine', { when: fmtDur(Date.now() - row.quota.verifiedAt) })}
+                          {t('quotaPage.agoLine', { when: fmtDur(Date.now() - row.quota.verifiedAt, t) })}
                         </span>
                       )}
                     </div>
@@ -549,7 +557,7 @@ export const QuotaPage: React.FC = () => {
                         // Numbers on the card are the last SUCCESSFUL read — a
                         // failing probe over live-looking bars reads as a
                         // contradiction unless the line says so first.
-                        const stale = staleNumbersPrefix(row.quota, t, fmtDur);
+                        const stale = staleNumbersPrefix(row.quota, t, (ms) => fmtDur(ms, t));
                         return failed ? (
                           <div
                             style={{

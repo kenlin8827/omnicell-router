@@ -25,10 +25,11 @@ import { ICON_SIZE } from '../lib/icon-size';
  * here gates routing.
  *
  * Row anatomy (a compact usage-meter card per covered pair — the standard
- * quota-widget pattern where the burn bar spans the full row width, so every
- * meter shares the exact same track): line 1 = provider + the headline
- * window's percentage (or the cash balance); line 2 = the bar; line 3 = a
- * quiet caption under the bar (window label left, reset countdown right).
+ * quota-widget pattern where the REMAINING-quota bar spans the full row width,
+ * so every meter shares the exact same track): line 1 = provider + the
+ * headline window's remaining percentage (or the cash balance); line 2 = the
+ * bar, whose fill tracks `remainingPct`; line 3 = a quiet caption under the
+ * bar (window label + labeled `used / total` counts, reset countdown right).
  * Rows are hover tiles (.quota-peek-row in index.css), not table lines.
  *
  * Hover continuity across the chip→panel gap is kept by a 250ms close delay
@@ -136,6 +137,11 @@ export const QuotaPeek: React.FC = () => {
     [data, peekFilter]
   );
 
+  // Every covered pair, independent of the status segment — the panel header
+  // labels its pill "covered pairs", the same count the page summary reports.
+  // Showing the filtered slice under that label read as a lost coverage count.
+  const coveredTotal = useMemo(() => (data?.pairs ?? []).filter((r) => r.covered).length, [data]);
+
   // Global availability alert for the chip, computed over EVERY covered,
   // trustworthy pair — never from `rows`, which the panel's status segment
   // filters (the footer chip must not move when the reader flips the panel
@@ -202,7 +208,7 @@ export const QuotaPeek: React.FC = () => {
       t('quotaPage.windowPctLeft', { pct: Math.round(alert.window.remainingPct) }),
     ];
     if (alert.window.resetAt !== null && alert.window.resetAt > Date.now()) {
-      parts.push(t('quotaPage.peekResets', { when: fmtDur(alert.window.resetAt - Date.now()) }));
+      parts.push(t('quotaPage.peekResets', { when: fmtDur(alert.window.resetAt - Date.now(), t) }));
     }
     return parts.join(' · ');
   })();
@@ -318,7 +324,7 @@ export const QuotaPeek: React.FC = () => {
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    {t('quotaPage.sumPairs', { n: rows.length })}
+                    {t('quotaPage.sumPairs', { n: coveredTotal })}
                   </span>
                 </span>
               </div>
@@ -326,8 +332,8 @@ export const QuotaPeek: React.FC = () => {
                 <div style={{ fontSize: 'var(--text-xs)', color: 'var(--accent-amber)', padding: '2px 2px 6px' }}>{t('nav.quotaPeekOff')}</div>
               )}
               {/* Status segments — same words and default as the page, sized
-                  down for the 340px panel. The count pill above reflects the
-                  active segment. */}
+                  down for the 340px panel. The count pill above stays on the
+                  covered-pair total across every segment. */}
               <div style={{ display: 'flex', gap: '4px', padding: '0 2px 8px' }}>
                 {(['ok', 'failed', 'all'] as const).map((f) => (
                   <button
@@ -370,20 +376,24 @@ export const QuotaPeek: React.FC = () => {
                     let resetText: string | null = null;
                     if (w) {
                       pct = w.remainingPct;
+                      // Both planes stay LABELED here too: an unlabeled bare
+                      // "9%" beside "5544.96 / 6077" reads as the inverse
+                      // ratio (the caption counts are USED, the headline is
+                      // LEFT) — the page meter carries the same two labels.
                       headValue = (
                         <span style={{ ...MONO, fontSize: 'var(--text-md)', fontWeight: 'var(--font-bold)', color: pctColor(pct), flexShrink: 0 }}>
-                          {Math.round(pct)}%
+                          {t('quotaPage.windowPctLeft', { pct: Math.round(pct) })}
                         </span>
                       );
-                      // Absolute usage next to the label (page meters show
-                      // "used / total · pct" — the compact row keeps the pct
-                      // as the headline and puts the counts in the caption).
                       subLabel =
                         w.used !== null && w.total !== null
-                          ? `${winLabel(w)} · ${w.used.toLocaleString()} / ${w.total.toLocaleString()}`
+                          ? `${winLabel(w)} · ${t('quotaPage.usedOf', {
+                              used: w.used.toLocaleString(),
+                              total: w.total.toLocaleString(),
+                            })}`
                           : winLabel(w);
                       if (w.resetAt !== null && w.resetAt > Date.now()) {
-                        resetText = t('quotaPage.peekResets', { when: fmtDur(w.resetAt - Date.now()) });
+                        resetText = t('quotaPage.peekResets', { when: fmtDur(w.resetAt - Date.now(), t) });
                       }
                     } else if (balance) {
                       const amount = Math.max(0, (balance.total ?? 0) - (balance.used ?? 0));

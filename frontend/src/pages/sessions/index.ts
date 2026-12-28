@@ -5,10 +5,11 @@
  */
 export { PAGE_SIZES } from './constants';
 
-export { buildSessionForest } from './domain';
+export { buildSessionForest, pageForIndex, ancestorChain } from './domain';
 
 export { useSessionFilters, type SessionFilters } from './hooks/useSessionFilters';
 export { useSessionsQuery } from './hooks/useSessionsQuery';
+export { useSessionSummaries } from './hooks/useSessionSummaries';
 export { useSessionMutations } from './hooks/useSessionMutations';
 export { useCaptureStatus } from './hooks/useCaptureStatus';
 export { usePagination } from './hooks/usePagination';
@@ -16,9 +17,11 @@ export { usePagination } from './hooks/usePagination';
 export { SessionsFilterBar } from './components/SessionsFilterBar';
 export { SessionsTable } from './components/SessionsTable';
 export { SessionCardList } from './components/SessionCardList';
+export { SessionsChronologyRail } from './components/SessionsChronologyRail';
 export { TimelineDialog } from './dialogs/timeline/TimelineDialog';
 export { MessagesDialog } from './dialogs/messages/MessagesDialog';
 
-export { AUTO_REFRESH_KEY, readFilterPref, writeFilterPref } from './prefs';
+export { AUTO_REFRESH_KEY, TIMELINE_COLLAPSED_KEY, readFilterPref, writeFilterPref } from './prefs';
 export type { SessionsViewMode } from './prefs';
-export type { SessionListProps, SessionRowActions, SessionRowModel } from './types';
+export { queryParamsOf } from './types';
+export type { SessionListProps, SessionRowActions, SessionRowModel, SessionQueryParams } from './types';

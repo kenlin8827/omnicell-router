@@ -1,7 +1,7 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+import { Link, MemoryRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
 const getClients = vi.fn();
 const getStatus = vi.fn();
@@ -60,6 +60,7 @@ const renderAt = (entry: string) =>
             <Routes>
               <Route path="/clients" element={<Navigate to="/clients/config" replace />} />
               <Route path="/clients/:tab/:clientId?" element={<ClientsRoute />} />
+              <Route path="/overview" element={<Link to="/clients/config/omp">Open OMP</Link>} />
             </Routes>
             <LocationProbe />
             <BackProbe />
@@ -110,6 +111,26 @@ describe('ClientsPage — access-mode tabs and detail cards are routes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Config hookup' }));
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/clients/config'));
     expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('codex');
+  });
+
+  it('returns from a detail to the linked-from page, not the roster', async () => {
+    withRoster();
+    renderAt('/overview');
+    fireEvent.click(screen.getByText('Open OMP'));
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/clients/config/omp'));
+    await waitFor(() => expect(screen.getByText('OMP')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to list' }));
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/overview'));
+  });
+
+  it('returns a deep-linked detail to its tab roster', async () => {
+    withRoster();
+    renderAt('/clients/config/omp');
+    await waitFor(() => expect(screen.getByText('OMP')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to list' }));
+    await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/clients/config'));
   });
 
   it('drills into a config client and Back returns to the roster', async () => {
