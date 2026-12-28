@@ -5,6 +5,7 @@ import { FONT_MONO } from '../../../lib/fonts';
 import { ICON_SIZE } from '../../../lib/icon-size';
 import { formatSessionId } from '../../../lib/format';
 import type { SessionSummary } from '../../../lib/api';
+import { RAIL_DEFAULT_WIDTH } from '../constants';
 import { ClientFamilyIcon } from './ClientFamilyIcon';
 
 /**
@@ -40,6 +41,8 @@ export interface SessionsChronologyRailProps {
   onLocate: (sessionId: string) => void;
   /** Collapse the rail back to a thin bar. */
   onCollapse?: () => void;
+  /** Width of the inline rail; the drawer uses its default. */
+  width?: number;
 }
 
 /** Local-date bucket key (YYYY-MM-DD in the viewer's zone). */
@@ -67,6 +70,7 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
   activeSessionId,
   onLocate,
   onCollapse,
+  width = RAIL_DEFAULT_WIDTH,
 }) => {
   const { t } = useI18n();
   const today = useMemo(() => new Date(), []);
@@ -260,8 +264,8 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
     <div
       className="sessions-rail"
       style={{
-        width: 264,
-        maxWidth: '100%',
+        width,
+        maxWidth: onCollapse ? '100%' : 'calc(100% - 160px)',
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
@@ -311,7 +315,7 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
           </span>
         </div>
       )}
-      <div style={{ flex: 1, overflowY: 'auto', scrollbarWidth: 'thin', padding: '0 8px 8px' }}>
+      <div style={{ flex: 1, overflowY: 'auto', scrollbarWidth: 'thin', padding: '0 8px 8px 0' }}>
         {loading && summaries.length === 0 ? (
           <div style={{ padding: '12px 8px 12px 0', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
             {t('common.loading')}

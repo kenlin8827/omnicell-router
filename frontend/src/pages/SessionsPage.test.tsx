@@ -176,4 +176,25 @@ describe('SessionsPage chronology rail on a narrow viewport', () => {
     const closed = renderPage();
     expect(closed.container.querySelector('.sessions-rail')).toBeNull();
   });
+  it('resizes and remembers the wide timeline width', async () => {
+    setViewport(false);
+    const page = renderPage();
+    fireEvent.click(page.container.querySelector('.sessions-rail-toggle')!);
+    const splitter = page.container.querySelector('[role="separator"]') as HTMLElement;
+    const rail = page.container.querySelector('.sessions-rail') as HTMLElement;
+    expect(rail.style.width).toBe('264px');
+    fireEvent.mouseDown(splitter, { clientX: 264 });
+    fireEvent.mouseMove(window, { clientX: 324 });
+    fireEvent.mouseUp(window);
+    expect(rail.style.width).toBe('324px');
+    fireEvent.keyDown(splitter, { key: 'ArrowRight' });
+    expect(rail.style.width).toBe('334px');
+    page.unmount();
+
+    const reopened = renderPage();
+    expect((reopened.container.querySelector('.sessions-rail') as HTMLElement).style.width).toBe('334px');
+    fireEvent.doubleClick(reopened.container.querySelector('[role="separator"]')!);
+    expect((reopened.container.querySelector('.sessions-rail') as HTMLElement).style.width).toBe('264px');
+  });
+
 });

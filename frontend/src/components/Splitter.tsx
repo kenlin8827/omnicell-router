@@ -10,8 +10,7 @@ import React, { useCallback, useRef, useState } from 'react';
  *   - `VSplitter` — the grab strip: 5px column, col-resize cursor,
  *     accent highlight on hover/drag, double-click resets.
  *
- * Deliberately minimal: horizontal splits, keyboard nudging and nested
- * panes are out until a second consumer needs them.
+ * Supports keyboard resizing when the host supplies the width bounds.
  */
 export interface SplitterWidthOptions {
   /** localStorage key; omit for session-only (unpersisted) width. */
@@ -26,8 +25,12 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 export const useSplitterWidth = ({ storageKey, initial, min, max }: SplitterWidthOptions) => {
   const [width, setWidth] = useState<number>(() => {
     if (!storageKey) return initial;
-    const v = Number(localStorage.getItem(storageKey));
-    return Number.isFinite(v) && v >= min && v <= max ? v : initial;
+    try {
+      const v = Number(localStorage.getItem(storageKey));
+      return Number.isFinite(v) && v >= min && v <= max ? v : initial;
+    } catch {
+      return initial;
+    }
   });
   const [hot, setHot] = useState(false); // pointer over the strip, or dragging
   const drag = useRef<{ startX: number; startW: number; latest: number } | null>(null);
@@ -48,7 +51,9 @@ export const useSplitterWidth = ({ storageKey, initial, min, max }: SplitterWidt
         setWidth(w);
       };
       const onUp = () => {
-        if (drag.current && storageKey) localStorage.setItem(storageKey, String(drag.current.latest));
+        if (drag.current && storageKey) {
+          try { localStorage.setItem(storageKey, String(drag.current.latest)); } catch { /* storage unavailable */ }
+        }
         drag.current = null;
         setHot(false);
         document.body.style.userSelect = '';
@@ -63,11 +68,21 @@ export const useSplitterWidth = ({ storageKey, initial, min, max }: SplitterWidt
   );
 
   const reset = useCallback(() => {
-    if (storageKey) localStorage.removeItem(storageKey);
+    if (storageKey) {
+      try { localStorage.removeItem(storageKey); } catch { /* storage unavailable */ }
+    }
     setWidth(initial);
   }, [storageKey, initial]);
 
-  return { width, hot, onResizeStart, reset, setHot };
+  const nudge = useCallback((delta: number) => {
+    const next = clamp(width + delta, min, max);
+    setWidth(next);
+    if (storageKey) {
+      try { localStorage.setItem(storageKey, String(next)); } catch { /* storage unavailable */ }
+    }
+  }, [storageKey, width, min, max]);
+
+  return { width, hot, onResizeStart, reset, setHot, nudge };
 };
 
 export const VSplitter: React.FC<{
@@ -75,10 +90,26 @@ export const VSplitter: React.FC<{
   onResizeStart: (e: React.MouseEvent) => void;
   onHotChange: (hot: boolean) => void;
   onReset: () => void;
-}> = ({ hot, onResizeStart, onHotChange, onReset }) => (
+  label?: string;
+  width?: number;
+  min?: number;
+  max?: number;
+  onNudge?: (delta: number) => void;
+}> = ({ hot, onResizeStart, onHotChange, onReset, label, width, min, max, onNudge }) => (
   <div
     role="separator"
+    className={onNudge ? 'splitter-resizable' : undefined}
     aria-orientation="vertical"
+    aria-label={label}
+    aria-valuenow={onNudge ? width : undefined}
+    aria-valuemin={onNudge ? min : undefined}
+    aria-valuemax={onNudge ? max : undefined}
+    tabIndex={onNudge ? 0 : undefined}
+    onKeyDown={(event) => {
+      if (!onNudge || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+      event.preventDefault();
+      onNudge((event.key === 'ArrowLeft' ? -1 : 1) * (event.shiftKey ? 40 : 10));
+    }}
     onMouseDown={onResizeStart}
     onMouseEnter={() => onHotChange(true)}
     onMouseLeave={() => onHotChange(false)}
