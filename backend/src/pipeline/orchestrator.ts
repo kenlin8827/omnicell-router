@@ -31,8 +31,11 @@ import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDi
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
 import {
-  DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS,
+  DEFAULT_FAILOVER_WINDOW_MS,
+  DEFAULT_INPLACE_RETRY_BACKOFF_MS,
   DEFAULT_INPLACE_RETRY_BUDGET_MS,
+  DEFAULT_INPLACE_RETRY_JITTER_MS,
+  DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
   DEFAULT_RETRY_TOTAL_BUDGET_MS,
   DEFAULT_JUDGE_EFFORT_FLOOR,
   DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
@@ -2371,7 +2374,22 @@ export class PipelineOrchestrator {
     const requestDeadlineAt =
       Date.now() + (retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS);
     const failoverEnabled = retryConfig?.enabled !== false && retryConfig?.failover?.enabled !== false;
-    const maxFailoverCandidates = failoverEnabled ? (retryConfig?.failover?.maxAttempts ?? 2) : 1;
+    // Failover walks the healthy candidate chain within a time window instead
+    // of stopping at an attempt count: POSITIVE_INFINITY means "no attempt cap
+    // — the pool deadline is the bound". When failover is off the cap stays 1
+    // (head only); an explicit named model keeps its own one-model chain below.
+    const failoverAttemptCap = failoverEnabled ? Number.POSITIVE_INFINITY : 1;
+    const failoverWindowMs =
+      typeof retryConfig?.failover?.windowMs === 'number' &&
+      Number.isFinite(retryConfig.failover.windowMs) &&
+      retryConfig.failover.windowMs > 0
+        ? retryConfig.failover.windowMs
+        : DEFAULT_FAILOVER_WINDOW_MS;
+    // Shared failover window for this request: ONE deadline for the cascade's
+    // lite-lead probe pool (5A), its escalation pool (5B) and the direct pool,
+    // clamped by the outer `retry.totalBudgetMs` ceiling. Like the budget, the
+    // window only refuses to START another candidate.
+    const failoverDeadlineAt = Math.min(requestDeadlineAt, Date.now() + failoverWindowMs);
     // `tierCrossPolicy` was resolved above (the effort pick needs it).
     // Where a failing LITE lead escalates to: the operator's configured target
     // in smart/quality, clamped to the shared ceiling in cost mode. ONE value
@@ -2408,7 +2426,7 @@ export class PipelineOrchestrator {
           tier: 'lite',
           allowEscalate: tierCrossPolicy === 'allow_escalate',
           escalateTier,
-          attemptCap: maxFailoverCandidates,
+          attemptCap: failoverAttemptCap,
           modelAccess: context?.modelAccess,
           capabilities: turnCaps,
           capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
@@ -2431,7 +2449,7 @@ export class PipelineOrchestrator {
           compressionEpoch: compressionEpoch ?? undefined,
           inboundWire: context?.wire,
           signal: context?.signal,
-          poolDeadlineAt: requestDeadlineAt,
+          poolDeadlineAt: failoverDeadlineAt,
         },
         upstreamEventContext
       );
@@ -2487,6 +2505,25 @@ export class PipelineOrchestrator {
       if (!assertionPassed) {
         fallbackOccurred = true;
         fallbackReason = assertionError;
+        // The shared request window already spent by the lite lead must not
+        // grant the escalation pool a fresh exempt first dial: a pool's first
+        // candidate skips the deadline so a request always gets one attempt,
+        // but this request's first dial already ran in 5A. Only a lite failure
+        // with NO response is gated — a fast schema-assertion failure still
+        // escalates as designed (the window bounds failover, not the cascade's
+        // schema second stage).
+        if (liteRes === null && (liteResult.poolDeadlineHit === true || Date.now() >= failoverDeadlineAt)) {
+          const liteErr = liteResult.lastError;
+          if (liteErr instanceof IrUnsupportedError) throw liteErr;
+          throw routeExhaustedError(
+            `tier 'lite'`,
+            liteResult.failoverPath,
+            liteErr,
+            [],
+            liteResult.earliestRetryAfterSeconds,
+            true
+          );
+        }
         // Cost mode never spends above its ceiling; other modes honor the
         // operator's configured target unchanged. `escalateTier` was resolved
         // above from `fallback.escalateTier` (ceiling-clamped in cost mode).
@@ -2519,7 +2556,7 @@ export class PipelineOrchestrator {
             ),
             tier: escalateTier,
             allowEscalate: false,
-            attemptCap: maxFailoverCandidates,
+            attemptCap: failoverAttemptCap,
             modelAccess: context?.modelAccess,
             capabilities: turnCaps,
             capabilitySearch: capabilityEscalationAllowed && effectiveCaps.hasHardRequirements
@@ -2551,7 +2588,7 @@ export class PipelineOrchestrator {
             },
             inboundWire: context?.wire,
             signal: context?.signal,
-            poolDeadlineAt: requestDeadlineAt,
+            poolDeadlineAt: failoverDeadlineAt,
           },
           upstreamEventContext
         );
@@ -2629,8 +2666,8 @@ export class PipelineOrchestrator {
         // Combo: the configured member list IS the chain — leader chosen by
         // the combo's selection strategy (registry.pickComboLeader, breaker-
         // aware), the rest follow config order. No cross-tier escalation: the
-        // user's composition is authoritative. Cap = full chain length so
-        // long combos are never truncated by retry.failover.maxAttempts.
+        // user's composition is authoritative. Cap = full chain length (the
+        // full chain is walked; the pool window bounds the walk).
         const members = this.registry.resolveCombo(comboId);
         const comboFiltered = filterCapableModels(members, effectiveCaps);
         prePoolSkips = comboFiltered.skipped.map(({ model: m, missing }) => ({
@@ -2762,11 +2799,11 @@ export class PipelineOrchestrator {
                 : this.registry.pickLeader(actualTier, leaderSlice, costOrder, effectiveCaps.fingerprint || undefined));
             chain = [leader, ...pool.filter(m => m.id !== leader.id)];
           }
-          // Auto keeps the configured failover budget; an explicit opt-in is
-          // bounded by its own chain length (failover.maxAttempts governs
-          // auto routing only). Cross-tier escalation is an AUTO-routing
-          // policy — forced tiers never escape their tier.
-          attemptCap = explicitModel ? Math.max(1, chain.length) : maxFailoverCandidates;
+          // Auto walks within the failover window (no attempt cap); an
+          // explicit opt-in is bounded by its own chain length. Cross-tier
+          // escalation is an AUTO-routing policy — forced tiers never escape
+          // their tier.
+          attemptCap = explicitModel ? Math.max(1, chain.length) : failoverAttemptCap;
         }
         allowEscalate =
           !explicitModel &&
@@ -2823,7 +2860,7 @@ export class PipelineOrchestrator {
           },
           inboundWire: context?.wire,
           signal: context?.signal,
-          poolDeadlineAt: requestDeadlineAt,
+          poolDeadlineAt: failoverDeadlineAt,
         },
         upstreamEventContext
       );
@@ -3640,10 +3677,11 @@ export class PipelineOrchestrator {
    * 2. Hierarchical Failover: proceed across the chain while an untried
    *    candidate remains; the LAST candidate is always force-tried (a breaker
    *    rejection costs nothing upstream — when the whole chain is down this is
-   *    the last-resort attempt). `attemptCap` bounds real attempts: the
-   *    configured retry.failover.maxAttempts for auto routing, the full chain
-   *    length for opt-in/combo chains (an explicit model's chain is ONE — it
-   *    is never substituted).
+   *    the last-resort attempt). `attemptCap` is finite only where a cap is
+   *    policy: 1 when failover is disabled, the full chain length for
+   *    combo/opt-in chains. Auto routing passes POSITIVE_INFINITY — the shared
+   *    failover window (`retry.failover.windowMs`, default 30 s) bounds the
+   *    walk, skipping unavailable (breaker-open) candidates.
    *
    * Breaker gate: canExecuteScoped() here is the ONLY probe-consuming check in
    * the request path — every selection/filtering site uses the non-consuming
@@ -3755,8 +3793,9 @@ export class PipelineOrchestrator {
       signal?: AbortSignal;
       /**
        * Request-level chain deadline (epoch ms). Passed by `process()` so a
-       * lite → plus cascade shares ONE `retry.totalBudgetMs` ceiling instead of
-       * resetting the budget per pool.
+       * lite → plus cascade shares ONE deadline instead of resetting the
+       * failover window / `retry.totalBudgetMs` ceiling per pool: the earlier of
+       * `now + totalBudgetMs` and `now + retry.failover.windowMs`.
        */
       poolDeadlineAt?: number;
     },
@@ -3844,20 +3883,29 @@ export class PipelineOrchestrator {
     const inplaceConfig = retryConfig?.inplace;
 
     const inplaceEnabled = retryConfig?.enabled !== false && inplaceConfig?.enabled !== false;
-    const maxInplaceAttempts = inplaceEnabled ? (inplaceConfig?.maxAttempts ?? 1) : 0;
-    const backoffMs = inplaceConfig?.backoffMs ?? 200;
-    const jitterMs = inplaceConfig?.jitterMs ?? 100;
+    const maxInplaceAttempts = inplaceEnabled
+      ? (inplaceConfig?.maxAttempts ?? DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS)
+      : 0;
+    const backoffMs = inplaceConfig?.backoffMs ?? DEFAULT_INPLACE_RETRY_BACKOFF_MS;
+    const jitterMs = inplaceConfig?.jitterMs ?? DEFAULT_INPLACE_RETRY_JITTER_MS;
 
-    // CHAIN DEADLINE (`retry.totalBudgetMs`): a ceiling on the whole chain of
-    // candidates this pool may dial, measured from its first dial. A provider
-    // timeout bounds ONE attempt, and `attemptCap` candidates multiplied it
-    // into an unbounded client wait. The first dial is never gated — a budget
-    // below one attempt would refuse every request — so the deadline only
-    // refuses to START another candidate, and it clamps what is left of each
-    // candidate's in-place ladder (see `inplaceRetryBudgetMs`).
+    // CHAIN DEADLINE (`retry.totalBudgetMs` clamped by `retry.failover.windowMs`):
+    // a ceiling on the whole chain of candidates this pool may dial, measured
+    // from its first dial. A provider timeout bounds ONE attempt, and walking
+    // the healthy candidate chain multiplied it into an unbounded client wait.
+    // The first dial is never gated — a budget below one attempt would refuse
+    // every request — so the deadline only refuses to START another candidate,
+    // and it clamps what is left of each candidate's in-place ladder (see
+    // `inplaceRetryBudgetMs`).
+    const failoverWindowMs =
+      typeof retryConfig?.failover?.windowMs === 'number' &&
+      Number.isFinite(retryConfig.failover.windowMs) &&
+      retryConfig.failover.windowMs > 0
+        ? retryConfig.failover.windowMs
+        : DEFAULT_FAILOVER_WINDOW_MS;
     const poolDeadlineAt =
       opts.poolDeadlineAt ??
-      (Date.now() + (retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS));
+      (Date.now() + Math.min(retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS, failoverWindowMs));
 
     // 1. Candidate list = resolved chain (+ cross-tier escalation tail when allowed),
     //    filtered through the key's model-access policy. This is the enforcement
@@ -4581,15 +4629,11 @@ export class PipelineOrchestrator {
         }
       }
       const hasAlternativeCandidate = hasLaterReachable;
-      // `maxInplaceAttempts === 0` means the operator turned in-place retry
-      // OFF (or set maxAttempts 0) — that decision outranks the last-hope
-      // floor, which only widens a ladder that is allowed to exist at all.
-      const inplaceAttemptLimit =
-        maxInplaceAttempts === 0
-          ? 0
-          : hasAlternativeCandidate
-            ? maxInplaceAttempts
-            : Math.max(maxInplaceAttempts, DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS);
+      // In-place retry count is EXACT for every candidate (no last-hope
+      // widening): `maxInplaceAttempts === 0` means off, otherwise the
+      // operator's configured count (default 2). The pool deadline still
+      // clamps each attempt in the ladder below.
+      const inplaceAttemptLimit = maxInplaceAttempts;
       // Wall-clock budget for the ladder on THIS candidate, from its first
       // dial. An attempt count alone says nothing about how long the FAILED
       // dial took: `network_timeout` is in-place retriable and the provider cap
@@ -4724,10 +4768,10 @@ export class PipelineOrchestrator {
           const statedWaitMs = hasStatedWait ? diagnosis.retryAfterSeconds! * 1000 : 0;
           const inplaceWaitBudgetMs =
             this.config.retry?.inplace?.maxRateLimitWaitMs ?? DEFAULT_MAX_RATE_LIMIT_WAIT_MS;
-          // The guessed ladder grows off `backoffMs` (attempt 0 keeps the
-          // historical value, so the single cheap retry is unchanged). Only a
-          // last-hope candidate ever reaches the later rungs, and hammering a
-          // dying endpoint on a fixed cadence buys nothing.
+          // Exponential backoff ladder off `backoffMs` + jitter: attempt 0
+          // sleeps the base, each further retry doubles it (the default count
+          // of 2 reaches the second rung). Hammering a dying endpoint on a
+          // fixed cadence buys nothing.
           const guessedSleepMs = backoffMs * 2 ** attempt + Math.random() * jitterMs;
           const sleepMs = Math.max(guessedSleepMs, statedWaitMs);
           // Budget gate. A wait the provider STATED is bounded by both

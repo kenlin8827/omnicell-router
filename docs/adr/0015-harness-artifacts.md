@@ -657,7 +657,7 @@ plugin table.
   modelRef — a tier alias, a registered id, or a combo) names the primary and the `lite` alias is the
   tail. A combo there is AVAILABILITY, not a second routing decision: the chat plane walks the
   configured member list until a healthy member answers (`orchestrator.ts` combo branch —
-  `attemptCap` = pool length, deliberately not truncated by `retry.failover.maxAttempts`), so a dead
+  `attemptCap` = pool length, the full chain is walked and the pool window bounds the walk), so a dead
   member costs one skipped slot instead of a failed run. `auto` never appears unsolicited — an
   internal, non-critical call must not have unbounded spend, so a failing chain errors honestly
   instead of escalating (an operator who explicitly writes `auto` accepts that cost). Every

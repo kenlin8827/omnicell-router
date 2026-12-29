@@ -44,7 +44,7 @@ function makeConfig(failureThreshold = 2): RouterConfig {
     retry: {
       enabled: true,
       inplace: { enabled: true, maxAttempts: 1, backoffMs: 1, jitterMs: 0 },
-      failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+      failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
     },
     models: [
       { id: 'primary-plus', provider: 'mock', upstreamModel: 'primary-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },

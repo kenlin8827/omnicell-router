@@ -57,7 +57,8 @@ import { migrationV20ToV21, SECTION_MOVES_V21 } from './migrations/v20-to-v21.js
 import { migrationV21ToV22, SECTION_MOVES_V22 } from './migrations/v21-to-v22.js';
 import { migrationV22ToV23, SECTION_MOVES_V23 } from './migrations/v22-to-v23.js';
 import { migrationV23ToV24, SECTION_MOVES_V24 } from './migrations/v23-to-v24.js';
-import { migrationV24ToV25, SECTION_MOVES_V25, type DiskConfigV25 } from './migrations/v24-to-v25.js';
+import { migrationV24ToV25, SECTION_MOVES_V25 } from './migrations/v24-to-v25.js';
+import { migrationV25ToV26, SECTION_MOVES_V26, type DiskConfigV26 } from './migrations/v25-to-v26.js';
 import {
   getPath,
   setPath,
@@ -68,16 +69,16 @@ import {
 } from './layout.js';
 import type { RouterConfig } from './types.js';
 
-export const SCHEMA_VERSION = 25;
+export const SCHEMA_VERSION = 26;
 
 /** The current disk type — re-exported from the LATEST version's file. */
-export type DiskConfig = DiskConfigV25;
+export type DiskConfig = DiskConfigV26;
 
 /**
  * The CURRENT layout pointer. Bump to `SECTION_MOVES_V<n>` when the newest
  * migration file ships — the single edit a new version makes here.
  */
-const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V25;
+const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V26;
 
 /**
  * Per-version layout tables, indexed by the version they describe (v0 has
@@ -114,6 +115,7 @@ const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> =
   SECTION_MOVES_V23,
   SECTION_MOVES_V24,
   SECTION_MOVES_V25,
+  SECTION_MOVES_V26,
 ];
 
 export interface PreviousVersionProjection {
@@ -214,6 +216,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   migrationV22ToV23,
   migrationV23ToV24,
   migrationV24ToV25,
+  migrationV25ToV26,
 ];
 
 /** Runtime flat config → current-version disk shape. */

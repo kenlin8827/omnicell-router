@@ -330,7 +330,7 @@ lives in `config/index.ts`, while `DEFAULT_MAX_RATE_LIMIT_WAIT_MS` lives in
 | `rateLimit.outboundCredentialWaitMs` | 30000 | **New key**: cumulative budget for a local credential cap. |
 | `retry.inplace.maxRateLimitWaitMs` | 30000 | **Reuse, do not invent**: this key already exists (`resilience/types.ts` → disk schema → comment dictionaries → frontend) as the "longest 429 we wait out in place" knob; the default is **30000** as of the 2026-12-29 amendment (2000 before it), frontend mirror in step. |
 | `retry.inplace.failoverThresholdMs` | 120000 | **New key**: the boundary above which a path switch becomes legal. |
-| `retry.admission.maxReentries` | 2 | **New key**, distinct from `inplace.maxAttempts` and `failover.maxAttempts`. |
+| `retry.admission.maxReentries` | 2 | **New key**, distinct from `inplace.maxAttempts` (per-candidate retry count) and `failover.windowMs` (failover walk window). |
 
 `MAX_GRACE_SLEEPERS` becomes a bounded waiting **queue** rather than a
 shed-on-overflow switch: exceeding it delays, it does not answer 429. Only a

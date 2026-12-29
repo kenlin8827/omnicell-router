@@ -3407,6 +3407,14 @@ export interface TranslationDict {
     sysoneModelHint: string;
     sysoneTimeoutLabel: string;
     sysoneTimeoutHint: string;
+    navRetry: string;
+    retryTitle: string;
+    failoverWindowLabel: string;
+    failoverWindowHint: string;
+    inplaceRetriesLabel: string;
+    inplaceRetriesHint: string;
+    retryBackoffLabel: string;
+    retryBackoffHint: string;
     sysoneProbeOk: string;
     sysoneProbeFail: string;
     navDefaults: string;

@@ -745,7 +745,7 @@ describe('review proof: round-4 self-proved defects', () => {
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' as const },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' as const },
       },
     };
     const registry = new ProviderRegistry({ providers: {}, models: [anthModel, chatModel], tiers: config.tiers } as never);
@@ -1345,7 +1345,7 @@ describe('review proof: goal pass-5 opencode def materialization, package normal
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' as const },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' as const },
       },
     };
     const registry = new ProviderRegistry({ providers: {}, models: [anthModel, chatModel], tiers: config.tiers } as never);

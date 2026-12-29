@@ -45,7 +45,6 @@ const baseConfig: RouterConfig = {
     },
     failover: {
       enabled: true,
-      maxAttempts: 3,
       tierCrossPolicy: 'allow_escalate',
     },
   },

@@ -81,7 +81,7 @@ function makeConfig(baseUrl: string, extra: Partial<RouterConfig> = {}): RouterC
     retry: {
       enabled: true,
       inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
-      failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'deny' },
+      failover: { enabled: true, tierCrossPolicy: 'deny' },
     },
     models: [
       { id: 'stub/one', provider: 'stub', upstreamModel: 'up-1', tier: 'lite', priority: 1, isDefaultInTier: true, pricing: { input: 0.1, cacheRead: 0.01, output: 0.2 } },

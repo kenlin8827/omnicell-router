@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, ChevronUp, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github, Plus, X, Gauge } from 'lucide-react';
+import { Sliders, Save, Check, Globe, Archive, ShieldCheck, LogOut, ChevronDown, ChevronRight, ChevronUp, Cpu, Waypoints, AtSign, BookOpen, Zap, LayoutGrid, MessagesSquare, Github, Plus, X, Gauge, Timer } from 'lucide-react';
 import { api } from '../lib/api';
 import type { WebAuthConfigView, GithubTokenView } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
@@ -18,6 +18,13 @@ import {
   DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS,
   SYSTEMONE_CHAIN_TIMEOUT_MAX_MS,
   SYSTEMONE_CHAIN_TIMEOUT_MIN_MS,
+  DEFAULT_FAILOVER_WINDOW_MS,
+  FAILOVER_WINDOW_MIN_MS,
+  FAILOVER_WINDOW_MAX_MS,
+  DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+  INPLACE_RETRY_MAX_ATTEMPTS_MAX,
+  DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+  INPLACE_RETRY_BACKOFF_MAX_MS,
 } from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
 import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
@@ -509,6 +516,18 @@ export const SettingsPage: React.FC = () => {
     },
   });
 
+  // Retry & failover policy (`retry.inplace` / `retry.failover`): whole-section
+  // spread-preserve so untouched siblings (retryOnCauses, tierCrossPolicy, …)
+  // survive a knob edit; the backend sanitizer clamps on save.
+  const patchRetry = (patch: { inplace?: Record<string, unknown>; failover?: Record<string, unknown> }) => setConfig({
+    ...config,
+    retry: {
+      ...(config.retry || {}),
+      inplace: { ...(config.retry?.inplace || {}), ...(patch.inplace || {}) },
+      failover: { ...(config.retry?.failover || {}), ...(patch.failover || {}) },
+    },
+  });
+
   // In-page nav — same pattern as /tiers (TiersPage): chips sit in the header
   // card and the content below is its own scroll region, so the chips stay
   // visible without any sticky/fixed hacks.
@@ -520,6 +539,7 @@ export const SettingsPage: React.FC = () => {
     { key: 'defaults', label: t('settings.navDefaults'), icon: Cpu, color: 'var(--accent-violet)' },
     { key: 'route', label: t('settings.routingTitle'), icon: Sliders, color: 'var(--accent-violet)' },
     { key: 'routeentries', label: t('settings.reTitle'), icon: Waypoints, color: 'var(--accent-violet)' },
+    { key: 'retry', label: t('settings.navRetry'), icon: Timer, color: 'var(--accent-violet)' },
     { key: 'webauth', label: t('settings.navWebAuth'), icon: ShieldCheck, color: 'var(--accent)' },
     { key: 'menu', label: t('settings.navMenu'), icon: LayoutGrid, color: 'var(--accent-violet)' },
   ];
@@ -1231,6 +1251,67 @@ export const SettingsPage: React.FC = () => {
               />
             </div>
           </div>
+
+        {/* Retry & failover policy — window-bounded chain walk, in-place retry
+            count/backoff. */}
+        <div id="settings-retry" className="sub-card" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', color: 'var(--accent-violet)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Timer size={ICON_SIZE['sm']} />
+            {t('settings.retryTitle')}
+          </div>
+          <div>
+            <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {t('settings.failoverWindowLabel')}
+              <InfoTip text={t('settings.failoverWindowHint')} />
+            </label>
+            <input
+              type="number"
+              min={FAILOVER_WINDOW_MIN_MS}
+              max={FAILOVER_WINDOW_MAX_MS}
+              step={1000}
+              value={config.retry?.failover?.windowMs ?? DEFAULT_FAILOVER_WINDOW_MS}
+              onChange={(e) => patchRetry({ failover: { windowMs: parseInt(e.target.value, 10) || undefined } })}
+              className="input"
+              style={{ width: 140 }}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {t('settings.inplaceRetriesLabel')}
+              <InfoTip text={t('settings.inplaceRetriesHint')} />
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={INPLACE_RETRY_MAX_ATTEMPTS_MAX}
+              step={1}
+              value={config.retry?.inplace?.maxAttempts ?? DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS}
+              onChange={(e) => {
+                const n = parseInt(e.target.value, 10);
+                patchRetry({ inplace: { maxAttempts: Number.isNaN(n) ? undefined : n } });
+              }}
+              className="input"
+              style={{ width: 140 }}
+            />
+          </div>
+          <div>
+            <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              {t('settings.retryBackoffLabel')}
+              <InfoTip text={t('settings.retryBackoffHint')} />
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={INPLACE_RETRY_BACKOFF_MAX_MS}
+              step={50}
+              value={config.retry?.inplace?.backoffMs ?? DEFAULT_INPLACE_RETRY_BACKOFF_MS}
+              onChange={(e) => patchRetry({ inplace: { backoffMs: parseInt(e.target.value, 10) || undefined } })}
+              className="input"
+              style={{ width: 140 }}
+            />
+          </div>
+        </div>
+
         {showDirCheat && (
           <Dialog
             title={t('settings.dirCheatTitle')}

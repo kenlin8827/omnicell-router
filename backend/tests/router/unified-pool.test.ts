@@ -21,7 +21,7 @@ function makeConfig(overrides?: Partial<RouterConfig>): RouterConfig {
     retry: {
       enabled: true,
       inplace: { enabled: true, maxAttempts: 1, backoffMs: 10, jitterMs: 5 },
-      failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+      failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
     },
     models: [
       { id: 'lite-1', provider: 'mock', upstreamModel: 'lite-1', tier: 'lite', priority: 1, isDefaultInTier: true, pricing: { input: 0.15, cacheRead: 0.015, output: 0.6 } },
@@ -70,7 +70,7 @@ describe('Unified pool: last-candidate force-try', () => {
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 1, backoffMs: 10, jitterMs: 5 },
-        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
     });
     const { registry, orchestrator } = makeOrchestrator(config);
@@ -277,10 +277,10 @@ describe('429 hard-trip with explicit Retry-After', () => {
   });
 });
 
-// ─── P2④ combo chains are never truncated by failover.maxAttempts ──────────
+// ─── P2④ combo chains are never truncated by a failover attempt count ─────
 
 describe('Unified attempt cap: explicit/combo use chain length', () => {
-  it('should walk a 3-member combo chain past the configured failover cap of 2', async () => {
+  it('should walk a 3-member combo chain in full (no attempt-count cap)', async () => {
     const config = makeConfig({
       combos: [{ id: 'combo-long', selection: 'priority', models: ['lite-1', 'lite-2', 'lite-3'] }],
     });

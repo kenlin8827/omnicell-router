@@ -57,7 +57,6 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       },
       failover: {
         enabled: true,
-        maxAttempts: 2,
         tierCrossPolicy: 'allow_escalate',
       },
     },
@@ -258,7 +257,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     });
   });
 
-  describe('in-place ladder: budget gate and last-hope allowance (ADR-0004 §2)', () => {
+  describe('in-place ladder: budget gate and exact retry count (ADR-0004 §2)', () => {
     const withInplace = (inplace: Record<string, unknown>): RouterConfig => ({
       ...baseConfig,
       retry: {
@@ -290,8 +289,8 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
 
     it('a cheap failure with an alternative behind it still spends exactly maxAttempts in place', async () => {
       // Default budget, maxAttempts 1: two dials on primary-plus (0 + 1 retry),
-      // then the alternative. The last-hope allowance must NOT inflate this
-      // case — that was the whole point of gating it on "no alternative left".
+      // then the alternative — the configured count is the exact count whether
+      // or not another candidate is reachable.
       const registry = new ProviderRegistry(baseConfig, true);
       const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
 
@@ -308,11 +307,12 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       assert.equal(result.inplaceRetries, 1);
     });
 
-    it('a pinned model (last hope) spends the longer in-place ladder instead of answering 503 at once', async () => {
-      // Nothing to fail over to: maxAttempts 1 alone would answer 503 after two
-      // dials. The floor of 3 attempts lets the request survive a brief blip.
-      const registry = new ProviderRegistry(baseConfig, true);
-      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+    it('a pinned model honours the exact configured retry count (no last-hope widening)', async () => {
+      // Nothing to fail over to: the ladder is the operator's configured count,
+      // not a widened last-hope floor. maxAttempts 3 survives three 503s.
+      const cfg = withInplace({ maxAttempts: 3, backoffMs: 1, jitterMs: 1 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
 
       const result = await processIR(orchestrator, {
         model: 'mock-lite-1',
@@ -328,10 +328,9 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     });
 
     it('an operator who turned in-place retry OFF keeps a one-dial pin', async () => {
-      // `inplace.enabled: false` sets maxInplaceAttempts 0; the last-hope floor
-      // must not resurrect a ladder the operator switched off. fail_times 2 is
-      // the discriminator: a resurrected 3-rung ladder would answer on the
-      // third dial, the single-dial pin must still refuse.
+      // `inplace.enabled: false` sets maxInplaceAttempts 0, so the pin stays a
+      // single dial. fail_times 2 is the discriminator: any ladder would answer
+      // on a later dial, the single-dial pin must refuse.
       const cfg = withInplace({ enabled: false });
       const registry = new ProviderRegistry(cfg, true);
       const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
@@ -349,8 +348,8 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       );
     });
 
-    it('the last-hope ladder is still bounded by the budget', async () => {
-      // backoffMs 100 > budgetMs 60: even the first guessed sleep overshoots,
+    it('the in-place ladder is still bounded by the budget', async () => {
+      // backoffMs 100 > budgetMs 60: even the first retry sleep overshoots,
       // so the ladder refuses to start and the pin answers 503 immediately.
       const cfg = withInplace({ budgetMs: 60, backoffMs: 100, jitterMs: 5 });
       const registry = new ProviderRegistry(cfg, true);
@@ -398,13 +397,14 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       );
     });
 
-    it('a bare 429 (no stated wait) on a pinned model spends the guessed ladder', async () => {
+    it('a bare 429 (no stated wait) on a pinned model spends the configured ladder', async () => {
       // With nothing to fail over to, a 429 carrying no Retry-After used to be
       // thrown straight back — the client's own retry arrives a few ms later as
-      // a fresh request, which is a worse guess than ours. fail_times 2 is the
-      // discriminator: only a ladder reaches the third dial where the mock answers.
-      const registry = new ProviderRegistry(baseConfig, true);
-      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+      // a fresh request, which is a worse guess than ours. maxAttempts 2 is the
+      // exact count; fail_times 2 answers on the third dial.
+      const cfg = withInplace({ maxAttempts: 2 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
 
       const result = await processIR(orchestrator, {
         model: 'mock-lite-1',
@@ -463,7 +463,6 @@ describe('Resilience: Hierarchical Failover & Tier Crossing Policies ', () => {
       },
       failover: {
         enabled: true,
-        maxAttempts: 3,
         tierCrossPolicy: 'allow_escalate',
       },
     },
@@ -568,7 +567,6 @@ describe('Resilience: Hierarchical Failover & Tier Crossing Policies ', () => {
         ...crossTierConfig.retry,
         failover: {
           enabled: true,
-          maxAttempts: 3,
           tierCrossPolicy: 'same_tier_only',
         },
       },
@@ -641,7 +639,6 @@ describe('Resilience: End-to-End HTTP Headers & Observability', () => {
       },
       failover: {
         enabled: true,
-        maxAttempts: 2,
         tierCrossPolicy: 'allow_escalate',
       },
     },
@@ -770,7 +767,6 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
         },
         failover: {
           enabled: true,
-          maxAttempts: 2,
           tierCrossPolicy: 'same_tier_only',
         },
       },
@@ -844,7 +840,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
       },
       models: [
         { id: 'primary-plus', provider: 'mock', upstreamModel: 'primary-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
@@ -890,7 +886,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
       },
       models: [
         { id: 'primary-plus', provider: 'mock', upstreamModel: 'primary-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
@@ -975,7 +971,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
       },
       models: [
         { id: 'solo-plus', provider: 'mock', upstreamModel: 'solo-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
@@ -1024,7 +1020,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+        failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
       },
       models: [
         { id: 'solo-plus', provider: 'mock', upstreamModel: 'solo-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
@@ -1067,7 +1063,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
         enabled: true,
         totalBudgetMs: 120,
         inplace: { enabled: true, maxAttempts: 2, maxRateLimitWaitMs: 30_000, backoffMs: 1, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'solo-plus', provider: 'p-ra', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
@@ -1104,7 +1100,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, backoffMs: 10, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'solo-plus', provider: 'p-bare', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
@@ -1140,7 +1136,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: true, maxAttempts: 2, maxRateLimitWaitMs: 30_000, backoffMs: 10, jitterMs: 0 },
-        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'solo-plus', provider: 'p-abort', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
@@ -1178,7 +1174,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0 },
-        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'm-slow', provider: 'p-slow', upstreamModel: 'slow', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
@@ -1221,7 +1217,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
         enabled: true,
         totalBudgetMs: 40,
         inplace: { enabled: false, maxAttempts: 0 },
-        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'd-1', provider: 'p-d1', upstreamModel: 'd1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
@@ -1263,7 +1259,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
         enabled: true,
         totalBudgetMs: 5000,
         inplace: { enabled: false, maxAttempts: 0 },
-        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'e-1', provider: 'p-e1', upstreamModel: 'e1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
@@ -1311,7 +1307,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
       retry: {
         enabled: true,
         inplace: { enabled: false, maxAttempts: 0 },
-        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+        failover: { enabled: true, tierCrossPolicy: 'same_tier_only' },
       },
       models: [
         { id: 'esc/m1', provider: 'p-esc', upstreamModel: 'm1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },

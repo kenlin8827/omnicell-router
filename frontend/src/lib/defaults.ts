@@ -285,6 +285,23 @@ export const DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS = 300_000;
 export const SYSTEMONE_CHAIN_TIMEOUT_MIN_MS = 250;
 export const SYSTEMONE_CHAIN_TIMEOUT_MAX_MS = 900_000;
 
+/** `retry.failover.windowMs` backend default (failover polling window per
+ *  request) — mirrors `DEFAULT_FAILOVER_WINDOW_MS`
+ *  (backend/src/config/defaults.ts). Update both in the same commit. */
+export const DEFAULT_FAILOVER_WINDOW_MS = 30_000;
+export const FAILOVER_WINDOW_MIN_MS = 1_000;
+export const FAILOVER_WINDOW_MAX_MS = 900_000;
+
+/** `retry.inplace.maxAttempts` backend default (extra retries on one
+ *  candidate) — mirrors `DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS`. */
+export const DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS = 2;
+export const INPLACE_RETRY_MAX_ATTEMPTS_MAX = 10;
+
+/** `retry.inplace.backoffMs` backend default — mirrors
+ *  `DEFAULT_INPLACE_RETRY_BACKOFF_MS` / `INPLACE_RETRY_BACKOFF_MAX_MS`. */
+export const DEFAULT_INPLACE_RETRY_BACKOFF_MS = 200;
+export const INPLACE_RETRY_BACKOFF_MAX_MS = 10_000;
+
 /** Observation-plane retention (requestCapture / tracePersist / sessionSnapshots)
  *  backend factory default — mirrors `DEFAULT_RETENTION_DAYS`
  *  (backend/src/config/defaults.ts). Update both in the same commit. */

@@ -5,7 +5,7 @@ import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
-import { DEFAULT_RETRIABLE_CAUSES } from '../resilience/types.js';
+import { DEFAULT_RETRIABLE_CAUSES, RETRIABLE_CAUSES, type RetriableCauseConfig, type TierCrossPolicy } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
 import { EFFORT_LADDER, normalizeEffortFallback, WORK_PROFILES, type WorkProfile } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
@@ -37,6 +37,14 @@ import {
   DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_BODY_BYTES,
   DEFAULT_INPLACE_RETRY_BUDGET_MS,
+  DEFAULT_FAILOVER_WINDOW_MS,
+  FAILOVER_WINDOW_MIN_MS,
+  FAILOVER_WINDOW_MAX_MS,
+  DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+  INPLACE_RETRY_MAX_ATTEMPTS_MAX,
+  DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+  INPLACE_RETRY_BACKOFF_MAX_MS,
+  DEFAULT_INPLACE_RETRY_JITTER_MS,
   GATEWAY_MAX_BODY_BYTES,
   ADMIN_MAX_BODY_BYTES,
   BODY_LIMIT_MIN_BYTES,
@@ -371,16 +379,16 @@ const DEFAULT_CONFIG: RouterConfig = {
     totalBudgetMs: DEFAULT_RETRY_TOTAL_BUDGET_MS,
     inplace: {
       enabled: true,
-      maxAttempts: 1,
-      backoffMs: 200,
-      jitterMs: 100,
+      maxAttempts: DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+      backoffMs: DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+      jitterMs: DEFAULT_INPLACE_RETRY_JITTER_MS,
       retryOnCauses: [...DEFAULT_RETRIABLE_CAUSES],
       maxRateLimitWaitMs: DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
       budgetMs: DEFAULT_INPLACE_RETRY_BUDGET_MS,
     },
     failover: {
       enabled: true,
-      maxAttempts: 2,
+      windowMs: DEFAULT_FAILOVER_WINDOW_MS,
       tierCrossPolicy: 'allow_escalate',
     },
   },
@@ -1101,6 +1109,67 @@ function clampRange(value: unknown, min: number, max: number, fallback: number):
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+const RETRIABLE_CAUSE_SET = new Set<string>(RETRIABLE_CAUSES);
+const TIER_CROSS_POLICIES: readonly TierCrossPolicy[] = ['same_tier_only', 'allow_escalate'];
+
+/**
+ * `retry` section sanitizer (load and save write boundary). Business clamping
+ * lives here, never in a migration step (ADR-0016):
+ * - `inplace.maxAttempts` / `backoffMs` clamped into their shipped bounds
+ *   (default 2 retries × exponential backoff);
+ * - `failover.windowMs` clamped into its window bounds (default 30 s);
+ * - the retired `failover.maxAttempts` key is dropped (the explicit field list
+ *   means it can never ride a spread back onto disk — schema v26 removed it).
+ */
+function resolveRetryConfig(input: unknown): NonNullable<RouterConfig['retry']> {
+  const asRecord = (value: unknown): Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+  const flat = asRecord(input);
+  const raw = asRecord(flat.retry);
+  const rawInplace = asRecord(raw.inplace);
+  const rawFailover = asRecord(raw.failover);
+  const nonNegative = (value: unknown): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+  const defaults = DEFAULT_CONFIG.retry;
+  const defaultInplace = defaults?.inplace;
+  const defaultFailover = defaults?.failover;
+  const inplace: NonNullable<NonNullable<RouterConfig['retry']>['inplace']> = {
+    enabled: typeof rawInplace.enabled === 'boolean' ? rawInplace.enabled : defaultInplace?.enabled,
+    maxAttempts: clampRange(
+      rawInplace.maxAttempts,
+      0,
+      INPLACE_RETRY_MAX_ATTEMPTS_MAX,
+      DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS,
+    ),
+    backoffMs: clampRange(
+      rawInplace.backoffMs,
+      0,
+      INPLACE_RETRY_BACKOFF_MAX_MS,
+      DEFAULT_INPLACE_RETRY_BACKOFF_MS,
+    ),
+    jitterMs: nonNegative(rawInplace.jitterMs) ?? defaultInplace?.jitterMs,
+    retryOnCauses: Array.isArray(rawInplace.retryOnCauses)
+      ? rawInplace.retryOnCauses.filter(
+          (cause): cause is RetriableCauseConfig => typeof cause === 'string' && RETRIABLE_CAUSE_SET.has(cause),
+        )
+      : [...DEFAULT_RETRIABLE_CAUSES],
+    maxRateLimitWaitMs: nonNegative(rawInplace.maxRateLimitWaitMs) ?? defaultInplace?.maxRateLimitWaitMs,
+    budgetMs: nonNegative(rawInplace.budgetMs) ?? defaultInplace?.budgetMs,
+  };
+  const tierCrossPolicy = TIER_CROSS_POLICIES.find((p) => p === rawFailover.tierCrossPolicy);
+  const failover: NonNullable<NonNullable<RouterConfig['retry']>['failover']> = {
+    enabled: typeof rawFailover.enabled === 'boolean' ? rawFailover.enabled : defaultFailover?.enabled,
+    windowMs: clampRange(rawFailover.windowMs, FAILOVER_WINDOW_MIN_MS, FAILOVER_WINDOW_MAX_MS, DEFAULT_FAILOVER_WINDOW_MS),
+    tierCrossPolicy: tierCrossPolicy ?? defaultFailover?.tierCrossPolicy,
+  };
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults?.enabled,
+    totalBudgetMs: nonNegative(raw.totalBudgetMs) ?? defaults?.totalBudgetMs,
+    inplace,
+    failover,
+  };
+}
+
 /**
  * `proxy.mihomo.groupInterval`: absent (or junk) stays undefined so
  * `renderMihomoConfig` can apply the shipped default; an explicit number is
@@ -1575,17 +1644,7 @@ export function loadConfig(configPath?: string): RouterConfig {
         bodyLimits: resolveBodyLimits(flat),
         // Explicit false disables; absent / junk / true → shipped default ON.
         autoResyncFollowCatalogs: flat.autoResyncFollowCatalogs === false ? false : DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
-        retry: {
-          enabled: flat.retry?.enabled ?? DEFAULT_CONFIG.retry?.enabled,
-          totalBudgetMs:
-            typeof flat.retry?.totalBudgetMs === 'number' &&
-            Number.isFinite(flat.retry.totalBudgetMs) &&
-            flat.retry.totalBudgetMs >= 0
-              ? flat.retry.totalBudgetMs
-              : DEFAULT_CONFIG.retry?.totalBudgetMs,
-          inplace: { ...DEFAULT_CONFIG.retry?.inplace, ...flat.retry?.inplace },
-          failover: { ...DEFAULT_CONFIG.retry?.failover, ...flat.retry?.failover },
-        },
+        retry: resolveRetryConfig(flat),
         // RUNTIME carrier only — the disk value never maps; index.ts
         // assigns boot.models over this before registry construction.
         models: DEFAULT_CONFIG.models,
@@ -2139,6 +2198,10 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // hand-built PUT or a stale tab must not persist an out-of-ladder value
     // (ADR-0011). Same write-boundary rule as the selection spellings above.
     merged.routing = sanitizeRoutingInput(merged.routing);
+    // Retry bounds at the WRITE boundary: the same clamp the load path applies
+    // (a stale console tab or hand-built PUT must not persist an unknown or
+    // retired key — `retry.failover.maxAttempts` is retired by schema v26).
+    merged.retry = resolveRetryConfig(merged);
     // Runtime-projection-only rule fields never reach disk: `exact` is derived
     // by markExactFullIds / combo expansion at commit time, so a stale console
     // tab (or a hand-built PUT) that echoes committed rules back must not

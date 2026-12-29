@@ -78,8 +78,8 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
  * in-place ladders, measured from the pool's first dial.
  *
  * Why it exists: `DEFAULT_PROVIDER_TIMEOUT_MS` bounds one ATTEMPT, and a chain
- * of N candidates (N = `retry.failover.maxAttempts`) multiplied it into an
- * unbounded client wait — 2 × 30 min with no deadline anywhere in the pool.
+ * of N candidates multiplied it into an unbounded client wait — N × 30 min
+ * with no deadline anywhere in the pool.
  * The in-place budget stops a second dial on the SAME candidate, but every
  * failover hop is a candidate of its own and kept its own full attempt.
  *
@@ -89,6 +89,20 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
  * one full provider attempt, so a single slow-but-legitimate answer still fits.
  */
 export const DEFAULT_RETRY_TOTAL_BUDGET_MS = DEFAULT_PROVIDER_TIMEOUT_MS;
+
+/**
+ * Failover polling window for one request (`retry.failover.windowMs`, 30 s):
+ * the pool keeps walking healthy candidates until one succeeds or this window
+ * expires — there is no attempt-count cap any more. Measured from the pool's
+ * first dial, shared across the lite-lead cascade and the direct path, and
+ * clamped into the request ceiling `retry.totalBudgetMs` (the effective pool
+ * deadline is the earlier of the two). Like `totalBudgetMs`, the window only
+ * refuses to START another candidate; an in-flight dial stays bounded by the
+ * provider timeout.
+ */
+export const DEFAULT_FAILOVER_WINDOW_MS = 30_000;
+export const FAILOVER_WINDOW_MIN_MS = 1_000;
+export const FAILOVER_WINDOW_MAX_MS = 900_000;
 
 /**
  * STREAMED provider call (`createStream`) wall-clock cap when
@@ -125,7 +139,7 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
  * is spent, the next step has to be a different candidate.
  *
  * 2 s is the shape of a fast 503 (the endpoint ANSWERED — it refused), so the
- * ladder still gets its one short retry and the KV cache stays usable. A
+ * ladder still gets its short retries and the KV cache stays usable. A
  * provider-STATED wait (`Retry-After`) is not a guess and is bounded by
  * `retry.inplace.maxRateLimitWaitMs` instead; the budget only asks that it was
  * not already blown before the failure.
@@ -133,17 +147,22 @@ export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 export const DEFAULT_INPLACE_RETRY_BUDGET_MS = 2_000;
 
 /**
- * In-place attempt allowance for a candidate with NO reachable alternative
- * behind it — a named model (pin), the chain tail, or a failover cap already
- * spent. With nothing to fail over to, the cheap-retry cap
- * (`retry.inplace.maxAttempts`, default 1) answers 503 after ~300 ms; the last
- * hope spends the whole in-place budget ladder instead (exponential backoff
- * off `backoffMs`, still bounded by `retry.inplace.budgetMs`).
- *
- * A FLOOR, never a ceiling: an operator who raised `maxAttempts` above this
- * keeps their number.
+ * Extra in-place retry attempts on ONE candidate model
+ * (`retry.inplace.maxAttempts`, default 2) — e.g. a transient 503 is retried
+ * twice with exponential backoff before the pool moves to the next candidate.
+ * Applies uniformly to every candidate (no last-hope widening): the operator's
+ * configured count is the exact count. Bounded by
+ * `retry.inplace.budgetMs` and the pool deadline.
  */
-export const DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS = 3;
+export const DEFAULT_INPLACE_RETRY_MAX_ATTEMPTS = 2;
+export const INPLACE_RETRY_MAX_ATTEMPTS_MAX = 10;
+
+/** Base backoff for the in-place ladder (`retry.inplace.backoffMs`, default
+ *  200 ms): `backoffMs * 2^attempt + jitter`. */
+export const DEFAULT_INPLACE_RETRY_BACKOFF_MS = 200;
+export const INPLACE_RETRY_BACKOFF_MAX_MS = 10_000;
+/** Jitter added to the in-place backoff (`retry.inplace.jitterMs`, default 100 ms). */
+export const DEFAULT_INPLACE_RETRY_JITTER_MS = 100;
 
 /**
  * Synthetic health-probe wall-clock bound (backend/src/resilience/health-prober.ts).

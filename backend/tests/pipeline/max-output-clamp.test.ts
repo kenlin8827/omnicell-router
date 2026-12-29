@@ -33,7 +33,7 @@ function makeConfig(base: string): RouterConfig {
     retry: {
       enabled: true,
       inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
-      failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'allow_escalate' },
+      failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
     },
     models: [
       { id: 'clipped', provider: 'chat', upstreamModel: 'up-clipped', tier: 'plus', priority: 1, isDefaultInTier: true, wire: 'openai-chat', maxOutputTokens: 131072 },

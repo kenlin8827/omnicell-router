@@ -273,7 +273,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 | `rateLimit.outboundCredentialWaitMs` | 30000 | **新增键**：本地凭证 cap 的累计预算。 |
 | `retry.inplace.maxRateLimitWaitMs` | 30000 | **复用，不新造**：该键已完整存在（`resilience/types.ts` → 磁盘 schema → 注释词典 → 前端），就是「429 最长原地等待」旋钮；2026-12-29 修订后默认 **30000**（修订前 2000），前端镜像同步。 |
 | `retry.inplace.failoverThresholdMs` | 120000 | **新增键**：超过它换路才合法。 |
-| `retry.admission.maxReentries` | 2 | **新增键**，与 `inplace.maxAttempts`、`failover.maxAttempts` 语义分离。 |
+| `retry.admission.maxReentries` | 2 | **新增键**，与 `inplace.maxAttempts`（每候选重试次数）、`failover.windowMs`（failover 链走窗口）语义分离。 |
 
 `MAX_GRACE_SLEEPERS` 改为有界**等待队列**，不再是超限即丢弃的开关：超限时
 是延迟，不是回 429；只有排队超时才构成拒绝。

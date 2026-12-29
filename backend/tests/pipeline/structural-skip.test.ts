@@ -45,7 +45,7 @@ function makeConfig(chatBase: string): RouterConfig {
     retry: {
       enabled: true,
       inplace: { enabled: false, maxAttempts: 0, backoffMs: 1, jitterMs: 1 },
-      failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'allow_escalate' },
+      failover: { enabled: true, tierCrossPolicy: 'allow_escalate' },
     },
     // `gem` declares ONLY the Gemini wire. Its capability table has no
     // request-level marker field (`cache: {}`), but ADR-0053 drops a breakpoint it

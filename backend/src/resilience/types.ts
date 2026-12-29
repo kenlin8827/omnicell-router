@@ -452,10 +452,17 @@ export const DEFAULT_RETRIABLE_CAUSES: RetriableCauseConfig[] = [
   'dns_error',
 ];
 
+/** Every member of RetriableCauseConfig — the runtime validation set for
+ *  operator-supplied `retry.inplace.retryOnCauses`. */
+export const RETRIABLE_CAUSES: readonly RetriableCauseConfig[] = [
+  ...DEFAULT_RETRIABLE_CAUSES,
+  'server_internal_error',
+];
+
 export interface InPlaceRetryConfig {
   enabled?: boolean;
-  maxAttempts?: number; // default: 1 (one in-place retry on transient network jitter to rescue the KV cache)
-  backoffMs?: number; // default: 200ms
+  maxAttempts?: number; // extra in-place attempts on ONE candidate (default: 2 — e.g. a transient 503 is retried twice with backoff; exact count for every candidate)
+  backoffMs?: number; // base backoff, doubled per attempt (default: 200ms)
   jitterMs?: number; // default: 100ms
   retryOnCauses?: RetriableCauseConfig[]; // allowlist of failure causes that may trigger an in-place retry (default: all high-frequency jitter causes)
   maxRateLimitWaitMs?: number; // longest stated wait we may sleep out in place, ms (default 30000ms; beyond that we fail over, or hand the wait back as Retry-After)
@@ -464,7 +471,11 @@ export interface InPlaceRetryConfig {
 
 export interface FailoverRetryConfig {
   enabled?: boolean;
-  maxAttempts?: number; // max candidate models to try (default: 2)
+  /** Polling window for one request's failover chain, ms (default: 30000).
+   *  Failover walks the healthy candidate chain until one succeeds or this
+   *  window expires — there is no attempt-count cap. Like `totalBudgetMs`,
+   *  the window only refuses to START another candidate. */
+  windowMs?: number;
   tierCrossPolicy?: TierCrossPolicy; // 'same_tier_only' (strict) | 'allow_escalate' (may climb a tier to stay alive, never demotes)
   // Explicit models are NEVER covered by config failover: a named model
   // serves or errors. Per-request substitution is the CLIENT's call via
@@ -475,7 +486,7 @@ export interface RetryConfig {
   enabled?: boolean;
   inplace?: InPlaceRetryConfig;
   failover?: FailoverRetryConfig;
-  /** Wall-clock ceiling for one request's whole retry chain, ms (default = one provider timeout). Only gates STARTING another candidate — the first dial always runs — and clamps each candidate's remaining in-place ladder. */
+  /** Wall-clock ceiling for one request's whole retry chain, ms (default = one provider timeout). Only gates STARTING another candidate — the first dial always runs — and clamps each candidate's remaining in-place ladder. Combined with `failover.windowMs` (the earlier deadline wins). */
   totalBudgetMs?: number;
 }
 
