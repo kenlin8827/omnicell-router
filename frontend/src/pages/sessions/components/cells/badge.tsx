@@ -6,6 +6,7 @@ import { lastActiveParts } from '../../../../lib/format';
 import { FONT_MONO } from '../../../../lib/fonts';
 import { useI18n } from '../../../../i18n/I18nContext';
 import { useToast } from '../../../../components/ToastProvider';
+import { ProviderChip } from '../../../../components/ProviderChip';
 import { NO_VALUE } from '../../constants';
 import { ICON_SIZE } from '../../../../lib/icon-size';
 
@@ -58,33 +59,13 @@ export const LastActiveCell: React.FC<{ at: number; inline?: boolean }> = ({ at,
 /**
  * Shared-provider chip (trail + request-detail fold headers): printed once
  * above rows that omit the `provider/` prefix; the tooltip explains the
- * omission and the rows' own tooltips carry the full refs.
- *
- * `textTransform`/`letterSpacing` are reset explicitly: this chip renders
- * inside uppercase fold headers, and both properties INHERIT — without the
- * reset the prefix is shouted in caps (`DEEPSEEK/`) and letter-spaced like a
- * section label, which is wrong for a literal identifier.
+ * omission and the rows' own tooltips carry the full refs. Styling is the
+ * shared `ProviderChip` (components/ProviderChip.tsx) — the same pill the
+ * /tiers board rows use — so the chip cannot drift between pages.
  */
-const PROVIDER_CHIP_STYLE: React.CSSProperties = {
-  fontFamily: FONT_MONO,
-  fontSize: 'var(--text-2xs)',
-  fontWeight: 'var(--font-medium)',
-  color: 'var(--text-dim)',
-  background: 'var(--chip-bg)',
-  border: '1px solid var(--card-border)',
-  padding: '1px 8px',
-  borderRadius: '4px',
-  wordBreak: 'break-all',
-  textTransform: 'none',
-  letterSpacing: 'var(--tracking-normal)',
-};
 export const ProviderNsChip: React.FC<{ ns: string }> = ({ ns }) => {
   const { t } = useI18n();
-  return (
-    <span title={t('sessions.switchProviderTip')} style={PROVIDER_CHIP_STYLE}>
-      {ns}/
-    </span>
-  );
+  return <ProviderChip ns={ns} title={t('sessions.switchProviderTip')} prefix />;
 };
 
 /**

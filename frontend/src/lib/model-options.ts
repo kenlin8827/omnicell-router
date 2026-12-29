@@ -127,29 +127,67 @@ export interface ModelOption {
  * tooltip that restates the row is noise, and Combobox never bubbles visible
  * text back at the pointer.
  */
+/**
+ * The def's human name when it adds a fact beyond the address, else
+ * `undefined`. A name that only repeats the id — or the id's last path
+ * segment — says nothing the id does not already say. Compared
+ * case-insensitively: catalog pulls routinely title-case an id
+ * (`Deepseek-V4.1-Flash` for `deepseek-v4.1-flash`), and that is the same
+ * string, not a second fact. (The models dialog edits by the same rule.)
+ *
+ * `modelOption` uses this to decide its one-line vs two-line row; non-picker
+ * model rows (the /tiers board, pool tables) use the SAME rule to decide
+ * whether a name may lead at all — a nameless model must not look labelled.
+ */
+export function modelDisplayName(id: string, name?: string): string | undefined {
+  const n = (name ?? '').trim();
+  if (!n) return undefined;
+  const lower = n.toLowerCase();
+  if (lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase()) return undefined;
+  return n;
+}
+
 export function modelOption(
   id: string,
   name?: string,
   opts: { configBound?: boolean } = {},
 ): ModelOption {
-  const n = (name ?? '').trim();
-  const icon = modelMark(id, n);
-  // A name that only repeats the id — or the id's last path segment — says
-  // nothing the id does not already say. Compared case-insensitively: catalog
-  // pulls routinely title-case an id (`Deepseek-V4.1-Flash` for
-  // `deepseek-v4.1-flash`), and that is the same string, not a second fact.
-  // (The models dialog edits by the same rule.)
-  const lower = n.toLowerCase();
-  const redundant = !n || lower === id.toLowerCase() || lower === id.split('/').pop()!.toLowerCase();
-  if (redundant) {
+  const icon = modelMark(id, (name ?? '').trim());
+  const dn = modelDisplayName(id, name);
+  if (!dn) {
     // One line, the id — already the whole row, so it sets no tip (a bubble
     // that restates the row is never rendered).
     return { value: id, label: id, icon };
   }
   if (opts.configBound) {
-    return { value: id, label: n, sublabel: id, triggerLabel: id, icon };
+    return { value: id, label: dn, sublabel: id, triggerLabel: id, icon };
   }
-  return { value: id, label: n, sublabel: id, tip: id, icon };
+  return { value: id, label: dn, sublabel: id, tip: id, icon };
+}
+
+export interface ModelRefParts {
+  /** Leading `provider/` namespace, undefined for a bare or `combo:` ref. */
+  provider?: string;
+  /** Everything after the namespace — the model segment, or the whole ref. */
+  model: string;
+}
+
+/**
+ * Split ONE addressable model ref into its two display halves. The /tiers
+ * board, pool table and membership matrix lead the row with the model segment
+ * (or the def's human name) and trail a bare `ProviderChip` with the provider
+ * id, so the provider is stated exactly once per row and the full ref still
+ * reads off the row — unlike a hover tip, which touch and keyboard users
+ * never get. A `combo:` ref has no provider half; a slash-less ref is not
+ * provider-addressed (a member glob like `gpt-*`, a virtual id). Splitting on
+ * the FIRST slash matches `modelMark` above, so nested catalog ids
+ * (`github/model-roadmap/gpt-5`) keep their tail segment intact.
+ */
+export function modelRefParts(ref: string): ModelRefParts {
+  if (ref.startsWith('combo:')) return { model: ref };
+  const slash = ref.indexOf('/');
+  if (slash <= 0) return { model: ref };
+  return { provider: ref.slice(0, slash), model: ref.slice(slash + 1) };
 }
 
 export interface ModelSortOptions {

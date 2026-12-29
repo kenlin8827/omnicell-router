@@ -128,7 +128,7 @@ verdict (`engines[id].family`). What survives here is the console contract:*
   conversion — the exact guarantees that make the gateway worth running — and
   it bought nothing a client cannot get from the gateway port, because the
   gateway keeps dialing loopback either way (`localBaseFor`). Diagnosing a
-  engine belongs to the console's own API testing, not to a bypass listener. So
+  engine belongs to the console's own API playground, not to a bypass listener. So
   the console shows the loopback endpoint as debug info only and points external
   callers at the gateway identity (`local/<name>`, §7). Nothing about local
   models depends on `host` reaching `EngineRunFacts` with any other value.

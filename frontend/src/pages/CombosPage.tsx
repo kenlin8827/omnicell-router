@@ -20,6 +20,8 @@ import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels, type ModelListRow } from '../lib/gateway-models';
 import { memberRuleMatch } from '../lib/glob';
+import { modelDisplayName, modelRefParts } from '../lib/model-options';
+import { ProviderChip } from '../components/ProviderChip';
 import { effortOptionList, EFFORT_I18N_KEY, EFFORT_LADDER, EFFORT_MAP_GRID, EFFORT_UNSET, normalizeEffortMap, serializeEffortMap, setMappedLevel, type ReasoningEffort } from '../lib/effort';
 
 import { FONT_MONO } from '../lib/fonts';
@@ -239,6 +241,22 @@ const ComboDialog: React.FC<{
     () => buildModelOptions(models, { t, configBound: true, include: isMemberCandidate }),
     [models, t, isMemberCandidate],
   );
+  // Display names for member ids, resolved with the same rule the pickers use.
+  // Read-only context lines (the effort-map dialog's member band) lead with the
+  // name and keep the full id in the tooltip; the member rows themselves stay
+  // id-inline because they are config-bound picker triggers.
+  const modelNames = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const m of models) {
+      // Physical rows only: a tier/combo alias member must keep showing the
+      // alias id — that id is the config value, not a label to prettify.
+      if ((m.kind === 'model' || m.kind === 'variant') && m.id) {
+        const dn = modelDisplayName(m.id, m.name);
+        if (dn) names[m.id] = dn;
+      }
+    }
+    return names;
+  }, [models]);
   const [work, setWork] = useState<ComboDraft>(() => ({ ...draft, models: asEditorList(draft.models) }));
   const [pattern, setPattern] = useState('');
   /**
@@ -1017,6 +1035,9 @@ const ComboDialog: React.FC<{
                   data-tip={member.id}
                   style={{
                     gridColumn: '1 / -1',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
                     fontFamily: FONT_MONO,
                     fontSize: 'var(--text-xs)',
                     color: 'var(--text-muted)',
@@ -1025,7 +1046,16 @@ const ComboDialog: React.FC<{
                     whiteSpace: 'nowrap',
                   }}
                 >
-                  {member.id}
+                  {/* name leads, provider chip pinned right (same rule as the card rows) */}
+                  {(() => {
+                    const p = modelRefParts(member.id);
+                    return (
+                      <>
+                        <span style={{ flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{modelNames[member.id] ?? p.model}</span>
+                        {p.provider && <ProviderChip ns={p.provider} />}
+                      </>
+                    );
+                  })()}
                 </span>
               </div>
               {EFFORT_LEVELS.map(lvl => (
@@ -1572,6 +1602,21 @@ export const CombosPage: React.FC = () => {
     }
     return efforts;
   }, [gatewayModels]);
+  // Physical model display names for the read-only surfaces (card member chips):
+  // the name leads and the full id stays in the row tooltip, resolved with the
+  // same rule as the pickers. Pattern quick-add chips and auto-create candidate
+  // chips keep the id inline — those ids are exactly what gets written into
+  // config.yaml, so the contract stays readable at a glance.
+  const modelNames = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const m of gatewayModels) {
+      if ((m.kind === 'model' || m.kind === 'variant') && m.id) {
+        const dn = modelDisplayName(m.id, m.name);
+        if (dn) names[m.id] = dn;
+      }
+    }
+    return names;
+  }, [gatewayModels]);
   const [editing, setEditing] = useState<{ draft: ComboDraft; index: number } | null>(null); // index -1 = new
   const [, setSaving] = useState(false);
   const [combosPage, setCombosPage] = useState(1);
@@ -1846,7 +1891,12 @@ export const CombosPage: React.FC = () => {
       {combos.length === 0 ? (
         <div style={{ fontSize: 'var(--text-md)', color: 'var(--text-dim)', padding: '16px 0' }}>{t('combos.empty')}</div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '14px', flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}>
+        // 340px floor (was 300, the Guardrails stat-card width): a combo card
+        // is denser than a stat card — index + health dot + name + provider
+        // chip + weight must fit, and an ellipsis here eats the model tail,
+        // which is the differentiating part of the id. auto-fill still
+        // degrades to one column on narrow panes.
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(340px, 1fr))', gap: '14px', flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}>
           {combos
             .slice((combosPage - 1) * combosPageSize, combosPage * combosPageSize)
             .map((combo, rel) => {
@@ -1965,6 +2015,14 @@ export const CombosPage: React.FC = () => {
                   {shownMembers.map((m, mIdx) => {
                     const mm = membersMeta.find(x => x.id === m.id);
                     const unregistered = m.id && mm && !mm.registered;
+                    const dn = modelNames[m.id];
+                    // Same rule as the /tiers rows: the provider goes into a
+                    // chip and the text keeps the model half, so the config
+                    // value stays reconstructable inline. Slash-less alias
+                    // members (tier/combo refs) have no provider half and
+                    // render verbatim — they ARE the config value.
+                    const parts = modelRefParts(m.id);
+                    const provider = mm?.provider || parts.provider;
                     return (
                       <div
                         key={mIdx}
@@ -1981,12 +2039,20 @@ export const CombosPage: React.FC = () => {
                       >
                         <span style={{ color: 'var(--text-dim)', fontSize: 'var(--text-2xs)', width: '14px' }}>{mIdx + 1}</span>
                         <HealthDot member={mm} />
-                        <span title={m.id} style={{ fontFamily: FONT_MONO, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {m.id || <span style={{ color: 'var(--accent-rose)' }}>{t('combos.warnEmptyMember')}</span>}
+                        <span title={m.id} style={{ flex: '1 1 auto', fontFamily: FONT_MONO, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {dn || parts.model || <span style={{ color: 'var(--accent-rose)' }}>{t('combos.warnEmptyMember')}</span>}
                         </span>
+                        {/* Name leads; the provider chip rides the RIGHT edge so
+                            the chips of stacked members align into one scan
+                            column regardless of name length or ×weight (the
+                            weight therefore sits BEFORE the chip, not at the
+                            edge; in /tiers rows fact badges trail the chip,
+                            so the chip stays inline there). The name is
+                            flex:1, so nothing needs marginLeft:auto anymore. */}
                         {combo.selection === 'weighted_round_robin' && (m.weight ?? 1) > 1 && (
-                          <span style={{ marginLeft: 'auto', fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>×{m.weight}</span>
+                          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-dim)' }}>×{m.weight}</span>
                         )}
+                        {provider && <ProviderChip ns={provider} />}
                       </div>
                     );
                   })}

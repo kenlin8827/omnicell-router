@@ -24,7 +24,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
+import { Archive, Bot, Check, ChevronDown, ChevronRight, ChevronUp, Clock, Copy, Eraser, Expand, FlaskConical, GitBranch, ImagePlus, Link2, Loader2, Pencil, Play, RotateCcw, SlidersHorizontal, Sparkles, Undo2, Wrench, Maximize2, MessagesSquare, Minimize2, Plus, Save, Send, Shrink, Square, Trash2, User, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { api, CRITERIA_PROFILES, type ApiKeyItem, type CriteriaProfile } from '../lib/api';
 import { DEFAULT_PROVIDER_TIMEOUT_MS, DEFAULT_STREAM_IDLE_TIMEOUT_MS } from '../lib/defaults';
@@ -3924,7 +3924,11 @@ export const PlaygroundPage: React.FC<{ active?: boolean }> = ({ active = true }
         >
           <div className="card-header" style={{ flexShrink: 0 }}>
             <div className="card-title">
-              <MessagesSquare size={ICON_SIZE['lg']} color="var(--accent)" />
+              {/* Bench glyph: this card is the setup/decision form for BOTH modes
+                (key, model, wire, params, tools), so a chat bubble mislabels it —
+                and is outright wrong on the decision tab. The transcript card below keeps
+                the bubble, because that row names the conversation. */}
+              <FlaskConical size={ICON_SIZE['lg']} color="var(--accent)" />
               <span>{mode === 'chat' ? t('chat.title') : t('decision.title')}</span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

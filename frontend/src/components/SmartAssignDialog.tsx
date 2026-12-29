@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Sparkles } from 'lucide-react';
 import { ModelPicker } from '../components/ModelPicker';
+import { modelDisplayName } from '../lib/model-options';
 import { Dialog } from '../components/Dialog';
 import { api } from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
@@ -133,6 +134,19 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
     [models, filter]
   );
 
+  // Candidate chips answer "which model is this" (display, bucket 2), so the
+  // catalog name leads and the id — the value assigned and sent — stays in the
+  // tooltip. Names are looked up here rather than carried on the candidate
+  // objects because `candidates` is posted to the API verbatim.
+  const candidateNames = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const m of models) {
+      const dn = modelDisplayName(m.id, m.name);
+      if (dn) map[m.id] = dn;
+    }
+    return map;
+  }, [models]);
+
   const confirm = async () => {
     if (!decider || busy) return;
     setBusy(true);
@@ -247,11 +261,14 @@ export const SmartAssignDialog: React.FC<SmartAssignDialogProps> = ({
             <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: 6 }}>{scopeHint}</div>
           )}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 140, overflowY: 'auto' }}>
-            {candidates.map(c => (
-              <span key={c.id} style={chipStyle} title={c.note}>
-                {c.id}
-              </span>
-            ))}
+            {candidates.map(c => {
+              const dn = candidateNames[c.id];
+              return (
+                <span key={c.id} style={chipStyle} title={dn ? [c.id, c.note].filter(Boolean).join(' · ') : c.note}>
+                  {dn ?? c.id}
+                </span>
+              );
+            })}
           </div>
         </div>
 

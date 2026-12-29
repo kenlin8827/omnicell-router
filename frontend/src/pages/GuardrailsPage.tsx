@@ -11,6 +11,7 @@ import { useToast } from '../components/ToastProvider';
 import { useConfirm } from '../components/ConfirmProvider';
 import { Combobox } from '../components/Combobox';
 import { EMPTY_GATEWAY_MODELS, buildModelOptions, useGatewayModels } from '../lib/gateway-models';
+import { modelDisplayName } from '../lib/model-options';
 import { Pagination } from '../components/Pagination';
 import { fmtLatency } from '../lib/format';
 
@@ -545,8 +546,13 @@ export const GuardrailsPage: React.FC = () => {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', fontFamily: FONT_MONO, overflowWrap: 'anywhere' }}>
-              {c.modelId}
+            <span
+              style={{ fontWeight: 'var(--font-semibold)', fontSize: 'var(--text-md)', fontFamily: FONT_MONO, overflowWrap: 'anywhere' }}
+              // Name leads like every other catalog row; the id — the breaker's storage
+              // key and the handle every toast/reset call quotes — stays one hover away.
+              title={modelDisplayName(c.modelId, modelNameById[c.modelId]) ? `${c.modelId} · ${modelNameById[c.modelId]}` : c.modelId}
+            >
+              {modelDisplayName(c.modelId, modelNameById[c.modelId]) ?? c.modelId}
             </span>
             {res && (
               <span

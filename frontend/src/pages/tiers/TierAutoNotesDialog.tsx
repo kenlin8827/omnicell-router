@@ -2,6 +2,8 @@ import React, { useEffect, useRef } from 'react';
 import { Dialog } from '../../components/Dialog';
 import { useI18n } from '../../i18n/I18nContext';
 import { TierModelMark } from './TierModelMark';
+import { ProviderChip } from '../../components/ProviderChip';
+import { modelRefParts } from '../../lib/model-options';
 
 export type AutoNotesFocus = 'rules' | 'excluded';
 
@@ -26,8 +28,10 @@ export const TierAutoNotesDialog: React.FC<{
   focus: AutoNotesFocus | null;
   excluded: AutoExcludedRow[];
   logoMap: Record<string, string>;
+  /** See TierMembershipMatrix.modelNames — full id → catalog name. */
+  modelNames?: Record<string, string>;
   onClose: () => void;
-}> = ({ focus, excluded, logoMap, onClose }) => {
+}> = ({ focus, excluded, logoMap, modelNames = {}, onClose }) => {
   const { t } = useI18n();
   const excludedRef = useRef<HTMLDivElement | null>(null);
 
@@ -57,13 +61,18 @@ export const TierAutoNotesDialog: React.FC<{
               {t('tierPolicy.autoExcludedTitle', { n: excluded.length })}
             </div>
             <div className="tiers-auto-excluded-list">
-              {excluded.map((row) => (
-                <div key={row.id} className="tiers-auto-excluded-row" data-tip={row.reason}>
-                  <TierModelMark id={row.id} logoMap={logoMap} size={18} />
-                  <span className="tiers-auto-excluded-id">{row.id}</span>
+              {excluded.map((row) => {
+                const dn = modelNames[row.id];
+                const parts = modelRefParts(row.id);
+                return (
+                <div key={row.id} className="tiers-auto-excluded-row" data-tip={dn ? `${row.id}\n${row.reason}` : row.reason}>
+                  <TierModelMark id={row.id} name={dn} logoMap={logoMap} size={18} />
+                  <span className="tiers-auto-excluded-id">{dn ?? parts.model}</span>
+                  {parts.provider && <ProviderChip ns={parts.provider} />}
                   <span className="tiers-auto-excluded-reason">{row.reason}</span>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
