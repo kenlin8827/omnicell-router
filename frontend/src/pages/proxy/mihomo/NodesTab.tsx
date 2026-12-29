@@ -18,7 +18,7 @@ import { ICON_SIZE } from '../../../lib/icon-size';
 
 export const NodesTab: React.FC = () => {
   const {
-    t, activeType, addNode, busy, coreReady, currentRowRef, delaySort, editNode, group, groups, groupType, mihomo,
+    t, activeType, addNode, busy, coreReady, currentRowRef, delaySort, deletingNodeId, editNode, group, groups, groupType, mihomo,
     nodeBusy, nodeCatalog, nodeDialog, nodeFieldError, nodeSubmittable, nodeTest, nodes, openEndpointTest, openIpPurity, patchNodeDraft,
     probeNodeDraft, query, rawNodeForm, readingOf, refreshNodes, removeNode, saveNode, selectNode,
     setDelaySort, setGroup, setNodeDialog, setQuery, setSourceFilter, setTypeFilter, sortedNodes, sourceFilter,
@@ -193,11 +193,15 @@ export const NodesTab: React.FC = () => {
                           <button
                             className="btn btn-sm"
                             disabled={nodeBusy}
+                            aria-busy={deletingNodeId === node.manualId}
                             onClick={() => {
                               const manual = (mihomo.manualNodes ?? []).find(item => item.id === node.manualId);
                               if (manual) void removeNode(manual);
                             }}
-                          >{t('common.delete')}</button>
+                          >
+                            {deletingNodeId === node.manualId && <Loader2 size={ICON_SIZE['xs']} style={SPIN} />}
+                            <span>{t('common.delete')}</span>
+                          </button>
                         </>
                       )}
                     </div>

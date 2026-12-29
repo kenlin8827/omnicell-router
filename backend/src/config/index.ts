@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleProvider, MihomoRuleProviderBehavior, MihomoRuleProviderFormat, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TiersConfig, TracePersistConfig, WebAuthConfig } from './types.js';
+import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef, DirectivesConfig, InterceptPosture, JudgeConfig, MihomoConfig, MihomoCustomRule, MihomoDnsConfig, MihomoGroupType, MihomoManualNode, MihomoRoutingMode, MihomoRuleProvider, MihomoRuleProviderBehavior, MihomoRuleProviderFormat, MihomoRuleTarget, MihomoRuleType, MihomoSubscription, NativeChainConfig, ProxyConfig, ProxyEndpoint, ProxyMode, RateLimitConfig, RequestCaptureConfig, ResponsesChainConfig, RouteEntriesConfig, RouterConfig, SessionSnapshotConfig, StreamingConfig, TierMemberRule, TiersConfig, TracePersistConfig, WebAuthConfig } from './types.js';
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
@@ -20,6 +20,7 @@ import {
   sanitizeMihomoDnsSplitMode,
 } from '../egress-proxy/mihomo-dns.js';
 import {
+  MIHOMO_GROUP_NAME_RE,
   isAutoGroupType,
   resolveMihomoGroupGraph,
   sanitizeGroupType,
@@ -102,6 +103,7 @@ import {
 import { getRuntimeConfigRef, registerRuntimeConfigRef } from './runtime.js';
 import { DEFAULT_APPEND_REQUEST_HEADERS, DEFAULT_STRIP_REQUEST_HEADERS } from '../utils/client-identity.js';
 import { configureGitHubMirrors, parseGitHubMirrors, sanitizeGitHubConfig } from '../utils/github.js';
+import { modelRulesFromLists, sanitizeModelEgressRules } from './model-egress-rules.js';
 
 export { getRuntimeConfigRef, registerRuntimeConfigRef };
 
@@ -245,10 +247,9 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   proxy: {
     enabled: false, // opt-in: proxying only when explicitly enabled
-    mode: 'manual', // ADR-0022: manual keeps proxy.url; mihomo routes via the local core
+    mode: 'url', // ADR-0022: url keeps proxy.url; mihomo routes via the local core
     url: 'http://127.0.0.1:7890',
-    includes: [],
-    excludes: [],
+    modelRules: [],
     mihomo: {
       enabled: false,
       binaryPath: '',
@@ -1074,7 +1075,6 @@ function warnIngressProxyRulesOnce(raw: unknown, proxyEnabled: boolean): void {
 }
 
 const SUBSCRIPTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const GROUP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
 function clampPort(value: unknown, fallback: number): number {
   const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN;
@@ -1105,6 +1105,70 @@ function sanitizeGroupInterval(value: unknown): number | undefined {
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean);
+}
+
+/**
+ * Endpoint ids use stable ASCII slugs. Names share the group-name rule and
+ * previously saved names are retained; new names are validated at the route.
+ */
+const PROXY_ENDPOINT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Bounded so an accidental paste of a subscription dump cannot slow match time. */
+const PROXY_ENDPOINTS_MAX = 64;
+
+/**
+ * URL-mode named endpoints (ADR-0022 amendment 2026-12-28). Same whitelist
+ * discipline as every other operator table: junk is dropped, ids are unique,
+ * and exactly one row is primary. URL scheme rules match the legacy
+ * `proxy.url` (http/https/socks5/socks5h); a row with an unusable URL is
+ * dropped rather than loaded into the dialer, because one bad endpoint would
+ * break every dial that resolves to it. Returns `undefined` for an absent or
+ * fully-evaporated list so the legacy `proxy.url` stays the single endpoint
+ * (additive: a pre-amendment file round-trips unchanged).
+ */
+function sanitizeEndpoints(value: unknown): ProxyEndpoint[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  const out: ProxyEndpoint[] = [];
+  let firstPrimaryIdx = -1;
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const r = raw as ProxyEndpoint;
+    const id = typeof r.id === 'string' ? r.id.trim() : '';
+    const name = typeof r.name === 'string' ? r.name.trim() : '';
+    const url = typeof r.url === 'string' ? r.url.trim() : '';
+    // Name dedupe is case-insensitive because route matching is: two rows whose
+    // names differ only in case would make a route target ambiguous.
+    const nameKey = name.toLowerCase();
+    if (!PROXY_ENDPOINT_ID_RE.test(id) || !name || seenIds.has(id) || seenNames.has(nameKey)) continue;
+    if (!validProxyUrlScheme(url)) continue;
+    if (out.length >= PROXY_ENDPOINTS_MAX) break;
+    seenIds.add(id);
+    seenNames.add(nameKey);
+    if (firstPrimaryIdx === -1 && r.primary === true) firstPrimaryIdx = out.length;
+    out.push({ id, name, url, ...(r.primary === true ? { primary: true } : {}) });
+  }
+  if (!out.length) return undefined;
+  // Exactly one primary: if none was marked, the first row is primary (an
+  // endpoint list with no primary is meaningless — includes would resolve to
+  // no-endpoint). If several were marked, keep only the first.
+  out.forEach((row, i) => {
+    if (i === firstPrimaryIdx || (firstPrimaryIdx === -1 && i === 0)) row.primary = true;
+    else delete row.primary;
+  });
+  return out;
+}
+
+/** True for the four schemes the manual dialer speaks (mirrors `globalProxyEndpoint`). */
+function validProxyUrlScheme(url: string): boolean {
+  if (!url) return false;
+  try {
+    const p = new URL(url).protocol;
+    return p === 'http:' || p === 'https:' || p === 'socks5:' || p === 'socks5h:';
+  } catch {
+    return false;
+  }
 }
 
 /** Upper bound: a rule table longer than this is a subscription dump, not an
@@ -1428,8 +1492,15 @@ function sanitizeRuleProviders(raw: unknown): MihomoRuleProvider[] {
 export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ProxyConfig) : {};
   const mihomoRaw = src.mihomo && typeof src.mihomo === 'object' && !Array.isArray(src.mihomo) ? src.mihomo : {};
-  const mode: ProxyMode = src.mode === 'mihomo' || (src.mode !== 'manual' && mihomoRaw.enabled === true) ? 'mihomo' : 'manual';
-  const group = typeof mihomoRaw.selectedGroup === 'string' && GROUP_NAME_RE.test(mihomoRaw.selectedGroup.trim())
+  // Legacy spelling 'manual' is read as 'url' (ADR-0016 additive rename, no
+  // schemaVersion bump). Normalize before the inference so an explicit legacy
+  // mode still wins over the mihomo.enabled mirror, exactly as 'url' does.
+  // Widened to string: 'manual' is gone from the ProxyMode union but still
+  // arrives from pre-amendment files.
+  const storedMode: string | undefined = src.mode;
+  const rawMode = storedMode === 'manual' ? 'url' : storedMode;
+  const mode: ProxyMode = rawMode === 'mihomo' || (rawMode !== 'url' && mihomoRaw.enabled === true) ? 'mihomo' : 'url';
+  const group = typeof mihomoRaw.selectedGroup === 'string' && MIHOMO_GROUP_NAME_RE.test(mihomoRaw.selectedGroup.trim())
     ? mihomoRaw.selectedGroup.trim()
     : DEFAULT_MIHOMO_GROUP;
   const subscriptions = sanitizeSubscriptions(mihomoRaw.subscriptions);
@@ -1539,17 +1610,20 @@ export function sanitizeProxyConfig(raw: unknown): ProxyConfig {
     enabled: src.enabled === true,
     mode,
     url: typeof src.url === 'string' ? src.url : DEFAULT_CONFIG.proxy?.url,
-    includes: stringList(src.includes),
-    excludes: stringList(src.excludes),
+    ...(src.endpoints !== undefined ? { endpoints: sanitizeEndpoints(src.endpoints) } : {}),
+    modelRules: src.modelRules !== undefined
+      ? sanitizeModelEgressRules(src.modelRules)
+      : modelRulesFromLists(src as unknown as Record<string, unknown>),
     mihomo,
   };
 }
 
 /**
  * Deep-merge a proxy patch onto the stored section so a save that only
- * names `url` / `includes` cannot wipe subscriptions or the controller secret.
- * An explicit `subscriptions` / `manualNodes` / `groups` array or `selectedNodes` object
- * replaces that field; omitting `mihomo` keeps the stored sidecar section.
+ * names `url` / `modelRules` cannot wipe subscriptions or the controller secret.
+ * An explicit `subscriptions` / `manualNodes` / `groups` / `endpoints` / `modelRules`
+ * array or `selectedNodes` object replaces that field; omitting `mihomo` keeps
+ * the stored sidecar section.
  */
 export function mergeProxyConfig(current: ProxyConfig | undefined, incoming: ProxyConfig): ProxyConfig {
   const prev = current ?? {};
@@ -1813,7 +1887,13 @@ let _shadowWriteWarned = false;
 function writeDowngradeShadow(configPath: string, disk: Record<string, unknown>): void {
   try {
     const projected = projectDiskToPreviousVersion(disk);
-    if (!projected) return;
+    if (!projected) {
+      if (!_shadowDroppedWarned) {
+        _shadowDroppedWarned = true;
+        console.warn(`[Config] Cannot safely project this proxy configuration to schemaVersion ${SCHEMA_VERSION - 1}; a downgrade can only restore an older snapshot, which may be out of date.`);
+      }
+      return;
+    }
     const target = configSnapshotPath(projected.version, configPath);
     const body = stringify(projected.disk);
     try {

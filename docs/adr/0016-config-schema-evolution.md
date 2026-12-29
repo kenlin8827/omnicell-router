@@ -253,3 +253,20 @@ The industry term is untouched: "inbound ingress proxy" stays the prose wording
 because it is the implementation module rather than contract. The console routes
 did move with the rest of the surface — `/api/admin/proxy/ingress/*` — a small
 blast radius (two routes, console-only callers) worth paying for one vocabulary.
+
+## Amendment (2026-12-29) — v25 model rule downgrade safety
+
+Version 25 consolidates model egress rules into `upstream.proxy.modelRules`
+(ADR-0022). Version 24 does not understand that field, and its model rule
+arrays cannot express every v25 target or named URL endpoint. A projection that
+labels the new table as version 24 would make the older gateway silently ignore
+rules or use a different endpoint. For a nonempty model rule or endpoint table,
+v25 therefore does not
+refresh or fabricate a v24 downgrade shadow. It keeps any genuine earlier
+snapshot and logs that a downgrade may restore stale configuration; if no
+readable snapshot exists, the existing downgrade refusal applies. Empty tables
+without conflicting pre-v25 fields can use the ordinary projection. The same
+guard applies to URL mode combined with `mihomo.enabled: true`: v24 does not
+recognize the `url` spelling and would infer Mihomo mode from that flag.
+This exception preserves the no-inverse-migration rule. Operators must review
+the restored configuration after a downgrade.

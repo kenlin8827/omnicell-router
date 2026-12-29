@@ -340,9 +340,10 @@ export const RulesTab: React.FC = () => {
               <button
                 className="btn btn-primary"
                 disabled={busy !== null || !customRulesDirty || !customRulesValid}
+                aria-busy={busy === 'rules'}
                 onClick={() => void saveCustomRules()}
               >
-                <Save size={ICON_SIZE['sm']} />
+                {busy === 'rules' ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Save size={ICON_SIZE['sm']} />}
                 <span>{t('proxy.rulesApply')}</span>
               </button>
               {!customRulesValid && (

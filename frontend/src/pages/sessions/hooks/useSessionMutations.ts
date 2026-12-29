@@ -14,6 +14,7 @@ export interface SessionMutationsOptions {
 export interface SessionMutations {
   clearAll: () => Promise<void>;
   deleteOne: (s: SessionRecord) => Promise<void>;
+  deleteSelected: (ids: string[]) => Promise<string[]>;
 }
 
 /**
@@ -78,5 +79,46 @@ export function useSessionMutations({ onChanged, onCleared }: SessionMutationsOp
     [confirmDialog, t, toast, onChanged],
   );
 
-  return { clearAll, deleteOne };
+  const deleteSelected = useCallback(async (ids: string[]): Promise<string[]> => {
+    const removed = new Set<string>();
+    try {
+      const plans: Array<{ id: string; ids: string[]; revision: string; conflict: boolean }> = [];
+      for (const id of ids) {
+        const plan = { id, ...await api.sessionDeletionPlan(id) };
+        if (plan.conflict) {
+          toast.error(t('sessions.deleteConflict'));
+          return [];
+        }
+        plans.push(plan);
+      }
+      // A selected ancestor already includes its selected descendants.
+      const roots = plans.filter(plan => !plans.some(other => other.id !== plan.id && other.ids.includes(plan.id)));
+      const allIds = new Set(roots.flatMap(plan => plan.ids));
+      const ok = await confirmDialog({
+        title: t('sessions.deleteSelectedTitle'),
+        description: t('sessions.deleteSelectedConfirm', { selected: ids.length, additional: [...allIds].filter(id => !ids.includes(id)).length, total: allIds.size }),
+        danger: true,
+        confirmLabel: t('sessions.deleteSelected'),
+      });
+      if (!ok) return [];
+      for (const plan of roots) {
+        const result = await api.deleteSession(plan.id, plan.revision);
+        if (result.status !== 'ok') {
+          toast.error(result.status === 'conflict' ? t('sessions.deleteConflict') : result.message || t('common.failed'));
+          break;
+        }
+        for (const id of plan.ids) removed.add(id);
+      }
+      if (removed.size === allIds.size) toast.success(t('sessions.deleteSelectedDone', { count: removed.size }));
+      else if (removed.size) toast.error(t('sessions.deleteSelectedPartial', { count: removed.size }));
+    } catch (err: any) {
+      toast.error(err.message || t('common.failed'));
+      if (removed.size) toast.error(t('sessions.deleteSelectedPartial', { count: removed.size }));
+    } finally {
+      if (removed.size) onChanged();
+    }
+    return [...removed];
+  }, [confirmDialog, t, toast, onChanged]);
+
+  return { clearAll, deleteOne, deleteSelected };
 }

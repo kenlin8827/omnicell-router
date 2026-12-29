@@ -5,14 +5,14 @@ import path from 'node:path';
 import { parse, stringify } from 'yaml';
 import { loadConfig, mergeProxyConfig, sanitizeProxyConfig } from '../../src/config/index.js';
 import { DEFAULT_MIHOMO_CONTROLLER_PORT, DEFAULT_MIHOMO_DNS_NAMESERVERS, DEFAULT_MIHOMO_GROUP, DEFAULT_MIHOMO_MIXED_PORT, DEFAULT_MIHOMO_TEST_URL, MIHOMO_LAN_DIRECT_RULES } from '../../src/config/defaults.js';
-import { manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
-import { mihomoMixedAuthEntry, mihomoMixedProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
+import { isGatewayRouteRule, manualNodeFields, manualNodeMapping, mihomoConfigSummary, redactSubscriptionUrl, renderMihomoConfig } from '../../src/egress-proxy/mihomo-config.js';
+import { MIHOMO_ROUTE_USER_PREFIX, mihomoMixedAuthEntry, mihomoMixedProxyEndpoint, mihomoRouteAuthEntry, mihomoRouteAuthParts, mihomoRouteProxyEndpoint } from '../../src/egress-proxy/mihomo-auth.js';
 import { currentYaml } from '../helpers/current-config.js';
 
 describe('sanitizeProxyConfig', () => {
-  test('an old file without mode stays manual and gains mihomo defaults', () => {
+  test('an old file without mode stays url and gains mihomo defaults', () => {
     const proxy = sanitizeProxyConfig({ enabled: true, url: 'http://127.0.0.1:7890' });
-    expect(proxy.mode).toBe('manual');
+    expect(proxy.mode).toBe('url');
     expect(proxy.enabled).toBe(true);
     expect(proxy.url).toBe('http://127.0.0.1:7890');
     expect(proxy.mihomo?.mixedPort).toBe(DEFAULT_MIHOMO_MIXED_PORT);
@@ -22,11 +22,15 @@ describe('sanitizeProxyConfig', () => {
     expect(proxy.mihomo?.subscriptions).toEqual([]);
   });
 
-  test('explicit manual wins over mihomo.enabled', () => {
-    const proxy = sanitizeProxyConfig({ mode: 'manual', mihomo: { enabled: true, mixedPort: 1 } });
-    expect(proxy.mode).toBe('manual');
+  test('explicit url wins over mihomo.enabled; the legacy manual spelling reads as url', () => {
+    const proxy = sanitizeProxyConfig({ mode: 'url', mihomo: { enabled: true, mixedPort: 1 } });
+    expect(proxy.mode).toBe('url');
     expect(proxy.mihomo?.enabled).toBe(false);
     expect(proxy.mihomo?.mixedPort).toBe(1);
+    // Legacy alias: a stored 'manual' normalizes to 'url' on read (no migration).
+    const legacy = sanitizeProxyConfig({ mode: 'manual', mihomo: { enabled: true } });
+    expect(legacy.mode).toBe('url');
+    expect(legacy.mihomo?.enabled).toBe(false);
   });
 
   test('mihomo.enabled with no mode selects mihomo, and junk subscriptions are dropped', () => {
@@ -64,7 +68,7 @@ describe('sanitizeProxyConfig', () => {
     const file = path.join(dir, 'config.yaml');
     fs.writeFileSync(file, currentYaml('schemaVersion: 3\nclient:\n  port: 3999\n  host: 127.0.0.1\nupstream:\n  proxy:\n    enabled: true\n    url: http://10.0.0.8:8888\n'));
     const cfg = loadConfig(file);
-    expect(cfg.proxy?.mode).toBe('manual');
+    expect(cfg.proxy?.mode).toBe('url');
     expect(cfg.proxy?.enabled).toBe(true);
     expect(cfg.proxy?.url).toBe('http://10.0.0.8:8888');
     expect(cfg.proxy?.mihomo?.mixedPort).toBe(DEFAULT_MIHOMO_MIXED_PORT);
@@ -268,7 +272,7 @@ describe('renderMihomoConfig', () => {
           { name: 'Auto', type: 'url-test', subscriptionNodes: { 'sub-a': ['JP'], missing: ['JP'] }, proxies: ['HK', 'DIRECT'] },
           { name: 'Fallback', type: 'fallback', proxies: ['SS'] },
           { name: 'Asia', type: 'select', proxies: ['HK'] },
-          { name: 'Bad Name', type: 'select', proxies: ['HK'] },
+          { name: 'Bad,Name', type: 'select', proxies: ['HK'] },
           { name: 'DIRECT', type: 'select', proxies: ['HK'] },
           { name: 'HK', type: 'select', proxies: ['SS'] },
           { name: 'sub-a', type: 'select', subscriptionNodes: { 'sub-a': ['HK'] } },
@@ -344,6 +348,87 @@ describe('renderMihomoConfig', () => {
       'IP-CIDR,10.0.0.0/8,TUNNEL,no-resolve',
       'DOMAIN-KEYWORD,ads,REJECT',
       'MATCH,TUNNEL',
+    ]);
+  });
+
+  test('route groups render a derived IN-USER layer with per-group credentials (ADR-0022 amendment)', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      group: 'MAIN',
+      subscriptions: [{ id: 'alpha', name: 'Alpha', url: 'https://sub.example/a' }],
+      groups: [{ name: 'Asia', type: 'select', subscriptionNodes: { alpha: ['HK'] } }],
+      rules: [{ type: 'DOMAIN-SUFFIX', payload: 'a.example', target: 'DIRECT' }],
+      routeGroups: ['PROXY', 'main', 'asia', 'Asia', 'GONE', '', 'Bad,Name'],
+    });
+    const doc = parse(rendered.yaml) as any;
+    // Symbolic PROXY and the main group's own name dedupe into one rule; custom
+    // names resolve case-insensitively; dangling/unencodable names are skipped.
+    // The layer sits ahead of operator rules so a routed model wins over hosts.
+    expect(doc.rules).toEqual([
+      `IN-USER,${mihomoRouteAuthParts(secret, 'MAIN').username},MAIN`,
+      `IN-USER,${mihomoRouteAuthParts(secret, 'Asia').username},Asia`,
+      'DOMAIN-SUFFIX,a.example,DIRECT',
+      'MATCH,MAIN',
+    ]);
+    expect(doc.authentication).toEqual([
+      mihomoMixedAuthEntry(secret),
+      mihomoRouteAuthEntry(secret, 'MAIN'),
+      mihomoRouteAuthEntry(secret, 'Asia'),
+    ]);
+    for (const entry of doc.authentication) expect(entry).not.toContain(secret);
+    // Same loopback port, different credential: no extra listener is generated.
+    expect(doc.listeners).toBeUndefined();
+    const endpoint = mihomoRouteProxyEndpoint(7890, secret, 'Asia');
+    expect(endpoint.url).toBe(`http://${mihomoRouteAuthEntry(secret, 'Asia')}@127.0.0.1:7890`);
+    expect(endpoint.origin).toBe('http://127.0.0.1:7890');
+    expect(mihomoRouteProxyEndpoint(7890, '', 'Asia').url).toBe('http://127.0.0.1:7890');
+    // The live rule table groups these apart from operator-authored rules.
+    expect(isGatewayRouteRule({ type: 'IN-USER', payload: `${MIHOMO_ROUTE_USER_PREFIX}Asia` })).toBe(true);
+    expect(isGatewayRouteRule({ type: 'InUser', payload: ` ${MIHOMO_ROUTE_USER_PREFIX}Asia` })).toBe(true);
+    expect(isGatewayRouteRule({ type: 'IN-USER', payload: 'someone-else' })).toBe(false);
+    expect(isGatewayRouteRule({ type: 'DOMAIN', payload: `${MIHOMO_ROUTE_USER_PREFIX}Asia` })).toBe(false);
+  });
+
+  test('Unicode group names survive sanitizing, rendering and route credentials', () => {
+    const name = '🇯🇵 东京 / Japan #1';
+    const cleaned = sanitizeProxyConfig({ mode: 'mihomo', mihomo: {
+      selectedGroup: name,
+      groups: [{ name: '香港 线路', type: 'select', proxies: ['DIRECT'] }],
+      matchTarget: '香港 线路',
+    } });
+    expect(cleaned.mihomo?.selectedGroup).toBe(name);
+    expect(cleaned.mihomo?.groups?.[0]?.name).toBe('香港 线路');
+    const rendered = renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret,
+      group: name, routeGroups: [name],
+    });
+    const doc = parse(rendered.yaml) as any;
+    const credentials = mihomoRouteAuthParts(secret, name);
+    expect(credentials.username).toMatch(/^ocr-route-[a-f0-9]{64}$/);
+    expect(doc.rules).toContain(`IN-USER,${credentials.username},${name}`);
+    expect(doc.rules).toContain(`MATCH,${name}`);
+    expect(doc.authentication).toContain(mihomoRouteAuthEntry(secret, name));
+    expect(new URL(mihomoRouteProxyEndpoint(7890, secret, name).url).username).toBe(credentials.username);
+  });
+
+  test('the route layer sits after TUN rules and ahead of operator rules', () => {
+    const rendered = renderMihomoConfig({
+      mixedPort: 7890,
+      controllerPort: 9090,
+      secret,
+      tun: { ingressPort: 4555, directPort: 4666 },
+      rules: [{ type: 'DOMAIN', payload: 'x.example', target: 'DIRECT' }],
+      routeGroups: ['PROXY'],
+    });
+    const doc = parse(rendered.yaml) as any;
+    expect(doc.rules).toEqual([
+      'IN-NAME,ocr-direct,DIRECT',
+      'AND,((NETWORK,UDP),(IN-TYPE,TUN)),REJECT',
+      'IN-TYPE,TUN,OCR-INGRESS',
+      `IN-USER,${mihomoRouteAuthParts(secret, 'PROXY').username},PROXY`,
+      'DOMAIN,x.example,DIRECT',
+      'MATCH,PROXY',
     ]);
   });
 
@@ -814,9 +899,11 @@ describe('renderMihomoConfig', () => {
       password: 'secret',
       udp: true,
     });
-    expect(doc.rules.slice(0, 7)).toEqual([
+    expect(doc.rules.slice(0, 9)).toEqual([
       'IN-NAME,ocr-direct,DIRECT',
-      'IN-NAME,ocr-upstream,OCR-UPSTREAM',
+      expect.stringMatching(/^IN-USER,ocr-upstream-[0-9a-f]+,OCR-UPSTREAM$/),
+      'AND,((NETWORK,UDP),(IN-NAME,ocr-upstream)),OCR-UPSTREAM',
+      'IN-NAME,ocr-upstream,REJECT',
       'AND,((IN-TYPE,TUN),(DOMAIN,remote-proxy.example),(DST-PORT,1080)),DIRECT',
       'AND,((NETWORK,UDP),(IN-TYPE,TUN)),OCR-SOCKS',
       'AND,((NETWORK,TCP),(IN-TYPE,TUN),(DST-PORT,80)),OCR-INGRESS',
@@ -837,6 +924,26 @@ describe('renderMihomoConfig', () => {
     }).yaml) as any;
     expect(literal.rules).toContain('AND,((IN-TYPE,TUN),(IP-CIDR,192.0.2.10/32),(DST-PORT,8080)),DIRECT');
     expect(literal.dns['fake-ip-filter']).not.toContain('192.0.2.10');
+  });
+
+  test('TUN upstream users select distinct URL outbounds and protect each hostname', () => {
+    const first = 'http://alice:secret@first.example:8080';
+    const second = 'socks5://bob:secret@second.example:1080';
+    const doc = parse(renderMihomoConfig({ mixedPort: 7890, controllerPort: 9090, secret,
+      tun: { ingressPort: 4555, directPort: 4666, upstreamPort: 4667, upstreamUrls: [first, second] },
+    }).yaml) as any;
+    const listener = doc.listeners.find((item: any) => item.name === 'ocr-upstream');
+    expect(listener.users).toHaveLength(3);
+    expect(listener.users[0].username).not.toBe(listener.users[1].username);
+    expect(doc.rules).toContain(`IN-USER,${listener.users[0].username},OCR-UPSTREAM`);
+    expect(doc.rules).toContain(`IN-USER,${listener.users[1].username},OCR-UPSTREAM-2`);
+    expect(doc.rules).toContain('IN-NAME,ocr-upstream,REJECT');
+    expect(doc.proxies).toContainEqual(expect.objectContaining({ name: 'OCR-UPSTREAM', server: 'first.example' }));
+    expect(doc.proxies).toContainEqual(expect.objectContaining({ name: 'OCR-UPSTREAM-2', server: 'second.example', udp: true }));
+    expect(doc.dns['fake-ip-filter']).toContain('first.example');
+    expect(doc.dns['fake-ip-filter']).toContain('second.example');
+    expect(JSON.stringify(listener)).not.toContain('alice');
+    expect(JSON.stringify(listener)).not.toContain('secret@');
   });
 
   test('TUN proxy name avoids collisions with operator nodes and the group', () => {

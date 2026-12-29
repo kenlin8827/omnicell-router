@@ -1,5 +1,5 @@
 import React from 'react';
-import { Network, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Network, Plus, Trash2 } from 'lucide-react';
 import { Combobox, type ComboboxOption } from '../../../components/Combobox';
 import { SegGroup } from '../../../components/SegGroup';
 import { MIHOMO_GROUPS_MAX } from '../../../lib/defaults';
@@ -25,6 +25,12 @@ const SUB_ALL_MEMBER_PREFIX = 'suball:';
 const SUBSCRIPTION_MEMBER_PREFIX = 'sub:';
 
 const isAutoType = (type: MihomoGroupType): boolean => type !== 'select';
+const groupTypeLabelKey = (type: MihomoGroupType) => ({
+  select: 'proxy.groupSelect',
+  'url-test': 'proxy.groupUrlTest',
+  fallback: 'proxy.groupFallback',
+  'load-balance': 'proxy.groupLoadBalance',
+} as const)[type];
 const canNestGroup = (parentType: MihomoGroupType, childType: MihomoGroupType): boolean =>
   parentType === 'select' || isAutoType(childType);
 
@@ -56,6 +62,8 @@ const ProxyGroupCard: React.FC<{
   isEmpty: boolean;
   hasMixedSub: boolean;
   isInactiveRuntime: boolean;
+  expanded: boolean;
+  onToggle: () => void;
   reaches: (fromKey: string, targetKey: string, mainGroup: string, mainGroupGroups: readonly string[], groups: readonly MihomoProxyGroupConfig[]) => boolean;
   validateName: (name: string, index: number) => 'invalid' | 'reserved' | null;
   onUpdate: (index: number, patch: Partial<MihomoProxyGroupConfig>) => void;
@@ -72,6 +80,8 @@ const ProxyGroupCard: React.FC<{
   isEmpty,
   hasMixedSub,
   isInactiveRuntime,
+  expanded,
+  onToggle,
   reaches,
   validateName,
   onUpdate,
@@ -280,40 +290,60 @@ const ProxyGroupCard: React.FC<{
   };
 
   return (
-    <div style={{ border: '1px solid var(--card-border)', borderRadius: 8, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr) auto', alignItems: 'center', columnGap: 8, rowGap: 4 }}>
-        <label style={{ ...fieldLabel, marginBottom: 0 }}>{t('proxy.proxyGroupName')}</label>
-        <label style={{ ...fieldLabel, marginBottom: 0 }}>{t('proxy.groupTypeLabel')}</label>
-        <span aria-hidden />
-        <input
-          className={`input${nameError ? ' is-invalid' : ''}`}
-          value={nameDraft}
-          spellCheck={false}
-          onChange={e => { setNameDraft(e.target.value); if (nameError) setNameError(null); }}
-          onBlur={commitName}
-          onKeyDown={e => { if (e.key === 'Enter') commitName(); }}
-        />
-        <SegGroup
-          value={group.type}
-          onChange={v => onUpdate(index, { type: v as MihomoGroupType })}
-          options={[
-            { value: 'select', label: t('proxy.groupSelect') },
-            { value: 'url-test', label: t('proxy.groupUrlTest') },
-            { value: 'fallback', label: t('proxy.groupFallback') },
-            { value: 'load-balance', label: t('proxy.groupLoadBalance') },
-          ]}
-        />
+    <div className="mihomo-group-card">
+      <button
+        type="button"
+        id={`mihomo-group-summary-${index}`}
+        className="mihomo-group-summary"
+        aria-expanded={expanded}
+        aria-controls={`mihomo-group-content-${index}`}
+        onClick={onToggle}
+      >
+        {expanded ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
+        <span className="mihomo-group-number">#{index + 1}</span>
+        <strong className="mihomo-group-summary-name">{group.name}</strong>
+        <span className="mihomo-group-summary-meta">{t(groupTypeLabelKey(group.type))} · {t('proxy.proxyGroupMembers')} {selectedMembers.length}</span>
+        {!expanded && (isEmpty || hasMixedSub || isInactiveRuntime) && <span className="mihomo-group-summary-warning" style={{ color: isEmpty || hasMixedSub ? 'var(--accent-rose)' : 'var(--accent-amber)' }}>{isEmpty ? t('proxy.proxyGroupEmptyError') : hasMixedSub ? t('proxy.proxyGroupMixedSubError') : t('proxy.proxyGroupDisabledOnlyWarn')}</span>}
+      </button>
+      <div id={`mihomo-group-content-${index}`} className="mihomo-group-content" hidden={!expanded}>
+      <div className="mihomo-group-card-fields">
+        <div className="mihomo-group-name">
+          <label style={fieldLabel} htmlFor={`mihomo-group-name-${index}`}>{t('proxy.proxyGroupName')}</label>
+          <input
+            id={`mihomo-group-name-${index}`}
+            className={`input${nameError ? ' is-invalid' : ''}`}
+            value={nameDraft}
+            spellCheck={false}
+            onChange={e => { setNameDraft(e.target.value); if (nameError) setNameError(null); }}
+            onBlur={commitName}
+            onKeyDown={e => { if (e.key === 'Enter') commitName(); }}
+          />
+          {nameError && (
+            <div className="mihomo-group-error">{nameError}</div>
+          )}
+        </div>
+        <div className="mihomo-group-field">
+          <label style={fieldLabel}>{t('proxy.groupTypeLabel')}</label>
+          <SegGroup
+            wrap
+            value={group.type}
+            onChange={v => onUpdate(index, { type: v as MihomoGroupType })}
+            options={[
+              { value: 'select', label: t('proxy.groupSelect') },
+              { value: 'url-test', label: t('proxy.groupUrlTest') },
+              { value: 'fallback', label: t('proxy.groupFallback') },
+              { value: 'load-balance', label: t('proxy.groupLoadBalance') },
+            ]}
+          />
+        </div>
         <button
-          className="btn btn-sm"
+          className="btn btn-sm mihomo-group-delete"
           onClick={() => onRemove(index)}
           aria-label={t('common.delete')}
           title={t('common.delete')}
         >
           <Trash2 size={ICON_SIZE['sm']} />
         </button>
-        {nameError && (
-          <div style={{ gridColumn: '1 / -1', fontSize: 'var(--text-xs)', color: 'var(--accent-rose)' }}>{nameError}</div>
-        )}
       </div>
       {group.type === 'load-balance' && (
         <div>
@@ -357,7 +387,7 @@ const ProxyGroupCard: React.FC<{
         )}
       </div>
       {hasWholeSub && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
+        <div className="mihomo-group-filters">
           <div>
             <label style={fieldLabel}>{t('proxy.proxyGroupFilterLabel')}</label>
             <input
@@ -380,20 +410,61 @@ const ProxyGroupCard: React.FC<{
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 };
 
 export const GroupsTab: React.FC = () => {
+  const [mainExpanded, setMainExpanded] = React.useState(true);
+  const [collapsedGroups, setCollapsedGroups] = React.useState<Set<string>>(() => new Set());
+  const [currentGroup, setCurrentGroup] = React.useState<string | null>(null);
   const {
     t, mihomo, mainGroup, groupValidation, changeMainGroupType, clientGroupReaches,
     subscriptionNodes, patchMihomo, saveBar,
     addProxyGroup, updateProxyGroup, removeProxyGroup, proxyGroupNameError,
   } = useMihomoPanel();
   const allGroups = mihomo.groups ?? [];
+  const pendingGroupIndex = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    const index = pendingGroupIndex.current;
+    if (index === null || index >= allGroups.length) return;
+    pendingGroupIndex.current = null;
+    setCurrentGroup(allGroups[index].name);
+    const input = document.getElementById(`mihomo-group-name-${index}`);
+    input?.closest('.mihomo-group-card')?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    input?.focus({ preventScroll: true });
+  }, [allGroups.length]);
   const mainGroupType: MihomoGroupType = mihomo.groupType ?? 'select';
   const mainGroupGroups = mihomo.mainGroupGroups ?? [];
   const groupLimitReached = allGroups.length >= MIHOMO_GROUPS_MAX;
+  const updateCurrentGroup = (container: HTMLDivElement) => {
+    if (allGroups.length > 0 && container.scrollHeight > container.clientHeight && container.scrollHeight - container.clientHeight - container.scrollTop <= 2) {
+      setCurrentGroup(allGroups[allGroups.length - 1].name);
+      return;
+    }
+    const boundary = container.getBoundingClientRect().top + 24;
+    let current: string | null = null;
+    for (let index = 0; index < allGroups.length; index++) {
+      const summary = document.getElementById(`mihomo-group-summary-${index}`);
+      if (summary && summary.getBoundingClientRect().top <= boundary) current = allGroups[index].name;
+    }
+    setCurrentGroup(current);
+  };
+  const showGroup = (index: number | null) => {
+    setCurrentGroup(index === null ? null : allGroups[index].name);
+    if (index === null) setMainExpanded(true);
+    else setCollapsedGroups(current => {
+      const next = new Set(current);
+      next.delete(allGroups[index].name);
+      return next;
+    });
+    requestAnimationFrame(() => {
+      const target = document.getElementById(index === null ? 'mihomo-main-group-summary' : `mihomo-group-summary-${index}`);
+      target?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      target?.focus({ preventScroll: true });
+    });
+  };
 
   const mainGroupGroupOptions: ComboboxOption[] = allGroups.map((item) => {
     const compatible = canNestGroup(mainGroupType, item.type);
@@ -427,21 +498,39 @@ export const GroupsTab: React.FC = () => {
 
   return (
     <>
-      <div className="pane-section">
-        <div className="pane-section-scroll">
+      <div className="pane-section mihomo-groups-pane">
+        <nav className="mihomo-group-nav" aria-label={t('proxy.proxyGroupsTitle')}>
+          <div className="mihomo-group-links">
+            <button type="button" className="btn btn-sm" aria-current={currentGroup === null ? 'location' : undefined} onClick={() => showGroup(null)}>{t('proxy.mainGroupTitle')}</button>
+            {allGroups.map((group, index) => (
+              <button type="button" className="btn btn-sm" key={group.name} aria-current={currentGroup === group.name ? 'location' : undefined} onClick={() => showGroup(index)}>{group.name}</button>
+            ))}
+          </div>
+          <div className="mihomo-group-add">
+            <button type="button" className="btn btn-sm" onClick={() => { pendingGroupIndex.current = allGroups.length; addProxyGroup(); }} disabled={groupLimitReached}>
+              <Plus size={ICON_SIZE['sm']} />
+              <span>{t('proxy.proxyGroupAdd')}</span>
+            </button>
+          </div>
+        </nav>
+        <div className="pane-section-scroll" onScroll={event => updateCurrentGroup(event.currentTarget)}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* The main group owns the final MATCH route (by default) and the
                 symbolic PROXY target. Its type and nested groups apply on the
                 next core start; the shared probe URL and timing live in General. */}
-            <div className="sub-card mihomo-settings-card">
-              <div style={sectionTitle}>
+            <div className="sub-card mihomo-settings-card mihomo-main-group">
+              <button id="mihomo-main-group-summary" type="button" className="mihomo-group-summary" style={sectionTitle} aria-expanded={mainExpanded} aria-controls="mihomo-main-group-content" onClick={() => setMainExpanded(value => !value)}>
+                {mainExpanded ? <ChevronDown size={ICON_SIZE['sm']} /> : <ChevronRight size={ICON_SIZE['sm']} />}
                 <Network size={ICON_SIZE['sm']} />
                 <span>{t('proxy.mainGroupTitle')}</span>
-              </div>
+                <span className="mihomo-group-summary-meta">{t(groupTypeLabelKey(mainGroupType))}</span>
+              </button>
+              <div id="mihomo-main-group-content" className="mihomo-group-content" hidden={!mainExpanded}>
               <div className="mihomo-setting-hint">{t('proxy.mainGroupHint')}</div>
               <div className="mihomo-setting-block">
                 <label style={fieldLabel}>{t('proxy.groupTypeLabel')}</label>
                 <SegGroup
+                  wrap
                   value={mainGroupType}
                   onChange={v => changeMainGroupType(v as MihomoGroupType)}
                   options={[
@@ -481,6 +570,7 @@ export const GroupsTab: React.FC = () => {
                   <div className="mihomo-setting-hint">{t('proxy.mainGroupGroupsHint')}</div>
                 </div>
               )}
+              </div>
             </div>
 
             {/* Custom proxy groups: each picks built-ins, nested groups, whole
@@ -492,10 +582,6 @@ export const GroupsTab: React.FC = () => {
                   <Network size={ICON_SIZE['sm']} />
                   <span>{t('proxy.proxyGroupsTitle')}</span>
                 </div>
-                <button className="btn btn-sm" onClick={addProxyGroup} disabled={groupLimitReached}>
-                  <Plus size={ICON_SIZE['sm']} />
-                  <span>{t('proxy.proxyGroupAdd')}</span>
-                </button>
               </div>
               <div className="mihomo-setting-hint">{t('proxy.proxyGroupsHint')}</div>
               {groupValidation.cyclePath && (
@@ -523,10 +609,28 @@ export const GroupsTab: React.FC = () => {
                     isEmpty={groupValidation.emptyGroupNames.has(group.name)}
                     hasMixedSub={groupValidation.mixedSubGroupNames.has(group.name)}
                     isInactiveRuntime={groupValidation.inactiveRuntimeGroupNames.has(group.name)}
+                    expanded={!collapsedGroups.has(group.name)}
+                    onToggle={() => setCollapsedGroups(current => {
+                      const next = new Set(current);
+                      if (next.has(group.name)) next.delete(group.name);
+                      else next.add(group.name);
+                      return next;
+                    })}
                     reaches={clientGroupReaches}
                     validateName={proxyGroupNameError}
-                    onUpdate={updateProxyGroup}
-                    onRemove={removeProxyGroup}
+                    onUpdate={(updatedIndex, patch) => {
+                      if (patch.name && currentGroup === group.name) setCurrentGroup(patch.name);
+                      updateProxyGroup(updatedIndex, patch);
+                    }}
+                    onRemove={removedIndex => {
+                      if (currentGroup === group.name) setCurrentGroup(null);
+                      setCollapsedGroups(current => {
+                        const next = new Set(current);
+                        next.delete(group.name);
+                        return next;
+                      });
+                      removeProxyGroup(removedIndex);
+                    }}
                   />
                 ))
               )}

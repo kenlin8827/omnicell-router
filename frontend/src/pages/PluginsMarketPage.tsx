@@ -649,10 +649,11 @@ export function PluginsMarketPage(): React.ReactElement {
           <button
             className="btn"
             onClick={() => void load(true)}
-            disabled={refreshing || egressBusy}
+            disabled={loading || refreshing || egressBusy}
+            aria-busy={loading || refreshing}
             title={t('pluginMarket.refreshHint')}
           >
-            <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} aria-hidden style={loading || refreshing ? { animation: 'ocr-spin 0.8s linear infinite' } : undefined} />
             {t('pluginMarket.refresh')}
           </button>
           <Link className="btn" to="/plugins/installed">

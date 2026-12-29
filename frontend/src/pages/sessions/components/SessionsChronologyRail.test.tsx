@@ -58,7 +58,7 @@ describe('SessionsChronologyRail', () => {
     expect(todayIds).toContain('b');
   });
 
-  it('marks sessions on the current page and leaves others plain', () => {
+  it('leaves current-page and other sessions without a default background', () => {
     const summaries = [
       mk({ id: 'vis', lastActiveAt: now }),
       mk({ id: 'hid', lastActiveAt: now }),
@@ -74,7 +74,7 @@ describe('SessionsChronologyRail', () => {
     const hid = container.querySelector('[data-session-node="hid"]') as HTMLElement;
     expect(vis.dataset.railVisible).toBe('true');
     expect(hid.dataset.railVisible).toBeUndefined();
-    expect(vis.style.background).not.toBe('transparent');
+    expect(vis.style.background).toBe('transparent');
     expect(hid.style.background).toBe('transparent');
   });
 
@@ -137,6 +137,7 @@ describe('SessionsChronologyRail', () => {
     const plain = container.querySelector('[data-session-node="plain"]') as HTMLElement;
     expect(located.style.boxShadow).toContain('inset');
     expect(located.style.boxShadow).toContain('var(--accent)');
+    expect(located.style.background).not.toBe('transparent');
     expect(plain.style.boxShadow).not.toContain('inset');
   });
 

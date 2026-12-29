@@ -281,6 +281,8 @@ export const DEFAULT_MIHOMO_CONTROLLER_PORT = 9090;
 
 /** Selector group written into the generated mihomo config. */
 export const DEFAULT_MIHOMO_GROUP = 'PROXY';
+/** Reserved model-route target; commas are not valid new endpoint/group names. */
+export const PRIMARY_PROXY_TARGET = '@ocr,primary';
 
 /**
  * Subscription refresh interval (seconds) when a subscription omits `interval`.

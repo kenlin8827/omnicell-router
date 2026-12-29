@@ -137,6 +137,39 @@ describe('config downgrade recovery (ADR-0016)', () => {
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
   });
 
+  it('keeps the actual v24 snapshot when model rules cannot be represented there', () => {
+    const previous = `schemaVersion: 24\nclient:\n  port: 4411\nupstream:\n  proxy:\n    includes: [vendor/*]\n`;
+    writeSnapshot(24, previous);
+    const current = `schemaVersion: 25\nclient:\n  port: 4455\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n        endpoint: B\n`;
+    writeConfig(current);
+    expect(projectDiskToPreviousVersion(parse(current))).toBeNull();
+    expect(saveRawConfig(current).success).toBe(true);
+    expect(fs.readFileSync(configSnapshotPath(24), 'utf8')).toBe(previous);
+  });
+
+  it('does not fabricate a v24 snapshot for a new install with model rules', () => {
+    const current = `schemaVersion: 25\nupstream:\n  proxy:\n    modelRules:\n      - pattern: vendor/*\n        egress: proxy\n`;
+    writeConfig(current);
+    expect(saveRawConfig(current).success).toBe(true);
+    expect(fs.existsSync(configSnapshotPath(24))).toBe(false);
+  });
+
+  it('does not project named endpoints or conflicting older fields into v24', () => {
+    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+      url: 'http://old.example:8080', modelRules: [],
+      endpoints: [{ id: 'main', name: 'main', url: 'http://new.example:8080', primary: true }],
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+      modelRules: [], includes: ['vendor/*'],
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+      mode: 'url', mihomo: { enabled: true },
+    } } })).toBeNull();
+    expect(projectDiskToPreviousVersion({ schemaVersion: 25, upstream: { proxy: {
+      mode: 'url', mihomo: { enabled: false },
+    } } })).not.toBeNull();
+  });
+
   it('refreshes the previous-version shadow on save, so a downgrade keeps recent edits', () => {
     writeConfig(`schemaVersion: ${SCHEMA_VERSION}\nclient:\n  port: 4455\nrouting:\n  effortFallback: up\n`);
 

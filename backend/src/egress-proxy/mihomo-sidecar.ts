@@ -158,7 +158,7 @@ export interface MihomoStatus {
    *  child handle of this process. Implied by `managed`. */
   supervised: boolean;
   pid: number | null;
-  mode: 'manual' | 'mihomo';
+  mode: 'url' | 'mihomo';
   enabled: boolean;
   mixedPort: number;
   controllerPort: number;
@@ -631,17 +631,22 @@ function writeGeneratedConfig(
     ingressPort: number;
     socksPort: number;
     udpForward: 'reject' | 'proxy' | 'direct';
-    upstreamUrl?: string;
+    upstreamUrls?: string[];
   } | undefined;
   if (tun) {
     const fp = getRuntimeConfigRef()?.ingressProxy ?? loadConfig().ingressProxy;
     const livePorts = liveIngressListenPorts(fp);
-    const manualUrl = proxy.enabled === true && proxy.mode !== 'mihomo' ? (proxy.url || '').trim() : '';
+    const endpoints = proxy.endpoints ?? [];
+    const primary = endpoints.find(endpoint => endpoint.primary) ?? endpoints[0];
+    const upstreamUrls = proxy.enabled === true && proxy.mode !== 'mihomo'
+      ? (endpoints.length ? [primary.url, ...endpoints.map(endpoint => endpoint.url)] : [proxy.url ?? ''])
+        .map(url => url.trim()).filter(Boolean)
+      : [];
     tunExtra = {
       ingressPort: livePorts.port,
       socksPort: livePorts.socksPort,
       udpForward: fp?.forward?.udp ?? 'reject',
-      ...(manualUrl ? { upstreamUrl: manualUrl } : {}),
+      ...(upstreamUrls.length ? { upstreamUrls } : {}),
     };
   }
   const rendered = renderMihomoConfig({
@@ -663,6 +668,12 @@ function writeGeneratedConfig(
     subscriptions: proxy.mihomo?.subscriptions ?? [],
     manualNodes: proxy.mihomo?.manualNodes ?? [],
     groups: proxy.mihomo?.groups ?? [],
+    // Mihomo-mode model-split routes steer a model to a proxy group via a derived
+    // IN-USER rule (ADR-0022 amendment 2026-12-28). URL-mode routes never reach
+    // this file — manual endpoints stay in the gateway config domain.
+    ...(proxy.mode === 'mihomo' && proxy.modelRules?.length
+      ? { routeGroups: [...new Set(proxy.modelRules.filter(rule => rule.egress === 'proxy').map(rule => rule.endpoint).filter((endpoint): endpoint is string => !!endpoint))] }
+      : {}),
     ...(tun && tunExtra ? { tun: { ...tunRenderInputFor(tun), ...tunExtra } } : {}),
   });
   fs.mkdirSync(path.join(dir, 'providers'), { recursive: true });
@@ -1422,7 +1433,7 @@ export function getMihomoStatus(extra?: MihomoSidecarDeps): Promise<MihomoStatus
     adopted: owner === 'adopted' && (health.ok || alive),
     supervised: supervisedLive,
     pid: alive ? recorded : null,
-    mode: proxy.mode === 'mihomo' ? 'mihomo' : 'manual',
+    mode: proxy.mode === 'mihomo' ? 'mihomo' : 'url',
     /** The outbound master switch — what `proxy.enabled` means, unchanged. */
     enabled: proxy.enabled === true,
     /** Whether the core is SUPPOSED to be running (same rule as `shouldRun`).

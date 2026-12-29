@@ -92,6 +92,7 @@ export const OverviewPage: React.FC = () => {
   const [timelineDim, setTimelineDim] = useState<UsageGroupBy>('model');
   const [usage, setUsage] = useState<UsageStatsResponse | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [initialLoading, setInitialLoading] = useState(true);
   const reqSeqRef = useRef(0);
 
   const loadWindow = useCallback(async () => {
@@ -122,6 +123,8 @@ export const OverviewPage: React.FC = () => {
       if (seq === reqSeqRef.current) {
         console.error('[Overview] usage refresh failed:', err);
       }
+    } finally {
+      if (seq === reqSeqRef.current) setInitialLoading(false);
     }
   }, [rangeHours, timelineDim, tzOffsetMin]);
 
@@ -299,8 +302,10 @@ export const OverviewPage: React.FC = () => {
             onClick={() => void handleManualRefresh()}
             title={t('common.refresh')}
             aria-label={t('common.refresh')}
+            disabled={initialLoading || refreshing}
+            aria-busy={initialLoading || refreshing}
           >
-            <RefreshCw size={ICON_SIZE['sm']} className={refreshing ? 'is-spinning' : undefined} />
+            <RefreshCw size={ICON_SIZE['sm']} className={initialLoading || refreshing ? 'is-spinning' : undefined} />
           </button>
         </div>
       </section>

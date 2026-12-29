@@ -209,14 +209,30 @@ export function buildEnvelope(
       const parent = i === -1 ? root : at(root, path.slice(0, i));
       if (parent && typeof parent === 'object') redact(parent, path.slice(i + 1), path);
     };
-    // proxy.url carries inline credentials only when the userinfo part has a
-    // password — redact exactly then, leave plain URLs untouched (P2-1b).
+    // proxy.url (and its v1 upstream.proxy.url mirror) carries inline
+    // credentials only when the userinfo part has a password — redact exactly
+    // then, leave plain URLs untouched (P2-1b).
     for (const proxyPath of ['proxy.url', 'upstream.proxy.url']) {
       const u = at(parsed, proxyPath);
       if (typeof u === 'string' && /:\/\/[^/@\s]+:[^/@\s]+@/.test(u)) {
         const i = proxyPath.lastIndexOf('.');
         (at(parsed, proxyPath.slice(0, i)) as any)[proxyPath.slice(i + 1)] = REDACTION_SENTINEL;
         redactedPaths.push(proxyPath);
+      }
+    }
+    // proxy.endpoints[].url — same userinfo-with-password rule as proxy.url,
+    // applied per row. The v1 disk layout stores the list at
+    // upstream.proxy.endpoints. (ADR-0022 endpoints/routes amendment.)
+    for (const listPath of ['proxy.endpoints', 'upstream.proxy.endpoints']) {
+      const list = at(parsed, listPath);
+      if (Array.isArray(list)) {
+        list.forEach((item: any, i: number) => {
+          if (item !== null && typeof item === 'object' && typeof item.url === 'string'
+            && /:\/\/[^/@\s]+:[^/@\s]+@/.test(item.url)) {
+            item.url = REDACTION_SENTINEL;
+            redactedPaths.push(`${listPath}[${i}].url`);
+          }
+        });
       }
     }
     // opencode connector password (P2-1b).

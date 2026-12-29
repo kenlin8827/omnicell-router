@@ -26,6 +26,60 @@ export function mihomoMixedAuthEntry(secret: string): string {
   return `${username}:${password}`;
 }
 
+/** Prefix that keeps a per-group route user distinct from the base mixed user
+ *  (`ocr`) and recognisable in the core's live rule table (ADR-0022 amendment
+ *  2026-12-28). The derived ASCII identifier is safe in authentication and
+ *  comma-delimited rules even when the group name contains Unicode or punctuation. */
+export const MIHOMO_ROUTE_USER_PREFIX = 'ocr-route-';
+
+/**
+ * Inbound credential that steers a mixed-port connection to a named proxy group
+ * via a derived `IN-USER` rule (ADR-0022 amendment 2026-12-28). The gateway dials
+ * the SAME loopback mixed port as the base endpoint, only with this per-group
+ * credential; the generated core config carries the matching `authentication`
+ * entry and `IN-USER,<username>,<group>` rule. Derived from the controller secret
+ * + group name on BOTH the renderer and the resolver, so there is no second
+ * secret to store, rotate or redact, and no extra listener or port to coordinate.
+ */
+export function mihomoRouteAuthParts(secret: string, group: string): { username: string; password: string } {
+  const username = `${MIHOMO_ROUTE_USER_PREFIX}${crypto.createHash('sha256').update(group).digest('hex')}`;
+  const password = crypto.createHash('sha256').update(`${secret}:mihomo-route-auth:${group}`).digest('hex').slice(0, 32);
+  return { username, password };
+}
+
+/** `user:password` entry for a per-group route user (top-level `authentication:`). */
+export function mihomoRouteAuthEntry(secret: string, group: string): string {
+  const { username, password } = mihomoRouteAuthParts(secret, group);
+  return `${username}:${password}`;
+}
+
+/**
+ * Mixed-port endpoint that authenticates as the per-group route user, so the
+ * core's derived `IN-USER` rule sends this dial to `group`. Same loopback port as
+ * {@link mihomoMixedProxyEndpoint} — only the credential differs. Without a
+ * secret the endpoint is userinfo-free (mirrors the base endpoint).
+ */
+export function mihomoRouteProxyEndpoint(port: number, secret: string | undefined, group: string): { url: string; origin: string } {
+  const origin = `http://127.0.0.1:${port}`;
+  const trimmed = (secret || '').trim();
+  if (!trimmed) return { url: origin, origin };
+  return { url: `http://${mihomoRouteAuthEntry(trimmed, group)}@127.0.0.1:${port}`, origin };
+}
+
+/** A listener user identifies the exact URL rendered into a TUN outbound.
+ * Binding the identity to the entire URL also makes a pending config reload
+ * fail authentication instead of selecting a stale or different outbound. */
+export function mihomoTunUpstreamAuthParts(secret: string, proxyUrl: string, udp = false): { username: string; password: string } {
+  const digest = (purpose: string) => crypto.createHmac('sha256', secret).update(`${udp ? 'udp' : 'tcp'}\0${purpose}\0${proxyUrl.trim()}`).digest('hex');
+  return { username: `ocr-upstream-${digest('user').slice(0, 32)}`, password: digest('password').slice(0, 32) };
+}
+
+/** HTTP or SOCKS spelling of the same URL-specific sealed listener. */
+export function mihomoTunUpstreamEndpoint(port: number, secret: string, proxyUrl: string, udp = false): string {
+  const { username, password } = mihomoTunUpstreamAuthParts(secret.trim(), proxyUrl, udp);
+  return `${udp ? 'socks5' : 'http'}://${username}:${password}@127.0.0.1:${port}`;
+}
+
 function loopbackProxyEndpoint(port: number, secret: string | undefined): { url: string; origin: string } {
   const origin = `http://127.0.0.1:${port}`;
   const trimmed = (secret || '').trim();

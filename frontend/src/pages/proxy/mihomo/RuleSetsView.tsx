@@ -52,7 +52,7 @@ export const RuleSetsView: React.FC<{ active: boolean }> = ({ active }) => {
     ruleProviders, ruleSetRoute, setRuleSetRoute, ruleSetBusy, ruleTargetOptions,
     ruleSyncRun, ruleSyncPaused, activeRuleSetTransferId,
     refreshRuleProviders, syncRuleProviders, quickAddRuleSetRule,
-    createRuleProvider, updateRuleProvider, deleteRuleProvider,
+    createRuleProvider, updateRuleProvider, deleteRuleProvider, deletingRuleProviderId,
     ruleSetViewOpen, ruleSetViewProvider,
     ruleSetContent, ruleSetContentQuery, setRuleSetContentQuery, setRuleSetContentOffset,
     ruleSetContentLoading, ruleSetContentError, openRuleSetContent, closeRuleSetContent, copyRuleSetPage,
@@ -384,11 +384,12 @@ export const RuleSetsView: React.FC<{ active: boolean }> = ({ active }) => {
                     <button
                       className="btn btn-sm"
                       disabled={ruleSetBusy}
+                      aria-busy={deletingRuleProviderId === provider.id}
                       title={t('common.delete')}
                       aria-label={t('common.delete')}
                       onClick={() => void requestDelete(provider)}
                     >
-                      <Trash2 size={ICON_SIZE['sm']} />
+                      {deletingRuleProviderId === provider.id ? <Loader2 size={ICON_SIZE['sm']} style={SPIN} /> : <Trash2 size={ICON_SIZE['sm']} />}
                     </button>
                   </div>
                 </td>

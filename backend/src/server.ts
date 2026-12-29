@@ -1789,6 +1789,11 @@ export function createServer(
       .map(id => reconstructSessionFromTraces(traceTracker, id));
     // Traces and archives share one admin row per external id.
     const allRows = [...new Map([...live, ...reconstructed].map(row => [row.id, row])).values()];
+    // Selector options describe all observed clients, independently of paging
+    // and the currently selected filters.
+    const clientFamilies = [...new Map(allRows.flatMap(s =>
+      (s.clientFamilies ?? []).map(({ id, label }) => [id, { id, label }] as const)
+    )).values()];
     const forest = sessionForest(orchestrator);
     for (const row of allRows) {
       if (row.parentSessionId && !forest.parents.has(row.id)) delete row.parentSessionId;
@@ -1904,6 +1909,7 @@ export function createServer(
     return {
       object: 'list',
       total: all.length,
+      clientFamilies,
       ...(limit !== undefined ? { limit } : {}),
       offset,
       data,

@@ -2,8 +2,10 @@ import { ProxyConfig } from '../config/types.js';
 import { applyOutboundIdentity } from './client-identity.js';
 import { globMatch } from './glob.js';
 import { nodeProxiedFetch } from './proxy-node.js';
-import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
+import { mihomoMixedProxyEndpoint, mihomoRouteProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
+import { DEFAULT_MIHOMO_GROUP, PRIMARY_PROXY_TARGET } from '../config/defaults.js';
 import { ingressUdpProxyEndpointFrom } from './proxy-endpoint.js';
+import { modelRulesFromLists } from '../config/model-egress-rules.js';
 import {
   activeTunDirectProxyUrl,
   resolveTunProxyEndpoint,
@@ -19,9 +21,9 @@ import {
  * startup — config has no hot reload). Resolution order for a target URL:
  *   1. Loopback targets (localhost / 127.0.0.1 / ::1) are NEVER proxied, so local
  *      services (OpenCode, Ollama) keep working even with a global proxy set.
- *   2. excludes — a matching provider/model forces direct.
- *   3. includes — the ALLOWLIST: only a matching provider/model is proxied. An
- *      empty (or absent) list proxies NOTHING — no rule configured means no
+ *   2. direct model rules — a matching provider/model forces direct.
+ *   3. proxy model rules — only a matching provider/model is proxied. An
+ *      empty (or absent) table proxies NOTHING — no rule configured means no
  *      outbound proxy (ADR-0022 amendment 2026-12).
  *   4. direct — and the verdict says WHY (`EgressDirectReason`), so a caller can
  *      report an honest egress instead of guessing from an absence. Bun fetch still
@@ -32,7 +34,7 @@ import {
  * every model of a provider; a leading star-slash prefix scopes a model pattern
  * to any provider; a bare `claude-*` matches the model id (no wildcard = substring). Calls without a match target (catalog/logo sync) are
  * unlisted: a call with no match target is never proxied, because the empty
- * includes list is direct.
+ * table is direct.
  *
  * Before any of that, a caller may pass a {@link PluginEgressMode} — the operator's
  * plugin-level switch, folded by the host SDK — which this resolver applies as a
@@ -51,7 +53,9 @@ let activeConfig: ProxyConfig | undefined;
 
 /** Snapshot the proxy config (call once at startup, after loadConfig). */
 export function initProxyConfig(config: ProxyConfig | undefined): void {
-  activeConfig = config;
+  activeConfig = config && config.modelRules === undefined
+    ? { ...config, modelRules: modelRulesFromLists(config as unknown as Record<string, unknown>) }
+    : config;
 }
 
 /** True for loopback hosts — local services are never routed through a proxy. */
@@ -143,9 +147,42 @@ export function isBunRuntime(): boolean {
 }
 
 /**
+ * Parse a manual-mode proxy URL into a dialable `url` + display-safe `origin`.
+ * Shared by the primary endpoint, named endpoints, and the legacy `proxy.url`.
+ * Returns `undefined` for an empty or unsupported URL (warned once for the
+ * legacy field so a typo doesn't spam every dial).
+ */
+function parseProxyUrl(raw: string, warn: boolean): { url: string; origin: string } | undefined {
+  const url = (raw || '').trim();
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== 'http:' &&
+      parsed.protocol !== 'https:' &&
+      parsed.protocol !== 'socks5:' &&
+      parsed.protocol !== 'socks5h:'
+    ) {
+      throw new Error('scheme');
+    }
+    return { url, origin: proxyOrigin(parsed) };
+  } catch {
+    if (warn && !warnedInvalidProxyUrl) {
+      console.warn(
+        `[Proxy] Invalid proxy URL "${url}" — expected http(s):// or socks5(h):// [user:pass@]host:port; ignoring proxy (direct).`,
+      );
+      warnedInvalidProxyUrl = true;
+    }
+    return undefined;
+  }
+}
+
+/**
  * The endpoint `proxy.enabled` actually dials, with no include/exclude gate.
- * `manual` uses `proxy.url`. `mihomo` uses the loopback mixed-port (ADR-0022)
- * and ignores `proxy.url`.
+ * `url` uses the primary row of `proxy.endpoints` when that list is set,
+ * otherwise the legacy `proxy.url`. `mihomo` uses the loopback mixed-port
+ * (ADR-0022) and ignores both. A named `proxy.routes` hit resolves via
+ * {@link namedProxyEndpoint}, whose meaning follows the mode.
  *
  * Returns BOTH names for the endpoint, because the validation parse has them
  * anyway: `url` is dialable (userinfo included), `origin` is display-safe
@@ -159,30 +196,64 @@ function globalProxyEndpoint(): { url: string; origin: string } | undefined {
     if (!Number.isInteger(port) || port! < 1 || port! > 65535 || port === controller) return undefined;
     return mihomoMixedProxyEndpoint(port!, cfg.mihomo?.controllerSecret);
   }
-  const url = (cfg?.url || '').trim();
-  if (!url) return undefined;
-  // Fail-safe: an unparseable / unsupported proxy URL would break every upstream
-  // call at fetch time — warn once and fall back to direct instead.
-  try {
-    const parsed = new URL(url);
-    if (
-      parsed.protocol !== 'http:' &&
-      parsed.protocol !== 'https:' &&
-      parsed.protocol !== 'socks5:' &&
-      parsed.protocol !== 'socks5h:'
-    ) {
-      throw new Error('scheme');
-    }
-    return { url, origin: proxyOrigin(parsed) };
-  } catch {
-    if (!warnedInvalidProxyUrl) {
-      console.warn(
-        `[Proxy] Invalid proxy.url "${url}" — expected http(s):// or socks5(h):// [user:pass@]host:port; ignoring proxy (direct).`,
-      );
-      warnedInvalidProxyUrl = true;
-    }
-    return undefined;
+  // Named endpoints take precedence over the legacy single URL. The sanitizer
+  // guarantees exactly one primary row, so this is the endpoint a plain include
+  // resolves to; an empty/absent list falls through to `proxy.url`.
+  const endpoints = cfg?.endpoints;
+  if (endpoints?.length) {
+    const primary = endpoints.find((e) => e.primary) ?? endpoints[0];
+    return parseProxyUrl(primary.url, false);
   }
+  return parseProxyUrl(cfg?.url ?? '', true);
+}
+
+/**
+ * Resolve a named route target (a `proxy.routes[].endpoint` hit) by name. The
+ * meaning of the name follows the mode (ADR-0022 amendment 2026-12-28):
+ *   - URL mode  → a named manual endpoint in `proxy.endpoints`.
+ *   - mihomo mode → a proxy GROUP name; the dial rides the same loopback mixed
+ *     port but authenticates as that group's route user, so the core's derived
+ *     `IN-USER` rule steers it to the group.
+ * A dangling name falls back to the primary endpoint / default mixed port — a
+ * route is a refinement, not a hard binding, so a target deleted after the route
+ * was written degrades rather than refuses the dial. Returns `undefined` only
+ * when neither the named target nor the fallback resolves.
+ */
+function namedProxyEndpoint(name: string): { url: string; origin: string } | undefined {
+  const cfg = activeConfig;
+  if (cfg?.mode === 'mihomo') return mihomoGroupEndpoint(name);
+  if (name === PRIMARY_PROXY_TARGET) return globalProxyEndpoint();
+  const endpoints = cfg?.endpoints;
+  // Case-insensitive, mirroring mihomoGroupEndpoint's group match: route targets
+  // are one namespace shared across modes, so both halves resolve the same way.
+  const lowered = name.toLowerCase();
+  const hit = endpoints?.find((e) => e.name.toLowerCase() === lowered);
+  if (hit) {
+    const parsed = parseProxyUrl(hit.url, false);
+    if (parsed) return parsed;
+  }
+  return globalProxyEndpoint();
+}
+
+/**
+ * Mihomo-mode route target → the mixed port authenticated as the group's route
+ * user. Resolves the name exactly as the renderer does (symbolic `PROXY` or the
+ * main group's actual name → main group; otherwise a custom group), so both sides
+ * derive the same credential. A dangling or unencodable name falls back to the
+ * default mixed port, where the core's own rules decide the egress.
+ */
+function mihomoGroupEndpoint(name: string): { url: string; origin: string } | undefined {
+  const cfg = activeConfig;
+  const trimmed = name.trim();
+  const lower = trimmed.toLowerCase();
+  const mainGroup = cfg?.mihomo?.selectedGroup || DEFAULT_MIHOMO_GROUP;
+  const custom = (cfg?.mihomo?.groups ?? []).find((g) => g.name.toLowerCase() === lower)?.name;
+  const target = (name === PRIMARY_PROXY_TARGET || lower === 'proxy' || lower === mainGroup.toLowerCase()) ? mainGroup : custom;
+  if (!target || target.includes(',')) return globalProxyEndpoint();
+  const port = cfg?.mihomo?.mixedPort;
+  const controller = cfg?.mihomo?.controllerPort;
+  if (!Number.isInteger(port) || port! < 1 || port! > 65535 || port === controller) return undefined;
+  return mihomoRouteProxyEndpoint(port!, cfg?.mihomo?.controllerSecret, target);
 }
 
 /**
@@ -240,7 +311,13 @@ export function ingressProxyEndpoint(): IngressProxyEndpoint | undefined {
     const endpoint = mihomoMixedProxyEndpoint(port!, cfg.mihomo?.controllerSecret);
     return { url: endpoint.url, scheme: 'http', origin: endpoint.origin };
   }
-  const raw = (cfg.url || '').trim();
+  // The ingress dialer is host-scoped (ADR-0018 §4): it has no provider/model
+  // match, so `egressEndpointUrl()` and routes never gate it. It rides the
+  // PRIMARY manual endpoint — the same one a plain include resolves to.
+  const endpoints = cfg.endpoints;
+  const raw = endpoints?.length
+    ? (endpoints.find((e) => e.primary) ?? endpoints[0]).url
+    : (cfg.url || '').trim();
   if (!raw) return undefined;
   try {
     const parsed = new URL(raw);
@@ -289,7 +366,7 @@ export function activeMihomoControllerSecret(): string | undefined {
  *
  * - `disabled`    — `proxy.enabled` is not true; nothing is proxied at all.
  * - `loopback`    — a local target is never proxied (cycle safety).
- * - `exclude`     — an `proxy.excludes` pattern matched this caller.
+ * - `exclude`     — a direct model rule matched this caller.
  * - `no-target`   — the caller supplied no `{ provider, model }` to test.
  * - `unlisted`    — the includes allowlist does not cover this caller (no list
  *   configured, or no pattern matched). The caller goes direct either way and
@@ -393,29 +470,36 @@ export function resolveEgress(
   // resolved FIRST — before the global switch is read. Otherwise turning
   // `proxy.enabled` off would mask an exclude as `no-endpoint` (refused) and a
   // provider the operator deliberately pinned to direct would start failing.
-  // Precedence is the ADR-0022 one: excludes, then the allowlist.
-  if (cfg?.excludes?.length && cfg.excludes.some((p) => patternHits(p, match))) {
+  // Direct rules precede proxy rules regardless of their position.
+  const rules = cfg?.modelRules ?? [];
+  if (rules.some((rule) => rule.egress === 'direct' && patternHits(rule.pattern, match))) {
     return { mode: 'direct', reason: 'exclude' };
   }
-  // An EXPLICIT include is the operator's demand for the proxy on this caller,
-  // and it outranks the global switch's off state: turning `proxy.enabled` off
-  // while an include still names a provider must NOT silently send that
-  // provider out over the machine's real address. It resolves to `no-endpoint`
-  // (refused at dial time) so the operator either fixes the proxy or removes the
-  // include deliberately.
-  const included =
-    !!cfg?.includes?.length && !!match && cfg.includes.some((p) => patternHits(p, match));
+  // An explicit proxy rule is the operator's demand for
+  // the proxy on this caller, and it outranks the global switch's off state:
+  // turning `proxy.enabled` off while a rule still names a provider
+  // must NOT silently send that provider out over the machine's real address.
+  // It resolves to `no-endpoint` (refused at dial time) so the operator either
+  // fixes the proxy or removes the rule deliberately.
+  const routeHit = match
+    ? rules.find((rule) => rule.egress === 'proxy' && patternHits(rule.pattern, match))
+    : undefined;
+  const included = !!routeHit;
   if (!cfg || cfg.enabled !== true) {
     return included
       ? { mode: 'direct', reason: 'no-endpoint', wantsProxy: true }
       : { mode: 'direct', reason: 'disabled' };
   }
-  if (!cfg.includes?.length) return { mode: 'direct', reason: 'unlisted' };
+  if (!rules.some(rule => rule.egress === 'proxy')) return { mode: 'direct', reason: 'unlisted' };
   if (!match) return { mode: 'direct', reason: 'no-target' };
   // No list, or a list that does not cover this caller: same egress, same operator
-  // fix (add a matching include), so ONE reason covers both.
+  // fix (add a matching include / route), so ONE reason covers both.
   if (!included) return { mode: 'direct', reason: 'unlisted' };
-  const endpoint = globalProxyEndpoint();
+  // A route hit refines the endpoint to the named row (falling back to primary
+  // for a dangling name); a plain include uses the primary endpoint. The reason
+  // stays 'include' for both — the route is an allowlist variant, and the
+  // verdict's `origin` already names which endpoint the dial took.
+  const endpoint = routeHit?.endpoint ? namedProxyEndpoint(routeHit.endpoint) : globalProxyEndpoint();
   return endpoint
     ? { mode: 'proxy', url: endpoint.url, origin: endpoint.origin, reason: 'include' }
     : { mode: 'direct', reason: 'no-endpoint', wantsProxy: true };
@@ -462,7 +546,7 @@ export function redactProxyUrl(url: string): string {
  * both axles name the same fix.
  */
 export const OUTBOUND_REFUSED_MESSAGE =
-  'Outbound proxy: this call is routed through the proxy (proxy.includes, or the plugin\'s own egress setting), but no usable ' +
+  'Outbound proxy: this call is routed through the proxy (proxy.modelRules, or the plugin\'s own egress setting), but no usable ' +
   'proxy endpoint is configured — enable `proxy.enabled` with a valid URL (or a mihomo core), fix the endpoint, ' +
   'or remove the include / set the plugin to direct to go direct.';
 

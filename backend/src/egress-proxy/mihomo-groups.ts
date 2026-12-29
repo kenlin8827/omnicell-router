@@ -29,7 +29,7 @@ export const MIHOMO_LOAD_BALANCE_STRATEGIES: readonly MihomoLoadBalanceStrategy[
   'round-robin',
 ] as const;
 
-export const MIHOMO_GROUP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const MIHOMO_GROUP_NAME_RE = /^[^,\u0000-\u001f\u007f\uD800-\uDFFF]{1,64}$/u;
 
 /** Names mihomo (or the symbolic `PROXY` alias) already owns; a custom group
  *  may not shadow one. */

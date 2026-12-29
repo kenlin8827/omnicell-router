@@ -8,7 +8,7 @@ import { ModelsPage } from './pages/ModelsPage';
 import { CatalogSourcesPage } from './pages/CatalogSourcesPage';
 import { EgressPage } from './pages/proxy/EgressPage';
 import { GlobalProxyPage } from './pages/proxy/GlobalProxyPage';
-import { EgressPatternsPage } from './pages/proxy/EgressPatternsPage';
+import { ModelEgressRulesPage } from './pages/proxy/ModelEgressRulesPage';
 import { IngressPage, IngressRoute } from './pages/proxy/IngressPage';
 import { TokenSaverPage } from './pages/TokenSaverPage';
 import { ApiKeysPage } from './pages/ApiKeysPage';
@@ -188,7 +188,10 @@ export const App: React.FC = () => {
               mode and section changes. `/proxy/egress/clash/*` is the retired
               spelling, canonicalised to `/mihomo/*` by EgressPage. */}
           <Route path="egress/*" element={<EgressPage />} />
-          <Route path="egress-patterns" element={<EgressPatternsPage />} />
+          <Route path="model-egress-rules" element={<ModelEgressRulesPage />} />
+          {/* Retired spelling of the same page (it said "egress" while the rows
+              are model-scoped); one hop, kept forever per the naming rule. */}
+          <Route path="egress-patterns" element={<Navigate to="/proxy/model-egress-rules" replace />} />
           <Route path="mihomo" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
           <Route path="clash" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
           <Route path="system" element={<Navigate to="/proxy/global" replace />} />
@@ -200,14 +203,14 @@ export const App: React.FC = () => {
          *   /proxy-access      -> /ingress-proxy        -> /proxy/ingress
          *   /proxy-log         -> /ingress-proxy-log    -> /proxy/ingress/log
          *   /proxy-upstream    -> /egress-proxy         -> /proxy/egress
-         *   /proxy-patterns                             -> /proxy/egress-patterns
+         *   /proxy-patterns    -> /proxy/egress-patterns  -> /proxy/model-egress-rules
          *   /proxy-clash                                -> /proxy/egress/mihomo/dashboard
          *   /proxy-system                               -> /proxy/global
          */}
         <Route path="proxy-access" element={<Navigate to="/proxy/ingress" replace />} />
         <Route path="proxy-log" element={<Navigate to="/proxy/ingress/log" replace />} />
         <Route path="proxy-upstream" element={<Navigate to="/proxy/egress" replace />} />
-        <Route path="proxy-patterns" element={<Navigate to="/proxy/egress-patterns" replace />} />
+        <Route path="proxy-patterns" element={<Navigate to="/proxy/model-egress-rules" replace />} />
         <Route path="proxy-clash" element={<Navigate to="/proxy/egress/mihomo/dashboard" replace />} />
         <Route path="proxy-system" element={<Navigate to="/proxy/global" replace />} />
         <Route path="proxy-global" element={<Navigate to="/proxy/global" replace />} />

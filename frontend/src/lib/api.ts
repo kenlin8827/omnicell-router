@@ -958,7 +958,7 @@ export type PathProbeDns =
 
 /** Egress step: the same decision a live dial makes for this host. */
 export type PathProbeEgress =
-  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'manual' }
+  | { via: 'proxy'; proxy: string; proxyMode: 'mihomo' | 'url' }
   | { via: 'direct'; tunBypass: boolean }
   | {
       via: 'blocked';
@@ -2741,7 +2741,7 @@ export interface MihomoStatus {
    *  handle of the gateway. Implied by `managed`. */
   supervised: boolean;
   pid: number | null;
-  mode: 'manual' | 'mihomo';
+  mode: 'url' | 'mihomo';
   /** The outbound master switch (`proxy.enabled`) — not a core-run signal. */
   enabled: boolean;
   /** Whether the core is SUPPOSED to be running. Independent of `mode`: a core
@@ -2968,7 +2968,7 @@ export interface MihomoGeoDownloadResult {
   error?: string;
 }
 
-/** mihomo's outbound mode — NOT the gateway's `proxy.mode` (manual vs. core). */
+/** mihomo's outbound mode — NOT the gateway's `proxy.mode` (URL vs. core). */
 export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
 
 export interface MihomoRoutingModeResult {
@@ -7111,7 +7111,7 @@ export const api = {
       /** Recency-window cutoff (epoch ms): only sessions active at/after it. */
       activeAfter?: number;
     } = {}
-  ): Promise<{ sessions: SessionRecord[]; total: number }> {
+  ): Promise<{ sessions: SessionRecord[]; total: number; clientFamilies: { id: string; label: string }[] }> {
     const { limit, offset = 0, q, apiKey, client, tier, hideInternal = true, hideOneShot = false, hideSubagents = false, hasChildren = false, activeAfter } = options;
     const qs = new URLSearchParams();
     if (limit !== undefined) qs.set('limit', String(limit));
@@ -7131,10 +7131,10 @@ export const api = {
     if (hasChildren) qs.set('hasChildren', '1');
     if (activeAfter) qs.set('activeAfter', String(activeAfter));
     const res = await fetch(`/api/admin/sessions?${qs.toString()}`);
-    if (!res.ok) return { sessions: [], total: 0 };
+    if (!res.ok) return { sessions: [], total: 0, clientFamilies: [] };
     const json = await res.json();
     // /api/admin/sessions responds { object, total, limit?, offset, data }
-    return { sessions: json.data || [], total: json.total || 0 };
+    return { sessions: json.data || [], total: json.total || 0, clientFamilies: json.clientFamilies || [] };
   },
 
   /**
@@ -10493,7 +10493,7 @@ export type ProbeHintCode =
   | 'upstreamError'
   | 'businessRejected'
   | 'endpointNotFound'
-  /** Nothing was dialed: `proxy.includes` demanded the proxy and no endpoint is
+  /** Nothing was dialed: a model rule demanded the proxy and no endpoint is
    *  usable, so the dial was REFUSED (the fix is on the proxy page). */
   | 'egressRefused';
 

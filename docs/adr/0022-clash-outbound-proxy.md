@@ -10,8 +10,8 @@ Governs: `backend/src/config/types.ts` (`ProxyConfig`), `backend/src/utils/proxy
 reads),
 `backend/src/utils/proxy-node.ts`, `backend/src/egress-proxy/mihomo-*.ts`,
 `backend/src/egress-proxy/asset-download.ts`, `backend/src/routes/mihomo.ts`,
-`frontend/src/pages/ProxyEgressPage.tsx`, `frontend/src/pages/ProxyClashPage.tsx`,
-`frontend/src/pages/ProxyPatternsPage.tsx`.
+`frontend/src/pages/proxy/EgressPage.tsx`, `frontend/src/pages/proxy/MihomoPanel.tsx`,
+`frontend/src/pages/proxy/ModelEgressRulesPage.tsx`.
 
 ## Context
 
@@ -70,7 +70,7 @@ can be stopped while `mode: mihomo` stays configured.
 > when the list is empty — `proxy.enabled` alone never routes traffic — and a
 > call with no `{ provider, model }` match target is always direct. Excludes
 > were already direct-forcing and remain first. The console renders the state
-> instead of leaving it implicit (an "all direct" pill on the proxy-patterns
+> instead of leaving it implicit (an "all direct" pill on the model-egress-rules
 > page), and the field labels/comments say allowlist. Host-scoped
 > `ingressProxy.rules` are unaffected: `egressEndpointUrl()` has no list gate
 > (ADR-0018 §4), so a `{ egress: proxy }` row still proxies exactly the hosts it
@@ -237,9 +237,9 @@ set — that shape predates `mode` and still asks for the core.
   host seam at all leaves `egress` unset (UNKNOWN), never `direct`: the core
   did not open that socket and must not claim a direction for it. The value is
   resolved once by `resolveProxyUrl()` at the dial, so the stamp cannot drift
-  from the routing decision it describes. The patterns page carries the same
-  boundary as prose (`proxyPatterns.scopeHint` / `excludesHint`), where the
-  mistake is actually made.
+  from the routing decision it describes. The model-egress-rules page
+  carries the same boundary as prose (`modelEgressRules.patternHint` /
+  `defaultDirect`), where the mistake is actually made.
 - **A plugin wire takes the same egress as a built-in transport.** A
   model-service plugin may not dial its upstream with the global `fetch`:
   `ModelServicePluginHost.fetch(url, init, { provider, model })` wraps the
@@ -690,8 +690,8 @@ set — that shape predates `mode` and still asks for the core.
   and its egress decision. It never advertises the outbound core's mixed port,
   and serving it does not require the core to be running. `proxy.includes` /
   `proxy.excludes` are NOT mirrored into it: they match provider/model names,
-  not hosts. The console's proxy-patterns page shows the saved direct exceptions
-  before the proxy rules. In the shared editor, selecting a connected provider
+  not hosts. The console's model-egress-rules page shows the saved direct
+  exceptions before the proxy rules. In the shared editor, selecting a connected provider
   appends `<provider>/*` to the chosen draft group without rewriting existing
   rules. Both groups are saved together without changing the proxy endpoint or
   mode. Nothing is seeded: an empty includes list proxies nothing under these
@@ -1763,3 +1763,156 @@ supervised core, and `restartMihomoSidecar` takes a live supervised core
 through a controller reload instead of a stop. `mihomo.pid` / `owner` stay
 gateway-written for every owner — on POSIX a root-owned marker is one the
 unprivileged gateway could no longer replace. See ADR-0065.
+
+
+## Amendment (2026-12-28) — URL-mode multi-endpoint + mode-aware model-split routes
+
+**Mode rename.** The ambiguous mode name `manual` is renamed to `url`: the two
+modes are now **`url`** and **`mihomo`**, labeled exactly "URL" and "Mihomo" in
+the console. The legacy `'manual'` spelling is a read-side alias normalized to
+`'url'` in every read path (config sanitizer, Outbound Proxy page load, mihomo
+panel controller load, Model Egress Rules policy read) — no
+`schemaVersion` bump, a pre-amendment file round-trips with the new spelling.
+
+URL mode previously carried a single `proxy.url`. To support "maintain
+multiple URLs, each with a name label, one marked primary, and associate each
+model to a specific endpoint" — i.e. the URL counterpart of mihomo's
+"proxy groups + a rule pointing at a group" — two gateway-owned config tables
+are added, without a `schemaVersion` bump and **without polluting the mihomo
+config domain**:
+
+- **`proxy.endpoints: { id, name, url, primary? }[]`**. Each row is a plain
+  HTTP/SOCKS dialer: `id` is a stable slug (`[A-Za-z0-9_-]{1,64}`, unique within
+  the list), `name` is the label referenced by `proxy.routes[].endpoint` and
+  rendered in the console, `url` follows the same scheme rules as `proxy.url`
+  (including `user:pass@` userinfo; auth is sent by the existing dialer as
+  `Proxy-Authorization` / SOCKS RFC 1929), and `primary` marks the row a bare
+  `includes` hit resolves to (the sanitizer enforces **exactly one**: the first
+  marked, else the first row). A non-empty list **supersedes** `proxy.url` as
+  the effective endpoint for the gateway's own requests, raw ingress TCP/UDP
+  and egress dials; an absent or fully-evaporated list falls back to
+  `proxy.url`, so a pre-amendment file round-trips unchanged. `mode: 'mihomo'`
+  ignores this list.
+- **`proxy.routes: { pattern, endpoint }[]`**. Each row binds a model glob
+  (same vocabulary as `proxy.includes`: `provider/model` composite, bare
+  provider, bare model) to a target whose **meaning follows the mode**: in
+  `url` mode an endpoint `name`; in `mihomo` mode a proxy-group name (the
+  symbolic `PROXY` or the main group's actual name → the main group; otherwise
+  a custom group, matched case-insensitively). A route hit **both** counts as
+  an `includes` match (authorizing the proxy — `includes` need not repeat the
+  pattern) **and** refines the target from the default to the named one; a
+  dangling name falls back to the default (URL mode: the primary endpoint;
+  mihomo mode: the base mixed-port credential) rather than refusing the dial
+  (a route is a refinement, not a hard binding). `excludes` still wins.
+
+**Config-domain independence (a hard constraint of this amendment).** In
+`url` mode the `endpoints` / `routes` tables are landed by the gateway egress
+layer via plain HTTP/SOCKS dials inside the egress resolver
+(`globalProxyEndpoint()` / `namedProxyEndpoint()` / `resolveEgress()`,
+`backend/src/utils/proxy.ts`) and are **never** written into mihomo's
+`config.yaml` — `subscriptions` / `manualNodes` / `groups` / `rules` /
+`ruleProviders` are untouched (`routeGroups` reaches the renderer only when
+`mode === 'mihomo'`). URL endpoints are dial targets, not a reuse of the
+core's group engine.
+
+**Mihomo-mode group targeting: a derived `IN-USER` layer on the same mixed
+port.** In `mihomo` mode a route names a proxy group, and the gateway steers
+the model to that group **without extra listeners or ports**: the generated
+core config gains one `authentication` entry and one
+`IN-USER,<username>,<group>` rule per targeted group, and the gateway dials
+the *same* loopback mixed port with that group's credential. Both sides
+derive `(username, password)` deterministically from
+`(controllerSecret, groupName)` through the shared helper
+(`mihomo-auth.ts`: username `ocr-route-<sha256(group)>`, password
+`sha256(secret + ":mihomo-route-auth:" + group)` truncated to 32 hex chars),
+so renderer and resolver can never drift. The derived rules sit after the
+TUN layer and **ahead** of operator rules + `MATCH`, so a routed model is
+forced to its group regardless of host rules; `IN-USER` only matches its
+specific route user — normal mixed-port traffic (the base `ocr` user) is
+untouched. This derived layer lives in the gateway-generated core config,
+which *is* the mihomo domain the operator opted into; the operator's own
+`proxy.mihomo.rules` / `subscriptions` / `groups` / `ruleProviders` stay
+untouched (additive layer). The live rule table marks these rows
+`system: true` (`isGatewayRouteRule`, matching the `ocr-route-` username
+prefix) so the console groups them apart from editable rules. Verified
+against a real Mihomo Meta v1.19.34 core: a dial with a route user's
+credential reports `{rule: "InUser", chains: […, <group>]}` while the base
+user rides `Match`. An unusable mixed port (non-integer, out of range, or
+equal to the controller port) refuses the dial (`no-endpoint`) instead of
+silently going direct.
+
+**Authentication.** Each endpoint's credentials live independently in that
+row's URL userinfo — the primary and the route's named endpoint may use
+different credentials — and are carried in two forms by `resolveEgress`:
+`url` (userinfo included, for the dialer) and `origin` (`URL.origin`, userinfo
+stripped, for display/logging). The env archive (`env-archive.ts`) applies the
+same "redact only when userinfo carries a password" rule used for `proxy.url`
+to `proxy.endpoints[].url` and the v1-disk `upstream.proxy.endpoints[].url`,
+row by row; the TUN `upstreamServesProxy()` accepts any endpoint URL — not just
+`proxy.url` — as a rendered OCR-UPSTREAM outbound. No schemaVersion bump, no
+breaking fields (additive); `includes` remains a plain `string[]`.
+
+**Console placement follows the existing page ownership split.** The named
+`endpoints` table is an *endpoint control* and lives on the Outbound Proxy page
+(`EgressPage`, URL panel), beside the legacy `url` field. The model-side
+routing table lives on the Model Egress Rules page (`ModelEgressRulesPage`,
+`/proxy/model-egress-rules`): the existing "Use proxy" section **is** that table —
+no third section is added. Each row is a model glob plus a target picker
+**populated by the current mode**: URL mode offers `proxy.endpoints[].name`
+with a "(primary)" default; mihomo mode offers the core's proxy groups (main
+group first, then custom groups) with a "(core rules)" default meaning "no
+route refinement — let the core's own rules decide". Both keep a "(missing)"
+marker for a dangling name. On save the page splits
+the table back into the stored slices — the same split in both modes:
+default-target rows persist as `includes` patterns, named-target rows as
+`routes` entries (a route hit is itself an include-match, so nothing is
+duplicated); on read the two slices merge into one table, a `routes` entry
+naming the target of a duplicate pattern. Each page
+patches only the slice it owns (`{ proxy: { endpoints } }` vs
+`{ proxy: { excludes, includes, routes } }`); the server-side merge leaves the
+other slice, the URL, the switch and the mihomo block untouched.
+
+**One namespace for endpoint names and group names.** A route target names an
+endpoint in URL mode or a group in mihomo mode. New names on both sides allow
+1–64 characters, including Unicode, spaces and punctuation, except commas and
+control characters: commas delimit mihomo rules. Leading and trailing spaces are
+trimmed. Names are matched case-insensitively and must be unique. A mode switch
+preserves a route when the other mode contains the same name; an absent target
+still falls back to the default. Existing endpoint names remain readable. The
+per-group authentication username is an ASCII SHA-256 digest of the group name,
+so special characters never enter proxy URL credentials or rule usernames.
+
+
+**Amendment (2026-12-28) — stable primary model-route target.** A model route
+may target `@ocr,primary`, displayed as Main proxy in either outbound mode.
+URL mode resolves it to the current primary endpoint; Mihomo resolves it to
+the current main group with a matching per-group authentication entry and
+`IN-USER` rule. Custom targets remain mode-specific; missing targets remain
+visible as missing and retain the existing fallback. The special target uses a
+comma, which new endpoint and group names cannot use.
+
+**TUN with multiple URL endpoints.** The generated core contains one outbound
+per configured URL. The sealed mixed listener authenticates a distinct user
+for each complete URL, and TCP connections use an `IN-USER` rule to select that
+outbound. A newly configured URL cannot authenticate against a core that still
+has the old configuration, so a reload window fails closed. Each remote proxy
+host also receives the TUN bypass and DNS treatment required for its dial.
+Mihomo does not preserve the authenticated user on UDP datagrams; the UDP
+forwarding plane therefore uses the primary endpoint only. Its separate
+credential is bound to the current primary URL, and a UDP request for any other
+endpoint is refused. The listener's UDP rule selects that primary outbound.
+
+**Amendment (2026-12-29) — one model egress rule table.** Schema version 25
+replaces the separate model `excludes`, `routes` and `includes` arrays with
+`proxy.modelRules`. Each row is `{ pattern, egress: direct | proxy, endpoint? }`.
+The resolver checks all direct rows before proxy rows, regardless of their
+position. It then checks proxy rows in their stored order. No match is direct;
+a matching proxy rule with no usable proxy is refused. An omitted `endpoint`
+uses the normal URL primary endpoint or the Mihomo core's own rules; an explicit
+`@ocr,primary` targets the main proxy in either mode.
+
+The v24-to-v25 migration emits direct rows from `excludes`, followed by named
+proxy rows from `routes` in their original order, followed by default proxy
+rows from `includes`. This preserves overlapping matches and Mihomo's default
+rule-chain behavior across mode switches. The old arrays are removed from the
+current disk shape. Host-based ingress rules remain separate.

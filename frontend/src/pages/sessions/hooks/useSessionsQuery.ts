@@ -10,8 +10,8 @@ export interface SessionsQueryOptions extends SessionQueryParams {
   pageSize: number;
   /** Background polling switch; off stops the 5 s silent poll. */
   autoRefresh: boolean;
-  /** Called with every successfully loaded page (filter-option accumulation). */
-  onLoaded?: (sessions: SessionRecord[]) => void;
+  /** Called with all observed client families after a successful load. */
+  onLoaded?: (families: { id: string; label: string }[]) => void;
 }
 
 export interface SessionsQueryResult {
@@ -87,7 +87,7 @@ export function useSessionsQuery(options: SessionsQueryOptions): SessionsQueryRe
         if (seq !== seqRef.current) return;
         setSessions(res.sessions);
         setTotal(res.total);
-        onLoadedRef.current?.(res.sessions);
+        onLoadedRef.current?.(res.clientFamilies ?? []);
       } catch (err) {
         if (seq === seqRef.current) console.error(err);
       } finally {

@@ -39,6 +39,9 @@ const getMihomoRulePresets = vi.fn();
 const getMihomoGeo = vi.fn();
 const downloadMihomoGeo = vi.fn();
 const getMihomoSubscriptionNodes = vi.fn();
+const deleteMihomoNode = vi.fn();
+const getMihomoSubscriptions = vi.fn();
+const deleteMihomoSubscription = vi.fn();
 
 vi.mock('../../lib/api', () => ({
   api: {
@@ -48,7 +51,8 @@ vi.mock('../../lib/api', () => ({
     getMihomoProxies: (...a: unknown[]) => getMihomoProxies(...a),
     getMihomoDashboard: (...a: unknown[]) => getMihomoDashboard(...a),
     testMihomoDelay: (...a: unknown[]) => testMihomoDelay(...a),
-    getMihomoSubscriptions: vi.fn(async () => ({ subscriptions: [], providers: [] })),
+    getMihomoSubscriptions: (...a: unknown[]) => getMihomoSubscriptions(...a),
+    deleteMihomoSubscription: (...a: unknown[]) => deleteMihomoSubscription(...a),
     getMihomoSubscriptionNodes: (...a: unknown[]) => getMihomoSubscriptionNodes(...a),
     getMihomoRules: (...a: unknown[]) => getMihomoRules(...a),
     probeMihomoRule: (...a: unknown[]) => probeMihomoRule(...a),
@@ -75,6 +79,7 @@ vi.mock('../../lib/api', () => ({
     getGlobalProxy: vi.fn(async () => ({ owner: null })),
     getMihomoNodeCatalog: vi.fn(async () => ({ protocols: [], transport: [] })),
     getMihomoNodes: vi.fn(async () => ({ nodes: [] })),
+    deleteMihomoNode: (...a: unknown[]) => deleteMihomoNode(...a),
   },
   OcApiError: class extends Error {
     reasonCode?: string;
@@ -146,6 +151,10 @@ const renderPage = async () => {
 
 describe('mihomo node table latency order', () => {
   beforeEach(() => {
+    deleteMihomoNode.mockReset();
+    getMihomoSubscriptions.mockReset();
+    getMihomoSubscriptions.mockResolvedValue({ subscriptions: [], providers: [] });
+    deleteMihomoSubscription.mockReset();
     saveConfig.mockReset();
     saveConfig.mockResolvedValue({ success: true });
     importMihomoRules.mockReset();
@@ -214,6 +223,80 @@ describe('mihomo node table latency order', () => {
       ],
       at: Date.now(),
     });
+  });
+
+  it('shows a pending indicator and prevents repeated node deletion until the request settles', async () => {
+    getConfig.mockResolvedValue({ proxy: { mode: 'mihomo', mihomo: { subscriptions: [], manualNodes: [{ id: 'n1', name: 'A', type: 'trojan', server: 'a.example', port: 443, password: 'p' }] } } });
+    getMihomoProxies.mockResolvedValue({ groups: [{ name: 'GLOBAL', type: 'Selector', now: 'A', all: ['A'] }], nodes: [{ ...node('A'), manualId: 'n1' }], groupType: 'select', group: 'GLOBAL' });
+    let rejectDelete!: (error: Error) => void;
+    deleteMihomoNode.mockImplementation(() => new Promise((_resolve, reject) => { rejectDelete = reject; }));
+
+    renderPanel('/proxy/egress/mihomo/nodes');
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!);
+
+    await waitFor(() => expect(deleteMihomoNode).toHaveBeenCalledWith('n1'));
+    const button = screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.querySelector('svg')).toBeTruthy();
+
+    rejectDelete(new Error('Deletion failed'));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(button.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('shows a pending indicator for subscription deletion and restores the button after failure', async () => {
+    const sub = { id: 'sub-a', name: 'Sub A', url: 'https://sub.example/a' };
+    getConfig.mockResolvedValue({ proxy: { mode: 'mihomo', mihomo: { subscriptions: [sub] } } });
+    getMihomoSubscriptions.mockResolvedValue({ subscriptions: [sub], providers: [] });
+    let rejectDelete!: (error: Error) => void;
+    deleteMihomoSubscription.mockImplementation(() => new Promise((_resolve, reject) => { rejectDelete = reject; }));
+    renderPanel('/proxy/egress/mihomo/subscriptions');
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!);
+    await waitFor(() => expect(deleteMihomoSubscription).toHaveBeenCalledWith('sub-a'));
+    const button = screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.querySelector('svg')).toBeTruthy();
+    rejectDelete(new Error('Deletion failed'));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(button.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('shows a pending indicator for rule set deletion and restores the button after failure', async () => {
+    getMihomoRuleProviders.mockResolvedValue({ status: 'ok', present: true, providers: [{ id: 'test-set', name: 'Test set', behavior: 'domain', format: 'mrs', url: 'https://example.com/test.mrs', enabled: true, file: 'test.mrs', exists: true, size: 1, stale: false }], catalog: [], catalogMeta: { source: 'builtin', total: 0, stale: false, refreshing: false } });
+    let rejectDelete!: (error: Error) => void;
+    deleteMihomoRuleProvider.mockImplementation(() => new Promise((_resolve, reject) => { rejectDelete = reject; }));
+    renderPanel('/proxy/egress/mihomo/rules');
+    fireEvent.click(await screen.findByRole('button', { name: 'Rule sets' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getAllByRole('button', { name: 'Delete' }).at(-1)!);
+    await waitFor(() => expect(deleteMihomoRuleProvider).toHaveBeenCalledWith('test-set', false));
+    const button = screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.querySelector('.lucide-loader-circle')).toBeTruthy();
+    rejectDelete(new Error('Deletion failed'));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    expect(button.getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('shows a pending indicator while saving a deleted proxy group', async () => {
+    getConfig.mockResolvedValue({ proxy: { mode: 'mihomo', mihomo: { subscriptions: [], groups: [{ name: 'GroupA', type: 'select', proxies: ['DIRECT'] }] } } });
+    let resolveSave!: (value: { success: boolean }) => void;
+    saveConfig.mockImplementation(() => new Promise(resolve => { resolveSave = resolve; }));
+    renderPanel('/proxy/egress/mihomo/groups');
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    const button = screen.getByRole('button', { name: 'Save Proxy Policy' }) as HTMLButtonElement;
+    fireEvent.click(button);
+    await waitFor(() => expect(saveConfig).toHaveBeenCalled());
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.querySelector('.lucide-loader-circle')).toBeTruthy();
+    resolveSave({ success: true });
+    await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('false'));
   });
 
   it('opens on the dashboard and lists active connections', async () => {
@@ -338,7 +421,7 @@ describe('mihomo node table latency order', () => {
     fireEvent.click(groupsBtn);
     await waitFor(() => expect(screen.getByTestId('loc').textContent).toBe('/proxy/egress/mihomo/groups'));
     expect(screen.getByRole('button', { name: /^Proxy groups$/ }).getAttribute('aria-pressed')).toBe('true');
-    expect(await screen.findByText('Main group')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: /Main group.*Manual/, expanded: true })).toBeTruthy();
   });
   it('drives the active section from the sub-route and updates the address on click', async () => {
     renderPanel('/proxy/egress/mihomo/rules');
@@ -560,12 +643,29 @@ it('adds a custom proxy group and rejects invalid or reserved names before save'
     });
     renderPanel('/proxy/egress/mihomo/groups');
 
+    const mainSummary = await screen.findByRole('button', { name: /Main group.*Manual/ });
+    fireEvent.click(mainSummary);
+    expect(mainSummary.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(mainSummary);
+    expect(mainSummary.getAttribute('aria-expanded')).toBe('true');
     fireEvent.click(await screen.findByRole('button', { name: /Add group/ }, { timeout: 3000 }));
     const input = await screen.findByDisplayValue('GROUP-1') as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(input));
 
-    fireEvent.change(input, { target: { value: 'bad name' } });
+    const summary = screen.getByRole('button', { name: /#1.*GROUP-1/, expanded: true });
+    fireEvent.click(summary);
+    expect(summary.getAttribute('aria-expanded')).toBe('false');
+    expect(summary.textContent).toContain('Manual');
+    expect(screen.queryByRole('textbox', { name: 'Group name' })).toBeNull();
+    const groupLink = screen.getByRole('button', { name: 'GROUP-1' });
+    fireEvent.click(groupLink);
+    expect(groupLink.getAttribute('aria-current')).toBe('location');
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByDisplayValue('GROUP-1')).toBe(input);
+
+    fireEvent.change(input, { target: { value: 'bad,name' } });
     fireEvent.blur(input);
-    expect(await screen.findByText('Use 1-64 letters, digits, "_" or "-".')).toBeTruthy();
+    expect(await screen.findByText('Use 1-64 characters without commas or control characters.')).toBeTruthy();
 
     fireEvent.change(input, { target: { value: 'PROXY' } });
     fireEvent.blur(input);
@@ -1171,18 +1271,18 @@ it('adds a custom proxy group and rejects invalid or reserved names before save'
 
     renderPanel('/proxy/egress/mihomo/groups');
     const nameInput = await screen.findByDisplayValue('FINAL') as HTMLInputElement;
-    // Rename FINAL -> CatchAll and verify matchTarget follows on save.
-    fireEvent.change(nameInput, { target: { value: 'CatchAll' } });
+    // Rename the group and verify matchTarget follows on save.
+    fireEvent.change(nameInput, { target: { value: '🇯🇵 东京 / Japan #1' } });
     fireEvent.blur(nameInput);
     // Switch type from select to url-test; both PROXY and DIRECT must be stripped.
     fireEvent.click(screen.getAllByRole('button', { name: 'Auto latency' })[1]);
     fireEvent.click(screen.getByRole('button', { name: 'Save Proxy Policy' }));
     await waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(1));
     const savedRename = saveConfig.mock.calls[0][0].proxy.mihomo;
-    expect(savedRename.matchTarget).toBe('CatchAll');
+    expect(savedRename.matchTarget).toBe('🇯🇵 东京 / Japan #1');
     expect(savedRename.groups[0].proxies).toEqual(['Tokyo']);
 
-    // Delete CatchAll and verify matchTarget falls back to PROXY.
+    // Delete the renamed group and verify matchTarget falls back to PROXY.
     saveConfig.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save Proxy Policy' }));

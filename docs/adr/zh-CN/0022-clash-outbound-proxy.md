@@ -9,8 +9,8 @@
 `backend/src/plugins/host.ts`、`backend/src/quota/engine.ts`（插件自有的配额读取）、
 `backend/src/utils/proxy-node.ts`、`backend/src/egress-proxy/mihomo-*.ts`、
 `backend/src/egress-proxy/asset-download.ts`、`backend/src/routes/mihomo.ts`、
-`frontend/src/pages/ProxyEgressPage.tsx`、`frontend/src/pages/ProxyClashPage.tsx`、
-`frontend/src/pages/ProxyPatternsPage.tsx`。
+`frontend/src/pages/proxy/EgressPage.tsx`、`frontend/src/pages/proxy/MihomoPanel.tsx`、
+`frontend/src/pages/proxy/ModelEgressRulesPage.tsx`。
 
 ## 背景
 
@@ -32,7 +32,7 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 > **修订——运行策略拆分。** 早期版本要求 `enabled` 为真且 `mode` 为 `mihomo` 才运行 sidecar。这把两个问题混为一谈——「出站流量去哪」与「这个进程该不该存在」——导致核心无法作为独立能力使用：手动 URL 方案下没法让它保持预热，任何一次配置保存都会杀掉手工启动的实例。现在由 `autoStart` 承载意图（`true` 运行、`false` 被手动停止、缺省 = 跟随 `mode`），控制台的「启动/停止」按钮会把它写回配置；缺省时行为与旧规则完全一致，现有配置无需迁移。
 
 > **修订 — `proxy.includes` 是白名单，没有规则就不走代理。**
-> 早期版本把空的 includes 列表当作「全部走代理」：只要打开总开关并配好 URL（或 mihomo 核心），所有上游调用都会被代理，直到操作者写出例外。对网关来说这是错误的默认值——它会悄悄改变没有任何人要求代理的流量里凭据的走向，而在操作者眼里「我没配任何规则」就是「不走代理」。现在 `resolveProxyUrl` 在列表为空时返回直连（`proxy.enabled` 本身不再产生任何代理流量），excludes 仍先执行且仍强制直连。控制台把该状态显式渲染出来（代理分流页的「未配置包含规则，全部直连」提示），字段标签与配置注释统一改为白名单措辞。按主机生效的 `ingressProxy.rules` 不受影响：`egressEndpointUrl()` 不经过列表门控（ADR-0018 §4），`{ egress: proxy }` 行仍然只代理它点名的主机。原先依赖「全量走代理」的安装只需在 includes 里加 `*`（或逐 provider 的规则行），否则保持直连。
+> 早期版本把空的 includes 列表当作「全部走代理」：只要打开总开关并配好 URL（或 mihomo 核心），所有上游调用都会被代理，直到操作者写出例外。对网关来说这是错误的默认值——它会悄悄改变没有任何人要求代理的流量里凭据的走向，而在操作者眼里「我没配任何规则」就是「不走代理」。现在 `resolveProxyUrl` 在列表为空时返回直连（`proxy.enabled` 本身不再产生任何代理流量），excludes 仍先执行且仍强制直连。控制台把该状态显式渲染出来（模型分流页的「未配置包含规则，全部直连」提示），字段标签与配置注释统一改为白名单措辞。按主机生效的 `ingressProxy.rules` 不受影响：`egressEndpointUrl()` 不经过列表门控（ADR-0018 §4），`{ egress: proxy }` 行仍然只代理它点名的主机。原先依赖「全量走代理」的安装只需在 includes 里加 `*`（或逐 provider 的规则行），否则保持直连。
 >
 > **没有匹配目标的调用永远直连，加 `*` 也不会改变。** 白名单以 `{ provider, model }` 为键，不带该目标（目录同步 models.dev / OpenRouter、provider logo 拉取、更新检查）的调用因此无论 includes 写什么都直连——这是「按模型点名」的必然结果，不是第二道门控。在这些主机只能通过代理到达的网络上，这是一次**可见**的失败（目录/logo 同步会报传输错误），而不是悄悄改掉带凭据的推理流量走向——这是本修订主动选择的取舍。连通性探测（probe）不属于此类：它带 `{ provider, model }`，因此和真实推理一样受白名单约束，配了 `*` 就会走代理。
 
@@ -73,7 +73,7 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 - 既有配置的代理行为不变。
 - `egress: proxy` 的前向代理行使用同一个端点，因此 mihomo 模式也覆盖中转流量，不需要第二条 URL。
 - 代理页按已配置的 `proxy.mode` 落在对应作用域：「代理设置」对应 `manual`，「代理内核」对应 `mihomo`——纯手动的安装因此不会一进来就停在「核心未运行」的卡片上。
-- **探测如实上报它走过的出口。** `ProbeResult.egress`（`direct` / `proxy`）加上 `egressProxy`（脱敏后的 origin）随 provider 测试应答（`POST /api/admin/providers/:id/test`）一起返回，控制台在判定旁边渲染这条路径。include/exclude 页声明的是**意图**；只有探测声明**结果**，因为操作者会搞错的两种方式都是静默的——`ingressProxy.rules` 是 host 作用域，从不治理网关自己发起的流量（ADR-0018），而只有 exclude 的配置根本不代理任何东西，因为 `includes` 才是白名单。完全没有 host 接缝的 wire 让 `egress` 保持未设置（UNKNOWN），绝不是 `direct`：core 没有打开那个 socket，不能替它宣称一个方向。该值由 `resolveProxyUrl()` 在拨号时一次性解析，因此戳记不会与它所描述的路由决定漂移。patterns 页把同一条边界写成文案（`proxyPatterns.scopeHint` / `excludesHint`），那才是真正会犯错的地方。
+- **探测如实上报它走过的出口。** `ProbeResult.egress`（`direct` / `proxy`）加上 `egressProxy`（脱敏后的 origin）随 provider 测试应答（`POST /api/admin/providers/:id/test`）一起返回，控制台在判定旁边渲染这条路径。include/exclude 页声明的是**意图**；只有探测声明**结果**，因为操作者会搞错的两种方式都是静默的——`ingressProxy.rules` 是 host 作用域，从不治理网关自己发起的流量（ADR-0018），而只有 exclude 的配置根本不代理任何东西，因为 `includes` 才是白名单。完全没有 host 接缝的 wire 让 `egress` 保持未设置（UNKNOWN），绝不是 `direct`：core 没有打开那个 socket，不能替它宣称一个方向。该值由 `resolveProxyUrl()` 在拨号时一次性解析，因此戳记不会与它所描述的路由决定漂移。模型分流页把同一条边界写成文案（`modelEgressRules.patternHint` / `defaultDirect`），那才是真正会犯错的地方。
 - **插件 wire 与内置传输走同一个出口。** 模型服务插件不得用全局 `fetch` 拨它的上游：`ModelServicePluginHost.fetch(url, init, { provider, model })` 包裹 core 的 `proxiedFetch`，因此 `proxy.enabled`、`proxy.includes`、`proxy.excludes`、`manual`/`mihomo` 端点选择与回环旁路，全都像作用于四条内置 wire 一样作用于插件流量。`egressProxyFor(target, match, egress)` 是不拨号的孪生方法，插件的 `probe()` 读它来戳记自己走过的 egress；对于 core 无法代为拨号的调用者（插件自己 spawn 的厂商 daemon），它给出的就是**事实**——这个 egress 走不走代理、为什么、代理端点在哪儿——插件据此自行把流量指向操作者的出站代理。两者跑的是**同一个**解析器（`resolveEgress`），所以戳记绝不会与拨号不一致，且答案永不为「未知」：每条直连路径都给出原因（`EgressDirectReason`），调用者能分清「代理没开」和「你的规则把我排除了」。被 spawn 的 daemon 就是让这条契约落地的消费方（`plugins/qoder-cli-models`）：它把 `verdict.url` 直接交给 `startDaemon({ proxy })`，`direct` 变成 `undefined`——一行映射，没有第二个 seam，也没有 daemon 专属的变体方法（一个解析器上开第二个入口，正是 AGENTS.md 禁止的漂移孪生）。因为子进程自己持有 socket，两件事必然落在插件一侧（只有插件知道自己的传输）：daemon 的缓存身份包含这条路径，所以分流一变就按新 egress起新 daemon，绝不复用还在拨旧 egress的那个（子进程启动后无法改拨）；另一个 egress 下打开的实时会话在分流移动的瞬间被释放——与本机登录切换既有的处理完全相同，理由也相同。持久化的会话 id 保留，因为转录不绑定出口。换登录保持同一条路径：那是凭据的事，从来不是出口的事。这个 seam 本身仍是参考性的（见下文），所以这里没有任何一道闸。
   它补上的缺口是一个能力空洞，不是策略：调用全局 `fetch` 的插件无论操作者怎么配置都直连，探测也没有诚实的方向可报——这正是 trace 把它留成 UNKNOWN 而不是宣称 `direct` 的原因。自持传输的 wire 仍获准为自己负责，但它现在有了一个正确的「不这样做」的方式。两类请求刻意保持 DIRECT：回环目标，以及证据无法归类的任何调用。登录 / 刷新 token **不**属于这两类：控制台始终握着它正在连接的 provider 条目（就是路由的 `:id`），所以 `webLogin.start/poll/submit` 把它作为 `PluginWebLoginOptions.provider` 携带，插件像对待任何其它调用一样把它交给 `host.fetch`。厂商登录主机恰恰是操作者要经代理路由的那种被地理封锁的主机，所以让登录直连会使「completions 能用、connect 不能用」成为那些厂商的默认结果。省略 `provider`（确实没有的调用方）仍解析为直连——这个切分绝不发明一个 provider。
   插件自有的配额读取也被覆盖，且无需插件指名代理：`egressOrigins(providerId)` 声明它按条目拨号的上游，配额引擎把它们变成给 `probe()` 用的、受代理守卫的 `fetchImpl`——因此插件 wire 的 provider 的配额行遵守同一个切分。
@@ -253,3 +253,22 @@ ADR-0018 的前向代理出口仍然只回答「走不走出站代理」，也�
 `owner` 标记在 `spawned` / `adopted` 之外新增 `supervised`：由**提权的代理核心监管者**持有的核心，让 TUN 捕获在本网关保持非提权的情况下工作。本进程既不能 wait 也不能 kill 它——`pidAlive` 会把提权核心报告为已死亡，因为该探测以终止权限打开进程——所以存活、停止与退出簿记都走监管者的状态文件，而这里写入的心跳就是让核心继续存活的东西。
 
 上文“随网关而亡”的规则改由其他方式保证：心跳停止后 30 s 拆掉核心，除非受控重启在这段时间内重新接管了会话（不再弹第二次授权）。停止是一次请求，必须由监管者离开 `running` 来确认；未被确认的就是 `kill-failed`，绝不是“已停止”。退出钩子从不停止受监管的核心；`restartMihomoSidecar` 对活着的受监管核心走控制器热重载而不是停止。`mihomo.pid` / `owner` 对所有归属都由网关写入——在 POSIX 上，root 属主的标记是非提权网关再也无法替换的。见 ADR-0065。
+
+## 修订（2026-12-28）— URL 模式多端点 + 按模式分流的模型路由
+
+**模式更名。** 有歧义的模式名 `manual`（手动）更名为 `url`：两种模式现定义为 **`url`** 与 **`mihomo`**，控制台标签即为「URL」与「Mihomo」。旧拼写 `'manual'` 作为读取侧别名，在所有读取路径（配置清洗器、出站代理页加载、mihomo 面板控制器加载、模型分流页策略读取）统一规范化为 `'url'`——不升级 `schemaVersion`，预修订文件以新拼写原样往返。
+
+URL 模式原先只有一个 `proxy.url`。为满足「多 URL 维护、每条带名称标签、可选主用、按模型关联到指定端点」的运维需求——即 URL 模式下对 mihomo「代理分组 + 规则指向分组」的对应——在不升级 `schemaVersion`、且**不污染 mihomo 配置域**的前提下，新增两个网关自有的配置表：
+
+- **`proxy.endpoints: { id, name, url, primary? }[]`**。每行是一个普通 HTTP/SOCKS 拨号器：`id` 为稳定标识（`[A-Za-z0-9_-]{1,64}`，端点内唯一），`name` 为被 `proxy.routes[].endpoint` 引用、控制台展示的名称标签，`url` 同 `proxy.url` 的 scheme 规则（含 `user:pass@` userinfo，鉴权经现有拨号层 `Proxy-Authorization` / SOCKS RFC 1929 发出），`primary` 标记裸 `includes` 命中时落到的端点（清洗器保证**恰好一个**：首个标记者，未标记则取首行）。列表非空时**取代** `proxy.url` 成为网关自身请求、入站原始 TCP/UDP 与出站转发的有效端点；列表缺失或蒸发时回落 `proxy.url`，预修订文件原样往返。`mode: 'mihomo'` 忽略此表。
+- **`proxy.routes: { pattern, endpoint }[]`**。每行把一个模型 glob（词法与 `proxy.includes` 一致：`provider/model` 组合、裸 provider、裸 model）关联到一个**含义随模式而定**的目标：`url` 模式下是 endpoint `name`；`mihomo` 模式下是代理分组名（符号 `PROXY` 或主分组实际名称 → 主分组；否则为自定义分组，大小写不敏感匹配）。路由命中**同时**视为 `includes` 命中（即授权走代理，`includes` 无需重复该 pattern）**并**把目标从默认精化到命名项；悬空名称回落默认（URL 模式：primary 端点；mihomo 模式：基础混合端口凭据）而非拒拨（路由是精化，非硬绑定）。`excludes` 仍优先于路由。
+
+**配置域独立性（本修订的硬约束）。** `url` 模式下，`endpoints` / `routes` 由网关出站层在 egress resolver 内用裸 HTTP/SOCKS 拨号落地（`globalProxyEndpoint()` / `namedProxyEndpoint()` / `resolveEgress()`，`backend/src/utils/proxy.ts`），**绝不**注入 mihomo 的 `config.yaml`——`subscriptions` / `manualNodes` / `groups` / `rules` / `ruleProviders` 一行不碰（`routeGroups` 仅在 `mode === 'mihomo'` 时传入渲染器）。URL 端点是拨号目标，不复用内核分组引擎。
+
+**mihomo 模式的分组定向：同一混合端口上的派生 `IN-USER` 层。** `mihomo` 模式下路由命名一个代理分组，网关把模型定向到该分组**无需额外监听器或端口**：生成的内核配置为每个被定向的分组增加一条 `authentication` 凭据和一条 `IN-USER,<username>,<group>` 规则，网关用该分组的凭据拨号*同一个*回环混合端口。渲染与解析两侧通过共享助手（`mihomo-auth.ts`）从 `(controllerSecret, groupName)` 确定性派生 `(username, password)`（用户名 `ocr-route-<sha256(group)>`，密码 `sha256(secret + ":mihomo-route-auth:" + group)` 截断为 32 个十六进制字符），因此渲染器与解析器永不漂移。派生规则位于 TUN 层之后、操作员规则与 `MATCH` **之前**，被路由的模型无论主机规则如何都强制落到其分组；`IN-USER` 只匹配各自的路由用户——普通混合端口流量（基础 `ocr` 用户）不受影响。该派生层写在网关生成的内核配置里，这*正是*操作员选择启用的 mihomo 域；操作员自己的 `proxy.mihomo.rules` / `subscriptions` / `groups` / `ruleProviders` 一行不碰（加性层）。实时规则表把这些行标记为 `system: true`（`isGatewayRouteRule`，以 `ocr-route-` 用户名前缀为稳定标记），控制台将其与可编辑规则分开分组。已在真实 Mihomo Meta v1.19.34 内核上验证：用路由用户凭据拨号报告 `{rule: "InUser", chains: […, <group>]}`，基础用户走 `Match`。混合端口不可用（非整数、越界、或等于控制器端口）时拒拨（`no-endpoint`），绝不静默直连。
+
+**鉴权。** 每个 endpoint 的凭据在各自 URL 的 userinfo 中独立维护——primary 与命中的命名 endpoint 可用不同凭据——并在 resolveEgress 的 `url`（含凭据，供拨号）与 `origin`（`URL.origin` 脱 userinfo，供展示/日志）两份中分别携带。环境归档（`env-archive.ts`）按 `proxy.url` 既有的「userinfo 含密码才脱敏」规则，对 `proxy.endpoints[].url` 与 v1 盘 `upstream.proxy.endpoints[].url` 逐行脱敏；TUN 的 `upstreamServesProxy()` 在比对 `proxy.url` 之外，也接受任一 endpoint URL 视为「本机已渲染的 OCR-UPSTREAM 出站」。无 schemaVersion 升级、无破坏性字段（additive），`includes` 仍是纯 `string[]`。
+
+**控制台落位沿用既有的页面归属划分。** 命名 `endpoints` 表属于*端点控制*，落在出站代理页（`EgressPage` URL 面板），紧邻旧的 `url` 字段。模型侧路由表落在模型分流页（`ModelEgressRulesPage`，`/proxy/model-egress-rules`）：既有的「走代理」区块**本身就是**这张路由表——不另设第三段。每行是一个模型通配符加一个**随当前模式填充**的目标选择器：URL 模式提供 `proxy.endpoints[].name`，默认「（主用）」；mihomo 模式提供内核代理分组（主分组在前、自定义分组随后），默认「（内核规则）」表示不做路由精化、交由内核自身规则决定。两种模式对悬空名称都标「（已失效）」。保存时该页把路由表拆回存储切片——两种模式同一拆法：指向默认的行存为 `includes` 模式，指向命名目标的行存为 `routes` 条目（命中路由本身即 include 匹配，无需重复写入）；读取时两个切片合并为一张表，`routes` 条目为同名模式标注目标。两页各自只 patch 自己拥有的切片（`{ proxy: { endpoints } }` 与 `{ proxy: { excludes, includes, routes } }`），服务端合并保留另一切片、URL、总开关与 mihomo 块不动。
+
+**端点名与分组名共用一个命名空间。** `proxy.routes[].endpoint` 在 URL 模式下引用端点名，在 mihomo 模式下引用分组名。两种名称均允许 1–64 个字符，包括中文、空格和标点，但不允许英文逗号或控制字符；英文逗号是 mihomo 规则分隔符。首尾空白会被去除，匹配不区分大小写，名称必须唯一。切换模式后另一侧存在同名目标时分流继续命中；目标不存在时回落默认。磁盘已有端点名仍保留。认证用户名使用分组名的 ASCII SHA-256 摘要，避免特殊字符进入 URL 凭据和规则用户名。

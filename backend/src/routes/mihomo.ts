@@ -57,7 +57,7 @@ import { renewMihomoDnsCapture, startMihomoDnsCapture, stopMihomoDnsCapture } fr
 import { lookupIpGeo } from '../egress-proxy/ip-geo.js';
 import { IpPurityError, queryIpPurity } from '../egress-proxy/ip-purity.js';
 import { mihomoMixedProxyEndpoint } from '../egress-proxy/mihomo-auth.js';
-import { MANUAL_NODE_FORM_KEYS, isGatewayTunRule, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
+import { MANUAL_NODE_FORM_KEYS, isGatewayTunRule, isGatewayRouteRule, manualNodeFields, manualNodeMapping, redactSubscriptionUrl } from '../egress-proxy/mihomo-config.js';
 import { fetchSubscriptionYaml, importRulesFromText, importRulesFromYaml, readCachedProviderYaml } from '../egress-proxy/mihomo-rules-import.js';
 import { parseSubscriptionProxyNodes } from '../egress-proxy/mihomo-subscription-nodes.js';
 import {
@@ -744,7 +744,7 @@ export function registerMihomoRoutes(app: FastifyInstance): void {
     const client = clientOrNull(currentProxy());
     if (!client) return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });
     try {
-      const rules = (await client.rules()).map((row) => ({ ...row, system: isGatewayTunRule(row) }));
+      const rules = (await client.rules()).map((row) => ({ ...row, system: isGatewayTunRule(row) || isGatewayRouteRule(row) }));
       return { status: 'ok', rules };
     } catch {
       return reply.status(409).send({ status: 'error', code: 'not-running', message: 'Proxy core is not running' });

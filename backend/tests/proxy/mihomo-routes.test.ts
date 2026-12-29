@@ -2513,10 +2513,11 @@ upstream:
       const res = await adminApp.inject({
         method: 'POST',
         url: '/api/admin/config',
+        // Legacy 'manual' spelling exercises the read-side alias: it saves as 'url'.
         payload: { proxy: { mode: 'manual', enabled: false } },
       });
       expect(res.statusCode).toBe(200);
-      expect(loadConfig().proxy?.mode).toBe('manual');
+      expect(loadConfig().proxy?.mode).toBe('url');
     } finally {
       saveConfig({ proxy: prevProxy });
     }

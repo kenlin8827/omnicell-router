@@ -57,6 +57,7 @@ import { migrationV20ToV21, SECTION_MOVES_V21 } from './migrations/v20-to-v21.js
 import { migrationV21ToV22, SECTION_MOVES_V22 } from './migrations/v21-to-v22.js';
 import { migrationV22ToV23, SECTION_MOVES_V23 } from './migrations/v22-to-v23.js';
 import { migrationV23ToV24, SECTION_MOVES_V24, type DiskConfigV24 } from './migrations/v23-to-v24.js';
+import { migrationV24ToV25, SECTION_MOVES_V25, type DiskConfigV25 } from './migrations/v24-to-v25.js';
 import {
   getPath,
   setPath,
@@ -67,16 +68,16 @@ import {
 } from './layout.js';
 import type { RouterConfig } from './types.js';
 
-export const SCHEMA_VERSION = 24;
+export const SCHEMA_VERSION = 25;
 
 /** The current disk type — re-exported from the LATEST version's file. */
-export type DiskConfig = DiskConfigV24;
+export type DiskConfig = DiskConfigV25;
 
 /**
  * The CURRENT layout pointer. Bump to `SECTION_MOVES_V<n>` when the newest
  * migration file ships — the single edit a new version makes here.
  */
-const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V24;
+const LATEST_LAYOUT: ReadonlyArray<SectionMove> = SECTION_MOVES_V25;
 
 /**
  * Per-version layout tables, indexed by the version they describe (v0 has
@@ -112,6 +113,7 @@ const LAYOUT_BY_VERSION: ReadonlyArray<ReadonlyArray<SectionMove> | undefined> =
   SECTION_MOVES_V22,
   SECTION_MOVES_V23,
   SECTION_MOVES_V24,
+  SECTION_MOVES_V25,
 ];
 
 export interface PreviousVersionProjection {
@@ -133,6 +135,21 @@ export function projectDiskToPreviousVersion(disk: Record<string, unknown>): Pre
   const version = SCHEMA_VERSION - 1;
   const moves = LAYOUT_BY_VERSION[version];
   if (!moves) return null;
+  // v24 cannot express modelRules or named endpoints. Labeling these v24
+  // would make an old build silently pick a different egress.
+  // Keep the real v24 snapshot instead of inventing an inverse migration.
+  const proxy = getPath(disk, 'upstream.proxy');
+  if (version === 24 && proxy && typeof proxy === 'object' && !Array.isArray(proxy)) {
+    const row = proxy as Record<string, unknown>;
+    const nonempty = (value: unknown) => Array.isArray(value) && value.length > 0;
+    if (nonempty(row.modelRules) || nonempty(row.endpoints) || nonempty(row.routes)) return null;
+    // A current table explicitly overrides old list fields, even if it is
+    // empty. A v24 reader would instead apply those fields.
+    if ('modelRules' in row && (nonempty(row.includes) || nonempty(row.excludes))) return null;
+    const mihomo = row.mihomo;
+    if (row.mode === 'url' && mihomo && typeof mihomo === 'object' && !Array.isArray(mihomo)
+      && (mihomo as Record<string, unknown>).enabled === true) return null;
+  }
   const flat = toRuntimeConfigWith(LATEST_LAYOUT, disk);
   const projected = toDiskConfigWith(moves, flat);
   const expressible = new Set(moves.map(([diskPath]) => diskPath));
@@ -211,6 +228,7 @@ const MIGRATIONS: ReadonlyArray<Migration> = [
   migrationV21ToV22,
   migrationV22ToV23,
   migrationV23ToV24,
+  migrationV24ToV25,
 ];
 
 /** Runtime flat config → current-version disk shape. */

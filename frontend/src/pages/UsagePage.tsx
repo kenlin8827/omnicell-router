@@ -915,7 +915,7 @@ export const UsagePage: React.FC = () => {
             autoHint={t('usage.autoHint')}
             refreshLabel={t('usage.refresh')}
             onRefresh={() => { void refreshAll(); }}
-            loading={refreshing}
+            loading={loading || refreshing}
           />
         </div>
       </section>

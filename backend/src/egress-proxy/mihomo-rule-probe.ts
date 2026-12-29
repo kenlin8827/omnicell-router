@@ -14,7 +14,7 @@
 import net from 'node:net';
 import { mihomoAuthParts } from './mihomo-auth.js';
 import type { MihomoClient, MihomoConnectionInfo, MihomoProxyNode, MihomoRuleRow } from './mihomo-client.js';
-import { isGatewayTunRule } from './mihomo-config.js';
+import { isGatewayTunRule, isGatewayRouteRule } from './mihomo-config.js';
 import { acquireMihomoInfoLogLease } from './mihomo-dns-capture.js';
 
 export interface ParsedRuleProbeTarget {
@@ -423,7 +423,7 @@ export async function probeMihomoRule(opts: ProbeMihomoRuleOptions): Promise<Mih
       inspectLogPayload(entry.payload);
     });
     const metadataPromise = Promise.all([
-      client.rules().then((rows) => rows.map((row) => ({ ...row, system: isGatewayTunRule(row) }))).catch(() => []),
+      client.rules().then((rows) => rows.map((row) => ({ ...row, system: isGatewayTunRule(row) || isGatewayRouteRule(row) }))).catch(() => []),
       client.routingMode().catch(() => null),
       client.proxies().then((snap) => snap.proxies).catch(() => undefined),
     ]);

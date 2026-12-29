@@ -12,11 +12,15 @@ import { MemoryRouter } from 'react-router-dom';
 
 const getSessions = vi.fn();
 const getSessionSummaries = vi.fn();
+const sessionDeletionPlan = vi.fn();
+const deleteSession = vi.fn();
 
 vi.mock('../lib/api', () => ({
   api: {
     getSessions: (...args: unknown[]) => getSessions(...args),
     getSessionSummaries: (...args: unknown[]) => getSessionSummaries(...args),
+    sessionDeletionPlan: (...args: unknown[]) => sessionDeletionPlan(...args),
+    deleteSession: (...args: unknown[]) => deleteSession(...args),
     getCaptureStatus: vi.fn(async () => ({ enabled: false })),
     getApiKeys: vi.fn(async () => ({ keys: [] })),
   },
@@ -95,6 +99,45 @@ describe('SessionsPage chronology rail on a narrow viewport', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it('offers clients returned for the full session set even when the current page is empty', async () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    setViewport(false);
+    getSessions.mockResolvedValue({ sessions: [], total: 1, clientFamilies: [
+      { id: 'pi', label: 'pi' },
+      { id: 'claude-code', label: 'Claude Code' },
+    ] });
+    const page = renderPage();
+    const selector = await waitFor(() => page.getByText('All clients'));
+    fireEvent.click(selector);
+    await waitFor(() => expect(page.getByText('Claude Code')).toBeTruthy());
+    expect(page.getByText('pi')).toBeTruthy();
+  });
+
+  it('selects timeline rows with Ctrl and Shift and confirms their deletion', async () => {
+    setViewport(false);
+    getSessionSummaries.mockResolvedValue({ summaries: [summary('a', 'First'), summary('b', 'Second'), summary('c', 'Third')], total: 3 });
+    sessionDeletionPlan.mockImplementation(async (id: string) => ({ ids: [id], revision: id, conflict: false }));
+    deleteSession.mockResolvedValue({ status: 'ok' });
+    const page = renderPage();
+    fireEvent.click(await page.findByRole('button', { name: 'Expand timeline' }));
+    const first = await page.findByRole('button', { name: /First/ });
+    expect(page.getByText('Ctrl or ⌘-click to select; Shift-click selects a range.')).toBeTruthy();
+    expect(page.queryByRole('button', { name: 'Delete selected' })).toBeNull();
+    fireEvent.click(first);
+    fireEvent.click(page.getByRole('button', { name: /Third/ }), { shiftKey: true });
+    expect(page.getByText('3 selected')).toBeTruthy();
+    expect(page.getByRole('button', { name: /Second/ }).getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(page.getByRole('button', { name: /Second/ }), { ctrlKey: true });
+    expect(page.getByText('2 selected')).toBeTruthy();
+    fireEvent.click(page.getByRole('button', { name: /Second/ }), { metaKey: true });
+    fireEvent.click(page.getByRole('button', { name: 'Delete selected' }));
+    await page.findByText(/Delete 3 selected sessions and 0 additional/);
+    const buttons = page.getAllByRole('button', { name: 'Delete selected' });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(page.queryByText('3 selected')).toBeNull());
   });
 
   it('keeps the toolbar toggle and opens the rail as a drawer', async () => {

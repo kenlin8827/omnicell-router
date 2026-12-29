@@ -33,7 +33,12 @@ export function ingressUdpProxyEndpointFrom(cfg: ProxyConfig | undefined): { url
     const { username, password } = mihomoAuthParts(secret);
     return { url: `socks5://${encodeURIComponent(username)}:${encodeURIComponent(password)}@127.0.0.1:${port}`, origin };
   }
-  const raw = (cfg.url || '').trim();
+  // Ride the PRIMARY manual endpoint (the same one a plain include resolves
+  // to) — the ingress UDP path is host-scoped and has no route match.
+  const endpoints = cfg.endpoints;
+  const raw = endpoints?.length
+    ? (endpoints.find((e) => e.primary) ?? endpoints[0]).url
+    : (cfg.url || '').trim();
   if (!raw) return undefined;
   try {
     const parsed = new URL(raw);

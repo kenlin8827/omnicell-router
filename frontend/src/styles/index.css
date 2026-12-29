@@ -316,9 +316,34 @@ td, th {
   }
 }
 
+/* Keep the session footer close to the workspace edge without changing other pages. */
+.app-main:has(.sessions-page) {
+  padding-bottom: 10px;
+}
+.sessions-page.card {
+  padding-bottom: 0;
+}
+
 /* Date groups and rows form a compact navigation list. */
 .sessions-rail-group {
   position: relative;
+}
+.sessions-footer {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-height: 56px;
+  border-top: 1px solid var(--divider);
+}
+.sessions-rail-footer {
+  padding: 8px 10px;
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  line-height: var(--leading-16);
+}
+.sessions-pagination-footer {
+  padding: 8px 14px;
 }
 .sessions-rail-close {
   flex: none;
@@ -871,6 +896,47 @@ td, th {
   margin-left: auto;
 }
 
+.egress-endpoints {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.egress-endpoints-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.egress-endpoint-row {
+  display: grid;
+  grid-template-columns: auto minmax(100px, 150px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.egress-endpoint-row .input {
+  width: 100%;
+  min-width: 0;
+}
+.egress-endpoint-row > button {
+  grid-column: 4;
+  grid-row: 1;
+}
+.egress-url-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+}
+@media (max-width: 560px) {
+  .egress-endpoint-url {
+    grid-column: 2 / -2;
+    grid-row: 2;
+  }
+}
+
 .mihomo-settings-card {
   display: flex;
   flex-direction: column;
@@ -893,6 +959,144 @@ td, th {
   color: var(--text-dim);
   font-size: var(--text-xs);
   line-height: var(--leading-normal);
+}
+.mihomo-group-card {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+}
+.mihomo-group-card:has(.mihomo-group-content:focus-within),
+.mihomo-main-group:has(.mihomo-group-content:focus-within) {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--card-border));
+}
+.mihomo-groups-pane {
+  gap: 0;
+}
+.mihomo-groups-pane > .pane-section-scroll {
+  padding-top: 14px;
+}
+.mihomo-group-nav {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: -12px;
+  padding: 0 22px 10px;
+  border-bottom: 1px solid var(--divider);
+  background: transparent;
+}
+.mihomo-group-links {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
+}
+.mihomo-group-links > .btn {
+  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mihomo-group-links > .btn[aria-current="location"] {
+  color: var(--btn-primary-text);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+}
+.mihomo-group-add {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding-left: 8px;
+}
+.mihomo-group-summary {
+  scroll-margin-top: 12px;
+}
+.mihomo-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+.mihomo-group-summary svg {
+  flex-shrink: 0;
+}
+.mihomo-group-number,
+.mihomo-group-summary-meta {
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+}
+.mihomo-group-summary-name {
+  overflow-wrap: anywhere;
+}
+.mihomo-group-summary-warning {
+  color: var(--accent-rose);
+  font-size: var(--text-xs);
+}
+.mihomo-group-content:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mihomo-group-card-fields {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(0, 2fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.mihomo-group-name {
+  min-width: 0;
+}
+.mihomo-group-name .input {
+  width: 100%;
+}
+.mihomo-group-delete {
+  align-self: end;
+}
+.mihomo-group-field {
+  min-width: 0;
+}
+.mihomo-group-error {
+  margin-top: 4px;
+  color: var(--accent-rose);
+  font-size: var(--text-xs);
+}
+.mihomo-group-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+}
+.mihomo-group-filters > div {
+  min-width: 0;
+}
+@container (max-width: 560px) {
+  .mihomo-group-card-fields {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .mihomo-group-field {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .mihomo-group-delete {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+@media (max-width: 900px) {
+  .mihomo-group-nav { margin-top: -6px; padding-right: 16px; padding-left: 16px; }
 }
 .mihomo-port-grid {
   display: grid;
@@ -2478,7 +2682,7 @@ details.tool-call > summary::-webkit-details-marker {
    beneath them. Accent text is the house link colour (see ClientsPage), so this
    needs no chrome to read as clickable.
    The glyph is an ARROW, not a chevron: two chevrons side by side
-   ("代理内核面板 › 代理分流 ›") parse as one breadcrumb trail, i.e. as a path the
+   ("代理内核面板 › 模型分流 ›") parse as one breadcrumb trail, i.e. as a path the
    reader is already on, while an arrow terminates and says "goes there". */
 .link-quiet {
   display: inline-flex;

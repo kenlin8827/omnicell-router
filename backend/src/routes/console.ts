@@ -50,7 +50,7 @@ import { registerLocalModelRoutes } from './local-models.js';
 import { registerIntegrationRoutes } from './integrations.js';
 import { mihomoWorkDir, reconcileMihomoSidecar } from '../egress-proxy/mihomo-sidecar.js';
 import { geoAssetsPresent, mihomoConfigNeedsGeo, mihomoDnsSplitValidationError } from '../egress-proxy/mihomo-geo.js';
-import { sanitizeGroupType, validateMihomoGroupsBeforeSave } from '../egress-proxy/mihomo-groups.js';
+import { MIHOMO_GROUP_NAME_RE, sanitizeGroupType, validateMihomoGroupsBeforeSave } from '../egress-proxy/mihomo-groups.js';
 import { missingRuleSets } from '../egress-proxy/mihomo-rulesets.js';
 import { getOcrHomeDir } from '../cli/paths.js';
 import { getHeadroomSidecarStatus, startHeadroomSidecar, stopHeadroomSidecar } from '../compression/headroom-sidecar.js';
@@ -3121,6 +3121,29 @@ export function registerConsoleRoutes(
     return null;
   };
 
+  // Route targets share the same name rule across URL and mihomo modes.
+  // Previously saved names stay readable even when they cannot name a group.
+  const endpointNameValidationError = (
+    currentEndpoints: Array<{ name: string }> | undefined,
+    mergedEndpoints: Array<{ name: string }> | undefined,
+  ) => {
+    if (!mergedEndpoints?.length) return null;
+    const legacy = new Set((currentEndpoints ?? []).map((e) => e.name.toLowerCase()));
+    const bad = mergedEndpoints.find(
+      (e) => !MIHOMO_GROUP_NAME_RE.test(e.name) && !legacy.has(e.name.toLowerCase()),
+    );
+    if (!bad) return null;
+    return {
+      status: 400 as const,
+      payload: {
+        success: false,
+        status: 'error',
+        code: 'endpoint-name-invalid',
+        message: `Endpoint name "${bad.name}" must be 1-64 characters without commas or control characters, like mihomo group names`,
+      },
+    };
+  };
+
   const handleSaveConfig = async (req: any, reply: any) => {
     const body = req.body as Partial<RouterConfig>;
     if (!body || typeof body !== 'object') {
@@ -3183,6 +3206,10 @@ export function registerConsoleRoutes(
             : null);
       if (validationError) {
         return reply.status(validationError.status).send(validationError.payload);
+      }
+      const nameError = endpointNameValidationError(currentProxy?.endpoints, mergedProxy.endpoints);
+      if (nameError) {
+        return reply.status(nameError.status).send(nameError.payload);
       }
     }
     const result = saveConfig(body);
@@ -3283,6 +3310,10 @@ export function registerConsoleRoutes(
           if (validationError) {
             return reply.status(validationError.status).send(validationError.payload);
           }
+        }
+        const nameError = endpointNameValidationError(loadConfig().proxy?.endpoints, sanitizedProxy.endpoints);
+        if (nameError) {
+          return reply.status(nameError.status).send(nameError.payload);
         }
       }
     }

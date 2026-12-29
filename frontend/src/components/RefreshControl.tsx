@@ -45,6 +45,7 @@ export const RefreshControl: React.FC<{
       className="btn btn-sm refresh-control-action"
       onClick={onRefresh}
       disabled={loading}
+      aria-busy={loading || false}
     >
       <RefreshCw
         size={ICON_SIZE['xs']}

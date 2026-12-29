@@ -11,7 +11,7 @@ import { delayColor } from '../../../lib/delay';
 import { useI18n } from '../../../i18n/I18nContext';
 import { ICON_SIZE } from '../../../lib/icon-size';
 
-export type ProxyMode = 'manual' | 'mihomo';
+export type ProxyMode = 'url' | 'mihomo';
 export type Tab = 'dashboard' | 'general' | 'groups' | 'subscriptions' | 'nodes' | 'rules' | 'dns' | 'logs';
 
 export const MIHOMO_EGRESS_PATH = '/proxy/egress';
@@ -38,7 +38,7 @@ export type EgressRoute =
  *  spelling resolves to the same tab flagged `legacy` so EgressPage rewrites
  *  the address. The retired `test` section (endpoint probe now a dialog on the
  *  nodes page) lands on nodes flagged `openTest` so old links still open it.
- *  Everything else is normalized by EgressPage (`root` in manual mode, dashboard
+ *  Everything else is normalized by EgressPage (`root` in URL mode, dashboard
  *  in proxy core mode). */
 export const parseEgressRoute = (splat: string | undefined): EgressRoute => {
   const segments = (splat ?? '').split('/').filter(Boolean);
@@ -307,6 +307,9 @@ export const CORE_ERROR_KEYS: Record<string, string> = {
   'ruleset-download-too-large': 'proxy.errRuleSetDownload',
   'ruleset-invalid-content': 'proxy.errRuleSetInvalidContent',
   'dns-country-required': 'proxy.dnsDirectCountryRequired',
+  // Endpoint names must share the mihomo group-name charset so a route target
+  // survives a mode switch (ADR-0022 amendment 2026-12-28).
+  'endpoint-name-invalid': 'proxy.endpointNameInvalid',
   'group-empty': 'proxy.errGroupEmpty',
   'group-cycle': 'proxy.errGroupCycle',
   'group-mixed-subscription': 'proxy.errGroupMixedSub',
@@ -338,6 +341,20 @@ export const CORE_ERROR_KEYS: Record<string, string> = {
   'node-not-found': 'proxy.nodeNotFound',
   'no-node': 'proxy.nodeNone',
 };
+
+/** Localized copy for a thrown error or failed result that speaks a mapped
+ *  backend code (`code` from save-config 400s, `reasonCode` from OcApiError),
+ *  or undefined when no key covers it — callers then show the raw message.
+ *  Both egress modes and the core panel share this so the console never leaks
+ *  the backend's English diagnostics. */
+export function coreErrorText(
+  err: { code?: unknown; reasonCode?: unknown } | null | undefined,
+  t: (key: string) => string,
+): string | undefined {
+  const code = typeof err?.code === 'string' ? err.code : typeof err?.reasonCode === 'string' ? err.reasonCode : undefined;
+  const key = code ? CORE_ERROR_KEYS[code] : undefined;
+  return key ? t(key) : undefined;
+}
 
 /** Stable filter key for a node origin: subscriptions are keyed by their id,
  *  manual/built-in rows by their kind. */

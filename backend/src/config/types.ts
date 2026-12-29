@@ -493,16 +493,16 @@ export interface OpenCodeConfig {
 /**
  * How the outbound proxy endpoint is chosen (ADR-0022).
  *
- *   `manual`  — `proxy.url` (the historical behavior; the default)
+ *   `url`     — `proxy.url` / the primary named endpoint (the default)
  *   `mihomo`  — the gateway-managed mihomo mixed-port on loopback
  *               (`http://127.0.0.1:<proxy.mihomo.mixedPort>`)
  *
  * `includes` / `excludes` and the loopback bypass apply in both modes.
- * An absent or unrecognized mode is `manual`, so a pre-ADR-0022 file is
- * unchanged. Additive fields — schemaVersion stays 1 (ADR-0016: no shape
- * change, defaults filled in loadConfig).
+ * An absent or unrecognized mode is `url`, so a pre-ADR-0022 file is unchanged.
+ * The legacy spelling `manual` is read as `url` (ADR-0016: additive, no
+ * schemaVersion bump — defaults filled in loadConfig).
  */
-export type ProxyMode = 'manual' | 'mihomo';
+export type ProxyMode = 'url' | 'mihomo';
 
 /** mihomo's own outbound mode — unrelated to `ProxyMode` (manual vs. core). */
 export type MihomoRoutingMode = 'rule' | 'global' | 'direct';
@@ -520,7 +520,7 @@ export type MihomoLoadBalanceStrategy = 'consistent-hashing' | 'round-robin';
 
 /** One operator-authored proxy group (ADR-0022 amendment 2026-12-25 / 2026-12-26). */
 export interface MihomoProxyGroupConfig {
-  /** Unique group name, `[A-Za-z0-9_-]{1,64}`; rules target it by this name. */
+  /** Unique group name, 1-64 characters without commas or control characters; rules target it by this name. */
   name: string;
   type: MihomoGroupType;
   /** Load-balancing strategy (used only when `type === 'load-balance'`). */
@@ -850,12 +850,83 @@ export interface MihomoDnsConfig {
 }
 
 /**
+ * One named outbound endpoint in `manual` mode (ADR-0022 amendment 2026-12-28).
+ * `id` is the stable key the operator references; `name` is the human label that
+ * `proxy.routes[].endpoint` points at (and that the console renders). `url` is
+ * the dialable proxy URL — same scheme rules as the legacy `proxy.url`.
+ *
+ * These are URL-mode endpoints only: a plain HTTP/SOCKS dialer, never a
+ * mihomo proxy group. They are the URL-mode counterpart of the core's named
+ * groups — a route pointing at an endpoint name in URL mode mirrors a route
+ * pointing at a group name in mihomo mode. `mode: 'mihomo'` ignores this list
+ * (the core's own groups govern there).
+ *
+ * At most one row carries `primary: true`; it is the endpoint a plain
+ * `proxy.includes` hit resolves to, and the one an include without a matching
+ * route falls back to. The sanitizer enforces exactly one primary. When this
+ * list is absent or empty, the legacy `proxy.url` is the single (primary)
+ * endpoint, so a pre-amendment file is unchanged.
+ */
+export interface ProxyEndpoint {
+  /** Stable id, `[A-Za-z0-9_-]{1,64}`; unique among endpoints. */
+  id: string;
+  /**
+   * Human label referenced by `proxy.routes[].endpoint` and shown in the
+   * console. New/changed names use the same 1-64-character rule as mihomo
+   * group names (excluding commas and control characters); a route
+   * lookup is case-insensitive. Legacy names already on disk are kept as-is.
+   */
+  name: string;
+  /** Dialable proxy URL (same scheme rules as `proxy.url`); empty = direct. */
+  url: string;
+  /** True = the endpoint a plain include resolves to. At most one row. */
+  primary?: boolean;
+}
+
+/**
+ * One model-split route (ADR-0022 amendment 2026-12-28). A route is an include
+ * that names WHICH target the match rides: it both authorizes the proxy for its
+ * pattern (so it is an allowlist entry, like `proxy.includes`) and refines the
+ * target beyond the default. The meaning of `endpoint` follows `proxy.mode`:
+ *   - `url`    → a named manual endpoint (`proxy.endpoints[].name`).
+ *   - `mihomo` → a proxy GROUP name; the gateway dials the mixed port with that
+ *     group's derived credential so an `IN-USER` rule steers it to the group.
+ *
+ * A dangling name falls back to the primary endpoint / default mixed port (then
+ * `no-endpoint` if neither resolves) rather than breaking the dial — the route is
+ * a refinement, not a hard binding. A route for a pattern also present in
+ * `proxy.excludes` is inert, because excludes always win.
+ */
+export interface ProxyRoute {
+  /** Glob over `provider/modelId`, bare provider, bare model — same vocabulary
+   *  as `proxy.includes` (provider-level `anthropic`-slash-star, model-level
+   *  star-slash-`claude-*`, or bare `claude-*`). NOTE: examples are spelled out
+   *  to avoid a literal star-slash closing this comment. */
+  pattern: string;
+  /** Target name: a `proxy.endpoints[].name` in URL mode, a proxy group name in
+   *  mihomo mode. Matching is case-insensitive both ways, and endpoint names are
+   *  written into the group charset, so one token can name both targets and the
+   *  route survives a mode switch. Free text — existence is a runtime fact,
+   *  resolved at dial time. */
+  endpoint: string;
+}
+
+/** A model-scoped egress rule. Direct rules always precede proxy rules. */
+export interface ModelEgressRule {
+  pattern: string;
+  egress: 'direct' | 'proxy';
+  /** Omitted for the mode's default endpoint; otherwise a named target. */
+  endpoint?: string;
+}
+
+/**
  * Outbound proxy for upstream calls (model providers, judge, catalog sync).
  * Resolution order: loopback targets are NEVER proxied → excludes (force direct)
  * → includes (allowlist: an EMPTY list means nothing is proxied) → the effective
  * endpoint → direct.
  *
- * The effective endpoint is `proxy.url` in `manual` mode and
+ * The effective endpoint is `proxy.url` in `url` mode (or the primary row of
+ * `proxy.endpoints`, when that list is set) and
  * `http://127.0.0.1:<mihomo.mixedPort>` in `mihomo` mode (ADR-0022).
  *
  * Patterns are wildcard globs matched against the composite `provider/modelId`
@@ -876,10 +947,17 @@ export interface MihomoDnsConfig {
  */
 export interface ProxyConfig {
   enabled?: boolean; // master switch; default false — activates the allowlist, never routes by itself
-  mode?: ProxyMode; // default 'manual' — pre-existing files keep proxy.url
-  url?: string; // manual-mode proxy URL: http(s):// or socks5(h)://[user:pass@]host:port — HTTP(S) credentials become Proxy-Authorization; SOCKS5 uses RFC 1929 auth with remote DNS; empty = direct
-  includes?: string[]; // allowlist: ONLY matching models/providers go through proxy; empty = all direct
-  excludes?: string[]; // matching models/providers force direct (evaluated before includes)
+  mode?: ProxyMode; // default 'url' — pre-existing files keep proxy.url; legacy 'manual' reads as 'url'
+  url?: string; // URL-mode proxy URL: http(s):// or socks5(h)://[user:pass@]host:port — HTTP(S) credentials become Proxy-Authorization; SOCKS5 uses RFC 1929 auth with remote DNS; empty = direct. Ignored while mode is mihomo, and superseded by a non-empty proxy.endpoints (whose primary row is the effective endpoint)
+  /** Named URL-mode endpoints (ADR-0022 amendment 2026-12-28). Absent/empty
+   *  ⇒ the legacy `url` is the single primary endpoint. Ignored in `mihomo` mode. */
+  endpoints?: ProxyEndpoint[];
+  /** One model routing table; direct rules take precedence over all proxy rows. */
+  modelRules?: ModelEgressRule[];
+  /** Input compatibility for pre-v25 callers; on-disk migration removes these. */
+  includes?: string[];
+  excludes?: string[];
+  routes?: ProxyRoute[];
   mihomo?: MihomoConfig;
 }
 
