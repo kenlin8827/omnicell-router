@@ -438,16 +438,17 @@ export type TierCrossPolicy = 'same_tier_only' | 'allow_escalate';
 
 export type RetriableCauseConfig =
   | 'connection_reset'       // ECONNRESET, socket hang up, EPIPE
-  | 'network_timeout'        // ETIMEDOUT, 504 Gateway Timeout
-  | 'gateway_error'          // 502 Bad Gateway, 503 Service Unavailable, Cloudflare 52x
+  | 'network_timeout'        // ETIMEDOUT, 408 Request Timeout, 504 Gateway Timeout
+  | 'gateway_error'          // 502 Bad Gateway, 503 Service Unavailable, Cloudflare 520–524, 529 Overloaded
   | 'rate_limit_burst'       // transient 429 (Retry-After <= maxRateLimitWaitMs)
   | 'dns_error'              // transient EAI_AGAIN resolution jitter
-  | 'server_internal_error'; // 500 internal error (not retried by default unless explicitly enabled)
+  | 'server_internal_error'; // 500 Internal Server Error (transient server fault; retried in place by default)
 
 export const DEFAULT_RETRIABLE_CAUSES: RetriableCauseConfig[] = [
   'connection_reset',
   'network_timeout',
   'gateway_error',
+  'server_internal_error',
   'rate_limit_burst',
   'dns_error',
 ];
@@ -464,7 +465,7 @@ export interface InPlaceRetryConfig {
   maxAttempts?: number; // extra in-place attempts on ONE candidate = same model id + same credential (default: 2 — e.g. a transient 503 is retried twice with backoff; exact count for every candidate; retries never rotate the credential)
   backoffMs?: number; // base backoff, doubled per attempt (default: 200ms)
   jitterMs?: number; // default: 100ms
-  retryOnCauses?: RetriableCauseConfig[]; // allowlist of failure causes that may trigger an in-place retry (default: all high-frequency jitter causes)
+  retryOnCauses?: RetriableCauseConfig[]; // allowlist of failure causes that may trigger an in-place retry (default: high-frequency jitter causes, including 500)
   maxRateLimitWaitMs?: number; // longest stated wait we may sleep out in place, ms (default 30000ms; beyond that we fail over, or hand the wait back as Retry-After)
   budgetMs?: number; // wall-clock ceiling for the in-place ladder on ONE candidate, ms (default 2000ms): a failure that already cost more than this (a timeout) fails over instead of re-dialing in place
 }

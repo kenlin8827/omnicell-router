@@ -34,6 +34,8 @@ const THROTTLE_STATUS = 429;
 const SERVER_ERROR_STATUSES = [500, 502, 503, 504, 529] as const;
 /** Statuses whose stated wait means "this request/transport was slow". */
 const TRANSIENT_STATUSES = [408, 425] as const;
+/** Permanent 5xx: fail over to another candidate instead of re-dialing this one. */
+const PERMANENT_SERVER_STATUSES = [501, 505, 506, 507, 508, 510, 511] as const;
 /** Above the 2000 ms in-place budget → hard trip on 429, the wait becomes a floor. */
 const LONG_WAIT_S = 45;
 /** Within the budget → transient burst, the same request is re-sent in place. */
@@ -171,13 +173,16 @@ describe('Transient network classes keep their number', () => {
       assert.equal(d.category, 'SERVICE_UNAVAILABLE', `status ${status}: an unstated wait stays a fault`);
       assert.equal(d.retryAfterSeconds, undefined, `status ${status}`);
       assert.equal(d.hardTrip, false, `status ${status}`);
-      // An internal error is not whitelisted for in-place retry; the rest of the
-      // gateway/network jitter class is (ADR-0004 §1).
-      assert.equal(
-        d.isInPlaceRetriable,
-        status !== 500,
-        `status ${status}: in-place retry follows the network cause`
-      );
+      assert.equal(d.isInPlaceRetriable, true, `status ${status}: transient 5xx retries in place`);
+    }
+  });
+
+  it('never retries permanent 5xx in place, while still allowing failover', () => {
+    for (const status of PERMANENT_SERVER_STATUSES) {
+      const d = classifyWithWait(status);
+      assert.equal(d.category, 'SERVICE_UNAVAILABLE', `status ${status}: an outage verdict`);
+      assert.equal(d.isRetriable, true, `status ${status}: failover stays allowed`);
+      assert.equal(d.isInPlaceRetriable, false, `status ${status}: no in-place retry`);
     }
   });
 });

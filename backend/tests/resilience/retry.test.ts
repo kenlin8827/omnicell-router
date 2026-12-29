@@ -741,11 +741,20 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(diag402.networkCause, 'HARD_FAILURE');
     assert.equal(diag402.isInPlaceRetriable, false);
 
-    // 7. Server internal error (500) -> NOT in-place retriable by default
+    // 7. Server internal error (500) -> in-place retriable by default (bounded by the budget)
     const err500 = new UpstreamError({ message: 'Internal Server Error', status: 500, modelId: 'gpt-4o' });
     const diag500 = ErrorClassifier.classify(err500, 'gpt-4o', 'openai');
     assert.equal(diag500.networkCause, 'SERVER_INTERNAL_ERROR');
-    assert.equal(diag500.isInPlaceRetriable, false);
+    assert.equal(diag500.isInPlaceRetriable, true);
+
+    // 8. Permanent 5xx -> failover only, never re-dial the same candidate
+    for (const status of [501, 505, 507]) {
+      const errPermanent = new UpstreamError({ message: `HTTP ${status}`, status, modelId: 'gpt-4o' });
+      const diagPermanent = ErrorClassifier.classify(errPermanent, 'gpt-4o', 'openai');
+      assert.equal(diagPermanent.category, 'SERVICE_UNAVAILABLE', `status ${status}`);
+      assert.equal(diagPermanent.isRetriable, true, `status ${status}: failover stays allowed`);
+      assert.equal(diagPermanent.isInPlaceRetriable, false, `status ${status}: no in-place retry`);
+    }
   });
 
   it('should respect custom retryOnCauses filter in configuration', async () => {

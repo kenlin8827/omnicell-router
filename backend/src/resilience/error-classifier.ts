@@ -77,13 +77,23 @@ export class ClientAbortedError extends Error {
 }
 
 /**
+ * Permanent 5xx: the server understood the request but refuses or cannot
+ * implement it on this candidate. Re-dialing the same candidate would repeat
+ * the same deterministic failure, so these are failover-only, never in-place
+ * retries.
+ */
+const PERMANENT_SERVER_STATUSES: ReadonlySet<number> = new Set([501, 505, 506, 507, 508, 510, 511]);
+
+/**
  * No 5xx is ever reclassified as a throttle here, and there is deliberately no
  * table of "retry directives" to do it with. HTTP 503 means the endpoint is
  * unavailable (RFC 9110 §15.6.4), and borrowing the 429 class for it is
  * structural, not cosmetic: RATE_LIMITED is pair/credential-scoped and
  * hard-trips on a stated wait, while SERVICE_UNAVAILABLE is model-scoped, stays
- * a counted 5xx under the operator's `counting.serverErrors.enabled` toggle and
- * keeps its in-place retry (`gateway_error`). A wait that a 5xx does state is
+ * a counted 5xx under the operator's `counting.serverErrors.enabled` toggle;
+ * transient 5xx keep their in-place retry (`gateway_error` /
+ * `server_internal_error` / `network_timeout`), while permanent 5xx are
+ * failover-only. A wait that a 5xx does state is
  * honored as a cooldown FLOOR inside SERVICE_UNAVAILABLE
  * (`circuit-breaker-manager.ts`), never as a class change.
  */
@@ -110,7 +120,7 @@ export class ErrorClassifier {
    * Industrial-grade LLM upstream error classification & diagnosis engine.
    * Categorizes errors into actionable resilience decisions:
    * - Hard Trip (e.g. 402 Quota Exhausted / 401 Auth)
-   * - Fine-grained Network Jitter (Timeout, Connection Reset, Gateway 502/503, DNS)
+   * - Fine-grained Network Jitter (Timeout, Connection Reset, 5xx, DNS)
    * - In-place retriable check to preserve upstream KV cache
    * - Transient backoff (429 Rate limit burst)
    * - Non-penalizing pass-through (request-fault 4xx: 400/415/422/... — the
@@ -546,7 +556,11 @@ export class ErrorClassifier {
         causeKey = 'gateway_error';
       }
 
-      const inPlaceAllowed = isCauseInPlaceRetriable(causeKey);
+      // Permanent 5xx (501/505/.../511) are deterministic on this candidate:
+      // they may fail over, but never burn the in-place ladder on a re-dial.
+      const inPlaceAllowed =
+        isCauseInPlaceRetriable(causeKey) &&
+        !(statusCode !== undefined && PERMANENT_SERVER_STATUSES.has(statusCode));
 
       // Host-level connection failure: the provider's baseUrl itself is
       // unreachable (DNS / TCP refused / TLS handshake), so EVERY model behind
