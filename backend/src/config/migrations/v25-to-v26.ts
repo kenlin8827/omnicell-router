@@ -4,7 +4,7 @@
  * v26 RETIRES `resilience.retry.failover.maxAttempts`: the failover walk is no
  * longer bounded by an attempt count — it walks the healthy candidate chain
  * until one succeeds or `resilience.retry.failover.windowMs` (ms, default
- * 30000) expires. `retry.inplace.maxAttempts` now means the exact extra-retry
+ * 180000) expires. `retry.inplace.maxAttempts` now means the exact extra-retry
  * count for EVERY candidate (default 2 — a transient 503 is retried twice with
  * exponential backoff) instead of a cheap-retry cap with a last-hope floor.
  *
@@ -37,7 +37,7 @@ export const migrationV25ToV26: Migration = {
   from: 25,
   to: 26,
   warn: [
-    'schemaVersion 26 retires retry.failover.maxAttempts: failover now walks the healthy candidate chain within retry.failover.windowMs (ms, default 30000) instead of stopping at an attempt count, and retry.inplace.maxAttempts (default 2) is the exact in-place retry count for every candidate, including a transient 503. No other value changes on upgrade',
+    'schemaVersion 26 retires retry.failover.maxAttempts: failover now walks the healthy candidate chain within retry.failover.windowMs (ms, default 180000) instead of stopping at an attempt count, and retry.inplace.maxAttempts (default 2) is the exact in-place retry count for every candidate, including a transient 503. No other value changes on upgrade',
   ],
   // Pure shape transform: strip the retired key, copy the path so the input
   // object is never mutated; leave the rest of the tree untouched.

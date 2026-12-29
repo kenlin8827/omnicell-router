@@ -91,7 +91,7 @@ export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_RETRY_TOTAL_BUDGET_MS = DEFAULT_PROVIDER_TIMEOUT_MS;
 
 /**
- * Failover polling window for one request (`retry.failover.windowMs`, 30 s):
+ * Failover polling window for one request (`retry.failover.windowMs`, 180 s):
  * the pool keeps walking healthy candidates until one succeeds or this window
  * expires — there is no attempt-count cap any more. Measured from the pool's
  * first dial, shared across the lite-lead cascade and the direct path, and
@@ -100,7 +100,7 @@ export const DEFAULT_RETRY_TOTAL_BUDGET_MS = DEFAULT_PROVIDER_TIMEOUT_MS;
  * refuses to START another candidate; an in-flight dial stays bounded by the
  * provider timeout.
  */
-export const DEFAULT_FAILOVER_WINDOW_MS = 30_000;
+export const DEFAULT_FAILOVER_WINDOW_MS = 180_000;
 export const FAILOVER_WINDOW_MIN_MS = 1_000;
 export const FAILOVER_WINDOW_MAX_MS = 900_000;
 

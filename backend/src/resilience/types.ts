@@ -461,7 +461,7 @@ export const RETRIABLE_CAUSES: readonly RetriableCauseConfig[] = [
 
 export interface InPlaceRetryConfig {
   enabled?: boolean;
-  maxAttempts?: number; // extra in-place attempts on ONE candidate (default: 2 — e.g. a transient 503 is retried twice with backoff; exact count for every candidate)
+  maxAttempts?: number; // extra in-place attempts on ONE candidate = same model id + same credential (default: 2 — e.g. a transient 503 is retried twice with backoff; exact count for every candidate; retries never rotate the credential)
   backoffMs?: number; // base backoff, doubled per attempt (default: 200ms)
   jitterMs?: number; // default: 100ms
   retryOnCauses?: RetriableCauseConfig[]; // allowlist of failure causes that may trigger an in-place retry (default: all high-frequency jitter causes)
@@ -471,7 +471,7 @@ export interface InPlaceRetryConfig {
 
 export interface FailoverRetryConfig {
   enabled?: boolean;
-  /** Polling window for one request's failover chain, ms (default: 30000).
+  /** Polling window for one request's failover chain, ms (default: 180000).
    *  Failover walks the healthy candidate chain until one succeeds or this
    *  window expires — there is no attempt-count cap. Like `totalBudgetMs`,
    *  the window only refuses to START another candidate. */

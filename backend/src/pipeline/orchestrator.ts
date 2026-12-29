@@ -3680,7 +3680,7 @@ export class PipelineOrchestrator {
    *    the last-resort attempt). `attemptCap` is finite only where a cap is
    *    policy: 1 when failover is disabled, the full chain length for
    *    combo/opt-in chains. Auto routing passes POSITIVE_INFINITY — the shared
-   *    failover window (`retry.failover.windowMs`, default 30 s) bounds the
+   *    failover window (`retry.failover.windowMs`, default 180 s) bounds the
    *    walk, skipping unavailable (breaker-open) candidates.
    *
    * Breaker gate: canExecuteScoped() here is the ONLY probe-consuming check in

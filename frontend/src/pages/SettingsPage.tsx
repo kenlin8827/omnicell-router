@@ -1272,7 +1272,6 @@ export const SettingsPage: React.FC = () => {
               value={config.retry?.failover?.windowMs ?? DEFAULT_FAILOVER_WINDOW_MS}
               onChange={(e) => patchRetry({ failover: { windowMs: parseInt(e.target.value, 10) || undefined } })}
               className="input"
-              style={{ width: 140 }}
             />
           </div>
           <div>
@@ -1291,7 +1290,6 @@ export const SettingsPage: React.FC = () => {
                 patchRetry({ inplace: { maxAttempts: Number.isNaN(n) ? undefined : n } });
               }}
               className="input"
-              style={{ width: 140 }}
             />
           </div>
           <div>
@@ -1307,7 +1305,6 @@ export const SettingsPage: React.FC = () => {
               value={config.retry?.inplace?.backoffMs ?? DEFAULT_INPLACE_RETRY_BACKOFF_MS}
               onChange={(e) => patchRetry({ inplace: { backoffMs: parseInt(e.target.value, 10) || undefined } })}
               className="input"
-              style={{ width: 140 }}
             />
           </div>
         </div>

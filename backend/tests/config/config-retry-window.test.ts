@@ -43,7 +43,7 @@ describe('resilience.retry — window, retry count and backoff bounds (schema v2
     expect(c.retry?.failover?.windowMs).toBe(DEFAULT_FAILOVER_WINDOW_MS);
     expect(c.retry?.inplace?.maxAttempts).toBe(2);
     expect(c.retry?.inplace?.backoffMs).toBe(200);
-    expect(c.retry?.failover?.windowMs).toBe(30000);
+    expect(c.retry?.failover?.windowMs).toBe(180000);
     expect('maxAttempts' in (c.retry?.failover ?? {})).toBe(false);
   });
 

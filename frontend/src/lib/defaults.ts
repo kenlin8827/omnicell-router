@@ -288,7 +288,7 @@ export const SYSTEMONE_CHAIN_TIMEOUT_MAX_MS = 900_000;
 /** `retry.failover.windowMs` backend default (failover polling window per
  *  request) — mirrors `DEFAULT_FAILOVER_WINDOW_MS`
  *  (backend/src/config/defaults.ts). Update both in the same commit. */
-export const DEFAULT_FAILOVER_WINDOW_MS = 30_000;
+export const DEFAULT_FAILOVER_WINDOW_MS = 180_000;
 export const FAILOVER_WINDOW_MIN_MS = 1_000;
 export const FAILOVER_WINDOW_MAX_MS = 900_000;
 

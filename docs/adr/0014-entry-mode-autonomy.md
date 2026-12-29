@@ -54,7 +54,7 @@ corrected matrix as a contract.
 - **Model `defaultEffort`** — serving a model at its own declared default level (ADR-0012
   `effortSource: 'default'`) is the model's spec, not an inference about the request.
 - **In-tier failover** — breaker-driven candidate walks never leave the tier pool; walk bounds
-  per mode (auto: the shared failover window `retry.failover.windowMs`, default 30 s; combo: chain
+  per mode (auto: the shared failover window `retry.failover.windowMs`, default 180 s; combo: chain
   length; explicit: chain of ONE — a named model is never substituted, `router_options.failover` is
   the only per-request opt-in).
 

@@ -1117,7 +1117,7 @@ const TIER_CROSS_POLICIES: readonly TierCrossPolicy[] = ['same_tier_only', 'allo
  * lives here, never in a migration step (ADR-0016):
  * - `inplace.maxAttempts` / `backoffMs` clamped into their shipped bounds
  *   (default 2 retries × exponential backoff);
- * - `failover.windowMs` clamped into its window bounds (default 30 s);
+ * - `failover.windowMs` clamped into its window bounds (default 180 s);
  * - the retired `failover.maxAttempts` key is dropped (the explicit field list
  *   means it can never ride a spread back onto disk — schema v26 removed it).
  */
