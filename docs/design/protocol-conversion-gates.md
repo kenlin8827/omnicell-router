@@ -2,13 +2,14 @@
 
 Five measurable criteria. A conversion that regresses any of them is a bug even
 when the request still succeeds — the breach is silent (no client error, no test
-failure) and expensive. Prompt integrity and cache integrity in
-[`AGENTS.md`](../../AGENTS.md) are the two invariants these gates measure.
+failure) and expensive. The two invariants these gates measure — prompt integrity
+and cache integrity — are detailed below in `## Prompt integrity` and
+`## Cache integrity`.
 
 ## 1. Cache is not lost and the cache-hit rate does not drop
 
 Every cache carrier, control and usage field survives the canonical hop (see
-Cache integrity in [`AGENTS.md`](../../AGENTS.md)), and the prefix stays
+`## Cache integrity` below), and the prefix stays
 byte-identical and position-stable, so the upstream's cache-hit rate never falls
 because of the conversion. A control the target wire cannot use is dropped only
 where dropping is free (ADR-0053): a breakpoint on an automatic-prefix-cache
@@ -128,10 +129,96 @@ or `lastServedDeployment`, and is never persisted to `RespStore`; instead, the
 orchestrator classifies `streamErrorHttpStatus(error.code)` and records the
 failure on the breaker and failure-events ledger.
 
+## Prompt integrity
+
+The model must see exactly the prompt the client sent:
+
+- Every `system` / `developer` message is preserved. Multiple blocks are JOINED
+  (`\n\n`), never overwritten; content-part arrays are flattened to their text,
+  never `JSON.stringify`-ed into the prompt (see the system-text join in
+  `ir/adapters/anthropic-messages.ts` and `ir/adapters/google-gemini.ts`, and `contentText` in
+  `protocols/chat-compat.ts`).
+- Tool definitions survive with `strict`, `parameters`, `description`; `tool_choice`,
+  `parallel_tool_calls`, `response_format` / `text.format`, history (`tool_calls`,
+  tool results, `refusal`, reasoning) all convert. Losing tool definitions collapses
+  every agent loop.
+- Params with no faithful target representation are rejected with
+  `400 unsupported_parameter`, never silently dropped (see
+  `IrUnsupportedError` and each surface's `executionError`).
+- Regression surface: `backend/tests/surfaces/responses.test.ts`, `providers/provider-tools.test.ts`,
+  `surfaces/surface-responses.test.ts`, `providers/anthropic-wire.test.ts`, `ir/chat-compat.test.ts`.
+
+## Cache integrity
+
+Cache hits are money, and a lost marker/usage field is invisible:
+
+- Usage accounting maps cached tokens from EVERY carrier to
+  `usage.prompt_tokens_details.cached_tokens`: chat (`prompt_tokens_details`),
+  Anthropic (`cache_read_input_tokens`), Responses (`input_tokens_details`),
+  Gemini (`cachedContentTokenCount`). Add the mapping when adding a carrier.
+- Client cache controls survive the canonical hop: Anthropic `cache_control`
+  (system message, content parts, tool definitions), Responses `prompt_cache_key`,
+  `prompt_cache_retention`, `prompt_cache_options`, `prompt_cache_breakpoint`.
+  They live on the canonical types (`CacheControl`, `ChatMessage.cache_control`,
+  `ChatMessageContentPart.cache_control` / `prompt_cache_breakpoint`,
+  `Tool.function.cache_control`) and are translated, never dropped, by a carrier
+  that declares the axis — an Anthropic `cache_control` renders as a Responses
+  `prompt_cache_breakpoint` at the SAME position (the content part for a part
+  marker, the `function_call` / `function_call_output` / `message` item for an
+  item marker — never the previous item's last text part, which caches a shorter
+  prefix than the client asked for), a `ttl` or an unknown marker kind is refused
+  (`cache_ttl` / `cache_part_breakpoint`), and the design record is ADR-0052. A
+  carrier that cannot express the axis refuses by default: see `capabilities.ts`
+  `cache`. A wire may instead declare in `cacheDroppable` that dropping a kind is
+  provably free (ADR-0053, amended 2026-12-25; `ir/cache-markers.ts` is the only
+  place the tier is resolved): the control is then DROPPED — removed from the wire,
+  counted on `trace.request.droppedCacheMarkers`, never refused, byte-identical
+  output — and never translated. Two cases qualify, per kind: a breakpoint on a
+  carrier that caches the whole stable prefix on its own, and a request-level cache
+  `key` on a carrier with no key-addressed cache (`anthropic-messages`,
+  `google-gemini`). `key` stays `native` on `openai-chat` / `openai-responses`,
+  which address cache entries by key, and is never dropped there. A `ttl`/`retention`
+  lifetime and unmodelled `options` are never dropped — a lifetime is not a boundary
+  hint and its drop is not free — and a kind in neither `cache` nor `cacheDroppable`
+  still refuses. The wire declares droppable kinds in `cacheDroppable`, never by
+  making `cache` non-empty.
+- Carrier-specific cache fields MUST be stripped before reaching a generic
+  OpenAI-compatible upstream (`irToChatRequest(..., { carrierExtensions: false })`,
+  which sets `stripCarrierExtensions` on `assertCanonicalRequestSupported`) —
+  strict servers 400 on unknown fields. The built-in chat provider and the
+  plugin chat bridge both pass that flag.
+- Prefix stability is part of the gate: system blocks are emitted in a
+  deterministic order with a stable joined separator, and a merged system
+  message keeps a client-declared breakpoint.
+- **Position** is part of the prefix: an instruction the client sent after the
+  first user turn stays at its own index on every wire with a mid-conversation slot
+  (`openai-chat`, `anthropic-messages`, `openai-responses`), and is folded with
+  a documented opt-out (`compatibility.foldMidConversationSystem`) only where the wire
+  has ONE prompt slot (`google-gemini` `systemInstruction`). Hoisting a
+  turn-scoped rule to the head is silent, irreversible for the rest of the session, and
+  was the ADR-0051 defect; `ir/system-placement.ts:planSystemPlacement` is the ONLY
+  place the boundary is computed, and a `clear_at` instruction that has already expired
+  is withheld on every wire, folded ones included.
+- The prefix is MEASURED, never edited. `router/request-traits.ts:prefixBytesOf` reports the
+  instruction and tool-definition bytes a request carried onto
+  `trace.request.systemPromptBytes` / `toolsSchemaBytes`, and the console turns the session
+  aggregate into an advisory past 25 % (bytes ÷ 3.6, always labelled `≈` — the gateway has
+  no tokenizer). Pruning unused tool definitions, re-compacting a schema or trimming a
+  compaction hand-over note would buy a fraction of a bill already 92 % cached and would
+  break both clauses above; those levers belong to the CLIENT (unused MCP servers, skills
+  and monitors; context window; compaction rhythm), and they are documented in
+  `docs/design/prefix-overhead.md`. The aggregate is a SUM plus a COUNT of the traces that
+  reported one, so `0 / 0` means unmeasured, never zero overhead.
+- Streaming and buffered paths are ONE accounting plane: the SSE encoder exposes
+  the same usage fields as the JSON encoder (Anthropic
+  `cache_read_input_tokens` on `message_start`, chat's trailing `usage` frame,
+  Responses `input_tokens_details` on the terminal event), and relayed upstream
+  chunks forward `usage` intact. A field present on only one path is a bug —
+  Claude Code always streams.
+
 ## Prompt-integrity details
 
-Two request-shape clauses refine the prompt-integrity bullets in
-[`AGENTS.md`](../../AGENTS.md):
+Request- and output-shape clauses refining `## Prompt integrity` above:
 
 - Generation controls (`max_tokens` / `max_completion_tokens`, `stop`,
   `temperature`, `top_p`, effort / thinking budget per
