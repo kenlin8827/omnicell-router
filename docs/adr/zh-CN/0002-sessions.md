@@ -56,7 +56,7 @@ switch     = evict ∧ 健康着陆点存在 ∧ landing.id ≠ pin
 ```
 
 - **configForce**——`pin ∉ getCandidateModelsForTier(pin.tier, healthyOnly=false)`：id 已离开注册表（僵尸钉扎——同接缝顺带修复）、**无 home tier**（从所有梯队成员表移除 / glob 不再认领，或自动策略不再把该模型准入其服务池，`pin.tier` 为 `undefined`，该钉扎不加入任何池），或被全局 `tiers.exclude` denylist 否决。**非**触发项：模型移入其他梯队（`reclassifyTiers` 原地改写 `m.tier`——钉扎仍命中"自己梯队"的池）；仍留在服务池内的纯排序变化（含自动模式按价格重排）；对手工配置模型（无 `autoTier` 戳记，其梯队是持久的，见 ADR-0003）的成员表编辑。
-- **healthForce**——`modelHealthView(pin) === 'unavailable'`（ADR-0004）：模型断路器 OPEN，或全部凭证 pair 硬 OPEN / SUSPECT / 操作员 DISABLED。`recovering`（试飞在途——金丝雀槽位空闲**或被占**）永不驱逐：peek 视图会把忙碌的试飞读成宕机，而在距恢复只差一次探针的模型上移走钉扎，烧毁的 KV 缓存永久不回（没有任何回切逻辑）。Shadow 模式下自动跳闸永不驱逐：被 shadow 的断路器照常服务（`verdict()` 契约），视图同样按在服务折叠；MANUAL 与行政下架逐字生效。
+- **healthForce**——`modelHealthView(pin) === 'unavailable'`（ADR-0004）：模型 × 凭据元组断路器全部硬 OPEN / SUSPECT / 操作员 DISABLED 且无试飞在途（模型元组断路器的派生折叠——不存在独立的模型级状态机）。`recovering`（试飞在途——金丝雀槽位空闲**或被占**）永不驱逐：peek 视图会把忙碌的试飞读成宕机，而在距恢复只差一次探针的模型上移走钉扎，烧毁的 KV 缓存永久不回（没有任何回切逻辑）。Shadow 模式下自动跳闸永不驱逐：被 shadow 的断路器照常服务（`verdict()` 契约），视图同样按在服务折叠；MANUAL 与行政下架逐字生效。
 - **着陆点**——`getModelForTier(actualTier, true)` ∧ peek 可用；请求梯队全空时跨层着陆合法且有日志（`reason=empty-pool`）；repin 永不触碰 `maxTier`。**无健康着陆点 → 被驱逐的钉扎继续服务**（安全失败：被清空的梯队不得搁浅绑定会话；每轮懒惰重判，有处可去即自动完成迟到的切换）。
 - **范围**——仅 ratchet 模式。显式点名请求永不改道，仅为对齐回写钉扎（点名模型在天花板梯队实际服务；会话出生/升档时棘轮 resolver 收到的是**被点名模型本身**，绝非池代表——pool-less 部署下点名流量必须保持可调用；裸 `auto` 仍走池解析代表）。Combo 完全绕开钉扎（`sessionMode='bypass'`）：成员表逐调用现场重解析，combo 编辑下一个请求即触达所有对话——没有"绑定"需要撤离。
 - **控制台面**——钉扎是路由内部状态，绝不出现在控制台会话行中：`GET /api/admin/sessions` 只报 `currentModel`（实际服务过该会话最后一轮的模型 id，照注册原样——由图录/梯队成员匹配而来的模型带 `provider/model` 前缀，手写注册的模型是裸 id）与服务商 `currentProvider`——活跃行与轨迹重建行共用同一套推导，`GET /api/admin/sessions/:id` 走同一份投影。故障转移的落点因此绝不会冒充会话锚点；重启后的重建行按设计不携带路由状态，渲染同样的执行视图而非编造一个钉扎值；且行是封闭白名单（`SessionRow`，`backend/src/session/session-row.ts`），未来新增的会话内部字段默认不外泄，不会顺着一处展开（spread）漏出来。行里的 `firstUserMessage`（会话 id 下方的标题行）在出生时采集一次、由同一份提取结果写往两处——活跃实体与会话轨迹（`request.firstUserSummary`，后续每一轮逐字重写，因此轨迹环淘汰出生记录也不会让标题消失）——因此轨迹重建行（重启后，或从不铸造实体的 combo/stateless 会话）用的是同一个值；读取时绝不查请求捕捉归档，捕捉关闭时标题依然存在。凭证亲和与 `boundKeyHashPrefix`（显示安全的 ADR-0006 身份）同行返回；路由还会从**实时**注册表凭证链解析 `boundCredentialLabel`——即该前缀上的运维标签，按服务的 `currentProvider` 限定——因此重命名无需改动任何会话即可反映出来。缺失时（凭证未命名，或已离开该链）只剩前缀，控制台以前缀作为回退展示。`idSource`（`'gateway' | 'client'`）说明 id 由**哪一侧**铸造：取自**出生**层的解析类型——活跃行用实体的 `origin.lookupType`，否则用现存最早一条轨迹——因此后续靠内容锚点重解析、或重启重建，都不会翻转该标记；没有任何轨迹记录解析类型时为 `null`。它存在的原因是 id 的形状不能当证据：第 1–3 层与第 9 层会逐字采纳客户端给出的值，那一列里的 36 字符 UUID 是客户端的选择，而网关自己铸造的（第 8 层）是 `sess_` + 16 hex。纯展示——不重铸、不改写、不加命名空间。`byModel` 同行返回，是从轨迹派生的按模型分解（`requests` / `costUsd` / `unpricedRequests`），**仅当**会话由多个模型服务过时才出现（单模型会话的总数已说明一切，且轮询列表须保持精简），使混合会话的花费可以归因，同时不改变路由视图；与这里其余字段一样，纯展示。
@@ -67,8 +67,8 @@ switch     = evict ∧ 健康着陆点存在 ∧ landing.id ≠ pin
 
 每个会话可绑定一个凭证（`boundKeyHashPrefix` = 显示安全的 `sha256(keyHash)` 前缀，身份定义见 ADR-0006）。契约（选择点的纯函数 `selectCredential`；持久化归编排器，且仅在成功服务之后）：
 
-- 绑定的凭证健康且在该候选链中 → **永不**因再平衡而移动（本地速率封顶不得移动绑定——只有 provider 自己的 429 / pair 跳闸 / 下架才动它）；
-- 绑定 pair OPEN / SUSPECT / DISABLED → 按链序取下一个健康凭证，**FORCED rebind** 在其成功服务后持久化；
+- 绑定的凭证健康且在该候选链中 → **永不**因再平衡而移动（本地速率封顶不得移动绑定——只有 provider 自己的 429 / 模型×凭据跳闸 / 下架才动它）；
+- 绑定模型×凭据 OPEN / SUSPECT / DISABLED → 按链序取下一个健康凭证，**FORCED rebind** 在其成功服务后持久化；
 - 绑定陈旧/过期/不在该链 → 视为未绑定 → 确定性新会话散布 `sha256(sessionId) % healthyPool`（被封顶凭证优先避开——整形只作用于**新落位**）；自 ADR-0006 权重修订起该散布为**加权**散布：同一哈希在 `[0, Σweights)` 里抽槽，再按权重前缀和走——权重 w 占 w 个连续槽（全部权重为 1 时与原落位逐一相等；权重绝不移动已保留绑定、绝不改变强制故障转移的落点——那里仍按链序——也不触碰棘轮）；
 - 全部前缀不可用 → 不带前缀（legacy 强试）；全部 DISABLED → 移到下一候选（下架是决定，不是猜测）；
 - 窗口懒惰过期（`credentialAffinity.cacheTtlMs`，对照 `lastActiveAt` 读取）独立于会话 TTL；恢复后不回切，模型凭证皆然。

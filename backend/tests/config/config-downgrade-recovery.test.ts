@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'yaml';
 import { configSnapshotPath, getConfigPath, loadConfig, saveRawConfig, upgradeConfigFile } from '../../src/config/index.js';
-import { projectDiskToPreviousVersion, SCHEMA_VERSION } from '../../src/config/schema.js';
+import { migrateConfig, projectDiskToPreviousVersion, SCHEMA_VERSION } from '../../src/config/schema.js';
 
 /**
  * Downgrade recovery (ADR-0016 §2): a config.yaml written by a NEWER build
@@ -41,6 +41,14 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+function breakerScopeOf(disk: unknown, rule: string): unknown {
+  const resilience = asRecord(disk)?.resilience;
+  const breaker = asRecord(asRecord(resilience)?.circuitBreaker);
+  const rules = asRecord(breaker?.rules);
+  const trip = asRecord(rules?.trip);
+  return asRecord(trip?.[rule])?.scope;
 }
 
 beforeEach(() => {
@@ -135,6 +143,43 @@ describe('config downgrade recovery (ADR-0016)', () => {
     // projecting backward drops nothing.
     expect(projected?.dropped).toEqual([]);
     expect(asRecord(projected?.disk.routing)?.effortFallback).toBe('up');
+  });
+
+  it('projects model_credential trip scopes back to pair for the previous-version layout', () => {
+    const projected = projectDiskToPreviousVersion({
+      schemaVersion: SCHEMA_VERSION,
+      resilience: {
+        circuitBreaker: {
+          rules: {
+            trip: {
+              quota: { enabled: true, scope: 'model_credential' },
+              rateLimit: { scope: 'credential' },
+            },
+          },
+        },
+      },
+    });
+
+    expect(projected?.disk.schemaVersion).toBe(SCHEMA_VERSION - 1);
+    expect(breakerScopeOf(projected?.disk, 'quota')).toBe('pair');
+    expect(breakerScopeOf(projected?.disk, 'rateLimit')).toBe('credential');
+  });
+
+  it('writes model_credential trip scopes as pair in the shadow and round-trips back through the migration', () => {
+    writeConfig(
+      `schemaVersion: ${SCHEMA_VERSION}\nresilience:\n  circuitBreaker:\n    rules:\n      trip:\n        quota:\n          enabled: true\n          scope: model_credential\n`
+    );
+
+    const saved = saveRawConfig(fs.readFileSync(cfgPath, 'utf8'));
+    expect(saved.success).toBe(true);
+    const shadow = parse(fs.readFileSync(configSnapshotPath(SCHEMA_VERSION - 1), 'utf8'));
+    expect(shadow.schemaVersion).toBe(SCHEMA_VERSION - 1);
+    expect(breakerScopeOf(shadow, 'quota')).toBe('pair');
+    expect(breakerScopeOf(parse(fs.readFileSync(cfgPath, 'utf8')), 'quota')).toBe('model_credential');
+
+    const migrated = migrateConfig(shadow);
+    expect(migrated.disk.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(breakerScopeOf(migrated.disk, 'quota')).toBe('model_credential');
   });
 
   it('refreshes the previous-version shadow on save, so a downgrade keeps recent edits', () => {

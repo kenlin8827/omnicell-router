@@ -195,7 +195,7 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 ### 4.4 实例受控驱逐 (Pin Eviction, ADR-0002)
 会话与具体物理模型实例绑定以发挥上游 KV Cache 效益。当且仅当发生下列情况时，绑定实例才会被安全驱逐并重新选定：
 1. 模型从配置中被删除，或被动态黑名单排除。
-2. 模型整体读取为不可用（`unavailable`，即模型级熔断器断开，或其所有凭证对全部挂掉）。
+2. 模型整体读取为不可用（`unavailable`，即模型级熔断器断开，或其所有模型×凭据熔断器全部不可用）。
 3. 防跌落落脚点保障：新目标必须同属当前会话层级；仅在该层级全灭时方允许跨梯队迁移。
 
 ---
@@ -212,15 +212,16 @@ $$\mathcal{H}_{\text{session}} = \text{SHA256}(\text{CanonicalJSON}(\text{messag
 7. `bad_request` (HTTP 400)：客户端载荷或参数不合法，不触发熔断计数。
 
 ### 5.2 熔断作用域与健康状态词汇
-熔断器在三个独立维度进行故障隔离：
+熔断器在四个独立维度进行故障隔离：
 - **`model` 作用域**：影响该模型在所有凭据下的全局调用。
 - **`credential` 作用域**：以密钥指纹 `keyHashPrefix = sha256(key)[0..7]` 为锚点，隔离特定失效密钥。
-- **`pair` 作用域**：仅熔断特定的 `(model, credential)` 组合对。
+- **`model_credential` 作用域**：仅熔断特定的 `(model, credential)` 组合。
+- **`provider` 作用域**：熔断该供应商名下每个模型的所有 `(model, credential)` 组合。
 
 在健康汇总视图中，严格采用能力状态词汇：
 - **`available`**：实例健康，可供路由分发。
 - **`recovering`**：处于 `HALF_OPEN` 半开试探状态。
-- **`unavailable`**：不可用（模型级断开或全部候选密钥对挂起）。
+- **`unavailable`**：不可用（模型级断开或每个候选模型×凭据熔断器均不可用）。
 
 ### 5.3 两阶段执行与 KV Cache 保护屏障 (ADR-0005)
 `executeCandidatePool` 是全局调用的唯一直通漏斗：

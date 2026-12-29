@@ -1132,8 +1132,8 @@ describe('System One: tier alias resolution', () => {
     // The pool filter reads the per-credential aggregate, so trip every
     // member's tuple for the provider's credential.
     registry.refreshCredentialChain('native-tiers', [{ keyHashPrefix: 'k1', key: 'sk-test' }]);
-    breaker.tripPair('native/plus-b', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
-    breaker.tripPair('native/plus-c', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
+    breaker.tripModelCredential('native/plus-b', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
+    breaker.tripModelCredential('native/plus-c', 'k1', { reason: 'test', cooldownMs: 60000 }, 'native-tiers');
     const res = await app.inject({ method: 'POST', url: '/v1/systemone', payload: { ...REQ, model: 'plus' } });
     expect(res.statusCode).toBe(503);
     expect(res.json().error.code).toBe('no_healthy_model');

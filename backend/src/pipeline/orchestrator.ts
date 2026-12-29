@@ -3529,9 +3529,9 @@ export class PipelineOrchestrator {
 
     const breakerState = cbManager.getSnapshot(actualModel.id)?.state ?? 'CLOSED';
     // additive keys only — older readers keep reading
-    // breakerState alone: when the turn ran in pair mode, expose the serving
-    // credential's pair snapshot and the model's availability aggregate.
-    const scopedBreakerSnap = servedCredentialPrefix ? cbManager.getPairBreaker(actualModel.id, servedCredentialPrefix)?.getSnapshot() : undefined;
+    // breakerState alone: when the turn ran in model-credential mode, expose the serving
+    // credential's breaker snapshot and the model's availability aggregate.
+    const scopedBreakerSnap = servedCredentialPrefix ? cbManager.getModelCredentialBreaker(actualModel.id, servedCredentialPrefix)?.getSnapshot() : undefined;
     const modelAvailability = servedCredentialPrefix ? this.registry.modelAvailable(actualModel) : undefined;
 
     return {
@@ -4220,11 +4220,12 @@ export class PipelineOrchestrator {
               !getRateLimiter().peek(credentialModelSubject(candidate.provider, prefix, candidate.id)).allowed,
             onSpreadCapped: (prefix) => {
               // Both the credential subject (operator window rules + a
-              // credential-wide 429) and the pair subject (a model-scoped 429)
-              // shape the spread; the denying one is what the event names.
+              // credential-wide 429) and the credential × model subject (a
+              // model-scoped 429) shape the spread; the denying one is what the
+              // event names.
               const credential = credentialSubject(candidate.provider, prefix);
-              const pair = credentialModelSubject(candidate.provider, prefix, candidate.id);
-              const subject = !getRateLimiter().peek(credential).allowed ? credential : pair;
+              const modelCredential = credentialModelSubject(candidate.provider, prefix, candidate.id);
+              const subject = !getRateLimiter().peek(credential).allowed ? credential : modelCredential;
               const verdict = getRateLimiter().peek(subject);
               if (verdict.allowed) return;
               recordRateLimitEvent({
@@ -4429,17 +4430,17 @@ export class PipelineOrchestrator {
       // every gate above has admitted the call.
       const limitSubject = limitPrefix ? credentialSubject(candidate.provider, limitPrefix) : undefined;
       // A plain 429 names one model's window, so its shaping cooldown lives on
-      // the PAIR subject (`credential:<provider>:<prefix>#<model>`) and the same
+      // the model-credential subject (`credential:<provider>:<prefix>#<model>`) and the same
       // credential's other models stay admissible. Both subjects are peeked
       // here; whichever denies is the one an event names.
-      const pairLimitSubject = limitPrefix
+      const modelCredentialLimitSubject = limitPrefix
         ? credentialModelSubject(candidate.provider, limitPrefix, candidate.id)
         : undefined;
       let forcedPass: ForcedPassRecord | undefined;
-      if (limitSubject && pairLimitSubject) {
+      if (limitSubject && modelCredentialLimitSubject) {
         const credentialCap = getRateLimiter().peek(limitSubject);
-        const cap = credentialCap.allowed ? getRateLimiter().peek(pairLimitSubject) : credentialCap;
-        const cappedSubject = credentialCap.allowed ? pairLimitSubject : limitSubject;
+        const cap = credentialCap.allowed ? getRateLimiter().peek(modelCredentialLimitSubject) : credentialCap;
+        const cappedSubject = credentialCap.allowed ? modelCredentialLimitSubject : limitSubject;
         const keepBound = selection.credential !== undefined && selection.bind === undefined;
         if (!cap.allowed && !keepBound && ci < passList.length - 1) {
           recordRateLimitEvent({
@@ -4690,8 +4691,8 @@ export class PipelineOrchestrator {
               credentialPrefix,
               this.registry.getCredentialChain(candidate.provider)?.map((c) => c.keyHashPrefix)
             );
-            if (diagnosis.category === 'RATE_LIMITED' && limitSubject && pairLimitSubject) {
-              const target = attribution?.scope === 'credential' ? limitSubject : pairLimitSubject;
+            if (diagnosis.category === 'RATE_LIMITED' && limitSubject && modelCredentialLimitSubject) {
+              const target = attribution?.scope === 'credential' ? limitSubject : modelCredentialLimitSubject;
               getRateLimiter().penalize(target, UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS);
             }
             recordFailureEvent({
@@ -4844,13 +4845,13 @@ export class PipelineOrchestrator {
             }
             // Do not penalize a bare (no-Retry-After) last-hope 429 that is
             // retrying in place — a 200ms success must not leave a 60s default
-            // shaping cooldown on the pair. A stated-RA 429 retried in place
+            // shaping cooldown on the model-credential subject. A stated-RA 429 retried in place
             // still feeds shaping with the provider's own wait.
-            if (!(willRetryInPlace && bareRateLimitLastHope) && diagnosis.category === 'RATE_LIMITED' && limitSubject && pairLimitSubject) {
-              // Plain pair 429s cool only the pair subject; when breaker
+            if (!(willRetryInPlace && bareRateLimitLastHope) && diagnosis.category === 'RATE_LIMITED' && limitSubject && modelCredentialLimitSubject) {
+              // Plain model_credential 429s cool only the model-credential subject; when breaker
               // escalation or a rule override widens the trip to `credential`,
               // mirror that blast radius on the credential shaping subject.
-              const target = attribution?.scope === 'credential' ? limitSubject : pairLimitSubject;
+              const target = attribution?.scope === 'credential' ? limitSubject : modelCredentialLimitSubject;
               getRateLimiter().penalize(
                 target,
                 // `!== undefined`: a stated `0` is "retry now", not "no wait
@@ -4870,7 +4871,7 @@ export class PipelineOrchestrator {
             recordFailureEvent({
               model: candidate.id,
               provider: candidate.provider,
-              // Pair attribution: the credential this call actually ran on — the
+              // Model-credential attribution: the credential this call actually ran on — the
               // selector's prefix, else the registry stamp on the error (a
               // selection that degenerated to the default credential still attributes).
               keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
@@ -4989,7 +4990,7 @@ export class PipelineOrchestrator {
           // after the chosen credential actually served (a speculative bind/rebind
           // would strand the session on an credential that never answered):
           //   forced=false -> first-write-wins bind of a fresh session
-          //   forced=true  -> rebind after a FORCED failover move (bound pair breaker
+          //   forced=true  -> rebind after a FORCED failover move (bound model-credential breaker
           //                   OPEN/SUSPECT, expired window, or stale prefix).
           if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
             if (selection.bind.forced) {

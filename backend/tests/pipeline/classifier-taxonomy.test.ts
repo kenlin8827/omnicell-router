@@ -114,7 +114,7 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
     assert.equal(e.marksSuspect, true);
   });
 
-  it('RATE_LIMITED — base 429 counts the pair; long Retry-After hard-trips; only escalation reaches the credential', () => {
+  it('RATE_LIMITED — base 429 counts the model-credential; long Retry-After hard-trips; only escalation reaches the credential', () => {
     const e = byCategory('RATE_LIMITED');
     assert.equal(e.disposition, 'counted');
     assert.equal(e.conditionalHardTrip, true);
@@ -123,20 +123,20 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
     // never a wording match — see breaker-rules-ratelimit.test.ts for that path.
     assert.equal(e.credentialScope, 'credential');
 
-    // No Retry-After: counted, pair-scoped (the base disposition).
+    // No Retry-After: counted, model-credential-scoped (the base disposition).
     const base = classifyA(statusErr(429, 'rate_limit exceeded'));
     assert.equal(base.category, e.category);
     assert.equal(base.tripScope, e.defaultScope);
     assert.equal(dispositionOf(base), 'counted');
     assert.equal(base.shouldTripBreaker, true); // 429 countedness has no toggle
 
-    // Retry-After beyond the in-place wait budget (default 30s): hard-trip, still pair.
+    // Retry-After beyond the in-place wait budget (default 30s): hard-trip, still model-credential.
     const long = classifyA(Object.assign(statusErr(429, 'rate_limit'), { retryAfterSeconds: 60 }));
     assert.equal(long.hardTrip, true);
     assert.equal(long.tripScope, e.defaultScope);
 
     // Budget WORDING never widens the radius: "daily limit" reads the same for a
-    // model-scoped day cap as for a key-scoped one, so it stays on the pair.
+    // model-scoped day cap as for a key-scoped one, so it stays on the model-credential.
     const budget = classifyA(statusErr(429, 'daily limit reached for this key'));
     assert.equal(budget.tripScope, e.defaultScope);
     const cjk = classifyA(statusErr(429, '今日次数已达上限'));
@@ -164,7 +164,7 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
   it('RATE_LIMITED — a declared 5xx never joins it, whatever it states', () => {
     const e = byCategory('RATE_LIMITED');
 
-    // A 503 that states a wait is an OUTAGE whose number survives: pair-scoped
+    // A 503 that states a wait is an OUTAGE whose number survives: model-credential-scoped
     // hard trips are a throttle's privilege, so the class stays SERVICE_UNAVAILABLE
     // (model radius, switchable by counting.serverErrors) and the wait rides on.
     const withHeader = statusErr(503);
@@ -232,7 +232,7 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
     }
   });
 
-  it('UNKNOWN — 403/404/410 and unclassified errors count the pair, never widen', () => {
+  it('UNKNOWN — 403/404/410 and unclassified errors count the model-credential, never widen', () => {
     const e = byCategory('UNKNOWN');
     assert.equal(e.disposition, 'counted');
     for (const err of [statusErr(403), statusErr(404), statusErr(410), new Error('something unclassifiable')]) {

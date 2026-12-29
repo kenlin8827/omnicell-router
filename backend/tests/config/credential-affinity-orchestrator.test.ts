@@ -13,7 +13,7 @@ import { processIR, responseIR } from '../helpers/ir.js';
 /**
  * Session affinity through the REAL orchestrator pipeline
  * (no net: stub providers record the credential each call was served with; the
- * pair state is driven through the public breaker API, not injected errors).
+ * model-credential state is driven through the public breaker API, not injected errors).
  * Harness mirrors registry-credential-selection.test.ts (stub LLMProvider +
  * registered chains) crossed with pipeline.test.ts (process() end to end).
  */
@@ -115,7 +115,7 @@ describe('affinity bind + persistence across turns', () => {
     expect(r2.servedCredentialPrefix).toBe(expected);
   });
 
-  it('forced failover: OPEN bound pair breaker moves to the other credential and the rebind persists', async () => {
+  it('forced failover: OPEN bound model-credential breaker moves to the other credential and the rebind persists', async () => {
     const { orchestrator, registry, stub1 } = makeFixture();
     const sessionId = 'sess-aff-fail';
     const cb = registry.getCircuitBreakerManager();
@@ -124,7 +124,7 @@ describe('affinity bind + persistence across turns', () => {
     const bound = orchestrator.getSessionManager().getSession(sessionId)!.boundKeyHashPrefix!;
     const other = chainP1.find((c) => c.keyHashPrefix !== bound)!;
 
-    cb.tripPair(m1.id, bound, { cooldownMs: 600000 }, 'p1');
+    cb.tripModelCredential(m1.id, bound, { cooldownMs: 600000 }, 'p1');
     const r2 = await processIR(orchestrator, turn('hello again', 'p1/alpha'), sessCtx(sessionId));
     expect(r2.modelUsed).toBe(m1.id); // SAME model — only the credential moved
     expect(stub1.seen[1]?.keyHashPrefix).toBe(other.keyHashPrefix);
@@ -148,9 +148,9 @@ describe('affinity bind + persistence across turns', () => {
     // Trip BOTH p1 credentials: selection says all-unhealthy (no bind decided).
     // m1 is the pool's only candidate -> today's last-candidate FORCE runs the
     // legacy no-prefix execute; the binding must not move without a verified
-    // alternative, and the model breaker (not a pair) records the outcome.
+    // alternative, and the model breaker (not a model-credential) records the outcome.
     const cb = registry.getCircuitBreakerManager();
-    for (const c of chainP1) cb.tripPair(m1.id, c.keyHashPrefix, { cooldownMs: 600000 }, 'p1');
+    for (const c of chainP1) cb.tripModelCredential(m1.id, c.keyHashPrefix, { cooldownMs: 600000 }, 'p1');
     const r2 = await processIR(orchestrator, turn('hello again', 'p1/alpha'), sessCtx(sessionId));
     expect(r2.modelUsed).toBe(m1.id); // served via the last-candidate force
     expect(stub1.seen[1]).toBeUndefined(); // no credential selector on the forced call
@@ -173,7 +173,7 @@ describe('self-healing: credential rebind rides the model repin', () => {
     // self-healing repins to m2, and the (foreign) binding is stale for p2's
     // chain -> forced re-spread.
     for (const c of chainP1) {
-      registry.getCircuitBreakerManager().tripPair(m1.id, c.keyHashPrefix, { reason: 'test outage' }, 'p1');
+      registry.getCircuitBreakerManager().tripModelCredential(m1.id, c.keyHashPrefix, { reason: 'test outage' }, 'p1');
     }
     // auto mode so the session pin (ratchet) drives the preference:
     const r2 = await processIR(orchestrator, turn('hello again', 'plus'), sessCtx(sessionId));
@@ -211,7 +211,7 @@ describe('self-healing: credential rebind rides the model repin', () => {
     await processIR(orchestrator, turn('hello', 'p1/alpha'), sessCtx(sessionId));
     const bound = orchestrator.getSessionManager().getSession(sessionId)!.boundKeyHashPrefix!;
     for (const c of chainP1) {
-      registry.getCircuitBreakerManager().tripPair(m1.id, c.keyHashPrefix, undefined, 'p1');
+      registry.getCircuitBreakerManager().tripModelCredential(m1.id, c.keyHashPrefix, undefined, 'p1');
     }
     const r2 = await processIR(orchestrator, turn('hello again', 'plus'), sessCtx(sessionId));
     expect(r2.modelUsed).toBe(m2same.id);

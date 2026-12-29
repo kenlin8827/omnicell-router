@@ -76,7 +76,7 @@ export interface ConversationSession {
    * Session↔credential affinity binding (sha256 key-hash
    * prefix, Decision 5 identity; display-safe, never key material). Written
    * once by the first successful routed turn, overwritten only by a FORCED
-   * failover (bound pair breaker OPEN / credential SUSPECT / stale prefix). A binding
+   * failover (bound model-credential breaker OPEN / credential SUSPECT / stale prefix). A binding
    * older than the affinity window (circuitBreaker.credentialAffinity.cacheTtlMs,
    * read against lastActiveAt) is treated ABSENT at selection — lazy expiry,
    * no timer, and independent of the session ttlSeconds machinery.
@@ -1880,7 +1880,7 @@ export class SessionManager {
   }
 
   /**
-   * FORCED credential move (bound pair breaker OPEN / credential SUSPECT / stale prefix).
+   * FORCED credential move (bound model-credential breaker OPEN / credential SUSPECT / stale prefix).
    * Never called for balancing — the caller only rebinds after the new
    * credential actually served (switching is forced failover).
    */

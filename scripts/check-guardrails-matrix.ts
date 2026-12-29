@@ -5,12 +5,12 @@
  * on any failed assertion.
  */
 import {
-  buildPairCards,
+  buildModelCredentialCards,
   effectiveState,
   effectiveCooldown,
   isTakenDown,
   isModelWideTrip,
-  type PairCard,
+  type ModelCredentialCard,
 } from '../frontend/src/lib/guardrails-matrix';
 import type { BreakerInfo, CredentialHealth } from '../frontend/src/lib/api';
 
@@ -41,19 +41,19 @@ const acct = (over: Partial<CredentialHealth> & { id: string; providerId: string
   routable: true,
   suspect: false,
   disabled: false,
-  openPairs: 0,
+  openModelBreakers: 0,
   ...over,
 });
 
-const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
+const LABELS = { unnamed: '未命名', configKey: '配置密钥', machineLogin: '本机登录' };
 
-// --- multi-credential cross + pair join -----------------------------------
+// --- multi-credential cross + model-credential join ------------------------
 {
   const model = snap({ modelId: 'zhipu/glm-4.5', provider: 'zhipu' });
-  const pair = snap({ modelId: 'zhipu/glm-4.5', provider: 'zhipu', state: 'OPEN', remainingCooldownMs: 5000, keyHashPrefix: 'k1' });
-  const cards = buildPairCards(
+  const mc = snap({ modelId: 'zhipu/glm-4.5', provider: 'zhipu', state: 'OPEN', remainingCooldownMs: 5000, keyHashPrefix: 'k1' });
+  const cards = buildModelCredentialCards(
     [model],
-    [pair],
+    [mc],
     [acct({ id: 'a1', providerId: 'zhipu', label: 'Z-1 主力', keyHashPrefix: 'k1' }), acct({ id: 'a2', providerId: 'zhipu', keyHashPrefix: 'k2' })],
     [],
     LABELS
@@ -63,14 +63,14 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
   const c2 = cards.find((c) => c.prefix === 'k2')!;
   check('labeled row keeps its label', c1.label === 'Z-1 主力');
   check('unlabeled row reads 未命名, never the credentialId', c2.label === '未命名');
-  check('pair breaker joins its card (snapSource=pair)', c1.snap === pair && c1.snapSource === 'pair');
+  check('model-credential breaker joins its card (snapSource=model_credential)', c1.snap === mc && c1.snapSource === 'model_credential');
   check('healthy sibling has no snap but keeps modelSnap', c2.snap === undefined && c2.modelSnap === model);
   check('healthy sibling stays CLOSED (fold never paints)', effectiveState(c2) === 'CLOSED');
 }
 // --- model fold is CONTEXT, never painted onto cards -------------------------
 {
   const model = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', remainingCooldownMs: 9000 });
-  const cards = buildPairCards(
+  const cards = buildModelCredentialCards(
     [model],
     [],
     [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1' }), acct({ id: 'a2', providerId: 'p', keyHashPrefix: 'k2' })],
@@ -80,7 +80,7 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
   // A model fold OPEN with NO tuple breakers means nothing failed on these
   // credentials yet — the cards must stay healthy (the old fold-painting made
   // one credential's trip look like every credential tripped).
-  check('model fold alone never trips pair cards', cards.every((c) => effectiveState(c) === 'CLOSED'));
+  check('model fold alone never trips model-credential cards', cards.every((c) => effectiveState(c) === 'CLOSED'));
   check('cooldown never folds from the model breaker', cards.every((c) => effectiveCooldown(c) === 0));
   check('cards still carry the fold for context', cards.every((c) => c.modelSnap === model));
 }
@@ -88,7 +88,7 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
 // --- single-credential mirror ----------------------------------------------
 {
   const model = snap({ modelId: 'p/y', provider: 'p', state: 'HALF_OPEN' });
-  const cards = buildPairCards([model], [], [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1' })], [], LABELS);
+  const cards = buildModelCredentialCards([model], [], [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1' })], [], LABELS);
   check('chain of 1 mirrors the model breaker', cards[0].snap === model && cards[0].snapSource === 'model-mirror');
   check('mirror state reads through to the card', effectiveState(cards[0]) === 'HALF_OPEN');
 }
@@ -96,7 +96,7 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
 // --- chainless provider: synthetic config-key column -------------------------
 {
   const model = snap({ modelId: 'm/z', provider: 'm' });
-  const cards = buildPairCards([model], [], [], [], LABELS);
+  const cards = buildModelCredentialCards([model], [], [], [], LABELS);
   check('chainless model gets one synthetic card', cards.length === 1 && cards[0].synthetic);
   check('synthetic label is 配置密钥', cards[0].label === '配置密钥');
 }
@@ -104,9 +104,9 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
 // --- orphan breaker: inline chain head vs rotated key ------------------------
 {
   const orphan = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', keyHashPrefix: 'k9' });
-  const inline = buildPairCards([], [orphan], [], [{ provider: 'p', keyHashPrefix: 'k9' }], LABELS);
+  const inline = buildModelCredentialCards([], [orphan], [], [{ provider: 'p', keyHashPrefix: 'k9' }], LABELS);
   check('orphan prefix in the credential directory ⇒ 配置密钥', inline[0].label === '配置密钥' && !inline[0].unmatched);
-  const rotated = buildPairCards([], [orphan], [], [], LABELS);
+  const rotated = buildModelCredentialCards([], [orphan], [], [], LABELS);
   check('orphan prefix nowhere known ⇒ bare #hash + unmatched', rotated[0].label === '#k9' && rotated[0].unmatched === true);
 }
 
@@ -114,10 +114,10 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
 {
   const model = snap({ modelId: 'q/x', provider: 'q', state: 'CLOSED' });
   const orphan = snap({ modelId: 'q/x', provider: 'q', state: 'OPEN', keyHashPrefix: 'k7' });
-  const cards = buildPairCards([model], [orphan], [], [], LABELS);
-  const pairCard = cards.find((c: PairCard) => c.prefix === 'k7')!;
-  check('orphan card owns its tuple (snapSource=pair)', pairCard.snapSource === 'pair' && pairCard.snap === orphan);
-  check('orphan card attaches the model breaker for folding', pairCard.modelSnap === model && effectiveState(pairCard) === 'OPEN');
+  const cards = buildModelCredentialCards([model], [orphan], [], [], LABELS);
+  const mcCard = cards.find((c: ModelCredentialCard) => c.prefix === 'k7')!;
+  check('orphan card owns its tuple (snapSource=model_credential)', mcCard.snapSource === 'model_credential' && mcCard.snap === orphan);
+  check('orphan card attaches the model breaker for folding', mcCard.modelSnap === model && effectiveState(mcCard) === 'OPEN');
 }
 
 // --- takedown dimension is independent of breaker state ---------------------
@@ -141,20 +141,20 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥' };
   // but it is NOT a model-layer trip: the healthy sibling card must not render
   // "model-level", and its action must stay a card-scoped trip.
   const fold = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', scope: 'credential' });
-  const pair = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', keyHashPrefix: 'k1', scope: 'credential' });
-  const cards = buildPairCards([fold], [pair], accts, [], LABELS);
+  const mc = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', keyHashPrefix: 'k1', scope: 'credential' });
+  const cards = buildModelCredentialCards([fold], [mc], accts, [], LABELS);
   check('credential-scope fold is never model-wide', cards.every((c) => !isModelWideTrip(c)));
   const sibling = cards.find((c) => c.prefix === 'k2')!;
   check('healthy sibling stays CLOSED under a credential-scope fold', effectiveState(sibling) === 'CLOSED' && !isModelWideTrip(sibling));
 
   // A genuine model-scope trip (every tuple carries the label) does qualify.
   const modelFold = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', scope: 'model' });
-  const wide = buildPairCards([modelFold], [], accts, [], LABELS);
+  const wide = buildModelCredentialCards([modelFold], [], accts, [], LABELS);
   check('model-scope fold is model-wide', wide.every((c) => isModelWideTrip(c)));
 
   // A provider-scope fold (host-level takedown) reads as model-wide too.
   const providerFold = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', scope: 'provider' });
-  const hostWide = buildPairCards([providerFold], [], accts, [], LABELS);
+  const hostWide = buildModelCredentialCards([providerFold], [], accts, [], LABELS);
   check('provider-scope fold is model-wide', hostWide.every((c) => isModelWideTrip(c)));
 }
 

@@ -100,10 +100,10 @@ export class ActiveHealthProber {
    * model with something to validate; `prefixes` is capped by the budget.
    */
   public planProbes(): ProbePlan[] {
-    const byModel = new Map<string, { model?: CircuitBreakerSnapshot; pairs: CircuitBreakerSnapshot[] }>();
-    for (const s of this.manager.snapshotsWithPairs()) {
-      const entry = byModel.get(s.modelId) ?? { pairs: [] as CircuitBreakerSnapshot[] };
-      if (s.keyHashPrefix) entry.pairs.push(s);
+    const byModel = new Map<string, { model?: CircuitBreakerSnapshot; modelCredentials: CircuitBreakerSnapshot[] }>();
+    for (const s of this.manager.snapshotsWithModelCredentials()) {
+      const entry = byModel.get(s.modelId) ?? { modelCredentials: [] as CircuitBreakerSnapshot[] };
+      if (s.keyHashPrefix) entry.modelCredentials.push(s);
       else entry.model = s;
       byModel.set(s.modelId, entry);
     }
@@ -114,12 +114,12 @@ export class ActiveHealthProber {
       if (!model) continue;
 
       const chain = (this.resolver.getCredentialChain?.(model.provider) ?? []).map((c) => c.keyHashPrefix);
-      // Pair mode = a chain is registered AND this model has per-credential state
+      // Model-credential mode = a chain is registered AND this model has per-credential state
       // (or more than one credential to choose from). No chain => single-credential
-      // degeneracy => the bare model probe today's prober performs; that also
-      // keeps a stale pair (chain removed after a disconnect) from starving the
-      // model probe, since the representative pick needs a live chain entry.
-      const multiCredentialMode = chain.length > 1 || (chain.length > 0 && group.pairs.length > 0);
+      // degeneracy => the bare model probe; that also keeps a stale tuple
+      // (chain removed after a disconnect) from starving the model probe, since
+      // the representative pick needs a live chain entry.
+      const multiCredentialMode = chain.length > 1 || (chain.length > 0 && group.modelCredentials.length > 0);
       let budget = this.manager.getProbeBudget();
       const prefixes: (string | undefined)[] = [];
 
@@ -128,9 +128,9 @@ export class ActiveHealthProber {
           prefixes.push(undefined);
           budget--;
         } else {
-          const representative = chain.find((prefix) => !this.manager.isPairOut(modelId, prefix));
+          const representative = chain.find((prefix) => !this.manager.isModelCredentialOut(modelId, prefix));
           // A model-scope trip whose every credential is out has no representative
-          // to try this cycle — the pair breakers still report their own cooldowns,
+          // to try this cycle — the model-credential breakers still report their own cooldowns,
           // so do NOT skip this model: its due tuples below are probed as usual.
           if (representative !== undefined) {
             prefixes.push(representative);
@@ -139,18 +139,18 @@ export class ActiveHealthProber {
         }
       }
 
-      for (const pair of group.pairs) {
+      for (const mc of group.modelCredentials) {
         if (budget <= 0) break;
-        if (!pair.keyHashPrefix || !ActiveHealthProber.isDue(pair)) continue;
+        if (!mc.keyHashPrefix || !ActiveHealthProber.isDue(mc)) continue;
         // Never auto-return a SUSPECT credential: it must be reconnected, not probed.
-        if (this.manager.isSuspect(modelId, pair.keyHashPrefix)) continue;
+        if (this.manager.isSuspect(modelId, mc.keyHashPrefix)) continue;
         // Same verdict for an operator DISABLED credential: a takedown never
-        // auto-returns (isPairOut already treats it as out), so probing it has
+        // auto-returns (isModelCredentialOut already treats it as out), so probing it has
         // zero recovery value — it would only burn maxProbes budget, and a
         // model-scope probe failure re-trips its healthy sibling tuples.
-        if (this.manager.isDisabled(modelId, pair.keyHashPrefix)) continue;
-        if (prefixes.includes(pair.keyHashPrefix)) continue;
-        prefixes.push(pair.keyHashPrefix);
+        if (this.manager.isDisabled(modelId, mc.keyHashPrefix)) continue;
+        if (prefixes.includes(mc.keyHashPrefix)) continue;
+        prefixes.push(mc.keyHashPrefix);
         budget--;
       }
 
@@ -186,7 +186,7 @@ export class ActiveHealthProber {
 
   /**
    * One trial call. `credentialKeyHashPrefix` undefined = the boot-baked key.
-   * Outcomes go through the scoped API, so a pair/credential verdict cannot cool
+   * Outcomes go through the scoped API, so a model_credential/credential verdict cannot cool
    * the model for its healthy siblings; `registry.execute` re-stamps the used
    * credential onto the error, which is what gives the diagnosis its scope.
    */
@@ -217,7 +217,7 @@ export class ActiveHealthProber {
       // that actually served the ping, so the credential blast radius, the
       // SUSPECT mark and the quota ledger row all land on the culprit — never
       // on the active tuple, which was not probed. The active tuple then takes a
-      // pair-scoped verdict of its own when that radius never reached it.
+      // model_credential-scoped verdict of its own when that radius never reached it.
       const attribution = this.manager.recordProbeFailure(
         model.id,
         diagnosis,

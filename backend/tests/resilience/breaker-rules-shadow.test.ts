@@ -169,7 +169,7 @@ describe('shadow exemptions: operator intent is not a rule', () => {
   it('the DISABLED operator takedown gates selection regardless of shadow', () => {
     const { manager, credentialState } = makeShadowManager();
     expect(credentialState.disable('p', 'K1', 'operator takedown')).toBe(true);
-    expect(manager.isPairOut('p/x', 'K1')).toBe(true); // first check in isPairOut, exempt from shadow
+    expect(manager.isModelCredentialOut('p/x', 'K1')).toBe(true); // first check in isModelCredentialOut, exempt from shadow
     expect(manager.modelAvailability('p/x', ['K1']).openPrefixes).toEqual(['K1']);
   });
 
@@ -178,7 +178,7 @@ describe('shadow exemptions: operator intent is not a rule', () => {
     credentialState.mark('p', 'K1', 'dead key');
     const gate = manager.canExecuteScoped('p/x', 'K1');
     expect(gate.allowed).toBe(false); // suspect refusal is the manager's, not the breaker verdict
-    expect(manager.isPairOut('p/x', 'K1')).toBe(true);
+    expect(manager.isModelCredentialOut('p/x', 'K1')).toBe(true);
   });
 });
 
@@ -188,14 +188,14 @@ describe('shadow keeps the ActiveHealthProber faithful', () => {
   it('an OPEN-under-shadow model is still probed and can recover', async () => {
     const { manager, clock } = makeShadowManager();
     const m = model('p/x', 'p');
-    // A pair-scope hard 429 (RA 60s > the default in-place budget -> hard) with a
+    // A model-credential-scope hard 429 (RA 60s > the default in-place budget -> hard) with a
     // 60s cooldown: OPEN -> due for a probe once the cooldown elapsed.
     const ra: ErrorDiagnosis = {
       ...NET_503, category: 'RATE_LIMITED', hardTrip: true, retryAfterSeconds: 60,
-      tripScope: 'pair', reasonCode: 'breaker.rate_limit',
+      tripScope: 'model_credential', reasonCode: 'breaker.rate_limit',
     };
     manager.recordFailureScoped('p/x', ra, 'p', 'K1');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // recorded under shadow
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // recorded under shadow
     clock.advance(60_000); // cooldown max(1000 floor, 60s RA) elapsed -> HALF_OPEN/due
 
     const calls: ProbeCall[] = [];
@@ -212,6 +212,6 @@ describe('shadow keeps the ActiveHealthProber faithful', () => {
     await prober.probeTrippedModels();
 
     expect(calls).toEqual([{ modelId: 'p/x', prefix: 'K1' }]); // the prober still runs for observer fidelity
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED'); // and a probe can close the breaker
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED'); // and a probe can close the breaker
   });
 });

@@ -616,3 +616,35 @@ describe('v25 → v26 retires retry.failover.maxAttempts', () => {
     assert.deepEqual(retryOf(disk)?.failover, { enabled: false });
   });
 });
+
+describe('v25 → v27 chains retry retirement and breaker scope rename', () => {
+  const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+
+  it('rewrites pair trip scopes and drops failover.maxAttempts in one walk', () => {
+    const input = {
+      schemaVersion: 25,
+      client: { port: 4000 },
+      resilience: {
+        circuitBreaker: {
+          rules: { trip: { rateLimit: { enabled: true, scope: 'pair' } } },
+        },
+        retry: { enabled: true, failover: { enabled: true, maxAttempts: 3 } },
+      },
+    };
+    const first = migrateConfig(input);
+    assert.equal(first.fromVersion, 25);
+    assert.equal(first.disk.schemaVersion, SCHEMA_VERSION);
+    const resilience = asRecord((first.disk as Record<string, unknown>).resilience);
+    const breaker = asRecord(resilience?.circuitBreaker);
+    const rules = asRecord(breaker?.rules);
+    const trip = asRecord(rules?.trip);
+    assert.deepEqual(asRecord(trip?.rateLimit), { enabled: true, scope: 'model_credential' });
+    const retry = asRecord(resilience?.retry);
+    assert.deepEqual(asRecord(retry?.failover), { enabled: true });
+
+    const second = migrateConfig(first.disk);
+    assert.equal(second.fromVersion, SCHEMA_VERSION);
+    assert.deepEqual(second.disk, first.disk);
+  });
+});

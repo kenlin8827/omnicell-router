@@ -110,7 +110,7 @@ describe('Failures page — row reading', () => {
     expect(screen.queryByText(LONG_MESSAGE)).toBeNull();
   });
 
-  it('opens the overview by default and drills into an exact pair without resetting shared filters', async () => {
+  it('opens the overview by default and drills into an exact model × credential target without resetting shared filters', async () => {
     getFailureEvents.mockResolvedValue({ events: [
       EVENT,
       { ...EVENT, id: 'ev-2', sessionId: 'sess-other', message: 'second message' },
@@ -125,8 +125,8 @@ describe('Failures page — row reading', () => {
 
     const search = screen.getByRole<HTMLInputElement>('textbox');
     fireEvent.change(search, { target: { value: 'sess-abc' } });
-    const exactPair = within(overview).getAllByRole('button', { name: /#abc123def456 / })[0]!;
-    fireEvent.click(exactPair);
+    const exactTarget = within(overview).getAllByRole('button', { name: /#abc123def456 / })[0]!;
+    fireEvent.click(exactTarget);
     expect(screen.getByRole('tab', { name: 'Failure Events', selected: true })).toBe(document.activeElement);
     const ledger = screen.getByRole('tabpanel', { name: 'Failure Events' });
     expect(search.value).toBe('sess-abc');
@@ -183,11 +183,11 @@ describe('Failures page — row reading', () => {
     });
     // Full text, untruncated (the table cell clamps to two lines).
     expect(drawer.textContent).toContain(LONG_MESSAGE);
-    // The heading names the record (its handle); the subtitle names the PAIR
+    // The heading names the record (its handle); the subtitle names the target
     // as '<provider>/<model> <credential>' — no dot separators.
     expect(drawer.querySelector('h3')?.textContent).toBe('Event details - ev-1');
     expect(drawer.textContent).toContain('openai/gpt-5 #abc123def456');
-    // Pair identity + the fields the table has no column for.
+    // Model-credential identity + the fields the table has no column for.
     expect(drawer.textContent).toContain('×8');
     expect(drawer.textContent).toContain('sess-abc');
     expect(drawer.textContent).toContain('429');

@@ -156,7 +156,7 @@ describe('tier selection decides the served model (end-to-end)', () => {
       router_options: { force_tier: 'plus' },
     };
     await processIR(orchestrator, request);
-    for (const id of ['plus-1', 'plus-2']) cb.getPairBreaker(id, '')!.reset();
+    for (const id of ['plus-1', 'plus-2']) cb.getModelCredentialBreaker(id, '')!.reset();
     // 3:1 SWRR is a,a,b,a — exactly ONE consumed pick makes the next three
     // a,b,a. A double advance during the tripped turn would serve b,a,a.
     const served = await serveWith(registry, orchestrator, 3);

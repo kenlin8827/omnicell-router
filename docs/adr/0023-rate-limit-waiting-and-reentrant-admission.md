@@ -104,7 +104,7 @@ flowchart TD
   G -->|"yes"| X["timeout exit, section 2.1: re-read verdict"]
   D --> H{"upstream outcome"}
   H -->|"success"| OK["terminal"]
-  H -->|"429, RA up to 30s"| I["wait in place on locked pair"]
+  H -->|"429, RA up to 30s"| I["wait in place on locked model-credential"]
   I --> D
   H -->|"429, RA 30s to 2min"| J["429 + Retry-After"]
   H -->|"429, RA over 2min, switch legal"| K["switch path, rebind"]
@@ -152,7 +152,7 @@ is then a ceiling for re-probing after a still-full verdict. Repeated probing is
 deliberate: a peer may free a slot, or a new cooldown may be installed while we
 wait.
 
-Waiting keeps the **same `model x credential` pair locked**. No
+Waiting keeps the **same `model x credential` tuple locked**. No
 `selectCredential()` re-run, no `selection.bind`, no rebind — this is the
 KEEP-BOUND iron law applied to the wait itself, not just to the refusal.
 
@@ -222,11 +222,11 @@ single-candidate rethrow. The value comes from the upstream error's parsed
 floored at 1 s, never scraped from message text and never the local shaper's
 estimate.
 
-**(4) An inbound timeout uses the locked pair's time, not the pool minimum.**
-The pair stays locked while waiting (section 2, KEEP-BOUND), so a client retry
+**(4) An inbound timeout uses the locked tuple's time, not the pool minimum.**
+The tuple stays locked while waiting (section 2, KEEP-BOUND), so a client retry
 will most likely rebind to the same `model x credential`. Answering with section
 3's `min(peek(...))` may advertise another credential's opening time; the client
-returns then and hits another 30 s timeout on the still-closed pair. The pool
+returns then and hits another 30 s timeout on the still-closed tuple. The pool
 minimum belongs ONLY to section 3's upstream throttle branch, where it is returned
 precisely when a switch is NOT possible (no candidate, or the breaker gate
 refuses); it is never used for an admission timeout. Format is uniformly
@@ -238,7 +238,7 @@ gateway already waited and does not stack a full backoff on top.
 
 | Condition | Action |
 | :--- | :--- |
-| `Retry-After <= 30 s` (configurable) | **Wait in place**, locked to the same pair, then dispatch locally. The cache survives. |
+| `Retry-After <= 30 s` (configurable) | **Wait in place**, locked to the same tuple, then dispatch locally. The cache survives. |
 | `30 s < Retry-After < 2 min` (configurable) | **Return failure + `Retry-After`**. |
 | `Retry-After >= 2 min`, `canExecuteScoped` permits AND pool has an available candidate | **Switch path** (rebind allowed). |
 | `Retry-After >= 2 min`, switch NOT possible (no candidate OR breaker refuses) | **Return `Retry-After` = the pool's minimum time-to-available**, computed as `min(peek(subject).retryAfterMs)` over the pool including cooldowns, floored at 1 s. |
@@ -264,7 +264,7 @@ self-contradictory.
   time out. The breaker still records the failure independently; only the
   shaping cooldown is suppressed. If a floor is needed, it must share its source
   with `retry.inplace.maxRateLimitWaitMs` (the same waiting budget), never be a
-  second independent constant. Plain pair-scoped 429s penalize the pair subject
+  second independent constant. Plain model-credential-scoped 429s penalize the model-credential subject
   (`credential:<provider>:<prefix>#<model>`); when breaker escalation or a rule
   override widens the trip to `credential`, the shaping cooldown mirrors that
   blast radius on the credential subject (`credential:<provider>:<prefix>`).
@@ -357,7 +357,7 @@ it. Everywhere else in the ladder the request is preserved.
   the legality of a path switch continues to come only from a real upstream
   failure (ADR-0004 keeps rate limiting a separate axis).
 - Observability becomes mandatory: every wait, re-entry, forced-through and
-  exhaustion lands in the rate-limit event ledger with the pair identity, or
+  exhaustion lands in the rate-limit event ledger with the model-credential identity, or
   the added latency is unexplainable. The `grace-admitted` / `denied` vocabulary
   needs `waited` / `reentered` / `budget-exhausted` companions.
 - `executeCandidatePool` stays the single funnel (ADR-0005); the admission
@@ -379,10 +379,10 @@ it. Everywhere else in the ladder the request is preserved.
 
 - [ ] Extract `admitRequest()`; carry `requestId`, admission state and cumulative
       elapsed wait across re-entries.
-- [ ] Cumulative 2 s / 30 s budgets with 1 s capability probes; keep the pair
+- [ ] Cumulative 2 s / 30 s budgets with 1 s capability probes; keep the tuple
       locked.
 - [ ] Replace the KEEP-BOUND `forced` immediate dispatch with a bounded wait on
-      the same pair.
+      the same tuple.
 - [ ] Implement the throttle ladder (429) and the pool-minimum `Retry-After`.
 - [ ] Budget-exhaustion response contract (section 2.1): re-evaluate at timeout,
       structured `RateLimitWaitExhausted` → 429 headers, SSE error-event

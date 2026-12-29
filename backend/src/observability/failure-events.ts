@@ -38,7 +38,7 @@ import type { ErrorCategory, FailureScopeBasis, TripScope } from '../resilience/
  * insert, replayed into the ring at boot. Fail-open everywhere: a failure
  * event must never break the request path it observes.
  *
- * Attribution granularity is the (provider × model × credential) PAIR — the
+ * Attribution granularity is the (provider × model × credential) tuple — the
  * same unit the breaker's tuples and the quota ledger use (ADR-0009/0013).
  * `keyHashPrefix` names the credential that actually served the failed call
  * (the registry stamp, ADR-0006), so a dead key inside a healthy pool stays
@@ -86,7 +86,7 @@ export interface FailureEvent {
   model: string;
   /** Provider owning the model (a model id alone can be ambiguous across providers). */
   provider: string;
-  /** Display-safe credential prefix that served the failed call (the pair
+  /** Display-safe credential prefix that served the failed call (the credential
    *  axis, ADR-0006 key-hash identity). Absent when no credential could be
    *  attributed — the row is then model-scope, not credential-scope. */
   keyHashPrefix?: string;
@@ -304,10 +304,12 @@ export async function openFailureEventStore(dir: string): Promise<FailureEventSt
           })
           .map((e) => {
             if (!e) return e;
-            // Read-time alias: old rows carry the pre-rename literal, which
-            // is outside the current union but names the same plane.
+            // Read-time aliases: old rows carry pre-rename literals outside
+            // the current unions, naming the same planes.
             const persistedRole: string = e.role;
             if (persistedRole === 'l2-decision') e.role = 'judge';
+            const persistedTripScope: string | undefined = e.tripScope;
+            if (persistedTripScope === 'pair') e.tripScope = 'model_credential';
             return e;
           })
           .filter((e): e is FailureEvent => e !== null)

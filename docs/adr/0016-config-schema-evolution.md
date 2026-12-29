@@ -104,8 +104,13 @@ v20 and v22. Schema v25 (ADR-0008 §7) adds `protocol.systemone.timeoutMs` — t
 budget of the decision surface — and records that `protocol.systemone.defaultModel` may now name
 a combo or a tier alias (the surface walks the candidates it expands to). Both keys ride the
 existing `['protocol.systemone', 'systemone']` row from v1, so this is another pure identity step
-with NO layout row: `SECTION_MOVES_V25` is the v24 table verbatim. The current layout is
-`migrations/v24-to-v25.ts`.
+with NO layout row: `SECTION_MOVES_V25` is the v24 table verbatim. Schema v26
+retires `retry.failover.maxAttempts` in favor of `retry.failover.windowMs`;
+schema v27 renames the breaker trip-scope token `'pair'` to `'model_credential'`
+in `circuitBreaker.rules.trip.*.scope` (including any
+`rules.byProvider.*.trip.*.scope` node present in the file; grouped and pre-v1
+flat shapes). Neither step changes the layout, and the current layout is
+`migrations/v26-to-v27.ts` (ADR-0004 §3).
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
@@ -136,8 +141,11 @@ exists only between disk and runtime through ONE declarative mapping table
   save (and once at boot) the current build also rewrites
   `config.yaml.v<SCHEMA_VERSION - 1>` as a projection of the current disk
   shape through the PREVIOUS version's layout table
-  (`projectDiskToPreviousVersion`) — a layout projection, not an inverse
-  migration, so it cannot drift from the chain. A one-version downgrade
+  (`projectDiskToPreviousVersion`): layout stays a forward-only projection,
+  not an inverse migration, while a migration step may declare a narrow
+  value back-projection (`Migration.projectBack`) for a token the step
+  renamed (v27: `model_credential` → `pair`) so the older build's reader
+  keeps the operator's scope choice. A one-version downgrade
   therefore restores the config the operator last saved, not the bytes
   captured at upgrade time; a path the older layout does not list cannot
   enter that file, and its value stays in the newer file and its own snapshot.

@@ -70,8 +70,9 @@ function spyOnShaping(): { calls: Array<{ subject: string; ms: number }>; restor
 
 /**
  * BOTH shaping subjects a credential × model verdict can name: the credential
- * and its pair. A negative assertion has to cover both, or the pair-scoped
- * cooldown a plain 429 writes would slip past it unnoticed.
+ * subject and its credential × model subject. A negative assertion has to cover
+ * both, or a model-credential-scoped cooldown a plain 429 writes would slip
+ * past it unnoticed.
  */
 function shapingSubjects(): string[] {
   return [
@@ -103,7 +104,7 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
       __simulate_fail_times__: 1,
     } as any);
 
-    // The wait fits the in-place budget, so the SAME pair still serves the turn.
+    // The wait fits the in-place budget, so the SAME model-credential tuple still serves the turn.
     assert.equal(result.modelUsed, 'primary-plus');
     assert.equal(result.failoverOccurred, false);
     assert.equal(result.inplaceRetries, 1);
@@ -117,10 +118,10 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
 
     // A retried-away attempt leaves no ladder rung even though the class counts.
     assert.equal(
-      registry.getCircuitBreakerManager().getPairBreaker('primary-plus', 'aa11bb22'),
+      registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22'),
       undefined
     );
-    const sentinel = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '')!.getSnapshot();
+    const sentinel = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '')!.getSnapshot();
     assert.equal(sentinel.consecutiveFailures, 0);
     assert.equal(sentinel.totalFailures, 0);
   });
@@ -180,7 +181,7 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
     // A known credential chain covers exactly its tuples, so the outage lands on
     // that tuple but is ACCOUNTED on the model radius: the rung reads "this model
     // is down", which is what a 503 announces — never a quota verdict on the key.
-    const rungs = mgr.snapshotsWithPairs().filter((s) => s.modelId === 'primary-plus');
+    const rungs = mgr.snapshotsWithModelCredentials().filter((s) => s.modelId === 'primary-plus');
     assert.equal(
       rungs.length,
       1,
@@ -219,7 +220,7 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
     assert.equal(result.modelUsed, 'secondary-plus');
 
     const mgr = registry.getCircuitBreakerManager();
-    const rungs = mgr.snapshotsWithPairs().filter((s) => s.modelId === 'primary-plus');
+    const rungs = mgr.snapshotsWithModelCredentials().filter((s) => s.modelId === 'primary-plus');
     assert.equal(
       rungs.length,
       1,
@@ -239,7 +240,7 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
       !shaping.calls.some((c) => shapingSubjects().includes(c.subject)),
       `a 5xx with a stated wait must not shape the credential, got ${JSON.stringify(shaping.calls)}`
     );
-    const served = mgr.snapshotsWithPairs().find((s) => s.modelId === 'secondary-plus');
+    const served = mgr.snapshotsWithModelCredentials().find((s) => s.modelId === 'secondary-plus');
     assert.equal(served?.state, 'CLOSED', 'a 503 on one model must not cool everything the key serves');
   });
 
@@ -287,7 +288,7 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
     assert.ok(
       !registry
         .getCircuitBreakerManager()
-        .snapshotsWithPairs()
+        .snapshotsWithModelCredentials()
         .some((s) => s.modelId === 'primary-plus' && s.totalFailures > 0),
       'an aborted wait must not count as a model failure'
     );
@@ -347,14 +348,14 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
     assert.equal(result.modelUsed, 'primary-plus');
     assert.equal(result.inplaceRetries, 1);
     // The mirror image of case 1: 429 is quota, so the credential that hit it is
-    // shaped and the pair carries the wait. A plain 429 names ONE model's window
-    // (tripScope 'pair'), so the cooldown lands on the credential × model pair and
+    // shaped and the credential × model subject carries the wait. A plain 429 names ONE model's window
+    // (tripScope 'model_credential'), so the cooldown lands on the credential × model subject and
     // the same credential's other models stay admissible.
     assert.ok(
       shaping.calls.some(
         (c) => c.subject === credentialModelSubject('mock', 'aa11bb22', 'primary-plus') && c.ms >= 1_000
       ),
-      `expected penalize on the pair subject, got ${JSON.stringify(shaping.calls)}`
+      `expected penalize on the credential × model subject, got ${JSON.stringify(shaping.calls)}`
     );
   });
 });

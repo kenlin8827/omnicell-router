@@ -847,6 +847,71 @@ function normalizeAccessLogConfig(raw: unknown): {
   };
 }
 
+const BREAKER_TRIP_SCOPE_VALUES: Record<string, true> = {
+  auto: true,
+  model_credential: true,
+  credential: true,
+  model: true,
+  provider: true,
+};
+
+const asBreakerRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+/**
+ * Canonicalize every PRESENT breaker trip `scope` value at a WRITE boundary: a
+ * stale console tab or raw draft carrying the retired `'pair'` spelling would
+ * otherwise be written back verbatim. Unknown values resolve to the same
+ * `'auto'` fallback the load path applies. An absent scope is left absent
+ * (already the default), and sibling fields are preserved.
+ *
+ * @returns true when at least one value changed.
+ */
+function canonicalizeCircuitBreakerNode(cbRaw: unknown): boolean {
+  const cb = asBreakerRecord(cbRaw);
+  const rules = asBreakerRecord(cb?.rules);
+  if (!cb || !rules) return false;
+  let changed = false;
+  const canonicalizeTrip = (tripRaw: unknown): void => {
+    const trip = asBreakerRecord(tripRaw);
+    if (!trip) return;
+    for (const rule of Object.values(trip)) {
+      const rec = asBreakerRecord(rule);
+      if (!rec || !('scope' in rec)) continue;
+      const canonical =
+        rec.scope === 'pair'
+          ? 'model_credential'
+          : typeof rec.scope === 'string' && BREAKER_TRIP_SCOPE_VALUES[rec.scope] === true
+            ? rec.scope
+            : 'auto';
+      if (rec.scope !== canonical) {
+        rec.scope = canonical;
+        changed = true;
+      }
+    }
+  };
+  canonicalizeTrip(rules.trip);
+  const byProvider = asBreakerRecord(rules.byProvider);
+  if (byProvider) {
+    for (const provider of Object.values(byProvider)) {
+      const provRules = asBreakerRecord(provider);
+      if (provRules) canonicalizeTrip(provRules.trip);
+    }
+  }
+  return changed;
+}
+
+/** Canonicalize breaker scopes in a disk root (grouped `resilience.*` or flat). */
+function canonicalizeDiskCircuitBreakerScopes(disk: Record<string, unknown>): boolean {
+  let changed = false;
+  const resilience = asBreakerRecord(disk.resilience);
+  if (resilience && canonicalizeCircuitBreakerNode(resilience.circuitBreaker)) changed = true;
+  if (canonicalizeCircuitBreakerNode(disk.circuitBreaker)) changed = true;
+  return changed;
+}
+
 /**
  * Resolve the `circuitBreaker:` tree from a raw parsed config. Top-level knobs
  * merge shallow (unchanged from the old spread); the NEW `rules` tree merges
@@ -873,8 +938,11 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const ms = (v: unknown): number | undefined =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
   const flag = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
-  const scope = (v: unknown): 'auto' | 'pair' | 'credential' | 'model' | 'provider' =>
-    v === 'pair' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+  // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+  const scope = (v: unknown): 'auto' | 'model_credential' | 'credential' | 'model' | 'provider' => {
+    if (v === 'pair') return 'model_credential';
+    return v === 'model_credential' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+  };
   const canaryMode = (v: unknown): 'backoff' | 'initial' | 'close' =>
     v === 'initial' || v === 'close' ? v : 'backoff';
 
@@ -1740,9 +1808,10 @@ let _shadowWriteWarned = false;
  * after every successful save and at boot, so a one-version downgrade
  * restores the config the operator last saved — not the bytes captured at
  * upgrade time. The projection is the previous version's own layout table
- * (`projectDiskToPreviousVersion`), never an inverse migration. Paths the
- * older schema has no row for cannot enter that file; they are named once and
- * remain in the newer file and its snapshot.
+ * (`projectDiskToPreviousVersion`) plus any step-owned value back-projection
+ * (`Migration.projectBack`) — never an inverse migration. Paths the older
+ * schema has no row for cannot enter that file; they are named once and remain
+ * in the newer file and its snapshot.
  */
 function writeDowngradeShadow(configPath: string, disk: Record<string, unknown>): void {
   try {
@@ -2025,6 +2094,10 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // be written back verbatim (migrateConfig is a no-op for a current-version
     // file). A change forces the canonical regroup write below.
     const canonicalizedSelection = canonicalizeSelectionValues(disk.routing);
+    // Same write-boundary rule for breaker trip scopes: a current-version
+    // draft carrying the retired `'pair'` spelling must not be written back
+    // verbatim (a change forces the canonical regroup write below).
+    const canonicalizedBreakerScopes = canonicalizeDiskCircuitBreakerScopes(disk as Record<string, unknown>);
     const rawTiers = (disk.routing as { tiers?: unknown } | undefined)?.tiers;
     const modeError = invalidMembershipModeError(
       rawTiers && typeof rawTiers === 'object' && !Array.isArray(rawTiers) ? rawTiers as TiersConfig : undefined,
@@ -2053,7 +2126,8 @@ export function saveRawConfig(yamlContent: string): { success: boolean; error?: 
     // is BOTH current AND the first key; anything else goes through the
     // canonical regroup, which rewrites it first with the current version.
     const firstIsVersion = parsed.schemaVersion === SCHEMA_VERSION && Object.keys(parsed)[0] === 'schemaVersion';
-    const writeVerbatim = fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection;
+    const writeVerbatim =
+      fromVersion === SCHEMA_VERSION && firstIsVersion && !canonicalizedSelection && !canonicalizedBreakerScopes;
     fs.writeFileSync(configPath, writeVerbatim ? yamlContent : stringify(disk), 'utf8');
     writeDowngradeShadow(configPath, disk as Record<string, unknown>);
     if (warnings.length > 0) {
@@ -2194,6 +2268,9 @@ export function saveConfig(newConfig: Partial<RouterConfig>): { success: boolean
     // hand-built PUT) that still posts an unknown/retired spelling must never
     // reach disk — it resolves to the default `priority`.
     canonicalizeSelectionValues(merged);
+    // Breaker trip scopes share the same write-boundary rule: a stale console
+    // tab or hand-built PUT must never persist the retired `'pair'` spelling.
+    canonicalizeCircuitBreakerNode(merged.circuitBreaker);
     // `routing.effortFallback` (schema v17) is ladder-validated on read; a
     // hand-built PUT or a stale tab must not persist an out-of-ladder value
     // (ADR-0011). Same write-boundary rule as the selection spellings above.

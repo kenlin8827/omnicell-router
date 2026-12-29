@@ -197,7 +197,7 @@ The gateway enforces strict operational boundaries based on entry mode:
 ### 4.4 Guarded Pin Eviction (ADR-0002)
 Sessions pin to a specific physical model instance to maximize upstream KV prompt cache retention. A pin is evicted and migrated to a healthy landing only when:
 1. The pinned model is removed from configuration or excluded by an updated denylist.
-2. The pinned model reads fully `unavailable` (its model breaker is open, or all credential pairs are down).
+2. The pinned model reads fully `unavailable` (its model breaker is open, or all model-credential breakers are down).
 3. Landing guard: the new target must belong to the active tier (cross-tier migration allowed only if the tier is completely depleted).
 
 ---
@@ -215,15 +215,16 @@ Upstream errors are normalized into seven operational categories:
 7. `bad_request` (HTTP 400): Client-side or payload rejection. Does not trip circuit breakers.
 
 ### 5.2 Tripping Scopes & Capability Vocabulary
-Circuit breakers isolate failures across three distinct scopes:
+Circuit breakers isolate failures across four distinct scopes:
 - **`model` scope**: Trips only the model globally when the failure is model-wide.
 - **`credential` scope**: Trips across all models utilizing a specific credential (identified by `keyHashPrefix = sha256(key)[0..7]`).
-- **`pair` scope**: Trips only the specific `(model, credential)` tuple.
+- **`model_credential` scope**: Trips only the specific `(model, credential)` tuple.
+- **`provider` scope**: Trips every `(model, credential)` tuple of the provider's models.
 
 At the health aggregation layer, models report status using capability vocabulary:
 - **`available`**: Healthy and ready to serve traffic.
 - **`recovering`**: Operating in `HALF_OPEN` probe state.
-- **`unavailable`**: Model breaker `OPEN` or every candidate credential pair down.
+- **`unavailable`**: Model breaker `OPEN` or every candidate model-credential breaker down.
 
 ### 5.3 Two-Stage Execution & KV Cache Protection (ADR-0005)
 `executeCandidatePool` acts as the single choke point for upstream execution:

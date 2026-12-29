@@ -85,7 +85,7 @@ flowchart TD
   G -->|"是"| X["超时出口（§2.1）：重取 verdict"]
   D --> H{"上游结果"}
   H -->|"成功"| OK["正常终态"]
-  H -->|"429，RA ≤ 30s"| I["锁定配对原地等待"]
+  H -->|"429，RA ≤ 30s"| I["锁定模型×凭据原地等待"]
   I --> D
   H -->|"429，30s ~ 2min"| J["429 + Retry-After"]
   H -->|"429，≥ 2min 且可换路"| K["换路 rebind"]
@@ -125,7 +125,7 @@ flowchart TD
 同步惊群），此后 1 s 是「复查仍满」时的重探上限。保留重复探测是刻意的：
 等待期间可能有同伴释放槽位，也可能新装上一个冷却。
 
-等待期间**锁定同一个 `model x credential` 配对**：不重跑 `selectCredential()`、
+等待期间**锁定同一个 `model x credential` 模型×凭据**：不重跑 `selectCredential()`、
 不设 `selection.bind`、不 rebind。这是把 KEEP-BOUND 铁律从「拒绝时」延伸到
 「等待时」。
 
@@ -185,7 +185,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 缺省时回退读取 `err.headers['retry-after']`——`/v1/systemone` 从不经过
 `ErrorClassifier`），下界 1 s，绝不从错误文案中刮取，也绝不是本地整形器的估算值。
 
-**(4) 入站超时用「被锁定配对」的时间，不用池内最小值。** 等待期间配对锁定
+**(4) 入站超时用「被锁定模型×凭据」的时间，不用池内最小值。** 等待期间模型×凭据锁定
 （第 2 节 KEEP-BOUND），客户端重试大概率仍绑回同一 `model x credential`。
 按第 3 节的 `min(peek(...))` 作答，该值可能来自另一个凭证，客户端回来时绑定
 那个仍未开窗，于是再撞一次 30 s 超时。池内最小值**只属于第 3 节的上游 429
@@ -198,7 +198,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 
 | 条件 | 动作 |
 | :--- | :--- |
-| `Retry-After <= 30 s`（可配置） | **原地等待**，锁定同一配对，等完就地派发。cache 保住。 |
+| `Retry-After <= 30 s`（可配置） | **原地等待**，锁定同一模型×凭据，等完就地派发。cache 保住。 |
 | `30 s < Retry-After < 2 min`（可配置） | **返回失败 + `Retry-After`**。 |
 | `Retry-After >= 2 min`，`canExecuteScoped` 放行**且**池内有可用候选 | **换路**（允许 rebind）。 |
 | `Retry-After >= 2 min`，**无法换路**（池内无候选**或**断路器不放行） | **返回 `Retry-After` = 池内最小可用时间**，即全池 `min(peek(subject).retryAfterMs)`（含冷却），下限 1 s。 |
@@ -219,7 +219,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
   `penalize()` 会让 30 s 预算内的每一次探测都读到约 60 s 的可用时间，
   重入在数学上必然超时。断路器仍独立记录该失败，只抑制整形冷却；若确需
   下限，必须与 `retry.inplace.maxRateLimitWaitMs`（同一份等待预算）同源，
-  不得再立一个独立常量。普通 `pair` 级 429 仅惩罚配对 subject
+  不得再立一个独立常量。普通 `model_credential` 级 429 仅惩罚模型×凭据 subject
   （`credential:<provider>:<prefix>#<model>`）；当断路器升级或规则覆盖将跳闸范围
   扩大到 `credential` 时，整形冷却同步作用于凭证 subject
   （`credential:<provider>:<prefix>`）。链预算耗尽（`poolDeadlineHit` /
@@ -294,7 +294,7 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 - 本地 cap 从「逼出一次试探性调用的提示」变成「可以等过去的准入条件」。
   它仍然永不触发断路器：换路合法性的唯一来源依旧是真实的上游失败
   （ADR-0004 继续把限流当作独立一轴）。
-- 可观测性变成必需：每次等待、重入、强制放行、预算耗尽都要带配对身份落进
+- 可观测性变成必需：每次等待、重入、强制放行、预算耗尽都要带模型×凭据身份落进
   限流事件账本，否则新增的延迟无法解释。`grace-admitted` / `denied` 词表
   需要补 `waited` / `reentered` / `budget-exhausted`。
 - `executeCandidatePool` 仍是唯一咽喉（ADR-0005）；准入函数包住它，而不是
@@ -315,8 +315,8 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
 ## 实现清单
 
 - [ ] 抽出 `admitRequest()`；跨重入携带 `requestId`、准入状态与累计已等待时长。
-- [ ] 2 s / 30 s 累计预算 + 1 s 能力探测；保持配对锁定。
-- [ ] 把 KEEP-BOUND 的 `forced` 立即派发改成同一配对上的有界等待。
+- [ ] 2 s / 30 s 累计预算 + 1 s 能力探测；保持模型×凭据锁定。
+- [ ] 把 KEEP-BOUND 的 `forced` 立即派发改成同一模型×凭据上的有界等待。
 - [ ] 实现限流阶梯（429）与池内最小 `Retry-After`。
 - [ ] 预算耗尽的响应契约（第 2.1 节）：超时瞬间重取 verdict、结构化
       `RateLimitWaitExhausted` → 429 三头、SSE error event 的 `retry_after_ms`、

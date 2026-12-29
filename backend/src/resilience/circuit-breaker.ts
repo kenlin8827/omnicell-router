@@ -67,9 +67,9 @@ export const RATE_LIMIT_MIN_COOLDOWN_MS = 1000;
 export const RATE_LIMIT_NO_RETRY_AFTER_CAP_MS = 60 * 1000;
 
 /**
- * Escalation defaults for a plain (pair-scoped) 429
+ * Escalation defaults for a plain (model_credential-scoped) 429
  * (`circuitBreaker.rules.trip.rateLimit.escalate`). A 429 names ONE model's
- * admission window, so the default trip stays on that model × credential pair;
+ * admission window, so the default trip stays on that model × credential tuple;
  * when the SAME credential answers plain 429s on this many DISTINCT models
  * inside the window, the throttle stops reading as one model's queue and starts
  * reading as the credential's own ceiling — the trip then widens to every model
@@ -109,10 +109,13 @@ export function resolveBreakerRules(
   const ratio = (v: unknown, fallback: number): number =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1 ? v : fallback;
   const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
-  const scope = (v: unknown): BreakerScopeOverride =>
-    v === 'auto' || v === 'pair' || v === 'credential' || v === 'model' || v === 'provider'
-      ? (v as BreakerScopeOverride)
+  // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+  const scope = (v: unknown): BreakerScopeOverride => {
+    if (v === 'pair') return 'model_credential';
+    return v === 'auto' || v === 'model_credential' || v === 'credential' || v === 'model' || v === 'provider'
+      ? v
       : 'auto';
+  };
   const mode = (v: unknown): OnCanaryFailureMode =>
     v === 'initial' || v === 'close' || v === 'backoff' ? (v as OnCanaryFailureMode) : 'backoff';
 

@@ -57,9 +57,9 @@
 
 ### 3. 韧性、限流与配额
 
-- **熔断器**（ADR-0004）—— 七类错误（`quota`、`auth`、`rate_limit`、`server_error`、`timeout`、`network`、`bad_request`）在 `model` / `credential` / `pair` / `provider` 作用域触发；熔断层状态词为 `CLOSED` / `HALF_OPEN` / `OPEN`，模型健康聚合层为 `available` / `recovering` / `unavailable`。
+- **熔断器**（ADR-0004）—— 七类错误（`quota`、`auth`、`rate_limit`、`server_error`、`timeout`、`network`、`bad_request`）在 `model` / `credential` / `model_credential` / `provider` 作用域触发；熔断层状态词为 `CLOSED` / `HALF_OPEN` / `OPEN`，模型健康聚合层为 `available` / `recovering` / `unavailable`。
 - **熔断规则页（Breaker Rules）**—— 编辑触发策略（连续失败、失败率窗口、配额/认证/限流触发行为、冷却与作用域），实时对比默认值；控制台页亦可手动触发或重置熔断器。
-- **失败事件台账**（ADR-0013）—— 每次失败的上游模型调用按 pair 记录，10 秒风暴合并，内存有界环形缓冲加 `traces.db` 持久镜像，可在失败页查看与清理。
+- **失败事件台账**（ADR-0013）—— 每次失败的上游模型调用按模型×凭据记录，10 秒风暴合并，内存有界环形缓冲加 `traces.db` 持久镜像，可在失败页查看与清理。
 - **限流** —— 滑动窗口规则（时间窗口内的 `requests` / `tokens` / `costUsd`），可挂在每个 API Key（入站，429 + `Retry-After`，对亚秒级突发提供有界宽限等待）与每个上游凭据（出站治理）上；活动窗口与触发事件均在限流页可见。
 - **声明式配额探测**（ADR-0009）—— 内置覆盖声明、代码适配器与运维自定义的小型 DSL 探测计划；快照与 `quota_events` 台账呈现在配额页。配额知识**仅用于展示/观测**，永不门控路由。
 
@@ -427,7 +427,7 @@ OCR 不自带任何插件（ADR-0032）—— 集成由运维者自行添加。�
 会话中途换模型会令上游前缀缓存失效。OCR 将会话钉选到确切物理实例，并采用**原地抖动重试**：瞬时 5xx/超时优先重试同一上游，保住已预热的 prefix 缓存后才进行同层故障转移。提示位置、缓存断点翻译与系统块排序均受缓存完整性规则约束。
 
 ### Q4：上游模型失败或额度耗尽时会发生什么？
-错误被归为七类：`quota`（按配置冷却硬触发）、`auth`、`rate_limit`（整形退避 / 原地等待）、`server_error`、`timeout`（原地重试再转移）、`network` 与 `bad_request`（不重试）。熔断器对模型、凭据、pair 与供应商作用域独立工作；每次失败的上游调用都记入失败事件台账并显示在失败页。熔断规则可在熔断规则页编辑。
+错误被归为七类：`quota`（按配置冷却硬触发）、`auth`、`rate_limit`（整形退避 / 原地等待）、`server_error`、`timeout`（原地重试再转移）、`network` 与 `bad_request`（不重试）。熔断器对模型、凭据、模型×凭据与供应商作用域独立工作；每次失败的上游调用都记入失败事件台账并显示在失败页。熔断规则可在熔断规则页编辑。
 
 ### Q5：可以在本机跑模型并通过同一个网关使用吗？
 **可以。** 安装本地引擎（llama.cpp 内置；Strata/PolyStrata/Seppia/llm.asm 为插件），从模型市场或本地模型页下载/导入 GGUF，在运行模型页启动。模型会自动注册为 `local/<name>`，可直接调用并走同一条路由管线，零成本且全程可追踪。自动成员模式不收供应商 `local`；手动梯队可以用显式成员规则认领。运行监视器展示实时吞吐。

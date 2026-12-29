@@ -138,10 +138,11 @@ export function credentialSubject(provider: string, keyHashPrefix: string): stri
   return `credential:${provider}:${keyHashPrefix}`;
 }
 /**
- * One credential × one model — the PAIR a plain 429 most likely names: an
- * upstream per-model window (RPM/TPM on that model) throttles only that pair,
- * so its shaping cooldown never cools the credential's other models. The `#`
- * separator keeps the pair subject disjoint from any credential subject.
+ * One credential × one model — the credential × model subject a plain 429 most
+ * likely names: an upstream per-model window (RPM/TPM on that model) throttles
+ * only that subject, so its shaping cooldown never cools the credential's
+ * other models. The `#` separator keeps the subject disjoint from any
+ * credential subject.
  */
 export function credentialModelSubject(provider: string, keyHashPrefix: string, modelId: string): string {
   return `credential:${provider}:${keyHashPrefix}#${modelId}`;
@@ -149,7 +150,7 @@ export function credentialModelSubject(provider: string, keyHashPrefix: string, 
 
 /**
  * Snapshot `rule` label for a subject that carries a live shaping cooldown but
- * no local constraint at all — the credential × model pair a plain 429 cools.
+ * no local constraint at all — the credential × model subject a plain 429 cools.
  * Such a row has no window math (`limit`/`used` 0), so readers use the label to
  * tell "cooled by upstream evidence" apart from a configured cap.
  */
@@ -460,10 +461,11 @@ export class RateLimiter {
     for (const logKey of [...this.windows.keys()]) {
       if (!keep.has(logKey)) this.windows.delete(logKey);
     }
-    // Shaping cooldowns are upstream evidence about a credential or pair, not an
-    // artifact of the local rule table: a subject the operator configured no
-    // rule for is still penalized on a 429, and a rule edit must not erase a
-    // wait the upstream asked for. Only expired deadlines are dropped.
+    // Shaping cooldowns are upstream evidence about a credential or a
+    // credential × model subject, not an artifact of the local rule table: a
+    // subject the operator configured no rule for is still penalized on a 429,
+    // and a rule edit must not erase a wait the upstream asked for. Only
+    // expired deadlines are dropped.
     const reloadNow = now;
     for (const [subject, until] of [...this.cooldowns]) {
       if (!(reloadNow < until)) this.cooldowns.delete(subject);
@@ -667,7 +669,7 @@ export class RateLimiter {
 
   /**
    * Feed a provider-declared throttle wait back into the local window: the subject
-   * (a credential, or one credential × model pair for a model-scoped 429) is
+   * (a credential, or one credential × model subject for a model-scoped 429) is
    * considered at-cap until the upstream's Retry-After (or a default, when the
    * answer carries none) elapses — the local shaping then steers NEW sessions
    * away WITHOUT waiting to rediscover the limit by hitting the wall again. The
@@ -833,7 +835,7 @@ export class RateLimiter {
   /**
    * Observability snapshot: every tracked subject × constraint with its live
    * window sum, plus one row per cooldown-only subject (a cooled credential ×
-   * model pair with no local rule). Powers /api/admin/ratelimit — operators
+   * model subject with no local rule). Powers /api/admin/ratelimit — operators
    * verify a cap is active and see headroom without reading code.
    */
   snapshot(now: number = nowMs()): RateLimitSnapshotEntry[] {
@@ -865,7 +867,7 @@ export class RateLimiter {
       }
     }
     // A shaping cooldown binds a subject this engine keeps NO local rule for —
-    // the credential × model pair a plain 429 cools. Without a row here the
+    // the credential × model subject a plain 429 cools. Without a row here the
     // console shows a skipped model with an empty window list and no reason at
     // all, so a live cooldown-only subject is reported on its own row (rule
     // COOLDOWN_ONLY_RULE, no window math) instead of being invisible.

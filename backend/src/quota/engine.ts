@@ -2,7 +2,7 @@ import { DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_QUOTA_PROBE_TIMEOUT_MS } from '../c
 import { BUILTIN_QUOTA_DECLARATIONS, builtinAdapters } from './declarations.js';
 import { evalSuccessIf, resolveWindows, validateEntry } from './dsl.js';
 import { captureBody, resolveVerdict, upstreamCode } from './verdict.js';
-import { getQuotaStore } from './store.js';
+import { getQuotaStore, providerCredentialKey } from './store.js';
 import { proxiedFetch } from '../utils/proxy.js';
 import { parseRetryAfterSeconds } from '../utils/retry-after.js';
 import type {
@@ -18,7 +18,7 @@ import type {
 
 /**
  * Probe engine: merges the three knowledge layers into the
- * effective entry set, executes one GET probe per pair, and lands the result
+ * effective entry set, executes one GET probe per credential, and lands the result
  * in the snapshot store.
  *
  * Precedence (layer order L-c > L-b > L-d, with L-d overriding ONLY through
@@ -286,7 +286,7 @@ export async function runDslProbe(entry: QuotaProbeEntry, opts: RunProbeOpts): P
     });
     // Parsed when it parses (the console pretty-prints an object), raw text
     // otherwise (an HTML error page still says something), and bounded either
-    // way — never hold an arbitrarily large JSON object per pair.
+    // way — never hold an arbitrarily large JSON object per credential.
     let parsed: unknown;
     if (raw) {
       try {
@@ -484,12 +484,12 @@ function sanitizeWindows(windows: QuotaWindow[]): QuotaWindow[] {
 }
 
 /**
- * Probe one pair through its effective entry (DSL or adapter) and land the
+ * Probe one provider credential through its effective entry (DSL or adapter) and land the
  * result in the store. Probe failure NEVER touches breakers — it keeps the
  * old snapshot and marks it stale: the quota plane and the health plane are
  * separate axes; the declared cap only DISPLAYS, it never gates routing.
  */
-export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promise<ProbeRunResult> {
+export async function probeCredential(target: QuotaTarget, opts: RunProbeOpts): Promise<ProbeRunResult> {
   const now = opts.now ?? Date.now;
   let outcome: QuotaProbeOutcome;
   let http: LastProbeCapture | undefined;
@@ -506,8 +506,8 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
     source = 'probed';
     // An adapter is THIRD-PARTY code: it may reject instead of returning the
     // failure object its contract asks for (an unwrapped transport call, its own
-    // defect). Letting that escape would kill the whole pair — no failure record,
-    // no capture, and the cycle dies with the other pairs unprobed — which is
+    // defect). Letting that escape would kill the whole credential — no failure record,
+    // no capture, and the cycle dies with the other credentials unprobed — which is
     // precisely the silent `—` this plane is meant to eliminate. The adapter's
     // id stands in for a URL here: the throw happened before (or outside) any
     // exchange core could see.
@@ -587,13 +587,13 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
   } else {
     // A failed attempt keeps the previous values (store marks staleness;
     // there is no "delete on failure" path — staleness is the honest
-    // signal) AND records WHY, so a pair that never succeeded shows its
+    // signal) AND records WHY, so a credential that never succeeded shows its
     // verdict instead of an eternal `unverified`.
     store.markFailure(opts.providerId, opts.prefix, probeFailureDetail(outcome, http, now(), probedEntry));
   }
   // The raw last exchange rides MEMORY-ONLY (never into the snapshot file) —
   // the console's "inspect last probe" surface reads it back here.
-  if (http) store.recordHttp(`${opts.providerId}#${opts.prefix}`, http);
+  if (http) store.recordHttp(providerCredentialKey(opts.providerId, opts.prefix), http);
   return {
     outcome,
     rateLimited,

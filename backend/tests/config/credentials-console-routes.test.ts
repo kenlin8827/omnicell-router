@@ -94,7 +94,7 @@ mock.module('../../src/opencode/catalog/auto-pull.js', () => ({
 const baseConfig = loadConfig();
 baseConfig.host = '127.0.0.1';
 baseConfig.webAuth = { enabled: false };
-// registry too: P3 step 3 tests drive pair breakers / SUSPECT flags through it.
+// registry too: P3 step 3 tests drive model-credential breakers / SUSPECT flags through it.
 const { app, registry } = createServer(baseConfig, true);
 
 // ---------------------------------------------------------------------------
@@ -1401,15 +1401,15 @@ describe('GET /api/admin/providers — masked store views', () => {
 });
 
 // ---------------------------------------------------------------------------
-// pair-health overlay on the credential-store status and
+// model-credential-health overlay on the credential-store status and
 // the SUSPECT lifecycle (reconnect / Push clear it; nothing else does).
 // ---------------------------------------------------------------------------
 
-describe('GET /api/admin/credential-store — pair-health overlay (additive)', () => {
-  it('adds suspect/openPairs/cooldownUntilMs per credential; old fields untouched; masked-only', async () => {
+describe('GET /api/admin/credential-store — model-credential-health overlay (additive)', () => {
+  it('adds suspect/openModelBreakers/cooldownUntilMs per credential; old fields untouched; masked-only', async () => {
     const p = credPaths();
-    const keyA = 'sk-pair-health-A';
-    const keyB = 'sk-pair-health-B';
+    const keyA = 'sk-cred-health-A';
+    const keyB = 'sk-cred-health-B';
     seedOcr(p, {
       anthropic: [
         { id: 'c-a', key: keyA, active: true },
@@ -1420,8 +1420,8 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
     const cb = registry.getCircuitBreakerManager();
     const prefixA = keyHashPrefix(keyA);
     const prefixB = keyHashPrefix(keyB);
-    // B cooling in one pair; A administratively suspect (never auto-returns).
-    cb.tripPair('mock-lite', prefixB, { cooldownMs: 600000 }, 'anthropic');
+    // B cooling in one model-credential; A administratively suspect (never auto-returns).
+    cb.tripModelCredential('mock-lite', prefixB, { cooldownMs: 600000 }, 'anthropic');
     cb.getCredentialStateStore().mark('anthropic', prefixA, 'confirmed-bad key (test)');
     try {
       const res = await app.inject({ method: 'GET', url: '/api/admin/credential-store' });
@@ -1432,10 +1432,10 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
       const b = anthropic.credentials.find((x: { id: string }) => x.id === 'c-b');
 
       expect(a.suspect).toBe(true);
-      expect(a.openPairs).toBe(0);
+      expect(a.openModelBreakers).toBe(0);
       expect(a.cooldownUntilMs).toBeUndefined();
       expect(b.suspect).toBe(false);
-      expect(b.openPairs).toBe(1);
+      expect(b.openModelBreakers).toBe(1);
       expect(typeof b.cooldownUntilMs).toBe('number');
       expect(b.cooldownUntilMs).toBeGreaterThan(Date.now() - 1000);
 
@@ -1452,7 +1452,7 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
     }
   });
 
-  it('credentials without a keyHash (keyless rows) get suspect:false + openPairs:0', async () => {
+  it('credentials without a keyHash (keyless rows) get suspect:false + openModelBreakers:0', async () => {
     const p = credPaths();
     seedOcr(p, { zen: [{ id: 'c-keyless', key: '' }] });
     bindStore(p);
@@ -1461,7 +1461,7 @@ describe('GET /api/admin/credential-store — pair-health overlay (additive)', (
       .json()
       .store.credentials.find((a: { providerId: string }) => a.providerId === 'zen');
     expect(zen.credentials[0].suspect).toBe(false);
-    expect(zen.credentials[0].openPairs).toBe(0);
+    expect(zen.credentials[0].openModelBreakers).toBe(0);
   });
 });
 
@@ -1735,7 +1735,7 @@ describe('POST .../providers/:id/credentials/reorder', () => {
     // refreshed inline list = store-status overlay shape (P3-step3 keys present)
     expect(body.credentials.map((a: { id: string }) => a.id)).toEqual(['c-b', 'c-a']);
     expect(body.credentials[0].suspect).toBe(false);
-    expect(body.credentials[0].openPairs).toBe(0);
+    expect(body.credentials[0].openModelBreakers).toBe(0);
     // masked-only wire contract (Decision 1 risk branch)
     expect(res.body).not.toContain(keyA);
     expect(res.body).not.toContain(keyB);

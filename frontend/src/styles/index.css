@@ -3770,7 +3770,7 @@ tbody tr.is-current,
 .quota-peek-row:hover {
   background: var(--chip-bg);
 }
-/* Per-pair refresh: revealed on row hover (opacity only — the slot keeps its
+/* Per-credential refresh: revealed on row hover (opacity only — the slot keeps its
    space, so revealing it never shifts the headline percentage). Focus-visible
    keeps it reachable by keyboard. */
 .quota-peek-refresh {
@@ -4266,8 +4266,8 @@ tbody tr.is-current,
   }
 }
 
-/* ── Failures page — (model × credential) pair cards ───────────────────────
-   One card per failed pair in the overview. A real grid (not a wrapping flex
+/* ── Failures page — (model × credential) cards ────────────────────────────
+   One card per failed (model × credential) in the overview. A real grid (not a wrapping flex
    strip with a max-width) keeps every card the same width and closes the
    ragged trailing gaps; each card is a <button> on the nested-card surface
    (--bg-elev) instead of .btn's button chrome, because it is a container of
@@ -4281,7 +4281,7 @@ tbody tr.is-current,
    distribution bar, and the cause tags (12% soft-fill pills: rose / amber /
    --accent teal for request-side 4xx / --text-dim). The failure total is a
    large neutral figure: color encodes cause, not rank. */
-.failure-pair-grid {
+.failure-target-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
   grid-auto-rows: 1fr;
@@ -4289,7 +4289,7 @@ tbody tr.is-current,
   align-content: start;
   padding: 2px;
 }
-.failure-pair-card {
+.failure-target-card {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -4305,25 +4305,25 @@ tbody tr.is-current,
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
-.failure-pair-card:hover {
+.failure-target-card:hover {
   border-color: var(--card-border-hover);
   background: color-mix(in srgb, var(--accent) 5%, var(--bg-elev));
   box-shadow: var(--card-shadow-hover);
 }
-.failure-pair-card:focus-visible {
+.failure-target-card:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
-.failure-pair-card:active {
+.failure-target-card:active {
   transform: scale(0.995);
 }
-.failure-pair-head {
+.failure-target-head {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
 }
-.failure-pair-model {
+.failure-target-model {
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
@@ -4334,24 +4334,24 @@ tbody tr.is-current,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.failure-pair-arrow {
+.failure-target-arrow {
   flex-shrink: 0;
   color: var(--text-dim);
   transition: transform 0.15s ease, color 0.15s ease;
 }
-.failure-pair-card:hover .failure-pair-arrow,
-.failure-pair-card:focus-visible .failure-pair-arrow {
+.failure-target-card:hover .failure-target-arrow,
+.failure-target-card:focus-visible .failure-target-arrow {
   color: var(--accent);
   transform: translateX(2px);
 }
-.failure-pair-meta {
+.failure-target-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
 }
-.failure-pair-cred {
+.failure-target-cred {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -4362,19 +4362,19 @@ tbody tr.is-current,
   color: var(--text-dim);
   white-space: nowrap;
 }
-.failure-pair-cred > svg {
+.failure-target-cred > svg {
   flex-shrink: 0;
   opacity: 0.8;
 }
-.failure-pair-cred > span {
+.failure-target-cred > span {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.failure-pair-cred.is-unattributed {
+.failure-target-cred.is-unattributed {
   font-family: inherit;
   opacity: 0.85;
 }
-.failure-pair-metric {
+.failure-target-metric {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4383,7 +4383,7 @@ tbody tr.is-current,
   padding-top: 8px;
   border-top: 1px solid var(--divider);
 }
-.failure-pair-total {
+.failure-target-total {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -4394,12 +4394,12 @@ tbody tr.is-current,
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.failure-pair-total-text {
+.failure-target-total-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.failure-pair-icon {
+.failure-target-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4407,11 +4407,11 @@ tbody tr.is-current,
   height: 22px;
   flex-shrink: 0;
   border-radius: 6px;
-  color: var(--pair-color, var(--accent));
+  color: var(--target-color, var(--accent));
   background: transparent;
-  border: 1px solid color-mix(in srgb, var(--pair-color, var(--accent)) 35%, transparent);
+  border: 1px solid color-mix(in srgb, var(--target-color, var(--accent)) 35%, transparent);
 }
-.failure-pair-last {
+.failure-target-last {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -4422,29 +4422,29 @@ tbody tr.is-current,
   color: var(--text-dim);
   white-space: nowrap;
 }
-.failure-pair-last > svg {
+.failure-target-last > svg {
   flex-shrink: 0;
   opacity: 0.8;
 }
-.failure-pair-bar {
+.failure-target-bar {
   display: flex;
   gap: 2px;
   height: 4px;
   margin-top: 1px;
 }
-.failure-pair-bar > span {
+.failure-target-bar > span {
   min-width: 3px;
   border-radius: 999px;
   transition: width 0.2s ease;
 }
-.failure-pair-causes {
+.failure-target-causes {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 6px;
   margin-top: 2px;
   min-width: 0;
 }
-.failure-pair-cause {
+.failure-target-cause {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -4459,12 +4459,12 @@ tbody tr.is-current,
   color: var(--cause-color, var(--text-dim));
   white-space: nowrap;
 }
-.failure-pair-cause > span:first-child {
+.failure-target-cause > span:first-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.failure-pair-cause-n {
+.failure-target-cause-n {
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-weight: var(--font-semibold);

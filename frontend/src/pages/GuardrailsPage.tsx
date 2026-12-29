@@ -4,7 +4,7 @@ import { isTakenDown } from '../lib/guardrails-matrix';
 import { ShieldAlert, RefreshCw, RotateCcw, Ban, Zap, Loader2, AlertTriangle } from 'lucide-react';
 import { api, opencodeApi, type GatewayStatusResponse, type BreakerInfo, type BreakerTripScope, type CredentialHealth } from '../lib/api';
 import { useModelTest, type ModelTestTarget } from '../lib/useModelTest';
-import { buildPairCards, effectiveState, effectiveCooldown, isModelWideTrip, type PairCard } from '../lib/guardrails-matrix';
+import { buildModelCredentialCards, effectiveState, effectiveCooldown, isModelWideTrip, type ModelCredentialCard } from '../lib/guardrails-matrix';
 import { formatReason } from '../lib/reason';
 import { useI18n } from '../i18n/I18nContext';
 import { useToast } from '../components/ToastProvider';
@@ -34,17 +34,17 @@ const TRIP_PRESETS: { label: string; ms: number }[] = [
   { label: '7d', ms: 7 * 24 * 3600 * 1000 },
 ];
 
-/** Trip scopes in panel order — 'model' first = today's default flow. */
-const TRIP_SCOPES: BreakerTripScope[] = ['model', 'credential', 'pair', 'provider'];
+/** Trip scopes in panel order — 'model' first = default flow. */
+const TRIP_SCOPES: BreakerTripScope[] = ['model', 'credential', 'model_credential', 'provider'];
 const SCOPE_LABEL_KEY: Record<BreakerTripScope, string> = {
   model: 'guardrails.scopeModel',
   credential: 'guardrails.scopeCredential',
-  pair: 'guardrails.scopePair',
+  model_credential: 'guardrails.scopeModelCredential',
   provider: 'guardrails.scopeProvider',
 };
 
 /** Header stat pill: `.badge` with the EN-oriented casing/spacing reset — these
-    carry localized sentences ("Models 7 · pairs 19"), not single state words. */
+    carry localized sentences ("Models 7 · credentials 19"), not single state words. */
 const STAT_BADGE: React.CSSProperties = {
   textTransform: 'none',
   letterSpacing: 'var(--tracking-normal)',
@@ -63,7 +63,7 @@ export const GuardrailsPage: React.FC = () => {
   const confirmDialog = useConfirm();
   // Exact-scope drill-downs (each Combobox carries its own filter input):
   // provider narrows the grid to one provider, model to one modelId;
-  // credential narrows to one credential's pair cards.
+  // credential narrows to one credential's model-credential cards.
   const [providerFilter, setProviderFilter] = useState('');
   const [modelIdFilter, setModelIdFilter] = useState('');
   const [credentialFilter, setCredentialFilter] = useState('');
@@ -79,7 +79,7 @@ export const GuardrailsPage: React.FC = () => {
   // Panel scope — 'model' keeps the legacy whole-model request shape.
   const [tripScope, setTripScope] = useState<BreakerTripScope>('model');
   const [resettingScope, setResettingScope] = useState(false);
-  const [resettingPair, setResettingPair] = useState<string | null>(null);
+  const [resettingCard, setResettingCard] = useState<string | null>(null);
   // Credential roster source: the bound store's masked credentials, fetched once
   // per page. null = not tried, [] = none/unreadable.
   const [storeCredentials, setStoreCredentials] = useState<CredentialHealth[] | null>(null);
@@ -116,12 +116,12 @@ export const GuardrailsPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openTripPanel = (c: PairCard) => {
+  const openTripPanel = (c: ModelCredentialCard) => {
     setTripPanelKey(c.key);
     setTripReason('');
     // Single-credential columns (store chain of 1, or the config-baked key)
     // route through the no-prefix path — only the model breaker gates them.
-    setTripScope(c.chainLen >= 2 ? 'pair' : 'model');
+    setTripScope(c.chainLen >= 2 ? 'model_credential' : 'model');
     loadStoreCredentials();
   };
 
@@ -134,24 +134,24 @@ export const GuardrailsPage: React.FC = () => {
   const { testingIds, testResults, testOne, isBusy } = useModelTest();
 
   // Model layer (every registered model carries a boot-created breaker) plus
-  // the additive pair layer. Older gateways omit
-  // `pairs` — cards then resolve through the model-mirror/no-record rules.
+  // the additive model-credential layer. Older gateways omit
+  // `modelCredentials` — cards then resolve through the model-mirror/no-record rules.
   const modelBreakers: BreakerInfo[] = status?.circuitBreakers?.breakers || [];
-  const pairBreakers: BreakerInfo[] = status?.circuitBreakers?.pairs?.breakers || [];
+  const modelCredentialBreakers: BreakerInfo[] = status?.circuitBreakers?.modelCredentials?.breakers || [];
   const openCount = status?.circuitBreakers?.tripped || 0;
   const halfOpenCount = status?.circuitBreakers?.halfOpen || 0;
   const totalBreakers = status?.circuitBreakers?.total || 0;
-  const pairOpen = status?.circuitBreakers?.pairs?.tripped || 0;
-  const pairHalf = status?.circuitBreakers?.pairs?.halfOpen || 0;
-  const pairTotal = status?.circuitBreakers?.pairs?.total || 0;
+  const modelCredentialOpen = status?.circuitBreakers?.modelCredentials?.tripped || 0;
+  const modelCredentialHalf = status?.circuitBreakers?.modelCredentials?.halfOpen || 0;
+  const modelCredentialTotal = status?.circuitBreakers?.modelCredentials?.total || 0;
 
   // The full matrix: models × credentials (join/fold semantics live in the
   // pure guardrails-matrix module, pinned by scripts/check-guardrails-matrix).
-  const allItems = useMemo<PairCard[]>(
+  const allItems = useMemo<ModelCredentialCard[]>(
     () =>
-      buildPairCards(
+      buildModelCredentialCards(
         modelBreakers,
-        pairBreakers,
+        modelCredentialBreakers,
         storeCredentials ?? [],
         status?.credentialHashes ?? [],
         {
@@ -160,7 +160,7 @@ export const GuardrailsPage: React.FC = () => {
           machineLogin: t('op.credentialMachineLogin'),
         }
       ),
-    [modelBreakers, pairBreakers, storeCredentials, status, t]
+    [modelBreakers, modelCredentialBreakers, storeCredentials, status, t]
   );
 
   // KPI counters aligned with the tabs: derived from the CARDS via
@@ -169,14 +169,14 @@ export const GuardrailsPage: React.FC = () => {
   const openCards = allItems.filter((c) => !isTakenDown(c) && effectiveState(c) === 'OPEN').length;
   const halfOpenCards = allItems.filter((c) => !isTakenDown(c) && effectiveState(c) === 'HALF_OPEN').length;
 
-  // ROUTABLE pair count per model: tuples that selection can actually use —
+  // ROUTABLE credential count per model: tuples that selection can actually use —
   // neither tripped (state==='OPEN') nor operator-taken-down. HALF_OPEN still
   // serves probe traffic, so it counts as routable. A card with NO tuple
   // record (`snap === undefined`) has never failed and IS routable. This is
   // the truth behind the single-point-of-risk badge (chainLen - open - takedown), NOT the
-  // raw OPEN count: a disabled sibling makes a healthy pair a single point
+  // raw OPEN count: a disabled sibling makes a healthy credential a single point
   // even with zero breakers tripped.
-  const routablePairsByModel = useMemo(() => {
+  const routableCredentialsByModel = useMemo(() => {
     const m = new Map<string, number>();
     for (const c of allItems) {
       if (c.synthetic) continue;
@@ -254,7 +254,7 @@ export const GuardrailsPage: React.FC = () => {
     setBreakerPage(1);
   }, [providerFilter, providerFilterOptions, modelIdFilter, modelFilterOptions, credentialFilter, credentialFilterOptions]);
 
-  const filteredItems = useMemo<PairCard[]>(() => {
+  const filteredItems = useMemo<ModelCredentialCard[]>(() => {
     return allItems
       .filter((c) => {
         if (providerFilter !== '' && c.provider !== providerFilter) return false;
@@ -285,14 +285,14 @@ export const GuardrailsPage: React.FC = () => {
   );
 
   const handleResetAll = async () => {
-    // Blast radius = every model AND every pair breaker, manual trips included.
+    // Blast radius = every model AND every model-credential breaker, manual trips included.
     // The counts mirror what `reset()` iterates server-side (manager.reset).
     const ok = await confirmDialog({
       title: t('guardrails.resetAllConfirmTitle'),
       description: t('guardrails.resetAllConfirmDesc', {
-        total: totalBreakers + pairTotal,
-        open: openCount + pairOpen,
-        half: halfOpenCount + pairHalf,
+        total: totalBreakers + modelCredentialTotal,
+        open: openCount + modelCredentialOpen,
+        half: halfOpenCount + modelCredentialHalf,
       }),
       danger: true,
       confirmLabel: t('guardrails.resetAll'),
@@ -310,7 +310,7 @@ export const GuardrailsPage: React.FC = () => {
     }
   };
 
-  /** Model-level reset (also clears the model's pair breakers — today's `reset(modelId)` semantics). */
+  /** Model-level reset (also clears the model's model-credential breakers — today's `reset(modelId)` semantics). */
   const handleResetOne = async (modelId: string) => {
     setResettingModel(modelId);
     try {
@@ -325,10 +325,10 @@ export const GuardrailsPage: React.FC = () => {
     }
   };
 
-  /** Trip from a pair card at the panel's chosen scope. The card supplies the
+  /** Trip from a model-credential card at the panel's chosen scope. The card supplies the
    *  targets — model/credential for the narrow scopes, provider for the
    *  host-level takedown; the panel only picks the blast radius. */
-  const handleTrip = async (c: PairCard, cooldownMs: number) => {
+  const handleTrip = async (c: ModelCredentialCard, cooldownMs: number) => {
     const scope = tripScope;
     setTrippingKey(c.key);
     const opts = { reason: tripReason.trim() || undefined, cooldownMs };
@@ -351,19 +351,19 @@ export const GuardrailsPage: React.FC = () => {
     }
   };
 
-  /** Scoped reset from an open panel — the undo door for a credential/pair/provider trip. */
-  const handleResetScope = async (c: PairCard) => {
+  /** Scoped reset from an open panel — the undo door for a credential/model_credential/provider trip. */
+  const handleResetScope = async (c: ModelCredentialCard) => {
     const scope = tripScope;
     if (scope === 'model') return;
-    // A credential-wide reset clears every pair breaker of this key for the
+    // A credential-wide reset clears every model-credential breaker of this key for the
     // active provider (manager.resetByScope 'credential' skips other providers'
-    // pairs sharing the same prefix) — count from the same predicate it walks.
+    // rows sharing the same prefix) — count from the same predicate it walks.
     // Provider-wide resets get the same confirm door: both are bulk undos.
     if (scope === 'credential' || scope === 'provider') {
       const mine =
         scope === 'provider'
-          ? pairBreakers.filter((p) => p.provider === c.provider)
-          : pairBreakers.filter((p) => p.keyHashPrefix === c.prefix && p.provider === c.provider);
+          ? modelCredentialBreakers.filter((p) => p.provider === c.provider)
+          : modelCredentialBreakers.filter((p) => p.keyHashPrefix === c.prefix && p.provider === c.provider);
       const ok = await confirmDialog({
         title:
           scope === 'provider'
@@ -406,14 +406,14 @@ export const GuardrailsPage: React.FC = () => {
   /**
    * Recover a card AT THE SCOPE IT WAS TRIPPED WITH (symmetric with the trip):
    * the tuple's recorded `scope` label picks the undo —
-   *   'model'      -> reset every tuple of the model (model-level recovery)
-   *   'credential' -> reset every tuple of (provider, credential)
-   *   'pair'       -> reset exactly this (model × credential) tuple
-   *   'provider'   -> reset every tuple of every model of the provider
+   *   'model'            -> reset every tuple of the model (model-level recovery)
+   *   'credential'       -> reset every tuple of (provider, credential)
+   *   'model_credential' -> reset exactly this (model × credential) tuple
+   *   'provider'         -> reset every tuple of every model of the provider
    * A model-mirror card (chain-less sentinel) resets the model's tuples.
    */
-  const handleRecoverPair = async (c: PairCard) => {
-    setResettingPair(c.key);
+  const handleRecoverCard = async (c: ModelCredentialCard) => {
+    setResettingCard(c.key);
     const scope = c.snap?.scope;
     try {
       if (c.snapSource === 'model-mirror' || scope === 'model') {
@@ -428,8 +428,8 @@ export const GuardrailsPage: React.FC = () => {
         const res = await api.resetBreakersScoped('credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
         toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
       } else {
-        const res = await api.resetBreakersScoped('pair', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
-        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetPairSuccess', { model: c.modelId, credential: c.prefix }));
+        const res = await api.resetBreakersScoped('model_credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
+        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetModelCredentialSuccess', { model: c.modelId, credential: c.prefix }));
         else toast.info(t('guardrails.resetScopeNone'));
       }
       loadStoreCredentials(true); // takedown badges / roster refresh
@@ -437,7 +437,7 @@ export const GuardrailsPage: React.FC = () => {
     } catch (err: any) {
       toast.error(t('guardrails.resetOneFailed') + err.message);
     } finally {
-      setResettingPair(null);
+      setResettingCard(null);
     }
   };
 
@@ -467,12 +467,12 @@ export const GuardrailsPage: React.FC = () => {
 
   /**
    * Probe pinned to THIS card's credential (ProvidersPage's per-credential channel):
-   * credentialId selects the store row, the bare model id the pairing. The
+   * credentialId selects the store row, the bare model id completes the model × credential target. The
    * synthetic config-key column has no store row to pin — the provider probe
    * IS that key (there is no chain). An orphan prefix (credential gone) gets no
    * probe: the default credential would answer for a credential nobody selected.
    */
-  const pairTestTarget = (c: PairCard): ModelTestTarget | null => {
+  const cardTestTarget = (c: ModelCredentialCard): ModelTestTarget | null => {
     const provPrefix = `${c.provider}/`;
     const bare = c.modelId.startsWith(provPrefix) ? c.modelId.slice(provPrefix.length) : c.modelId;
     if (c.synthetic) return { key: c.key, providerId: c.provider, modelId: bare };
@@ -503,8 +503,8 @@ export const GuardrailsPage: React.FC = () => {
     whiteSpace: 'nowrap',
   };
 
-  /** The one card shape: a (model × credential) pairing, label up front. */
-  const renderPairCard = (c: PairCard) => {
+  /** The one card shape: a (model × credential) entry, label up front. */
+  const renderModelCredentialCard = (c: ModelCredentialCard) => {
     const state = effectiveState(c);
     const isClosed = state === 'CLOSED';
     const isOpen = state === 'OPEN';
@@ -515,17 +515,17 @@ export const GuardrailsPage: React.FC = () => {
         ? 'var(--accent-amber)'
         : 'var(--card-border)';
     const res = testResults[c.key];
-    const pTest = pairTestTarget(c);
+    const pTest = cardTestTarget(c);
     const testing = pTest && testingIds.has(pTest.key);
-    const pairTripped = !!c.snap && c.snap.state !== 'CLOSED';
+    const cardTripped = !!c.snap && c.snap.state !== 'CLOSED';
     // The fold counts as a model-level takedown ONLY when IT was model-scoped:
-    // a credential/pair sibling trip raises the same worst-state fold, and
+    // a credential/model_credential sibling trip raises the same worst-state fold, and
     // showing it here would relabel that fault as a model outage.
     const modelTripped = isModelWideTrip(c);
-    // Routable-pair truth (see routablePairsByModel): OPEN **and** takedown
-    // both remove a pair from the pool. Badge fires exactly when the model is
+    // Routable count (see routableCredentialsByModel): OPEN **and** takedown
+    // both remove a credential from the pool. Badge fires exactly when the model is
     // one failure/takedown away from total outage.
-    const routable = routablePairsByModel.get(c.modelId) ?? 0;
+    const routable = routableCredentialsByModel.get(c.modelId) ?? 0;
     const singlePoint = c.chainLen >= 2 && routable === 1;
     // The card's OWN tuple is the only truth: a sibling credential's trip or
     // the derived model fold never leaks counts/cooldowns onto this card.
@@ -572,7 +572,7 @@ export const GuardrailsPage: React.FC = () => {
                 : c.suspect
                   ? t('op.credentialSuspectTip')
                   : noRecord
-                    ? t('guardrails.noPairRecords')
+                    ? t('guardrails.noModelCredentialRecords')
                     : undefined
             }
           >
@@ -617,7 +617,7 @@ export const GuardrailsPage: React.FC = () => {
           )}
         </div>
 
-        {pairTripped && c.snap?.reason && (
+        {cardTripped && c.snap?.reason && (
           <div
             style={{
               fontSize: 'var(--text-xs)',
@@ -637,7 +637,7 @@ export const GuardrailsPage: React.FC = () => {
                 {categoryLabel(statSnap.category)}
               </span>
             )}
-            {c.snap.scope && c.snap.scope !== 'pair' && (
+            {c.snap.scope && c.snap.scope !== 'model_credential' && (
               <span
                 className="badge badge-warning"
                 style={{ fontSize: 'var(--text-2xs)', marginRight: '6px', whiteSpace: 'nowrap' }}
@@ -649,7 +649,7 @@ export const GuardrailsPage: React.FC = () => {
             {formatReason(c.snap.reasonCode, c.snap.reasonParams, c.snap.reason, t)}
           </div>
         )}
-        {modelTripped && !pairTripped && c.modelSnap?.reason && (
+        {modelTripped && !cardTripped && c.modelSnap?.reason && (
           <div
             title={c.modelSnap.reason}
             style={{
@@ -683,9 +683,9 @@ export const GuardrailsPage: React.FC = () => {
 
         {tripPanelKey === c.key ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px dashed var(--card-border)' }}>
-            {/* Single-credential columns hide credential/pair (they collapse onto
-                the model tuple) but keep provider — a host-level takedown is a
-                distinct blast radius even for a chainless provider. */}
+            {/* Single-credential columns hide credential/model_credential (they
+                collapse onto the model tuple) but keep provider — a host-level
+                takedown is a distinct blast radius even for a chainless provider. */}
             <span
               style={{ display: 'inline-flex' }}
               title={c.chainLen >= 2 ? t('guardrails.tripScopeTip') : `${t('guardrails.singleCredHint')} ${t('guardrails.tripScopeTip')}`}
@@ -761,16 +761,16 @@ export const GuardrailsPage: React.FC = () => {
                 <span>{testing ? t('op.testing') : t('op.testBtn')}</span>
               </button>
             )}
-            {pairTripped ? (
+            {cardTripped ? (
               <button
                 className="btn btn-sm"
-                disabled={resettingPair === c.key}
-                onClick={() => handleRecoverPair(c)}
+                disabled={resettingCard === c.key}
+                onClick={() => handleRecoverCard(c)}
                 title={c.snap?.scope ? t(SCOPE_LABEL_KEY[c.snap.scope]) : undefined}
               >
                 <RotateCcw size={ICON_SIZE['xs']} />
                 <span>
-                  {resettingPair === c.key
+                  {resettingCard === c.key
                     ? t('guardrails.resetting')
                     : c.snap?.scope === 'model'
                       ? t('guardrails.resetModelLevel')
@@ -818,11 +818,11 @@ export const GuardrailsPage: React.FC = () => {
             <ShieldAlert size={ICON_SIZE['lg']} color="var(--accent-rose)" />
             <span>{t('guardrails.title')}</span>
             {/* Same truth as the grid: the roster-driven model × credential
-                tuples. The backend pair count only covers MATERIALIZED tuple
+                tuples. The backend model-credential count only covers MATERIALIZED tuple
                 breakers (lazy — created on first failure/action), so it would
                 under-report and disagree with the tiles below. */}
             <span className="badge" style={{ ...STAT_BADGE, color: 'var(--text-muted)' }} title={t('guardrails.totalBreakers')}>
-              {t('guardrails.pairSplit', { m: totalBreakers, p: allItems.length })}
+              {t('guardrails.modelCredentialSplit', { m: totalBreakers, p: allItems.length })}
             </span>
             {/* SAME filter as the breaker-open tab below (effectiveState): tuple truth
                 plus operator takedowns. The model layer is a DERIVED fold of the
@@ -840,9 +840,9 @@ export const GuardrailsPage: React.FC = () => {
                 {t('guardrails.stateHalfOpen')} {halfOpenCards}
               </span>
             )}
-            {pairOpen > 0 && (
+            {modelCredentialOpen > 0 && (
               <span className="badge" style={{ ...STAT_BADGE, color: 'var(--accent-rose)' }}>
-                {t('guardrails.pairTrippedSub', { n: pairOpen })}
+                {t('guardrails.modelCredentialTrippedSub', { n: modelCredentialOpen })}
               </span>
             )}
           </div>
@@ -920,10 +920,10 @@ export const GuardrailsPage: React.FC = () => {
           ))}
         </div>
 
-        {/* Matrix Grid — every card is one (model × credential) pairing */}
+        {/* Matrix Grid — every card is one model × credential identity */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '12px', flex: 1, minHeight: 0, overflowY: 'auto', alignContent: 'start' }}>
           {pagedItems.length > 0 ? (
-            pagedItems.map(renderPairCard)
+            pagedItems.map(renderModelCredentialCard)
           ) : status && modelBreakers.length === 0 ? (
             <div style={{ padding: '32px', textAlign: 'center', color: 'var(--text-dim)', gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'center' }}>
               <div>{t('guardrails.emptyMatrix')}</div>

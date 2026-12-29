@@ -373,9 +373,9 @@ test('V1ToV2Migrate drops the retired vocabulary and keeps the display stamp', a
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('V1ToV2Migrate falls back to the recorded prompt pair when the body is unreadable', async () => {
+test('V1ToV2Migrate falls back to the recorded prompt cursor when the body is unreadable', async () => {
   const root = tmpRoot();
-  // A body truncated at maxBodyBytes is not valid JSON — the pair decides.
+  // A body truncated at maxBodyBytes is not valid JSON — the prompt cursor decides.
   const file = copyInto(root, '2026-11-13', 's1.jsonl', [
     s1({ requestId: 'req_1', exchangeId: 'exc_1', promptMessageCount: 4, promptLastUserIdx: 3, wire: wire('{"messages":[{"role":"user","content":"trunc…[TRUNCATED]') }),
     s1({ requestId: 'req_2', exchangeId: 'exc_2', promptMessageCount: 5, promptLastUserIdx: 1, wire: wire('…[TRUNCATED]') }),
@@ -546,7 +546,7 @@ test('V1ToV2Migrate keeps an unclosed legacy request readable', async () => {
   assert.equal(line.schema, 2);
   assert.match(String(line.requestId), /^req_[0-9a-f]{24}$/);
   assert.match(String(line.exchangeId), /^exc_[0-9a-f]{24}$/);
-  assert.equal(line.turnIndex, 1); // no recorded pair, but the body says new_prompt
+  assert.equal(line.turnIndex, 1); // no recorded prompt cursor, but the body says new_prompt
   assert.equal(line.turnDecision, 'new_prompt');
   fs.rmSync(root, { recursive: true, force: true });
 });

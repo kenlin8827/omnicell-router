@@ -1173,12 +1173,12 @@ export function createServer(
   registerProjectRoutes(app);
 
   // 1C. Reset Tripped Circuit Breakers (Admin recovery after quota top-up)
-  // optional `scope` (default 'model' = legacy behavior):
-  //   model   -> every tuple breaker of the model (modelId); no model = reset everything
-  //   credential -> every tuple breaker of one credential (keyHash prefix)
-  //   pair    -> one (model, credential) tuple breaker
-  //   provider -> every tuple breaker of every model of the provider
-  // Resetting an credential never lifts its SUSPECT flag — that is administrative
+  // optional `scope` (default 'model'):
+  //   model            -> every tuple breaker of the model (modelId); no model = reset everything
+  //   credential       -> every tuple breaker of one credential (keyHash prefix)
+  //   model_credential -> one (model, credential) tuple breaker ('pair' accepted as read-only alias)
+  //   provider         -> every tuple breaker of every model of the provider
+  // Resetting a credential never lifts its SUSPECT flag — that is administrative
   // state and needs 1E (or a console reconnect / Push).
   app.post('/api/admin/health/circuit-breakers/reset', async (req, reply) => {
     const query = req.query as { model?: string; credential?: string; provider?: string; scope?: string };
@@ -1186,44 +1186,49 @@ export function createServer(
     const targetModel = query?.model || body?.model;
     const credential = query?.credential || body?.credential;
     const provider = query?.provider || body?.provider;
-    // No model AND no credential = the legacy BULK reset (every tuple breaker);
+    // No model AND no credential = BULK reset (every tuple breaker);
     // with no target there is no scope to validate — everything resets.
     const scopeRaw: string | undefined =
       body?.scope || query?.scope || (targetModel || credential || provider ? 'model' : undefined);
+    // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+    const scopeNorm: string | undefined = scopeRaw === 'pair' ? 'model_credential' : scopeRaw;
     const cbManager = registry.getCircuitBreakerManager();
 
     if (
-      scopeRaw !== undefined &&
-      scopeRaw !== 'model' &&
-      scopeRaw !== 'credential' &&
-      scopeRaw !== 'pair' &&
-      scopeRaw !== 'provider'
+      scopeNorm !== undefined &&
+      scopeNorm !== 'model' &&
+      scopeNorm !== 'credential' &&
+      scopeNorm !== 'model_credential' &&
+      scopeNorm !== 'provider'
     ) {
       return reply.status(400).send({
         status: 'error',
-        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'pair' or 'provider')`,
+        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'model_credential' or 'provider')`,
       });
     }
-    if (scopeRaw === 'credential' && !credential) {
+    if (scopeNorm === 'credential' && !credential) {
       return reply.status(400).send({
         status: 'error',
-        message: `scope 'credential' requires an credential (keyHash prefix)`,
+        message: `scope 'credential' requires a credential (keyHash prefix)`,
       });
     }
-    if (scopeRaw === 'pair' && (!targetModel || !credential)) {
-      return reply.status(400).send({ status: 'error', message: "scope 'pair' requires a model and an credential" });
+    if (scopeNorm === 'model_credential' && (!targetModel || !credential)) {
+      return reply.status(400).send({
+        status: 'error',
+        message: "scope 'model_credential' requires a model and a credential",
+      });
     }
-    if (scopeRaw === 'provider' && !provider) {
+    if (scopeNorm === 'provider' && !provider) {
       return reply.status(400).send({ status: 'error', message: "scope 'provider' requires a provider id" });
     }
 
     // No scope (no target) = bulk reset of every tuple breaker.
-    if (scopeRaw === undefined) {
+    if (scopeNorm === undefined) {
       const result = cbManager.reset();
       return { status: 'ok', scope: 'all' as const, ...result };
     }
 
-    const scope = scopeRaw as TripScope;
+    const scope = scopeNorm as TripScope;
     const result = cbManager.resetByScope(scope, {
       modelId: targetModel,
       keyHashPrefix: credential,
@@ -1233,8 +1238,8 @@ export function createServer(
   });
 
   // 1D. Manually trip a circuit breaker (admin takes a model, one credential,
-  // one (model, credential) pair, or a whole provider out of rotation from the
-  // console). Legacy body {model, reason?, cooldownMs?} is scope 'model'.
+  // one (model, credential) tuple, or a whole provider out of rotation from the
+  // console). Body {model, reason?, cooldownMs?} defaults to scope 'model'.
   app.post('/api/admin/health/circuit-breakers/trip', async (req, reply) => {
     const query = req.query as { model?: string; credential?: string; provider?: string; scope?: string };
     const body = (req.body || {}) as {
@@ -1249,31 +1254,38 @@ export function createServer(
     const credential = query?.credential || body?.credential;
     const provider = query?.provider || body?.provider;
     const scopeRaw = body?.scope || query?.scope || 'model';
+    // Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+    const scopeNorm = scopeRaw === 'pair' ? 'model_credential' : scopeRaw;
     const cbManager = registry.getCircuitBreakerManager();
 
-    if (scopeRaw !== 'model' && scopeRaw !== 'credential' && scopeRaw !== 'pair' && scopeRaw !== 'provider') {
+    if (
+      scopeNorm !== 'model' &&
+      scopeNorm !== 'credential' &&
+      scopeNorm !== 'model_credential' &&
+      scopeNorm !== 'provider'
+    ) {
       return reply.status(400).send({
         status: 'error',
-        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'pair' or 'provider')`,
+        message: `Unknown scope '${scopeRaw}' (expected 'model', 'credential', 'model_credential' or 'provider')`,
       });
     }
-    if (scopeRaw === 'model' && !targetModel) {
+    if (scopeNorm === 'model' && !targetModel) {
       return reply.status(400).send({ status: 'error', message: 'Model id is required (?model= or body.model)' });
     }
-    if ((scopeRaw === 'credential' || scopeRaw === 'pair') && !credential) {
+    if ((scopeNorm === 'credential' || scopeNorm === 'model_credential') && !credential) {
       return reply.status(400).send({
         status: 'error',
-        message: `scope '${scopeRaw}' requires an credential (keyHash prefix)`,
+        message: `scope '${scopeNorm}' requires a credential (keyHash prefix)`,
       });
     }
-    if (scopeRaw === 'pair' && !targetModel) {
-      return reply.status(400).send({ status: 'error', message: "scope 'pair' requires a model" });
+    if (scopeNorm === 'model_credential' && !targetModel) {
+      return reply.status(400).send({ status: 'error', message: "scope 'model_credential' requires a model" });
     }
-    if (scopeRaw === 'provider' && !provider) {
+    if (scopeNorm === 'provider' && !provider) {
       return reply.status(400).send({ status: 'error', message: "scope 'provider' requires a provider id" });
     }
 
-    const scope = scopeRaw as TripScope;
+    const scope = scopeNorm as TripScope;
     const providerId = provider ?? (targetModel ? registry.getModel(targetModel)?.provider : undefined);
     // A manual trip is a temporary takedown with a cooldown; it NEVER marks
     // SUSPECT (that is the administrative state an auth failure earns).

@@ -284,10 +284,10 @@ describe('tuple trial batch (successThreshold on the tuple itself)', () => {
 
   it('with successThreshold 2 the first tuple success COUNTS, the second CLOSES', () => {
     const { manager, clock } = makeScopingManager({ recovery: { halfOpen: { maxProbes: 2, successThreshold: 2 } } });
-    const outage: ErrorDiagnosis = { ...NET_503, tripScope: 'pair' };
+    const outage: ErrorDiagnosis = { ...NET_503, tripScope: 'model_credential' };
     manager.recordFailureScoped('p/x', outage, 'p', 'K1'); // 2 counted -> the K1 tuple OPEN
     manager.recordFailureScoped('p/x', outage, 'p', 'K1');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
 
     clock.advance(1000);
     expect(manager.getSnapshot('p/x')?.state).toBe('HALF_OPEN'); // the snapshot poll starts the trial
@@ -305,7 +305,7 @@ describe('tuple trial batch (successThreshold on the tuple itself)', () => {
 
   it('default successThreshold 1 keeps today\u2019s canary-closes-on-first-success', () => {
     const { manager, clock } = makeScopingManager(); // no rules: legacy 1/1
-    const outage: ErrorDiagnosis = { ...NET_503, tripScope: 'pair' };
+    const outage: ErrorDiagnosis = { ...NET_503, tripScope: 'model_credential' };
     manager.recordFailureScoped('p/x', outage, 'p', 'K1');
     manager.recordFailureScoped('p/x', outage, 'p', 'K1');
     clock.advance(1000);

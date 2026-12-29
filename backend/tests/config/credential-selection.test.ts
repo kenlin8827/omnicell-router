@@ -72,9 +72,9 @@ const session = (id: string, over: Partial<ConversationSession> = {}): Conversat
   ...over,
 });
 
-/** Trip one pair of the model (manual trip = OPEN with cooldown). */
+/** Trip one model-credential of the model (manual trip = OPEN with cooldown). */
 function trip(cb: CircuitBreakerManager, prefix: string): void {
-  cb.tripPair(MODEL.id, prefix, { cooldownMs: 600000 }, PROVIDER);
+  cb.tripModelCredential(MODEL.id, prefix, { cooldownMs: 600000 }, PROVIDER);
 }
 
 describe('chain degeneracy (byte-identical legacy path)', () => {
@@ -130,7 +130,7 @@ describe('keep-when-healthy / no rebalancing', () => {
 });
 
 describe('FORCED failover (bound credential is out)', () => {
-  it('OPEN bound pair breaker -> first healthy in chain order, forced rebind, forcedMove', () => {
+  it('OPEN bound model-credential breaker -> first healthy in chain order, forced rebind, forcedMove', () => {
     const cb = makeManager();
     trip(cb, chain[1].keyHashPrefix);
     const sel = selectCredential(session('s1', { boundKeyHashPrefix: chain[1].keyHashPrefix }), MODEL, chain, cb, {

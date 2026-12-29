@@ -129,7 +129,7 @@ describe('Custom Model Combos: routing & execution', () => {
     assert.deepEqual(result.failoverPath, ['lite-1', 'lite-2']);
 
     // Leader breaker hard-tripped by the 402
-    assert.equal(registry.getCircuitBreakerManager().getPairBreaker('lite-1', '')?.getState(), 'OPEN');
+    assert.equal(registry.getCircuitBreakerManager().getModelCredentialBreaker('lite-1', '')?.getState(), 'OPEN');
   });
 
   it('must NOT escalate outside the combo when all members fail (composition is authoritative)', async () => {

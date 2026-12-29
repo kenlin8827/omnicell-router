@@ -29,18 +29,18 @@ export type NetworkFailureCause =
 /**
  * Blast radius of a trip once the failure is attributed
  * to one credential of a multi-credential provider.
- *  pair       = (model × credential) only — per-model rate limit, uncertain errors
- *  credential = this credential everywhere — credential quota / dead key
- *  model      = this model for every credential — model-endpoint outage / 5xx
- *  provider   = every model × every credential of the provider — host-level
- *               connection failure (DNS / TCP refused / TLS), credential- and
- *               model-independent; travels WITHOUT credential attribution
- *               (the provider is known from the model registration) and only
- *               ever feeds the statistical ladder, never a hard trip.
- * Absent on a diagnosis means "model", today's pre-P3 semantics. The same
- * vocabulary serves manual (console/REST) trips: 'model' is the legacy scope.
+ *  model_credential = (model × credential) only — per-model rate limit, uncertain errors
+ *  credential       = this credential everywhere — credential quota / dead key
+ *  model            = this model for every credential — model-endpoint outage / 5xx
+ *  provider         = every model × every credential of the provider — host-level
+ *                     connection failure (DNS / TCP refused / TLS), credential- and
+ *                     model-independent; travels WITHOUT credential attribution
+ *                     (the provider is known from the model registration) and only
+ *                     ever feeds the statistical ladder, never a hard trip.
+ * Absent on a diagnosis means "model", the pre-chain-attribution semantics. The same
+ * vocabulary serves manual (console/REST) trips: 'model' is the default scope.
  */
-export type TripScope = 'pair' | 'credential' | 'model' | 'provider';
+export type TripScope = 'model_credential' | 'credential' | 'model' | 'provider';
 
 /**
  * Machine-readable trip-reason vocabulary (the routing reasonCode convention).
@@ -111,10 +111,10 @@ export type BreakerScopeOverride = 'auto' | TripScope;
  * Where one recorded failure's blast radius came from — the operator-facing
  * "why was this cooled".
  *
- * - `classifier` — the diagnosis' own `tripScope` (a plain 429 is `pair`, a
+ * - `classifier` — the diagnosis' own `tripScope` (a plain 429 is `model_credential`, a
  *   quota/auth exhaustion is `credential`, a host-level outage is `provider`).
  * - `rule` — a `trip.<rule>.scope` override replaced the classifier's choice.
- * - `escalation` — a run of plain 429s on DISTINCT models widened the pair to
+ * - `escalation` — a run of plain 429s on DISTINCT models widened the model-credential trip to
  *   the whole credential (`trip.rateLimit.escalate`).
  */
 export type FailureScopeBasis = 'classifier' | 'rule' | 'escalation';
@@ -164,7 +164,7 @@ export interface BreakerAuthTripRule {
 }
 
 export interface BreakerRateLimitEscalationRule {
-  enabled?: boolean; // OFF = a plain 429 stays pair-scoped forever
+  enabled?: boolean; // OFF = a plain 429 stays model_credential-scoped forever
   distinctModels?: number; // distinct models of ONE credential that must throttle inside windowMs to widen the trip; default 3
   windowMs?: number; // observation window for the distinct-model count; default 120000
   cooldownMs?: number; // cooldown of the escalated credential-wide trip; default 60000, clamped to [1s, maxCooldownMs]
@@ -359,7 +359,7 @@ export interface CircuitBreakerSnapshot {
    * config-baked key). Absent on the DERIVED model fold.
    */
   keyHashPrefix?: string;
-  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'pair' | 'provider'. */
+  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'model_credential' | 'provider'. */
   scope?: TripScope;
   reason?: string;
   /** Trip trigger/cause code/params (BreakerReasonCode); absent = pre-code trip. */
@@ -395,13 +395,13 @@ export interface BreakerRecord {
   modelId: string;
   provider: string;
   tier?: TierLevel;
-  /** Present only on a PAIR record (same convention as the snapshot). */
+  /** Present on a model-credential record (same convention as the snapshot). */
   keyHashPrefix?: string;
   state: CircuitBreakerState;
   consecutiveFailures: number;
   totalRequests: number;
   totalSuccesses: number;
-  /** Blast radius of the last trip ('pair' | 'credential' | 'model' | 'provider') — the
+  /** Blast radius of the last trip ('model_credential' | 'credential' | 'model' | 'provider') — the
    *  scope label the tuple breaker carries; restored by the manager so
    *  scope-symmetric recovery survives restarts. */
   scope?: TripScope;
@@ -424,14 +424,12 @@ export interface BreakerRecord {
   category?: ErrorCategory;
 }
 
-/** `<OCR_HOME>/breaker-state.<env>.json` payload shape (version 1). */
+/** `<OCR_HOME>/breaker-state.<env>.json` payload shape (version 2). */
 export interface BreakerStateFile {
-  version: 1;
+  version: 2;
   savedAt: number;
-  /** Model-scope breakers (bare modelId), never carrying `keyHashPrefix`. */
-  models: BreakerRecord[];
-  /** Pair-scope breakers, every record carrying `keyHashPrefix`. */
-  pairs: BreakerRecord[];
+  /** Model × credential tuple breakers (including '' sentinel for chain-less providers). */
+  breakers: BreakerRecord[];
 }
 
 export type TierCrossPolicy = 'same_tier_only' | 'allow_escalate';

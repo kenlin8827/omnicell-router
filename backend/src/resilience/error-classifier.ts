@@ -34,7 +34,7 @@ export class UpstreamError extends Error {
   /**
    * Display-safe sha256 prefix of the credential that was
    * actually used when this failure happened. Stamped centrally by
-   * `ProviderRegistry.execute` (attribution seam for the P3 pair-scoped breaker);
+   * `ProviderRegistry.execute` (attribution seam for the model-credential breaker);
    * executors never set it, constructors never receive it.
    */
   public usedCredentialKeyHashPrefix?: string;
@@ -88,7 +88,7 @@ const PERMANENT_SERVER_STATUSES: ReadonlySet<number> = new Set([501, 505, 506, 5
  * No 5xx is ever reclassified as a throttle here, and there is deliberately no
  * table of "retry directives" to do it with. HTTP 503 means the endpoint is
  * unavailable (RFC 9110 §15.6.4), and borrowing the 429 class for it is
- * structural, not cosmetic: RATE_LIMITED is pair/credential-scoped and
+ * structural, not cosmetic: RATE_LIMITED is model_credential/credential-scoped and
  * hard-trips on a stated wait, while SERVICE_UNAVAILABLE is model-scoped, stays
  * a counted 5xx under the operator's `counting.serverErrors.enabled` toggle;
  * transient 5xx keep their in-place retry (`gateway_error` /
@@ -150,8 +150,8 @@ export class ErrorClassifier {
 
     // attribution seam. `ProviderRegistry.execute` stamps
     // the credential actually used onto the thrown error. No stamp means the
-    // provider has no credential chain, so there is no pair space to scope a
-    // trip into: the diagnosis stays exactly as it was before P3 (model-level).
+    // provider has no credential chain, so there is no model-credential space to scope a
+    // trip into: the diagnosis stays model-level.
     const usedAttribution: string | undefined =
       typeof error?.usedCredentialKeyHashPrefix === 'string' ? error.usedCredentialKeyHashPrefix : undefined;
     // Blast radius only travels with attribution (`cp-failfast`: silently
@@ -322,7 +322,7 @@ export class ErrorClassifier {
     // 3. RATE_LIMITED (HTTP 429 throttling)
     // -------------------------------------------------------------
     // A transport-declared 5xx never enters this class by WORDING. The class is
-    // pair/credential-scoped and hard-trips on a stated wait, so an outage body
+    // model_credential/credential-scoped and hard-trips on a stated wait, so an outage body
     // that happens to say "too many requests" would cool ONE credential while the
     // endpoint is down, and would bypass the operator's
     // `counting.serverErrors.enabled` toggle that governs 5xx counting. An answer
@@ -378,12 +378,12 @@ export class ErrorClassifier {
       // limit", "per day") reads the same whether the upstream caps THIS MODEL's
       // day or the whole key's, so trusting it widened a model-scoped cap into a
       // credential hard-trip for the full stated wait (and only for the English
-      // phrasing — the same sentence in Chinese fell through to `pair`). Under-
-      // cool rather than over-cool: every plain 429 cools the pair it was
-      // observed on, and the CREDENTIAL radius is reached empirically by
-      // `considerThrottleEscalation` (several distinct models of one credential
-      // throttled inside the window — evidence, not vocabulary). A single-model
-      // credential loses nothing: credential and pair scope cover the same rows.
+      // wording). Under-cool rather than over-cool: every plain 429 cools the
+      // model × credential tuple it was observed on, and the CREDENTIAL radius
+      // is reached empirically by `considerThrottleEscalation` (several distinct
+      // models of one credential throttled inside the window — evidence, not
+      // vocabulary). A single-model credential loses nothing: credential and
+      // model_credential scope cover the same rows.
 
       // The status the answer actually carried rides on the diagnosis instead of
       // a hardcoded 429: when the WORDING (not the status) selected this class,
@@ -403,7 +403,7 @@ export class ErrorClassifier {
         reason: `Rate limit (${effectiveStatus}) on model '${modelId}' (Retry-After: ${retryAfterSeconds ?? 'unknown'}s, InPlace: ${inPlaceAllowed}, HardTrip: ${hardTrip})`,
         reasonCode: 'breaker.rate_limit',
         reasonParams: { model: modelId, status: effectiveStatus, retry_after: retryAfterSeconds ?? 'unknown' },
-        ...scoped('pair'),
+        ...scoped('model_credential'),
         rawError: error,
       };
     }
@@ -447,8 +447,8 @@ export class ErrorClassifier {
     // would cool a HEALTHY upstream on a deterministic request fault (the
     // 415 false-trip). 401/402/429 already returned above (dedicated
     // classes); the exceptions below stay counted evidence:
-    //   403      — permission signal about this (model, credential) pair
-    //   404/410  — dead model address: the pair truly cannot serve, and
+    //   403      — permission signal about this (model, credential) tuple
+    //   404/410  — dead model address: the tuple truly cannot serve, and
     //              failover (isRetriable) routes around it
     //   408/425  — transient server-side waits, handled with the 5xx class
     // -------------------------------------------------------------
@@ -604,9 +604,9 @@ export class ErrorClassifier {
     }
 
     // -------------------------------------------------------------
-    // 6. UNKNOWN / Generic Error — counted, pair-scoped. Deliberately still
+    // 6. UNKNOWN / Generic Error — counted, model_credential-scoped. Deliberately still
     // here: 403 (permission) and 404/410 (dead model address) are REAL "this
-    // pair cannot serve" signals — cooling the pair lets selection route
+    // model × credential cannot serve" signals — cooling the tuple lets selection route
     // around them — but they never widen to credential/model: another model
     // may serve fine on the same key. Everything else is unclassifiable.
     // -------------------------------------------------------------
@@ -630,10 +630,10 @@ export class ErrorClassifier {
       reasonCode: 'breaker.unknown',
       reasonParams: { message: rawMessage.slice(0, 150) },
       // Decision 6 last bullet: an UNCLASSIFIED failure cools only its own
-      // pair ("under-cool rather than over-cool; retry naturally validates
+      // model × credential tuple ("under-cool rather than over-cool; retry naturally validates
       // siblings"). A real outage still reaches every tuple of the model
       // through SERVICE_UNAVAILABLE above, which is where network causes land.
-      ...scoped('pair'),
+      ...scoped('model_credential'),
       rawError: error,
     };
   }
@@ -670,7 +670,7 @@ export const CLASSIFIER_TAXONOMY: readonly ClassifierTaxonomyEntry[] = [
   },
   {
     category: 'RATE_LIMITED',
-    defaultScope: 'pair',
+    defaultScope: 'model_credential',
     disposition: 'counted',
     countingToggle: false,
     governedBy: 'trip.rateLimit',
@@ -694,7 +694,7 @@ export const CLASSIFIER_TAXONOMY: readonly ClassifierTaxonomyEntry[] = [
   },
   {
     category: 'UNKNOWN',
-    defaultScope: 'pair',
+    defaultScope: 'model_credential',
     disposition: 'counted',
     countingToggle: true,
     governedBy: 'counting.unknownErrors',

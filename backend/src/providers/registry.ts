@@ -1564,7 +1564,7 @@ export class ProviderRegistry {
    * identity; omitted = the boot-baked default (executor `config.apiKey`).
    * On failure the thrown error is re-raised UNCHANGED in class/shape with the
    * used credential's display-safe prefix stamped on `usedCredentialKeyHashPrefix`
-   * when a chain is registered — the attribution seam for the P3 pair-level
+   * when a chain is registered — the attribution seam for the P3 model-credential
    * breaker work (no classification changes here).
    */
   public async execute(

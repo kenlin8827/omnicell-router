@@ -97,7 +97,7 @@ describe('Unified breaker gate: peek vs consume', () => {
     const registry = new ProviderRegistry(makeConfig(), true);
     const cb = registry.getCircuitBreakerManager();
     cb.recordSuccessScoped('lite-1'); // materialize the sentinel tuple (a manual manager trip clamps to 1000ms)
-    const breaker = cb.getPairBreaker('lite-1', '')!;
+    const breaker = cb.getModelCredentialBreaker('lite-1', '')!;
     breaker.trip('simulated outage', 'SERVICE_UNAVAILABLE', 60); // 60ms cooldown
     await new Promise(r => setTimeout(r, 90)); // cooldown expires → next check flips HALF_OPEN
 
@@ -123,7 +123,7 @@ describe('Unified breaker gate: peek vs consume', () => {
     const { registry, orchestrator } = makeOrchestrator(config);
     const cb = registry.getCircuitBreakerManager();
     cb.recordSuccessScoped('lite-1'); // materialize the sentinel tuple (manual-trip clamp bypassed below)
-    cb.getPairBreaker('lite-1', '')!.trip('simulated outage', 'SERVICE_UNAVAILABLE', 60);
+    cb.getModelCredentialBreaker('lite-1', '')!.trip('simulated outage', 'SERVICE_UNAVAILABLE', 60);
     await new Promise(r => setTimeout(r, 90));
 
     // Request 1: canary via combo leader position — dry checks must not have
@@ -133,7 +133,7 @@ describe('Unified breaker gate: peek vs consume', () => {
       messages: [{ role: 'user', content: 'Recovery probe' }],
     } as any);
     assert.equal(r1.modelUsed, 'lite-1');
-    assert.equal(cb.getPairBreaker('lite-1', '')?.getState(), 'CLOSED');
+    assert.equal(cb.getModelCredentialBreaker('lite-1', '')?.getState(), 'CLOSED');
 
     // Request 2: fully healthy again — normal serving.
     const r2 = await processIR(orchestrator,{
@@ -147,7 +147,7 @@ describe('Unified breaker gate: peek vs consume', () => {
     const cb = new CircuitBreakerManager({ enabled: true, failureThreshold: 3, initialCooldownMs: 30 });
     cb.registerModel({ id: 'm1', provider: 'mock', upstreamModel: 'm1', tier: 'lite', pricing: { input: 1, output: 1, cacheRead: 0 } });
     cb.recordSuccessScoped('m1'); // materialize the sentinel tuple (a manual manager trip clamps to 1000ms)
-    const breaker = cb.getPairBreaker('m1', '')!;
+    const breaker = cb.getModelCredentialBreaker('m1', '')!;
     breaker.trip('simulated outage', 'SERVICE_UNAVAILABLE', 30);
 
     // Transition to HALF_OPEN (cooldown 30ms → wait)
@@ -258,7 +258,7 @@ describe('429 hard-trip with explicit Retry-After', () => {
 
     // First 429 → immediate hard trip (no 3-strike accumulation) + failover
     assert.equal(result.modelUsed, 'lite-2');
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('lite-1', '')!;
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('lite-1', '')!;
     assert.equal(breaker.getState(), 'OPEN');
     assert.equal(breaker.getSnapshot().category, 'RATE_LIMITED');
 

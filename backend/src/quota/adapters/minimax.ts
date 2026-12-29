@@ -71,7 +71,7 @@ function countMeansRemaining(url: string): boolean {
  * AND `minimax-cn-coding-plan` are China. An `endsWith('-cn')` test misses the
  * coding-plan id and sends a China key to the GLOBAL host, where it reads as
  * an invalid api key (verified: `base_resp.status_code: 2049`) and — because
- * an auth verdict correctly suppresses fallback — the pair then sits at
+ * an auth verdict correctly suppresses fallback — the credential then sits at
  * `unverified` forever.
  */
 function urlsFor(providerId: string): string[] {

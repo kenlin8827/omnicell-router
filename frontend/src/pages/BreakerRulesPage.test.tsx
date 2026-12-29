@@ -30,10 +30,10 @@ import type { ClassifierTaxonomyEntry } from '../lib/api';
 const CLASSIFIER: ClassifierTaxonomyEntry[] = [
   { category: 'QUOTA_EXHAUSTED', defaultScope: 'credential', disposition: 'hard_trip', countingToggle: false, governedBy: 'trip.quota' },
   { category: 'AUTHENTICATION_ERROR', defaultScope: 'credential', disposition: 'hard_trip', countingToggle: false, governedBy: 'trip.auth', marksSuspect: true },
-  { category: 'RATE_LIMITED', defaultScope: 'pair', disposition: 'counted', countingToggle: false, governedBy: 'trip.rateLimit', credentialScope: 'credential', conditionalHardTrip: true },
+  { category: 'RATE_LIMITED', defaultScope: 'model_credential', disposition: 'counted', countingToggle: false, governedBy: 'trip.rateLimit', credentialScope: 'credential', conditionalHardTrip: true },
   { category: 'CLIENT_ERROR', defaultScope: 'model', disposition: 'ignored', countingToggle: true, governedBy: 'counting.clientErrors' },
   { category: 'SERVICE_UNAVAILABLE', defaultScope: 'model', disposition: 'counted', countingToggle: true, governedBy: 'counting.serverErrors', hostScope: 'provider' },
-  { category: 'UNKNOWN', defaultScope: 'pair', disposition: 'counted', countingToggle: true, governedBy: 'counting.unknownErrors' },
+  { category: 'UNKNOWN', defaultScope: 'model_credential', disposition: 'counted', countingToggle: true, governedBy: 'counting.unknownErrors' },
 ];
 
 const renderPage = () =>
@@ -96,8 +96,9 @@ describe('breaker-rules rate-limit escalation', () => {
     renderPage();
     await screen.findByText('A · When upstream fails this way');
 
-    // On by default: the top-level blast radius stays a pair, escalation is what
-    // reaches the credential, so the three knobs must be visible out of the box.
+    // On by default: the top-level blast radius stays one model × credential
+    // tuple, escalation is what reaches the credential, so the three knobs must
+    // be visible out of the box.
     const toggle = screen.getByLabelText('and escalate to the whole credential') as HTMLInputElement;
     expect(toggle.checked).toBe(true);
     expect(screen.getByText('different models throttled')).toBeTruthy();
@@ -115,7 +116,7 @@ describe('breaker-rules rate-limit escalation', () => {
     expect(body.circuitBreaker.rules?.trip?.rateLimit?.escalate?.enabled).toBe(false);
   });
 
-  it('hides escalation controls when throttle scope is overridden to a non-pair scope', async () => {
+  it('hides escalation controls when throttle scope is overridden to a non-model_credential scope', async () => {
     for (const scope of ['credential', 'model', 'provider'] as const) {
       getConfig.mockResolvedValueOnce({
         circuitBreaker: { rules: { trip: { rateLimit: { enabled: true, scope } } } },
@@ -125,5 +126,24 @@ describe('breaker-rules rate-limit escalation', () => {
       expect(screen.queryByLabelText('and escalate to the whole credential')).toBeNull();
       unmount();
     }
+  });
+
+  it('normalizes the read-only legacy pair scope alias to model_credential', async () => {
+    getConfig.mockResolvedValueOnce({
+      circuitBreaker: { rules: { trip: { rateLimit: { enabled: true, scope: 'pair' } } } },
+    });
+    renderPage();
+    await screen.findByText('A · When upstream fails this way');
+
+    // Escalation controls are visible only for the canonical model_credential scope.
+    expect(screen.getByLabelText('and escalate to the whole credential')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /save rules/i }));
+    await vi.waitFor(() => expect(api.saveConfig).toHaveBeenCalled());
+    // The mocked saveConfig receives our client-built config payload.
+    const body = vi.mocked(api.saveConfig).mock.calls[0]?.[0] as {
+      circuitBreaker: { rules?: { trip?: { rateLimit?: { scope?: string } } } };
+    };
+    expect(body.circuitBreaker.rules?.trip?.rateLimit?.scope).toBe('model_credential');
   });
 });

@@ -400,7 +400,7 @@ describe('stream error fidelity — canonical error code survives every wire', (
           { stageRouting: () => {}, onChunk: () => {}, get committed() { return true; } },
         );
         expect(res.response?.status).toBe('failed');
-        const snap = registry.getCircuitBreakerManager().getPairBreaker('sse-p/m1', 'aa11bb22')?.getSnapshot();
+        const snap = registry.getCircuitBreakerManager().getModelCredentialBreaker('sse-p/m1', 'aa11bb22')?.getSnapshot();
         expect(snap?.totalSuccesses ?? 0).toBe(0);
         expect(snap?.totalFailures).toBe(1);
         const session = orchestrator.getSessionManager().getSession('sess-inband-fail');

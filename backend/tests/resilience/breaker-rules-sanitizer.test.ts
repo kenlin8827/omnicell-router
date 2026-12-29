@@ -192,7 +192,7 @@ describe('persistence.debounceMs reaches the breaker-state store', () => {
     let builds = 0;
     store.requestSave(() => {
       builds++;
-      return { version: 1, savedAt: 0, models: [], pairs: [] } as BreakerStateFile;
+      return { version: 2, savedAt: 0, breakers: [] } as BreakerStateFile;
     });
     expect(fs.existsSync(store.filePath)).toBe(false); // debounced, not immediate
 
@@ -208,9 +208,9 @@ describe('persistence.debounceMs reaches the breaker-state store', () => {
     const paths = sandboxPaths();
     const store = new BreakerStateStore({ paths, debounceMs: 30 });
     let latest = 0;
-    store.requestSave(() => ({ version: 1, savedAt: latest, models: [], pairs: [] }) as BreakerStateFile);
+    store.requestSave(() => ({ version: 2, savedAt: latest, breakers: [] }) as BreakerStateFile);
     latest = 42; // coalesced storm: the thunk is replaced, the timer is NOT re-triggered
-    store.requestSave(() => ({ version: 1, savedAt: latest, models: [], pairs: [] }) as BreakerStateFile);
+    store.requestSave(() => ({ version: 2, savedAt: latest, breakers: [] }) as BreakerStateFile);
     for (let i = 0; i < 50 && !fs.existsSync(store.filePath); i++) await sleep(20);
     const written = JSON.parse(fs.readFileSync(store.filePath, 'utf8'));
     expect(written.savedAt).toBe(42); // evaluated at flush time -> latest truth

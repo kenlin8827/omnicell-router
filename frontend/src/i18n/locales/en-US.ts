@@ -556,10 +556,10 @@ export const enUS: TranslationDict = {
     footerUrlCopied: 'Gateway URL copied',
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
      *  chip's aria-label prefix), sync-off notice, empty-directory line, and
-     *  the chip's word for a pair whose cash balance is used up. */
+     *  the chip's word for a credential whose cash balance is used up. */
     quotaPeekTitle: 'Quota',
     quotaPeekOff: 'Quota sync is off — showing the last snapshot only',
-    quotaPeekNoPairs: 'No covered pairs yet',
+    quotaPeekNoCredentials: 'No covered credentials yet',
     quotaPeekBalanceEmpty: 'Balance empty',
     /** The explicit "balance left: {amount}" wording of a funded balance,
      *  carried on the chip's title/aria-label (and the hover panel's row); the
@@ -1265,7 +1265,7 @@ export const enUS: TranslationDict = {
     credentialNotRoutableTip: 'Not an API key (OAuth/wellknown/empty); the gateway never forwards with it.',
     credentialSuspectTip: 'Auth failure — held out of routing. Cleared only by reconnecting or pushing upstream, not by a breaker reset.',
     credentialSuspectBadge: 'Suspect (out of routing)',
-    credentialOpenPairs: '{n} model × credential pair(s) tripped',
+    credentialOpenModelBreakers: '{n} model breaker(s) tripped on this credential',
     /** Per-credential quota tracking badge — display-only, never
      *  gates routing. */
     quotaLeft: '{pct}% left',
@@ -1323,9 +1323,9 @@ export const enUS: TranslationDict = {
     credentialLimitsCleared: 'Rate limits removed.',
     credentialLimitsWindows: 'Live windows',
     credentialLimitsRetryIn: 'opens in {s}s',
-    /** A credential × model pair cooled by an upstream 429, with no local rule involved. */
+    /** A credential × model subject cooled by an upstream 429, with no local rule involved. */
     credentialLimitsCooldown: 'cooling down {s}s',
-    credentialSuspectCleared: 'Suspect flag cleared for {label} — it can route again once its pair breakers recover',
+    credentialSuspectCleared: 'Suspect flag cleared for {label} — it can route again once its model breakers recover',
     credentialSuspectNone: '{label} was not flagged suspect',
     reasonGeneric: 'Failed: {message}',
     reasonGenericCode: 'Failed [{code}]: {message}',
@@ -1482,10 +1482,10 @@ export const enUS: TranslationDict = {
     /** Scope-aware manual trip / reset. */
     scopeModel: 'Scope: model',
     scopeCredential: 'Scope: credential',
-    scopePair: 'Scope: model × credential',
+    scopeModelCredential: 'Scope: model × credential',
     scopeProvider: 'Scope: provider',
     tripScopeTip:
-      'Model: every credential of it. Credential: every model it can reach. Model × credential: that pairing. Provider: every model on every key.',
+      'Model: every credential of it. Credential: every model it can reach. Model × credential: that exact combination. Provider: every model on every credential.',
     tripScopeSuccess: '{scope}: {n} breaker(s) tripped',
     resetScope: 'Reset scope',
     resetScopeSuccess: '{n} breaker(s) reset',
@@ -1498,14 +1498,14 @@ export const enUS: TranslationDict = {
       'Recovers this provider\'s {total} breaker(s) now, manual trips included — {open} tripped and {half} half-open rejoin.',
     /** The (model × credential) matrix grid. */
     singlePoint: 'single point',
-    singlePointTip: 'Only 1 usable credential pair remains for this model — one more trip leaves no fallback layer',
-    resetPairSuccess: 'Pair breaker for {model} on #{credential} recovered!',
-    pairSplit: 'Models {m} · pairs {p}',
-    pairTrippedSub: 'Tripped pairs: {n}',
+    singlePointTip: 'Only 1 usable credential remains for this model — one more trip leaves no fallback layer',
+    resetModelCredentialSuccess: 'Model × credential breaker for {model} on #{credential} recovered!',
+    modelCredentialSplit: 'Models {m} · model×credential {p}',
+    modelCredentialTrippedSub: 'Tripped model×credential: {n}',
     providerFilter: 'Filter provider',
     modelFilter: 'Filter model',
     credentialFilter: 'Filter credential',
-    noPairRecords: 'no breaker records (this credential never failed)',
+    noModelCredentialRecords: 'no breaker records (this credential never failed)',
     unmatchedHint: 'this fingerprint no longer exists in the credential store (rotated key, or the store is unreadable)',
     configKey: 'config key',
     keyHashBadge: 'key hash {prefix}',
@@ -1564,9 +1564,9 @@ export const enUS: TranslationDict = {
       'Counted toward failure stats only; the breaker trips on block-B thresholds. Floors those trips\' cooldown.',
     pBlast: 'blast',
     rScopeAuto: 'Automatic (by error type)',
-    rScopePair: 'this model + this key only',
+    rScopeModelCredential: 'this model × this credential only',
     rScopeCredential: "this credential's every model",
-    rScopeModel: "this model's every key",
+    rScopeModel: "this model's every credential",
     rScopeProvider: "this provider's every model",
     markSuspect: 'and flag SUSPECT',
     markSuspectWarn:
@@ -1666,7 +1666,7 @@ export const enUS: TranslationDict = {
     clsCredNote: 'several distinct models of one credential throttled in the window → {scope}',
     clsClientNote: 'counted only when client-error counting is ON',
     clsToggle: 'counting toggle',
-    /** Escalation: a plain 429 cools the model×credential pair; the
+    /** Escalation: a plain 429 cools the model×credential subject; the
      *  credential is only reached when one key is throttled across distinct
      *  models in the window. Renders as one sentence:
      *  "and escalate → after [3] different models throttled / within [2m]
@@ -1676,7 +1676,7 @@ export const enUS: TranslationDict = {
     escalateModels: 'different models throttled',
     escalateWithin: 'within',
     escalateCooldown: 'cool the credential for',
-    escalateTip: 'A plain 429 cools only this model×key pair. Escalation watches the same key being throttled across several different models — that is the evidence the key\'s own ceiling is account-wide, and the whole credential then cools.',
+    escalateTip: 'A plain 429 cools only this model × credential. Escalation watches the same credential being throttled across several different models — that is the evidence the credential\'s own ceiling is account-wide, and the whole credential then cools.',
   },
   usage: {
     sessionTitle: 'Session usage',
@@ -2254,8 +2254,8 @@ export const enUS: TranslationDict = {
     upstreamThrottleCooldown: 'Upstream throttle — shaping cooldown active, {time} remaining',
     throttleBadge: 'throttled',
   },
-  /** Model-call failure observability page: per-(model × credential) pair
-   *  aggregation strip + the failure_events ledger (serving + decision emitters). */
+  /** Model-call failure observability page: per model × credential aggregation
+   *  strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
     detailBreakerVerdict: 'Breaker verdict',
     detailBreakerWhy: 'Why this radius',
@@ -2264,7 +2264,7 @@ export const enUS: TranslationDict = {
     tripBasisEscalation: 'multi-model 429 escalation',
     overviewTab: 'Failure Overview',
     eventsTitle: 'Failure Events',
-    byPairTitle: 'Failures by Model × Credential',
+    byModelCredentialTitle: 'Failures by Model × Credential',
     shownOf: '{shown}/{total}',
     autoRefresh: 'Auto-refresh',
     autoHint: 'Quietly refresh every 3 seconds; paused while the tab is hidden',
@@ -2293,7 +2293,7 @@ export const enUS: TranslationDict = {
     classTimeout: 'Timeout',
     classUnknown: 'Unknown',
     searchPlaceholder: 'Filter by model / credential / provider / message / session...',
-    ledgerHint: 'Failed upstream calls per (model × credential) pair, latest 500, repeats fold into ×N. Policy / breaker skips are not failures.',
+    ledgerHint: 'Failed upstream calls per model × credential, latest 500, repeats fold into ×N. Policy / breaker skips are not failures.',
     eventsEmpty: 'No failed model calls since the last restart.',
     filterEmpty: 'No events under the current filter.',
     colTime: 'Time',
@@ -2331,24 +2331,24 @@ export const enUS: TranslationDict = {
     openCodePaymentFailure: 'Last upstream payment failure (402): {when}',
     openCodeBalanceLink: 'Check workspace balance in Console → Billing',
     pageTitle: 'Quota Tracking',
-    pageSubtitle: 'Every connected (provider × credential) pair of a covered provider with its tracked allowance — display-only, never gates routing',
+    pageSubtitle: 'Every connected provider credential of a covered provider with its tracked allowance — display-only, never gates routing',
     disabledBanner: 'Quota sync is OFF (quota.enabled: false) — only snapshots saved by a previous run are shown, nothing will be synced',
     refreshNow: 'Refresh',
     autoRefresh: 'Auto-refresh',
     autoRefreshHint: 'Quietly refresh every 60 seconds; paused while the tab is hidden or a dialog is open',
-    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+    /** Tooltip/aria of the per-card refresh: sync THIS credential only.
      *
      *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
      *  console's health-check vocabulary (breaker half-open probes, model test,
      *  node latency), and the backend mechanism name `QuotaProber` stays
      *  internal — the UI must not spend the same word on two different things. */
-    refreshPair: 'Refresh this pair only (one upstream request)',
-    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
+    refreshCredential: 'Refresh this credential only (one upstream request)',
+    /** Toast after a manual refresh finished: `{n}` credentials synced inside the
      *  request, the re-read snapshot already carries their fresh numbers. */
-    refreshDone: 'Synced {n} pair(s)',
+    refreshDone: 'Synced {n} credential(s)',
     /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
-    refreshPartial: 'Synced {n} pair(s); {pending} exceeded this budget and will land on the next sync tick',
+    refreshPartial: 'Synced {n} credential(s); {pending} exceeded this budget and will land on the next sync tick',
     /** Toast when a provider's 429 gate stopped the cycle (never hammer). */
     refreshRateLimited: 'Upstream answered 429 — syncing for that provider is paused by its backoff, retrying automatically',
     /** Toast when another cycle (tick or a second refresh) held the slot past
@@ -2361,30 +2361,30 @@ export const enUS: TranslationDict = {
     /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: 'Sync unavailable — showing stored snapshots only',
     searchPlaceholder: 'search provider / credential',
-    pairsEmpty: 'No connected pairs yet — add a credential for a covered provider',
-    /** Pair identity for a provider that logs in through the machine CLI, not an OCR key. */
+    credentialsEmpty: 'No connected credentials yet — add a credential for a covered provider',
+    /** Credential identity for a provider that logs in through the machine CLI, not an OCR key. */
     cliLogin: 'CLI login',
     /** Status segmented control next to the search: healthy (default —
-     *  hides sync-failed pairs), failed only, or everything. */
+     *  hides sync-failed credentials), failed only, or everything. */
     filterOk: 'Healthy',
     filterFailed: 'Sync failed',
     filterAll: 'All',
-    /** Summary strip chips: covered-pair count, nearly-drained window count,
-     *  and the earliest upcoming window reset. (Failed-sync pairs are counted
+    /** Summary strip chips: covered-credential count, nearly-drained window
+     *  count, and the earliest upcoming window reset. (Failed-sync credentials are counted
      *  on the status segment's filterFailed, not repeated here.) */
-    sumPairs: '{n} covered pairs',
+    sumCredentials: '{n} covered credentials',
     sumLow: '{n} low-quota windows',
     sumNextReset: 'next reset in {when}',
     /** Badge words. `probed` is the backend badge STATE name; the wording is
-     *  "synced" (see `refreshPair`). */
+     *  "synced" (see `refreshCredential`). */
     stateProbed: 'synced',
     stateDeclared: 'declared',
     stateUnverified: 'unverified',
     stateStale: 'not updating',
-    /** State word for a covered pair whose last attempt has a recorded
+    /** State word for a covered credential whose last attempt has a recorded
      *  verdict (never "unverified" — that word means "not tried yet"). */
     stateFailed: 'sync failed',
-    /** A covered pair with no numbers and no failure record. */
+    /** A covered credential with no numbers and no failure record. */
     neverProbed: 'not synced yet',
     /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: 'credential rejected',

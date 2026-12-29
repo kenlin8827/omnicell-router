@@ -438,12 +438,12 @@ export interface ExecutionTrace {
 }
 
 /**
- * Per-pair (provider × served-credential) usage row — the credential-side
+ * Per-credential (provider × served-credential) usage row — the credential-side
  * counterpart of KeyUsageRow. Quota tracking's aggregation base
  * (GROUP BY provider + keyHashPrefix); turns without credential
  * attribution are skipped, never pooled into an anonymous bucket.
  */
-export interface CredentialPairUsageRow {
+export interface ProviderCredentialUsageRow {
   provider: string;
   keyHashPrefix: string;
   requests: number;
@@ -453,7 +453,7 @@ export interface CredentialPairUsageRow {
   costUsd: number;
   /** Sum of reported OpenCode balance debits in the retained traces. */
   openCodeBalanceCostUsd?: number;
-  /** Turns of this pair whose model carried no price (excluded from `costUsd`). */
+  /** Turns of this credential whose model carried no price (excluded from `costUsd`). */
   unpricedRequests: number;
 }
 
@@ -1565,21 +1565,21 @@ export class TraceTracker {
 
   /**
    * Aggregate raw token usage over the in-memory trace ring buffer grouped by
-   * the SERVED credential pair (provider × keyHashPrefix) — the quota
+   * the SERVED provider credential (provider × keyHashPrefix) — the quota
    * tracking foundation. Turns without credential attribution (chain-less
-   * providers) are skipped: the per-pair view only
+   * providers) are skipped: the per-credential view only
    * speaks for rows it can actually name. `sinceTs` narrows the window the
    * same way as getUsageStats.
    */
-  public getCredentialPairUsageStats(options?: { sinceTs?: number }): CredentialPairUsageRow[] {
+  public getProviderCredentialUsageStats(options?: { sinceTs?: number }): ProviderCredentialUsageRow[] {
     const sinceTs = typeof options?.sinceTs === 'number' ? options.sinceTs : undefined;
-    const byPair = new Map<string, CredentialPairUsageRow>();
+    const byCredential = new Map<string, ProviderCredentialUsageRow>();
     for (const t of this.traces.values()) {
       if (sinceTs !== undefined && t.timestamp < sinceTs) continue;
       const prefix = t.execution.credentialKeyHashPrefix;
       if (!prefix) continue;
       const id = `${t.execution.provider}#${prefix}`;
-      let row = byPair.get(id);
+      let row = byCredential.get(id);
       if (!row) {
         row = {
           provider: t.execution.provider,
@@ -1591,7 +1591,7 @@ export class TraceTracker {
           costUsd: 0,
           unpricedRequests: 0,
         };
-        byPair.set(id, row);
+        byCredential.set(id, row);
       }
       row.requests++;
       row.inputTokens += t.finops.inputTokens;
@@ -1605,7 +1605,7 @@ export class TraceTracker {
         row.openCodeBalanceCostUsd = (row.openCodeBalanceCostUsd ?? 0) + t.finops.openCodeBalanceCostUsd;
       }
     }
-    return [...byPair.values()].sort(
+    return [...byCredential.values()].sort(
       (a, b) => a.provider.localeCompare(b.provider) || a.keyHashPrefix.localeCompare(b.keyHashPrefix)
     );
   }

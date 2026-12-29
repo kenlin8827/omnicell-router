@@ -122,7 +122,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
 
   // A 5xx that names a retry is STILL an outage: 503 means the endpoint is
   // unavailable, not "you burned your quota" (RFC 9110 §15.6.4). The throttle
-  // class is pair/credential-scoped and can hard-trip a key, so an outage that
+  // class is model-credential/credential-scoped and can hard-trip a key, so an outage that
   // cooled one credential would leave every other route to a dead endpoint warm.
   it('routes a 503 carrying a RetryLater code to the OUTAGE class, not the quota class', () => {
     const err503code = new UpstreamError({
@@ -181,7 +181,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     });
     assert.equal(ErrorClassifier.classify(overloaded, 'claude-3-5-sonnet', 'anthropic').category, 'SERVICE_UNAVAILABLE');
 
-    // Both readings agree: an outage cools the MODEL. Narrowing it to the pair on
+    // Both readings agree: an outage cools the MODEL. Narrowing it to the model-credential on
     // the strength of prose would let one dead endpoint leave every other
     // credential warm and dialing into it.
     const plain = new UpstreamError({
@@ -237,7 +237,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
   it('should treat request-fault 4xx (415/413/plain 400) as CLIENT_ERROR by STATUS, not wording', () => {
     // Regression: 415 used to fall through to UNKNOWN (counted) because the
     // CLIENT_ERROR branch demanded 400/422 + wording markers — three unsupported
-    // media-type responses tripped the pair breaker. The status is the signal.
+    // media-type responses tripped the model-credential breaker. The status is the signal.
     for (const status of [400, 413, 415, 422]) {
       const err = new UpstreamError({
         message: `Upstream returned status ${status}`,
@@ -253,7 +253,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     }
   });
 
-  it('should keep 403/404/410 counted but PAIR-scoped (real pair faults, never widened)', () => {
+  it('should keep 403/404/410 counted but MODEL_CREDENTIAL-scoped (real model-credential faults, never widened)', () => {
     const forbidden = ErrorClassifier.classify(
       Object.assign(new UpstreamError({ message: 'Forbidden', status: 403, provider: 'openai', modelId: 'gpt-4o' }), { usedCredentialKeyHashPrefix: 'k1' }),
       'gpt-4o',
@@ -261,7 +261,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     );
     assert.equal(forbidden.category, 'UNKNOWN');
     assert.equal(forbidden.shouldTripBreaker, true);
-    assert.equal(forbidden.tripScope, 'pair');
+    assert.equal(forbidden.tripScope, 'model_credential');
     assert.equal(forbidden.usedKeyHashPrefix, 'k1');
     assert.match(forbidden.reason ?? '', /Forbidden \(403\)/);
 
@@ -273,7 +273,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       );
       assert.equal(gone.category, 'UNKNOWN', `status ${status}`);
       assert.equal(gone.shouldTripBreaker, true, `status ${status}`);
-      assert.equal(gone.tripScope, 'pair', `status ${status}`);
+      assert.equal(gone.tripScope, 'model_credential', `status ${status}`);
       assert.match(gone.reason ?? '', /Model address not found/, `status ${status}`);
     }
 
@@ -428,7 +428,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       () => now
     );
     mgr.trip('p/m1', { reason: 'manual', cooldownMs: Number.NaN }, 'p');
-    const mgrSnap = mgr.getPairBreaker('p/m1', '')?.getSnapshot();
+    const mgrSnap = mgr.getModelCredentialBreaker('p/m1', '')?.getSnapshot();
     assert.equal(Number.isFinite(mgrSnap?.cooldownUntil), true);
     assert.equal(mgrSnap?.state, 'OPEN');
 
@@ -446,7 +446,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       },
       'p'
     );
-    const mgrSnap2 = mgr.getPairBreaker('p/m2', '')?.getSnapshot();
+    const mgrSnap2 = mgr.getModelCredentialBreaker('p/m2', '')?.getSnapshot();
     assert.equal(mgrSnap2?.state, 'CLOSED');
     assert.equal(mgrSnap2?.cooldownUntil, undefined);
 
@@ -464,7 +464,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       },
       'p'
     );
-    const mgrSnap3 = mgr.getPairBreaker('p/m3', '')?.getSnapshot();
+    const mgrSnap3 = mgr.getModelCredentialBreaker('p/m3', '')?.getSnapshot();
     assert.equal(mgrSnap3?.state, 'OPEN');
     assert.equal(Number.isFinite(mgrSnap3?.cooldownUntil), true);
   });
@@ -778,7 +778,7 @@ describe('Resilience: Transparent Multi-Model Failover & Session Self-Healing', 
 
     // Check circuit breaker status: primary-plus must now be in OPEN state!
     const cbManager = registry.getCircuitBreakerManager();
-    const primaryBreaker = cbManager.getPairBreaker('primary-plus', '');
+    const primaryBreaker = cbManager.getModelCredentialBreaker('primary-plus', '');
     assert.equal(primaryBreaker?.getState(), 'OPEN');
     assert.equal(primaryBreaker?.getSnapshot().category, 'QUOTA_EXHAUSTED');
 
@@ -816,12 +816,12 @@ describe('Resilience: Transparent Multi-Model Failover & Session Self-Healing', 
       { keyHashPrefix: 'k1', key: 'sk-k1' },
       { keyHashPrefix: 'k2', key: 'sk-k2' },
     ]);
-    // Manually take BOTH tuples of the pinned model out: a single pair trip
+    // Manually take BOTH tuples of the pinned model out: a single model-credential trip
     // leaves the model served by its other credential, so the pin only
     // evicts once every credential of the model is out of service.
     const breakerMgr = registry.getCircuitBreakerManager();
     for (const prefix of ['k1', 'k2']) {
-      breakerMgr.tripPair('primary-plus', prefix, { reason: '5-hour outage', cooldownMs: 5 * 3600 * 1000 }, 'mock');
+      breakerMgr.tripModelCredential('primary-plus', prefix, { reason: '5-hour outage', cooldownMs: 5 * 3600 * 1000 }, 'mock');
     }
 
     // Turn 2: Follow-up in same session
@@ -896,14 +896,14 @@ describe('Resilience: REST Observability & Administrative API Endpoints', () => 
     const mgr = registry.getCircuitBreakerManager();
 
     mgr.trip('plus-1', { reason: 'provider billing issue' });
-    const noted = mgr.getPairBreaker('plus-1', '')?.getSnapshot();
+    const noted = mgr.getModelCredentialBreaker('plus-1', '')?.getSnapshot();
     assert.equal(noted?.reasonCode, 'breaker.manual');
     assert.equal(noted?.reasonParams?.detail, 'provider billing issue');
 
     // No note -> empty detail so the console renders its "via console" label.
     mgr.reset('plus-1');
     mgr.trip('plus-1', {});
-    const bare = mgr.getPairBreaker('plus-1', '')?.getSnapshot();
+    const bare = mgr.getModelCredentialBreaker('plus-1', '')?.getSnapshot();
     assert.equal(bare?.reasonCode, 'breaker.manual');
     assert.equal(bare?.reasonParams?.detail, '');
   });
@@ -972,7 +972,7 @@ describe('Resilience: REST Observability & Administrative API Endpoints', () => 
     assert.equal(resetJson.resetCount, 1);
 
     // Verify model is back to CLOSED
-    assert.equal(registry.getCircuitBreakerManager().getPairBreaker('plus-1', '')?.getState(), 'CLOSED');
+    assert.equal(registry.getCircuitBreakerManager().getModelCredentialBreaker('plus-1', '')?.getState(), 'CLOSED');
   });
 
   it('POST /v1/chat/completions should attach failover and circuit breaker response headers', async () => {

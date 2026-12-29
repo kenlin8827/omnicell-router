@@ -1099,7 +1099,7 @@ describe('review proof: goal pass-4 surfaces, capture migration, IPv6 CSRF, and 
     expect(completion['X-OCR-Tier']).toBe('pro-escalated');
   });
 
-  it('V1ToV2Migrate replays structural turn boundaries over legacy OpenAI Responses and Anthropic payloads when recorded prompt pairs are absent', () => {
+  it('V1ToV2Migrate replays structural turn boundaries over legacy OpenAI Responses and Anthropic payloads when recorded prompt cursors are absent', () => {
     const step = new V1ToV2Migrate();
     const lines: Record<string, unknown>[] = [
       {

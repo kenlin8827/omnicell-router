@@ -325,8 +325,8 @@ export interface BreakerInfo {
   provider: string;
   tier?: string;
   state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
-  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'pair' | 'provider'. */
-  scope?: 'model' | 'credential' | 'pair' | 'provider';
+  /** Blast radius of the last trip delivered to this breaker: 'model' | 'credential' | 'model_credential' | 'provider'. */
+  scope?: 'model' | 'credential' | 'model_credential' | 'provider';
   reason?: string;
   /** Machine-readable trip reason (backend BreakerReasonCode): trigger code on
    *  wrapped/manual trips, cause code on a hard trip. Absent = pre-code trip. */
@@ -349,7 +349,7 @@ export interface BreakerInfo {
   /** When this HALF_OPEN episode began (0 = not in one); recovery.halfOpen.maxWaitMs expires from here. */
   halfOpenEnteredAt?: number;
   /**
-   * Present only on pair breakers (model × credential). Model
+   * Present on model-credential breakers (model × credential). Model
    * rows never carry it — readers split the two layers on `undefined`.
    */
   keyHashPrefix?: string;
@@ -362,7 +362,7 @@ export interface BreakerInfo {
  * are materialized by the backend sanitizer on config load. */
 
 /** Blast-radius override for one trip rule ('auto' = keep the diagnosed scope). */
-export type BreakerScopeOverride = 'auto' | 'pair' | 'credential' | 'model' | 'provider';
+export type BreakerScopeOverride = 'auto' | 'model_credential' | 'credential' | 'model' | 'provider';
 
 /** HALF_OPEN re-trip policy (spec rule #9). */
 export type OnCanaryFailureMode = 'backoff' | 'initial' | 'close';
@@ -396,7 +396,7 @@ export interface BreakerAuthTripRule {
 }
 
 export interface BreakerRateLimitEscalationRule {
-  enabled?: boolean; // OFF = a plain 429 stays pair-scoped forever
+  enabled?: boolean; // OFF = a plain 429 stays model_credential-scoped forever
   distinctModels?: number; // distinct models of ONE credential throttled inside the window; default 3
   windowMs?: number; // observation window for the distinct-model count; default 120000
   cooldownMs?: number; // escalated credential-wide cooldown; default 60000, clamped to [1s, maxCooldownMs]
@@ -564,11 +564,11 @@ export interface CircuitBreakerConfig {
 
 /**
  * Manual trip/reset granularity — mirrors backend TripScope.
- * 'model' is the legacy whole-model breaker; 'credential' is one credential across the
- * models it can reach; 'pair' is one (model, credential) pair; 'provider' is every
+ * 'model' is the default whole-model breaker; 'credential' is one credential across the
+ * models it can reach; 'model_credential' is one (model, credential) tuple; 'provider' is every
  * tuple of every model of the provider (host-level takedown).
  */
-export type BreakerTripScope = 'model' | 'credential' | 'pair' | 'provider';
+export type BreakerTripScope = 'model' | 'credential' | 'model_credential' | 'provider';
 
 export interface BreakerScopeResponse {
   status: string;
@@ -653,11 +653,11 @@ export interface GatewayStatusResponse {
     halfOpen: number;
     breakers: BreakerInfo[];
     /**
-     * Pair-only summary (model × credential).
+     * Model × credential breaker summary.
      * Additive: older gateways omit it; the model counts above never include
-     * pair breakers.
+     * model-credential breakers.
      */
-    pairs?: {
+    modelCredentials?: {
       total: number;
       healthy: number;
       tripped: number;
@@ -6614,7 +6614,7 @@ export const api = {
   },
 
   /**
-   * Scope-aware trip for 'credential' / 'pair' / 'provider'. Deliberately NOT
+   * Scope-aware trip for 'credential' / 'model_credential' / 'provider'. Deliberately NOT
    * routed through tripBreaker(): the legacy 'model' scope keeps its exact
    * body and its legacy non-throwing reply handling. Unlike the model scope,
    * a scoped trip with nothing to take down answers 400 — thrown here
@@ -6628,7 +6628,7 @@ export const api = {
   },
 
   /**
-   * Credential/pair/provider reset. Resetting a credential never lifts its
+   * Credential/model_credential/provider reset. Resetting a credential never lifts its
    * SUSPECT flag (administrative state — see clearSuspectCredential below).
    */
   async resetBreakersScoped(
@@ -8165,8 +8165,8 @@ export const api = {
 
   /**
    * Quota tracking overview (GET /api/admin/quota): the connected
-   * pair directory with per-pair quota views + served usage, the release
-   * coverage plan, rejected quotaProbes entries, and the burn-event ledger.
+   * credential directory with per-credential quota views + served usage, the
+   * release coverage plan, rejected quotaProbes entries, and the burn-event ledger.
    */
   async getQuotaOverview(signal?: AbortSignal): Promise<QuotaOverview> {
     const res = await fetch('/api/admin/quota', { signal });
@@ -8174,7 +8174,7 @@ export const api = {
     return res.json();
   },
 
-  /** Last raw HTTP exchange for one pair (GET /api/admin/quota/last-probe):
+  /** Last raw HTTP exchange for one credential (GET /api/admin/quota/last-probe):
    *  the quota endpoint's own response, memory-only on the backend. */
   async getLastProbe(providerId: string, keyHashPrefix: string): Promise<{ status: string; http: LastProbeCapture | null }> {
     const qs = `providerId=${encodeURIComponent(providerId)}&keyHashPrefix=${encodeURIComponent(keyHashPrefix)}`;
@@ -8183,7 +8183,7 @@ export const api = {
     return res.json();
   },
 
-  /** Manual refresh (POST /api/admin/quota/refresh): one pair, or the whole
+  /** Manual refresh (POST /api/admin/quota/refresh): one credential, or the whole
    *  schedule when no identity given. The backend invalidates and then runs
    *  ONE bounded probe cycle inside the request — resolving means the next
    *  GET already carries fresh numbers, unless an active 429 gate stopped it
@@ -10378,9 +10378,9 @@ export type CredentialHealth = CredentialMeta & {
   disabled: boolean;
   /** The operator's note attached at takedown time — present only when disabled. */
   disabledReason?: string;
-  /** This credential's pair breakers currently OPEN (any model). */
-  openPairs: number;
-  /** Latest OPEN pair breaker's cooldown end (epoch ms) — only present when openPairs > 0. */
+  /** This credential's model-credential breakers currently OPEN (any model). */
+  openModelBreakers: number;
+  /** Latest OPEN breaker's cooldown end (epoch ms) — only present when openModelBreakers > 0. */
   cooldownUntilMs?: number;
   /** Outbound rate-limit rules active for THIS credential (config `credentials:` overlay). */
   limits?: RateLimitRule[];
@@ -10415,7 +10415,7 @@ export interface QuotaWindow {
   unlimited: boolean;
 }
 
-/** Raw last HTTP exchange for a quota pair — mirrors backend
+/** Raw last HTTP exchange for a quota credential — mirrors backend
  *  `LastProbeCapture`. Memory-only server-side (starts empty on restart). */
 export interface LastProbeCapture {
   url: string;
@@ -10468,8 +10468,8 @@ export interface CredentialQuotaView {
   windows: QuotaWindow[];
   verifiedAt?: number;
   lastFailureAt?: number;
-  /** Recorded verdict of the last failed attempt (present even when the pair
-   *  never produced a snapshot — that is the point). */
+  /** Recorded verdict of the last failed attempt (present even when the
+   *  credential never produced a snapshot — that is the point). */
   lastFailure?: QuotaProbeFailure;
   /** Built-in id / `adapter:<id>` / config `override:<id>` — provenance label. */
   entryId?: string;
@@ -10477,24 +10477,24 @@ export interface CredentialQuotaView {
   ttlMs?: number;
 }
 
-/** Attributed per-pair served usage (trace ring GROUP BY provider×prefix) —
- *  mirrors backend `QuotaPairRow.usage`. */
-export interface QuotaPairUsage {
+/** Attributed per-credential served usage (trace ring GROUP BY provider×prefix) —
+ *  mirrors backend `ProviderCredentialQuotaRow.usage`. */
+export interface ProviderCredentialQuotaUsage {
   requests: number;
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
   /** Cost of the requests that could be priced; see {@link unpricedRequests}. */
   costUsd: number;
-  /** Turns of this pair whose model carried no price (excluded from `costUsd`). */
+  /** Turns of this credential whose model carried no price (excluded from `costUsd`). */
   unpricedRequests: number;
 }
 
-/** One connected (provider × credential) pair directory row — mirrors
- *  backend `QuotaPairRow` (GET /api/admin/quota). `covered` = live-plan
+/** One connected (provider × credential) directory row — mirrors
+ *  backend `ProviderCredentialQuotaRow` (GET /api/admin/quota). `covered` = live-plan
  *  coverage; `quota` present only when covered (or persisted by a previous
  *  lifetime); `usage` present only once turns have been attributed. */
-export interface QuotaPairRow {
+export interface ProviderCredentialQuotaRow {
   providerId: string;
   openCodeBilling?: { observedCostUsd?: number; lastPaymentFailureAt?: number };
   keyHashPrefix: string;
@@ -10503,12 +10503,12 @@ export interface QuotaPairRow {
   label?: string;
   /** `maskSecret()` output — the readable identity when no label is set. */
   maskedKey?: string;
-  /** This pair IS the provider's own CLI login (`cli-login`): no stored row, no
+  /** This row IS the provider's own CLI login (`cli-login`): no stored row, no
    *  operator-set name, so the console renders its fixed localized name. */
   machineLogin?: boolean;
   covered: boolean;
   quota?: CredentialQuotaView;
-  usage?: QuotaPairUsage;
+  usage?: ProviderCredentialQuotaUsage;
 }
 
 /** A provider the release covers — mirrors backend coverage rows. */
@@ -10542,7 +10542,7 @@ export interface QuotaOverview {
   enabled: boolean;
   coverage: QuotaCoverageRow[];
   rejected: QuotaRejectedRow[];
-  pairs: QuotaPairRow[];
+  credentials: ProviderCredentialQuotaRow[];
   events: QuotaEventRow[];
 }
 
@@ -10551,7 +10551,7 @@ export interface QuotaOverview {
  * (GET /api/admin/ratelimit). `subject` is the engine identity:
  * `apikey:<id>`, `credential:<provider>:<keyHashPrefix>`, or
  * `credential:<provider>:<keyHashPrefix>#<modelId>` for a credential × model
- * pair (which carries a cooldown and no window math).
+ * subject (which carries a cooldown and no window math).
  */
 export interface RateLimitSnapshotEntry {
   subject: string;
@@ -10616,7 +10616,8 @@ export interface RateLimitEvent {
  * One failed upstream MODEL CALL — mirrors backend `FailureEvent`
  * (GET /api/admin/failure-events). `role` splits serving-pool attempts from
  * decision wire calls; `keyHashPrefix` names the credential that served the
- * failed call (the pair axis — absent = no attributable credential). Repeats
+ * failed call (the model × credential axis — absent = no attributable
+ * credential). Repeats
  * of the same model+provider+credential+errorClass+role fold into one entry
  * (`count`, `lastTs`) within the 10s coalescing window.
  */

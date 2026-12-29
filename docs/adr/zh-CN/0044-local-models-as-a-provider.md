@@ -30,7 +30,7 @@ provider 的 `baseUrl` 是一个**永不被拨号**的哨兵值。真实的 base
 
 ### 2. 单 provider 形态不能破坏的三条约束
 
-- **熔断仍然按模型隔离。** key 是 `modelId::keyHashPrefix`（ADR-0004 的 pair 模型），所以一个 provider 行下的 N 个本地模型带 N 个独立熔断器。共用 provider 不等于共用跳闸。
+- **熔断仍然按模型隔离。** key 是 `modelId::keyHashPrefix`（ADR-0004 的模型×凭据模型），所以一个 provider 行下的 N 个本地模型带 N 个独立熔断器。共用 provider 不等于共用跳闸。
 - **配额整段跳过。** 该 provider 无密钥 —— 无凭证、无前缀、无探针、无 `quota_events` 行。本地算力不消耗厂商配额；为它合成一个桶等于往一个只为记录事实而存在的账本里写虚构。
 - **成本是“声明的 0”，不是推导的 0。** ADR-0035 禁止在厂商未公布价格时伪造价格。本地推理的边际成本确实是 0，所以注册时明确写下 `pricing: 0`，每个成本界面读到的都是真数。真正要区分的是“已知为零”与“未知”，而这里已知。
 
@@ -119,7 +119,7 @@ Strata 没有 `-ngl`。分层由 `--expert-cache auto` 拥有，运维的杠杆�
 ## 关联
 
 - ADR-0043 —— 本地运行时；其 §6 由本记录修订。
-- ADR-0004 —— 健康词汇与 `(model, credential)` 熔断对。
+- ADR-0004 —— 健康词汇与 `(model, credential)` 模型×凭据熔断器。
 - ADR-0009 —— 配额锚定在凭证上；无密钥 provider 没有桶。
 - ADR-0010 —— provider-def 所有权；`local` 是核心自持，不是 def。
 - ADR-0022 —— 出站策略；loopback 永远直连，本地调用不会经过出站代理。

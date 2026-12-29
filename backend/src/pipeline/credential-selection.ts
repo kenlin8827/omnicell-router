@@ -9,14 +9,14 @@ import type { ConversationSession } from '../session/session-manager.js';
  *
  *   switching is FORCED FAILOVER, never balancing
  *
- * Pure over (session binding, pair breaker state, suspect flags): it decides which
+ * Pure over (session binding, model-credential breaker state, suspect flags): it decides which
  * credential of a provider chain should serve one (session x model) call and
  * which affinity mutation the caller must PERSIST after a success. Persistence
  * lives with the caller (the orchestrator) precisely so a speculative move is
  * never written when the chosen credential then fails.
  *
  *   bound present & healthy            -> keep   (no rebalance, ever)
- *   bound present & pair breaker OPEN/suspect  -> next healthy in chain order, FORCED rebind
+ *   bound present & breaker OPEN/suspect  -> next healthy in chain order, FORCED rebind
  *   bound absent/expired/stale         -> deterministic hash(sessionId) spread (new-session rule)
  *   chain length <= 1 / no chain       -> undefined = legacy no-prefix path (byte-identical)
  *   every prefix out                   -> undefined + 'all-unhealthy' (caller keeps the
@@ -41,7 +41,7 @@ export type CredentialSelectionReason =
    * outranks the degeneracy and 'all-disabled' is returned instead.
    */
   | 'single-credential'
-  /** Every prefix is pair-OPEN or credential-SUSPECT — caller forces without attribution. */
+  /** Every prefix is breaker-OPEN or credential-SUSPECT — caller forces without attribution. */
   | 'all-unhealthy'
   /**
    * Every credential of this chain is operator-DISABLED. Unlike 'all-unhealthy'
@@ -146,12 +146,12 @@ export function selectCredential(
   const allDisabled = chain.every((c) => cb.isDisabled(model.id, c.keyHashPrefix));
   if (allDisabled) return { forcedMove: false, reason: 'all-disabled' };
   if (chain.length === 1) {
-    // Single-credential degeneracy: no prefix is ever passed, so no pair breakers are
+    // Single-credential degeneracy: no prefix is ever passed, so no model-credential breakers are
     // created and every downstream path is exactly pre-P3 behavior.
     return { forcedMove: false, reason: 'single-credential' };
   }
 
-  const healthy = chain.filter((c) => !cb.isPairOut(model.id, c.keyHashPrefix));
+  const healthy = chain.filter((c) => !cb.isModelCredentialOut(model.id, c.keyHashPrefix));
 
   // Rate-limit shaping: when a predicate exists, NEW placements (spread and
   // the forced-failover landing) prefer credentials with window slack; a kept

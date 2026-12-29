@@ -254,9 +254,9 @@ describe('breaker-side copy never rewrites the retry-side in-place decision', ()
 // ─── plain-429 escalation: distinct models of ONE credential ────────────────
 
 /** A plain 429 as the classifier emits it when the credential is attributable:
- *  time-window wording never widens the radius → tripScope 'pair' (one model ×
+ *  time-window wording never widens the radius → tripScope 'model_credential' (one model ×
  *  one credential); only this escalation reaches the credential. */
-const pair429 = (): ErrorDiagnosis => ({ ...ra429(), tripScope: 'pair' });
+const modelCredential429 = (): ErrorDiagnosis => ({ ...ra429(), tripScope: 'model_credential' });
 
 function seededManager(rules?: BreakerRulesConfig) {
   const harness = makeManager(rules);
@@ -268,18 +268,18 @@ function seededManager(rules?: BreakerRulesConfig) {
 describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalate)', () => {
   it('three DISTINCT models of one credential inside the window widen the trip to the credential row', () => {
     const { manager } = seededManager();
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    // Two distinct models: still pair-scoped — nothing is OPEN yet.
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    // Two distinct models: still model-credential-scoped — nothing is OPEN yet.
     expect(manager.canExecuteScoped('p/x', 'c001').allowed).toBe(true);
     expect(manager.canExecuteScoped('p/z', 'c001').allowed).toBe(true);
 
-    manager.recordFailureScoped('p/z', pair429(), 'p', 'c001');
+    manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001');
     // Escalated: every model of the provider on THIS credential trips for the
     // escalation cooldown — not only the model that answered last.
     for (const id of ['p/x', 'p/y', 'p/z']) {
       expect(manager.canExecuteScoped(id, 'c001').allowed).toBe(false);
-      const breaker = manager.getPairBreaker(id, 'c001');
+      const breaker = manager.getModelCredentialBreaker(id, 'c001');
       expect(breaker?.getState()).toBe('OPEN');
       expect(breaker?.getSnapshot().currentCooldownMs).toBe(RATE_LIMIT_ESCALATION_COOLDOWN_MS);
     }
@@ -289,38 +289,38 @@ describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalat
 
   it('counts DISTINCT models — one model throttling repeatedly never escalates the rest of the row', () => {
     const { manager } = seededManager();
-    for (let i = 0; i < 8; i++) manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
+    for (let i = 0; i < 8; i++) manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
     expect(manager.canExecuteScoped('p/y', 'c001').allowed).toBe(true);
     expect(manager.canExecuteScoped('p/z', 'c001').allowed).toBe(true);
   });
 
-  it('escalate.enabled:false keeps every plain 429 on its own pair', () => {
+  it('escalate.enabled:false keeps every plain 429 on its own model-credential', () => {
     const { manager } = seededManager({ trip: { rateLimit: { escalate: { enabled: false } } } });
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/z', pair429(), 'p', 'c001');
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001');
     expect(manager.canExecuteScoped('p/y', 'c001').allowed).toBe(true);
     expect(manager.canExecuteScoped('p/z', 'c001').allowed).toBe(true);
   });
 
-  it('reports the verdict it applied: pair/classifier until escalation, then credential/escalation', () => {
+  it('reports the verdict it applied: model_credential/classifier until escalation, then credential/escalation', () => {
     const { manager } = seededManager();
-    expect(manager.recordFailureScoped('p/x', pair429(), 'p', 'c001')).toEqual({ scope: 'pair', basis: 'classifier' });
-    expect(manager.recordFailureScoped('p/y', pair429(), 'p', 'c001')).toEqual({ scope: 'pair', basis: 'classifier' });
+    expect(manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
+    expect(manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
     // The third DISTINCT model is what widens the radius, and the row says so.
-    expect(manager.recordFailureScoped('p/z', pair429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
+    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
   });
 
   it('reports basis rule when a trip rule override replaces the classifier radius', () => {
     const { manager } = seededManager({ trip: { rateLimit: { scope: 'model' } } });
-    expect(manager.recordFailureScoped('p/x', pair429(), 'p', 'c001')).toEqual({ scope: 'model', basis: 'rule' });
+    expect(manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model', basis: 'rule' });
   });
 
   it('never marks the credential SUSPECT and heals once the cooldown elapses', () => {
     const { manager, clock } = seededManager();
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/z', pair429(), 'p', 'c001');
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001');
     expect(manager.canExecuteScoped('p/x', 'c001').allowed).toBe(false);
     // A throttle is metering, not a dead key (Decision 6).
     expect(manager.isSuspect('p/x', 'c001')).toBe(false);
@@ -330,58 +330,58 @@ describe('plain-429 escalation to a credential-wide trip (trip.rateLimit.escalat
 
   it('does not double-count the Nth triggering model and does not overwrite OPEN MANUAL sibling scope', () => {
     const { manager } = seededManager();
-    manager.tripPair('p/y', 'c001', { reason: 'operator takedown', cooldownMs: 3600_000 }, 'p');
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    const verdict = manager.recordFailureScoped('p/z', pair429(), 'p', 'c001');
+    manager.tripModelCredential('p/y', 'c001', { reason: 'operator takedown', cooldownMs: 3600_000 }, 'p');
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    const verdict = manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001');
     expect(verdict).toEqual({ scope: 'credential', basis: 'escalation' });
-    // Triggering model counted ONCE (not twice: pair delivery + escalated hard trip).
-    expect(manager.getPairBreaker('p/z', 'c001')?.getSnapshot().totalFailures).toBe(1);
-    // Already-OPEN MANUAL sibling tuple keeps its pair scope and MANUAL category.
-    const ySnap = manager.snapshotsWithPairs().find((s) => s.modelId === 'p/y' && s.keyHashPrefix === 'c001');
-    expect(ySnap?.scope).toBe('pair');
+    // Triggering model counted ONCE (not twice: model-credential delivery + escalated hard trip).
+    expect(manager.getModelCredentialBreaker('p/z', 'c001')?.getSnapshot().totalFailures).toBe(1);
+    // Already-OPEN MANUAL sibling tuple keeps its model-credential scope and MANUAL category.
+    const ySnap = manager.snapshotsWithModelCredentials().find((s) => s.modelId === 'p/y' && s.keyHashPrefix === 'c001');
+    expect(ySnap?.scope).toBe('model_credential');
     expect(ySnap?.category).toBe('MANUAL');
   });
 
   it('respects window expiry, consumes observations after firing, and honors trip.rateLimit.enabled:false', () => {
     const h1 = seededManager({ trip: { rateLimit: { escalate: { windowMs: 1000 } } } });
-    h1.manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    h1.manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
+    h1.manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    h1.manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
     h1.clock.advance(1001);
-    expect(h1.manager.recordFailureScoped('p/z', pair429(), 'p', 'c001')).toEqual({ scope: 'pair', basis: 'classifier' });
+    expect(h1.manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
 
     // Observations are consumed once escalated.
     const h2 = seededManager();
-    h2.manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    h2.manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    expect(h2.manager.recordFailureScoped('p/z', pair429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
+    h2.manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    h2.manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    expect(h2.manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
     h2.clock.advance(RATE_LIMIT_ESCALATION_COOLDOWN_MS);
-    expect(h2.manager.recordFailureScoped('p/x', pair429(), 'p', 'c001')).toEqual({ scope: 'pair', basis: 'classifier' });
+    expect(h2.manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
 
     // trip.rateLimit.enabled:false suppresses escalation.
     const h3 = seededManager({ trip: { rateLimit: { enabled: false } } });
-    h3.manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    h3.manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    expect(h3.manager.recordFailureScoped('p/z', pair429(), 'p', 'c001')).toEqual({ scope: 'pair', basis: 'classifier' });
+    h3.manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    h3.manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    expect(h3.manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'classifier' });
   });
 
-  it('explicit trip.rateLimit.scope:pair suppresses automatic escalation', () => {
-    const { manager } = seededManager({ trip: { rateLimit: { scope: 'pair' } } });
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    expect(manager.recordFailureScoped('p/z', pair429(), 'p', 'c001')).toEqual({ scope: 'pair', basis: 'rule' });
-    expect(manager.getPairBreaker('p/z', 'c001')?.getState()).toBe('CLOSED');
+  it('explicit trip.rateLimit.scope:model_credential suppresses automatic escalation', () => {
+    const { manager } = seededManager({ trip: { rateLimit: { scope: 'model_credential' } } });
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'model_credential', basis: 'rule' });
+    expect(manager.getModelCredentialBreaker('p/z', 'c001')?.getState()).toBe('CLOSED');
   });
 
   it('scoped reset does not clear unrelated credentials throttle observations', () => {
     const { manager } = seededManager();
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/y', pair429(), 'p', 'c001');
-    manager.recordFailureScoped('p/x', pair429(), 'p', 'c002');
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/y', modelCredential429(), 'p', 'c001');
+    manager.recordFailureScoped('p/x', modelCredential429(), 'p', 'c002');
     // Invalid resetByScope no-op must not wipe c001.
     manager.resetByScope('credential', {});
     // Resetting c002 must not wipe c001.
     manager.resetByScope('credential', { providerId: 'p', keyHashPrefix: 'c002' });
-    expect(manager.recordFailureScoped('p/z', pair429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
+    expect(manager.recordFailureScoped('p/z', modelCredential429(), 'p', 'c001')).toEqual({ scope: 'credential', basis: 'escalation' });
   });
 });

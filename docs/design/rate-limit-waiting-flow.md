@@ -45,7 +45,7 @@ flowchart TD
   subgraph R["upstream throttle ladder — by cache cost"]
     R0{"Retry-After declared?"}
     R1{"RA at most 30s?"}
-    R2["in-place sleep on locked pair"]
+    R2["in-place sleep on locked model-credential"]
     R3{"RA under 2min?"}
     R4["429 + upstream Retry-After"]
     R5{"switch legal: breaker + candidate?"}
@@ -119,7 +119,7 @@ flowchart TD
 ```
 
 Two arrows carry the whole decision: `P2 --> A4` is the replacement for today's
-`forced` dispatch (an at-cap keep-bound pair **waits** instead of hitting a full
+`forced` dispatch (an at-cap keep-bound tuple **waits** instead of hitting a full
 window), and `C0 --> A1` is the only re-entry out of a failed call. Both are
 gated on `!relay.committed`; `C0 --> C1` is the terminal that forbids a second
 copy of a partly consumed stream.
@@ -131,8 +131,8 @@ flowchart TD
   S0["upstream throttle: 429"] --> S1{"parseRetryAfterSeconds: delay-seconds or HTTP-date"}
   S1 -->|"neither a number nor a date"| S9["no Retry-After branch"]
   S1 -->|"seconds (delay-seconds or HTTP-date)"| S2{"at most maxRateLimitWaitMs (30s)?"}
-  S2 -->|"yes"| S3["RATE_LIMIT_BURST: in-place sleep, locked pair"]
-  S3 --> S4["re-dispatch the same pair locally"]
+  S2 -->|"yes"| S3["RATE_LIMIT_BURST: in-place sleep, locked tuple"]
+  S3 --> S4["re-dispatch the same tuple locally"]
   S2 -->|"no"| S5{"under failoverThresholdMs (2min)?"}
   S5 -->|"yes"| S6["429 + Retry-After = upstream RA"]
   S5 -->|"no"| S7{"canExecuteScoped + pool has candidate?"}
@@ -162,7 +162,7 @@ A no-RA 429 must not write a shaping cooldown: `evaluate()` consults
 `cooldowns` before window math, so a 60s `penalize()` would make every probe
 inside a 30s budget report roughly 60s-to-available and the re-entry would be
 mathematically guaranteed to time out. When a shaping cooldown IS written, plain
-pair-scoped 429s penalize the pair subject while breaker-escalated or
+model-credential-scoped 429s penalize the model-credential subject while breaker-escalated or
 rule-overridden `credential`-scope 429s penalize the credential subject.
 Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
 tracked waits never emit a stale `Retry-After`.
@@ -231,7 +231,7 @@ and target defaults are in ADR-0023 §5.
 
 | Nodes | ADR-0023 section | Governing statement |
 | :--- | :--- | :--- |
-| `A0`–`A9` | §1, §2 | one `admitRequest()`, cumulative budget, pair locked while waiting |
+| `A0`–`A9` | §1, §2 | one `admitRequest()`, cumulative budget, tuple locked while waiting |
 | `P1`–`P6` | §1, consequences | `executeCandidatePool` stays the single funnel; denials are not counted |
 | `R0`–`R8` | §3 | the ladder ordered by cache cost; local caps never license a switch |
 | `E0`–`E8` | §2.1 | budget exhaustion still returns a usable backoff instant |

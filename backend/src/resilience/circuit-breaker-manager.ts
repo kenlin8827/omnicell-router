@@ -104,12 +104,12 @@ export type ModelHealthView = 'available' | 'recovering' | 'unavailable';
  * config-baked key of a provider with no credential chain) — every legacy
  * model-level path degenerates to that one tuple, byte-for-byte.
  */
-interface PairRecord {
+interface ModelCredentialRecord {
   modelId: string;
   keyHashPrefix: string;
   provider: string;
   breaker: CircuitBreaker;
-  /** Blast-radius label of the last scoped trip/failure delivered here ('model' | 'credential' | 'pair' | 'provider'). */
+  /** Blast-radius label of the last scoped trip/failure delivered here ('model' | 'credential' | 'model_credential' | 'provider'). */
   lastScope?: TripScope;
 }
 
@@ -124,7 +124,7 @@ type BreakerFailureDispatch =
   | { kind: 'count'; diagnosis: ErrorDiagnosis }
   | { kind: 'as-is' };
 
-function pairKey(modelId: string, keyHashPrefix: string): string {
+function modelCredentialKey(modelId: string, keyHashPrefix: string): string {
   return `${modelId}::${keyHashPrefix}`;
 }
 
@@ -136,17 +136,17 @@ const STATE_SEVERITY: Record<CircuitBreakerState, number> = { CLOSED: 0, HALF_OP
  * ONLY state machines. Every wider granularity is a fan-out WRITE over tuples
  * plus a scope label the tuple keeps for display:
  *
- *   scope 'pair'      -> this one tuple (provider + modelId + credential)
- *   scope 'credential' -> every tuple of (provider, credential) — the key, on
- *                         every model it can reach
- *   scope 'model'      -> every tuple of the modelId (the model endpoint is
- *                         what failed — key-independent)
- *   scope 'provider'   -> every tuple of every model of the provider (the
- *                         provider HOST is what failed — DNS / TCP / TLS,
- *                         key- AND model-independent)
+ *   scope 'model_credential' -> this one tuple (provider + modelId + credential)
+ *   scope 'credential'       -> every tuple of (provider, credential) — the key, on
+ *                               every model it can reach
+ *   scope 'model'            -> every tuple of the modelId (the model endpoint is
+ *                               what failed — key-independent)
+ *   scope 'provider'         -> every tuple of every model of the provider (the
+ *                               provider HOST is what failed — DNS / TCP / TLS,
+ *                               key- AND model-independent)
  *
  * A provider whose chain has a single (or no) credential routes through the
- * sentinel tuple `keyHashPrefix === ''`: every legacy model-level path
+ * sentinel tuple `keyHashPrefix === ''`: every model-level path
  * (no-prefix gate/success/failure) lands there, so chain-less providers keep
  * exactly one breaker with the historical semantics.
  *
@@ -155,13 +155,13 @@ const STATE_SEVERITY: Record<CircuitBreakerState, number> = { CLOSED: 0, HALF_OP
  * gateway restart. Without one it stays purely in-memory.
  */
 export class CircuitBreakerManager {
-  private tuples = new Map<string, PairRecord>();
+  private tuples = new Map<string, ModelCredentialRecord>();
   // modelId -> provider, so credential-wide expansion and SUSPECT lookups can name the
   // credential owner even for tuples created lazily on a failure path.
   private modelProviders = new Map<string, string>();
   private modelTiers = new Map<string, TierLevel | undefined>();
   /**
-   * Recent plain (pair-scoped) 429s per credential: `provider\u0000prefix` → at
+   * Recent plain (model_credential-scoped) 429s per credential: `provider\u0000prefix` → at
    * most one entry per model that throttled inside the escalation window.
    * Consumed by the escalation trip itself (one burst buys exactly one
    * credential-wide trip) and cleared by a reset — never persisted: it is a
@@ -294,7 +294,7 @@ export class CircuitBreakerManager {
    * else the sentinel '' tuple (chain-less). Every target is created on demand
    * so the fan-out is durable and visible in the matrix.
    */
-  private modelTupleTargets(modelId: string, provider?: string, chainPrefixes?: readonly string[]): PairRecord[] {
+  private modelTupleTargets(modelId: string, provider?: string, chainPrefixes?: readonly string[]): ModelCredentialRecord[] {
     const prefixes =
       chainPrefixes && chainPrefixes.length > 0
         ? Array.from(new Set(chainPrefixes))
@@ -307,22 +307,22 @@ export class CircuitBreakerManager {
    * Tuple set for a MANUAL takedown (model/provider scope). Same fan-out as
    * the failure path, plus one guarantee: with no known credential chain the
    * sentinel tuple is always included — it is the chain-less execution path
-   * that modelAvailability(model, []) reads. Without it, stray pair tuples
+   * that modelAvailability(model, []) reads. Without it, stray model-credential tuples
    * (e.g. from an earlier credential trip) would absorb the whole fan-out and
    * leave the model serving on its untouched sentinel. A known non-empty
    * chain covers exactly the chain tuples — the sentinel is never consulted
    * at runtime then, so no extra row is invented.
    */
-  private manualTakedownTargets(modelId: string, provider?: string, chainPrefixes?: readonly string[]): PairRecord[] {
+  private manualTakedownTargets(modelId: string, provider?: string, chainPrefixes?: readonly string[]): ModelCredentialRecord[] {
     const targets = this.modelTupleTargets(modelId, provider, chainPrefixes);
     if (chainPrefixes && chainPrefixes.length > 0) return targets;
     if (targets.some((t) => t.keyHashPrefix === '')) return targets;
     return [...targets, this.getOrCreateTuple(modelId, '', provider)];
   }
 
-  /** The pair breaker for (model, credential), or undefined if none exists. */
-  public getPairBreaker(modelId: string, keyHashPrefix: string): CircuitBreaker | undefined {
-    return this.tuples.get(pairKey(modelId, keyHashPrefix))?.breaker;
+  /** The model-credential breaker for (model, credential), or undefined if none exists. */
+  public getModelCredentialBreaker(modelId: string, keyHashPrefix: string): CircuitBreaker | undefined {
+    return this.tuples.get(modelCredentialKey(modelId, keyHashPrefix))?.breaker;
   }
 
   /**
@@ -334,8 +334,8 @@ export class CircuitBreakerManager {
     return this.rules.recovery.halfOpen.maxProbes;
   }
 
-  private getOrCreateTuple(modelId: string, keyHashPrefix: string, provider?: string): PairRecord {
-    const key = pairKey(modelId, keyHashPrefix);
+  private getOrCreateTuple(modelId: string, keyHashPrefix: string, provider?: string): ModelCredentialRecord {
+    const key = modelCredentialKey(modelId, keyHashPrefix);
     let tuple = this.tuples.get(key);
     if (!tuple) {
       const owner = this.resolveProvider(modelId, provider);
@@ -363,7 +363,7 @@ export class CircuitBreakerManager {
    * through here — `canExecuteScoped` with a real prefix is the gate.
    */
   public canExecute(modelId: string): { allowed: boolean; reason?: string; state: CircuitBreakerState } {
-    const tuple = this.tuples.get(pairKey(modelId, ''));
+    const tuple = this.tuples.get(modelCredentialKey(modelId, ''));
     if (!tuple) {
       return { allowed: true, state: 'CLOSED' };
     }
@@ -385,7 +385,7 @@ export class CircuitBreakerManager {
       return this.canExecute(modelId);
     }
 
-    const tuple = this.tuples.get(pairKey(modelId, keyHashPrefix));
+    const tuple = this.tuples.get(modelCredentialKey(modelId, keyHashPrefix));
     if (this.isSuspect(modelId, keyHashPrefix)) {
       return {
         allowed: false,
@@ -437,7 +437,7 @@ export class CircuitBreakerManager {
 
     const openPrefixes: string[] = [];
     for (const prefix of candidatePrefixes) {
-      if (this.isPairOut(modelId, prefix)) {
+      if (this.isModelCredentialOut(modelId, prefix)) {
         openPrefixes.push(prefix);
       }
     }
@@ -471,7 +471,7 @@ export class CircuitBreakerManager {
     let anyHalfOpen = false;
     for (const prefix of prefixes) {
       if (prefix && (this.isDisabled(modelId, prefix) || this.isSuspect(modelId, prefix))) continue; // takedown: serves as 'out', never 'recovering'
-      const tuple = this.tuples.get(pairKey(modelId, prefix));
+      const tuple = this.tuples.get(modelCredentialKey(modelId, prefix));
       const state = tuple ? this.viewState(tuple.breaker) : 'CLOSED'; // never failed on this credential
       if (state === 'CLOSED') return 'available';
       if (state === 'HALF_OPEN') anyHalfOpen = true;
@@ -505,13 +505,13 @@ export class CircuitBreakerManager {
    * Selection (credential-selection.ts), the prober plan (health-prober.ts)
    * and `modelAvailability()` above all route through this one implementation.
    */
-  public isPairOut(modelId: string, keyHashPrefix: string): boolean {
+  public isModelCredentialOut(modelId: string, keyHashPrefix: string): boolean {
     // Operator takedown outranks every runtime signal: it is the one state that
     // NEVER auto-returns, so it is checked first and shared by all three
     // consumers (selection, prober plan, model availability) through this gate.
     if (this.isDisabled(modelId, keyHashPrefix)) return true;
     if (this.isSuspect(modelId, keyHashPrefix)) return true;
-    const tuple = this.tuples.get(pairKey(modelId, keyHashPrefix));
+    const tuple = this.tuples.get(modelCredentialKey(modelId, keyHashPrefix));
     return tuple !== undefined && !tuple.breaker.peekExecute().allowed;
   }
 
@@ -535,7 +535,7 @@ export class CircuitBreakerManager {
     modelId: string,
     keyHashPrefix: string | undefined
   ): { recordPrefix: string | undefined } | undefined {
-    const own = this.tuples.get(pairKey(modelId, keyHashPrefix ?? ''));
+    const own = this.tuples.get(modelCredentialKey(modelId, keyHashPrefix ?? ''));
     if (own) {
       // The own tuple takes priority ONLY when it is the one that needs
       // recovery (HALF_OPEN / OPEN with an expired cooldown). A CLOSED own
@@ -616,14 +616,14 @@ export class CircuitBreakerManager {
    * are IGNORED (the model level is a derived view now). Returns the applied
    * tuple count.
    */
-  public restoreState(): { pairs: number } {
+  public restoreState(): { breakers: number } {
     const file = this.stateStore?.load();
-    if (!file) return { pairs: 0 };
+    if (!file) return { breakers: 0 };
     const disabled = CircuitBreakerManager.disabledTripReasonCodes(this.rules);
     const revived = (rec: BreakerRecord): boolean =>
       rec.state === 'OPEN' && rec.reasonCode !== undefined && disabled.has(rec.reasonCode);
-    let pairs = 0;
-    for (const rec of file.pairs) {
+    let breakers = 0;
+    for (const rec of file.breakers) {
       // `''` (the chain-less SENTINEL tuple) is a real key — only undefined is
       // absent; dropping it would erase a chain-less provider's ENTIRE breaker
       // memory on every restart.
@@ -632,9 +632,9 @@ export class CircuitBreakerManager {
       const tuple = this.getOrCreateTuple(rec.modelId, rec.keyHashPrefix);
       tuple.breaker.applyRecord(rec);
       tuple.lastScope = rec.scope;
-      pairs++;
+      breakers++;
     }
-    return { pairs };
+    return { breakers };
   }
 
   /** Trip reasonCodes whose owning rule is disabled — those records/breakers reconcile away (invariant 2). */
@@ -653,20 +653,17 @@ export class CircuitBreakerManager {
     return out;
   }
 
-  /** The live full-state file (called by the debounced store, never hot-path).
-   *  `models` stays an always-empty field for file-shape compatibility — the
-   *  model level is a derived view with no state of its own (v2 semantics). */
+  /** The live full-state file (called by the debounced store, never hot-path). */
   private buildStateFile(): BreakerStateFile {
     return {
-      version: 1,
+      version: 2,
       savedAt: this.nowFn(),
-      models: [],
-      pairs: Array.from(this.tuples.values(), p => ({
-        ...p.breaker.toRecord(),
-        keyHashPrefix: p.keyHashPrefix,
-        // The scope label rides the pair record so scope-symmetric recovery
+      breakers: Array.from(this.tuples.values(), (t) => ({
+        ...t.breaker.toRecord(),
+        keyHashPrefix: t.keyHashPrefix,
+        // The scope label rides the breaker record so scope-symmetric recovery
         // survives restarts (the frontend keys its recover action off it).
-        ...(p.lastScope ? { scope: p.lastScope } : {}),
+        ...(t.lastScope ? { scope: t.lastScope } : {}),
       })),
     };
   }
@@ -705,7 +702,7 @@ export class CircuitBreakerManager {
       return;
     }
     const owner = this.resolveProvider(modelId, provider);
-    const tuple = this.tuples.get(pairKey(modelId, keyHashPrefix));
+    const tuple = this.tuples.get(modelCredentialKey(modelId, keyHashPrefix));
     if (tuple) {
       tuple.breaker.recordSuccess();
     } else if (owner !== 'unknown') {
@@ -727,14 +724,14 @@ export class CircuitBreakerManager {
    * chain credential, and its stamp is ground truth. Without either, the
    * failure is chain-less and lands on the sentinel '' tuple.
    *
-   *   'pair'      -> this one (model, credential) tuple
-   *   'credential' -> every model this credential can reach; SUSPECT if diagnosed
-   *   'model'     -> EVERY tuple of the modelId (fan-out accounting: each tuple's
-   *                  ladder sees the model-level failure, so one key serving a
-   *                  dying upstream trips the whole model at the threshold)
-   *   'provider'  -> EVERY tuple of EVERY model of the provider (host-level
-   *                  failure; same equal fan-out accounting, one ladder rung
-   *                  per tuple per failed request)
+   *   'model_credential' -> this one (model, credential) tuple
+   *   'credential'       -> every model this credential can reach; SUSPECT if diagnosed
+   *   'model'            -> EVERY tuple of the modelId (fan-out accounting: each tuple's
+   *                         ladder sees the model-level failure, so one key serving a
+   *                         dying upstream trips the whole model at the threshold)
+   *   'provider'         -> EVERY tuple of EVERY model of the provider (host-level
+   *                         failure; same equal fan-out accounting, one ladder rung
+   *                         per tuple per failed request)
    *
    * A rule `scope` override replaces the classifier's blast radius here —
    * AFTER credential attribution (invariant 4).
@@ -798,7 +795,7 @@ export class CircuitBreakerManager {
    *      token is never set from a probe (§6), which holds only while this
    *      direction is right;
    *   2. the active tuple's verdict, when the blast radius in (1) did not
-   *      already reach it — pair-scoped, never fanned out, because the trial
+   *      already reach it — model_credential-scoped, never fanned out, because the trial
    *      slot lives on that tuple and an OPEN tuple that took no rung would
    *      strand it (a dead model must re-cool exactly as serving traffic would).
    *
@@ -842,12 +839,12 @@ export class CircuitBreakerManager {
     this.schedulePersist();
     const owner = this.resolveProvider(modelId, provider);
     const tuple = this.getOrCreateTuple(modelId, keyHashPrefix, owner);
-    tuple.lastScope = 'pair';
+    tuple.lastScope = 'model_credential';
     this.deliverFailure(tuple, this.dispatchFailure(diagnosis), diagnosis);
   }
 
   /** How one resolved diagnosis enters one tuple breaker (rules already resolved). */
-  private deliverFailure(tuple: PairRecord, dispatch: BreakerFailureDispatch, diagnosis: ErrorDiagnosis): void {
+  private deliverFailure(tuple: ModelCredentialRecord, dispatch: BreakerFailureDispatch, diagnosis: ErrorDiagnosis): void {
     switch (dispatch.kind) {
       case 'drop':
         // NOTE: on a fan-out scope this releases a HALF_OPEN slot on EVERY
@@ -927,7 +924,7 @@ export class CircuitBreakerManager {
         for (const tuple of this.modelTupleTargets(modelId, owner, scope === 'model' ? chainPrefixes : undefined)) {
           this.deliverFailure(tuple, dispatch, diagnosis);
         }
-      } else if (scope === 'pair') {
+      } else if (scope === 'model_credential') {
         this.deliverFailure(this.getOrCreateTuple(modelId, keyHashPrefix, owner), dispatch, diagnosis);
       } else {
         if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
@@ -940,9 +937,9 @@ export class CircuitBreakerManager {
       return undefined;
     }
 
-    const deliver = (tuple: PairRecord, appliedScope: TripScope): void => {
+    const deliver = (tuple: ModelCredentialRecord, appliedScope: TripScope): void => {
       // Never overwrite lastScope on an already-OPEN tuple (e.g. an operator's
-      // MANUAL pair trip absorbed by recordFailure/recordHardTrip): console
+      // MANUAL model-credential trip absorbed by recordFailure/recordHardTrip): console
       // recovery keys off snapshot.scope.
       const wasOpen = tuple.breaker.getState() === 'OPEN';
       if (!wasOpen) tuple.lastScope = appliedScope;
@@ -966,21 +963,21 @@ export class CircuitBreakerManager {
       for (const tuple of this.modelTupleTargets(modelId, owner, scope === 'model' ? chainPrefixes : undefined)) {
         deliver(tuple, 'model');
       }
-      // A credential-wide (or pair) verdict with NO attribution degenerates to
+      // A credential-wide (or model_credential) verdict with NO attribution degenerates to
       // the model sentinel — report what was actually cooled, not what the
       // classifier asked for.
       return scope === 'model' ? attribution : { scope: 'model', basis: attribution.basis };
     }
-    if (scope === 'pair') {
-      // An explicit `trip.rateLimit.scope: 'pair'` rule override forbids
+    if (scope === 'model_credential') {
+      // An explicit `trip.rateLimit.scope: 'model_credential'` rule override forbids
       // automatic escalation to the credential. Check escalation BEFORE
-      // delivering the single-pair failure so the triggering Nth model is
+      // delivering the single-tuple failure so the triggering Nth model is
       // counted once, never twice.
       if (attribution.basis !== 'rule') {
         const escalated = this.considerThrottleEscalation(modelId, diagnosis, owner, keyHashPrefix, dispatch);
         if (escalated) return { scope: 'credential', basis: 'escalation' };
       }
-      deliver(this.getOrCreateTuple(modelId, keyHashPrefix, owner), 'pair');
+      deliver(this.getOrCreateTuple(modelId, keyHashPrefix, owner), 'model_credential');
       return attribution;
     }
     // credential-wide: the credential is the problem, on every model it can serve.
@@ -1008,7 +1005,7 @@ export class CircuitBreakerManager {
    * (`circuitBreaker.rules.trip.rateLimit.escalate`).
    *
    * A plain 429 names ONE model's admission
-   * window, so the trip stays on the (model, credential) pair. When the SAME
+   * window, so the trip stays on the (model, credential) tuple. When the SAME
    * credential throttles `escalate.distinctModels` DISTINCT models inside
    * `escalate.windowMs`, the ceiling is no longer one model's queue — the trip
    * widens to every model that credential can serve, for a short, self-healing
@@ -1050,8 +1047,8 @@ export class CircuitBreakerManager {
     const escalated: BreakerFailureDispatch = { kind: 'hard', cooldownMs: esc.cooldownMs };
     for (const targetId of rowTargets) {
       const tuple = this.getOrCreateTuple(targetId, keyHashPrefix, owner);
-      // Do not clobber lastScope on an already-OPEN tuple (e.g. a MANUAL pair
-      // takedown or a longer pair-scoped Retry-After cooldown absorbed below).
+      // Do not clobber lastScope on an already-OPEN tuple (e.g. a MANUAL model-credential
+      // takedown or a longer model_credential-scoped Retry-After cooldown absorbed below).
       const wasOpen = tuple.breaker.getState() === 'OPEN';
       if (!wasOpen) tuple.lastScope = 'credential';
       this.deliverFailure(tuple, escalated, diagnosis);
@@ -1156,7 +1153,7 @@ export class CircuitBreakerManager {
    * The blast radius this diagnosis resolves to, and WHAT resolved it — the
    * same computation `applyFailure` fans out on, exposed so the failure ledger
    * can say why a model or credential was cooled (`classifier` / `rule`).
-   * Escalation is not visible here: it is a side effect of the recorded pair
+   * Escalation is not visible here: it is a side effect of the recorded model-credential
    * trip, so `recordFailureScoped` reports it on its return value instead.
    */
   public attributionFor(diagnosis: ErrorDiagnosis): FailureAttribution {
@@ -1227,7 +1224,7 @@ export class CircuitBreakerManager {
     }
   }
 
-  private clearThrottleObservationsForPair(modelId: string, keyHashPrefix: string, owner?: string): void {
+  private clearThrottleObservationsForModelCredential(modelId: string, keyHashPrefix: string, owner?: string): void {
     const suffix = `\u0000${keyHashPrefix}`;
     for (const [key, list] of this.throttleObservations) {
       if (owner && owner !== 'unknown') {
@@ -1288,10 +1285,10 @@ export class CircuitBreakerManager {
   public resetScoped(modelId: string, keyHashPrefix?: string): { resetCount: number; message: string } {
     if (!keyHashPrefix) return this.reset(modelId);
     this.schedulePersist();
-    const tuple = this.tuples.get(pairKey(modelId, keyHashPrefix));
-    this.clearThrottleObservationsForPair(modelId, keyHashPrefix, tuple?.provider ?? this.modelProviders.get(modelId));
+    const tuple = this.tuples.get(modelCredentialKey(modelId, keyHashPrefix));
+    this.clearThrottleObservationsForModelCredential(modelId, keyHashPrefix, tuple?.provider ?? this.modelProviders.get(modelId));
     if (!tuple) {
-      return { resetCount: 0, message: `No pair breaker for model '${modelId}' on credential '${keyHashPrefix}'.` };
+      return { resetCount: 0, message: `No model-credential breaker for model '${modelId}' on credential '${keyHashPrefix}'.` };
     }
     tuple.breaker.reset();
     return {
@@ -1307,9 +1304,9 @@ export class CircuitBreakerManager {
       }
       return this.reset(target.modelId);
     }
-    if (scope === 'pair') {
+    if (scope === 'model_credential') {
       if (!target.modelId || !target.keyHashPrefix) {
-        return { resetCount: 0, message: "scope 'pair' requires both model and credential." };
+        return { resetCount: 0, message: "scope 'model_credential' requires both model and credential." };
       }
       return this.resetScoped(target.modelId, target.keyHashPrefix);
     }
@@ -1328,8 +1325,8 @@ export class CircuitBreakerManager {
       return {
         resetCount: count,
         message: count
-          ? `Reset ${count} pair breaker(s) for provider '${target.providerId}'.`
-          : `No pair breakers found for provider '${target.providerId}'.`,
+          ? `Reset ${count} model-credential breaker(s) for provider '${target.providerId}'.`
+          : `No model-credential breakers found for provider '${target.providerId}'.`,
       };
     }
 
@@ -1352,8 +1349,8 @@ export class CircuitBreakerManager {
     return {
       resetCount: count,
       message: count
-        ? `Reset ${count} pair breaker(s) for credential '${target.keyHashPrefix}'.`
-        : `No pair breakers found for credential '${target.keyHashPrefix}'.`,
+        ? `Reset ${count} model-credential breaker(s) for credential '${target.keyHashPrefix}'.`
+        : `No model-credential breakers found for credential '${target.keyHashPrefix}'.`,
     };
   }
 
@@ -1410,7 +1407,7 @@ export class CircuitBreakerManager {
   }
 
   /** Manual trip of a single (model, credential) tuple. */
-  public tripPair(
+  public tripModelCredential(
     modelId: string,
     keyHashPrefix: string,
     options?: ManualTripOptions,
@@ -1419,7 +1416,7 @@ export class CircuitBreakerManager {
     this.schedulePersist();
     const tuple = this.getOrCreateTuple(modelId, keyHashPrefix, provider);
     const cooldownMs = this.manualCooldownMs(options);
-    tuple.lastScope = 'pair';
+    tuple.lastScope = 'model_credential';
     tuple.breaker.trip(`Manual trip: ${this.manualReason(options)}`, 'MANUAL', cooldownMs, 'breaker.manual', this.manualTripParams(options));
     return {
       tripped: true,
@@ -1475,7 +1472,7 @@ export class CircuitBreakerManager {
       affected: targets.size,
       message: targets.size
         ? `Credential '${keyHashPrefix}' tripped (OPEN) on ${targets.size} model(s) for ${label}.`
-        : `Credential '${keyHashPrefix}' has no pair breakers to trip (unknown provider or no models registered).`,
+        : `Credential '${keyHashPrefix}' has no model-credential breakers to trip (unknown provider or no models registered).`,
     };
   }
 
@@ -1505,13 +1502,13 @@ export class CircuitBreakerManager {
       affected,
       message: affected
         ? `Provider '${providerId}' tripped (OPEN) on ${affected} tuple(s) for ${CircuitBreakerManager.minutes(cooldownMs)}.`
-        : `Provider '${providerId}' has no models or pair breakers to trip.`,
+        : `Provider '${providerId}' has no models or model-credential breakers to trip.`,
     };
   }
 
   /**
-   * Manual (console/REST) trip with explicit scope. `model` is the legacy
-   * scope and stays the default; `credential`, `pair` and `provider` address
+   * Manual (console/REST) trip with explicit scope. `model` is the default
+   * scope; `credential`, `model_credential` and `provider` address
    * the other grains. `affected` counts the breakers actually taken down, so a
    * caller can tell a no-op (unknown credential) from a real trip without
    * parsing prose.
@@ -1523,11 +1520,11 @@ export class CircuitBreakerManager {
       }
       return this.trip(target.modelId, options, target.providerId ?? 'unknown', target.chainPrefixes);
     }
-    if (scope === 'pair') {
+    if (scope === 'model_credential') {
       if (!target.modelId || !target.keyHashPrefix) {
-        return { tripped: false, affected: 0, message: "scope 'pair' requires both model and credential." };
+        return { tripped: false, affected: 0, message: "scope 'model_credential' requires both model and credential." };
       }
-      return this.tripPair(target.modelId, target.keyHashPrefix, options, target.providerId);
+      return this.tripModelCredential(target.modelId, target.keyHashPrefix, options, target.providerId);
     }
     if (scope === 'provider') {
       if (!target.providerId) {
@@ -1536,7 +1533,7 @@ export class CircuitBreakerManager {
       return this.tripProvider(target.providerId, options, target.chainPrefixes);
     }
     if (!target.keyHashPrefix) {
-      return { tripped: false, affected: 0, message: "scope 'credential' requires an credential (keyHashPrefix)." };
+      return { tripped: false, affected: 0, message: "scope 'credential' requires a credential (keyHashPrefix)." };
     }
     return this.tripCredential(target.keyHashPrefix, options, target.providerId);
   }
@@ -1591,7 +1588,7 @@ export class CircuitBreakerManager {
    * Every snapshot carries `keyHashPrefix` (the chain-less sentinel surfaces
    * as `''`). Model-level rows are the derived fold in `getAllSnapshots()`.
    */
-  public snapshotsWithPairs(): CircuitBreakerSnapshot[] {
+  public snapshotsWithModelCredentials(): CircuitBreakerSnapshot[] {
     return Array.from(this.tuples.values(), (tuple) => ({
       ...tuple.breaker.getSnapshot(),
       keyHashPrefix: tuple.keyHashPrefix,
@@ -1601,11 +1598,11 @@ export class CircuitBreakerManager {
 
   /**
    * Tuple-only summary (every snapshot here carries `keyHashPrefix`). The
-   * console status payload ships this as `circuitBreakers.pairs` so the
+   * console status payload ships this as `circuitBreakers.modelCredentials` so the
    * guardrails view renders the credential-scoped layer.
    */
-  public getPairSummary(): CircuitBreakerSummary {
-    const snapshots = this.snapshotsWithPairs();
+  public getModelCredentialSummary(): CircuitBreakerSummary {
+    const snapshots = this.snapshotsWithModelCredentials();
     return {
       object: 'circuit_breaker_summary',
       total: snapshots.length,

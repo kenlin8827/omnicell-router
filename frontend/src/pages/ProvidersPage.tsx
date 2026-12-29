@@ -560,8 +560,8 @@ function QuotaBadge({ quota }: { quota: CredentialQuotaView }) {
   if (quota.badge === 'stale' && quota.lastFailureAt) {
     lines.push(t('op.quotaStaleSince', { when: formatCountdown(Math.max(0, now - quota.lastFailureAt)) }));
   }
-  // The recorded verdict (upstream status + its own words) — a covered pair
-  // whose credential was rejected or whose plan is inactive must not read as
+  // The recorded verdict (upstream status + its own words) — a covered credential
+  // that was rejected or whose plan is inactive must not read as
   // "waiting for the first sync".
   const failed = failureCaption(quota, t);
   if (failed) lines.push(failed);
@@ -745,7 +745,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
       {remaining > 0 && (
         <span
           style={{ ...badgeStyle('var(--accent-amber)', 'color-mix(in srgb, var(--accent-amber) 12%, transparent)'), display: 'inline-flex', alignItems: 'center', gap: 3 }}
-          title={t('op.credentialOpenPairs', { n: credential.openPairs })}
+          title={t('op.credentialOpenModelBreakers', { n: credential.openModelBreakers })}
         >
           <Clock size={ICON_SIZE['2xs']} />
           {formatCountdown(remaining)}
@@ -765,7 +765,7 @@ const CredentialStatusBadges: React.FC<{ credential: CredentialHealth; remaining
       {/* Quota tracking badge: present only when the provider is COVERED —
           absence != the `unverified` state. Display-only, never gates routing.
           The machine-login row has NO quota of its own: the addressable account is the
-          provider's `cli-login` pair (same budget, one row), so a badge here would sit
+          provider's `cli-login` credential (same budget, one row), so a badge here would sit
           on "waiting for the first probe" forever. Say not-applicable instead. */}
       {credential.quota && !credential.machineLogin && <QuotaBadge quota={credential.quota} />}
       {credential.machineLogin && (
@@ -1246,7 +1246,7 @@ const CredentialLimitsDialog: React.FC<{
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {windows.map((w) => {
-                const pairModel = w.subject.includes('#') ? w.subject.slice(w.subject.indexOf('#') + 1) : undefined;
+                const scopedModel = w.subject.includes('#') ? w.subject.slice(w.subject.indexOf('#') + 1) : undefined;
                 const cooling = w.rule === COOLDOWN_ONLY_RULE;
                 const hasCooldown = (w.cooldownMs ?? 0) > 0;
                 return (
@@ -1261,7 +1261,7 @@ const CredentialLimitsDialog: React.FC<{
                       color: w.retryAfterMs > 0 || cooling || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)',
                     }}
                   >
-                    <span>{cooling ? pairModel ?? t('guardrails.scopeCredential') : w.rule}</span>
+                    <span>{cooling ? scopedModel ?? t('guardrails.scopeCredential') : w.rule}</span>
                     <span>
                       {cooling
                         ? t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })
@@ -2380,9 +2380,10 @@ export const ProvidersPage: React.FC = () => {
     try {
       const snap = await api.getRateLimitWindows();
       const subject = `credential:${providerId}:${a.keyHashPrefix}`;
-      // The credential's own window rows plus the `#<model>` pair rows a plain
-      // upstream 429 cools — a cooled model is skipped with no local rule to
-      // explain it, so the pair row is the only place the operator can see why.
+      // The credential's own window rows plus the `#<model>` subject rows a
+      // plain upstream 429 cools — a cooled model is skipped with no local rule
+      // to explain it, so the model-subject row is the only place the operator
+      // can see why.
       setLimitsWindows(
         snap.windows.filter((w) => w.subject === subject || w.subject.startsWith(`${subject}#`))
       );

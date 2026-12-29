@@ -93,7 +93,7 @@ export interface SyncRunOutcome {
   defsSkipped?: number;
   /** read runs only — client nodes the importer refused (reported in `entries`). */
   defsFailed?: number;
-  /** write runs only — (provider, keyHashPrefix) pairs that converged (SUSPECT lift). */
+  /** write runs only — (provider, keyHashPrefix) credentials that converged (SUSPECT lift). */
   pushedKeys?: { provider: string; keyHashPrefix: string }[];
   /** write runs only — provider nodes rendered into the client's providers slot. */
   defsMaterialized?: number;

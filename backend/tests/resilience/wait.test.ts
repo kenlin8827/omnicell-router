@@ -13,7 +13,7 @@ import type { ErrorDiagnosis } from '../../src/resilience/types.js';
  * outage radius (the model breaker, switchable by `counting.serverErrors`)
  * because RFC 9110 §15.6.4 defines 503 as an endpoint that cannot serve, not as
  * a verdict on the credential that dialed it. Only 429 says quota, and only 429
- * gets the pair-scoped hard trip.
+ * gets the model-credential-scoped hard trip.
  *
  * 408 and 425 are the same argument from the other side: they say the REQUEST or
  * the transport was slow, so their blast radius stays the model-wide network
@@ -92,7 +92,7 @@ describe('Retry-After ladder — 429 owns the throttle path', () => {
     breaker.recordFailure(classifyWithWait(THROTTLE_STATUS, LONG_WAIT_S));
     assert.equal(breaker.getState(), 'OPEN');
     assert.equal(breaker.getSnapshot().remainingCooldownMs, LONG_WAIT_S * 1000, 'cooldown length');
-    // The pair is closed again only when the wait the provider asked for ends.
+    // The model-credential is closed again only when the wait the provider asked for ends.
     now += LONG_WAIT_S * 1000 - 1;
     assert.equal(breaker.canExecute().allowed, false, 'still inside the stated wait');
     now += 1;
@@ -117,7 +117,7 @@ describe('Server errors keep the outage class when they state a wait', () => {
 
   it('is unmoved by retry wording or codes on a declared 5xx', () => {
     // The bodies a "throttled 503" is supposed to arrive with. None of them can
-    // move a declared server error into the pair-scoped throttle class: prose is
+    // move a declared server error into the model-credential-scoped throttle class: prose is
     // not evidence of quota, and no vendor code table has been verified here.
     const claims = [
       '{"error":{"message":"Too many requests, please try again later","code":"RetryLater"}}',

@@ -75,8 +75,11 @@ const durationLabels = (t: (path: string, params?: Record<string, string | numbe
   s: t('duration.s'),
 });
 
-const asScope = (v: string): BreakerScopeOverride =>
-  v === 'pair' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+// Read-only input alias: normalize historical `'pair'` to `'model_credential'`.
+const asScope = (v: string): BreakerScopeOverride => {
+  if (v === 'pair') return 'model_credential';
+  return v === 'model_credential' || v === 'credential' || v === 'model' || v === 'provider' ? v : 'auto';
+};
 const asCanary = (v: string): OnCanaryFailureMode => (v === 'initial' || v === 'close' ? v : 'backoff');
 
 /** Client-side mirror of backend resolveBreakerRules — the fallback view of
@@ -374,10 +377,10 @@ const Params: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px 12px' }}>{children}</div>
 );
 
-const BREAKER_SCOPE_VALUES: BreakerScopeOverride[] = ['auto', 'pair', 'credential', 'model', 'provider'];
+const BREAKER_SCOPE_VALUES: BreakerScopeOverride[] = ['auto', 'model_credential', 'credential', 'model', 'provider'];
 const SCOPE_R_KEY: Record<BreakerScopeOverride, string> = {
   auto: 'breakerRules.rScopeAuto',
-  pair: 'breakerRules.rScopePair',
+  model_credential: 'breakerRules.rScopeModelCredential',
   credential: 'breakerRules.rScopeCredential',
   model: 'breakerRules.rScopeModel',
   provider: 'breakerRules.rScopeProvider',
@@ -968,9 +971,9 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
                   {/* The hard-trip scope is consumed only by the hard disposition; counted
                       hits ride the block-B detectors' scopes. */}
                   {rateHard ? blast('trip', 'rateLimit', trip.rateLimit?.scope) : null}
-                  {/* Escalation: only executes for pair-scoped throttles (auto/pair),
+                  {/* Escalation: only executes for model_credential-scoped throttles (auto/model_credential),
                       never when scope is overridden to credential/model/provider (UX rule 1). */}
-                  {rateHard && (trip.rateLimit?.scope === undefined || trip.rateLimit.scope === 'auto' || trip.rateLimit.scope === 'pair') ? (
+                  {rateHard && (trip.rateLimit?.scope === undefined || trip.rateLimit.scope === 'auto' || trip.rateLimit.scope === 'model_credential') ? (
                     <>
                       <label
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'var(--text-sm)', cursor: 'pointer' }}

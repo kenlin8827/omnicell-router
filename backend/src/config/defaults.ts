@@ -210,7 +210,7 @@ export const DEFAULT_QUOTA_BALANCE_CACHE_TTL_MS = 2 * 60_000;
 
 /**
  * Quota scheduler tick (how often the due list is checked) when
- * `quota.intervalMs` is unset. The tick does NOT probe every pair — a pair is
+ * `quota.intervalMs` is unset. The tick does NOT probe every credential — one is
  * probed only when its own cacheTtl has elapsed — so 30 s buys finer due-date
  * granularity (relevant at the 1 min floor) at no upstream cost. It is
  * deliberately separate from `DEFAULT_PROBE_INTERVAL_MS`, which the active

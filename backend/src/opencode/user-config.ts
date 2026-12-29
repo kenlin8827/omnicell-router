@@ -209,7 +209,7 @@ export interface OpenCodeProviderView {
 /**
  * Valid custom-provider id - lowercase slug only (`[a-z0-9._-]`, leading
  * letter/digit). The id is a verbatim key across case-sensitive stores (defs
- * file, credential store, quota (provider x keyHashPrefix) pairs, breaker
+ * file, credential store, quota (provider × keyHashPrefix) credentials, breaker
  * state, modelRef `provider/model` strings) and every built-in/catalog
  * vocabulary id is lowercase, so a mixed-case id would fork the namespace.
  * Enforced on every def write (upsertProviderDef); the console form

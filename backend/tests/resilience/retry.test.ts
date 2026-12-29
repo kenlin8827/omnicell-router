@@ -127,7 +127,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     // single 503 never reaches baseConfig's threshold) — the load-bearing
     // assertion is the LADDER: per logical-request accounting must have
     // recorded ZERO failures for a request that eventually succeeded.
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '');
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '');
     assert.equal(breaker?.getState(), 'CLOSED');
     assert.equal(breaker?.getSnapshot().consecutiveFailures, 0);
     assert.equal(breaker?.getSnapshot().totalFailures, 0);
@@ -188,7 +188,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     assert.equal(result.inplaceRetries, 0);
 
     // Primary breaker must be hard-tripped into OPEN
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '');
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '');
     assert.equal(breaker?.getState(), 'OPEN');
     assert.equal(breaker?.getSnapshot().category, 'QUOTA_EXHAUSTED');
   });
@@ -214,7 +214,7 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
     });
 
     // Primary breaker must NOT be tripped on client input error
-    const breaker = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '');
+    const breaker = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '');
     assert.equal(breaker?.getState(), 'CLOSED');
   });
 
@@ -880,7 +880,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     // Before the accounting fix each of the 3 attempts recorded a rung:
     // consecutiveFailures 3 ≥ threshold 2 → the breaker OPENED on ONE bad
     // logical request. Now: one candidate visit = one failure record.
-    const snap = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '')!.getSnapshot();
+    const snap = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '')!.getSnapshot();
     assert.equal(snap.consecutiveFailures, 1);
     assert.equal(snap.state, 'CLOSED');
   });
@@ -946,22 +946,22 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     // Contract 1 (breaker suppression): a retried-away attempt leaves NO
     // ladder rung even though the diagnosis is counted — so thoroughly that
     // no breaker tuple was ever materialized for the credential.
-    assert.equal(registry.getCircuitBreakerManager().getPairBreaker('primary-plus', 'aa11bb22'), undefined);
+    assert.equal(registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22'), undefined);
     // The model-level gate materializes the sentinel tuple for its own
     // bookkeeping — what matters is that its ladder stayed at zero.
-    const sentinel = registry.getCircuitBreakerManager().getPairBreaker('primary-plus', '')!.getSnapshot();
+    const sentinel = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '')!.getSnapshot();
     assert.equal(sentinel.consecutiveFailures, 0);
     assert.equal(sentinel.totalFailures, 0);
 
     // Contract 2 (shaping fed): the provider-declared wait reached the local
-    // shaper for THIS credential × model pair — subject and duration pinned. A
-    // plain 429 names one model's window (tripScope 'pair'), so the cooldown is
-    // filed on the pair and the credential's other models stay admissible.
+    // shaper for THIS credential × model subject — subject and duration pinned. A
+    // plain 429 names one model's window (tripScope 'model_credential'), so the
+    // cooldown is filed on that subject and the credential's other models stay admissible.
     assert.ok(
       penalizeCalls.some(
         (c) => c.subject === credentialModelSubject('mock', 'aa11bb22', 'primary-plus') && c.ms >= 1_000
       ),
-      `expected penalize on the pair subject, got ${JSON.stringify(penalizeCalls)}`
+      `expected penalize on the credential × model subject, got ${JSON.stringify(penalizeCalls)}`
     );
   });
 
@@ -1131,8 +1131,8 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     const res = await processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] });
     assert.equal(res.modelUsed, 'solo-plus');
     assert.equal(res.inplaceRetries, 1);
-    const pairSubject = credentialModelSubject('p-bare', 'aa11bb22', 'solo-plus');
-    assert.equal(getRateLimiter().peek(pairSubject).allowed, true, 'bare last-hope 429 must not leave a 60s default cooldown');
+    const modelCredentialSubject = credentialModelSubject('p-bare', 'aa11bb22', 'solo-plus');
+    assert.equal(getRateLimiter().peek(modelCredentialSubject).allowed, true, 'bare last-hope 429 must not leave a 60s default cooldown');
   });
 
   it('aborting opts.signal interrupts an in-place sleep immediately', async () => {
@@ -1300,7 +1300,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     );
   });
 
-  it('penalizes credentialSubject when 429 escalates to credential scope, and pairLimitSubject for a single-model 429', async () => {
+  it('penalizes credentialSubject when 429 escalates to credential scope, and credentialModelSubject for a single-model 429', async () => {
     const rl = new RateLimiter();
     setRateLimiterForTests(rl);
     const config: RouterConfig = {
@@ -1333,7 +1333,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
     const orch = new PipelineOrchestrator(config, registry, new FinOpsTracker());
 
-    // Single model 429 -> pair only, credential subject stays open.
+    // Single model 429 -> credential × model subject only, credential subject stays open.
     await assert.rejects(() => processIR(orch, { model: 'esc/m1', messages: [{ role: 'user', content: '1' }] }));
     assert.equal(rl.peek(credentialModelSubject('p-esc', 'aa11bb22', 'esc/m1')).allowed, false);
     assert.equal(rl.peek(credentialSubject('p-esc', 'aa11bb22')).allowed, true);

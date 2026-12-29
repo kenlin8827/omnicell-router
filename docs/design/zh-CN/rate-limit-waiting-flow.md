@@ -42,7 +42,7 @@ flowchart TD
   subgraph R["上游 429 阶梯：按 cache 成本排序"]
     R0{"声明了 Retry-After？"}
     R1{"RA 不超过 30s？"}
-    R2["锁定配对原地等待"]
+    R2["锁定模型×凭据原地等待"]
     R3{"RA 小于 2min？"}
     R4["429 + 上游 Retry-After"]
     R5{"可换路：断路器放行且有候选？"}
@@ -116,7 +116,7 @@ flowchart TD
 ```
 
 两条箭头承载了整个决策：`P2 --> A4` 用来取代今天的 `forced` 立即派发
-（满额的 keep-bound 配对**改为等待**，而不是硬打一个满窗口），
+（满额的 keep-bound 模型×凭据**改为等待**，而不是硬打一个满窗口），
 `C0 --> A1` 则是调用失败后唯一合法的重入。两者都以 `!relay.committed` 为前提；
 `C0 --> C1` 是那个禁止向客户端输出第二份半截流的终态。
 
@@ -127,8 +127,8 @@ flowchart TD
   S0["上游 429"] --> S1{"parseRetryAfterSeconds：delay-seconds 或 HTTP-date"}
   S1 -->|"既不是数字也不是日期"| S9["无 Retry-After 分支"]
   S1 -->|"秒值（delay-seconds 或 HTTP-date）"| S2{"不超过 maxRateLimitWaitMs（30s）？"}
-  S2 -->|"是"| S3["RATE_LIMIT_BURST：锁定配对原地 sleep"]
-  S3 --> S4["就地重新派发同一配对"]
+  S2 -->|"是"| S3["RATE_LIMIT_BURST：锁定模型×凭据原地 sleep"]
+  S3 --> S4["就地重新派发同一模型×凭据"]
   S2 -->|"否"| S5{"小于 failoverThresholdMs（2min）？"}
   S5 -->|"是"| S6["429 + Retry-After = 上游 RA"]
   S5 -->|"否"| S7{"canExecuteScoped 且池内有候选？"}
@@ -154,7 +154,7 @@ flowchart TD
 `networkCause` / 可重试原因，不是分类器的 `ErrorCategory`（后者仍是 `RATE_LIMITED`）。无 RA 的 429 必须不写整形冷却：
 `evaluate()` 在窗口数学**之前**查 `cooldowns`，因此一次 60s 的 `penalize()`
 会让 30s 预算内每次探测都读到约 60s 的可用时间，重入在数学上必然超时。写入整形
-冷却时，普通 `pair` 级 429 只惩罚配对 subject，断路器升级或规则覆盖为 `credential`
+冷却时，普通 `model_credential` 级 429 只惩罚模型×凭据 subject，断路器升级或规则覆盖为 `credential`
 范围的 429 则同步惩罚凭证 subject。链预算耗尽（`poolDeadlineHit` / `deadlineHit`）
 及已过期的历史等待绝不回传陈旧的 `Retry-After`。
 
@@ -214,7 +214,7 @@ SDK 会把 402 读成「不要重试」。仅由 token reservation 撑满的窗�
 
 | 节点 | ADR-0023 章节 | 管辖表述 |
 | :--- | :--- | :--- |
-| `A0`–`A9` | 第 1、2 节 | 唯一 `admitRequest()`；累计预算；等待期间锁定配对 |
+| `A0`–`A9` | 第 1、2 节 | 唯一 `admitRequest()`；累计预算；等待期间锁定模型×凭据 |
 | `P1`–`P6` | 第 1 节、后果 | `executeCandidatePool` 仍是唯一咽喉；拒绝不计数 |
 | `R0`–`R8` | 第 3 节 | 按 cache 成本排序的阶梯；本地 cap 永不单独授权换路 |
 | `E0`–`E8` | 第 2.1 节 | 预算耗尽仍要交出可用的退避时刻 |

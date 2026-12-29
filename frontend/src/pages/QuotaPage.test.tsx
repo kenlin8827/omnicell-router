@@ -29,7 +29,7 @@ function renderPage(windows: QuotaWindow[]) {
     enabled: true,
     coverage: [{ providerId: 'workbuddy', kind: 'dsl', entryId: 'workbuddy' }],
     rejected: [],
-    pairs: [
+    credentials: [
       {
         providerId: 'workbuddy',
         keyHashPrefix: 'abcd12345678',

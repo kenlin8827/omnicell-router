@@ -1,8 +1,8 @@
 import type { RouterConfig } from '../config/types.js';
 import { isMachineLoginValue, keyHashPrefix } from '../opencode/credentials/types.js';
 import { CLI_LOGIN_QUOTA_PREFIX } from './cli-login.js';
-import { buildEffectivePlan, probePair, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
-import { getQuotaStore } from './store.js';
+import { buildEffectivePlan, probeCredential, clampTtl, type EffectiveQuotaPlan, type QuotaTarget } from './engine.js';
+import { getQuotaStore, providerCredentialKey } from './store.js';
 import { clampProbeIntervalMs } from '../utils/probe-interval.js';
 import { DEFAULT_QUOTA_CACHE_TTL_MS, DEFAULT_QUOTA_PROBE_INTERVAL_MS } from '../config/defaults.js';
 import { quotaCoverageGeneration } from './coverage-generation.js';
@@ -10,11 +10,11 @@ import { quotaCoverageGeneration } from './coverage-generation.js';
 /**
  * Due-based quota scheduler, shaped after
  * resilience/health-prober.ts (the due-decision/execution split is borrowed
- * as an IDEA, the code is original): a fixed tick plans which pairs are due
+ * as an IDEA, the code is original): a fixed tick plans which credentials are due
  * and runs them inside one in-flight guard, with jitter so a fleet of
  * credentials never stamps the same upstream endpoint at the same second.
  *
- * Activation follows credentials (the coverage principle): a pair is a
+ * Activation follows credentials (the coverage principle): a credential is a
  * candidate whenever its provider has an effective entry (built-in L-b/L-c or
  * config L-d) AND the credential exists — the registry chain entry when the
  * provider carries a chain, the inference-baked key otherwise (the same
@@ -29,10 +29,10 @@ import { quotaCoverageGeneration } from './coverage-generation.js';
  * Probe failure is never a quota failure: the previous snapshot is kept and
  * marked stale (via the store), no breaker record, no SUSPECT, no takedown.
  * The declared cap only displays; routing gating is explicitly out of scope
- * (a stale config must not evict a healthy pair).
+ * (a stale config must not evict a healthy credential).
  */
 
-export interface QuotaPairCandidate {
+export interface QuotaProbeTarget {
   providerId: string;
   keyHashPrefix: string;
   /** Raw key — in-process only (the credential store's consumer contract). */
@@ -72,9 +72,9 @@ export interface QuotaRegistryView {
 
 /** Outcome of one manual refresh (the console button). */
 export interface QuotaRefreshReport {
-  /** Pairs whose probe ran to completion before the request answered. */
+  /** Credentials whose probe ran to completion before the request answered. */
   probed: number;
-  /** Pairs the budget (or a mid-cycle 429) left due for the next tick. */
+  /** Credentials the budget (or a mid-cycle 429) left due for the next tick. */
   pending: number;
   /** A 429 arrived mid-cycle — that provider's 429 gate is now active. */
   rateLimited: boolean;
@@ -91,8 +91,8 @@ export interface QuotaRefreshReport {
   nextAllowedAt?: number;
 }
 
-/** Per-pair scheduling state — deliberately tiny (no result caching here). */
-interface PairState {
+/** Per-credential scheduling state — deliberately tiny (no result caching here). */
+interface CredentialProbeState {
   nextDueAtMs: number;
   consecutiveFailures: number;
 }
@@ -102,7 +102,7 @@ const JITTER_FRACTION = 0.15;
 /** Per-provider 429 backoff: base, factor, ceiling. */
 const RATE_LIMIT_BACKOFF_BASE_MS = 5 * 60_000;
 const RATE_LIMIT_BACKOFF_CEILING_MS = 3 * 3_600_000;
-/** Per-pair failure backoff before a retry is scheduled (capped, < TTL). */
+/** Per-credential failure backoff before a retry is scheduled (capped, < TTL). */
 const FAILURE_RETRY_BASE_MS = 10 * 60_000;
 /** Manual refresh: total wall-clock budget for one request (bounded on
  *  purpose — the console awaits the result, so never a second scheduler).
@@ -115,9 +115,9 @@ const REFRESH_PROBE_TIMEOUT_MS = 8_000;
 /** Manual refresh cooldown, per scope. A second click inside the window answers
  *  from the snapshot instead of re-probing: the numbers cannot have moved far
  *  enough to be worth another upstream call, and the button must never become
- *  a hammer (a script looping on the route would otherwise poll every pair at
+ *  a hammer (a script looping on the route would otherwise poll every credential at
  *  request speed — the exact abuse the tick's due dates exist to prevent).
- *  A per-pair refresh cools only its own pair; the whole-schedule refresh cools
+ *  A per-credential refresh cools only its own credential; the whole-schedule refresh cools
  *  the global slot. */
 const MANUAL_REFRESH_COOLDOWN_MS = 30_000;
 
@@ -125,7 +125,7 @@ export interface QuotaProberDeps {
   registry: QuotaRegistryView;
   config: () => RouterConfig;
   intervalMs?: number;
-  /** Test seam — plan() resolves pairs through this, run() fetches through it. */
+  /** Test seam — plan() resolves credentials through this, run() fetches through it. */
   fetchImpl?: typeof fetch;
   now?: () => number;
   /** L-e plugin layer (ADR-0009 §5): candidate ids + the quotaCheck
@@ -147,8 +147,8 @@ export class QuotaProber {
   private plan: EffectiveQuotaPlan;
   /** Coverage-input stamp the cached plan was built from (see `currentPlan`). */
   private planGeneration: number;
-  /** Pair key (`provider#prefix`) -> scheduling state. */
-  private state = new Map<string, PairState>();
+  /** Provider-credential key (`provider#prefix`) -> scheduling state. */
+  private state = new Map<string, CredentialProbeState>();
   /** Per-provider 429 gate: providerId -> { streak, untilMs }. Scheduling state
    *  is engine-level, but the 429 evidence is not — a vendor capping one account
    *  says nothing about another vendor's quota endpoint, so the gate is keyed by
@@ -242,35 +242,35 @@ export class QuotaProber {
    * Decide this tick's probes WITHOUT executing or activating anything (the
    * health-prober split: plan is pure and assertable; activating happens in
    * runOne, so inspecting a plan never consumes a schedule slot). Honors:
-   * each provider's own 429 gate (enforced in `duePairs`), per-pair due dates,
-   * and a small per-tick cap (pairs never probe the world all at once).
+   * each provider's own 429 gate (enforced in `dueCredentials`), per-credential due dates,
+   * and a small per-tick cap (never probe the world all at once).
    */
-  public planProbes(now: number = this.nowFn()): QuotaPairCandidate[] {
+  public planProbes(now: number = this.nowFn()): QuotaProbeTarget[] {
     if (this.probingDisabled()) return [];
-    return this.duePairs(now).slice(0, QuotaProber.MAX_PER_TICK);
+    return this.dueCredentials(now).slice(0, QuotaProber.MAX_PER_TICK);
   }
 
   /**
-   * Due pairs in plan order, uncapped (the manual-refresh path uses this —
+   * Due credentials in plan order, uncapped (the manual-refresh path uses this —
    * a human asking for fresh numbers gets all of them, not the tick slice).
    * First sighting (no state) is always due: activation follows credentials
-   * (the coverage principle). `scope` narrows to ONE pair.
+   * (the coverage principle). `scope` narrows to ONE credential.
    */
-  private duePairs(
+  private dueCredentials(
     now: number,
     scope?: { providerId?: string; keyHashPrefix?: string }
-  ): QuotaPairCandidate[] {
-    const out: QuotaPairCandidate[] = [];
+  ): QuotaProbeTarget[] {
+    const out: QuotaProbeTarget[] = [];
     for (const providerId of this.currentPlan().byProvider.keys()) {
       if (scope?.providerId && providerId !== scope.providerId) continue;
       // A provider whose quota endpoint answered 429 sits out its own backoff
       // window; providers that did not answer keep probing on their cadence.
       if (now < (this.rateLimitGates.get(providerId)?.untilMs ?? 0)) continue;
-      for (const pair of this.pairsOf(providerId)) {
-        if (scope?.keyHashPrefix && pair.keyHashPrefix !== scope.keyHashPrefix) continue;
-        const st = this.state.get(`${providerId}#${pair.keyHashPrefix}`);
+      for (const cred of this.credentialsOf(providerId)) {
+        if (scope?.keyHashPrefix && cred.keyHashPrefix !== scope.keyHashPrefix) continue;
+        const st = this.state.get(providerCredentialKey(providerId, cred.keyHashPrefix));
         if (st && now < st.nextDueAtMs) continue;
-        out.push(pair);
+        out.push(cred);
       }
     }
     return out;
@@ -281,11 +281,11 @@ export class QuotaProber {
    *  when every scheduled provider is gated. */
   private refreshGated(providerId: string | undefined, now: number): boolean {
     if (providerId !== undefined) return now < (this.rateLimitGates.get(providerId)?.untilMs ?? 0);
-    // Only providers that actually hold credential pairs count as scheduled —
+    // Only providers that actually hold credentials count as scheduled —
     // the effective plan covers every built-in provider regardless of whether
     // the operator connected one, and an unconnected provider can never be
     // gated (its gate would otherwise keep the whole refresh open forever).
-    const scheduled = [...this.currentPlan().byProvider.keys()].filter((pid) => this.pairsOf(pid).length > 0);
+    const scheduled = [...this.currentPlan().byProvider.keys()].filter((pid) => this.credentialsOf(pid).length > 0);
     if (scheduled.length === 0) return false;
     return scheduled.every((pid) => now < (this.rateLimitGates.get(pid)?.untilMs ?? 0));
   }
@@ -298,13 +298,13 @@ export class QuotaProber {
 
   private static readonly MAX_PER_TICK = 6;
 
-  /** Resolve one provider's credential pairs: the bound store first (the
+  /** Resolve one provider's credentials: the bound store first (the
    *  activation source — model registration is deliberately NOT consulted),
    *  then the registry chain, then the config-baked inference key (chain-less
    *  degeneracy). The machine login follows the same principle with one twist:
    *  it exists in the store only as the MARKER row the connect door writes, so
-   *  that row's presence — not the loaded plugin — is what activates the pair. */
-  private pairsOf(providerId: string): QuotaPairCandidate[] {
+   *  that row's presence — not the loaded plugin — is what activates the row. */
+  private credentialsOf(providerId: string): QuotaProbeTarget[] {
     const hasMachineLogin = (this.registry.listStoredCredentials?.(providerId) ?? []).some((c) =>
       isMachineLoginValue(c.key)
     );
@@ -316,11 +316,11 @@ export class QuotaProber {
     if (this.registry.credentiallessOnly?.(providerId)) {
       return hasMachineLogin ? [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }] : [];
     }
-    const machine: QuotaPairCandidate[] = this.registry.credentialless?.(providerId) && hasMachineLogin
+    const machine: QuotaProbeTarget[] = this.registry.credentialless?.(providerId) && hasMachineLogin
       ? [{ providerId, keyHashPrefix: CLI_LOGIN_QUOTA_PREFIX, key: '' }]
       : [];
     // A stored machine-login row is the SAME account as `machine` above: it must not
-    // become a second pair, and its value is a marker rather than a token to probe.
+    // become a second row, and its value is a marker rather than a token to probe.
     const real = <T extends { key: string }>(rows: readonly T[] | undefined): T[] =>
       (rows ?? []).filter((row) => !isMachineLoginValue(row.key));
     const stored = real(this.registry.listStoredCredentials?.(providerId));
@@ -348,12 +348,12 @@ export class QuotaProber {
     try {
       const candidates = this.planProbes(now);
       let probed = 0;
-      for (const pair of candidates) {
+      for (const cred of candidates) {
         const iterNow = this.nowFn();
         // A 429 on an earlier key of this provider in the same tick gates the
         // remaining keys immediately instead of escalating streak 1→N in one tick.
-        if (iterNow < (this.rateLimitGates.get(pair.providerId)?.untilMs ?? 0)) continue;
-        await this.runOne(pair, iterNow);
+        if (iterNow < (this.rateLimitGates.get(cred.providerId)?.untilMs ?? 0)) continue;
+        await this.runOne(cred, iterNow);
         probed++;
       }
       return { probed };
@@ -363,17 +363,17 @@ export class QuotaProber {
   }
 
   private async runOne(
-    pair: QuotaPairCandidate,
+    cred: QuotaProbeTarget,
     now: number,
     timeoutMs?: number
   ): Promise<{ rateLimited: boolean }> {
-    const target = this.currentPlan().byProvider.get(pair.providerId);
+    const target = this.currentPlan().byProvider.get(cred.providerId);
     if (!target) return { rateLimited: false };
-    const key = `${pair.providerId}#${pair.keyHashPrefix}`;
-    const result = await probePair(target, {
-      providerId: pair.providerId,
-      key: pair.key,
-      prefix: pair.keyHashPrefix,
+    const key = providerCredentialKey(cred.providerId, cred.keyHashPrefix);
+    const result = await probeCredential(target, {
+      providerId: cred.providerId,
+      key: cred.key,
+      prefix: cred.keyHashPrefix,
       fetchImpl: this.fetchImpl,
       now: this.nowFn,
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
@@ -383,7 +383,7 @@ export class QuotaProber {
       // PER-PROVIDER backoff: the provider whose quota endpoint capped us sits
       // out an exponential, capped window (or its stated Retry-After when longer,
       // clamped by the ceiling); every other provider keeps its own cadence.
-      const streak = (this.rateLimitGates.get(pair.providerId)?.streak ?? 0) + 1;
+      const streak = (this.rateLimitGates.get(cred.providerId)?.streak ?? 0) + 1;
       const expBackoff = Math.min(
         RATE_LIMIT_BACKOFF_BASE_MS * 2 ** (streak - 1),
         RATE_LIMIT_BACKOFF_CEILING_MS
@@ -393,10 +393,10 @@ export class QuotaProber {
           ? Math.min(result.retryAfterSeconds * 1000, RATE_LIMIT_BACKOFF_CEILING_MS)
           : 0;
       const backoff = Math.max(expBackoff, raMs);
-      this.rateLimitGates.set(pair.providerId, { streak, untilMs: now + backoff });
+      this.rateLimitGates.set(cred.providerId, { streak, untilMs: now + backoff });
     } else if (result.outcome.ok) {
       // A successful probe retires that provider's 429 streak and gate.
-      this.rateLimitGates.delete(pair.providerId);
+      this.rateLimitGates.delete(cred.providerId);
       const ttl = target.kind === 'dsl' ? clampTtl(target.entry.cacheTtlMs) : DEFAULT_QUOTA_CACHE_TTL_MS;
       // Set the next due date with jitter (spread, never a stampede).
       const jitter = 1 + (Math.random() * 2 - 1) * JITTER_FRACTION;
@@ -422,9 +422,9 @@ export class QuotaProber {
     return latest;
   }
 
-  /** Force one pair due now (console "refresh quota" button). */
-  public invalidatePair(providerId: string, keyHashPrefix: string): void {
-    this.state.delete(`${providerId}#${keyHashPrefix}`);
+  /** Force one provider credential due now (console "refresh quota" button). */
+  public invalidateCredential(providerId: string, keyHashPrefix: string): void {
+    this.state.delete(providerCredentialKey(providerId, keyHashPrefix));
   }
 
   /** Full reset of scheduling state (tests + config reload storms — note it
@@ -449,7 +449,7 @@ export class QuotaProber {
    * budget returns `busy` instead of hanging the HTTP request.
    *
    * Bounded on purpose (a manual refresh is not a second scheduler): a total
-   * wall-clock budget plus a per-probe timeout; pairs the budget cannot reach
+   * wall-clock budget plus a per-probe timeout; credentials the budget cannot reach
    * stay due for the next tick. The 429 rule still wins — an active gate on the
    * refreshed provider refuses the cycle, and a mid-cycle 429 stops probing
    * that provider instead of hammering its quota endpoint again (other
@@ -458,7 +458,7 @@ export class QuotaProber {
    * Cooldown: a scope that WAS probed by a manual refresh inside
    * `MANUAL_REFRESH_COOLDOWN_MS` answers `cooldown` from the snapshot instead of
    * probing again. Without it the button is an unbounded upstream poller (a
-   * script or a stuck click loop would call every pair at request speed);
+   * script or a stuck click loop would call every credential at request speed);
    * with it, the only way to exceed the tick's own cadence is at most one extra
    * cycle per window. A `disabled`/`rateLimited`/`busy` answer never activates the
    * cooldown, because nothing was probed.
@@ -468,7 +468,7 @@ export class QuotaProber {
   ): Promise<QuotaRefreshReport> {
     const scopeKey = opts.providerId
       ? opts.keyHashPrefix
-        ? `${opts.providerId}#${opts.keyHashPrefix}`
+        ? providerCredentialKey(opts.providerId, opts.keyHashPrefix)
         : opts.providerId
       : '*';
     const deadline = this.nowFn() + (opts.budgetMs ?? REFRESH_BUDGET_MS);
@@ -507,7 +507,7 @@ export class QuotaProber {
       // clear due state for providers that are currently 429-gated.
       let skippedGated = false;
       if (opts.providerId && opts.keyHashPrefix) {
-        this.invalidatePair(opts.providerId, opts.keyHashPrefix);
+        this.invalidateCredential(opts.providerId, opts.keyHashPrefix);
       } else if (opts.providerId) {
         const prefix = `${opts.providerId}#`;
         for (const k of [...this.state.keys()]) {
@@ -516,7 +516,7 @@ export class QuotaProber {
       } else {
         for (const providerId of this.currentPlan().byProvider.keys()) {
           if (now < (this.rateLimitGates.get(providerId)?.untilMs ?? 0)) {
-            if (this.pairsOf(providerId).length > 0) skippedGated = true;
+            if (this.credentialsOf(providerId).length > 0) skippedGated = true;
             continue;
           }
           const prefix = `${providerId}#`;
@@ -531,7 +531,7 @@ export class QuotaProber {
           ? { providerId: opts.providerId, keyHashPrefix: opts.keyHashPrefix }
           : { providerId: opts.providerId }
         : undefined;
-      const candidates = this.duePairs(now, scope);
+      const candidates = this.dueCredentials(now, scope);
       // Set the cooldown BEFORE the probes: a cycle that fails halfway still
       // performed upstream work, and re-clicking must not repeat it. The 429
       // path is stricter anyway (a provider gate outlives this window).
@@ -545,7 +545,7 @@ export class QuotaProber {
   }
 
   private async runManualCycle(
-    candidates: QuotaPairCandidate[],
+    candidates: QuotaProbeTarget[],
     deadline: number
   ): Promise<QuotaRefreshReport> {
     // `probed` counts ATTEMPTS (a failed probe keeps its previous snapshot and
@@ -554,18 +554,18 @@ export class QuotaProber {
     let probed = 0;
     let pending = candidates.length;
     let rateLimited = false;
-    for (const pair of candidates) {
+    for (const cred of candidates) {
       const now = this.nowFn();
       const remaining = deadline - now;
       if (remaining <= 0) break;
-      // A 429 mid-cycle gated THIS provider: its remaining pairs stay due for
+      // A 429 mid-cycle gated THIS provider: its remaining credentials stay due for
       // the next tick (never hammered inside the same cycle), while other
       // providers in the same refresh still get their probe.
-      if (now < (this.rateLimitGates.get(pair.providerId)?.untilMs ?? 0)) {
+      if (now < (this.rateLimitGates.get(cred.providerId)?.untilMs ?? 0)) {
         rateLimited = true;
         continue;
       }
-      const res = await this.runOne(pair, now, Math.min(REFRESH_PROBE_TIMEOUT_MS, remaining));
+      const res = await this.runOne(cred, now, Math.min(REFRESH_PROBE_TIMEOUT_MS, remaining));
       probed++;
       pending--;
       if (res.rateLimited) rateLimited = true;
@@ -622,7 +622,7 @@ export class QuotaProber {
     return this.currentPlan();
   }
 
-  /** Latest stored snapshot for a pair (console badge join). */
+  /** Latest stored snapshot for a provider credential (console badge join). */
   public getSnapshot(providerId: string, keyHashPrefix: string) {
     return getQuotaStore().get(providerId, keyHashPrefix);
   }

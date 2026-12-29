@@ -520,7 +520,7 @@ describe('credential quota badge', () => {
               routable: true,
               suspect: false,
               disabled: false,
-              openPairs: 0,
+              openModelBreakers: 0,
               quota,
             },
           ],
@@ -537,7 +537,7 @@ describe('credential quota badge', () => {
   // while the reward pool still holds 505.05 of 5968 (~8.46% → 8%), and
   // TotalCredits (the cash-balance row) mirrors that same 505.05. The badge
   // must show the usable pool (8% left), never the exhausted base pool (0%).
-  const workbuddyPairQuota: NonNullable<CredentialHealth['quota']> = {
+  const workbuddyCredentialQuota: NonNullable<CredentialHealth['quota']> = {
     badge: 'probed',
     windows: [
       { name: '套餐基础积分', nameCode: 'planBase', used: 4000, total: 4000, remainingPct: 0, resetAt: null, unlimited: false },
@@ -551,7 +551,7 @@ describe('credential quota badge', () => {
   // (余额（积分）, 平台奖励积分, …) is covered by quota-window-label.test.ts.
   it('shows the usable pool on the badge and leads the tooltip with it', { timeout: 15000 }, async () => {
     listProviders.mockResolvedValue({ status: 'ok', configPath: '', providers: [provider('workbuddy', true)] });
-    getCredentialStore.mockResolvedValue(quotaStore(workbuddyPairQuota));
+    getCredentialStore.mockResolvedValue(quotaStore(workbuddyCredentialQuota));
     renderPage();
 
     // The quota badge rides the credential rows of the Manage credentials dialog.

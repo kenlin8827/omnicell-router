@@ -435,10 +435,10 @@ async function main() {
   cbManager.attachStateStore(breakerStore);
   try {
     const restored = cbManager.restoreState();
-    if (restored.pairs) {
+    if (restored.breakers) {
       console.log(
         `[OCR] Breaker memory restored (${breakerStore.filePath}): ` +
-          `${restored.pairs} tuple breaker(s)`
+          `${restored.breakers} model-credential breaker(s)`
       );
     }
   } catch (err: any) {
@@ -485,7 +485,7 @@ async function main() {
               key: c.key,
             }));
           } catch {
-            // Unreadable store: no pairs from this door (the chain fallback in
+            // Unreadable store: no credentials from this door (the chain fallback in
             // the prober still applies) — a quota read must never crash a tick.
             return [];
           }

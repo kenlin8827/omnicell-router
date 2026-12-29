@@ -7,11 +7,11 @@
 import type { WorkProfile } from './api';
 
 /**
- * The pair identity of a provider's OWN login on the quota page. Mirrors backend
+ * The quota identity of a provider's OWN login on the quota page. Mirrors backend
  * `quota/cli-login.ts#CLI_LOGIN_QUOTA_PREFIX`. A literal here would be a drift twin:
  * the row would silently stop being labelled the moment the backend spelling moved.
  */
-export const CLI_LOGIN_PAIR_PREFIX = 'cli-login';
+export const CLI_LOGIN_QUOTA_PREFIX = 'cli-login';
 
 /** `requestCapture.maxBodyBytes` backend default (16 MB per body). */
 export const DEFAULT_MAX_BODY_BYTES = 16_777_216;

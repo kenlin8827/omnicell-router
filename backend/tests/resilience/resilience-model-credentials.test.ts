@@ -16,7 +16,7 @@ import type { CallCredential } from '../../src/opencode/credentials/types.js';
 import type { CircuitBreakerConfig, ErrorDiagnosis } from '../../src/resilience/types.js';
 
 /**
- * The resilience CORE: pair breakers keyed
+ * The resilience CORE: model-credential breakers keyed
  * (modelId x credentialKeyHashPrefix), classifier tripScope, SUSPECT credential
  * flags, model aggregation, prober per-model budget.
  *
@@ -25,7 +25,7 @@ import type { CircuitBreakerConfig, ErrorDiagnosis } from '../../src/resilience/
  */
 
 function sandboxPaths(): CredentialPaths {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-pairs-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-model-credentials-'));
   const ocrHome = path.join(dir, 'ocr-home');
   return {
     configDir: path.join(dir, 'config', 'opencode'),
@@ -109,10 +109,10 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
     expect(d.credentialSuspect).toBe(true);
   });
 
-  it('RATE_LIMITED 429 -> pair (per-model RPM window), Retry-After still honored', () => {
+  it('RATE_LIMITED 429 -> model-credential (per-model RPM window), Retry-After still honored', () => {
     const d = ErrorClassifier.classify(stamped(429, 'requests per minute exceeded', K, { retryAfterSeconds: 3600 }), 'p/m1', 'p');
     expect(d.category).toBe('RATE_LIMITED');
-    expect(d.tripScope).toBe('pair');
+    expect(d.tripScope).toBe('model_credential');
     expect(d.minCooldownMs).toBe(3_600_000);
     expect(d.credentialSuspect).toBeUndefined();
   });
@@ -126,14 +126,14 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
       'p/m1',
       'p',
     );
-    expect(weekly.tripScope).toBe('pair');
-    expect(weekly.hardTrip).toBe(true); // the stated wait is still honored, on the pair
+    expect(weekly.tripScope).toBe('model_credential');
+    expect(weekly.hardTrip).toBe(true); // the stated wait is still honored, on the model-credential
     expect(weekly.credentialSuspect).toBeUndefined();
     const daily = ErrorClassifier.classify(stamped(429, 'daily limit of 100 requests exceeded', K), 'p/m1', 'p');
-    expect(daily.tripScope).toBe('pair');
+    expect(daily.tripScope).toBe('model_credential');
     // The same fact in Chinese must land on the same radius (no wording asymmetry).
     const cn = ErrorClassifier.classify(stamped(429, '今日次数已达上限', K), 'p/m1', 'p');
-    expect(cn.tripScope).toBe('pair');
+    expect(cn.tripScope).toBe('model_credential');
   });
 
   it('credential-budget ceilings name the account, not a time window -> QUOTA_EXHAUSTED credential', () => {
@@ -167,7 +167,7 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
       expect(d.tripScope).toBe('credential');
     }
     // A generic "exceeded your current quota" without a money/credit token stays
-    // a throttle on the pair: Gemini's free-tier daily cap speaks the same words
+    // a throttle on the model-credential: Gemini's free-tier daily cap speaks the same words
     // as a project quota, so wording alone must not reach the credential.
     const generic = ErrorClassifier.classify(
       stamped(429, 'You exceeded your current quota, please check your plan and billing details.', K),
@@ -175,7 +175,7 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
       'p',
     );
     expect(generic.category).toBe('RATE_LIMITED');
-    expect(generic.tripScope).toBe('pair');
+    expect(generic.tripScope).toBe('model_credential');
   });
 
   it('5xx / network jitter -> model', () => {
@@ -198,7 +198,7 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
     expect(tls.tripScope).toBe('provider');
   });
 
-  it('unclassified -> pair (Decision 6: under-cool rather than over-cool)', () => {
+  it('unclassified -> model-credential (Decision 6: under-cool rather than over-cool)', () => {
     const d = ErrorClassifier.classify(new Error('something nobody recognizes'), 'p/m1', 'p');
     expect(d.category).toBe('UNKNOWN');
     expect(d.tripScope).toBeUndefined(); // chain-less: no attribution, no scope stamp
@@ -208,7 +208,7 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
       'p'
     );
     expect(attributed.category).toBe('UNKNOWN');
-    expect(attributed.tripScope).toBe('pair');
+    expect(attributed.tripScope).toBe('model_credential');
   });
 
   it('CLIENT_ERROR -> no trip at all, even under attribution', () => {
@@ -228,10 +228,10 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
   const legacyCases: Array<[string, number, string, string | undefined]> = [
     ['quota', 402, 'insufficient_quota', 'credential'],
     ['auth', 401, 'invalid_api_key', 'credential'],
-    ['rate', 429, 'too many requests', 'pair'],
-    ['rate-weekly', 429, 'weekly limit reached', 'pair'],
+    ['rate', 429, 'too many requests', 'model_credential'],
+    ['rate-weekly', 429, 'weekly limit reached', 'model_credential'],
     ['outage', 503, 'bad gateway', 'model'],
-    ['unknown', 403, 'forbidden', 'pair'],
+    ['unknown', 403, 'forbidden', 'model_credential'],
     ['client', 400, 'context_length_exceeded', undefined],
   ];
 
@@ -259,20 +259,20 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
   });
 });
 
-// ─── (b) pair trip isolation ────────────────────────────────────────────────
+// ─── (b) model-credential trip isolation ────────────────────────────────────────────────
 
-describe('(b) pair trips are isolated per (model x credential)', () => {
-  it('a pair trip on X/K1 leaves X/K2 and Y/K1 and every other tuple untouched', () => {
+describe('(b) model-credential trips are isolated per (model x credential)', () => {
+  it('a model-credential trip on X/K1 leaves X/K2 and Y/K1 and every other tuple untouched', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
 
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(manager.canExecuteScoped('p/x', 'K2').allowed).toBe(true);
     expect(manager.canExecuteScoped('p/y', 'K1').allowed).toBe(true); // model-specific independence
-    expect(manager.getPairBreaker('p/x', '')?.getState() ?? 'CLOSED').toBe('CLOSED'); // sentinel tuple never cooled by a credential fault
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState() ?? 'CLOSED').toBe('CLOSED'); // sentinel tuple never cooled by a credential fault
     expect(manager.canExecute('p/x').allowed).toBe(true);
 
     const agg = manager.modelAvailability('p/x', ['K1', 'K2']);
@@ -289,18 +289,18 @@ describe('(b) pair trips are isolated per (model x credential)', () => {
     // chain prefixes means the failure degenerates to the sentinel '' tuple.
     manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model', ...soft }), 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED'); // threshold not reached yet
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('CLOSED'); // threshold not reached yet
     manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model', ...soft }), 'p', 'K1');
     manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model', ...soft }), 'p', 'K1');
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN'); // sentinel ladder tripped at threshold
-    expect(manager.getPairBreaker('p/x', 'K1')).toBeUndefined(); // attribution never materializes a K1 tuple on a model-scope fan-out
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN'); // sentinel ladder tripped at threshold
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')).toBeUndefined(); // attribution never materializes a K1 tuple on a model-scope fan-out
   });
 });
 
 // ─── (c) credential expansion ──────────────────────────────────────────────────────
 
 describe('(c) credential scope cools the whole credential, not the model', () => {
-  it('quota on K1 opens every K1 pair, K2 stays alive, model available via K2', () => {
+  it('quota on K1 opens every K1 model-credential, K2 stays alive, model available via K2', () => {
     const { manager, credentialState } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
@@ -308,8 +308,8 @@ describe('(c) credential scope cools the whole credential, not the model', () =>
 
     manager.recordFailureScoped('p/x', diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'credential' }), 'p', 'K1');
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // never-used model, still covered
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // never-used model, still covered
     expect(manager.canExecuteScoped('p/y', 'K1').allowed).toBe(false);
     expect(manager.canExecuteScoped('p/x', 'K2').allowed).toBe(true);
     expect(manager.canExecute('p/x').allowed).toBe(true); // the sentinel tuple is untouched by a credential-scoped trip
@@ -317,8 +317,8 @@ describe('(c) credential scope cools the whole credential, not the model', () =>
     const agg = manager.modelAvailability('p/x', ['K1', 'K2']);
     expect(agg.available).toBe(true);
     expect(agg.openPrefixes).toEqual(['K1']);
-    // Credential scope did not spread to another provider's pair breakers.
-    expect(manager.getPairBreaker('q/z', 'K1')).toBeUndefined();
+    // Credential scope did not spread to another provider's model-credential breakers.
+    expect(manager.getModelCredentialBreaker('q/z', 'K1')).toBeUndefined();
     expect(credentialState.list()).toEqual([]); // quota is NOT suspect
   });
 
@@ -338,7 +338,7 @@ describe('(c) credential scope cools the whole credential, not the model', () =>
 // ─── (c2) attribution fallback from the diagnosis stamp ─────────────────────
 
 describe('(c2) a credential fault with no selection prefix still cools the credential', () => {
-  it('quota carrying the stamp trips the pair even when the caller passes no prefix', () => {
+  it('quota carrying the stamp trips the model-credential even when the caller passes no prefix', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
@@ -352,13 +352,13 @@ describe('(c2) a credential fault with no selection prefix still cools the crede
       undefined
     );
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide via the stamp
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide via the stamp
     expect(manager.canExecute('p/x').allowed).toBe(true); // the sentinel tuple is untouched by a credential-scoped trip
     expect(manager.canExecuteScoped('p/x', 'K2').allowed).toBe(true);
   });
 
-  it('end-to-end: a stamped 402 classified without a selection prefix lands on the pair', () => {
+  it('end-to-end: a stamped 402 classified without a selection prefix lands on the model-credential', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     const d = ErrorClassifier.classify(stamped(402, 'insufficient_quota', 'K1'), 'p/x', 'p');
@@ -366,18 +366,18 @@ describe('(c2) a credential fault with no selection prefix still cools the crede
     manager.recordFailureScoped('p/x', d, 'p', undefined);
 
     expect(d.usedKeyHashPrefix).toBe('K1');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(manager.canExecute('p/x').allowed).toBe(true); // credential fault never touches the sentinel tuple
   });
 
-  it('no stamp and no prefix lands on the sentinel pair (the chain-less degeneracy)', () => {
+  it('no stamp and no prefix lands on the sentinel model-credential (the chain-less degeneracy)', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
 
     manager.recordFailureScoped('p/x', diagnosis({ category: 'QUOTA_EXHAUSTED', tripScope: 'credential' }), 'p', undefined);
 
-    expect(manager.getPairBreaker('p/x', 'K1')).toBeUndefined();
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN'); // the sentinel tuple carries the unattributed trip
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')).toBeUndefined();
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN'); // the sentinel tuple carries the unattributed trip
     expect(manager.canExecute('p/x').allowed).toBe(false);
   });
 });
@@ -399,8 +399,8 @@ describe('(d) model trip takes every credential out', () => {
       manager.recordFailureScoped('p/x', outage, 'p', 'K1', chainPrefixes);
     }
 
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // created on demand by the fan-out
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // created on demand by the fan-out
     const agg = manager.modelAvailability('p/x', chainPrefixes);
     expect(agg.available).toBe(false);
     expect(agg.openPrefixes).toEqual(['K1', 'K2']); // every tuple down = nothing serves
@@ -418,8 +418,8 @@ describe('(d) model trip takes every credential out', () => {
 
     // No chain prefixes passed and nothing materialized before the first
     // failure: the fan-out lands on the sentinel '' tuple, never on K1.
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/x', 'K1')).toBeUndefined();
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')).toBeUndefined();
     expect(manager.modelAvailability('p/x', ['K1', 'K2']).available).toBe(true); // no tuple is out
   });
 });
@@ -439,22 +439,22 @@ describe('(d2) provider scope fans out over every model of the provider, never w
     // Equal fan-out accounting: one failed request = one rung on EVERY tuple,
     // and a single blip never trips (threshold 3 absorbs it — no false kill).
     manager.recordFailureScoped('p/x', hostDown(), 'p', 'K1', chain);
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
-    expect(manager.getPairBreaker('p/y', 'K2')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/y', 'K2')?.getState()).toBe('CLOSED');
 
     manager.recordFailureScoped('p/x', hostDown(), 'p', 'K1', chain);
     manager.recordFailureScoped('p/x', hostDown(), 'p', 'K1', chain);
 
     for (const m of ['p/x', 'p/y']) {
       for (const k of chain) {
-        expect(manager.getPairBreaker(m, k)?.getState()).toBe('OPEN');
+        expect(manager.getModelCredentialBreaker(m, k)?.getState()).toBe('OPEN');
       }
     }
     expect(manager.modelAvailability('p/x', chain).available).toBe(false);
     expect(manager.modelAvailability('p/y', chain).available).toBe(false);
     expect(manager.modelAvailability('q/z', ['K1']).available).toBe(true); // provider boundary holds
     expect(
-      manager.snapshotsWithPairs().find((s) => s.modelId === 'p/y' && s.keyHashPrefix === 'K2')?.scope
+      manager.snapshotsWithModelCredentials().find((s) => s.modelId === 'p/y' && s.keyHashPrefix === 'K2')?.scope
     ).toBe('provider');
   });
 
@@ -463,9 +463,9 @@ describe('(d2) provider scope fans out over every model of the provider, never w
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
     for (let i = 0; i < 3; i++) manager.recordFailureScoped('p/x', hostDown(), 'p', 'K1');
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/y', '')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/x', 'K1')).toBeUndefined(); // attribution never materializes a tuple
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/y', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')).toBeUndefined(); // attribution never materializes a tuple
   });
 
   it('a real classified DNS failure never hard-trips on its own', () => {
@@ -473,8 +473,8 @@ describe('(d2) provider scope fans out over every model of the provider, never w
     manager.registerModel(model('p/x', 'p'));
     const dns = ErrorClassifier.classify(new Error('fetch failed (ENOTFOUND)'), 'p/x', 'p');
     manager.recordFailureScoped('p/x', dns, 'p');
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED');
-    expect(manager.getPairBreaker('p/x', '')?.getSnapshot().consecutiveFailures).toBe(1);
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getSnapshot().consecutiveFailures).toBe(1);
   });
 
   it('manual provider trip + resetByScope(provider) round-trip across the whole chain', () => {
@@ -502,19 +502,19 @@ describe('(d2) provider scope fans out over every model of the provider, never w
     expect(r.message).toContain('requires a provider');
   });
 
-  it('a chain-less provider takedown also trips the sentinel when stray pair tuples exist', () => {
+  it('a chain-less provider takedown also trips the sentinel when stray model-credential tuples exist', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
-    // A prior credential trip materialized pair tuples, but the provider has
+    // A prior credential trip materialized model-credential tuples, but the provider has
     // no chain — the sentinel stays the chain-less execution path.
     manager.tripByScope('credential', { keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
     manager.resetByScope('credential', { keyHashPrefix: 'K1', providerId: 'p' });
 
     const r = manager.tripByScope('provider', { providerId: 'p' }, { cooldownMs: 60_000 });
     expect(r.affected).toBe(4); // (K1 + sentinel) x 2 models
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/y', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/y', '')?.getState()).toBe('OPEN');
     expect(manager.modelAvailability('p/x', []).available).toBe(false);
     expect(manager.modelAvailability('p/y', []).available).toBe(false);
   });
@@ -552,7 +552,7 @@ describe('(e) SUSPECT flag: auth credential-scope marks it, it survives recreati
     expect(onDisk).toContain('K1');
     expect(onDisk).not.toMatch(/sk-/);
 
-    // Cooldown expiry un-trips the pair breakers — the flag must still refuse service.
+    // Cooldown expiry un-trips the model-credential breakers — the flag must still refuse service.
     clock.advance(120_000);
     manager.reset(); // simulates a restart-and-untrip world
     const rebound = new CircuitBreakerManager(CELL_CFG, clock.now, new CredentialStateStore({ paths, now: clock.now }));
@@ -606,7 +606,7 @@ describe('(e) SUSPECT flag: auth credential-scope marks it, it survives recreati
     const { manager, credentialState } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.tripCredential('K1', { reason: 'maintenance' }, 'p');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
     expect(credentialState.list()).toEqual([]);
   });
 });
@@ -642,14 +642,14 @@ function makeResolver(opts: {
 const chain = (...prefixes: string[]): CallCredential[] =>
   prefixes.map((keyHashPrefix) => ({ keyHashPrefix, label: keyHashPrefix, key: `sk-${keyHashPrefix}` }));
 
-describe('(f) prober probes one representative pair per model', () => {
+describe('(f) prober probes one representative model-credential per model', () => {
   it('budget 1: a fully tripped model yields exactly one call', () => {
     const clock = makeClock();
     const { manager } = makeManager({ ...CELL_CFG, halfOpenMaxProbes: 1 }, clock);
     const m = model('p/x', 'p');
     manager.registerModel(m);
     for (const prefix of ['K1', 'K2', 'K3']) {
-      manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', prefix);
+      manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', prefix);
     }
     clock.advance(120_000); // cooldowns elapsed -> HALF_OPEN, due for probe
 
@@ -658,9 +658,9 @@ describe('(f) prober probes one representative pair per model', () => {
     return prober.probeTrippedModels().then(() => {
       expect(calls).toHaveLength(1);
       expect(calls[0]!.modelId).toBe('p/x');
-      expect(manager.snapshotsWithPairs().filter((s) => s.keyHashPrefix)).toHaveLength(3);
-      // and the probe closed the pair it went through (success)
-      expect(manager.getPairBreaker('p/x', calls[0]!.prefix!)?.getState()).toBe('CLOSED');
+      expect(manager.snapshotsWithModelCredentials().filter((s) => s.keyHashPrefix)).toHaveLength(3);
+      // and the probe closed the model-credential it went through (success)
+      expect(manager.getModelCredentialBreaker('p/x', calls[0]!.prefix!)?.getState()).toBe('CLOSED');
     });
   });
 
@@ -671,10 +671,10 @@ describe('(f) prober probes one representative pair per model', () => {
     const { manager } = makeManager(CELL_CFG, clock, store);
     const m = model('p/x', 'p');
     manager.registerModel(m);
-    // model breaker down with a SHORT cooldown, two pairs down with a LONG one,
+    // model breaker down with a SHORT cooldown, two model-credentials down with a LONG one,
     // a third credential administratively suspect: only K4 is live when due.
     manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model', hardTrip: true }), 'p', 'K0');
-    const stillCooling = diagnosis({ tripScope: 'pair', retryAfterSeconds: 600 }); // hard 429, 600_000ms cooldown
+    const stillCooling = diagnosis({ tripScope: 'model_credential', retryAfterSeconds: 600 }); // hard 429, 600_000ms cooldown
     manager.recordFailureScoped('p/x', stillCooling, 'p', 'K1');
     manager.recordFailureScoped('p/x', stillCooling, 'p', 'K2');
     store.mark('p', 'K3', 'dead key');
@@ -688,9 +688,9 @@ describe('(f) prober probes one representative pair per model', () => {
       // slot belongs to the active sentinel tuple — the outcome closes THAT one
       // (verified recovery; see acquireProbeTrial). K4 never failed, so no K4
       // tuple is created, and K1 was never probed (budget spent).
-      expect(manager.getPairBreaker('p/x', 'K4')).toBeUndefined();
-      expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED');
-      expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // never probed: budget spent
+      expect(manager.getModelCredentialBreaker('p/x', 'K4')).toBeUndefined();
+      expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('CLOSED');
+      expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // never probed: budget spent
     });
   });
 
@@ -700,7 +700,7 @@ describe('(f) prober probes one representative pair per model', () => {
     const m = model('p/x', 'p');
     manager.registerModel(m);
     for (const prefix of ['K1', 'K2', 'K3']) {
-      manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', prefix);
+      manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', prefix);
     }
     clock.advance(120_000);
 
@@ -712,7 +712,7 @@ describe('(f) prober probes one representative pair per model', () => {
     });
   });
 
-  it('a suspect pair is never probed (no auto-return, Decision 6)', () => {
+  it('a suspect model-credential is never probed (no auto-return, Decision 6)', () => {
     const clock = makeClock();
     const paths = sandboxPaths();
     const store = new CredentialStateStore({ paths, now: clock.now });
@@ -720,7 +720,7 @@ describe('(f) prober probes one representative pair per model', () => {
     const m = model('p/x', 'p');
     manager.registerModel(m);
     store.mark('p', 'K1', 'dead key');
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000);
 
     const { resolver, calls } = makeResolver({ models: [m], chains: { p: chain('K1') } });
@@ -730,7 +730,7 @@ describe('(f) prober probes one representative pair per model', () => {
     });
   });
 
-  it('no pair breakers and no chain = today\'s bare model probe', () => {
+  it('no model-credential breakers and no chain = today\'s bare model probe', () => {
     const clock = makeClock();
     const { manager } = makeManager(CELL_CFG, clock);
     const m = model('p/x', 'p');
@@ -742,7 +742,7 @@ describe('(f) prober probes one representative pair per model', () => {
     const prober = new ActiveHealthProber(manager, resolver);
     return prober.probeTrippedModels().then(() => {
       expect(calls).toEqual([{ modelId: 'p/x', prefix: undefined }]);
-      expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED');
+      expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('CLOSED');
     });
   });
 });
@@ -757,18 +757,18 @@ describe('recordProbeFailure attribution', () => {
     // representative of a model-scope trip). Charging only the active tuple left
     // K1 CLOSED, so it was re-picked as representative on every cycle while the
     // console showed nothing but a role:'probe' ledger row.
-    manager.recordProbeFailure('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K2', 'K1');
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // active: its own pair-scoped verdict
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // probe target: the physical record
+    manager.recordProbeFailure('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K2', 'K1');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // active: its own model-credential-scoped verdict
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN'); // probe target: the physical record
   });
 
-  it('the pair record never doubles a rung the blast radius already delivered', () => {
+  it('the model-credential record never doubles a rung the blast radius already delivered', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     const counted = (over: Partial<ErrorDiagnosis>): ErrorDiagnosis =>
       diagnosis({ category: 'SERVICE_UNAVAILABLE', hardTrip: false, retryAfterSeconds: undefined, ...over });
-    manager.recordFailureScoped('p/x', counted({ tripScope: 'pair' }), 'p', 'K1');
-    const rung = (): number => manager.getPairBreaker('p/x', 'K1')!.getSnapshot().consecutiveFailures;
+    manager.recordFailureScoped('p/x', counted({ tripScope: 'model_credential' }), 'p', 'K1');
+    const rung = (): number => manager.getModelCredentialBreaker('p/x', 'K1')!.getSnapshot().consecutiveFailures;
     expect(rung()).toBe(1);
     // Model scope: the fan-out hands K1 its rung itself, so the probe-target
     // record must be skipped — one failure, one rung.
@@ -781,12 +781,12 @@ describe('recordProbeFailure attribution', () => {
     manager.registerModel(model('p/x', 'p'));
     const counted = (over: Partial<ErrorDiagnosis>): ErrorDiagnosis =>
       diagnosis({ category: 'SERVICE_UNAVAILABLE', hardTrip: false, retryAfterSeconds: undefined, ...over });
-    manager.recordFailureScoped('p/x', counted({ tripScope: 'pair' }), 'p', 'K1');
-    const rung = (): number => manager.getPairBreaker('p/x', 'K1')!.getSnapshot().consecutiveFailures;
+    manager.recordFailureScoped('p/x', counted({ tripScope: 'model_credential' }), 'p', 'K1');
+    const rung = (): number => manager.getModelCredentialBreaker('p/x', 'K1')!.getSnapshot().consecutiveFailures;
     expect(rung()).toBe(1);
     manager.recordProbeFailure('p/x', counted({ tripScope: 'provider' }), 'p', 'K2', 'K1');
     expect(rung()).toBe(2); // one fan-out rung, physical record skipped
-    expect(manager.getPairBreaker('p/x', 'K2')).toBeUndefined(); // no chain: active tuple not materialized
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')).toBeUndefined(); // no chain: active tuple not materialized
   });
 
   it('a credential-scope probe verdict charges the credential that served it, never the active one', () => {
@@ -806,19 +806,19 @@ describe('recordProbeFailure attribution', () => {
     );
     expect(manager.isSuspect('p/x', 'K1')).toBe(true); // the culprit is flagged
     expect(manager.isSuspect('p/x', 'K2')).toBe(false); // the active tuple is not
-    expect(manager.getPairBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide on the culprit
-    expect(manager.getPairBreaker('p/y', 'K2')).toBeUndefined(); // active stays pair-scoped
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // ...but its trial slot is released
+    expect(manager.getModelCredentialBreaker('p/y', 'K1')?.getState()).toBe('OPEN'); // credential-wide on the culprit
+    expect(manager.getModelCredentialBreaker('p/y', 'K2')).toBeUndefined(); // active stays model-credential-scoped
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // ...but its trial slot is released
   });
 
   it('a sentinel active prefix never turns the physical record into a model-wide fan-out', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     // duePrefix '' is the chain-less sentinel, not a credential: the physical
-    // verdict must stay a single pair rung on K1 (and no sentinel tuple at all).
-    manager.recordProbeFailure('p/x', diagnosis({ tripScope: 'pair' }), 'p', '', 'K1');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getSnapshot().consecutiveFailures).toBe(1);
-    expect(manager.getPairBreaker('p/x', '')).toBeUndefined(); // no sentinel tuple materialized
+    // verdict must stay a single model-credential rung on K1 (and no sentinel tuple at all).
+    manager.recordProbeFailure('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', '', 'K1');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getSnapshot().consecutiveFailures).toBe(1);
+    expect(manager.getModelCredentialBreaker('p/x', '')).toBeUndefined(); // no sentinel tuple materialized
   });
 });
 
@@ -844,7 +844,7 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
 
     // A real canary consumes the HALF_OPEN slot first — the prober must not
     // double-book the same tuple's single trial slot.
-    expect(manager.getPairBreaker('p/x', '')!.canExecute().allowed).toBe(true);
+    expect(manager.getModelCredentialBreaker('p/x', '')!.canExecute().allowed).toBe(true);
     expect(manager.acquireProbeTrial('p/x', undefined)).toBeUndefined();
     expect(manager.acquireProbeTrial('p/x', 'K4')).toBeUndefined();
   });
@@ -854,8 +854,8 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     const { manager } = makeManager(CELL_CFG, clock);
     manager.registerModel(model('p/x', 'p'));
     // One counted failure — below the 3-rung threshold, tuple stays CLOSED.
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K1');
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K1');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
     expect(manager.acquireProbeTrial('p/x', 'K1')).toBeUndefined();
   });
 
@@ -863,13 +863,13 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     const clock = makeClock();
     const { manager } = makeManager(CELL_CFG, clock);
     manager.registerModel(model('p/x', 'p'));
-    // K4 took one counted pair failure — below threshold, own tuple CLOSED.
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
+    // K4 took one counted model-credential failure — below threshold, own tuple CLOSED.
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
     // Set the sentinel DIRECTLY (a model-scope hard trip would blast every
     // existing tuple OPEN — the (d)/(c3) whole-chain contract — and this
     // scenario is about a healthy representative coexisting with an active
     // model tuple, not about the blast radius).
-    manager.tripPair('p/x', '', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', '', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // sentinel due (HALF_OPEN after refresh)
 
     const trial = manager.acquireProbeTrial('p/x', 'K4');
@@ -879,8 +879,8 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
 
     // Deliver the verdict the way probeOne does: success on the active tuple.
     manager.recordSuccessScoped('p/x', trial!.recordPrefix, 'p');
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED'); // verified recovery
-    expect(manager.getPairBreaker('p/x', 'K4')?.getSnapshot().consecutiveFailures).toBe(1); // ladder untouched
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('CLOSED'); // verified recovery
+    expect(manager.getModelCredentialBreaker('p/x', 'K4')?.getSnapshot().consecutiveFailures).toBe(1); // ladder untouched
   });
 
   it('skips a SUSPECT tuple in the active-tuple scan (the due slot is not burned)', () => {
@@ -890,12 +890,12 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     const { manager } = makeManager(CELL_CFG, clock, store);
     manager.registerModel(model('p/x', 'p'));
     // K4: healthy representative with its own CLOSED tuple (1 counted rung).
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
     // K1: tripped AND suspect — planProbes would never pick it.
     store.mark('p', 'K1', 'dead key');
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
     // Sentinel set directly.
-    manager.tripPair('p/x', '', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', '', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // all three due (HALF_OPEN after refresh)
 
     // Probe target is the representative K4; without the SUSPECT skip the scan
@@ -905,7 +905,7 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     expect(trial?.recordPrefix).toBe('');
     // K1's single HALF_OPEN slot is untouched — a later real canary (or a
     // post-reconnect probe) can still claim it.
-    expect(manager.getPairBreaker('p/x', 'K1')!.canExecute().allowed).toBe(true);
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')!.canExecute().allowed).toBe(true);
   });
 
   it('denies a SUSPECT own tuple (own-tuple path mirrors the plan-phase rule)', () => {
@@ -915,8 +915,8 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
     const { manager } = makeManager(CELL_CFG, clock, store);
     manager.registerModel(model('p/x', 'p'));
     store.mark('p', 'K1', 'dead key');
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
-    clock.advance(120_000); // pair cooldown elapsed, but the credential is SUSPECT
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    clock.advance(120_000); // model-credential cooldown elapsed, but the credential is SUSPECT
 
     expect(manager.acquireProbeTrial('p/x', 'K1')).toBeUndefined();
   });
@@ -925,7 +925,7 @@ describe('acquireProbeTrial admission (consuming gate)', () => {
 // ─── operator DISABLED: probes never touch a taken-down credential ─────────
 
 describe('probe admission never touches operator-disabled credentials', () => {
-  it('pair scan skips a disabled pair and probes the enabled sibling instead', () => {
+  it('model-credential scan skips a disabled model-credential and probes the enabled sibling instead', () => {
     const clock = makeClock();
     const paths = sandboxPaths();
     const store = new CredentialStateStore({ paths, now: clock.now });
@@ -933,8 +933,8 @@ describe('probe admission never touches operator-disabled credentials', () => {
     const m = model('p/x', 'p');
     manager.registerModel(m);
     store.disable('p', 'K1', 'operator takedown');
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
-    manager.tripPair('p/x', 'K2', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K2', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // both due (HALF_OPEN after refresh)
 
     const { resolver, calls } = makeResolver({ models: [m], chains: { p: chain('K1', 'K2') } });
@@ -944,8 +944,8 @@ describe('probe admission never touches operator-disabled credentials', () => {
       // can never auto-return, so probing it would burn budget for nothing.
       expect(calls.map((c) => c.prefix)).toEqual(['K2']);
       // Verified recovery on K2; the disabled tuple stays active untouched.
-      expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('CLOSED');
-      expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('HALF_OPEN');
+      expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('CLOSED');
+      expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('HALF_OPEN');
     });
   });
 
@@ -956,12 +956,12 @@ describe('probe admission never touches operator-disabled credentials', () => {
     const { manager } = makeManager(CELL_CFG, clock, store);
     manager.registerModel(model('p/x', 'p'));
     // K4: healthy representative with its own CLOSED tuple (1 counted rung).
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential', hardTrip: false, retryAfterSeconds: 1 }), 'p', 'K4');
     // K1: tripped AND operator-disabled — the plan phase would never pick it.
     store.disable('p', 'K1', 'operator takedown');
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
     // Sentinel set directly.
-    manager.tripPair('p/x', '', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', '', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // all three due (HALF_OPEN after refresh)
 
     // Probe target is the representative K4; without the DISABLED skip the
@@ -970,7 +970,7 @@ describe('probe admission never touches operator-disabled credentials', () => {
     // untouched, claimable by a real canary once the credential is re-enabled.
     const trial = manager.acquireProbeTrial('p/x', 'K4');
     expect(trial?.recordPrefix).toBe('');
-    expect(manager.getPairBreaker('p/x', 'K1')!.canExecute().allowed).toBe(true);
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')!.canExecute().allowed).toBe(true);
   });
 
   it('denies a DISABLED own tuple even when it is the only candidate', () => {
@@ -980,14 +980,14 @@ describe('probe admission never touches operator-disabled credentials', () => {
     const { manager } = makeManager(CELL_CFG, clock, store);
     manager.registerModel(model('p/x', 'p'));
     store.disable('p', 'K1', 'operator takedown');
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
-    clock.advance(120_000); // pair cooldown elapsed, but the credential is DISABLED
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    clock.advance(120_000); // model-credential cooldown elapsed, but the credential is DISABLED
 
     // Both the own-tuple path and the active scan (same single tuple) deny.
     expect(manager.acquireProbeTrial('p/x', 'K1')).toBeUndefined();
   });
 
-  it('an enabled SUSPECT pair is still skipped as before (existing behavior preserved)', () => {
+  it('an enabled SUSPECT model-credential is still skipped as before (existing behavior preserved)', () => {
     const clock = makeClock();
     const paths = sandboxPaths();
     const store = new CredentialStateStore({ paths, now: clock.now });
@@ -996,9 +996,9 @@ describe('probe admission never touches operator-disabled credentials', () => {
     manager.registerModel(m);
     store.mark('p', 'K1', 'dead key'); // SUSPECT, not disabled
     store.disable('p', 'K3', 'operator takedown'); // DISABLED, not suspect
-    manager.tripPair('p/x', 'K1', { cooldownMs: 1000 }, 'p');
-    manager.tripPair('p/x', 'K2', { cooldownMs: 1000 }, 'p');
-    manager.tripPair('p/x', 'K3', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K1', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K2', { cooldownMs: 1000 }, 'p');
+    manager.tripModelCredential('p/x', 'K3', { cooldownMs: 1000 }, 'p');
     clock.advance(120_000); // all three due (HALF_OPEN after refresh)
 
     const { resolver, calls } = makeResolver({ models: [m], chains: { p: chain('K1', 'K2', 'K3') } });
@@ -1017,7 +1017,7 @@ describe('probe failure ledger (role + outage evidence)', () => {
     const { manager } = makeManager(CELL_CFG, clock);
     const m = model('p/x', 'p');
     manager.registerModel(m);
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
     clock.advance(120_000); // due for probe
 
     const { resolver } = makeResolver({ models: [m], chains: { p: chain('K1') }, failing: new Set(['p/x|K1']) });
@@ -1031,7 +1031,7 @@ describe('probe failure ledger (role + outage evidence)', () => {
 
         // Outage evidence: the failed HALF_OPEN trial re-cooled the breaker —
         // OPEN again, and NOT pinned in HALF_OPEN (the pre-timeout livelock).
-        const snap = manager.getPairBreaker('p/x', 'K1')!.getSnapshot();
+        const snap = manager.getModelCredentialBreaker('p/x', 'K1')!.getSnapshot();
         expect(snap.state).toBe('OPEN');
       })
       .finally(() => setFailureEventLogForTests(prev));
@@ -1051,7 +1051,7 @@ describe('probe sweep interval clamp (shared by both probers)', () => {
 
 // ─── Extras: degeneracy, snapshots, per-model budget ────────────────────────
 
-describe('Extras: single-pair degeneracy and snapshot surfaces', () => {
+describe('Extras: single-model-credential degeneracy and snapshot surfaces', () => {
   it('a caller that omits the prefix is byte-identical to the legacy API', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
@@ -1059,16 +1059,16 @@ describe('Extras: single-pair degeneracy and snapshot surfaces', () => {
 
     manager.recordFailureScoped('p/x', noScope, 'p');
 
-    expect(manager.getPairBreaker('p/x', 'K1')).toBeUndefined();
-    expect(manager.snapshotsWithPairs().filter((s) => s.keyHashPrefix)).toEqual([]);
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN'); // hardTrip diagnosis lands on the sentinel tuple
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')).toBeUndefined();
+    expect(manager.snapshotsWithModelCredentials().filter((s) => s.keyHashPrefix)).toEqual([]);
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN'); // hardTrip diagnosis lands on the sentinel tuple
     expect(manager.canExecuteScoped('p/x')).toEqual(manager.canExecute('p/x'));
     expect(manager.canExecuteScoped('p/x').allowed).toBe(false);
     // A success does not un-trip an OPEN breaker — same as recordSuccess(modelId).
     manager.recordSuccessScoped('p/x');
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN');
     manager.reset('p/x');
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('CLOSED');
     // Empty candidate list = no chain registered = model check alone.
     expect(manager.modelAvailability('p/x', [])).toEqual({ available: true, openPrefixes: [] });
   });
@@ -1077,32 +1077,32 @@ describe('Extras: single-pair degeneracy and snapshot surfaces', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
-    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'pair' }), 'p', 'K2');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
+    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'model_credential' }), 'p', 'K2');
 
     expect(manager.getAllSnapshots()).toHaveLength(2);
     expect(manager.getSummary().total).toBe(2);
     expect(manager.getSummary().tripped).toBe(2); // an OPEN tuple folds its model to OPEN
-    expect(manager.snapshotsWithPairs()).toHaveLength(2);
-    expect(manager.snapshotsWithPairs().filter((s) => s.keyHashPrefix).map((s) => s.keyHashPrefix).sort()).toEqual(['K1', 'K2']);
+    expect(manager.snapshotsWithModelCredentials()).toHaveLength(2);
+    expect(manager.snapshotsWithModelCredentials().filter((s) => s.keyHashPrefix).map((s) => s.keyHashPrefix).sort()).toEqual(['K1', 'K2']);
   });
 
-  it('getPairSummary reports ONLY pair breakers — the console status `pairs` block', () => {
+  it('getModelCredentialSummary reports ONLY model-credential breakers — the console status `modelCredentials` block', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
     manager.registerModel(model('p/y', 'p'));
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
-    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'pair' }), 'p', 'K2');
-    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'pair' }), 'p', 'K3');
-    manager.resetScoped('p/y', 'K2'); // one pair back to CLOSED → split the counts
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
+    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'model_credential' }), 'p', 'K2');
+    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'model_credential' }), 'p', 'K3');
+    manager.resetScoped('p/y', 'K2'); // one model-credential back to CLOSED → split the counts
 
-    const pairs = manager.getPairSummary();
-    expect(pairs.total).toBe(3);
-    expect(pairs.tripped).toBe(2);
-    expect(pairs.healthy).toBe(1);
-    expect(pairs.halfOpen).toBe(0);
+    const summary = manager.getModelCredentialSummary();
+    expect(summary.total).toBe(3);
+    expect(summary.tripped).toBe(2);
+    expect(summary.healthy).toBe(1);
+    expect(summary.halfOpen).toBe(0);
     // Every row carries the credential identity — readers never mix layers.
-    expect(pairs.breakers.every((s) => s.keyHashPrefix !== undefined)).toBe(true);
+    expect(summary.breakers.every((s) => s.keyHashPrefix !== undefined)).toBe(true);
     // The model summary is the derived fold of the same tuples.
     expect(manager.getSummary().total).toBe(2);
     expect(manager.getSummary().tripped).toBe(2);
@@ -1111,16 +1111,16 @@ describe('Extras: single-pair degeneracy and snapshot surfaces', () => {
   it('reset(modelId) clears every tuple of the model; resetScoped clears one', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K2');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K2');
 
     expect(manager.resetScoped('p/x', 'K1').resetCount).toBe(1);
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN');
-    expect(manager.resetScoped('p/x', 'K4').resetCount).toBe(0); // unknown pair: no-op
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN');
+    expect(manager.resetScoped('p/x', 'K4').resetCount).toBe(0); // unknown model-credential: no-op
 
     expect(manager.resetByScope('model', { modelId: 'p/x' }).resetCount).toBe(2); // both tuples of the model
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('CLOSED');
   });
 });
 
@@ -1134,8 +1134,8 @@ describe('Extras: prober budget is per model, not global', () => {
     const y = model('p/y', 'p');
     manager.registerModel(x);
     manager.registerModel(y);
-    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
-    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'pair' }), 'p', 'K1');
+    manager.recordFailureScoped('p/x', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
+    manager.recordFailureScoped('p/y', diagnosis({ tripScope: 'model_credential' }), 'p', 'K1');
     clock.advance(120_000);
 
     const { resolver, calls } = makeResolver({
@@ -1160,8 +1160,8 @@ describe('(c3) a manual model-scope trip takes the WHOLE chain out', () => {
     const result = manager.trip('p/x', undefined, 'p', ['K1', 'K2']);
 
     expect(result.affected).toBe(2);
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN');
     expect(manager.canExecuteScoped('p/x', 'K1').allowed).toBe(false);
     expect(manager.modelAvailability('p/x', ['K1', 'K2']).available).toBe(false);
   });
@@ -1181,15 +1181,15 @@ describe('(c3) a manual model-scope trip takes the WHOLE chain out', () => {
     expect(manager.modelAvailability('p/x', []).available).toBe(true);
   });
 
-  it('a chain-less model takedown trips the sentinel even when stray pair tuples exist', () => {
+  it('a chain-less model takedown trips the sentinel even when stray model-credential tuples exist', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
-    manager.tripByScope('pair', { modelId: 'p/x', keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
-    manager.resetByScope('pair', { modelId: 'p/x', keyHashPrefix: 'K1' });
+    manager.tripByScope('model_credential', { modelId: 'p/x', keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
+    manager.resetByScope('model_credential', { modelId: 'p/x', keyHashPrefix: 'K1' });
 
     const r = manager.trip('p/x', undefined, 'p'); // no chain known
     expect(r.affected).toBe(2); // stray K1 tuple + the sentinel
-    expect(manager.getPairBreaker('p/x', '')?.getState()).toBe('OPEN');
+    expect(manager.getModelCredentialBreaker('p/x', '')?.getState()).toBe('OPEN');
     expect(manager.modelAvailability('p/x', []).available).toBe(false);
   });
 });
@@ -1197,16 +1197,16 @@ describe('(c3) a manual model-scope trip takes the WHOLE chain out', () => {
 // ─── (c4) recovery symmetry: resetByScope restores exactly what the trip touched ──
 
 describe('(c4) recovery symmetry per scope, including the lastScope label round-trip', () => {
-  it('pair trip → resetByScope(pair) restores only that tuple', () => {
+  it('model_credential trip → resetByScope(model_credential) restores only that tuple', () => {
     const { manager } = makeManager();
     manager.registerModel(model('p/x', 'p'));
-    manager.tripByScope('pair', { modelId: 'p/x', keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
-    manager.tripByScope('pair', { modelId: 'p/x', keyHashPrefix: 'K2', providerId: 'p' }, { cooldownMs: 60_000 });
+    manager.tripByScope('model_credential', { modelId: 'p/x', keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 });
+    manager.tripByScope('model_credential', { modelId: 'p/x', keyHashPrefix: 'K2', providerId: 'p' }, { cooldownMs: 60_000 });
 
-    const r = manager.resetByScope('pair', { modelId: 'p/x', keyHashPrefix: 'K1' });
+    const r = manager.resetByScope('model_credential', { modelId: 'p/x', keyHashPrefix: 'K1' });
     expect(r.resetCount).toBe(1);
-    expect(manager.getPairBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
-    expect(manager.getPairBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // sibling untouched
+    expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED');
+    expect(manager.getModelCredentialBreaker('p/x', 'K2')?.getState()).toBe('OPEN'); // sibling untouched
   });
 
   it('credential trip → resetByScope(credential) restores every model the trip fanned out to', () => {
@@ -1233,7 +1233,7 @@ describe('(c4) recovery symmetry per scope, including the lastScope label round-
     expect(manager.modelAvailability('p/y', ['K1', 'K2']).available).toBe(true); // p/y untouched
   });
 
-  it('the lastScope label survives snapshotsWithPairs and a persisted restart', () => {
+  it('the lastScope label survives snapshotsWithModelCredentials and a persisted restart', () => {
     const paths = sandboxPaths('scope-label');
     const clock = makeClock();
     const credentialState = new CredentialStateStore({ paths, now: clock.now });
@@ -1243,9 +1243,9 @@ describe('(c4) recovery symmetry per scope, including the lastScope label round-
     first.attachStateStore(store);
 
     first.tripByScope('model', { modelId: 'p/x', providerId: 'p', chainPrefixes: ['K1', 'K2'] }, { cooldownMs: 60_000 });
-    first.tripByScope('pair', { modelId: 'p/x', keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 }); // re-trips K1 as pair
-    expect(first.snapshotsWithPairs().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('pair');
-    expect(first.snapshotsWithPairs().find((s) => s.keyHashPrefix === 'K2')?.scope).toBe('model');
+    first.tripByScope('model_credential', { modelId: 'p/x', keyHashPrefix: 'K1', providerId: 'p' }, { cooldownMs: 60_000 }); // re-trips K1 as model-credential
+    expect(first.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('model_credential');
+    expect(first.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'K2')?.scope).toBe('model');
     store.flush();
 
     // "Restart": the labels ride the persisted records back into lastScope.
@@ -1254,8 +1254,8 @@ describe('(c4) recovery symmetry per scope, including the lastScope label round-
     second.registerModel(model('p/x', 'p'));
     second.attachStateStore(store2);
     second.restoreState();
-    expect(second.snapshotsWithPairs().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('pair');
-    expect(second.snapshotsWithPairs().find((s) => s.keyHashPrefix === 'K2')?.scope).toBe('model');
+    expect(second.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('model_credential');
+    expect(second.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'K2')?.scope).toBe('model');
   });
 
   it('the provider scope label survives a persisted restart too', () => {
@@ -1268,7 +1268,7 @@ describe('(c4) recovery symmetry per scope, including the lastScope label round-
     first.attachStateStore(store);
 
     first.tripByScope('provider', { providerId: 'p', chainPrefixes: ['K1'] }, { cooldownMs: 60_000 });
-    expect(first.snapshotsWithPairs().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('provider');
+    expect(first.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('provider');
     store.flush();
 
     const store2 = new BreakerStateStore({ paths, debounceMs: 3_600_000 });
@@ -1276,7 +1276,7 @@ describe('(c4) recovery symmetry per scope, including the lastScope label round-
     second.registerModel(model('p/x', 'p'));
     second.attachStateStore(store2);
     second.restoreState();
-    expect(second.snapshotsWithPairs().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('provider');
+    expect(second.snapshotsWithModelCredentials().find((s) => s.keyHashPrefix === 'K1')?.scope).toBe('provider');
   });
 });
 

@@ -498,7 +498,7 @@ describe('selectCredential — rate-limit shaping', () => {
 
   it('forced-failover landing prefers a slack credential over the default credential', () => {
     const cb = makeManager();
-    cb.tripPair(MODEL.id, chain[0].keyHashPrefix, { cooldownMs: 600000 }, PROVIDER); // bound head is out
+    cb.tripModelCredential(MODEL.id, chain[0].keyHashPrefix, { cooldownMs: 600000 }, PROVIDER); // bound head is out
     const sel = selectCredential(session('s-move', { boundKeyHashPrefix: chain[0].keyHashPrefix }), MODEL, chain, cb, {
       sessionId: 's-move',
       spreadCapped: (p) => p === chain[1].keyHashPrefix, // next head 'two' is capped
@@ -1617,13 +1617,13 @@ describe('upstream throttle cooldown', () => {
     expect(rl.peek(untracked, t0 + 30_000).allowed).toBe(true);
   });
 
-  it('snapshot() reports a cooled credential × model pair as a cooldown-only row', () => {
+  it('snapshot() reports a cooled credential × model subject as a cooldown-only row', () => {
     const rl = limiter();
-    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
-    rl.penalize(pair, 30_000, t0);
+    const modelSubject = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
+    rl.penalize(modelSubject, 30_000, t0);
     const snap = rl.snapshot(t0 + 10_000);
-    const row = snap.find((w) => w.subject === pair)!;
-    // The pair holds no local rule, so the row carries no window math and the
+    const row = snap.find((w) => w.subject === modelSubject)!;
+    // The subject holds no local rule, so the row carries no window math and the
     // label says so — otherwise a skipped model is invisible in the console.
     expect(row.rule).toBe(COOLDOWN_ONLY_RULE);
     expect(row.limit).toBe(0);
@@ -1632,17 +1632,17 @@ describe('upstream throttle cooldown', () => {
     // the credential's own window row stays present and unaffected
     expect(snap.some((w) => w.subject === subject && w.rule === '1m/requests')).toBe(true);
     // …and an expired cooldown reports nothing at all
-    expect(rl.snapshot(t0 + 30_000).some((w) => w.subject === pair)).toBe(false);
+    expect(rl.snapshot(t0 + 30_000).some((w) => w.subject === modelSubject)).toBe(false);
   });
 
-  it('resetWindows() clears cooldown-only pair subjects and live cooldowns on tracked subjects', () => {
+  it('resetWindows() clears cooldown-only model subjects and live cooldowns on tracked subjects', () => {
     const rl = limiter();
-    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
-    rl.penalize(pair, 30_000, t0);
-    expect(rl.peek(pair, t0 + 1).allowed).toBe(false);
-    expect(rl.resetWindows(pair)).toBe(1);
-    expect(rl.peek(pair, t0 + 2).allowed).toBe(true);
-    expect(rl.snapshot(t0 + 2).some((w) => w.subject === pair)).toBe(false);
+    const modelSubject = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
+    rl.penalize(modelSubject, 30_000, t0);
+    expect(rl.peek(modelSubject, t0 + 1).allowed).toBe(false);
+    expect(rl.resetWindows(modelSubject)).toBe(1);
+    expect(rl.peek(modelSubject, t0 + 2).allowed).toBe(true);
+    expect(rl.snapshot(t0 + 2).some((w) => w.subject === modelSubject)).toBe(false);
 
     rl.penalize(subject, 30_000, t0);
     expect(rl.peek(subject, t0 + 1).allowed).toBe(false);
@@ -1652,24 +1652,24 @@ describe('upstream throttle cooldown', () => {
 
   it('tryDispatch() honors cooldown-only subjects without local rules', () => {
     const rl = new RateLimiter();
-    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-y');
-    rl.penalize(pair, 30_000, t0);
-    const denied = rl.tryDispatch(pair, t0 + 1);
+    const modelSubject = credentialModelSubject('p', 'ab12cd34ef56', 'model-y');
+    rl.penalize(modelSubject, 30_000, t0);
+    const denied = rl.tryDispatch(modelSubject, t0 + 1);
     expect(denied.allowed).toBe(false);
     if (!denied.allowed) {
       expect(denied.rule).toBe('upstream-throttle');
       expect(denied.retryAfterMs).toBe(30_000 - 1);
     }
-    expect(rl.tryDispatch(pair, t0 + 30_000).allowed).toBe(true);
+    expect(rl.tryDispatch(modelSubject, t0 + 30_000).allowed).toBe(true);
   });
 
   it('penalize() ignores NaN/Infinity durations', () => {
     const rl = new RateLimiter();
-    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-z');
-    rl.penalize(pair, Number.NaN, t0);
-    rl.penalize(pair, Number.POSITIVE_INFINITY, t0);
-    expect(rl.peek(pair, t0).allowed).toBe(true);
-    expect(rl.snapshot(t0).some((w) => w.subject === pair)).toBe(false);
+    const modelSubject = credentialModelSubject('p', 'ab12cd34ef56', 'model-z');
+    rl.penalize(modelSubject, Number.NaN, t0);
+    rl.penalize(modelSubject, Number.POSITIVE_INFINITY, t0);
+    expect(rl.peek(modelSubject, t0).allowed).toBe(true);
+    expect(rl.snapshot(t0).some((w) => w.subject === modelSubject)).toBe(false);
   });
 });
 

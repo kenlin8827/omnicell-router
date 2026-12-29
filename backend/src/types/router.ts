@@ -474,7 +474,7 @@ export interface ExecutionResult {
   /**
    * Additive — older readers never see these: the credential
    * that served the turn (display-safe keyHash prefix; undefined = the legacy
-   * no-prefix/baked-key path), that pair's breaker snapshot, and the model
+   * no-prefix/baked-key path), that credential's breaker snapshot, and the model
    * aggregate summary for the served model.
    */
   servedCredentialPrefix?: string;

@@ -493,10 +493,10 @@ export interface TranslationDict {
     footerUrlCopied: string;
     /** Quota-peek chip (sidebar footer right slot): panel title (also the
      *  chip's aria-label prefix), sync-off notice, empty-directory line, and
-     *  the chip's word for a pair whose cash balance is used up. */
+     *  the chip's word for a credential whose cash balance is used up. */
     quotaPeekTitle: string;
     quotaPeekOff: string;
-    quotaPeekNoPairs: string;
+    quotaPeekNoCredentials: string;
     quotaPeekBalanceEmpty: string;
     /** The explicit "balance left: {amount}" wording of a funded balance,
      *  carried on the chip's title/aria-label (and the hover panel's row); the
@@ -1199,7 +1199,7 @@ export interface TranslationDict {
     credentialNotRoutableTip: string;
     credentialSuspectTip: string;
     credentialSuspectBadge: string;
-    credentialOpenPairs: string;
+    credentialOpenModelBreakers: string;
     /** Per-credential quota tracking badge — display-only, never
      *  gates routing. */
     quotaLeft: string;
@@ -1256,7 +1256,7 @@ export interface TranslationDict {
     credentialLimitsCleared: string;
     credentialLimitsWindows: string;
     credentialLimitsRetryIn: string;
-    /** A credential × model pair cooled by an upstream 429, with no local rule involved. */
+    /** A credential × model subject cooled by an upstream 429, with no local rule involved. */
     credentialLimitsCooldown: string;
     credentialSuspectCleared: string;
     credentialSuspectNone: string;
@@ -1414,7 +1414,7 @@ export interface TranslationDict {
     /** Scope-aware manual trip / reset. */
     scopeModel: string;
     scopeCredential: string;
-    scopePair: string;
+    scopeModelCredential: string;
     scopeProvider: string;
     tripScopeTip: string;
     tripScopeSuccess: string;
@@ -1428,13 +1428,13 @@ export interface TranslationDict {
     /** The (model × credential) matrix grid. */
     singlePoint: string;
     singlePointTip: string;
-    resetPairSuccess: string;
-    pairSplit: string;
-    pairTrippedSub: string;
+    resetModelCredentialSuccess: string;
+    modelCredentialSplit: string;
+    modelCredentialTrippedSub: string;
     providerFilter: string;
     modelFilter: string;
     credentialFilter: string;
-    noPairRecords: string;
+    noModelCredentialRecords: string;
     unmatchedHint: string;
     configKey: string;
     keyHashBadge: string;
@@ -1492,7 +1492,7 @@ export interface TranslationDict {
     countedTip: string;
     pBlast: string;
     rScopeAuto: string;
-    rScopePair: string;
+    rScopeModelCredential: string;
     rScopeCredential: string;
     rScopeModel: string;
     rScopeProvider: string;
@@ -1589,7 +1589,7 @@ export interface TranslationDict {
     clsCredNote: string;
     clsClientNote: string;
     clsToggle: string;
-    /** Escalation: a plain 429 cools the model×credential pair; the
+    /** Escalation: a plain 429 cools the model×credential subject; the
      *  credential is only reached when one key is throttled across distinct
      *  models in the window. Renders as one sentence:
      *  "and escalate → after [3] different models throttled / within [2m]
@@ -2172,8 +2172,8 @@ export interface TranslationDict {
     upstreamThrottleCooldown: string;
     throttleBadge: string;
   };
-  /** Model-call failure observability page: per-(model × credential) pair
-   *  aggregation strip + the failure_events ledger (serving + decision emitters). */
+  /** Model-call failure observability page: per model × credential aggregation
+   *  strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
     detailBreakerVerdict: string;
     detailBreakerWhy: string;
@@ -2182,7 +2182,7 @@ export interface TranslationDict {
     tripBasisEscalation: string;
     overviewTab: string;
     eventsTitle: string;
-    byPairTitle: string;
+    byModelCredentialTitle: string;
     shownOf: string;
     autoRefresh: string;
     autoHint: string;
@@ -2254,14 +2254,14 @@ export interface TranslationDict {
     refreshNow: string;
     autoRefresh: string;
     autoRefreshHint: string;
-    /** Tooltip/aria of the per-card refresh: sync THIS pair only.
+    /** Tooltip/aria of the per-card refresh: sync THIS credential only.
      *
      *  WORDING: user-facing text says SYNC (never "probe"). "Probe" is this
      *  console's health-check vocabulary (breaker half-open probes, model test,
      *  node latency), and the backend mechanism name `QuotaProber` stays
      *  internal — the UI must not spend the same word on two different things. */
-    refreshPair: string;
-    /** Toast after a manual refresh finished: `{n}` pairs synced inside the
+    refreshCredential: string;
+    /** Toast after a manual refresh finished: `{n}` credentials synced inside the
      *  request, the re-read snapshot already carries their fresh numbers. */
     refreshDone: string;
     /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
@@ -2279,30 +2279,30 @@ export interface TranslationDict {
     /** Toast when the refresh call itself failed (sync disabled, network). */
     refreshUnavailable: string;
     searchPlaceholder: string;
-    pairsEmpty: string;
-    /** Pair identity for a provider that logs in through the machine CLI, not an OCR key. */
+    credentialsEmpty: string;
+    /** Credential identity for a provider that logs in through the machine CLI, not an OCR key. */
     cliLogin: string;
     /** Status segmented control next to the search: healthy (default —
-     *  hides sync-failed pairs), failed only, or everything. */
+     *  hides sync-failed credentials), failed only, or everything. */
     filterOk: string;
     filterFailed: string;
     filterAll: string;
-    /** Summary strip chips: covered-pair count, nearly-drained window count,
-     *  and the earliest upcoming window reset. (Failed-sync pairs are counted
+    /** Summary strip chips: covered-credential count, nearly-drained window
+     *  count, and the earliest upcoming window reset. (Failed-sync credentials are counted
      *  on the status segment's filterFailed, not repeated here.) */
-    sumPairs: string;
+    sumCredentials: string;
     sumLow: string;
     sumNextReset: string;
     /** Badge words. `probed` is the backend badge STATE name; the wording is
-     *  "synced" (see `refreshPair`). */
+     *  "synced" (see `refreshCredential`). */
     stateProbed: string;
     stateDeclared: string;
     stateUnverified: string;
     stateStale: string;
-    /** State word for a covered pair whose last attempt has a recorded
+    /** State word for a covered credential whose last attempt has a recorded
      *  verdict (never "unverified" — that word means "not tried yet"). */
     stateFailed: string;
-    /** A covered pair with no numbers and no failure record. */
+    /** A covered credential with no numbers and no failure record. */
     neverProbed: string;
     /** Sync-failure reason words (closed backend vocabulary). */
     failAuth: string;

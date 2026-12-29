@@ -43,7 +43,7 @@ auth.json 依旧永不是管理写入的汇（控制台凭证写永不触碰它�
 
 ### 6. 凭证身份（不变）
 
-sha256(rawKey) 是持久身份；界面只见 12 字符前缀。熔断对、SUSPECT/DISABLED 标记、会话亲和与额度快照都锚定 `(provider × keyHashPrefix)`。每个写同步收敛对（推送或已有）都是一次重连手势，解除该凭证 SUSPECT；DISABLED 刻意存续。
+sha256(rawKey) 是持久身份；界面只见 12 字符前缀。模型×凭据熔断器、SUSPECT/DISABLED 标记、会话亲和与额度快照都锚定 `(provider × keyHashPrefix)`。每个写同步收敛凭据（推送或已有）都是一次重连手势，解除该凭证 SUSPECT；DISABLED 刻意存续。
 
 ### 7. OAuth 边界（不变）
 
@@ -107,7 +107,7 @@ v1 适配器是**fixture 级验证，不是二进制级验证**：参考机上�
 - 控制台 **disconnect**（被移除的 key 立即离开运行时链），
 - **凭证同步运行**（一次拉取可能在多个 provider 上落 key；刷新所有已连接 provider 的链）。
 
-操作员 disable/enable 刻意**不是**重建触发器：被禁用的行保留在链里，由选择期的 `isPairOut` 过滤（下架优先于一切运行时信号；链成员资格与此正交）。空链会删除条目——provider 退化到默认凭证的烘焙路径（`config.apiKey`），保持默认凭证 === 烘焙 key 的不变式。
+操作员 disable/enable 刻意**不是**重建触发器：被禁用的行保留在链里，由选择期的 `isModelCredentialOut` 过滤（下架优先于一切运行时信号；链成员资格与此正交）。空链会删除条目——provider 退化到默认凭证的烘焙路径（`config.apiKey`），保持默认凭证 === 烘焙 key 的不变式。
 
 RAW key 仍然只在注册表内存中（永不序列化）。重建时的 store 读取失败被吞掉——旧链继续服务（fail-open）。`console.ts` 里「重复 connect 会增长链」的陈旧描述对应一个已不存在的机制；那里的 dedup 保护的是 store 的 keyHash 身份，不是链长。
 
@@ -141,7 +141,7 @@ RAW key 仍然只在注册表内存中（永不序列化）。重建时的 store
 
 ## 修订——插件可以无凭证运行，同时接受存放的凭证（2026-11-30）
 
-`pluginDeclinesCredentials`（`backend/src/plugins/host.ts`）问的是一个全有全无的问题——「`none` 是不是唯一声明的认证方式？」——而每个调用方都把答案读成「这个 provider 没有凭证」。这让插件自己的登录与 OCR 存放的凭证互斥：一旦插件往 `authTypes` 里加了 `'key'`，boot 就会抹掉已存放的行（`boot-direct.ts` 把 `apiKey = ''`、链也丢掉），控制台卡片只有在插件自己的门应答时才报 `connected: true`，额度也只保留一条 `cli-login` 配对，不管运营者加了多少凭证。
+`pluginDeclinesCredentials`（`backend/src/plugins/host.ts`）问的是一个全有全无的问题——「`none` 是不是唯一声明的认证方式？」——而每个调用方都把答案读成「这个 provider 没有凭证」。这让插件自己的登录与 OCR 存放的凭证互斥：一旦插件往 `authTypes` 里加了 `'key'`，boot 就会抹掉已存放的行（`boot-direct.ts` 把 `apiKey = ''`、链也丢掉），控制台卡片只有在插件自己的门应答时才报 `connected: true`，额度也只保留一条 `cli-login` 凭据，不管运营者加了多少凭证。
 
 现在两个谓词各答各的问题：
 
@@ -152,7 +152,7 @@ RAW key 仍然只在注册表内存中（永不序列化）。重建时的 store
 
 - **boot**（`boot-direct.ts`）：双门 provider 和其它 provider 一样烘焙链里 ACTIVE 的那一行（`storeCreds[0]?.key`），什么都没存放时退回空 `apiKey`——不再 `no_credential` 排除，也不再抹掉链。空字符串是插件的信号：用它自己那扇门；这个空串意味着什么由插件决定，不由 core 决定。
 - **控制台**（`host.ts` provider 视图）：`connected` 问的是「能否无凭证运行」，所以拥有登录的插件在运营者同时存放 key 时仍然显示已连接。
-- **额度配对**（`quota/prober.ts#pairsOf`）：`credentiallessOnly` 仍把 provider 收敛成一条 `cli-login` 配对；双门 provider 则把机器登录那条配对放在每条存放凭证配对**旁边**，因为两边确实是两个账号、两份预算。接线时这个宽问题按 **wire 优先**解析（`quota/cli-login.ts#providerMayUseLocalLogin`，预设查找只作兜底），所以手写 def 直接指名某插件的 wire（而非它的预设）时，也照样得到那条机器登录行。
+- **额度凭据**（`quota/prober.ts#credentialsOf`）：`credentiallessOnly` 仍把 provider 收敛成一条 `cli-login` 凭据；双门 provider 则把机器登录那条凭据放在每条存放凭据**旁边**，因为两边确实是两个账号、两份预算。接线时这个宽问题按 **wire 优先**解析（`quota/cli-login.ts#providerMayUseLocalLogin`，预设查找只作兜底），所以手写 def 直接指名某插件的 wire（而非它的预设）时，也照样得到那条机器登录行。
 - **拉取**（`plugins/types.ts` `pullModels?(id, opts)`）：`opts.apiKey` 现在带上解析出的生效 key。插件拉取本身就是带凭证的调用——只在控制台里授权、本机没有登录的 provider，没有这个 key 就永远填不上自己的清单。
 
 `PluginProbeOptions.apiKey` 与 `QuotaAdapterContext.key` 两条通道本来就在；本次修订只是让 boot 不再销毁双门插件已经能用的凭证。
@@ -169,7 +169,7 @@ core 只有在 provider 的凭证链**多于一条**时才会把 `credential` �
 
 规则：接受存放凭证的插件必须按 `credential?.key ?? config.apiKey` 解析 key，其中 `config.apiKey` 是 boot 烘焙的链头（head === 烘焙 key 这条不变量让它就是同一个 key）。**空**的烘焙 key 是有意义的——它是插件「用自己那扇门」的信号——所以兜底必须把 `''` 当作「没有 OCR 凭证」而不是凭证。`qoder-models` 与 `workbuddy-models` 本来就是这样读的（`credential?.key ?? this.config.apiKey`）；`qoder-cli-models` 现在也一样，并钉在 `plugins/qoder-cli-models/tests/credential-fallback.test.ts`。
 
-为什么不在 core 侧改：让 core 对单成员链也传凭证，会为 pre-P3 退化规则从未设想的情形创建配对熔断器（`credential-selection.ts` 明确写着无前缀路径与旧行为逐字节一致）。插件侧兜底让单凭证 provider 继续走那条路径，同时仍然尊重它存放的 key。
+为什么不在 core 侧改：让 core 对单成员链也传凭证，会为 pre-P3 退化规则从未设想的情形创建模型×凭据熔断器（`credential-selection.ts` 明确写着无前缀路径与旧行为逐字节一致）。插件侧兜底让单凭证 provider 继续走那条路径，同时仍然尊重它存放的 key。
 
 ## 修订——本机登录是一条值为「无授权负载」的凭证行（2026-11-30）
 
@@ -182,7 +182,7 @@ core 只有在 provider 的凭证链**多于一条**时才会把 `credential` �
 三处会把该标记误当密钥，漏掉任何一处都是**静默** bug：
 
 - **同步**（`credentials/sync.ts`）取链头推进客户端 `auth.json`；把 `ocr:machine` 当 API key 交出去，客户端每个请求都会失败且毫无提示。链头选择跳过标记，这类 provider 就是没有可分享的凭证。
-- **额度**（`quota/prober.ts#pairsOf` 与 `routes/console.ts#buildQuotaPairRows`——两条独立路径）早已把该账号建模为 `cli-login` 配对（ADR-0009）。标记是**同一个账号**，所以两处都跳过它：否则一份预算画出两行，探活还会把标记当 token 发出去。
+- **额度**（`quota/prober.ts#credentialsOf` 与 `routes/console.ts#buildProviderCredentialQuotaRows`——两条独立路径）早已把该账号建模为 `cli-login` 凭据（ADR-0009）。标记是**同一个账号**，所以两处都跳过它：否则一份预算画出两行，探活还会把标记当 token 发出去。
 - **展示**（`toMeta`）：该行置 `machineLogin: true` 并省略 `maskedKey`，控制台因此显示「本机登录」，而不是渲染 `ocr:••••hine` 并在一个非密钥上提供「复制密钥」。
 
 探活路径同样跳过标记（那是一次注定 401 的尝试），除非运营者**指名**该行——那时按空 key 探活，也就是本机门。
