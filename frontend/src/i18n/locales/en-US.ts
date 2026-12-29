@@ -1323,6 +1323,8 @@ export const enUS: TranslationDict = {
     credentialLimitsCleared: 'Rate limits removed.',
     credentialLimitsWindows: 'Live windows',
     credentialLimitsRetryIn: 'opens in {s}s',
+    /** A credential × model pair cooled by an upstream 429, with no local rule involved. */
+    credentialLimitsCooldown: 'cooling down {s}s',
     credentialSuspectCleared: 'Suspect flag cleared for {label} — it can route again once its pair breakers recover',
     credentialSuspectNone: '{label} was not flagged suspect',
     reasonGeneric: 'Failed: {message}',
@@ -1521,7 +1523,7 @@ export const enUS: TranslationDict = {
     reasonManual: 'Manual trip: {detail}',
     reasonQuota: "Quota or balance exhausted for model '{model}' (Provider: {provider})",
     reasonAuth: "Invalid API key or unauthorized for model '{model}' (Provider: {provider})",
-    reasonRateLimit: "Rate limit (429) on model '{model}' (Retry-After: {retry_after}s)",
+    reasonRateLimit: "Rate limit ({status}) on model '{model}' (Retry-After: {retry_after}s)",
     reasonNetwork: 'Upstream network jitter [{cause}, status {status}]: {message}',
     reasonUnknown: 'Unknown upstream error: {message}',
     reasonCanary: 'Canary probe failed: {detail}',
@@ -1545,7 +1547,7 @@ export const enUS: TranslationDict = {
     thParams: "That disposition's params",
     rowQuota: '402 quota exhausted',
     rowAuth: '401 auth failed',
-    rowRate: '429 rate limited',
+    rowRate: 'Rate limited',
     rowServer: '5xx / network jitter',
     rowUnknown: 'Unclassified errors',
     rowClient: '4xx request faults',
@@ -1638,7 +1640,7 @@ export const enUS: TranslationDict = {
     kInterval: 'probe interval',
     kAffinity: 'session affinity window',
     kDebounce: 'state flush debounce',
-    kHardBoundary: '429 hard/counted boundary',
+    kHardBoundary: 'Rate-limit hard/counted boundary',
     kHardBoundaryNote: 'Owned by the retry family (retry.inplace.maxRateLimitWaitMs) — read-only here.',
     /** Read-only classifier reference dialog (ADR-0004 §1) — class → trigger →
      *  default blast radius. Deliberately no disposition copy: block A owns it. */
@@ -1652,7 +1654,7 @@ export const enUS: TranslationDict = {
      *  locale — config says `auto` (like kindAuto / modelAuto), so it is a key
      *  rather than a literal baked into the sentence above. */
     clsAutoScope: 'Automatic',
-    clsTriggerQuota: '402 · insufficient_quota / balance / credit wording',
+    clsTriggerQuota: '402 · insufficient_quota / balance / credit wording — also money ceilings on 429 (billing hard limit) or 400 (credit balance too low)',
     clsTriggerAuth: '401 · invalid_api_key / unauthorized wording',
     clsTriggerRate: '429 · rate_limit / TPM / RPM wording; Retry-After honored',
     clsTriggerClient:
@@ -1661,9 +1663,20 @@ export const enUS: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · anything unclassified',
     /** Variant notes; clsHostNote/clsCredNote interpolate a {scope} label. */
     clsHostNote: 'host-level connection failure → {scope}',
-    clsCredNote: 'credential-budget wording → {scope}',
+    clsCredNote: 'several distinct models of one credential throttled in the window → {scope}',
     clsClientNote: 'counted only when client-error counting is ON',
     clsToggle: 'counting toggle',
+    /** Escalation: a plain 429 cools the model×credential pair; the
+     *  credential is only reached when one key is throttled across distinct
+     *  models in the window. Renders as one sentence:
+     *  "and escalate → after [3] different models throttled / within [2m]
+     *  / cool the credential for [1m]". */
+    escalateToggle: 'and escalate to the whole credential',
+    escalateAfter: 'after',
+    escalateModels: 'different models throttled',
+    escalateWithin: 'within',
+    escalateCooldown: 'cool the credential for',
+    escalateTip: 'A plain 429 cools only this model×key pair. Escalation watches the same key being throttled across several different models — that is the evidence the key\'s own ceiling is account-wide, and the whole credential then cools.',
   },
   usage: {
     sessionTitle: 'Session usage',
@@ -2238,11 +2251,17 @@ export const enUS: TranslationDict = {
     resetConfirmDesc: 'Clears the sliding-window history of \'{subject}\' for rule \'{rule}\' so the budget reopens. Other subjects are untouched.',
     resetDone: 'Window reset.',
     resetFailed: 'Failed to reset window:',
-    upstream429Cooldown: 'Upstream 429 — shaping cooldown active, {time} remaining',
+    upstreamThrottleCooldown: 'Upstream throttle — shaping cooldown active, {time} remaining',
+    throttleBadge: 'throttled',
   },
   /** Model-call failure observability page: per-(model × credential) pair
    *  aggregation strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
+    detailBreakerVerdict: 'Breaker verdict',
+    detailBreakerWhy: 'Why this radius',
+    tripBasisClassifier: 'classifier diagnosis',
+    tripBasisRule: 'breaker rule override',
+    tripBasisEscalation: 'multi-model 429 escalation',
     overviewTab: 'Failure Overview',
     eventsTitle: 'Failure Events',
     byPairTitle: 'Failures by Model × Credential',
@@ -2330,8 +2349,8 @@ export const enUS: TranslationDict = {
     /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
     refreshPartial: 'Synced {n} pair(s); {pending} exceeded this budget and will land on the next sync tick',
-    /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
-    refreshRateLimited: 'Upstream answered 429 — syncing paused by the engine-level backoff, retrying automatically',
+    /** Toast when a provider's 429 gate stopped the cycle (never hammer). */
+    refreshRateLimited: 'Upstream answered 429 — syncing for that provider is paused by its backoff, retrying automatically',
     /** Toast when another cycle (tick or a second refresh) held the slot past
      *  the request budget — nothing was synced this time. */
     refreshBusy: 'A quota sync is already running (or another refresh is in flight) — try again in a moment',

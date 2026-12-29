@@ -120,6 +120,89 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     assert.equal(diagBlind.hardTrip, false);
   });
 
+  // A 5xx that names a retry is STILL an outage: 503 means the endpoint is
+  // unavailable, not "you burned your quota" (RFC 9110 §15.6.4). The throttle
+  // class is pair/credential-scoped and can hard-trip a key, so an outage that
+  // cooled one credential would leave every other route to a dead endpoint warm.
+  it('routes a 503 carrying a RetryLater code to the OUTAGE class, not the quota class', () => {
+    const err503code = new UpstreamError({
+      message: 'Upstream azure-openai returned status 503',
+      status: 503,
+      provider: 'azure-openai',
+      modelId: 'gpt-4o',
+      errorBody: '{"error":{"code":"RetryLater","message":"The service is currently unavailable. Please retry."}}',
+    });
+    const d = ErrorClassifier.classify(err503code, 'gpt-4o', 'azure-openai');
+    assert.equal(d.category, 'SERVICE_UNAVAILABLE');
+    // The ledger reports the status the upstream ACTUALLY returned, not 429.
+    assert.equal(d.statusCode, 503);
+    assert.match(d.reason, /503/);
+    assert.equal(d.hardTrip, false); // counted evidence on the model ladder
+    assert.equal(d.isRetriable, true);
+  });
+
+  it('keeps a stated Retry-After on a 5xx as a number, without changing its class', () => {
+    // What the endpoint asked for is not thrown away — the manager turns it into a
+    // cooldown FLOOR and the orchestrator refuses to sleep past the in-place
+    // budget — but the wait does not promote an outage into a quota verdict.
+    const long = new UpstreamError({
+      message: 'Upstream anthropic returned status 503',
+      status: 503,
+      provider: 'anthropic',
+      modelId: 'claude-3-5-sonnet',
+      retryAfterSeconds: 45,
+    });
+    const dl = ErrorClassifier.classify(long, 'claude-3-5-sonnet', 'anthropic');
+    assert.equal(dl.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(dl.retryAfterSeconds, 45);
+    assert.equal(dl.hardTrip, false);
+    assert.equal(dl.isInPlaceRetriable, true, 'the wait, not the class, decides whether the sleep fits');
+
+    const short = new UpstreamError({
+      message: 'Upstream anthropic returned status 503',
+      status: 503,
+      provider: 'anthropic',
+      modelId: 'claude-3-5-sonnet',
+      retryAfterSeconds: 1,
+    });
+    const ds = ErrorClassifier.classify(short, 'claude-3-5-sonnet', 'anthropic');
+    assert.equal(ds.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(ds.retryAfterSeconds, 1);
+    assert.equal(ds.hardTrip, false);
+    assert.equal(ds.isInPlaceRetriable, true);
+  });
+
+  it('classifies a 5xx overload message as an OUTAGE, exactly like a bare one', () => {
+    const overloaded = new UpstreamError({
+      message: 'The model is overloaded, please retry later',
+      status: 503,
+      provider: 'anthropic',
+      modelId: 'claude-3-5-sonnet',
+    });
+    assert.equal(ErrorClassifier.classify(overloaded, 'claude-3-5-sonnet', 'anthropic').category, 'SERVICE_UNAVAILABLE');
+
+    // Both readings agree: an outage cools the MODEL. Narrowing it to the pair on
+    // the strength of prose would let one dead endpoint leave every other
+    // credential warm and dialing into it.
+    const plain = new UpstreamError({
+      message: 'Upstream cloudflare returned status 503: Service Unavailable',
+      status: 503,
+      provider: 'cloudflare',
+      modelId: 'llama-3.3-70b',
+    });
+    assert.equal(ErrorClassifier.classify(plain, 'llama-3.3-70b', 'cloudflare').category, 'SERVICE_UNAVAILABLE');
+
+    // Wording never overrides a request fault: the same phrase in a 400 is a bad
+    // request, not a throttle.
+    const badRequest = new UpstreamError({
+      message: 'Invalid schema: please retry with a valid tool definition',
+      status: 400,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+    });
+    assert.equal(ErrorClassifier.classify(badRequest, 'gpt-4o', 'openai').category, 'CLIENT_ERROR');
+  });
+
   it('should classify 5xx, network timeouts and connection drops as SERVICE_UNAVAILABLE', () => {
     const err503 = new Error('Upstream openrouter returned status 503: Service Unavailable / Cloudflare Bad Gateway');
     const diag503 = ErrorClassifier.classify(err503, 'meta-llama/llama-3.3-70b', 'openrouter');
@@ -258,6 +341,125 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       'openai'
     );
     assert.equal(chainless.tripScope, undefined);
+  });
+
+  it('HTTP 400 carrying HTTPMethod or rate_limit_tier stays CLIENT_ERROR', () => {
+    for (const body of ['invalid field HTTPMethod', 'unknown parameter rate_limit_tier']) {
+      const err = new UpstreamError({
+        message: `Upstream openai returned status 400: ${body}`,
+        status: 400,
+        errorBody: body,
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      });
+      const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+      assert.equal(diagnosis.category, 'CLIENT_ERROR', body);
+      assert.equal(diagnosis.shouldTripBreaker, false, body);
+    }
+  });
+
+  it('reads Retry-After from plain-object headers case-insensitively', () => {
+    const err = Object.assign(
+      new UpstreamError({
+        message: 'Too many requests',
+        status: 429,
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      }),
+      { headers: { 'Retry-After': '30' } }
+    );
+    const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+    assert.equal(diagnosis.category, 'RATE_LIMITED');
+    assert.equal(diagnosis.retryAfterSeconds, 30);
+  });
+
+  it('403 carrying authentication wording stays AUTHENTICATION_ERROR with statusCode 403', () => {
+    const err = new UpstreamError({
+      message: 'Forbidden: invalid_api_key',
+      status: 403,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+    });
+    const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+    assert.equal(diagnosis.category, 'AUTHENTICATION_ERROR');
+    assert.equal(diagnosis.statusCode, 403);
+  });
+
+  it('sanitizes NaN/Infinity retryAfterSeconds, maxCooldownMs and manualCooldownMs so cooldownUntil never wedges', () => {
+    const errNaN = new UpstreamError({
+      message: 'Too many requests',
+      status: 429,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+      retryAfterSeconds: Number.NaN,
+    });
+    assert.equal(ErrorClassifier.classify(errNaN, 'gpt-4o', 'openai').retryAfterSeconds, undefined);
+
+    const errInf = new UpstreamError({
+      message: 'Too many requests',
+      status: 429,
+      provider: 'openai',
+      modelId: 'gpt-4o',
+      retryAfterSeconds: Number.POSITIVE_INFINITY,
+    });
+    assert.equal(ErrorClassifier.classify(errInf, 'gpt-4o', 'openai').retryAfterSeconds, undefined);
+
+    const now = 1_000_000;
+    const breaker = new CircuitBreaker('m1', 'p1', 'plus', { initialCooldownMs: 30_000, maxCooldownMs: 60_000 }, () => now);
+    breaker.trip('bad cooldown', 'UNKNOWN', Number.NaN);
+    const snapNaN = breaker.getSnapshot();
+    assert.equal(Number.isFinite(snapNaN.cooldownUntil), true);
+    assert.equal(snapNaN.cooldownUntil, now + 30_000);
+
+    breaker.trip('inf cooldown', 'UNKNOWN', Number.POSITIVE_INFINITY);
+    const snapInf = breaker.getSnapshot();
+    assert.equal(Number.isFinite(snapInf.cooldownUntil), true);
+    assert.equal(snapInf.cooldownUntil, now + 30_000);
+
+    const mgr = new CircuitBreakerManager(
+      { enabled: true, maxCooldownMs: Number.POSITIVE_INFINITY, manualCooldownMs: Number.NaN, initialCooldownMs: 10_000 },
+      () => now
+    );
+    mgr.trip('p/m1', { reason: 'manual', cooldownMs: Number.NaN }, 'p');
+    const mgrSnap = mgr.getPairBreaker('p/m1', '')?.getSnapshot();
+    assert.equal(Number.isFinite(mgrSnap?.cooldownUntil), true);
+    assert.equal(mgrSnap?.state, 'OPEN');
+
+    mgr.recordFailureScoped(
+      'p/m2',
+      {
+        category: 'RATE_LIMITED',
+        statusCode: 429,
+        hardTrip: true,
+        shouldTripBreaker: true,
+        isRetriable: true,
+        isInPlaceRetriable: false,
+        retryAfterSeconds: Number.POSITIVE_INFINITY,
+        reason: '429 inf',
+      },
+      'p'
+    );
+    const mgrSnap2 = mgr.getPairBreaker('p/m2', '')?.getSnapshot();
+    assert.equal(mgrSnap2?.state, 'CLOSED');
+    assert.equal(mgrSnap2?.cooldownUntil, undefined);
+
+    mgr.recordFailureScoped(
+      'p/m3',
+      {
+        category: 'RATE_LIMITED',
+        statusCode: 429,
+        hardTrip: true,
+        shouldTripBreaker: true,
+        isRetriable: true,
+        isInPlaceRetriable: false,
+        retryAfterSeconds: 60,
+        reason: '429 valid under inf max',
+      },
+      'p'
+    );
+    const mgrSnap3 = mgr.getPairBreaker('p/m3', '')?.getSnapshot();
+    assert.equal(mgrSnap3?.state, 'OPEN');
+    assert.equal(Number.isFinite(mgrSnap3?.cooldownUntil), true);
   });
 });
 

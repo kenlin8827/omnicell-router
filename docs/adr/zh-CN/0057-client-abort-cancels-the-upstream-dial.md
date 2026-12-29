@@ -27,7 +27,7 @@
 
 一处拼写走天下——尾参 `signal?: AbortSignal`:
 
-- `ProcessContext.signal` → `executeCandidatePool(opts.signal)` → `registry.execute(req, model, ctx, ?, ?, ?, source, signal)`(第 8 参);
+- `ProcessContext.signal` → `executeCandidatePool(opts.signal)` → `registry.execute(req, model, ctx, ?, ?, ?, source, signal)`(第 8 参);`executeCandidatePool` 内的原地重试退避睡眠同样监听 `opts.signal`,客户端断开时立即唤醒(2026-12-29);
 - 每个核心执行器(anthropic-messages、openai-chat、openai-responses、google-gemini、http-json、http-stream)通过一次性的 `abort` 监听把它并入自己内部的超时 controller——每次拨号一个 controller,客户端中断与 provider 超时**组合**而非竞争;
 - 插件契约(`providers/base.ts` 的 `SignalParam`)在 `createStream` 与 `createCompletion` **两个**方法上都加同样的可选尾参——"双向可选":没有信号的宿主传 `undefined`,无法遵守的 provider 忽略它;
 - `plugin-adapter.ts` 在两个方法上都转发(含缓冲路径——被取消的轮次必须停止生成,而不是为没人读的输出买单);

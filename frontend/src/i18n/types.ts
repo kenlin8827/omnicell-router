@@ -1256,6 +1256,8 @@ export interface TranslationDict {
     credentialLimitsCleared: string;
     credentialLimitsWindows: string;
     credentialLimitsRetryIn: string;
+    /** A credential × model pair cooled by an upstream 429, with no local rule involved. */
+    credentialLimitsCooldown: string;
     credentialSuspectCleared: string;
     credentialSuspectNone: string;
     reasonGeneric: string;
@@ -1587,6 +1589,17 @@ export interface TranslationDict {
     clsCredNote: string;
     clsClientNote: string;
     clsToggle: string;
+    /** Escalation: a plain 429 cools the model×credential pair; the
+     *  credential is only reached when one key is throttled across distinct
+     *  models in the window. Renders as one sentence:
+     *  "and escalate → after [3] different models throttled / within [2m]
+     *  / cool the credential for [1m]". */
+    escalateToggle: string;
+    escalateAfter: string;
+    escalateModels: string;
+    escalateWithin: string;
+    escalateCooldown: string;
+    escalateTip: string;
   };
   usage: {
     sessionTitle: string;
@@ -2156,11 +2169,17 @@ export interface TranslationDict {
     resetConfirmDesc: string;
     resetDone: string;
     resetFailed: string;
-    upstream429Cooldown: string;
+    upstreamThrottleCooldown: string;
+    throttleBadge: string;
   };
   /** Model-call failure observability page: per-(model × credential) pair
    *  aggregation strip + the failure_events ledger (serving + decision emitters). */
   failuresPage: {
+    detailBreakerVerdict: string;
+    detailBreakerWhy: string;
+    tripBasisClassifier: string;
+    tripBasisRule: string;
+    tripBasisEscalation: string;
     overviewTab: string;
     eventsTitle: string;
     byPairTitle: string;
@@ -2248,7 +2267,7 @@ export interface TranslationDict {
     /** Toast when the request budget ran out: `{n}` synced now, `{pending}`
      *  left due for the regular scheduler tick. */
     refreshPartial: string;
-    /** Toast when an engine-level 429 gate stopped the cycle (never hammer). */
+    /** Toast when a provider's 429 gate stopped the cycle (never hammer). */
     refreshRateLimited: string;
     /** Toast when another cycle (tick or a second refresh) held the slot past
      *  the request budget — nothing was synced this time. */

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
-import { loadConfig, defaultConfigYaml } from '../../src/config/index.js';
+import { loadConfig, saveConfig, defaultConfigYaml } from '../../src/config/index.js';
 import { resolveBreakerRules } from '../../src/resilience/index.js';
 import {
   BreakerStateStore,
@@ -232,7 +232,7 @@ describe('minimal-shape equivalence (byte-for-byte promise)', () => {
     expect(lr.counting.clientErrors.enabled).toBe(false);
     expect(lr.counting.rateLimitErrors.minCooldownMs).toBe(30_000); // min(60s, initial 30s)
     expect(lr.trip.rateLimit.minCooldownMs).toBe(1000); // today's hardcoded floor
-    expect(lr.trip.rateLimit.hardTripAboveMs).toBe(2000); // retry default
+    expect(lr.trip.rateLimit.hardTripAboveMs).toBe(30_000); // retry.inplace.maxRateLimitWaitMs default
     expect(lr.trip.failureRate.failureRate).toBe(0.5); // global default pinned by value
     expect(lr.trip.failureRate.windowSize).toBe(20);
     expect(lr.trip.consecutiveFailures.maxCooldownMs).toBe(5 * 3600 * 1000);
@@ -253,7 +253,53 @@ describe('minimal-shape equivalence (byte-for-byte promise)', () => {
     const doc = parse(defaultConfigYaml()) as any;
     expect(Object.keys(doc.resilience.circuitBreaker.rules)).toEqual(['counting', 'trip', 'recovery']);
     expect(doc.resilience.circuitBreaker.rules.trip.failureRate.enabled).toBe(true);
+    expect(doc.resilience.circuitBreaker.rules.trip.rateLimit.escalate.enabled).toBe(true);
     expect(doc.resilience.circuitBreaker.shadow).toBe(false);
     expect(doc.resilience.circuitBreaker.persistence.debounceMs).toBe(1000);
+  });
+
+  it('trip.rateLimit.escalate sanitizer merges partially and rejects junk distinctModels to default', () => {
+    const c = cfgFrom(
+      'schemaVersion: 3\nresilience:\n  circuitBreaker:\n    rules:\n      trip:\n        rateLimit:\n          escalate:\n            distinctModels: "three"\n            windowMs: 0\n            cooldownMs: 45000\n',
+    );
+    expect(c.rules?.trip?.rateLimit?.escalate?.enabled).toBe(true);
+    expect(c.rules?.trip?.rateLimit?.escalate?.distinctModels).toBeUndefined();
+    expect(c.rules?.trip?.rateLimit?.escalate?.windowMs).toBe(1);
+    expect(c.rules?.trip?.rateLimit?.escalate?.cooldownMs).toBe(45000);
+    const r = resolveBreakerRules(c);
+    expect(r.trip.rateLimit.escalate.distinctModels).toBe(3);
+    expect(r.trip.rateLimit.escalate.windowMs).toBe(1);
+  });
+
+  it('loadConfig and saveConfig preserve retry.totalBudgetMs and retry.inplace.budgetMs', () => {
+    const prevHome = process.env.OCR_HOME;
+    const prevEnv = process.env.OCR_ENV;
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-retry-roundtrip-'));
+    const envDir = path.join(tmpHome, 'envs', 'default');
+    fs.mkdirSync(envDir, { recursive: true });
+    fs.writeFileSync(path.join(envDir, 'env.json'), JSON.stringify({ name: 'default', type: 'regular', schemaVersion: 1 }), 'utf8');
+    fs.writeFileSync(
+      path.join(envDir, 'config.yaml'),
+      currentYaml('schemaVersion: 3\nresilience:\n  retry:\n    totalBudgetMs: 60000\n    inplace:\n      budgetMs: 5000\n'),
+      'utf8',
+    );
+    process.env.OCR_HOME = tmpHome;
+    process.env.OCR_ENV = 'default';
+    try {
+      const loaded = loadConfig();
+      expect(loaded.retry?.totalBudgetMs).toBe(60000);
+      expect(loaded.retry?.inplace?.budgetMs).toBe(5000);
+      const saved = saveConfig({ port: 3001 });
+      expect(saved.success).toBe(true);
+      const reloaded = loadConfig();
+      expect(reloaded.retry?.totalBudgetMs).toBe(60000);
+      expect(reloaded.retry?.inplace?.budgetMs).toBe(5000);
+    } finally {
+      if (prevHome === undefined) delete process.env.OCR_HOME;
+      else process.env.OCR_HOME = prevHome;
+      if (prevEnv === undefined) delete process.env.OCR_ENV;
+      else process.env.OCR_ENV = prevEnv;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   });
 });

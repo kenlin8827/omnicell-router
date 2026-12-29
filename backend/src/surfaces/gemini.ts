@@ -180,12 +180,7 @@ export const geminiSurface: ChatSurface = {
   },
 
   streamError(err: unknown): string | null {
-    const e = err as { statusCode?: unknown; message?: string } | null | undefined;
-    const statusCode = e?.statusCode;
-    const status = typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600
-      ? statusCode
-      : 500;
-    return sse(geminiErrorBody(status, e?.message || 'Internal Router Error'));
+    return sse(geminiSurface.executionError(err).body);
   },
 
   errorBody(status: number, message: string, code?: string): unknown {

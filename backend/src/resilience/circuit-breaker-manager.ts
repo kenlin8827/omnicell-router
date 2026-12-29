@@ -16,6 +16,7 @@ import {
   CircuitBreakerSnapshot,
   CircuitBreakerState,
   ErrorDiagnosis,
+  FailureAttribution,
   ResolvedBreakerRules,
   RetryConfig,
   TripScope,
@@ -159,6 +160,14 @@ export class CircuitBreakerManager {
   // credential owner even for tuples created lazily on a failure path.
   private modelProviders = new Map<string, string>();
   private modelTiers = new Map<string, TierLevel | undefined>();
+  /**
+   * Recent plain (pair-scoped) 429s per credential: `provider\u0000prefix` → at
+   * most one entry per model that throttled inside the escalation window.
+   * Consumed by the escalation trip itself (one burst buys exactly one
+   * credential-wide trip) and cleared by a reset — never persisted: it is a
+   * short observation window, not breaker state.
+   */
+  private throttleObservations = new Map<string, { modelId: string; atMs: number }[]>();
   private config: CircuitBreakerConfig;
   /**
    * The effective ruleset, resolved at construction and re-resolved on every
@@ -740,7 +749,7 @@ export class CircuitBreakerManager {
     provider?: string,
     keyHashPrefix?: string,
     chainPrefixes?: readonly string[]
-  ): void {
+  ): FailureAttribution | undefined {
     // Quota linkage: every QUOTA_EXHAUSTED diagnosis
     // lands a row in the quota_events ledger at this single join point —
     // BEFORE rule gating, because the event plane is observability and the
@@ -772,7 +781,7 @@ export class CircuitBreakerManager {
       }
     }
     this.schedulePersist();
-    this.applyFailure(modelId, diagnosis, provider, attributed, chainPrefixes);
+    return this.applyFailure(modelId, diagnosis, provider, attributed, chainPrefixes);
   }
 
   /**
@@ -803,21 +812,22 @@ export class CircuitBreakerManager {
     provider: string | undefined,
     duePrefix: string | undefined,
     probePrefix: string | undefined
-  ): void {
+  ): FailureAttribution | undefined {
     // A missing probe prefix still resolves to the physical stamp inside
     // recordFailureScoped (`keyHashPrefix ?? diagnosis.usedKeyHashPrefix`).
-    this.recordFailureScoped(modelId, diagnosis, provider, probePrefix);
+    const attribution = this.recordFailureScoped(modelId, diagnosis, provider, probePrefix);
     // Mirror applyFailure's branch condition: a model or provider scope (or a
     // chain-less attribution, which degenerates to model) already delivered to
     // every existing tuple of the model, the active one included. A '' active
     // prefix is the sentinel tuple, not a credential — anything else here
     // would fan out twice.
     const physicalScope = this.effectiveScope(diagnosis);
-    if (physicalScope === 'model' || physicalScope === 'provider') return;
+    if (physicalScope === 'model' || physicalScope === 'provider') return attribution;
     const attributed = probePrefix ?? diagnosis.usedKeyHashPrefix;
-    if (!attributed) return;
-    if (!duePrefix || duePrefix === attributed) return;
+    if (!attributed) return attribution;
+    if (!duePrefix || duePrefix === attributed) return attribution;
     this.deliverScoped(modelId, diagnosis, provider, duePrefix);
+    return attribution;
   }
 
   /** Failure evidence on EXACTLY one (model, credential) tuple. The rule gate
@@ -871,8 +881,8 @@ export class CircuitBreakerManager {
    *   - hard-trip durations come from trip.quota/auth.cooldownMs, or from
    *     retryAfterSeconds clamped by trip.rateLimit params — NEVER from
    *     diagnosis.minCooldownMs (that is a statistical-path floor only);
-   *   - the 429 hard/counted boundary re-derives from hardTripAboveMs, and
-   *     trip.rateLimit OFF downgrades long-Retry-After 429s to counted
+   *   - the throttle hard/counted boundary re-derives from hardTripAboveMs, and
+   *     trip.rateLimit OFF downgrades long-Retry-After 429 throttles to counted
    *     statistical failures whose Retry-After-derived floor still flows
    *     through max(min, computed) (rule #3);
    *   - the effective `scope` override picks the blast radius (credential
@@ -887,16 +897,58 @@ export class CircuitBreakerManager {
     provider?: string,
     keyHashPrefix?: string,
     chainPrefixes?: readonly string[]
-  ): void {
+  ): FailureAttribution | undefined {
+    // Global disable: no breaker verdict is applied, no tuple is created, and
+    // no throttle observation accumulates while the circuit breaker is OFF.
+    if (!this.config.enabled) return undefined;
+
     const r = this.rules;
     const owner = this.resolveProvider(modelId, provider);
     const dispatch = this.dispatchFailure(diagnosis);
-    const deliver = (tuple: PairRecord, scope: TripScope): void => {
-      tuple.lastScope = scope;
+    const attribution = this.attributionFor(diagnosis);
+    const scope = attribution.scope;
+
+    // A dropped class or a non-tripping pass-through (e.g. HTTP 400 CLIENT_ERROR
+    // while clientErrors counting is off) never applies a breaker verdict: still
+    // deliver the no-op so existing tuple/snapshot queries see a CLOSED breaker
+    // with 0 requests and HALF_OPEN tuples release their probe slot, WITHOUT
+    // mutating lastScope, calling considerThrottleEscalation, marking SUSPECT,
+    // or fabricating tripScope attribution in the failure ledger.
+    const isNoOp =
+      dispatch.kind === 'drop' || (dispatch.kind === 'as-is' && !diagnosis.shouldTripBreaker);
+    if (isNoOp) {
+      if (scope === 'provider') {
+        for (const targetId of this.providerModelIds(owner)) {
+          for (const tuple of this.modelTupleTargets(targetId, owner, chainPrefixes)) {
+            this.deliverFailure(tuple, dispatch, diagnosis);
+          }
+        }
+      } else if (scope === 'model' || !keyHashPrefix) {
+        for (const tuple of this.modelTupleTargets(modelId, owner, scope === 'model' ? chainPrefixes : undefined)) {
+          this.deliverFailure(tuple, dispatch, diagnosis);
+        }
+      } else if (scope === 'pair') {
+        this.deliverFailure(this.getOrCreateTuple(modelId, keyHashPrefix, owner), dispatch, diagnosis);
+      } else {
+        if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
+        const rowTargets = new Set(this.credentialModelIds(owner, keyHashPrefix));
+        rowTargets.add(modelId);
+        for (const targetId of rowTargets) {
+          this.deliverFailure(this.getOrCreateTuple(targetId, keyHashPrefix, owner), dispatch, diagnosis);
+        }
+      }
+      return undefined;
+    }
+
+    const deliver = (tuple: PairRecord, appliedScope: TripScope): void => {
+      // Never overwrite lastScope on an already-OPEN tuple (e.g. an operator's
+      // MANUAL pair trip absorbed by recordFailure/recordHardTrip): console
+      // recovery keys off snapshot.scope.
+      const wasOpen = tuple.breaker.getState() === 'OPEN';
+      if (!wasOpen) tuple.lastScope = appliedScope;
       this.deliverFailure(tuple, dispatch, diagnosis);
     };
 
-    const scope = this.effectiveScope(diagnosis);
     if (scope === 'provider') {
       // Host blast radius: every model of the provider, every credential.
       // The chain prefixes belong to the provider (one baseUrl, one chain),
@@ -906,7 +958,7 @@ export class CircuitBreakerManager {
           deliver(tuple, 'provider');
         }
       }
-      return;
+      return attribution;
     }
     if (scope === 'model' || !keyHashPrefix) {
       // Model blast radius: every tuple of the model (chain prefixes widen the
@@ -914,11 +966,22 @@ export class CircuitBreakerManager {
       for (const tuple of this.modelTupleTargets(modelId, owner, scope === 'model' ? chainPrefixes : undefined)) {
         deliver(tuple, 'model');
       }
-      return;
+      // A credential-wide (or pair) verdict with NO attribution degenerates to
+      // the model sentinel — report what was actually cooled, not what the
+      // classifier asked for.
+      return scope === 'model' ? attribution : { scope: 'model', basis: attribution.basis };
     }
     if (scope === 'pair') {
+      // An explicit `trip.rateLimit.scope: 'pair'` rule override forbids
+      // automatic escalation to the credential. Check escalation BEFORE
+      // delivering the single-pair failure so the triggering Nth model is
+      // counted once, never twice.
+      if (attribution.basis !== 'rule') {
+        const escalated = this.considerThrottleEscalation(modelId, diagnosis, owner, keyHashPrefix, dispatch);
+        if (escalated) return { scope: 'credential', basis: 'escalation' };
+      }
       deliver(this.getOrCreateTuple(modelId, keyHashPrefix, owner), 'pair');
-      return;
+      return attribution;
     }
     // credential-wide: the credential is the problem, on every model it can serve.
     if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
@@ -937,6 +1000,63 @@ export class CircuitBreakerManager {
     if (diagnosis.credentialSuspect && r.trip.auth.enabled && r.trip.auth.markSuspect) {
       this.credentialState.mark(owner, keyHashPrefix, diagnosis.reason);
     }
+    return attribution;
+  }
+
+  /**
+   * Escalation from a run of model-scoped throttles to a credential-wide trip
+   * (`circuitBreaker.rules.trip.rateLimit.escalate`).
+   *
+   * A plain 429 names ONE model's admission
+   * window, so the trip stays on the (model, credential) pair. When the SAME
+   * credential throttles `escalate.distinctModels` DISTINCT models inside
+   * `escalate.windowMs`, the ceiling is no longer one model's queue — the trip
+   * widens to every model that credential can serve, for a short, self-healing
+   * `escalate.cooldownMs`. Counting distinct MODELS (one observation per model,
+   * deduped) is what stops one busy model from tripping the whole credential.
+   *
+   * Deliberately NOT a SUSPECT mark: the key is alive, it is only being metered
+   * (Decision 6 — quota recovers by itself). One burst buys one escalated trip:
+   * the observations are consumed, so a long thrash does not re-trip forever on
+   * stale evidence.
+   */
+  private considerThrottleEscalation(
+    modelId: string,
+    diagnosis: ErrorDiagnosis,
+    owner: string,
+    keyHashPrefix: string,
+    dispatch: BreakerFailureDispatch
+  ): boolean {
+    const esc = this.rules.trip.rateLimit.escalate;
+    if (!esc.enabled) return false;
+    // A dropped class is the operator saying "do not act on 429 at all"; only a
+    // throttle the rules let count teaches the escalation anything.
+    if (diagnosis.category !== 'RATE_LIMITED' || dispatch.kind === 'drop') return false;
+    if (!this.rules.trip.rateLimit.enabled) return false;
+
+    const now = this.nowFn();
+    const key = `${owner}\u0000${keyHashPrefix}`;
+    const fresh = (this.throttleObservations.get(key) ?? []).filter((o) => o.atMs > now - esc.windowMs);
+    const seen = new Map(fresh.map((o) => [o.modelId, o] as const));
+    seen.set(modelId, { modelId, atMs: now });
+    const observations = [...seen.values()];
+    this.throttleObservations.set(key, observations);
+    if (observations.length < esc.distinctModels) return false;
+
+    this.throttleObservations.delete(key);
+    if (!this.modelProviders.has(modelId)) this.modelProviders.set(modelId, owner);
+    const rowTargets = new Set(this.credentialModelIds(owner, keyHashPrefix));
+    rowTargets.add(modelId);
+    const escalated: BreakerFailureDispatch = { kind: 'hard', cooldownMs: esc.cooldownMs };
+    for (const targetId of rowTargets) {
+      const tuple = this.getOrCreateTuple(targetId, keyHashPrefix, owner);
+      // Do not clobber lastScope on an already-OPEN tuple (e.g. a MANUAL pair
+      // takedown or a longer pair-scoped Retry-After cooldown absorbed below).
+      const wasOpen = tuple.breaker.getState() === 'OPEN';
+      if (!wasOpen) tuple.lastScope = 'credential';
+      this.deliverFailure(tuple, escalated, diagnosis);
+    }
+    return true;
   }
 
   /** How a diagnosis enters a breaker, fully resolved by the rules (never by the breaker guessing). */
@@ -953,7 +1073,8 @@ export class CircuitBreakerManager {
         // Re-derive the hard/counted boundary from the rule param — the
         // classifier's copy (retry.inplace.maxRateLimitWaitMs by default) only
         // steers the in-place retry decision, never the breaker.
-        const raMs = diagnosis.retryAfterSeconds !== undefined ? diagnosis.retryAfterSeconds * 1000 : undefined;
+        const rawRaMs = diagnosis.retryAfterSeconds !== undefined ? diagnosis.retryAfterSeconds * 1000 : undefined;
+        const raMs = rawRaMs !== undefined && Number.isFinite(rawRaMs) && rawRaMs >= 0 ? rawRaMs : undefined;
         const hard = raMs !== undefined && raMs > r.trip.rateLimit.hardTripAboveMs;
         if (r.trip.rateLimit.enabled && hard) {
           return { kind: 'hard', cooldownMs: this.rateLimitCooldownMs(raMs) };
@@ -963,12 +1084,28 @@ export class CircuitBreakerManager {
         const floor = raMs !== undefined ? this.rateLimitCooldownMs(raMs) : r.counting.rateLimitErrors.minCooldownMs;
         return { kind: 'count', diagnosis: { ...diagnosis, hardTrip: false, minCooldownMs: floor } };
       }
-      case 'SERVICE_UNAVAILABLE':
+      case 'SERVICE_UNAVAILABLE': {
         if (!r.counting.serverErrors.enabled) return { kind: 'drop' };
+        // A wait the endpoint STATED (Retry-After on a 5xx, or on the 408/425
+        // that keeps this class) is honored as a cooldown FLOOR, never as a
+        // class change: 503 means the endpoint is unavailable, not "you are
+        // throttled" (RFC 9110 §15.6.4), so it stays model-scoped, stays under
+        // `counting.serverErrors.enabled` and keeps its in-place retry — but
+        // re-dialing sooner than the endpoint asked for is how a recovering
+        // upstream gets pushed back over. The floor is clamped by the same
+        // GLOBAL ceiling the 429 path uses; with no stated wait this is the
+        // configured floor, unchanged.
+        const rawRaMs = diagnosis.retryAfterSeconds !== undefined ? diagnosis.retryAfterSeconds * 1000 : undefined;
+        const raMs = rawRaMs !== undefined && Number.isFinite(rawRaMs) && rawRaMs >= 0 ? rawRaMs : undefined;
+        const floor =
+          raMs !== undefined
+            ? Math.max(r.counting.serverErrors.minCooldownMs, Math.min(raMs, this.cooldownCeilingMs()))
+            : r.counting.serverErrors.minCooldownMs;
         return {
           kind: 'count',
-          diagnosis: { ...diagnosis, hardTrip: false, minCooldownMs: r.counting.serverErrors.minCooldownMs },
+          diagnosis: { ...diagnosis, hardTrip: false, minCooldownMs: floor },
         };
+      }
       case 'UNKNOWN':
         if (!r.counting.unknownErrors.enabled) return { kind: 'drop' };
         return {
@@ -990,10 +1127,17 @@ export class CircuitBreakerManager {
     }
   }
 
+  /** GLOBAL cooldown ceiling — the clamp cap every stated-wait floor shares. */
+  private cooldownCeilingMs(): number {
+    const raw = this.config.maxCooldownMs;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+      ? raw
+      : DEFAULT_CIRCUIT_BREAKER_CONFIG.maxCooldownMs;
+  }
+
   /** Retry-After 429 cooldown: rule `minCooldownMs` floor, GLOBAL maxCooldownMs ceiling (the clamp cap stays global). */
   private rateLimitCooldownMs(raMs: number): number {
-    const ceiling = this.config.maxCooldownMs ?? DEFAULT_CIRCUIT_BREAKER_CONFIG.maxCooldownMs;
-    return Math.max(this.rules.trip.rateLimit.minCooldownMs, Math.min(raMs, ceiling));
+    return Math.max(this.rules.trip.rateLimit.minCooldownMs, Math.min(raMs, this.cooldownCeilingMs()));
   }
 
   /**
@@ -1005,6 +1149,24 @@ export class CircuitBreakerManager {
    * a scope cell but one recording decision point).
    */
   private effectiveScope(diagnosis: ErrorDiagnosis): TripScope {
+    return this.attributionFor(diagnosis).scope;
+  }
+
+  /**
+   * The blast radius this diagnosis resolves to, and WHAT resolved it — the
+   * same computation `applyFailure` fans out on, exposed so the failure ledger
+   * can say why a model or credential was cooled (`classifier` / `rule`).
+   * Escalation is not visible here: it is a side effect of the recorded pair
+   * trip, so `recordFailureScoped` reports it on its return value instead.
+   */
+  public attributionFor(diagnosis: ErrorDiagnosis): FailureAttribution {
+    const override = this.scopeOverride(diagnosis);
+    if (override !== 'auto') return { scope: override, basis: 'rule' };
+    return { scope: diagnosis.tripScope ?? 'model', basis: 'classifier' };
+  }
+
+  /** The owning rule's `scope` override for this diagnosis, or 'auto'. */
+  private scopeOverride(diagnosis: ErrorDiagnosis): BreakerScopeOverride {
     const t = this.rules.trip;
     let override: BreakerScopeOverride = 'auto';
     switch (diagnosis.category) {
@@ -1025,7 +1187,7 @@ export class CircuitBreakerManager {
       default:
         break;
     }
-    return override !== 'auto' ? override : (diagnosis.tripScope ?? 'model');
+    return override;
   }
 
   /**
@@ -1056,9 +1218,53 @@ export class CircuitBreakerManager {
    * and survives every reset path — only `CredentialStateStore.clear()` lifts
    * it. No argument resets every tuple breaker.
    */
+  /** Drop throttle-escalation observations for a scoped reset target. */
+  private clearThrottleObservationsForModel(modelId: string): void {
+    for (const [key, list] of this.throttleObservations) {
+      const next = list.filter((o) => o.modelId !== modelId);
+      if (next.length === 0) this.throttleObservations.delete(key);
+      else if (next.length !== list.length) this.throttleObservations.set(key, next);
+    }
+  }
+
+  private clearThrottleObservationsForPair(modelId: string, keyHashPrefix: string, owner?: string): void {
+    const suffix = `\u0000${keyHashPrefix}`;
+    for (const [key, list] of this.throttleObservations) {
+      if (owner && owner !== 'unknown') {
+        if (key !== `${owner}${suffix}`) continue;
+      } else if (!key.endsWith(suffix)) {
+        continue;
+      }
+      const next = list.filter((o) => o.modelId !== modelId);
+      if (next.length === 0) this.throttleObservations.delete(key);
+      else if (next.length !== list.length) this.throttleObservations.set(key, next);
+    }
+  }
+
+  private clearThrottleObservationsForProvider(providerId: string): void {
+    const prefix = `${providerId}\u0000`;
+    for (const key of this.throttleObservations.keys()) {
+      if (key.startsWith(prefix)) this.throttleObservations.delete(key);
+    }
+  }
+
+  private clearThrottleObservationsForCredential(keyHashPrefix: string, providerId?: string): void {
+    const suffix = `\u0000${keyHashPrefix}`;
+    for (const key of this.throttleObservations.keys()) {
+      if (providerId) {
+        if (key === `${providerId}${suffix}`) this.throttleObservations.delete(key);
+      } else if (key.endsWith(suffix)) {
+        this.throttleObservations.delete(key);
+      }
+    }
+  }
+
   public reset(modelId?: string): { resetCount: number; message: string } {
     this.schedulePersist();
     if (modelId) {
+      // Scoped reset clears only this model's throttle observations so unrelated
+      // providers/credentials keep their live escalation window.
+      this.clearThrottleObservationsForModel(modelId);
       let count = 0;
       for (const tuple of this.tuples.values()) {
         if (tuple.modelId !== modelId) continue;
@@ -1070,6 +1276,7 @@ export class CircuitBreakerManager {
       }
       return { resetCount: count, message: `Circuit breaker for model '${modelId}' reset to CLOSED.` };
     }
+    this.throttleObservations.clear();
     for (const tuple of this.tuples.values()) {
       tuple.breaker.reset();
     }
@@ -1082,6 +1289,7 @@ export class CircuitBreakerManager {
     if (!keyHashPrefix) return this.reset(modelId);
     this.schedulePersist();
     const tuple = this.tuples.get(pairKey(modelId, keyHashPrefix));
+    this.clearThrottleObservationsForPair(modelId, keyHashPrefix, tuple?.provider ?? this.modelProviders.get(modelId));
     if (!tuple) {
       return { resetCount: 0, message: `No pair breaker for model '${modelId}' on credential '${keyHashPrefix}'.` };
     }
@@ -1110,6 +1318,7 @@ export class CircuitBreakerManager {
         return { resetCount: 0, message: "scope 'provider' requires a provider." };
       }
       this.schedulePersist();
+      this.clearThrottleObservationsForProvider(target.providerId);
       let count = 0;
       for (const tuple of this.tuples.values()) {
         if (tuple.provider !== target.providerId) continue;
@@ -1127,11 +1336,12 @@ export class CircuitBreakerManager {
     // credential: every tuple breaker of this credential. SUSPECT is NOT cleared here —
     // it needs the explicit clear endpoint (administrative, not a cooldown).
     if (!target.keyHashPrefix) {
-      return { resetCount: 0, message: "scope 'credential' requires an credential (keyHashPrefix)." };
+      return { resetCount: 0, message: "scope 'credential' requires a credential (keyHashPrefix)." };
     }
     // Direct breaker.reset() calls bypass the hooked reset/resetScoped
     // entry points, so schedule the debounced snapshot here.
     this.schedulePersist();
+    this.clearThrottleObservationsForCredential(target.keyHashPrefix, target.providerId);
     let count = 0;
     for (const tuple of this.tuples.values()) {
       if (tuple.keyHashPrefix !== target.keyHashPrefix) continue;
@@ -1177,10 +1387,12 @@ export class CircuitBreakerManager {
   }
 
   private manualCooldownMs(options?: ManualTripOptions): number {
-    return Math.max(
-      1000,
-      Math.min(options?.cooldownMs ?? MANUAL_TRIP_DEFAULT_COOLDOWN_MS, MANUAL_TRIP_MAX_COOLDOWN_MS)
-    );
+    const raw = options?.cooldownMs;
+    const requested =
+      typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+        ? raw
+        : MANUAL_TRIP_DEFAULT_COOLDOWN_MS;
+    return Math.max(1000, Math.min(requested, MANUAL_TRIP_MAX_COOLDOWN_MS));
   }
 
   private manualReason(options?: ManualTripOptions): string {

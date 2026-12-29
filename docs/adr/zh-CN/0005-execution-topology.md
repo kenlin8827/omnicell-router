@@ -3,6 +3,7 @@
 ## 状态
 
 已实现 — 2026-10-15（事实面语料重写）。范围：决策如何变成上游调用；启动池由什么构成；重试/failover 语义；流式；token-saver 压缩；成本真相。健康语义 = ADR-0004；寻址/成员制 = ADR-0003；凭证选择/亲和 = ADR-0002。2026-10-21 修订：手写 `config.yaml` `providers[]` 配置面退役——chat provider 仅来自定义文件 + 凭证库（ADR-0010）；原生 System One 上游支路（`systemoneUpstreams[]`、厂商直通）整体退役（ADR-0008 修订）——决策面仅经协议转换服务；`buildDirectPool` 失败不再回退到 config 内联 provider（注册表仅以 mock 模式启动）。2026-10-22 修订：原生支路以定义文件驱动的 wire 形式恢复（ADR-0008 §7）——解析 wire 为 `systemone` 的模型（定义 `protocol: 'systemone'`；遗留 `@ai-sdk/typesafe-ai` / opencode 段 `typesafe` 仅作只读别名，经 `providers/protocol.ts` / `opencode/provider-package.ts`）由厂商直通服务（`protocols/systemone/native.ts`）；`systemoneUpstreams[]` 仍保持退役。
+- **2026-12 修订**：显式模型 failover 已退役——点名模型要么服务要么报错，执行链不再在其后追加梯队池（ADR-0014 修订；仅单次请求传 `router_options.failover: true` 可显式启用）。
 
 ## 决策
 
@@ -22,8 +23,8 @@
 
 ### 4. 两级重试经济性
 
-- **原地微退避**（同候选再来一次：默认 1 次，200ms + 100ms 抖动）：瞬时网络/5xx 抖动原地重试保住 prompt-cache 位置（10 倍代价的重试好过一次全量重 prefill 的 failover）；按因白名单放行（`retryOnCauses`——`server_internal_error` 刻意默认除外：含糊的 500 可能已执行）；短 RA 429 突发合格；401/402 **永不**原地（无法归属/配额——绕行）。
-- **Failover 链走**：auto 用 `retry.failover.maxAttempts` 预算；显式/combo 上限 = 链长（其组合即契约）；`tierCrossPolicy: same_tier_only | allow_escalate`——升档模式**只**给 lite 链附健康 plus 尾巴；严格防降级：高梯队链永不附低梯队尾巴（`:1227-1229,1311-1315`）。
+- **原地微退避**（同候选再来一次：默认 1 次，200ms + 100ms 抖动，受每候选墙钟预算 `retry.inplace.budgetMs` 默认 2s 约束）：瞬时网络/5xx 抖动原地重试保住 prompt-cache 位置（10 倍代价的重试好过一次全量重 prefill 的 failover）；按因白名单放行（`retryOnCauses`——`server_internal_error` 刻意默认除外：含糊的 500 可能已执行）；短 RA 429 突发（`<= retry.inplace.maxRateLimitWaitMs`，默认 30s）合格；末位希望候选（pin / 链尾 / failover 预算耗尽）放宽至至少 `DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS`（3）次、倍增退避，且可对裸 429 做有界猜测（仍受预算与监听 `opts.signal` 的可中断睡眠约束）；401/402 **永不**原地（无法归属/配额——绕行）。完整谓词与冷却联动见 ADR-0004 §2。
+- **Failover 链走**：受单请求级 `retry.totalBudgetMs`（默认 30 分钟，lite → plus 级联共享同一份预算）约束；auto 用 `retry.failover.maxAttempts` 预算；显式模型**绝不**被替换（链长恒为 1——2026-12 修订，ADR-0014；`router_options.failover: true` 是唯一按请求开启的选项）；combo 上限 = 链长（其组合即契约）；`tierCrossPolicy: same_tier_only | allow_escalate`——升档模式**只**给 lite 链附健康 plus 尾巴；严格防降级：高梯队链永不附低梯队尾巴（`:1227-1229,1311-1315`）。
 - 结构断言级联（仅 auto + 结构化输出）：lite 先行 → **本地静态断言**（零额外 LLM；JSON 语法/required/type/enum）→ 失败则携失败输出 + `[System Assertion Error]` 纠正消息升 `fallback.escalateTier`（plus|pro|ultra）、temperature 压 0.1——显式模型、combo、`router_options.disable_fallback` 全部跳过。降级是诚实的（因果入 `reasonParams`），不是静默兜底。lite 先行阶段保持缓冲（其字节可能整轮作废）；升档调用的响应即终答（不再二次断言），按直连路径的提交点契约照常流式并同规记账 `ttftMs`/`genMs`（ADR-0008 §3）。
 - 级联资格（2026-11-28 修订）：lite 先行仅在 auto 家族启用。可级联的轮次跳过执行前的 auto 抽取，因此每个实际服务的阶段（lite 先行、升档）恰好抽一次；effort 预览占位取池首，永不消耗轮转抽取。已持久化的会话 pin 提供执行前模型，但不压制级联（ADR-0003、ADR-0014）。
 

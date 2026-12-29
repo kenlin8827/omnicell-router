@@ -117,12 +117,65 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
     expect(d.credentialSuspect).toBeUndefined();
   });
 
-  it('RATE_LIMITED with daily/weekly-limit wording -> credential', () => {
-    const weekly = ErrorClassifier.classify(stamped(429, 'You have hit your weekly limit, resets at 9pm', K), 'p/m1', 'p');
-    expect(weekly.tripScope).toBe('credential');
+  it('RATE_LIMITED time-window wording never widens the radius — wording is not evidence', () => {
+    // A model-scoped daily cap and a key-scoped one read identically; only
+    // credential-level escalation (several distinct models throttled inside the
+    // window, circuit-breaker-manager) can widen a plain 429.
+    const weekly = ErrorClassifier.classify(
+      stamped(429, 'You have hit your weekly limit, resets at 9pm', K, { retryAfterSeconds: 3600 }),
+      'p/m1',
+      'p',
+    );
+    expect(weekly.tripScope).toBe('pair');
+    expect(weekly.hardTrip).toBe(true); // the stated wait is still honored, on the pair
+    expect(weekly.credentialSuspect).toBeUndefined();
     const daily = ErrorClassifier.classify(stamped(429, 'daily limit of 100 requests exceeded', K), 'p/m1', 'p');
-    expect(daily.tripScope).toBe('credential');
-    expect(weekly.credentialSuspect).toBeUndefined(); // a spent budget is not a dead key
+    expect(daily.tripScope).toBe('pair');
+    // The same fact in Chinese must land on the same radius (no wording asymmetry).
+    const cn = ErrorClassifier.classify(stamped(429, '今日次数已达上限', K), 'p/m1', 'p');
+    expect(cn.tripScope).toBe('pair');
+  });
+
+  it('credential-budget ceilings name the account, not a time window -> QUOTA_EXHAUSTED credential', () => {
+    // Three shapes that used to fall through and cool NOTHING: an OpenAI org
+    // spend cap (429), an Anthropic empty balance (400) and a CN 余额不足 (429).
+    const billing = ErrorClassifier.classify(stamped(429, 'Billing hard limit has been reached', K), 'p/m1', 'p');
+    expect(billing.category).toBe('QUOTA_EXHAUSTED');
+    expect(billing.tripScope).toBe('credential');
+    const credit = ErrorClassifier.classify(
+      stamped(400, 'Your credit balance is too low to access the API', K),
+      'p/m1',
+      'p',
+    );
+    expect(credit.category).toBe('QUOTA_EXHAUSTED');
+    expect(credit.tripScope).toBe('credential');
+    const cn = ErrorClassifier.classify(stamped(429, '余额不足，请充值', K), 'p/m1', 'p');
+    expect(cn.category).toBe('QUOTA_EXHAUSTED');
+    expect(cn.tripScope).toBe('credential');
+    // Same fact in the other shapes vendors actually send: an arrears code
+    // (Alibaba DashScope 400 `Arrearage`, en + zh), an account balance stated
+    // as a sentence or a bare code (Moonshot / MiniMax), and a 403 欠费 stop.
+    for (const [status, message] of [
+      [400, '{"code":"Arrearage","message":"Access denied, please make sure your account is in good standing."}'],
+      [400, '{"code":"Arrearage","message":"账户已欠费，请充值后重试"}'],
+      [429, '{"error":{"message":"Your account balance is insufficient"}}'],
+      [429, '{"base_resp":{"status_code":1008,"status_msg":"insufficient_balance"}}'],
+      [403, '{"message":"账户已欠费"}'],
+    ] as [number, string][]) {
+      const d = ErrorClassifier.classify(stamped(status, message, K), 'p/m1', 'p');
+      expect(d.category).toBe('QUOTA_EXHAUSTED');
+      expect(d.tripScope).toBe('credential');
+    }
+    // A generic "exceeded your current quota" without a money/credit token stays
+    // a throttle on the pair: Gemini's free-tier daily cap speaks the same words
+    // as a project quota, so wording alone must not reach the credential.
+    const generic = ErrorClassifier.classify(
+      stamped(429, 'You exceeded your current quota, please check your plan and billing details.', K),
+      'p/m1',
+      'p',
+    );
+    expect(generic.category).toBe('RATE_LIMITED');
+    expect(generic.tripScope).toBe('pair');
   });
 
   it('5xx / network jitter -> model', () => {
@@ -176,7 +229,7 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
     ['quota', 402, 'insufficient_quota', 'credential'],
     ['auth', 401, 'invalid_api_key', 'credential'],
     ['rate', 429, 'too many requests', 'pair'],
-    ['rate-weekly', 429, 'weekly limit reached', 'credential'],
+    ['rate-weekly', 429, 'weekly limit reached', 'pair'],
     ['outage', 503, 'bad gateway', 'model'],
     ['unknown', 403, 'forbidden', 'pair'],
     ['client', 400, 'context_length_exceeded', undefined],

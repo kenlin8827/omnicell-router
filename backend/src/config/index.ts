@@ -36,6 +36,7 @@ import {
   DEFAULT_JUDGE_EFFORT_FLOOR,
   DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_BODY_BYTES,
+  DEFAULT_INPLACE_RETRY_BUDGET_MS,
   GATEWAY_MAX_BODY_BYTES,
   ADMIN_MAX_BODY_BYTES,
   BODY_LIMIT_MIN_BYTES,
@@ -73,6 +74,7 @@ import {
   DEFAULT_NATIVE_CHAIN_MAX_SESSION_MB,
   DEFAULT_NATIVE_CHAIN_MAX_SCOPE_MB,
   DEFAULT_NATIVE_CHAIN_MAX_SCOPE_NODES,
+  DEFAULT_RETRY_TOTAL_BUDGET_MS,
   MIHOMO_LAN_DIRECT_RULES,
 } from './defaults.js';
 import { getRateLimiter } from '../ratelimit/rate-limiter.js';
@@ -145,9 +147,11 @@ function sanitizeRoutingInput(input: unknown): RouterConfig['routing'] {
  * Inbound grace defaults: on by default (a sub-second blip should not become
  * a user-visible 429 for a coding agent) but hard-capped — beyond a couple of
  * seconds the wait belongs to the client's own retry loop, not our sockets.
- * Mirrors the outbound side's `retry.inplace.maxRateLimitWaitMs` (2000ms)
- * precedent: short upstream caps are already slept in place; this is the same
- * policy at the inbound gate.
+ * Deliberately NOT the outbound `retry.inplace.maxRateLimitWaitMs` budget:
+ * that one sleeps out a wait the UPSTREAM named (30 s by default) because the
+ * alternative is a cold prompt on another account. Here the window is ours, the
+ * client is already holding a socket, and a multi-second stall at the gate is
+ * indistinguishable from a hang — so the inbound cap stays sub-second.
  */
 export const DEFAULT_INBOUND_GRACE_MS = 1000;
 export const MAX_INBOUND_GRACE_MS = 2000;
@@ -352,7 +356,7 @@ const DEFAULT_CONFIG: RouterConfig = {
       trip: {
         quota: { enabled: true, scope: 'auto' },
         auth: { enabled: true, markSuspect: true, scope: 'auto' },
-        rateLimit: { enabled: true, scope: 'auto' },
+        rateLimit: { enabled: true, scope: 'auto', escalate: { enabled: true } },
         consecutiveFailures: { enabled: true, scope: 'auto' },
         failureRate: { enabled: true, scope: 'auto' },
       },
@@ -364,6 +368,7 @@ const DEFAULT_CONFIG: RouterConfig = {
   },
   retry: {
     enabled: true,
+    totalBudgetMs: DEFAULT_RETRY_TOTAL_BUDGET_MS,
     inplace: {
       enabled: true,
       maxAttempts: 1,
@@ -371,6 +376,7 @@ const DEFAULT_CONFIG: RouterConfig = {
       jitterMs: 100,
       retryOnCauses: [...DEFAULT_RETRIABLE_CAUSES],
       maxRateLimitWaitMs: DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
+      budgetMs: DEFAULT_INPLACE_RETRY_BUDGET_MS,
     },
     failover: {
       enabled: true,
@@ -888,7 +894,12 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const client = obj(base.rules?.counting?.clientErrors, c.clientErrors, ['enabled']);
   const quota = obj(base.rules?.trip?.quota, t.quota, ['enabled', 'cooldownMs', 'scope']);
   const auth = obj(base.rules?.trip?.auth, t.auth, ['enabled', 'cooldownMs', 'markSuspect', 'scope']);
-  const rate = obj(base.rules?.trip?.rateLimit, t.rateLimit, ['enabled', 'hardTripAboveMs', 'minCooldownMs', 'scope']);
+  const rate = obj(base.rules?.trip?.rateLimit, t.rateLimit, ['enabled', 'hardTripAboveMs', 'minCooldownMs', 'scope', 'escalate']);
+  const rateEscalate = obj(
+    base.rules?.trip?.rateLimit?.escalate,
+    rate.escalate,
+    ['enabled', 'distinctModels', 'windowMs', 'cooldownMs']
+  );
   const consec = obj(base.rules?.trip?.consecutiveFailures, t.consecutiveFailures, [
     'enabled', 'threshold', 'initialCooldownMs', 'cooldownMultiplier', 'maxCooldownMs', 'scope',
   ]);
@@ -910,6 +921,13 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
   const effWindow = windowSize ?? globalWindow;
   const minCalls =
     rateRule.minCalls !== undefined ? Math.min(Math.max(0, Math.floor(ms(rateRule.minCalls) ?? 0)), effWindow) : undefined;
+
+  const escDistinctModelsRaw = ms(rateEscalate.distinctModels);
+  const escDistinctModels =
+    escDistinctModelsRaw !== undefined ? Math.max(1, Math.floor(escDistinctModelsRaw)) : undefined;
+  const escWindowMsRaw = ms(rateEscalate.windowMs);
+  const escWindowMs =
+    escWindowMsRaw !== undefined ? Math.max(1, Math.floor(escWindowMsRaw)) : undefined;
 
   merged.rules = {
     counting: {
@@ -938,6 +956,12 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
         hardTripAboveMs: ms(rate.hardTripAboveMs),
         minCooldownMs: ms(rate.minCooldownMs),
         scope: scope(rate.scope),
+        escalate: {
+          enabled: flag(rateEscalate.enabled, true),
+          distinctModels: escDistinctModels,
+          windowMs: escWindowMs,
+          cooldownMs: ms(rateEscalate.cooldownMs),
+        },
       },
       consecutiveFailures: {
         enabled: flag(consec.enabled, true),
@@ -1553,6 +1577,12 @@ export function loadConfig(configPath?: string): RouterConfig {
         autoResyncFollowCatalogs: flat.autoResyncFollowCatalogs === false ? false : DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS,
         retry: {
           enabled: flat.retry?.enabled ?? DEFAULT_CONFIG.retry?.enabled,
+          totalBudgetMs:
+            typeof flat.retry?.totalBudgetMs === 'number' &&
+            Number.isFinite(flat.retry.totalBudgetMs) &&
+            flat.retry.totalBudgetMs >= 0
+              ? flat.retry.totalBudgetMs
+              : DEFAULT_CONFIG.retry?.totalBudgetMs,
           inplace: { ...DEFAULT_CONFIG.retry?.inplace, ...flat.retry?.inplace },
           failover: { ...DEFAULT_CONFIG.retry?.failover, ...flat.retry?.failover },
         },

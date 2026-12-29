@@ -269,13 +269,13 @@ describe('legacy config with NO rules key behaves byte-for-byte as today', () =>
     expect(manager.canExecuteScoped('p/x').allowed).toBe(false);
   });
 
-  it('burst 429 (at-or-below 2000ms default boundary) stays counted; long RA stays hard', () => {
+  it('burst 429 (at-or-below the default in-place budget) stays counted; long RA stays hard', () => {
     const { manager } = makeManager(); // BASE, no rules
     const burst: ErrorDiagnosis = { ...NET_503, category: 'RATE_LIMITED', retryAfterSeconds: 2, hardTrip: false, reasonCode: 'breaker.rate_limit' };
     manager.recordFailureScoped('p/x', burst, 'p');
     expect(manager.getSnapshot('p/x')?.state).toBe('CLOSED'); // counted, not hard
 
-    const long: ErrorDiagnosis = { ...burst, retryAfterSeconds: 3, hardTrip: true };
+    const long: ErrorDiagnosis = { ...burst, retryAfterSeconds: 60, hardTrip: true };
     manager.recordFailureScoped('p/x', long, 'p');
     expect(manager.getSnapshot('p/x')?.state).toBe('OPEN'); // hard trip
   });

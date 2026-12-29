@@ -7,7 +7,7 @@ export type CircuitBreakerState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 export const ERROR_CATEGORIES = [
   'QUOTA_EXHAUSTED',      // out of balance / quota burned down / suspended for non-payment (HTTP 402, insufficient_quota)
   'AUTHENTICATION_ERROR', // API Key invalid or unauthorized (HTTP 401)
-  'RATE_LIMITED',         // rate limit, TPM/RPM exceeded (HTTP 429)
+  'RATE_LIMITED',         // rate limit, TPM/RPM exceeded (HTTP 429) — a 5xx that states a wait stays SERVICE_UNAVAILABLE
   'SERVICE_UNAVAILABLE',  // upstream down, gateway timeout, connection refused (HTTP 500/502/503/504, ETIMEDOUT, ECONNREFUSED)
   'CLIENT_ERROR',         // request-fault 4xx: bad input, unsupported media type, context length (HTTP 400/415/422/...)
   'MANUAL',               // operator tripped the breaker from the console (deliberate takedown, not an auto-detected failure)
@@ -20,7 +20,7 @@ export type NetworkFailureCause =
   | 'CONNECTION_RESET'       // connection reset/aborted: ECONNRESET, ECONNABORTED, socket hang up, EPIPE
   | 'NETWORK_TIMEOUT'        // timeout jitter: ETIMEDOUT, ESOCKETTIMEDOUT, HTTP 504 Gateway Timeout, AbortError
   | 'GATEWAY_ERROR'          // gateway temporarily unavailable: HTTP 502 Bad Gateway, HTTP 503 Service Unavailable, Cloudflare 520-524
-  | 'RATE_LIMIT_BURST'       // small transient 429: HTTP 429 with Retry-After <= threshold (e.g. 2s)
+  | 'RATE_LIMIT_BURST'       // transient throttle: 429 with Retry-After <= threshold (default 30s)
   | 'DNS_ERROR'              // transient DNS resolution jitter: EAI_AGAIN, ENOTFOUND
   | 'SERVER_INTERNAL_ERROR'  // upstream HTTP 500 internal error
   | 'HARD_FAILURE'           // 402 unpaid, 401 dead key, 400 bad params (never retry in place)
@@ -107,6 +107,24 @@ export interface ErrorDiagnosis {
 /** Blast-radius override for one trip rule ('auto' = keep the classifier's diagnosed scope). */
 export type BreakerScopeOverride = 'auto' | TripScope;
 
+/**
+ * Where one recorded failure's blast radius came from — the operator-facing
+ * "why was this cooled".
+ *
+ * - `classifier` — the diagnosis' own `tripScope` (a plain 429 is `pair`, a
+ *   quota/auth exhaustion is `credential`, a host-level outage is `provider`).
+ * - `rule` — a `trip.<rule>.scope` override replaced the classifier's choice.
+ * - `escalation` — a run of plain 429s on DISTINCT models widened the pair to
+ *   the whole credential (`trip.rateLimit.escalate`).
+ */
+export type FailureScopeBasis = 'classifier' | 'rule' | 'escalation';
+
+/** The blast radius one recorded failure resolved to, and what resolved it. */
+export interface FailureAttribution {
+  scope: TripScope;
+  basis: FailureScopeBasis;
+}
+
 /** HALF_OPEN re-trip policy (spec rule #9): escalated backoff / reset to the initial ladder / optimistic close. */
 export type OnCanaryFailureMode = 'backoff' | 'initial' | 'close';
 
@@ -145,11 +163,19 @@ export interface BreakerAuthTripRule {
   scope?: BreakerScopeOverride;
 }
 
+export interface BreakerRateLimitEscalationRule {
+  enabled?: boolean; // OFF = a plain 429 stays pair-scoped forever
+  distinctModels?: number; // distinct models of ONE credential that must throttle inside windowMs to widen the trip; default 3
+  windowMs?: number; // observation window for the distinct-model count; default 120000
+  cooldownMs?: number; // cooldown of the escalated credential-wide trip; default 60000, clamped to [1s, maxCooldownMs]
+}
+
 export interface BreakerRateLimitTripRule {
   enabled?: boolean; // OFF = long-Retry-After 429 downgrades to a counted statistical failure (NOT ignored)
   hardTripAboveMs?: number; // hard/counted boundary; default: retry.inplace.maxRateLimitWaitMs
   minCooldownMs?: number; // floor of the Retry-After-derived cooldown; default today's hardcoded 1000
   scope?: BreakerScopeOverride;
+  escalate?: BreakerRateLimitEscalationRule;
 }
 
 export interface BreakerConsecutiveFailuresTripRule {
@@ -208,7 +234,13 @@ export interface ResolvedBreakerRules {
   trip: {
     quota: { enabled: boolean; cooldownMs: number; scope: BreakerScopeOverride };
     auth: { enabled: boolean; cooldownMs: number; markSuspect: boolean; scope: BreakerScopeOverride };
-    rateLimit: { enabled: boolean; hardTripAboveMs: number; minCooldownMs: number; scope: BreakerScopeOverride };
+    rateLimit: {
+      enabled: boolean;
+      hardTripAboveMs: number;
+      minCooldownMs: number;
+      scope: BreakerScopeOverride;
+      escalate: { enabled: boolean; distinctModels: number; windowMs: number; cooldownMs: number };
+    };
     consecutiveFailures: {
       enabled: boolean;
       threshold: number;
@@ -269,7 +301,11 @@ export interface ClassifierTaxonomyEntry {
   governedBy: string;
   /** Host-level connection failures widen to this scope (SERVICE_UNAVAILABLE → provider). */
   hostScope?: TripScope;
-  /** Credential-budget wording widens to this scope (RATE_LIMITED → credential). */
+  /**
+   * Throttle escalation widens to this scope once several distinct models of one
+   * credential are throttled inside the window (RATE_LIMITED → credential).
+   * Wording never widens the radius.
+   */
   credentialScope?: TripScope;
   /** Hard-trips only above the 429 Retry-After boundary; counted otherwise (RATE_LIMITED). */
   conditionalHardTrip?: boolean;
@@ -422,7 +458,8 @@ export interface InPlaceRetryConfig {
   backoffMs?: number; // default: 200ms
   jitterMs?: number; // default: 100ms
   retryOnCauses?: RetriableCauseConfig[]; // allowlist of failure causes that may trigger an in-place retry (default: all high-frequency jitter causes)
-  maxRateLimitWaitMs?: number; // longest 429 we may wait out in place, ms (default 2000ms; beyond that we fail over)
+  maxRateLimitWaitMs?: number; // longest stated wait we may sleep out in place, ms (default 30000ms; beyond that we fail over, or hand the wait back as Retry-After)
+  budgetMs?: number; // wall-clock ceiling for the in-place ladder on ONE candidate, ms (default 2000ms): a failure that already cost more than this (a timeout) fails over instead of re-dialing in place
 }
 
 export interface FailoverRetryConfig {
@@ -438,5 +475,7 @@ export interface RetryConfig {
   enabled?: boolean;
   inplace?: InPlaceRetryConfig;
   failover?: FailoverRetryConfig;
+  /** Wall-clock ceiling for one request's whole retry chain, ms (default = one provider timeout). Only gates STARTING another candidate — the first dial always runs — and clamps each candidate's remaining in-place ladder. */
+  totalBudgetMs?: number;
 }
 

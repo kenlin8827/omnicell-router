@@ -218,7 +218,7 @@ export class ActiveHealthProber {
       // SUSPECT mark and the quota ledger row all land on the culprit — never
       // on the active tuple, which was not probed. The active tuple then takes a
       // pair-scoped verdict of its own when that radius never reached it.
-      this.manager.recordProbeFailure(
+      const attribution = this.manager.recordProbeFailure(
         model.id,
         diagnosis,
         model.provider,
@@ -239,6 +239,8 @@ export class ActiveHealthProber {
         status: diagnosis.statusCode,
         message: err?.message ?? String(err),
         role: 'probe',
+        tripScope: attribution?.scope,
+        tripBasis: attribution?.basis,
       });
     }
   }

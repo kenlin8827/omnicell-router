@@ -631,11 +631,20 @@ export interface DissectedExchange {
  * (erased at runtime); everything RUNTIME lives here.
  */
 export interface ModelServicePluginHost {
-  /** Error class the resilience/classifier layer recognizes (status/errorBody). */
-  UpstreamError: new (options: { message: string; status?: number; errorBody?: string; provider?: string }) => Error & {
+  /** Error class the resilience/classifier layer recognizes (status/errorBody/retryAfterSeconds). */
+  UpstreamError: new (options: {
+    message: string;
     status?: number;
     errorBody?: string;
     provider?: string;
+    modelId?: string;
+    retryAfterSeconds?: number;
+  }) => Error & {
+    status?: number;
+    errorBody?: string;
+    provider?: string;
+    modelId?: string;
+    retryAfterSeconds?: number;
   };
   /**
    * The client-fault refusal for a request this wire cannot represent

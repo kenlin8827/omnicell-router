@@ -60,15 +60,35 @@ export const DEFAULT_DEV_CONSOLE_PORT = 5173;
  *
  * Why 30 and not 2 h: a buffered call has NO progress signal, so the wall clock
  * is its only bound — and while it runs it holds the request, a credential's
- * concurrency/quota and the client's patience. A timeout is retriable, so the
- * retry budget multiplies it (`retry.inplace.maxAttempts` + the failover hops
- * ≈ 3 attempts worst case = 90 min for ONE client request). 30 min is already
- * ~3× the ceiling vendors impose on non-stream calls (Anthropic's SDK floors
- * its dynamic timeout at 10 min for a non-streaming large-max_tokens request),
- * so it never truncates a legitimate answer while it still caps a dead socket.
- * Override per provider with `provider.timeoutMs`.
+ * concurrency/quota and the client's patience. A timeout is retriable, so one
+ * attempt cap would be multiplied by the chain: `retry.inplace.budgetMs` stops
+ * a SECOND in-place dial on the same candidate, and `retry.totalBudgetMs`
+ * (this value by default) is the wall-clock ceiling on the whole chain of
+ * candidates, so the hops cannot add up past one attempt's worth. 30 min is
+ * already ~3× the ceiling vendors impose on non-stream calls (Anthropic's SDK
+ * floors its dynamic timeout at 10 min for a non-streaming large-max_tokens
+ * request), so it never truncates a legitimate answer while it still caps a
+ * dead socket. Override per provider with `provider.timeoutMs`.
  */
 export const DEFAULT_PROVIDER_TIMEOUT_MS = 30 * 60 * 1000;
+
+/**
+ * Wall-clock ceiling for ONE request's entire retry chain
+ * (`retry.totalBudgetMs`): every candidate the pool may dial plus their
+ * in-place ladders, measured from the pool's first dial.
+ *
+ * Why it exists: `DEFAULT_PROVIDER_TIMEOUT_MS` bounds one ATTEMPT, and a chain
+ * of N candidates (N = `retry.failover.maxAttempts`) multiplied it into an
+ * unbounded client wait — 2 × 30 min with no deadline anywhere in the pool.
+ * The in-place budget stops a second dial on the SAME candidate, but every
+ * failover hop is a candidate of its own and kept its own full attempt.
+ *
+ * The FIRST dial is never gated (a budget below one attempt would otherwise
+ * refuse every request); the ceiling only refuses to START another candidate,
+ * and it clamps what is left of each candidate's in-place ladder. Default =
+ * one full provider attempt, so a single slow-but-legitimate answer still fits.
+ */
+export const DEFAULT_RETRY_TOTAL_BUDGET_MS = DEFAULT_PROVIDER_TIMEOUT_MS;
 
 /**
  * STREAMED provider call (`createStream`) wall-clock cap when
@@ -91,6 +111,39 @@ export const DEFAULT_STREAM_TIMEOUT_MS = 60 * 60 * 1000;
  * Override per provider with `provider.streamIdleTimeoutMs`.
  */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
+
+/**
+ * Wall-clock ceiling for the in-place retry ladder on ONE candidate model
+ * (`retry.inplace.budgetMs`), measured from that candidate's first dial.
+ *
+ * Why a clock and not just an attempt count: `retry.inplace.maxAttempts` caps
+ * how many times we re-dial, but says nothing about how long the FAILED dial
+ * already took. `network_timeout` is an in-place-retriable cause and the
+ * buffered cap above is 30 minutes, so an attempt-count-only rule re-pays a
+ * half-hour timeout before a candidate that may answer in one second is ever
+ * tried. A guess is cheap only while the attempt was cheap — once the budget
+ * is spent, the next step has to be a different candidate.
+ *
+ * 2 s is the shape of a fast 503 (the endpoint ANSWERED — it refused), so the
+ * ladder still gets its one short retry and the KV cache stays usable. A
+ * provider-STATED wait (`Retry-After`) is not a guess and is bounded by
+ * `retry.inplace.maxRateLimitWaitMs` instead; the budget only asks that it was
+ * not already blown before the failure.
+ */
+export const DEFAULT_INPLACE_RETRY_BUDGET_MS = 2_000;
+
+/**
+ * In-place attempt allowance for a candidate with NO reachable alternative
+ * behind it — a named model (pin), the chain tail, or a failover cap already
+ * spent. With nothing to fail over to, the cheap-retry cap
+ * (`retry.inplace.maxAttempts`, default 1) answers 503 after ~300 ms; the last
+ * hope spends the whole in-place budget ladder instead (exponential backoff
+ * off `backoffMs`, still bounded by `retry.inplace.budgetMs`).
+ *
+ * A FLOOR, never a ceiling: an operator who raised `maxAttempts` above this
+ * keeps their number.
+ */
+export const DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS = 3;
 
 /**
  * Synthetic health-probe wall-clock bound (backend/src/resilience/health-prober.ts).
@@ -122,7 +175,7 @@ export const DEFAULT_QUOTA_PROBE_TIMEOUT_MS = 10_000;
  * cap (session / weekly / monthly) moves as the account spends, not per
  * second, and the vendor's own usage surfaces are not real-time either; 5 min
  * keeps the badge honest without turning the scheduler into a poller that the
- * upstream rate-limits (a 429 pauses the WHOLE engine, ADR-0009 §7).
+ * upstream rate-limits (a 429 gates that provider only, ADR-0009 §7).
  *
  * Per-entry `cacheTtlMs` overrides this (clamped [1 min, 24 h]); code adapters
  * use it as their default.

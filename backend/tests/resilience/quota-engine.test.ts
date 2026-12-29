@@ -787,7 +787,7 @@ describe('quota prober scheduling', () => {
     assert.deepEqual(prober.planProbes(1000), []);
   });
 
-  it('a 429 activates the ENGINE-LEVEL global backoff gate (not a per-entry field)', async () => {
+  it('a 429 activates the PER-PROVIDER backoff gate (not a per-entry field)', async () => {
     const tmp = sandboxPaths('quota-429');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -803,15 +803,15 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate active');
-      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses the whole scheduler');
+      assert.ok(prober.getRateLimitedUntil() > 10_000, 'provider gate active');
+      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses that provider');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
     }
   });
 
-  it('a 429 on the ADAPTER path also activates the engine-level global gate', async () => {
+  it('a 429 on the ADAPTER path also activates the provider gate', async () => {
     const tmp = sandboxPaths('quota-429-adapter');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -827,8 +827,67 @@ describe('quota prober scheduling', () => {
       });
       await prober.tick(10_000);
       assert.equal(calls, 1);
-      assert.ok(prober.getRateLimitedUntil() > 10_000, 'global gate active from adapter 429');
-      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses the whole scheduler');
+      assert.ok(prober.getRateLimitedUntil() > 10_000, 'provider gate active from adapter 429');
+      assert.equal(prober.planProbes(11_000).length, 0, 'gate pauses that provider');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('a 429 backoff is PER PROVIDER: one provider\'s gate never pauses the others', async () => {
+    const tmp = sandboxPaths('quota-429-per-provider');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const hits: string[] = [];
+      const gateBody = {
+        base_resp: { status_code: 0 },
+        model_remains: [
+          {
+            model_name: 'MiniMax-M2',
+            current_interval_total_count: 100,
+            current_interval_usage_count: 30,
+            remains_time: 60_000,
+          },
+        ],
+      };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          hits.push(provider);
+          return provider === 'deepseek'
+            ? new Response('', { status: 429 })
+            : new Response(JSON.stringify(gateBody), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      // Both providers are due in the same tick: deepseek answers 429, minimax succeeds.
+      await prober.tick(10_000);
+      assert.deepEqual(
+        [...hits].sort(),
+        ['deepseek', 'minimax'],
+        'one provider\'s 429 did not stop the other in the same tick'
+      );
+      assert.ok(prober.getRateLimitedUntil('deepseek') > 10_000, 'deepseek gate active');
+      assert.equal(prober.getRateLimitedUntil('minimax'), 0, 'minimax has no gate');
+      // While deepseek sits out its window, minimax is still schedulable.
+      prober.invalidatePair('minimax', 'K1');
+      assert.deepEqual(
+        prober.planProbes(20_000).map((p) => p.providerId),
+        ['minimax'],
+        'the unaffected provider keeps probing on its own cadence'
+      );
+      // A scoped refresh of the gated provider is refused; the other provider still refreshes.
+      const gated = await prober.refreshNow({ providerId: 'deepseek', keyHashPrefix: 'K1' });
+      assert.deepEqual(gated, { probed: 0, pending: 0, rateLimited: true, disabled: false, busy: false });
+      const other = await prober.refreshNow({ providerId: 'minimax', keyHashPrefix: 'K1' });
+      assert.deepEqual(other, { probed: 1, pending: 0, rateLimited: false, disabled: false, busy: false });
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
@@ -1042,7 +1101,7 @@ describe('quota prober scheduling', () => {
     }
   });
 
-  it('refreshNow refuses when the engine-level 429 gate is active', async () => {
+  it('refreshNow refuses when the provider-level 429 gate is active', async () => {
     const tmp = sandboxPaths('quota-refresh-gate');
     setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
     try {
@@ -1065,7 +1124,7 @@ describe('quota prober scheduling', () => {
         'the active gate refuses the manual cycle without clearing it'
       );
       assert.equal(calls, 1, 'no outbound call while gated');
-      assert.equal(prober.planProbes(10_100).length, 0, 'the gate still pauses scheduling');
+      assert.equal(prober.planProbes(10_100).length, 0, 'the gate still pauses scheduling for that provider');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
@@ -1268,6 +1327,111 @@ describe('quota prober scheduling', () => {
       assert.equal(global.cooldown, undefined);
       assert.equal(global.probed, 2);
       assert.equal(calls, 3);
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('multi-key same-provider 429 stops remaining keys in the same tick and honors Retry-After', async () => {
+    const tmp = sandboxPaths('quota-tick-429-ra');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      let calls = 0;
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [
+            { keyHashPrefix: 'K1', key: 'sk-1' },
+            { keyHashPrefix: 'K2', key: 'sk-2' },
+            { keyHashPrefix: 'K3', key: 'sk-3' },
+          ],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async () => {
+          calls++;
+          return new Response('', { status: 429, headers: { 'Retry-After': '120' } });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.equal(calls, 1, 'remaining keys for the same provider must be skipped inside the same tick');
+      assert.ok(prober.getRateLimitedUntil('deepseek') >= 10_000 + 120_000, 'Retry-After header honored as backoff floor');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('provider-only refreshNow({ providerId }) leaves other providers schedule untouched', async () => {
+    const tmp = sandboxPaths('quota-refresh-provider-only');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const hits: string[] = [];
+      const gateBody = {
+        base_resp: { status_code: 0 },
+        model_remains: [{ model_name: 'MiniMax-M2', current_interval_total_count: 100, current_interval_usage_count: 10, remains_time: 60_000 }],
+      };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          hits.push(provider);
+          return provider === 'deepseek'
+            ? new Response(JSON.stringify({ balance_infos: [{ currency: 'CNY', total_balance: '1' }] }), { status: 200 })
+            : new Response(JSON.stringify(gateBody), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.equal(prober.planProbes(10_100).length, 0);
+      hits.length = 0;
+
+      const report = await prober.refreshNow({ providerId: 'deepseek' });
+      assert.equal(report.probed, 1);
+      assert.deepEqual(hits, ['deepseek']);
+      // minimax schedule was untouched, so nothing is unexpectedly due right after.
+      assert.equal(prober.planProbes(10_100).length, 0);
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
+
+  it('whole-schedule refreshNow({}) keeps gated provider state and reports rateLimited: true', async () => {
+    const tmp = sandboxPaths('quota-refresh-partial-gate');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const gateBody = {
+        base_resp: { status_code: 0 },
+        model_remains: [{ model_name: 'MiniMax-M2', current_interval_total_count: 100, current_interval_usage_count: 10, remains_time: 60_000 }],
+      };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          return url.includes('deepseek')
+            ? new Response('', { status: 429, headers: { 'Retry-After': '120' } })
+            : new Response(JSON.stringify(gateBody), { status: 200 });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.ok(prober.getRateLimitedUntil('deepseek') >= 130_000);
+
+      const report = await prober.refreshNow({});
+      assert.equal(report.probed, 1, 'ungated minimax was refreshed');
+      assert.equal(report.rateLimited, true, 'skipped gated deepseek marks report rateLimited');
+      assert.ok(prober.getRateLimitedUntil('deepseek') >= 130_000, 'deepseek gate preserved');
+      assert.deepEqual(prober.planProbes(10_100), [], 'deepseek remains paused rather than cleared to due');
     } finally {
       setQuotaStoreForTests(undefined);
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });

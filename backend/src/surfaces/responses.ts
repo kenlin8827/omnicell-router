@@ -398,15 +398,34 @@ export const responsesSurface: ChatSurface = {
   executionError(err: unknown): { status: number; body: unknown } {
     const e = err as { statusCode?: unknown; message?: string; name?: string; code?: string } | null | undefined;
     const statusCode = e?.statusCode;
-    if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500) {
+    // Every integer status in the HTTP error range is the upstream's verdict and
+    // travels verbatim — the SAME window the chat, anthropic and gemini surfaces
+    // honour, because a client that receives 503 with `Retry-After` sleeps the
+    // stated wait and retries on its own (RFC 9110 §10.2.3/§15.6.4), while a
+    // synthesized 502 erases both the status and that wait. Only a status that is
+    // not an integer in 400–599 (a junk `statusCode`, a thrown plain Error) is
+    // replaced by the surface's own 502 upstream_error.
+    if (typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode <= 599) {
+      if (statusCode < 500) {
+        return {
+          status: statusCode,
+          body: {
+            error: {
+              message: e?.message || 'Bad request.',
+              type: 'invalid_request_error',
+              code: e?.code === 'context_length_exceeded' ? e.code
+                : e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
+            },
+          },
+        };
+      }
       return {
         status: statusCode,
         body: {
           error: {
-            message: e?.message || 'Bad request.',
+            message: e?.message || 'Upstream execution failed.',
             type: 'invalid_request_error',
-            code: e?.code === 'context_length_exceeded' ? e.code
-              : e?.name === 'IrUnsupportedError' ? 'unsupported_parameter' : 'invalid_request_error',
+            code: 'upstream_error',
           },
         },
       };

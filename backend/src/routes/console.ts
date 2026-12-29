@@ -2371,8 +2371,9 @@ export function registerConsoleRoutes(
   // Console "refresh now": invalidate (one pair, or the whole schedule), then
   // run ONE bounded probe cycle INSIDE the request — the page awaits this and
   // re-reads the snapshot, so fresh numbers land before it repaints. The
-  // interval tick and its due-based cadence are untouched; the engine-level
-  // 429 gate still wins (active gate refuses, mid-cycle 429 stops the cycle).
+  // interval tick and its due-based cadence are untouched; the per-provider
+  // 429 gate still wins (a gated scope refuses, a mid-cycle 429 leaves that
+  // provider's remaining pairs due for the next tick).
   app.post('/api/admin/quota/refresh', async (req) => {
     const body = req.body as { providerId?: string; keyHashPrefix?: string };
     const prober = getQuotaProber();
@@ -7292,7 +7293,9 @@ export function registerConsoleRoutes(
     // newly active or reshaped constraints start empty — the response reflects
     // exactly what the reloaded engine enforces.
     const subject = credentialSubject(provider, prefix);
-    const windows = getRateLimiter().snapshot().filter((w) => w.subject === subject);
+    const windows = getRateLimiter()
+      .snapshot()
+      .filter((w) => w.subject === subject || w.subject.startsWith(`${subject}#`));
     return { status: 'ok', success: true, limits: rules.length > 0 ? rules : undefined, windows };
   };
   app.put('/api/admin/credentials/limits', handleSetCredentialLimits);

@@ -4,16 +4,21 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 const getRateLimitEvents = vi.fn();
 const getRateLimitWindows = vi.fn();
 
-vi.mock('../lib/api', () => ({
-  api: {
-    getRateLimitEvents: (...args: unknown[]) => getRateLimitEvents(...args),
-    getRateLimitWindows: (...args: unknown[]) => getRateLimitWindows(...args),
-    clearRateLimitEvents: vi.fn(),
-    resetRateLimitWindows: vi.fn(),
-  },
-}));
+vi.mock('../lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/api')>();
+  return {
+    ...actual,
+    api: {
+      getRateLimitEvents: (...args: unknown[]) => getRateLimitEvents(...args),
+      getRateLimitWindows: (...args: unknown[]) => getRateLimitWindows(...args),
+      clearRateLimitEvents: vi.fn(),
+      resetRateLimitWindows: vi.fn(),
+    },
+  };
+});
 
 import { RateLimitPage } from './RateLimitPage';
+import { api, COOLDOWN_ONLY_RULE } from '../lib/api';
 import { I18nProvider } from '../i18n/testing';
 import { ToastProvider } from '../components/ToastProvider';
 import { ConfirmProvider } from '../components/ConfirmProvider';
@@ -122,5 +127,40 @@ describe('Rate-limit page — toolbar and auto-refresh preference', () => {
       await vi.advanceTimersByTimeAsync(9000);
     });
     expect(getRateLimitEvents).toHaveBeenCalledTimes(3);
+  });
+
+  it('renders COOLDOWN_ONLY_RULE rows with dashes, amber cooldown, excludes from at-cap count, and resets them', async () => {
+    const resetSpy = vi.mocked(api.resetRateLimitWindows);
+    resetSpy.mockReset();
+    resetSpy.mockResolvedValue({ status: 'ok', reset: 1 } as never);
+    getRateLimitWindows.mockResolvedValueOnce({
+      status: 'ok',
+      windows: [
+        {
+          subject: 'credential:p:ab12#p/m1',
+          rule: COOLDOWN_ONLY_RULE,
+          countable: 'requests',
+          used: 0,
+          limit: 0,
+          retryAfterMs: 0,
+          cooldownMs: 15_000,
+        },
+      ],
+    });
+    renderPage();
+    expect(await screen.findByText('p:ab12#p/m1')).toBeTruthy();
+    expect(screen.queryByText(/at cap/i)).toBeNull();
+    const row = screen.getByText('p:ab12#p/m1').closest('tr')!;
+    const cells = row.querySelectorAll('td');
+    expect(cells[3].textContent).toBe('—');
+    expect(cells[4].textContent).toBe('—');
+    expect(cells[5].textContent).toBe('15s');
+
+    fireEvent.click(row.querySelector('button[title="Reset"]')!);
+    const resetButtons = await screen.findAllByRole('button', { name: 'Reset' });
+    fireEvent.click(resetButtons[resetButtons.length - 1]);
+    await waitFor(() =>
+      expect(resetSpy).toHaveBeenCalledWith('credential:p:ab12#p/m1', COOLDOWN_ONLY_RULE),
+    );
   });
 });

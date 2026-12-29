@@ -900,6 +900,16 @@ function stopReasonOf(response: CanonicalResponse): string {
 }
 
 /**
+ * Anthropic `error.type` for a canonical upstream error code. The canonical
+ * event carries the upstream's own code (`rate_limit_error`,
+ * `overloaded_error`, `insufficient_quota`, a numeric `429`, …) and flattening
+ * every one of them to `api_error` makes a client that branches on the type
+ * (Claude Code retries a `rate_limit_error`/`overloaded_error` differently) see
+ * a plain server failure. Unknown and absent codes still answer `api_error`.
+ */
+import { anthropicWireErrorType as anthropicErrorType } from '../stream-error-classification.js';
+
+/**
  * Anthropic's opening `usage` is a PLACEHOLDER, not a measurement: the carrier itself streams
  * `{input_tokens: 0, output_tokens: 0}` on `message_start` and the real numbers on
  * `message_delta`. The field is REQUIRED there, so a gateway that omits it makes the client
@@ -983,6 +993,7 @@ export class AnthropicMessagesEventEncoder {
   private readonly blocks = new Map<string, number>();
 
   public encode(event: import('../types.js').StreamEvent, model: string, finalResponse?: CanonicalResponse): Wire[] {
+    if (this.terminal) return [];
     assertCanonicalStreamEventSupported(event, PROTOCOL);
     if ((event.candidateIndex ?? 0) !== 0) return [];
     if (model) this.model = model;
@@ -1107,7 +1118,10 @@ export class AnthropicMessagesEventEncoder {
       if (event.type === 'response.failed') {
         return [{
           type: 'error',
-          error: { type: 'api_error', message: response.error?.message ?? response.reason ?? 'Upstream stream failed.' },
+          error: {
+            type: anthropicErrorType(response.error?.code),
+            message: response.error?.message ?? response.reason ?? 'Upstream stream failed.',
+          },
         }];
       }
       // A finish/decoder gap can leave text/tool blocks open — close them so
@@ -1130,7 +1144,7 @@ export class AnthropicMessagesEventEncoder {
     if (event.type === 'error') {
       if (this.terminal) return [];
       this.terminal = true;
-      return [{ type: 'error', error: { type: 'api_error', message: event.message } }];
+      return [{ type: 'error', error: { type: anthropicErrorType(event.code), message: event.message } }];
     }
     return [];
   }

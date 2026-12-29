@@ -81,11 +81,11 @@ const AUTH_401: ErrorDiagnosis = {
   reason: '401 invalid_api_key', reasonCode: 'breaker.auth', reasonParams: { model: 'p/x', provider: 'p' },
   tripScope: 'credential', credentialSuspect: true,
 };
-// Retry-After 30s > the default 2000ms boundary -> hard trip by today's shape.
+// Retry-After 60s > the default in-place wait budget (30s) -> hard trip.
 const RA_LONG_429: ErrorDiagnosis = {
   category: 'RATE_LIMITED', isRetriable: true, isInPlaceRetriable: false,
-  shouldTripBreaker: true, hardTrip: true, minCooldownMs: 30_000, retryAfterSeconds: 30,
-  reason: '429 Retry-After: 30s', reasonCode: 'breaker.rate_limit', reasonParams: { model: 'p/x', retry_after: 30 },
+  shouldTripBreaker: true, hardTrip: true, minCooldownMs: 60_000, retryAfterSeconds: 60,
+  reason: '429 Retry-After: 60s', reasonCode: 'breaker.rate_limit', reasonParams: { model: 'p/x', retry_after: 60 },
 };
 // No Retry-After at all: counted statistical failure (countedness has no toggle).
 const NO_RA_429: ErrorDiagnosis = {

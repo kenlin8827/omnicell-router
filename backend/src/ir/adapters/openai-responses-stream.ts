@@ -254,7 +254,10 @@ export class OpenAIResponsesStreamDecoder {
       this.nativeTerminal = true;
       this.terminalSent = true;
       const error = record(frame.error ?? frame);
-      return [{ type: 'error', code: error.code, message: String(error.message ?? 'Responses stream failed.') }];
+      const code = typeof error.code === 'string' && error.code.length > 0
+        ? error.code
+        : typeof error.code === 'number' && Number.isFinite(error.code) ? String(error.code) : undefined;
+      return [{ type: 'error', ...(code !== undefined ? { code } : {}), message: String(error.message ?? 'Responses stream failed.') }];
     }
     if (type === 'response.in_progress' || type === 'response.queued' || type === 'ping' || type === 'keepalive' || BUILTIN_TOOL_PROGRESS_RE.test(type)) return [];
     return invalid(`unsupported event "${type || 'missing type'}".`);

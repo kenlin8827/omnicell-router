@@ -9,7 +9,7 @@ import {
   truncateEventMessage,
 } from '../utils/event-ring.js';
 import { DIAGNOSTIC_ERROR_BODY_MAX_CHARS } from './upstream-body-redaction.js';
-import type { ErrorCategory } from '../resilience/types.js';
+import type { ErrorCategory, FailureScopeBasis, TripScope } from '../resilience/types.js';
 
 /**
  * The failure_events ledger — the "WHICH model calls failed, and WHY"
@@ -101,6 +101,14 @@ export interface FailureEvent {
    *  deciding, threaded by the orchestrator. Undefined for sessionless
    *  callers (direct evaluate() invocations, probes). */
   sessionId?: string;
+  /** Blast radius the breaker ACTUALLY applied to this failure (ADR-0004):
+   *  the classifier's diagnosed scope, a rule override, or a widened
+   *  escalation. Absent when the attempt never reached the breaker (retried in
+   *  place, breaker-exempt, or a judge row with no breaker verdict). */
+  tripScope?: TripScope;
+  /** What resolved `tripScope` — 'classifier' | 'rule' | 'escalation'.
+   *  The operator-facing answer to "why was this model/credential cooled". */
+  tripBasis?: FailureScopeBasis;
 }
 
 export interface FailureEventInput {
@@ -112,6 +120,8 @@ export interface FailureEventInput {
   message: string;
   role: FailureEventRole;
   sessionId?: string;
+  tripScope?: TripScope;
+  tripBasis?: FailureScopeBasis;
 }
 
 export interface FailureEventStore {
@@ -159,6 +169,10 @@ export class FailureEventLog {
       last.message = truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS);
       if (input.status === undefined) delete last.status;
       else last.status = input.status;
+      if (input.tripScope === undefined) delete last.tripScope;
+      else last.tripScope = input.tripScope;
+      if (input.tripBasis === undefined) delete last.tripBasis;
+      else last.tripBasis = input.tripBasis;
       this.ring.touchCoalesced(last);
       return;
     }
@@ -175,6 +189,8 @@ export class FailureEventLog {
       message: truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS),
       role: input.role,
       sessionId: input.sessionId,
+      tripScope: input.tripScope,
+      tripBasis: input.tripBasis,
     });
   }
 

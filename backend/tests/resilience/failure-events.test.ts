@@ -98,6 +98,21 @@ describe('FailureEventLog — ring, coalescing, filters', () => {
     expect(coalesced.status).toBe(429);
   });
 
+  test('the brake verdict (tripScope/tripBasis) is latest-wins and cleared when a repeat has none', () => {
+    const log = new FailureEventLog();
+    const base = { model: 'm1', provider: 'p', keyHashPrefix: 'aaaa', errorClass: 'RATE_LIMITED' as const, status: 429, message: 'rate', role: 'serving' as const };
+    // A rung that retried in place never consulted the breaker → no verdict.
+    log.record({ ...base, tripScope: 'pair', tripBasis: 'classifier' }, 1000);
+    log.record({ ...base }, 2000);
+    expect(log.list()[0].tripScope).toBeUndefined();
+    expect(log.list()[0].tripBasis).toBeUndefined();
+    // The escalation write lands on the same coalesced row.
+    log.record({ ...base, tripScope: 'credential', tripBasis: 'escalation' }, 3000);
+    expect(log.list().length).toBe(1);
+    expect(log.list()[0].tripScope).toBe('credential');
+    expect(log.list()[0].tripBasis).toBe('escalation');
+  });
+
   test('the credential axis splits rows: two keys of one model never fold together', () => {
     const log = new FailureEventLog();
     const base = { model: 'm1', provider: 'p', errorClass: 'AUTHENTICATION_ERROR' as const, status: 401, message: 'bad key', role: 'serving' as const };
@@ -198,7 +213,7 @@ describe('FailureEventLog durable mirror (traces.db, independent handle)', () =>
       const log = new FailureEventLog();
       log.attachStore(store!);
       log.record({ model: 'm1', provider: 'p', keyHashPrefix: 'kp1', errorClass: 'RATE_LIMITED', status: 429, message: 'a', role: 'serving' }, 1000);
-      log.record({ model: 'm1', provider: 'p', keyHashPrefix: 'kp1', errorClass: 'RATE_LIMITED', status: 429, message: 'a', role: 'serving' }, 2000); // coalesces to ×2
+      log.record({ model: 'm1', provider: 'p', keyHashPrefix: 'kp1', errorClass: 'RATE_LIMITED', status: 429, message: 'a', role: 'serving', tripScope: 'pair', tripBasis: 'classifier' }, 2000); // coalesces to ×2
       log.record({ model: 'm2', provider: 'p', errorClass: 'TIMEOUT', message: 'b', role: 'judge' }, 3000);
 
       // A fresh log + fresh handle over the SAME dir — the boot-replay shape.
@@ -212,6 +227,8 @@ describe('FailureEventLog durable mirror (traces.db, independent handle)', () =>
       expect(m1.count).toBe(2); // the coalesced count survives the round-trip
       expect(m1.status).toBe(429);
       expect(m1.keyHashPrefix).toBe('kp1'); // the pair axis survives too
+      expect(m1.tripScope).toBe('pair'); // the brake verdict survives the round-trip
+      expect(m1.tripBasis).toBe('classifier');
 
       // clear() wipes ring AND mirror.
       log2.clear();
@@ -268,9 +285,11 @@ describe('Serving emitter — a real candidate-pool failure lands in the ledger'
     const upstream = serve({
       port: 0,
       async fetch() {
-        // Short Retry-After (≤ the 2s in-place threshold) makes the 429
-        // burst-class retriable: one in-place retry follows the first
-        // attempt, and both coalesce into one ledger row.
+        // Short Retry-After (≤ the in-place wait budget) makes the 429
+        // burst-class retriable. The chain holds ONE candidate, so it is the
+        // last hope and spends the whole in-place ladder
+        // (`DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS`, 3 attempts, each paying
+        // the stated 1 s) — every attempt coalesces into the same ledger row.
         return new Response('rate limited', { status: 429, headers: { 'Retry-After': '1' } });
       },
     });
@@ -286,8 +305,8 @@ describe('Serving emitter — a real candidate-pool failure lands in the ledger'
       registry.refreshCredentialChain('rl', [toCallCredential('sk-test')]);
       const expectedPrefix = keyHashPrefix('sk-test');
       const req: ChatCompletionRequest = { model: 'rl/m1', messages: [{ role: 'user', content: 'hello' }] };
-      // The chain has exactly one candidate: the attempt fails, the in-place
-      // retry fails too, then the pool exhausts and process() throws.
+      // The chain has exactly one candidate: each rung of the last-candidate
+      // in-place ladder fails, then the pool exhausts and process() throws.
       await expect(processIR(orchestrator, req)).rejects.toBeTruthy();
 
       const rows = getFailureEventLog().list();
@@ -298,10 +317,15 @@ describe('Serving emitter — a real candidate-pool failure lands in the ledger'
       expect(row.provider).toBe('rl');
       expect(row.errorClass).toBe('RATE_LIMITED');
       expect(row.status).toBe(429);
-      expect(row.count).toBe(2); // in-place retry coalesced into the same row
+      expect(row.count).toBe(3); // the 3-rung in-place ladder coalesced into one row
       // Pair attribution: the provider's single key is stamped on the row, so
       // the console can name the credential that actually failed.
       expect(row.keyHashPrefix).toBe(expectedPrefix);
+      // The blast radius the brake applied rides on the row: a plain 429 cools
+      // this model × key pair only, decided by the classifier's diagnosis (no
+      // rule override, no multi-model escalation).
+      expect(row.tripScope).toBe('pair');
+      expect(row.tripBasis).toBe('classifier');
     } finally {
       upstream.stop(true);
     }
@@ -345,6 +369,55 @@ describe('Serving emitter — a real candidate-pool failure lands in the ledger'
       expect(rows.length).toBe(1);
       expect(rows[0].status).toBe(400);
       expect(rows[0].message).toContain(tail);
+      expect(rows[0].tripScope).toBeUndefined();
+      expect(rows[0].tripBasis).toBeUndefined();
+    } finally {
+      upstream.stop(true);
+    }
+  });
+
+  test('rule-disabled 5xx and circuitBreaker.enabled: false record undefined tripScope and tripBasis', async () => {
+    const upstream = serve({
+      port: 0,
+      async fetch() {
+        return new Response('server error', { status: 500 });
+      },
+    });
+    try {
+      const baseProviders = [{ name: 'nd', type: 'openai-chat', baseUrl: `http://localhost:${upstream.port}`, apiKey: 'sk-test' }];
+      const baseModels = [{ id: 'nd/m1', provider: 'nd', upstreamModel: 'm1', tier: 'plus', pricing: { input: 0, output: 0, cacheRead: 0 } }];
+
+      // Case 1: counting.serverErrors disabled via rule.
+      const cfgRuleOff = makeConfig(baseProviders, baseModels);
+      cfgRuleOff.circuitBreaker = {
+        enabled: true,
+        rules: {
+          counting: {
+            serverErrors: { enabled: false },
+          },
+        },
+      };
+      const boot1 = bootServer(cfgRuleOff);
+      boot1.registry.refreshCredentialChain('nd', [toCallCredential('sk-test')]);
+      await expect(processIR(boot1.orchestrator, { model: 'nd/m1', messages: [{ role: 'user', content: 'hi' }] })).rejects.toBeTruthy();
+      const rows1 = getFailureEventLog().list().filter((r) => r.model === 'nd/m1');
+      expect(rows1.length).toBe(1);
+      expect(rows1[0].status).toBe(500);
+      expect(rows1[0].tripScope).toBeUndefined();
+      expect(rows1[0].tripBasis).toBeUndefined();
+
+      // Case 2: circuitBreaker globally disabled.
+      setFailureEventLogForTests(new FailureEventLog());
+      const cfgOff = makeConfig(baseProviders, baseModels);
+      cfgOff.circuitBreaker = { enabled: false };
+      const boot2 = bootServer(cfgOff);
+      boot2.registry.refreshCredentialChain('nd', [toCallCredential('sk-test')]);
+      await expect(processIR(boot2.orchestrator, { model: 'nd/m1', messages: [{ role: 'user', content: 'hi' }] })).rejects.toBeTruthy();
+      const rows2 = getFailureEventLog().list().filter((r) => r.model === 'nd/m1');
+      expect(rows2.length).toBe(1);
+      expect(rows2[0].status).toBe(500);
+      expect(rows2[0].tripScope).toBeUndefined();
+      expect(rows2[0].tripBasis).toBeUndefined();
     } finally {
       upstream.stop(true);
     }

@@ -3,6 +3,7 @@ import type { ContentPart, OutputItem, StreamEvent } from '../types.js';
 import { IrUpstreamError } from '../errors.js';
 import { geminiMediaPartFromWire, googleFinishReason, googleUsageFromWire } from './google-gemini.js';
 import { upstreamToolCallId } from '../tool-identity.js';
+import { normalizeStreamErrorCode } from '../stream-error-classification.js';
 import { normalizeToolArgumentsToString } from './tool-arguments.js';
 
 function record(value: unknown): Record<string, any> {
@@ -43,19 +44,20 @@ export class GoogleGeminiStreamDecoder {
   }
 
   public push(raw: unknown): StreamEvent[] {
+    if (this.terminalSent) return [];
     const body = record(raw);
+    if (body.error) {
+      this.nativeTerminal = true;
+      this.terminalSent = true;
+      const error = record(body.error);
+      const code = normalizeStreamErrorCode(error.status ?? error.code);
+      return [{ type: 'error', ...(code !== undefined ? { code } : {}), message: String(error.message ?? 'Gemini stream failed.') }];
+    }
     const events: StreamEvent[] = [];
     this.ensureCreated(body, events);
     if (body.usageMetadata) {
       const usage = googleUsageFromWire(body.usageMetadata);
       if (usage) events.push({ type: 'response.usage', usage });
-    }
-    if (body.error) {
-      this.nativeTerminal = true;
-      this.terminalSent = true;
-      const error = record(body.error);
-      events.push({ type: 'error', code: error.status ?? error.code, message: String(error.message ?? 'Gemini stream failed.') });
-      return events;
     }
     const feedback = record(body.promptFeedback);
     if (feedback.blockReason) {

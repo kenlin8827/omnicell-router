@@ -4,6 +4,7 @@ import { evalSuccessIf, resolveWindows, validateEntry } from './dsl.js';
 import { captureBody, resolveVerdict, upstreamCode } from './verdict.js';
 import { getQuotaStore } from './store.js';
 import { proxiedFetch } from '../utils/proxy.js';
+import { parseRetryAfterSeconds } from '../utils/retry-after.js';
 import type {
   QuotaCodeAdapter,
   LastProbeCapture,
@@ -248,9 +249,11 @@ export interface RunProbeOpts {
 /** HTTP outcome split the scheduler cares about. */
 export interface ProbeRunResult {
   outcome: QuotaProbeOutcome;
-  /** True when the endpoint answered 429 — drives the ENGINE-LEVEL global
-   *  backoff (never a per-entry field — scheduling is engine-level logic). */
+  /** True when the endpoint answered 429 — the prober turns this into a
+   *  per-provider backoff gate (upstream evidence about ONE provider). */
   rateLimited: boolean;
+  /** Parsed `Retry-After` header (seconds) from a 429 response, if stated. */
+  retryAfterSeconds?: number;
   /** Raw last exchange (memory-only, display-safe) — absent only when the
    *  transport failed before any response existed. */
   http?: LastProbeCapture;
@@ -298,7 +301,15 @@ export async function runDslProbe(entry: QuotaProbeEntry, opts: RunProbeOpts): P
       ...(raw ? { body: raw.length > LAST_BODY_MAX_JSON_CHARS ? raw.slice(0, LAST_BODY_MAX_CHARS) : (parsed ?? raw.slice(0, LAST_BODY_MAX_CHARS)) } : {}),
       ...(bodyReadError ? { detail: `response body read failed: ${bodyReadError}` } : {}),
     };
-    if (res.status === 429) return { outcome: { ok: false, reason: 'status' }, rateLimited: true, http };
+    if (res.status === 429) {
+      const retryAfterSeconds = parseRetryAfterSeconds(res.headers.get('retry-after'));
+      return {
+        outcome: { ok: false, reason: 'status' },
+        rateLimited: true,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        http,
+      };
+    }
     if (res.status === 401 || res.status === 403) return { outcome: { ok: false, reason: 'auth' }, rateLimited: false, http };
     if (!res.ok) return { outcome: { ok: false, reason: 'status' }, rateLimited: false, http };
 
@@ -533,8 +544,9 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
       outcome = { ok: false, reason };
       http = { url: entryId, ok: false, error: reason, detail: `adapter threw: ${failureCause(err)}` };
     }
-    // Any 429 from any probe (DSL or adapter) activates the engine-level global
-    // backoff — adapters report it as a plain status failure, so lift it here.
+    // A 429 from either probe path (DSL or adapter) is reported as its own
+    // flag so the scheduler can gate that provider — adapters report it as a
+    // plain status failure, so lift it here.
     if (http?.status === 429) rateLimited = true;
   } else {
     const entry = target.entry;

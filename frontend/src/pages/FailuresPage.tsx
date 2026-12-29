@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { AlertOctagon, Search, Inbox, Eraser, Trash2, Copy, Eye, ArrowRight, X, AlertCircle, KeyRound, Clock, LayoutGrid, ListFilter } from 'lucide-react';
-import { api, type FailureEvent, type FailureErrorClass, type FailureEventRole } from '../lib/api';
+import {
+  api,
+  type FailureEvent,
+  type FailureErrorClass,
+  type FailureEventRole,
+  type FailureScopeBasis,
+  type BreakerTripScope,
+} from '../lib/api';
 import { useI18n } from '../i18n/I18nContext';
 import { useConfirm } from '../components/ConfirmProvider';
 import { useToast } from '../components/ToastProvider';
@@ -41,6 +48,23 @@ const CLASS_COLORS: Record<FailureErrorClass, string> = {
   MANUAL: 'var(--text-dim)',
   UNKNOWN: 'var(--text-dim)',
   TIMEOUT: 'var(--accent-amber)',
+};
+
+/** Blast radius the breaker applied (mirrors backend `TripScope`) — reuses the
+ *  guardrails scope labels so both pages word the same radius the same way. */
+const TRIP_SCOPE_KEY: Record<BreakerTripScope, string> = {
+  model: 'guardrails.scopeModel',
+  pair: 'guardrails.scopePair',
+  credential: 'guardrails.scopeCredential',
+  provider: 'guardrails.scopeProvider',
+};
+
+/** What resolved that radius: the classifier's diagnosis, a breaker rule
+ *  override, or a multi-model 429 escalation (`trip.rateLimit.escalate`). */
+const TRIP_BASIS_KEY: Record<FailureScopeBasis, string> = {
+  classifier: 'failuresPage.tripBasisClassifier',
+  rule: 'failuresPage.tripBasisRule',
+  escalation: 'failuresPage.tripBasisEscalation',
 };
 
 const ROLE_COLORS: Record<FailureEventRole, string> = {
@@ -873,6 +897,27 @@ export const FailuresPage: React.FC = () => {
               ]}
             />
             <DescRow cells={[[t('failuresPage.colSession'), <span style={MONO}>{detailEvent.sessionId ?? '—'}</span>]]} />
+            {/* Blast radius + why (ADR-0004): the ledger carries the breaker's
+                verdict so an operator can tell a single-model cooldown from a
+                credential-wide one, and a classifier verdict from a rule
+                override or a multi-model 429 escalation. Absent when the
+                attempt never reached the breaker. */}
+            {detailEvent.tripScope && (
+              <DescRow
+                cells={[
+                  [
+                    t('failuresPage.detailBreakerVerdict'),
+                    <span style={MONO}>{t(TRIP_SCOPE_KEY[detailEvent.tripScope])}</span>,
+                  ],
+                  [
+                    t('failuresPage.detailBreakerWhy'),
+                    <span style={MONO}>
+                      {detailEvent.tripBasis ? t(TRIP_BASIS_KEY[detailEvent.tripBasis]) : '—'}
+                    </span>,
+                  ],
+                ]}
+              />
+            )}
             {/* The message is the payload the ledger exists to keep (complete
                 redacted upstream error, up to 16 KiB) and the one thing the
                 table must truncate — so it is a full-width row of the SAME

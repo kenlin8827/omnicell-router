@@ -487,6 +487,15 @@ export function googleUsageToWire(usage: Usage | undefined): Wire | undefined {
   return out;
 }
 
+/**
+ * Google RPC `status` + HTTP code for a canonical upstream error code. A Gemini
+ * client branches on the gRPC status (`RESOURCE_EXHAUSTED` is retried with
+ * backoff, `UNAVAILABLE` fails over), so collapsing every mid-stream error into
+ * `500 / INTERNAL` erases the one fact the client needs. Unknown and absent
+ * codes still answer `500 / INTERNAL`.
+ */
+import { geminiWireErrorStatus as geminiErrorStatus } from '../stream-error-classification.js';
+
 function geminiFinishReasonOf(reason: string | undefined, status: CanonicalResponse['status']): string {
   if (reason === 'length') return 'MAX_TOKENS';
   if (reason === 'content_filter') return 'SAFETY';
@@ -618,7 +627,14 @@ export class GoogleGeminiEventEncoder {
       return [];
     }
     if (event.type === 'response.usage') return [];
-    if (event.type === 'response.completed' || event.type === 'response.incomplete' || event.type === 'response.failed') {
+    if (event.type === 'response.failed') {
+      if (this.terminal) return [];
+      this.terminal = true;
+      const code = event.error?.code ?? finalResponse?.error?.code;
+      const message = event.error?.message ?? finalResponse?.error?.message ?? event.reason ?? finalResponse?.reason ?? 'Upstream stream failed.';
+      return [{ error: { ...geminiErrorStatus(code), message } }];
+    }
+    if (event.type === 'response.completed' || event.type === 'response.incomplete') {
       if (this.terminal) return [];
       this.terminal = true;
       if (!finalResponse) return [];
@@ -627,7 +643,7 @@ export class GoogleGeminiEventEncoder {
     if (event.type === 'error') {
       if (this.terminal) return [];
       this.terminal = true;
-      return [{ error: { code: 500, message: event.message, status: 'INTERNAL' } }];
+      return [{ error: { ...geminiErrorStatus(event.code), message: event.message } }];
     }
     if (event.type === 'response.output_text.delta') {
       if (!event.text) return [];
@@ -678,6 +694,14 @@ export class GoogleGeminiEventEncoder {
   public encodeTerminal(response: CanonicalResponse, model: string): Wire[] {
     if (this.terminal) return [];
     this.terminal = true;
+    if (response.status === 'failed') {
+      return [{
+        error: {
+          ...geminiErrorStatus(response.error?.code),
+          message: response.error?.message ?? response.reason ?? 'Upstream stream failed.',
+        },
+      }];
+    }
     return this.terminalChunk(response, model);
   }
 

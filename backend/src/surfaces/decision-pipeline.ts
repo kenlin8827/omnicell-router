@@ -24,6 +24,8 @@ import { getRateLimiter, credentialSubject, apiKeySubject } from '../ratelimit/r
 import { UpstreamError, ClientAbortedError } from '../resilience/error-classifier.js';
 import { IrUnsupportedError } from '../ir/errors.js';
 import { buildSystemoneOcrHeaders } from './ocr-headers.js';
+import { retryAfterHeaders } from './retry-after-headers.js';
+import { retryAfterFromError } from '../utils/retry-after.js';
 import { systemoneSurface } from './systemone.js';
 import type { TransportContext } from './types.js';
 
@@ -346,6 +348,7 @@ export async function runDecisionSurface(
   try {
     const tried: string[] = [];
     let lastError: unknown;
+    let earliestWaitUntilMs: number | undefined;
     for (let index = 0; index < chain.length; index++) {
       const candidate = chain[index];
       // A candidate that cannot finish inside what is left is never started.
@@ -365,6 +368,16 @@ export async function runDecisionSurface(
       if (!attempt.ok) {
         const err = attempt.error;
         lastError = err;
+        const attemptStatus = errorStatus(err);
+        if (attemptStatus === 429 || attemptStatus === 503) {
+          const stated = retryAfterFromError(err);
+          if (stated !== undefined) {
+            const until = Date.now() + stated * 1000;
+            if (earliestWaitUntilMs === undefined || until < earliestWaitUntilMs) {
+              earliestWaitUntilMs = until;
+            }
+          }
+        }
         // The client hanging up is never a reason to dial again.
         if (!deadlineHit && (err instanceof ClientAbortedError || clientSignal?.aborted)) throw err;
         // An IR refusal is a verdict about THIS request — a parameter or a context
@@ -427,6 +440,13 @@ export async function runDecisionSurface(
     // a decision, so the answer says which models were dialled rather than
     // blaming one arbitrary hop.
     const lastMessage = (lastError as { message?: string } | undefined)?.message;
+    const lastStatus = errorStatus(lastError);
+    const chainRetryAfter =
+      !deadlineHit && earliestWaitUntilMs !== undefined
+        ? retryAfterHeaders({ retryAfterSeconds: Math.max(0, (earliestWaitUntilMs - Date.now()) / 1000) }, 503)
+        : !deadlineHit && (lastStatus === 429 || lastStatus === 503)
+          ? retryAfterHeaders(lastError, lastStatus)
+          : undefined;
     t.sendJson(
       503,
       systemoneSurface.errorBody(
@@ -435,7 +455,10 @@ export async function runDecisionSurface(
           deadlineHit ? `chain budget ${timeoutMs}ms exhausted` : lastMessage || 'upstream failure'
         }`,
         'no_healthy_model'
-      )
+      ),
+      // Only propagate Retry-After from a 429/503 upstream wait (never from a
+      // 400/401/402/500 lastError or a local chain-deadline timeout).
+      chainRetryAfter
     );
   } catch (err) {
     // Error policy verbatim: integer statusCode in [400,600) passes through,
@@ -458,7 +481,8 @@ export async function runDecisionSurface(
         e?.systemoneCode || (err instanceof IrUnsupportedError
           ? err.code === 'context_length_exceeded' ? err.code : 'unsupported_parameter'
           : err instanceof UpstreamError ? 'upstream_error' : 'api_error')
-      )
+      ),
+      retryAfterHeaders(err, status)
     );
   } finally {
     clearTimeout(timer);

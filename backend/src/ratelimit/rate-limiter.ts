@@ -130,13 +130,30 @@ interface Constraint {
   limit: number;
 }
 
-/** Subject identity helpers — the only two spellings the engine understands. */
+/** Subject identity helpers — the only spellings the engine understands. */
 export function apiKeySubject(id: string): string {
   return `apikey:${id}`;
 }
 export function credentialSubject(provider: string, keyHashPrefix: string): string {
   return `credential:${provider}:${keyHashPrefix}`;
 }
+/**
+ * One credential × one model — the PAIR a plain 429 most likely names: an
+ * upstream per-model window (RPM/TPM on that model) throttles only that pair,
+ * so its shaping cooldown never cools the credential's other models. The `#`
+ * separator keeps the pair subject disjoint from any credential subject.
+ */
+export function credentialModelSubject(provider: string, keyHashPrefix: string, modelId: string): string {
+  return `credential:${provider}:${keyHashPrefix}#${modelId}`;
+}
+
+/**
+ * Snapshot `rule` label for a subject that carries a live shaping cooldown but
+ * no local constraint at all — the credential × model pair a plain 429 cools.
+ * Such a row has no window math (`limit`/`used` 0), so readers use the label to
+ * tell "cooled by upstream evidence" apart from a configured cap.
+ */
+export const COOLDOWN_ONLY_RULE = 'cooldown';
 
 /** Go/Prometheus duration syntax: `500ms`, `30s`, `5m`, `1h`, `1d`. */
 const DURATION_PATTERN = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
@@ -150,19 +167,24 @@ const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_00
 const MAX_WINDOW_EVENTS = 100_000;
 
 /**
- * Cooldown floor/ceiling for an upstream-429 penalty (see penalize). The floor
+ * Cooldown floor/ceiling for an upstream throttle penalty (see penalize). The floor
  * keeps a missing/garbage Retry-After from being meaningless; the ceiling
  * bounds a pathological header ("retry after 400 days") to a day.
+ *
+ * Named for the EVIDENCE (a provider-stated throttle), not for the status digit:
+ * the penalty is fed by a diagnosis on the quota radius, and the answer that
+ * produced it can carry 429 or a vendor-specific throttle status. A 5xx stays on
+ * the outage radius (resilience/error-classifier.ts), so it never reaches here.
  */
-export const UPSTREAM_429_MIN_COOLDOWN_MS = 1_000;
-export const UPSTREAM_429_MAX_COOLDOWN_MS = 86_400_000;
-/** Default when the upstream 429 carries no usable Retry-After. Deliberately
+export const UPSTREAM_THROTTLE_MIN_COOLDOWN_MS = 1_000;
+export const UPSTREAM_THROTTLE_MAX_COOLDOWN_MS = 86_400_000;
+/** Default when the upstream throttle answer carries no usable Retry-After. Deliberately
  *  INDEPENDENT of the error-classifier's breaker initial-cooldown floor
  *  (resilience/circuit-breaker.ts): the breaker floor is operator-tunable via
  *  circuitBreaker.rules.*.minCooldownMs and governs hard-trip recovery, while
  *  this constant is the limiter's SHAPING hint (ADR-0004) — sharing a literal
  *  here would silently couple two policies that tune on different axes. */
-export const UPSTREAM_429_DEFAULT_COOLDOWN_MS = 60_000;
+export const UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS = 60_000;
 
 /**
  * Retry-After floor for a denial whose window is full purely on token
@@ -387,7 +409,7 @@ export class RateLimiter {
   private constraints = new Map<string, Constraint[]>();
   /** `${subject}|${windowMs}|${countable}` -> event log (kept across reloads while the constraint survives). */
   private windows = new Map<string, EventWindow>();
-  /** subject -> upstream-429 cooldown deadline (engine timebase); see penalize. */
+  /** subject -> upstream throttle cooldown deadline (engine timebase); see penalize. */
   private cooldowns = new Map<string, number>();
 
   /**
@@ -395,7 +417,7 @@ export class RateLimiter {
    * that still exist (same window + countable) are preserved; logs of
    * removed constraints are dropped with the rule.
    */
-  reload(config: RouterConfig): void {
+  reload(config: RouterConfig, now: number = nowMs()): void {
     const next = new Map<string, Constraint[]>();
 
     for (const key of config.apiKeys ?? []) {
@@ -438,9 +460,13 @@ export class RateLimiter {
     for (const logKey of [...this.windows.keys()]) {
       if (!keep.has(logKey)) this.windows.delete(logKey);
     }
-    // Cooldowns of removed subjects are equally dead.
-    for (const subject of [...this.cooldowns.keys()]) {
-      if (!next.has(subject)) this.cooldowns.delete(subject);
+    // Shaping cooldowns are upstream evidence about a credential or pair, not an
+    // artifact of the local rule table: a subject the operator configured no
+    // rule for is still penalized on a 429, and a rule edit must not erase a
+    // wait the upstream asked for. Only expired deadlines are dropped.
+    const reloadNow = now;
+    for (const [subject, until] of [...this.cooldowns]) {
+      if (!(reloadNow < until)) this.cooldowns.delete(subject);
     }
     this.constraints = next;
   }
@@ -452,9 +478,14 @@ export class RateLimiter {
 
   /**
    * NON-CONSUMING check — the outbound pool filter asks this before deciding
-   * whether to skip a candidate; an untracked subject is trivially allowed.
+   * whether to skip a candidate. A shaping cooldown binds even an untracked
+   * subject (penalize is reachable without a `credentials:` overlay), so it is
+   * checked BEFORE the rule table; an untracked, unpenalized subject is
+   * trivially allowed.
    */
   peek(subject: string, now: number = nowMs()): RateLimitVerdict {
+    const cooldown = this.cooldownVerdict(subject, now);
+    if (cooldown) return cooldown;
     const rules = this.constraints.get(subject);
     if (!rules) return { allowed: true };
     return this.evaluate(subject, rules, now);
@@ -490,6 +521,10 @@ export class RateLimiter {
   }
 
   private dispatchChecked(subject: string, tokenEstimate: number, now: number): RateLimitVerdict {
+    // Check upstream shaping cooldown before the rule table so tryDispatch
+    // agrees with peek() on cooldown-only subjects (no local rules).
+    const cooldown = this.cooldownVerdict(subject, now);
+    if (cooldown) return cooldown;
     const rules = this.constraints.get(subject);
     if (!rules) return { allowed: true };
     const verdict = this.evaluate(subject, rules, now, tokenEstimate);
@@ -575,23 +610,30 @@ export class RateLimiter {
     }
   }
 
-  private evaluate(subject: string, rules: Constraint[], now: number, tokenEstimate = 0): RateLimitVerdict {
-    // Upstream-429 cooldown (see penalize) — a provider-declared wait binds
-    // the whole subject, ahead of any local window math.
+  /** Upstream throttle cooldown verdict for a subject (see penalize); expired
+   *  deadlines GC on touch and return undefined when none binds. */
+  private cooldownVerdict(subject: string, now: number): RateLimitVerdict | undefined {
     const until = this.cooldowns.get(subject);
-    if (until !== undefined) {
-      if (now < until) {
-        return {
-          allowed: false,
-          limitedBy: 'requests',
-          rule: 'upstream-429',
-          retryAfterMs: Math.max(1, until - now),
-          limit: 0,
-          used: 0,
-        };
-      }
-      this.cooldowns.delete(subject); // expired — GC on touch
+    if (until === undefined) return undefined;
+    if (now < until) {
+      return {
+        allowed: false,
+        limitedBy: 'requests',
+        rule: 'upstream-throttle',
+        retryAfterMs: Math.max(1, until - now),
+        limit: 0,
+        used: 0,
+      };
     }
+    this.cooldowns.delete(subject); // expired — GC on touch
+    return undefined;
+  }
+
+  private evaluate(subject: string, rules: Constraint[], now: number, tokenEstimate = 0): RateLimitVerdict {
+    // Upstream throttle cooldown (see penalize) — a provider-declared wait binds
+    // the whole subject, ahead of any local window math.
+    const cooldown = this.cooldownVerdict(subject, now);
+    if (cooldown) return cooldown;
     let binding: { rule: Constraint; waitMs: number; sum: number } | undefined;
     for (const c of rules) {
       const w = this.window(subject, c);
@@ -624,17 +666,19 @@ export class RateLimiter {
   }
 
   /**
-   * Feed a provider-declared 429 wait back into the local window: the subject
-   * (a credential) is considered at-cap until the upstream's Retry-After (or
-   * a default, when the 429 carries none) elapses — the local shaping then
-   * steers NEW sessions away WITHOUT waiting to rediscover the limit by
-   * hitting the wall again. The breaker keeps its own independent cooldown
-   * (hard-trip semantics unchanged); this is the SHAPING input, not a second
-   * breaker. Expired cooldowns GC on touch (evaluate); reload() drops
-   * cooldowns of constraints that no longer exist.
+   * Feed a provider-declared throttle wait back into the local window: the subject
+   * (a credential, or one credential × model pair for a model-scoped 429) is
+   * considered at-cap until the upstream's Retry-After (or a default, when the
+   * answer carries none) elapses — the local shaping then steers NEW sessions
+   * away WITHOUT waiting to rediscover the limit by hitting the wall again. The
+   * breaker keeps its own independent cooldown (hard-trip semantics unchanged);
+   * this is the SHAPING input, not a second breaker. Expired cooldowns GC on
+   * touch (cooldownVerdict); reload() drops only expired deadlines, never a live
+   * cooldown whose subject has no local rule.
    */
   penalize(subject: string, penaltyMs: number, now: number = nowMs()): void {
-    const ms = Math.min(Math.max(penaltyMs, UPSTREAM_429_MIN_COOLDOWN_MS), UPSTREAM_429_MAX_COOLDOWN_MS);
+    if (!Number.isFinite(penaltyMs)) return;
+    const ms = Math.min(Math.max(penaltyMs, UPSTREAM_THROTTLE_MIN_COOLDOWN_MS), UPSTREAM_THROTTLE_MAX_COOLDOWN_MS);
     const until = now + ms;
     const existing = this.cooldowns.get(subject);
     if (existing === undefined || until > existing) this.cooldowns.set(subject, until);
@@ -771,26 +815,31 @@ export class RateLimiter {
    * number of constraints reset.
    */
   resetWindows(subject: string, rule?: string): number {
-    const rules = this.constraints.get(subject);
-    if (!rules) return 0;
     let reset = 0;
-    for (const c of rules) {
-      if (rule !== undefined && `${c.windowText}/${c.countable}` !== rule) continue;
-      this.windows.set(`${subject}|${c.windowMs}|${c.countable}`, new EventWindow());
-      reset++;
+    const rules = this.constraints.get(subject);
+    if (rules) {
+      for (const c of rules) {
+        if (rule !== undefined && `${c.windowText}/${c.countable}` !== rule) continue;
+        this.windows.set(`${subject}|${c.windowMs}|${c.countable}`, new EventWindow());
+        reset++;
+      }
+    }
+    if (rule === undefined || rule === COOLDOWN_ONLY_RULE || rule === 'upstream-throttle') {
+      if (this.cooldowns.delete(subject)) reset++;
     }
     return reset;
   }
 
   /**
    * Observability snapshot: every tracked subject × constraint with its live
-   * window sum. Powers /api/admin/ratelimit — operators verify a cap is active
-   * and see headroom without reading code.
+   * window sum, plus one row per cooldown-only subject (a cooled credential ×
+   * model pair with no local rule). Powers /api/admin/ratelimit — operators
+   * verify a cap is active and see headroom without reading code.
    */
   snapshot(now: number = nowMs()): RateLimitSnapshotEntry[] {
     const out: RateLimitSnapshotEntry[] = [];
     for (const [subject, rules] of this.constraints) {
-      // Upstream-429 shaping cooldown (penalize) — surfaced so the console can
+      // Upstream throttle shaping cooldown (penalize) — surfaced so the console can
       // explain a skipped credential whose windows are still empty (the
       // denial comes from the cooldown, not the window math).
       const until = this.cooldowns.get(subject);
@@ -815,13 +864,37 @@ export class RateLimiter {
         });
       }
     }
+    // A shaping cooldown binds a subject this engine keeps NO local rule for —
+    // the credential × model pair a plain 429 cools. Without a row here the
+    // console shows a skipped model with an empty window list and no reason at
+    // all, so a live cooldown-only subject is reported on its own row (rule
+    // COOLDOWN_ONLY_RULE, no window math) instead of being invisible.
+    for (const [subject, until] of [...this.cooldowns]) {
+      if (until === undefined || !(now < until)) {
+        this.cooldowns.delete(subject);
+        continue;
+      }
+      if (this.constraints.has(subject)) continue;
+      const cooldownMs = Math.max(1, until - now);
+      out.push({
+        subject,
+        rule: COOLDOWN_ONLY_RULE,
+        windowMs: 0,
+        countable: 'requests',
+        limit: 0,
+        used: 0,
+        retryAfterMs: 0,
+        cooldownMs,
+      });
+    }
     return out;
   }
 }
 
 export interface RateLimitSnapshotEntry {
   subject: string;
-  /** "1m/requests" style display label echoing the YAML rule. */
+  /** "1m/requests" style display label echoing the YAML rule, or
+   *  COOLDOWN_ONLY_RULE for a cooldown-only row (no window math). */
   rule: string;
   windowMs: number;
   countable: Countable;
@@ -829,7 +902,7 @@ export interface RateLimitSnapshotEntry {
   used: number;
   /** ms until this constraint has slack (0 when below the cap). */
   retryAfterMs: number;
-  /** Remaining ms of the subject's upstream-429 shaping cooldown (0 = none). */
+  /** Remaining ms of the subject's upstream throttle shaping cooldown (0 = none). */
   cooldownMs?: number;
 }
 

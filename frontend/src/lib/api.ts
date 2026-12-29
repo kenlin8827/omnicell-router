@@ -376,7 +376,7 @@ export interface BreakerCountingClassRule {
 export interface BreakerCountingConfig {
   serverErrors?: BreakerCountingClassRule;
   unknownErrors?: BreakerCountingClassRule;
-  /** Countedness of 429 has NO toggle (the classifier always counts it); this owns only the no-Retry-After floor. */
+  /** Countedness of a throttle (HTTP 429) has NO toggle; this owns only the no-Retry-After floor. */
   rateLimitErrors?: { minCooldownMs?: number };
   /** Request-fault 4xx (by status, not wording): default OFF = non-penalizing CLIENT_ERROR. No cooldown param — the tripping rule's ladder applies. */
   clientErrors?: { enabled?: boolean };
@@ -395,11 +395,19 @@ export interface BreakerAuthTripRule {
   scope?: BreakerScopeOverride;
 }
 
+export interface BreakerRateLimitEscalationRule {
+  enabled?: boolean; // OFF = a plain 429 stays pair-scoped forever
+  distinctModels?: number; // distinct models of ONE credential throttled inside the window; default 3
+  windowMs?: number; // observation window for the distinct-model count; default 120000
+  cooldownMs?: number; // escalated credential-wide cooldown; default 60000, clamped to [1s, maxCooldownMs]
+}
+
 export interface BreakerRateLimitTripRule {
-  enabled?: boolean; // OFF = long-Retry-After 429 downgrades to a counted statistical failure (NOT ignored)
+  enabled?: boolean; // OFF = a long-Retry-After throttle downgrades to a counted statistical failure (NOT ignored)
   hardTripAboveMs?: number; // hard/counted boundary; default: retry.inplace.maxRateLimitWaitMs
   minCooldownMs?: number; // floor of the Retry-After-derived cooldown; default today's hardcoded 1000
   scope?: BreakerScopeOverride;
+  escalate?: BreakerRateLimitEscalationRule;
 }
 
 export interface BreakerConsecutiveFailuresTripRule {
@@ -458,7 +466,13 @@ export interface ResolvedBreakerRules {
   trip: {
     quota: { enabled: boolean; cooldownMs: number; scope: BreakerScopeOverride };
     auth: { enabled: boolean; cooldownMs: number; markSuspect: boolean; scope: BreakerScopeOverride };
-    rateLimit: { enabled: boolean; hardTripAboveMs: number; minCooldownMs: number; scope: BreakerScopeOverride };
+    rateLimit: {
+      enabled: boolean;
+      hardTripAboveMs: number;
+      minCooldownMs: number;
+      scope: BreakerScopeOverride;
+      escalate: { enabled: boolean; distinctModels: number; windowMs: number; cooldownMs: number };
+    };
     consecutiveFailures: {
       enabled: boolean;
       threshold: number;
@@ -10535,11 +10549,13 @@ export interface QuotaOverview {
 /**
  * One live sliding-window constraint — mirrors backend `RateLimitSnapshotEntry`
  * (GET /api/admin/ratelimit). `subject` is the engine identity:
- * `apikey:<id>` or `credential:<provider>:<keyHashPrefix>`.
+ * `apikey:<id>`, `credential:<provider>:<keyHashPrefix>`, or
+ * `credential:<provider>:<keyHashPrefix>#<modelId>` for a credential × model
+ * pair (which carries a cooldown and no window math).
  */
 export interface RateLimitSnapshotEntry {
   subject: string;
-  /** "1m/requests" style label echoing the YAML rule. */
+  /** "1m/requests" style label echoing the YAML rule, or COOLDOWN_ONLY_RULE for a cooldown-only row. */
   rule: string;
   windowMs: number;
   countable: 'requests' | 'tokens' | 'costUsd';
@@ -10547,9 +10563,12 @@ export interface RateLimitSnapshotEntry {
   used: number;
   /** ms until this constraint has slack (0 when below the cap). */
   retryAfterMs: number;
-  /** Remaining ms of the subject's upstream-429 shaping cooldown (0 = none). Mirrors backend optional field. */
+  /** Remaining ms of the subject's upstream throttle shaping cooldown (0 = none). Mirrors backend optional field. */
   cooldownMs?: number;
 }
+
+/** Mirrors backend `COOLDOWN_ONLY_RULE`: a row with no local rule, cooled by upstream evidence. */
+export const COOLDOWN_ONLY_RULE = 'cooldown';
 
 /**
  * One TRIGGERED rate-limit decision — mirrors backend `RateLimitEvent`
@@ -10615,6 +10634,10 @@ export type FailureErrorClass =
   | 'UNKNOWN'
   | 'TIMEOUT';
 
+/** Mirrors backend `FailureScopeBasis`: what resolved the blast radius a
+ *  failure's breaker verdict applied. */
+export type FailureScopeBasis = 'classifier' | 'rule' | 'escalation';
+
 export interface FailureEvent {
   /** Stable row key (the durable mirror's UPSERT target) — display ignores it. */
   id: string;
@@ -10630,6 +10653,12 @@ export interface FailureEvent {
   message: string;
   role: FailureEventRole;
   sessionId?: string;
+  /** Blast radius the breaker applied to this failure (mirrors backend
+   *  `FailureEvent.tripScope`) — absent when the attempt never reached the breaker. */
+  tripScope?: BreakerTripScope;
+  /** What resolved `tripScope`: the classifier's own diagnosis, a rule override,
+   *  or a multi-model 429 escalation. */
+  tripBasis?: FailureScopeBasis;
 }
 
 /**

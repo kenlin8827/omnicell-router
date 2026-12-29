@@ -24,6 +24,7 @@ import {
   type CredentialQuotaView,
   type QuotaWindow,
   type ProtocolVocabularyEntry,
+  COOLDOWN_ONLY_RULE,
   type ProtocolPresenceMap,
   type PluginAuthType,
 } from '../lib/api';
@@ -1244,25 +1245,35 @@ const CredentialLimitsDialog: React.FC<{
               {t('op.credentialLimitsWindows')}
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              {windows.map((w) => (
-                <div
-                  key={w.rule}
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    fontSize: 'var(--text-sm)',
-                    fontFamily: FONT_MONO,
-                    color: w.retryAfterMs > 0 ? 'var(--accent-amber)' : 'var(--text-dim)',
-                  }}
-                >
-                  <span>{w.rule}</span>
-                  <span>
-                    {w.used} / {w.limit}
-                    {w.retryAfterMs > 0 ? ` · ${t('op.credentialLimitsRetryIn', { s: Math.ceil(w.retryAfterMs / 1000) })}` : ''}
-                  </span>
-                </div>
-              ))}
+              {windows.map((w) => {
+                const pairModel = w.subject.includes('#') ? w.subject.slice(w.subject.indexOf('#') + 1) : undefined;
+                const cooling = w.rule === COOLDOWN_ONLY_RULE;
+                const hasCooldown = (w.cooldownMs ?? 0) > 0;
+                return (
+                  <div
+                    key={`${w.subject}|${w.rule}`}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      fontSize: 'var(--text-sm)',
+                      fontFamily: FONT_MONO,
+                      color: w.retryAfterMs > 0 || cooling || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)',
+                    }}
+                  >
+                    <span>{cooling ? pairModel ?? t('guardrails.scopeCredential') : w.rule}</span>
+                    <span>
+                      {cooling
+                        ? t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })
+                        : `${w.used} / ${w.limit}${
+                            hasCooldown
+                              ? ` · ${t('op.credentialLimitsCooldown', { s: Math.ceil((w.cooldownMs ?? 0) / 1000) })}`
+                              : ''
+                          }${w.retryAfterMs > 0 ? ` · ${t('op.credentialLimitsRetryIn', { s: Math.ceil(w.retryAfterMs / 1000) })}` : ''}`}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -2369,7 +2380,12 @@ export const ProvidersPage: React.FC = () => {
     try {
       const snap = await api.getRateLimitWindows();
       const subject = `credential:${providerId}:${a.keyHashPrefix}`;
-      setLimitsWindows(snap.windows.filter((w) => w.subject === subject));
+      // The credential's own window rows plus the `#<model>` pair rows a plain
+      // upstream 429 cools — a cooled model is skipped with no local rule to
+      // explain it, so the pair row is the only place the operator can see why.
+      setLimitsWindows(
+        snap.windows.filter((w) => w.subject === subject || w.subject.startsWith(`${subject}#`))
+      );
     } catch (err) {
       console.warn('[ratelimit] live window snapshot fetch failed', err);
       setLimitsWindows([]);

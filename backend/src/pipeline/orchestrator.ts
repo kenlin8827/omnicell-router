@@ -31,6 +31,9 @@ import { scanDirectives, scrubWireDirectives, applyTierDirectives, applyEffortDi
 import { directivesGate } from './directive-gate.js';
 import { streamingPosture } from './streaming-posture.js';
 import {
+  DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS,
+  DEFAULT_INPLACE_RETRY_BUDGET_MS,
+  DEFAULT_RETRY_TOTAL_BUDGET_MS,
   DEFAULT_JUDGE_EFFORT_FLOOR,
   DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
   DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH,
@@ -74,8 +77,9 @@ import { computeRequestCost } from '../metrics/request-cost.js';
 import {
   getRateLimiter,
   credentialSubject,
+  credentialModelSubject,
   apiKeySubject,
-  UPSTREAM_429_DEFAULT_COOLDOWN_MS,
+  UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS,
   type Countable,
 } from '../ratelimit/rate-limiter.js';
 
@@ -131,9 +135,12 @@ import {
   ActiveHealthProber,
   CircuitBreakerManager,
   ClientAbortedError,
+  DEFAULT_MAX_RATE_LIMIT_WAIT_MS,
   ErrorClassifier,
   UpstreamError,
 } from '../resilience/index.js';
+import type { FailureAttribution } from '../resilience/index.js';
+import { retryAfterFromError } from '../utils/retry-after.js';
 import { ModelAccessConfig, isModelAllowed, isModelAllowedInTiers } from '../auth/model-access.js';
 import {
   DEFAULT_CREDENTIAL_AFFINITY_CACHE_TTL_MS,
@@ -285,6 +292,11 @@ function statusCodeOf(err: unknown): number | undefined {
   return undefined;
 }
 
+/** The wait the upstream STATED on the failing call, if it named one. */
+function retryAfterSecondsOf(err: unknown): number | undefined {
+  return retryAfterFromError(err);
+}
+
 /**
  * Gateway-authored error for an exhausted candidate pool. The upstream
  * verdict (402/401/429/5xx) is the GATEWAY's routing state, never the
@@ -304,7 +316,8 @@ function routeExhaustedError(
   routeLabel: string,
   failoverPath: string[],
   lastErr: unknown,
-  remaining: ModelRegistration[]
+  remaining: ModelRegistration[],
+  earliestWaitSeconds?: number
 ): Error {
   const attemptedPath = failoverPath.join(' → ') || 'none attempted';
   const lastMsg = lastErr instanceof Error ? lastErr.message : 'unknown';
@@ -318,11 +331,25 @@ function routeExhaustedError(
       { statusCode: routingFixable ? 429 : (statusCodeOf(lastErr) ?? 502) }
     );
   }
+  const status = statusCodeOf(lastErr) ?? 502;
+  const statedWait = earliestWaitSeconds ?? retryAfterSecondsOf(lastErr);
   return Object.assign(
     new Error(
       `No model on ${routeLabel} could serve this request (tried: ${attemptedPath}) — last upstream error: ${lastMsg}. If models are cooling down, clear the cooldowns in the console breaker panel or add credentials; otherwise check the upstream error above.`
     ),
-    { statusCode: statusCodeOf(lastErr) ?? 502 }
+    {
+      statusCode: status,
+      // Hand the upstream's own wait to the client instead of discarding it: an
+      // agent loop that receives `Retry-After` sleeps exactly that long and
+      // retries, which is how a request survives a queue longer than our
+      // in-place budget WITHOUT the gateway pinning a socket for it. Only when
+      // nothing else is left (`remaining` empty) — with a healthy alternative
+      // the retry should go NOW, and a 30 s header would delay a call that
+      // could already succeed. RFC 9110 §10.2.3 scopes the field to 503/429.
+      ...(statedWait !== undefined && (status === 429 || status === 503)
+        ? { retryAfterSeconds: statedWait }
+        : {}),
+    }
   );
 }
 
@@ -2339,6 +2366,8 @@ export class PipelineOrchestrator {
     // probe is a cost decision and each route it serves draws its own leader.
     // ADR-0014.)
     const retryConfig = this.config.retry;
+    const requestDeadlineAt =
+      Date.now() + (retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS);
     const failoverEnabled = retryConfig?.enabled !== false && retryConfig?.failover?.enabled !== false;
     const maxFailoverCandidates = failoverEnabled ? (retryConfig?.failover?.maxAttempts ?? 2) : 1;
     // `tierCrossPolicy` was resolved above (the effort pick needs it).
@@ -2400,6 +2429,7 @@ export class PipelineOrchestrator {
           compressionEpoch: compressionEpoch ?? undefined,
           inboundWire: context?.wire,
           signal: context?.signal,
+          poolDeadlineAt: requestDeadlineAt,
         },
         upstreamEventContext
       );
@@ -2519,6 +2549,7 @@ export class PipelineOrchestrator {
             },
             inboundWire: context?.wire,
             signal: context?.signal,
+            poolDeadlineAt: requestDeadlineAt,
           },
           upstreamEventContext
         );
@@ -2547,7 +2578,7 @@ export class PipelineOrchestrator {
                 !plusResult.structuralSkips?.some((skip) => skip.model === m.id) &&
                 (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
             );
-          throw routeExhaustedError(`escalation tier '${escalateTier}'`, plusResult.failoverPath, escErr, escRemaining);
+          throw routeExhaustedError(`escalation tier '${escalateTier}'`, plusResult.failoverPath, escErr, escRemaining, plusResult.earliestRetryAfterSeconds);
         }
 
         finalResponse = plusResult.response;
@@ -2783,6 +2814,7 @@ export class PipelineOrchestrator {
           },
           inboundWire: context?.wire,
           signal: context?.signal,
+          poolDeadlineAt: requestDeadlineAt,
         },
         upstreamEventContext
       );
@@ -2822,8 +2854,18 @@ export class PipelineOrchestrator {
             }
             throw wrapped;
           }
+          // The stated wait survives the synthesized error too: RFC 9110
+          // §10.2.3 names 503 and 429 as Retry-After carriers, and the client
+          // sleeping the upstream's own number is how a long queue is survived
+          // without the gateway pinning a socket (same rule as the exhausted
+          // pool message below).
+          const namedStatus = statusCodeOf(lastErr) ?? 502;
+          const namedWait = execResult.earliestRetryAfterSeconds ?? retryAfterSecondsOf(lastErr);
           throw Object.assign(new Error(message), {
-            statusCode: statusCodeOf(lastErr) ?? 502,
+            statusCode: namedStatus,
+            ...(namedWait !== undefined && (namedStatus === 429 || namedStatus === 503)
+              ? { retryAfterSeconds: namedWait }
+              : {}),
           });
         }
         // Pool exhausted with a non-policy failure. The upstream verdict is
@@ -2854,7 +2896,7 @@ export class PipelineOrchestrator {
             this.getCircuitBreakerManager().isAvailable(m.id) &&
             (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
         );
-        throw routeExhaustedError(comboId ? `combo '${comboId}'` : `tier '${actualTier}'`, execResult.failoverPath, lastErr, remaining);
+        throw routeExhaustedError(comboId ? `combo '${comboId}'` : `tier '${actualTier}'`, execResult.failoverPath, lastErr, remaining, execResult.earliestRetryAfterSeconds);
       }
 
       finalResponse = execResult.response;
@@ -3692,6 +3734,12 @@ export class PipelineOrchestrator {
        * dead client's turn — the cost reason the upstream is cancelled at all).
        */
       signal?: AbortSignal;
+      /**
+       * Request-level chain deadline (epoch ms). Passed by `process()` so a
+       * lite → plus cascade shares ONE `retry.totalBudgetMs` ceiling instead of
+       * resetting the budget per pool.
+       */
+      poolDeadlineAt?: number;
     },
     upstreamEventContext?: UpstreamEventContext
   ): Promise<{
@@ -3704,6 +3752,8 @@ export class PipelineOrchestrator {
     failoverPath: string[];
     inplaceRetries: number;
     lastError?: any;
+    /** Minimum remaining wait (seconds) across exhausted 429/503 candidates that stated Retry-After. */
+    earliestRetryAfterSeconds?: number;
     /** True when the key's model policy left zero admissible candidates. */
     policyDenied?: boolean;
     /**
@@ -3775,6 +3825,17 @@ export class PipelineOrchestrator {
     const backoffMs = inplaceConfig?.backoffMs ?? 200;
     const jitterMs = inplaceConfig?.jitterMs ?? 100;
 
+    // CHAIN DEADLINE (`retry.totalBudgetMs`): a ceiling on the whole chain of
+    // candidates this pool may dial, measured from its first dial. A provider
+    // timeout bounds ONE attempt, and `attemptCap` candidates multiplied it
+    // into an unbounded client wait. The first dial is never gated — a budget
+    // below one attempt would refuse every request — so the deadline only
+    // refuses to START another candidate, and it clamps what is left of each
+    // candidate's in-place ladder (see `inplaceRetryBudgetMs`).
+    const poolDeadlineAt =
+      opts.poolDeadlineAt ??
+      (Date.now() + (retryConfig?.totalBudgetMs ?? DEFAULT_RETRY_TOTAL_BUDGET_MS));
+
     // 1. Candidate list = resolved chain (+ cross-tier escalation tail when allowed),
     //    filtered through the key's model-access policy. This is the enforcement
     //    choke point: auto routing, explicit models, combos, schema-assertion
@@ -3843,6 +3904,24 @@ export class PipelineOrchestrator {
     }
 
     let lastError: any = null;
+    // Preserve the most recent real upstream failure separately from local
+    // synthetic skip errors (all-disabled / local rate-limiter skip), and
+    // track the earliest recovery deadline across waitable 429/503 failures.
+    let lastUpstreamError: any = null;
+    let earliestWaitUntilMs: number | undefined;
+    const recordPoolWait = (err: unknown, status: number | undefined, statedSeconds: number | undefined): void => {
+      if (err) lastUpstreamError = err;
+      if (statedSeconds !== undefined && (status === 429 || status === 503)) {
+        const until = Date.now() + statedSeconds * 1000;
+        if (earliestWaitUntilMs === undefined || until < earliestWaitUntilMs) {
+          earliestWaitUntilMs = until;
+        }
+      }
+    };
+    const earliestWaitSeconds = (): number | undefined =>
+      earliestWaitUntilMs !== undefined
+        ? Math.max(0, (earliestWaitUntilMs - Date.now()) / 1000)
+        : undefined;
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;
     const failoverPath: string[] = [];
@@ -3929,6 +4008,14 @@ export class PipelineOrchestrator {
       degradedMediaKinds = [];
 
       if (failoverAttempts >= attemptCap) {
+        break;
+      }
+
+      // CHAIN DEADLINE: the previous candidates already spent the request's
+      // retry budget, so another candidate is no longer worth starting — its
+      // dial would land past the ceiling the operator set. `failoverAttempts
+      // === 0` is the one attempt that never needs permission.
+      if (failoverAttempts > 0 && Date.now() >= poolDeadlineAt) {
         break;
       }
 
@@ -4052,9 +4139,15 @@ export class PipelineOrchestrator {
             sessionId: opts.sessionId,
             affinityWindowMs,
             spreadCapped: (prefix) =>
-              !getRateLimiter().peek(credentialSubject(candidate.provider, prefix)).allowed,
+              !getRateLimiter().peek(credentialSubject(candidate.provider, prefix)).allowed ||
+              !getRateLimiter().peek(credentialModelSubject(candidate.provider, prefix, candidate.id)).allowed,
             onSpreadCapped: (prefix) => {
-              const subject = credentialSubject(candidate.provider, prefix);
+              // Both the credential subject (operator window rules + a
+              // credential-wide 429) and the pair subject (a model-scoped 429)
+              // shape the spread; the denying one is what the event names.
+              const credential = credentialSubject(candidate.provider, prefix);
+              const pair = credentialModelSubject(candidate.provider, prefix, candidate.id);
+              const subject = !getRateLimiter().peek(credential).allowed ? credential : pair;
               const verdict = getRateLimiter().peek(subject);
               if (verdict.allowed) return;
               recordRateLimitEvent({
@@ -4258,15 +4351,24 @@ export class PipelineOrchestrator {
       // half-open canary. NON-CONSUMING peek: the slot is taken only after
       // every gate above has admitted the call.
       const limitSubject = limitPrefix ? credentialSubject(candidate.provider, limitPrefix) : undefined;
+      // A plain 429 names one model's window, so its shaping cooldown lives on
+      // the PAIR subject (`credential:<provider>:<prefix>#<model>`) and the same
+      // credential's other models stay admissible. Both subjects are peeked
+      // here; whichever denies is the one an event names.
+      const pairLimitSubject = limitPrefix
+        ? credentialModelSubject(candidate.provider, limitPrefix, candidate.id)
+        : undefined;
       let forcedPass: ForcedPassRecord | undefined;
-      if (limitSubject) {
-        const cap = getRateLimiter().peek(limitSubject);
+      if (limitSubject && pairLimitSubject) {
+        const credentialCap = getRateLimiter().peek(limitSubject);
+        const cap = credentialCap.allowed ? getRateLimiter().peek(pairLimitSubject) : credentialCap;
+        const cappedSubject = credentialCap.allowed ? pairLimitSubject : limitSubject;
         const keepBound = selection.credential !== undefined && selection.bind === undefined;
         if (!cap.allowed && !keepBound && ci < passList.length - 1) {
           recordRateLimitEvent({
             direction: 'outbound',
             kind: 'skipped',
-            subject: limitSubject,
+            subject: cappedSubject,
             rule: cap.rule,
             limitedBy: cap.limitedBy,
             retryAfterMs: cap.retryAfterMs,
@@ -4283,7 +4385,7 @@ export class PipelineOrchestrator {
         }
         if (!cap.allowed) {
           forcedPass = {
-            subject: limitSubject,
+            subject: cappedSubject,
             rule: cap.rule,
             limitedBy: cap.limitedBy,
             retryAfterMs: cap.retryAfterMs,
@@ -4437,7 +4539,43 @@ export class PipelineOrchestrator {
         }
         : undefined;
 
-      for (let attempt = 0; attempt <= maxInplaceAttempts; attempt++) {
+      // Is there anything left to fail over TO? Exclude trailing entries that
+      // will be skipped because `failoverAttempts` is already > 0 (capability
+      // search entries), and check the failover cap and chain deadline.
+      let hasLaterReachable = false;
+      if (failoverAttempts < attemptCap && Date.now() < poolDeadlineAt) {
+        for (let ni = ci + 1; ni < passList.length; ni++) {
+          const later = passList[ni].model;
+          if (!allowMediaDegrade && capabilitySearchIds.has(later.id)) continue;
+          hasLaterReachable = true;
+          break;
+        }
+      }
+      const hasAlternativeCandidate = hasLaterReachable;
+      // `maxInplaceAttempts === 0` means the operator turned in-place retry
+      // OFF (or set maxAttempts 0) — that decision outranks the last-hope
+      // floor, which only widens a ladder that is allowed to exist at all.
+      const inplaceAttemptLimit =
+        maxInplaceAttempts === 0
+          ? 0
+          : hasAlternativeCandidate
+            ? maxInplaceAttempts
+            : Math.max(maxInplaceAttempts, DEFAULT_INPLACE_LAST_CANDIDATE_ATTEMPTS);
+      // Wall-clock budget for the ladder on THIS candidate, from its first
+      // dial. An attempt count alone says nothing about how long the FAILED
+      // dial took: `network_timeout` is in-place retriable and the provider cap
+      // is half an hour, so an attempt-count-only rule re-pays that half hour
+      // before a cheaper candidate is ever tried. A guess is cheap only while
+      // the attempt was cheap.
+      const inplaceStartedAt = Date.now();
+      const inplaceRetryBudgetMs = Math.min(
+        this.config.retry?.inplace?.budgetMs ?? DEFAULT_INPLACE_RETRY_BUDGET_MS,
+        // Never outlive the chain deadline: a late candidate cannot retry in
+        // place past the ceiling the request as a whole may not cross.
+        Math.max(0, poolDeadlineAt - Date.now())
+      );
+
+      for (let attempt = 0; attempt <= inplaceAttemptLimit; attempt++) {
         try {
           // Resolve egress at the dial: the proxy config hot-applies, so a
           // read at trace time could describe a different dial than this one.
@@ -4499,8 +4637,57 @@ export class PipelineOrchestrator {
           // Single source for BOTH the recording decision above and the step-2
           // retry decision below — the committed check at the commit point
           // returns first, so the two can never disagree.
+          //
+          // A wait the provider STATED is honored only while it fits the
+          // in-place budget — the same boundary the classifier applies to a 429
+          // (`retry.inplace.maxRateLimitWaitMs`). An endpoint asking for longer
+          // than we would ever hold a client request for must not be slept out
+          // here: that failure is recorded like a long 429 and fails over.
+          // Folding it into THIS condition (not a `break` inside step 2) keeps
+          // it on the recording path — a bare break would drop breaker evidence.
+          const hasStatedWait = diagnosis.retryAfterSeconds !== undefined;
+          const statedWaitMs = hasStatedWait ? diagnosis.retryAfterSeconds! * 1000 : 0;
+          const inplaceWaitBudgetMs =
+            this.config.retry?.inplace?.maxRateLimitWaitMs ?? DEFAULT_MAX_RATE_LIMIT_WAIT_MS;
+          // The guessed ladder grows off `backoffMs` (attempt 0 keeps the
+          // historical value, so the single cheap retry is unchanged). Only a
+          // last-hope candidate ever reaches the later rungs, and hammering a
+          // dying endpoint on a fixed cadence buys nothing.
+          const guessedSleepMs = backoffMs * 2 ** attempt + Math.random() * jitterMs;
+          const sleepMs = Math.max(guessedSleepMs, statedWaitMs);
+          // Budget gate. A wait the provider STATED is bounded by both
+          // `inplaceWaitBudgetMs` and the overall chain deadline `poolDeadlineAt`
+          // so a late 429 `Retry-After: 30` cannot blow past `retry.totalBudgetMs`.
+          const nowMs = Date.now();
+          const spentMs = nowMs - inplaceStartedAt;
+          const fitsChainDeadline = nowMs + sleepMs <= poolDeadlineAt;
+          const withinBudget =
+            fitsChainDeadline &&
+            (hasStatedWait
+              ? spentMs < inplaceRetryBudgetMs
+              : spentMs + guessedSleepMs <= inplaceRetryBudgetMs);
+          // BARE 429 ON THE LAST HOPE. The classifier keeps
+          // `isInPlaceRetriable` false for a throttle verdict with no stated
+          // wait (`isShortBurst` requires one): a candidate that HAS an
+          // alternative should switch models whether or not the provider named
+          // a wait. When this candidate is the whole chain — a pinned model, or
+          // the tail after the failover budget was spent — there is nothing to
+          // switch TO, and handing 429 back means the client re-sends the same
+          // prompt a few ms later as a fresh request (another throttle hit).
+          // So the last hope may spend one bounded guess instead, on the
+          // operator's `rate_limit_burst` allowlist and the same budget gate.
+          const bareRateLimitLastHope =
+            !hasAlternativeCandidate &&
+            !diagnosis.isInPlaceRetriable &&
+            diagnosis.category === 'RATE_LIMITED' &&
+            !hasStatedWait &&
+            ErrorClassifier.isCauseRetriableInPlace('rate_limit_burst', this.config.retry);
           const willRetryInPlace =
-            diagnosis.isInPlaceRetriable && attempt < maxInplaceAttempts && !opts.relay?.committed;
+            (diagnosis.isInPlaceRetriable || bareRateLimitLastHope) &&
+            attempt < inplaceAttemptLimit &&
+            !opts.relay?.committed &&
+            statedWaitMs <= inplaceWaitBudgetMs &&
+            withinBudget;
           // Operator-state errors are not upstream evidence (ADR-0038 §3): a
           // local run that is stopped on purpose answers `local_run_inactive`,
           // and recording it would turn a deliberate action into a breaker
@@ -4510,8 +4697,13 @@ export class PipelineOrchestrator {
           // where the signal aborted but the thrown error is not the typed one).
           const breakerExempt =
             (err as { breakerExempt?: unknown })?.breakerExempt === true || clientAborted;
+          // Blast radius the breaker applied (ADR-0004) — carried into the failure
+          // ledger so the console can say WHY a model or credential was cooled
+          // rather than only showing the error class. Absent when the attempt
+          // never reached the breaker (retried in place / exempt).
+          let attribution: FailureAttribution | undefined;
           if (!willRetryInPlace && !breakerExempt) {
-            cbManager.recordFailureScoped(
+            attribution = cbManager.recordFailureScoped(
               candidate.id,
               diagnosis,
               candidate.provider,
@@ -4523,11 +4715,36 @@ export class PipelineOrchestrator {
           // Rate-limit penalize stays upstream-evidence-only (a client abort is
           // not a credential fault). Failure-ledger emission is skipped for the
           // same reason: the attempt is a client fact, not a serving failure.
+          // Only the quota class (429) reaches here — a 5xx that states a wait is
+          // an outage and cools the model, not the credential that dialed it.
           if (!clientAborted) {
-            if (diagnosis.category === 'RATE_LIMITED' && limitSubject) {
+            // Only record the upstream failure / earliest wait when we are not
+            // about to absorb it with an in-place retry (and always on commit).
+            if (!willRetryInPlace) {
+              recordPoolWait(err, diagnosis.statusCode, diagnosis.retryAfterSeconds);
+            }
+            // Do not penalize a bare (no-Retry-After) last-hope 429 that is
+            // retrying in place — a 200ms success must not leave a 60s default
+            // shaping cooldown on the pair. A stated-RA 429 retried in place
+            // still feeds shaping with the provider's own wait.
+            if (!(willRetryInPlace && bareRateLimitLastHope) && diagnosis.category === 'RATE_LIMITED' && limitSubject && pairLimitSubject) {
+              // EVERY 429 names one model's window and cools only that pair: the
+              // credential radius is reached by breaker escalation
+              // (`trip.rateLimit.escalate`, evidence of several distinct models
+              // throttled inside the window), never by wording, so this shaping
+              // subject is always the pair and the credential's other models stay
+              // admissible. Do not penalize an attempt that is retrying in place —
+              // a bare-429 retry that succeeds 200ms later must not leave a 60s
+              // shaping cooldown on the pair.
+              const target = pairLimitSubject;
               getRateLimiter().penalize(
-                limitSubject,
-                diagnosis.retryAfterSeconds ? diagnosis.retryAfterSeconds * 1000 : UPSTREAM_429_DEFAULT_COOLDOWN_MS
+                target,
+                // `!== undefined`: a stated `0` is "retry now", not "no wait
+                // stated" — it must not select the long default cooldown.
+                // RateLimiter.penalize applies its own UPSTREAM_THROTTLE_MIN_COOLDOWN_MS floor.
+                diagnosis.retryAfterSeconds !== undefined
+                  ? diagnosis.retryAfterSeconds * 1000
+                  : UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS
               );
             }
 
@@ -4554,6 +4771,8 @@ export class PipelineOrchestrator {
               }),
               role: 'serving',
               sessionId: opts.sessionId,
+              tripScope: attribution?.scope,
+              tripBasis: attribution?.basis,
             });
           }
 
@@ -4605,13 +4824,25 @@ export class PipelineOrchestrator {
 
           // 2. Can we in-place retry on the SAME candidate model to preserve KV Cache?
           if (willRetryInPlace) {
-            let sleepMs = backoffMs + Math.random() * jitterMs;
-            if (diagnosis.networkCause === 'RATE_LIMIT_BURST' && diagnosis.retryAfterSeconds) {
-              sleepMs = Math.max(sleepMs, diagnosis.retryAfterSeconds * 1000);
-            }
-            await new Promise(resolve => setTimeout(resolve, sleepMs));
-            // The backoff can run seconds (an upstream Retry-After): aborting
-            // inside the sleep must not sleep its way into a re-dial.
+            // `sleepMs` was already computed above as max(guessedSleepMs, statedWaitMs)
+            // and bounded by both `inplaceWaitBudgetMs` and `poolDeadlineAt`.
+            // The backoff can run for seconds, so a client abort must interrupt
+            // the sleep ITSELF — checking only afterwards would sleep its way
+            // into a re-dial on a dead client's turn.
+            await new Promise<void>(resolve => {
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const finish = () => {
+                if (timer !== undefined) clearTimeout(timer);
+                opts.signal?.removeEventListener('abort', finish);
+                resolve();
+              };
+              if (opts.signal?.aborted) {
+                finish();
+                return;
+              }
+              timer = setTimeout(finish, sleepMs);
+              opts.signal?.addEventListener('abort', finish, { once: true });
+            });
             if (clientSignalAborted()) {
               return {
                 success: false,
@@ -4701,6 +4932,8 @@ export class PipelineOrchestrator {
     // turns still carry the outbound view for debugging. Zero-attempt failures
     // (empty pool / every candidate skipped by breaker) never wrote anything
     // upstream, so no snapshot is recorded for them.
+    const finalError = lastUpstreamError || lastError || new Error(`No available models for ${label ?? `tier '${tier}'`}`);
+    const earliestWait = earliestWaitSeconds();
     return {
       success: false,
       failoverOccurred: failoverAttempts > 1,
@@ -4708,7 +4941,8 @@ export class PipelineOrchestrator {
       failoverPath,
       inplaceRetries: totalInplaceRetries,
       structuralSkips,
-      lastError: lastError || new Error(`No available models for ${label ?? `tier '${tier}'`}`),
+      lastError: finalError,
+      ...(earliestWait !== undefined ? { earliestRetryAfterSeconds: earliestWait } : {}),
     };
   }
 }

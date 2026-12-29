@@ -23,6 +23,7 @@ import { ProviderRegistry } from '../../providers/registry.js';
 import type { UpstreamEventContext } from '../../providers/base.js';
 import { ModelRegistration } from '../../config/types.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
+import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
 import { redactUpstreamBody, DIAGNOSTIC_ERROR_BODY_MAX_CHARS } from '../../observability/upstream-body-redaction.js';
 import { readBoundedBodyText, STREAM_CAPTURE_CAP } from '../../providers/executors/http-stream.js';
 import { DEFAULT_MAX_BODY_BYTES } from '../../config/defaults.js';
@@ -141,6 +142,7 @@ export async function nativeSystemoneDecision(
         errorBody: safe,
         provider: config.name,
         modelId: model.id,
+        retryAfterSeconds: parseRetryAfterSeconds(res.headers.get('retry-after')),
       });
     }
 

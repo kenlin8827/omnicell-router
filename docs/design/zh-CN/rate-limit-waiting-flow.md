@@ -7,8 +7,8 @@
 [`rate-limit-waiting-flow.md`](../rate-limit-waiting-flow.md)。
 
 > 状态：**拟议中**，与 ADR-0023 同步。**流程图描述目标状态**；引用
-> `parseInt` / `evaluate()` / `penalize()` 的说明段落描述的是今天的基线，
-> 与 ADR-0023「背景」一节一致。本文件是英文正本的中文镜像：
+> `evaluate()` / `penalize()` 的说明段落描述的是今天的基线，与 ADR-0023「背景」
+> 一节一致（`Retry-After` 解析已统一收口至 `utils/retry-after.ts`）。本文件是英文正本的中文镜像：
 > **节点 ID 与边拓扑逐字一致，只翻译标签与说明
 > 文字**；结构以英文正本为权威。图表与 ADR 表格冲突时，**以 ADR 表格为准**。
 
@@ -120,13 +120,13 @@ flowchart TD
 `C0 --> A1` 则是调用失败后唯一合法的重入。两者都以 `!relay.committed` 为前提；
 `C0 --> C1` 是那个禁止向客户端输出第二份半截流的终态。
 
-## 2. 上游 429 阶梯（放大）
+## 2. 上游限流阶梯（放大）
 
 ```mermaid
 flowchart TD
-  S0["上游 429"] --> S1{"Retry-After 解析：Number + isFinite"}
-  S1 -->|"HTTP-date 或 NaN：视为无 RA"| S9["无 Retry-After 分支"]
-  S1 -->|"毫秒值"| S2{"不超过 maxRateLimitWaitMs（30s）？"}
+  S0["上游 429"] --> S1{"parseRetryAfterSeconds：delay-seconds 或 HTTP-date"}
+  S1 -->|"既不是数字也不是日期"| S9["无 Retry-After 分支"]
+  S1 -->|"秒值（delay-seconds 或 HTTP-date）"| S2{"不超过 maxRateLimitWaitMs（30s）？"}
   S2 -->|"是"| S3["RATE_LIMIT_BURST：锁定配对原地 sleep"]
   S3 --> S4["就地重新派发同一配对"]
   S2 -->|"否"| S5{"小于 failoverThresholdMs（2min）？"}
@@ -142,14 +142,38 @@ flowchart TD
   S10 --> S15
 ```
 
-四个 provider 调用点**以及分类器自己的解析**（`error-classifier.ts`，还额外
-要求 `parsed > 0`）上的 `parseInt` 会把 `Retry-After: 0.5` 变成 `0`、把
-HTTP-date 变成 `NaN`；两者今天都被丢弃，误送进「无声明」分支。只修 provider
-四处，`S1` 仍然不诚实。此处 `RATE_LIMIT_BURST` 是 `networkCause` / 可重试原因，
-不是分类器的 `ErrorCategory`（后者仍是 `RATE_LIMITED`）。无 RA 的 429 必须
-不写整形冷却：`evaluate()` 在窗口数学**之前**查 `cooldowns`，因此一次 60s
-的 `penalize()` 会让 30s 预算内每次探测都读到约 60s 的可用时间，重入在
-数学上必然超时。
+`S1` 是**一个**共享解析器 `parseRetryAfterSeconds`（位于
+`backend/src/utils/retry-after.ts`），由 `error-classifier.ts`、
+`providers/executors/http-json.ts`、`providers/executors/http-stream.ts`、
+`protocols/systemone/native.ts`、`quota/engine.ts`、`local/hf.ts` 与
+`harness/net.ts` 共用（2026-12-29 落地）。它用 `Number` 读 delay-seconds，绝不用
+`parseInt`，因此 `Retry-After: 0.5` 保持 `0.5`，不会塌成 `0` 再被误送进「无声明」
+分支，并严格按 UTC 解析全部三种 RFC 9110 §5.6.7 HTTP-date 格式（不依赖宽松的
+`Date.parse`）。声明的 `0`——或已过期的日期——表示「现在重试」，与「上游没声明等待」
+是不同的事实，调用方因此一律用 `!== undefined` 判断。此处 `RATE_LIMIT_BURST` 是
+`networkCause` / 可重试原因，不是分类器的 `ErrorCategory`（后者仍是 `RATE_LIMITED`）。无 RA 的 429 必须不写整形冷却：
+`evaluate()` 在窗口数学**之前**查 `cooldowns`，因此一次 60s 的 `penalize()`
+会让 30s 预算内每次探测都读到约 60s 的可用时间，重入在数学上必然超时。
+
+入口节点是**限流**，而传输层声明的 5xx **不是**限流。声明了 5xx 状态的应答无论
+消息体或正文里写了什么（`RetryLater` / `throttling` / `server busy`）都绝不会被
+折进 `RATE_LIMITED`：503 表示端点不可用（RFC 9110 §15.6.4），其半径是模型而不是
+单个凭证，它继续由 `counting.serverErrors` 管辖并保留 `gateway_error` 的原地
+重试。这类应答上声明的等待只作为该次故障的**冷却下限**，不是一个限流判决；只有
+未声明状态的应答才可以按文本分类。408 / 425 保持网络类（半径是端点而非单个
+凭证），但把声明的等待带在 diagnosis 上，因此原地 sleep 取本地退避与该等待中的
+较大者。
+
+等待随拒绝一起离开。每个 JSON 错误终局——服务 chat / responses /
+anthropic-messages / google-gemini 的共享执行终局，以及决策链的两个耗尽出口
+（整条链都试过之后的 503 `no_healthy_model` 与单候选重抛）——在上游错误携带已解析
+的 `retryAfterSeconds`（缺省时回退读取 `err.headers['retry-after']`——
+`/v1/systemone` 从不经过 `ErrorClassifier`）且状态为 429 或 503 时，把
+`Retry-After: max(1, ceil(statedSeconds))` 交给客户端
+（`surfaces/retry-after-headers.ts`）。503 终局是故障判决，不是凭证
+被限流；RFC 9110 §15.6.4 与 §10.2.3 规定 `Retry-After` 正是它的载体。
+`RateLimit-*` 绝不搭这趟车——它描述的是调用方自己的密钥契约，只属于入站拒绝。
+流一旦提交了字节就无法再设置响应头，就地错误帧是该路径唯一的载体。
 
 ## 3. 超时出口与退避交接（放大）
 

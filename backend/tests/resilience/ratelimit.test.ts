@@ -6,6 +6,8 @@ import {
   RateLimiter,
   apiKeySubject,
   credentialSubject,
+  credentialModelSubject,
+  COOLDOWN_ONLY_RULE,
   parseDuration,
   compileRules,
   validateRateLimitRules,
@@ -1552,9 +1554,9 @@ describe('window checkpoint round-trip', () => {
   });
 });
 
-// ─── upstream-429 feedback (penalize — provider-declared wait shapes the pool) ──
+// ─── upstream throttle feedback (penalize — provider-declared wait shapes the pool) ──
 
-describe('upstream-429 cooldown', () => {
+describe('upstream throttle cooldown', () => {
   const t0 = 1_700_000_000_000;
   const subject = credentialSubject('p', 'ab12cd34ef56');
   const limiter = () => {
@@ -1571,7 +1573,7 @@ describe('upstream-429 cooldown', () => {
     const v = rl.peek(subject, t0 + 1);
     expect(v.allowed).toBe(false);
     if (!v.allowed) {
-      expect(v.rule).toBe('upstream-429');
+      expect(v.rule).toBe('upstream-throttle');
       expect(v.retryAfterMs).toBe(60_000 - 1);
     }
     // window math resumes exactly at the deadline
@@ -1587,11 +1589,87 @@ describe('upstream-429 cooldown', () => {
     expect(rl.peek(subject, t0 + 86_400_000).allowed).toBe(true);
   });
 
-  it('reload drops cooldowns of constraints that no longer exist', () => {
+  it('reload keeps a LIVE cooldown of an unruled subject and drops only expired deadlines', () => {
     const rl = limiter();
     rl.penalize(subject, 60_000, t0);
-    rl.reload({} as unknown as RouterConfig);
-    expect(rl.peek(subject, t0).allowed).toBe(true);
+    // A rule edit must not erase the wait the upstream asked for, even when the
+    // subject no longer carries a local rule (penalize is reachable without one).
+    rl.reload({} as unknown as RouterConfig, t0 + 1);
+    const v = rl.peek(subject, t0 + 1);
+    expect(v.allowed).toBe(false);
+    if (!v.allowed) expect(v.rule).toBe('upstream-throttle');
+    // …and an expired deadline is GCed by the next reload
+    rl.reload({} as unknown as RouterConfig, t0 + 60_000);
+    expect(rl.peek(subject, t0 + 60_000).allowed).toBe(true);
+  });
+
+  it('a cooldown binds an UNTRACKED subject (no local rule configured)', () => {
+    const rl = new RateLimiter();
+    const untracked = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
+    expect(rl.peek(untracked, t0).allowed).toBe(true);
+    rl.penalize(untracked, 30_000, t0);
+    const v = rl.peek(untracked, t0 + 1);
+    expect(v.allowed).toBe(false);
+    if (!v.allowed) {
+      expect(v.rule).toBe('upstream-throttle');
+      expect(v.retryAfterMs).toBe(30_000 - 1);
+    }
+    expect(rl.peek(untracked, t0 + 30_000).allowed).toBe(true);
+  });
+
+  it('snapshot() reports a cooled credential × model pair as a cooldown-only row', () => {
+    const rl = limiter();
+    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
+    rl.penalize(pair, 30_000, t0);
+    const snap = rl.snapshot(t0 + 10_000);
+    const row = snap.find((w) => w.subject === pair)!;
+    // The pair holds no local rule, so the row carries no window math and the
+    // label says so — otherwise a skipped model is invisible in the console.
+    expect(row.rule).toBe(COOLDOWN_ONLY_RULE);
+    expect(row.limit).toBe(0);
+    expect(row.used).toBe(0);
+    expect(row.cooldownMs).toBe(20_000);
+    // the credential's own window row stays present and unaffected
+    expect(snap.some((w) => w.subject === subject && w.rule === '1m/requests')).toBe(true);
+    // …and an expired cooldown reports nothing at all
+    expect(rl.snapshot(t0 + 30_000).some((w) => w.subject === pair)).toBe(false);
+  });
+
+  it('resetWindows() clears cooldown-only pair subjects and live cooldowns on tracked subjects', () => {
+    const rl = limiter();
+    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-x');
+    rl.penalize(pair, 30_000, t0);
+    expect(rl.peek(pair, t0 + 1).allowed).toBe(false);
+    expect(rl.resetWindows(pair)).toBe(1);
+    expect(rl.peek(pair, t0 + 2).allowed).toBe(true);
+    expect(rl.snapshot(t0 + 2).some((w) => w.subject === pair)).toBe(false);
+
+    rl.penalize(subject, 30_000, t0);
+    expect(rl.peek(subject, t0 + 1).allowed).toBe(false);
+    expect(rl.resetWindows(subject)).toBe(2); // 1 window + 1 cooldown
+    expect(rl.peek(subject, t0 + 2).allowed).toBe(true);
+  });
+
+  it('tryDispatch() honors cooldown-only subjects without local rules', () => {
+    const rl = new RateLimiter();
+    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-y');
+    rl.penalize(pair, 30_000, t0);
+    const denied = rl.tryDispatch(pair, t0 + 1);
+    expect(denied.allowed).toBe(false);
+    if (!denied.allowed) {
+      expect(denied.rule).toBe('upstream-throttle');
+      expect(denied.retryAfterMs).toBe(30_000 - 1);
+    }
+    expect(rl.tryDispatch(pair, t0 + 30_000).allowed).toBe(true);
+  });
+
+  it('penalize() ignores NaN/Infinity durations', () => {
+    const rl = new RateLimiter();
+    const pair = credentialModelSubject('p', 'ab12cd34ef56', 'model-z');
+    rl.penalize(pair, Number.NaN, t0);
+    rl.penalize(pair, Number.POSITIVE_INFINITY, t0);
+    expect(rl.peek(pair, t0).allowed).toBe(true);
+    expect(rl.snapshot(t0).some((w) => w.subject === pair)).toBe(false);
   });
 });
 

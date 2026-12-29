@@ -137,8 +137,11 @@ export class OpenAIChatProvider implements LLMProvider {
           get terminated() { return terminated; },
           push(payload) {
             const chunk = payload as ChatCompletionChunk;
-            if (chunk.choices?.some((choice) => choice.finish_reason)) terminated = true;
-            return decoder.push(chunk);
+            const events = decoder.push(chunk);
+            if (chunk.choices?.some((choice) => choice.finish_reason) || events.some((e) => e.type === 'error')) {
+              terminated = true;
+            }
+            return events;
           },
           finish: () => decoder.finish(),
         };

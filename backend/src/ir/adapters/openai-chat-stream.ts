@@ -29,6 +29,36 @@ interface CandidateState {
   reason?: string;
 }
 
+/**
+ * An in-band error frame on a 200 SSE stream. OpenAI-compatible upstreams send
+ * `data: {"error": {...}}` instead of a chunk when the turn dies mid-stream; the
+ * frame carries no `choices`, so the decoder must recognise it before it
+ * fabricates an empty `response.created` from a chunk that is not one.
+ */
+export type ChatStreamErrorEnvelope = {
+  error: { message?: string; code?: string | number | null; type?: string | null };
+};
+
+import {
+  chatWireErrorType,
+  normalizeStreamErrorCode,
+} from '../stream-error-classification.js';
+
+/** Canonical `error` a payload carries, or undefined when it is a real chunk. */
+function chatStreamFailure(payload: ChatCompletionChunk | ChatStreamErrorEnvelope): { code?: string; message: string } | undefined {
+  const error = (payload as ChatStreamErrorEnvelope).error;
+  if (!error || typeof error !== 'object' || Array.isArray(error)) return undefined;
+  const message = typeof error.message === 'string' && error.message.length > 0 ? error.message : 'Upstream stream failed.';
+  const code = normalizeStreamErrorCode(error.code ?? error.type);
+  return { ...(code !== undefined ? { code } : {}), message };
+}
+
+type ChatStreamErrorFrame = { error: { message: string; type: string; code?: string } };
+
+function chatWireErrorFrame(code: string | undefined, message: string): ChatStreamErrorFrame {
+  return { error: { message, type: chatWireErrorType(code), ...(code !== undefined ? { code } : {}) } };
+}
+
 /** Decode an OpenAI Chat SSE stream into canonical item events, once per chunk. */
 export class ChatStreamDecoder {
   private readonly candidates = new Map<number, CandidateState>();
@@ -39,7 +69,19 @@ export class ChatStreamDecoder {
   private systemFingerprint?: string;
   private terminalSent = false;
 
-  public push(chunk: ChatCompletionChunk): StreamEvent[] {
+  public push(chunk: ChatCompletionChunk | ChatStreamErrorEnvelope): StreamEvent[] {
+    const failure = chatStreamFailure(chunk);
+    if (failure) {
+      // An in-band error ends the turn: nothing after it may be replayed, and a
+      // chunk-shaped read of this payload would invent an empty response.created.
+      if (this.terminalSent) return [];
+      this.terminalSent = true;
+      return [{ type: 'error', ...(failure.code !== undefined ? { code: failure.code } : {}), message: failure.message }];
+    }
+    return this.pushChunk(chunk as ChatCompletionChunk);
+  }
+
+  private pushChunk(chunk: ChatCompletionChunk): StreamEvent[] {
     const events: StreamEvent[] = [];
     this.id ||= chunk.id;
     this.model ||= chunk.model;
@@ -310,6 +352,7 @@ export class ChatEventEncoder {
   private readonly streamedAudioParts = new Set<string>();
   private readonly deferUsage: boolean;
   private pendingUsage?: Usage;
+  private terminal = false;
 
   constructor(options?: { deferUsage?: boolean }) {
     this.deferUsage = options?.deferUsage === true;
@@ -342,7 +385,14 @@ export class ChatEventEncoder {
     };
   }
 
+  public get isTerminated(): boolean {
+    return this.terminal;
+  }
+
   public encode(event: StreamEvent, modelOverride: string): ChatCompletionChunk | null {
+    // The error frame ended the turn: nothing after it may reach the wire
+    // (including a late `response.created`).
+    if (this.terminal) return null;
     assertCanonicalStreamEventSupported(event, 'openai-chat');
     if (event.type === 'response.created') {
       // Reset per-attempt metadata on each opening frame so a pre-commit failover
@@ -355,6 +405,18 @@ export class ChatEventEncoder {
       this.pendingUsage = undefined;
       this.streamedAudioParts.clear();
       return null;
+    }
+    if (event.type === 'error' || event.type === 'response.failed') {
+      // A mid-stream failure is an error frame, not a chunk: `data: {"error": {...}}`
+      // is what an OpenAI-compatible client parses. Dropping it (the pre-fix
+      // `return null`) closed the stream with no reason at all and let `finish()`
+      // report the failure as `finish_reason: content_filter`.
+      this.terminal = true;
+      const code = normalizeStreamErrorCode(event.type === 'error' ? event.code : event.error?.code);
+      const message = event.type === 'error'
+        ? event.message
+        : event.error?.message ?? event.reason ?? 'Upstream stream failed.';
+      return chatWireErrorFrame(code, message) as unknown as ChatCompletionChunk;
     }
     const candidateIndex = event.candidateIndex ?? 0;
     if (event.type === 'response.usage') {
@@ -435,6 +497,10 @@ export class ChatEventEncoder {
 
   /** Terminal frames need the accumulated per-candidate status and tool calls. */
   public finish(response: CanonicalResponse, modelOverride: string): ChatCompletionChunk[] {
+    // A stream that already emitted an error frame is over: appending a finish
+    // chunk would tell the client the failure completed normally (and, before
+    // the error frame existed, reported a failed stream as `content_filter`).
+    if (this.terminal) return [];
     assertCanonicalResponseSupported(response, 'openai-chat');
     this.id = response.id ?? this.id;
     this.model = response.model ?? this.model;

@@ -116,7 +116,7 @@ the console's session rows, cards, summary and per-request detail.
 | Client SSE + native upstream SSE | Decode once upstream, relay each IR event, encode once for the client. The registry accumulates the same event objects for usage/accounting. |
 | Slow client | Both node transports await `drain`; production does not enqueue an unbounded frame history. |
 | Cancellation | Early iterator exit cancels the upstream body. Normal disconnect handling still drains terminal usage where the relay contract requires it. |
-| Commit point | After headers/first SSE byte, do not retry or append a JSON error terminal; close without a second terminal response. |
+| Commit point | After headers/first SSE byte, do not retry or append a JSON error terminal; emit a protocol-native SSE error frame preserving the canonical code (protected by a top-of-encode terminal latch) and close without `[DONE]` or a synthetic `finish_reason`. |
 | Total/idle timeouts | Defaults: buffered 30 min; stream total 60 min; stream idle 5 min. Provider config can override them. |
 | Semantic accumulation | 32 MiB character cap across accumulated text/tool/reasoning data. |
 | SSE parser | 32 MiB cap for one unterminated frame/data payload; a large network chunk containing complete small frames is valid. |

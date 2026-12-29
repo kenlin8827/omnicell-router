@@ -94,8 +94,31 @@ Every error or refusal reaches the client in the CALL surface's own envelope
 (`executionError`) — an upstream status is honored only when it is an integer in
 400–599 (otherwise the surface's server-error status: 500, or 502
 `upstream_error` on Responses), and `IrUnsupportedError` maps to
-`unsupported_parameter`. Once a stream has committed bytes, a failure is delivered
-in-stream — never as a JSON error body and never followed by `[DONE]`.
+`unsupported_parameter`. A 429 or 503 terminal that carries a stated wait also
+ships `Retry-After` (`max(1, ceil(statedSeconds))`), derived from the upstream
+error's parsed `retryAfterSeconds` (via `utils/retry-after.ts`, falling back to
+`err.headers['retry-after']`) rather than scraped from message text; no
+`RateLimit-*` rides with it (`surfaces/retry-after-headers.ts`). Once a stream
+has committed bytes, a failure is delivered in-stream — never as a JSON error
+body and never followed by `[DONE]`.
+
+A mid-stream failure keeps the canonical CODE and its wire type on every outbound
+wire (classified once in `ir/stream-error-classification.ts`), never flattened
+into a generic server-error shape: Anthropic `error.type` and Gemini
+`error.status` are derived from the canonical code
+(`invalid_request_error` / `rate_limit_error` / `authentication_error` /
+`permission_error` / `not_found_error` / `request_too_large` / `overloaded_error` /
+`api_error`; `INVALID_ARGUMENT` / `PERMISSION_DENIED` / `NOT_FOUND` /
+`RESOURCE_EXHAUSTED` / `UNAUTHENTICATED` / `FAILED_PRECONDITION` / `UNAVAILABLE` /
+`DEADLINE_EXCEEDED` / `INTERNAL`), chat as an `{ error: { message, type, code } }`
+frame; an unknown code keeps the wire's server-error fallback. Inbound, an
+upstream error frame is never folded into an empty chunk (chat
+`data: {"error":{…}}` and Gemini `{"error":{…}}` yield the failure, never a
+synthetic `response.created`; numeric error codes normalize to strings), and
+once a terminal failure frame was emitted the encoder emits nothing further — no
+synthesized `finish_reason: content_filter` or `finishReason: OTHER`, and no
+`[DONE]` (all three encoders check one `terminal` latch at the top of `encode()`,
+and `chatSurface.streamEnd` forwards `response.failed` directly).
 
 ## Prompt-integrity details
 
@@ -224,9 +247,12 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`model-switch-hardening.test.ts`](../../backend/tests/ir/model-switch-hardening.test.ts)
 - **Streaming**:
   [`streaming-end-to-end.test.ts`](../../backend/tests/surfaces/streaming-end-to-end.test.ts),
-  [`streaming-relay.test.ts`](../../backend/tests/surfaces/streaming-relay.test.ts)
+  [`streaming-relay.test.ts`](../../backend/tests/surfaces/streaming-relay.test.ts),
+  [`stream-error-fidelity.test.ts`](../../backend/tests/ir/stream-error-fidelity.test.ts)
 - **Envelopes and placement**:
   [`surface-contract.test.ts`](../../backend/tests/surfaces/surface-contract.test.ts),
+  [`retry-after-headers.test.ts`](../../backend/tests/surfaces/retry-after-headers.test.ts),
+  [`retry-after-terminal.test.ts`](../../backend/tests/surfaces/retry-after-terminal.test.ts),
   [`system-placement.test.ts`](../../backend/tests/ir/system-placement.test.ts),
   [`generation-limit.test.ts`](../../backend/tests/ir/generation-limit.test.ts),
   [`portable-chat-compat.test.ts`](../../backend/tests/ir/portable-chat-compat.test.ts),
@@ -237,6 +263,7 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
 - **Decision chain (`/v1/systemone`)**:
   [`systemone.test.ts`](../../backend/tests/providers/systemone.test.ts) (`System One: decision candidate chain` — a dead head hands the decision to its successor, a combo or tier alias walks in order, an explicitly named model stays single unless the request opts into `failover`, the chain budget stops the walk instead of hanging the caller, a model the key may not use is never dialled, and an IR refusal such as `context_length_exceeded` is returned instead of laundered through the rest of the chain),
   [`systemone-native-wire.test.ts`](../../backend/tests/providers/systemone-native-wire.test.ts) (the gateway's own chain opt-in never reaches the vendor payload),
+  [`systemone-retry-after.test.ts`](../../backend/tests/providers/systemone-retry-after.test.ts) (upstream `Retry-After` survives converted and native System One calls, and chain exhaustion never leaks a wait from a non-retryable error or a deadline timeout),
   [`judge-systemone.test.ts`](../../backend/tests/router/judge-systemone.test.ts) (the routing judge's walk over the same resolver, one budget, per-candidate decision cache)
 
 ## Before touching protocol conversion

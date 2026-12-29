@@ -6,10 +6,11 @@ import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
 import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
 import { getRouteEntryStore, promptHashOf } from '../../src/router/route-entries.js';
 import { createServer } from '../../src/server.js';
-import { ErrorClassifier, UpstreamError } from '../../src/resilience/index.js';
+import { DEFAULT_MAX_RATE_LIMIT_WAIT_MS, ErrorClassifier, UpstreamError } from '../../src/resilience/index.js';
 import { loadConfig } from '../../src/config/index.js';
-import { credentialSubject, getRateLimiter } from '../../src/ratelimit/rate-limiter.js';
-import { processIR } from '../helpers/ir.js';
+import { credentialModelSubject, getRateLimiter, setRateLimiterForTests, RateLimiter } from '../../src/ratelimit/rate-limiter.js';
+import { processIR, responseIR } from '../helpers/ir.js';
+import { retryAfterHeaders } from '../../src/surfaces/retry-after-headers.js';
 
 /** Restores a monkey-patched rate-limiter singleton (see the 429 shaping test);
  *  a leaked spy would shape every later test in this process. */
@@ -254,6 +255,185 @@ describe('Resilience: Cost-Aware In-Place Retry & KV Cache Preservation ', () =>
       const result = await processIR(orchestrator, failReq('lite') as any);
       assert.equal(result.modelUsed, 'mock-lite-2');
       assert.equal(result.failoverOccurred, true);
+    });
+  });
+
+  describe('in-place ladder: budget gate and last-hope allowance (ADR-0004 §2)', () => {
+    const withInplace = (inplace: Record<string, unknown>): RouterConfig => ({
+      ...baseConfig,
+      retry: {
+        ...baseConfig.retry,
+        inplace: { ...baseConfig.retry!.inplace, ...inplace },
+      },
+    });
+
+    it('a failure that already spent the in-place budget fails over instead of re-dialing', async () => {
+      // budgetMs: 0 = the candidate's first dial already exhausted the clock.
+      // A guess that expensive is not worth repeating while another model can answer.
+      const cfg = withInplace({ budgetMs: 0 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'plus',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'primary-plus',
+        __simulate_status__: 503,
+        __simulate_fail_times__: 1,
+      } as any);
+
+      assert.equal(result.modelUsed, 'secondary-plus');
+      assert.equal(result.failoverOccurred, true);
+      assert.equal(result.failoverAttempts, 2);
+      assert.equal(result.inplaceRetries, 0);
+    });
+
+    it('a cheap failure with an alternative behind it still spends exactly maxAttempts in place', async () => {
+      // Default budget, maxAttempts 1: two dials on primary-plus (0 + 1 retry),
+      // then the alternative. The last-hope allowance must NOT inflate this
+      // case — that was the whole point of gating it on "no alternative left".
+      const registry = new ProviderRegistry(baseConfig, true);
+      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'plus',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'primary-plus',
+        __simulate_status__: 503,
+        __simulate_fail_times__: 2,
+      } as any);
+
+      assert.equal(result.modelUsed, 'secondary-plus');
+      assert.equal(result.failoverAttempts, 2);
+      assert.equal(result.inplaceRetries, 1);
+    });
+
+    it('a pinned model (last hope) spends the longer in-place ladder instead of answering 503 at once', async () => {
+      // Nothing to fail over to: maxAttempts 1 alone would answer 503 after two
+      // dials. The floor of 3 attempts lets the request survive a brief blip.
+      const registry = new ProviderRegistry(baseConfig, true);
+      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'mock-lite-1',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'mock-lite-1',
+        __simulate_status__: 503,
+        __simulate_fail_times__: 3,
+      } as any);
+
+      assert.equal(result.modelUsed, 'mock-lite-1');
+      assert.equal(result.failoverOccurred, false);
+      assert.equal(result.inplaceRetries, 3);
+    });
+
+    it('an operator who turned in-place retry OFF keeps a one-dial pin', async () => {
+      // `inplace.enabled: false` sets maxInplaceAttempts 0; the last-hope floor
+      // must not resurrect a ladder the operator switched off. fail_times 2 is
+      // the discriminator: a resurrected 3-rung ladder would answer on the
+      // third dial, the single-dial pin must still refuse.
+      const cfg = withInplace({ enabled: false });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      await assert.rejects(
+        () =>
+          processIR(orchestrator, {
+            model: 'mock-lite-1',
+            messages: [{ role: 'user', content: 'ping' }],
+            __simulate_error_model__: 'mock-lite-1',
+            __simulate_status__: 503,
+            __simulate_fail_times__: 2,
+          } as any),
+        /Explicit model 'mock-lite-1' did not serve the request/
+      );
+    });
+
+    it('the last-hope ladder is still bounded by the budget', async () => {
+      // backoffMs 100 > budgetMs 60: even the first guessed sleep overshoots,
+      // so the ladder refuses to start and the pin answers 503 immediately.
+      const cfg = withInplace({ budgetMs: 60, backoffMs: 100, jitterMs: 5 });
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      await assert.rejects(
+        () =>
+          processIR(orchestrator, {
+            model: 'mock-lite-1',
+            messages: [{ role: 'user', content: 'ping' }],
+            __simulate_error_model__: 'mock-lite-1',
+            __simulate_status__: 503,
+            __simulate_fail_times__: 99,
+          } as any),
+        /Explicit model 'mock-lite-1' did not serve the request/
+      );
+    });
+
+    it('a chain that already spent the request budget stops instead of starting another candidate', async () => {
+      // totalBudgetMs 0 = the first dial spent the whole chain budget. Without a
+      // deadline each candidate keeps its own full provider timeout, so a chain
+      // of N models multiplied into an unbounded wait: primary-plus' 503 would
+      // be followed by a SECOND 30-minute attempt on secondary-plus. The 503 is
+      // the answer the client gets; the alternative is never dialed.
+      const cfg: RouterConfig = {
+        ...baseConfig,
+        retry: { ...baseConfig.retry, totalBudgetMs: 0 },
+      };
+      const registry = new ProviderRegistry(cfg, true);
+      const orchestrator = new PipelineOrchestrator(cfg, registry, new FinOpsTracker());
+
+      await assert.rejects(
+        () =>
+          processIR(orchestrator, {
+            model: 'plus',
+            messages: [{ role: 'user', content: 'ping' }],
+            __simulate_error_model__: 'primary-plus',
+            __simulate_status__: 503,
+            __simulate_fail_times__: 99,
+          } as any),
+        (err: any) => {
+          assert.ok(err.message.includes('503'), `expected the 503 verdict, got: ${err.message}`);
+          return true;
+        }
+      );
+    });
+
+    it('a bare 429 (no stated wait) on a pinned model spends the guessed ladder', async () => {
+      // With nothing to fail over to, a 429 carrying no Retry-After used to be
+      // thrown straight back — the client's own retry arrives a few ms later as
+      // a fresh request, which is a worse guess than ours. fail_times 2 is the
+      // discriminator: only a ladder reaches the third dial where the mock answers.
+      const registry = new ProviderRegistry(baseConfig, true);
+      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'mock-lite-1',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'mock-lite-1',
+        __simulate_status__: 429,
+        __simulate_fail_times__: 2,
+      } as any);
+
+      assert.equal(result.modelUsed, 'mock-lite-1');
+      assert.equal(result.inplaceRetries, 2);
+    });
+
+    it('a bare 429 with an alternative behind it still fails over without guessing in place', async () => {
+      // The guess is a last-hope privilege only: when another model can answer,
+      // a throttle verdict is information, not jitter to hide.
+      const registry = new ProviderRegistry(baseConfig, true);
+      const orchestrator = new PipelineOrchestrator(baseConfig, registry, new FinOpsTracker());
+
+      const result = await processIR(orchestrator, {
+        model: 'plus',
+        messages: [{ role: 'user', content: 'ping' }],
+        __simulate_error_model__: 'primary-plus',
+        __simulate_status__: 429,
+        __simulate_fail_times__: 99,
+      } as any);
+
+      assert.equal(result.modelUsed, 'secondary-plus');
+      assert.equal(result.inplaceRetries, 0);
     });
   });
 });
@@ -523,7 +703,7 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(diag502.networkCause, 'GATEWAY_ERROR');
     assert.equal(diag502.isInPlaceRetriable, true);
 
-    // 4. Rate limit short burst (<= 2s) -> In-place retriable!
+    // 4. Rate limit short burst (inside the in-place wait budget) -> In-place retriable!
     const err429Short = new UpstreamError({
       message: 'Rate limit exceeded',
       status: 429,
@@ -534,11 +714,25 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(diag429Short.networkCause, 'RATE_LIMIT_BURST');
     assert.equal(diag429Short.isInPlaceRetriable, true);
 
-    // 5. Rate limit long burst (> 2s) -> NOT in-place retriable (failover immediately)
+    // 4b. A vendor queue naming exactly the budget (a 30s admission wait) is still
+    //     slept out in place: the stated wait is cheaper than a cold prompt on
+    //     another account, which is the whole reason the budget exists.
+    const budgetSeconds = DEFAULT_MAX_RATE_LIMIT_WAIT_MS / 1000;
+    const err429AtBudget = new UpstreamError({
+      message: 'Rate limit exceeded',
+      status: 429,
+      retryAfterSeconds: budgetSeconds,
+      modelId: 'gpt-4o-mini',
+    });
+    const diag429AtBudget = ErrorClassifier.classify(err429AtBudget, 'gpt-4o-mini', 'openai');
+    assert.equal(diag429AtBudget.isInPlaceRetriable, true);
+
+    // 5. Rate limit beyond the budget -> NOT in-place retriable: fail over, or hand
+    //    the wait back to the client as Retry-After.
     const err429Long = new UpstreamError({
       message: 'Rate limit exceeded',
       status: 429,
-      retryAfterSeconds: 30,
+      retryAfterSeconds: budgetSeconds + 30,
       modelId: 'gpt-4o-mini',
     });
     const diag429Long = ErrorClassifier.classify(err429Long, 'gpt-4o-mini', 'openai');
@@ -755,12 +949,263 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(sentinel.totalFailures, 0);
 
     // Contract 2 (shaping fed): the provider-declared wait reached the local
-    // shaper for THIS credential — subject and duration pinned.
+    // shaper for THIS credential × model pair — subject and duration pinned. A
+    // plain 429 names one model's window (tripScope 'pair'), so the cooldown is
+    // filed on the pair and the credential's other models stay admissible.
     assert.ok(
       penalizeCalls.some(
-        (c) => c.subject === credentialSubject('mock', 'aa11bb22') && c.ms >= 1_000
+        (c) => c.subject === credentialModelSubject('mock', 'aa11bb22', 'primary-plus') && c.ms >= 1_000
       ),
-      `expected penalize on the credential subject, got ${JSON.stringify(penalizeCalls)}`
+      `expected penalize on the pair subject, got ${JSON.stringify(penalizeCalls)}`
+    );
+  });
+
+  it('a vendor queue longer than the in-place budget is handed BACK as Retry-After when no other model is left', async () => {
+    // The single-model / single-credential case: there is nowhere to fail over
+    // to, and the stated wait (60s) is past the budget we are willing to hold a
+    // socket for. The gateway must not discard that number — an agent client
+    // that receives Retry-After sleeps exactly that long and retries, which is
+    // how the turn survives without the gateway pinning the connection.
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 2 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
+        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'mock', upstreamModel: 'solo-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, true);
+    registry.refreshCredentialChain('mock', [
+      { keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' },
+    ]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    const req: any = {
+      model: 'plus',
+      messages: [{ role: 'user', content: 'ping' }],
+      __simulate_error_all__: true,
+      __simulate_status__: 429,
+      __simulate_retry_after__: 60,
+      __simulate_message__: 'queued for capacity',
+    };
+
+    await assert.rejects(
+      async () => { await processIR(orchestrator, req); },
+      (err: any) => {
+        assert.equal(err.statusCode, 429);
+        assert.equal(err.retryAfterSeconds, 60);
+        // The terminal renderer turns exactly this fact into the header.
+        assert.deepEqual(retryAfterHeaders(err, err.statusCode), { 'retry-after': '60' });
+        return true;
+      }
+    );
+  });
+
+  it('an unavailable endpoint (503) that states a wait past the budget hands the SAME Retry-After back', async () => {
+    // RFC 9110 §10.2.3 scopes `Retry-After` to 503 as well as 429. A 503 that
+    // names a wait longer than the in-place budget has the same problem as a
+    // long queue: the gateway cannot hold the socket, and the client needs the
+    // number to back off. `failureThreshold: 1` makes this single failure cool
+    // the only model, so the route is genuinely exhausted and the terminal
+    // shape is reached on the first verdict.
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 1 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, backoffMs: 1, jitterMs: 0 },
+        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'allow_escalate' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'mock', upstreamModel: 'solo-plus', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 3, cacheRead: 0.3, output: 15 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, true);
+    registry.refreshCredentialChain('mock', [
+      { keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' },
+    ]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    const req: any = {
+      model: 'plus',
+      messages: [{ role: 'user', content: 'ping' }],
+      __simulate_error_all__: true,
+      __simulate_status__: 503,
+      __simulate_retry_after__: 60,
+      __simulate_message__: 'service temporarily unavailable',
+    };
+
+    await assert.rejects(
+      async () => { await processIR(orchestrator, req); },
+      (err: any) => {
+        assert.equal(err.statusCode, 503);
+        assert.equal(err.retryAfterSeconds, 60);
+        assert.deepEqual(retryAfterHeaders(err, err.statusCode), { 'retry-after': '60' });
+        return true;
+      }
+    );
+  });
+
+  it('stated Retry-After cannot sleep past poolDeadlineAt (retry.totalBudgetMs)', async () => {
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        totalBudgetMs: 120,
+        inplace: { enabled: true, maxAttempts: 2, maxRateLimitWaitMs: 30_000, backoffMs: 1, jitterMs: 0 },
+        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'p-ra', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    let calls = 0;
+    registry.registerProvider('p-ra', {
+      name: 'p-ra',
+      async createCompletion() {
+        calls++;
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 30, provider: 'p-ra', modelId: 'solo-plus' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const t0 = Date.now();
+    await assert.rejects(
+      () => processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => err?.statusCode === 429,
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(calls, 1, 'stated 30s wait must not start sleeping when totalBudgetMs is 120ms');
+    assert.ok(elapsed < 2000, `expected fast return under poolDeadlineAt, got ${elapsed}ms`);
+  });
+
+  it('last-hope bare 429 succeeding in place leaves NO 60s RateLimiter cooldown', async () => {
+    setRateLimiterForTests(new RateLimiter());
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, backoffMs: 10, jitterMs: 0 },
+        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'p-bare', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    let calls = 0;
+    registry.registerProvider('p-bare', {
+      name: 'p-bare',
+      async createCompletion() {
+        calls++;
+        if (calls === 1) {
+          throw new UpstreamError({ message: 'Too many requests', status: 429, provider: 'p-bare', modelId: 'solo-plus' });
+        }
+        return responseIR('recovered', { id: 'ok', model: 'solo', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const res = await processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] });
+    assert.equal(res.modelUsed, 'solo-plus');
+    assert.equal(res.inplaceRetries, 1);
+    const pairSubject = credentialModelSubject('p-bare', 'aa11bb22', 'solo-plus');
+    assert.equal(getRateLimiter().peek(pairSubject).allowed, true, 'bare last-hope 429 must not leave a 60s default cooldown');
+  });
+
+  it('aborting opts.signal interrupts an in-place sleep immediately', async () => {
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'solo-plus',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: true, maxAttempts: 2, maxRateLimitWaitMs: 30_000, backoffMs: 10, jitterMs: 0 },
+        failover: { enabled: true, maxAttempts: 2, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'solo-plus', provider: 'p-abort', upstreamModel: 'solo', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    const ac = new AbortController();
+    let calls = 0;
+    registry.registerProvider('p-abort', {
+      name: 'p-abort',
+      async createCompletion() {
+        calls++;
+        setTimeout(() => ac.abort(), 30);
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 20, provider: 'p-abort', modelId: 'solo-plus' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    const t0 = Date.now();
+    await assert.rejects(
+      () => processIR(orchestrator, { model: 'solo-plus', messages: [{ role: 'user', content: 'ping' }] }, { signal: ac.signal }),
+    );
+    const elapsed = Date.now() - t0;
+    assert.equal(calls, 1);
+    assert.ok(elapsed < 2000, `expected abort to interrupt in-place sleep promptly, got ${elapsed}ms`);
+  });
+
+  it('multi-candidate exhaustion preserves minimum remaining 429/503 Retry-After across differing waits', async () => {
+    setRateLimiterForTests(new RateLimiter());
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'm-slow',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: true },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'm-slow', provider: 'p-slow', upstreamModel: 'slow', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'm-fast', provider: 'p-fast', upstreamModel: 'fast', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    registry.registerProvider('p-slow', {
+      name: 'p-slow',
+      async createCompletion() {
+        throw new UpstreamError({ message: 'queued slow', status: 429, retryAfterSeconds: 90, provider: 'p-slow', modelId: 'm-slow' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    registry.registerProvider('p-fast', {
+      name: 'p-fast',
+      async createCompletion() {
+        throw new UpstreamError({ message: 'busy fast', status: 503, retryAfterSeconds: 45, provider: 'p-fast', modelId: 'm-fast' });
+      },
+    } as never, [{ keyHashPrefix: 'cc33dd44', label: 'k2', key: 'sk-k2' }]);
+    const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+    await assert.rejects(
+      () => processIR(orchestrator, { model: 'plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => {
+        assert.ok(err.statusCode === 429 || err.statusCode === 503);
+        assert.ok(typeof err.retryAfterSeconds === 'number' && err.retryAfterSeconds > 40 && err.retryAfterSeconds <= 45, `expected ~45s min wait, got ${err.retryAfterSeconds}`);
+        return true;
+      },
     );
   });
 });

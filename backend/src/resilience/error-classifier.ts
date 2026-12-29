@@ -14,6 +14,7 @@ import {
   RATE_LIMIT_MIN_COOLDOWN_MS,
   RATE_LIMIT_NO_RETRY_AFTER_CAP_MS,
 } from './circuit-breaker.js';
+import { extractRetryAfterHeader, parseRetryAfterSeconds } from '../utils/retry-after.js';
 
 export class UpstreamError extends Error {
   public status?: number;
@@ -76,24 +77,35 @@ export class ClientAbortedError extends Error {
 }
 
 /**
- * 429 wording that means "this credential burned its
- * budget" instead of "this MODEL/KEY hit its RPM window". Only consulted when
- * the diagnosis is attributable to one credential; anything goes
- * `pair` (under-cool rather than over-cool).
+ * No 5xx is ever reclassified as a throttle here, and there is deliberately no
+ * table of "retry directives" to do it with. HTTP 503 means the endpoint is
+ * unavailable (RFC 9110 §15.6.4), and borrowing the 429 class for it is
+ * structural, not cosmetic: RATE_LIMITED is pair/credential-scoped and
+ * hard-trips on a stated wait, while SERVICE_UNAVAILABLE is model-scoped, stays
+ * a counted 5xx under the operator's `counting.serverErrors.enabled` toggle and
+ * keeps its in-place retry (`gateway_error`). A wait that a 5xx does state is
+ * honored as a cooldown FLOOR inside SERVICE_UNAVAILABLE
+ * (`circuit-breaker-manager.ts`), never as a class change.
  */
-const CREDENTIAL_LIMIT_MARKERS = [
-  'daily limit',
-  'weekly limit',
-  'monthly limit',
-  'per day',
-  'per week',
-  'per month',
-  'daily_quota',
-  'weekly_quota',
-  'usage allocation',
-];
 
 export class ErrorClassifier {
+  /**
+   * Whether the operator's allowlist admits this failure cause for an in-place
+   * retry. Single source for the classifier's own gate and for the pool's
+   * last-hope exception (a bare 429, where there is no alternative candidate to
+   * fail over to).
+   */
+  public static isCauseRetriableInPlace(
+    cause: RetriableCauseConfig,
+    retryConfig?: RetryConfig
+  ): boolean {
+    if (retryConfig?.enabled === false || retryConfig?.inplace?.enabled === false) {
+      return false;
+    }
+    const allowed = retryConfig?.inplace?.retryOnCauses || DEFAULT_RETRIABLE_CAUSES;
+    return allowed.includes(cause);
+  }
+
   /**
    * Industrial-grade LLM upstream error classification & diagnosis engine.
    * Categorizes errors into actionable resilience decisions:
@@ -149,13 +161,8 @@ export class ErrorClassifier {
         : { tripScope: 'provider', usedKeyHashPrefix: usedAttribution };
 
     // Helper: checks if this failure cause is whitelisted for in-place retry
-    const isCauseInPlaceRetriable = (cause: RetriableCauseConfig): boolean => {
-      if (retryConfig?.enabled === false || retryConfig?.inplace?.enabled === false) {
-        return false;
-      }
-      const allowed = retryConfig?.inplace?.retryOnCauses || DEFAULT_RETRIABLE_CAUSES;
-      return allowed.includes(cause);
-    };
+    const isCauseInPlaceRetriable = (cause: RetriableCauseConfig): boolean =>
+      ErrorClassifier.isCauseRetriableInPlace(cause, retryConfig);
 
     // Extract status code
     let statusCode: number | undefined = undefined;
@@ -164,6 +171,10 @@ export class ErrorClassifier {
     } else if (error?.statusCode && typeof error.statusCode === 'number') {
       statusCode = error.statusCode;
     }
+    // What the TRANSPORT declared, captured before the regex below can
+    // synthesize a status out of body text: a payload containing `"code": 503`
+    // must not turn a wording match into a server error.
+    const declaredStatus = statusCode;
 
     // Extract raw text message / error body
     const rawMessage = (error?.message || '').toString();
@@ -180,17 +191,19 @@ export class ErrorClassifier {
       }
     }
 
-    // Extract retry-after header if present
-    let retryAfterSeconds: number | undefined = error?.retryAfterSeconds;
-    if (!retryAfterSeconds && error?.headers) {
-      const h = error.headers;
-      const ra = typeof h.get === 'function' ? h.get('retry-after') : h['retry-after'];
-      if (ra) {
-        const parsed = parseInt(ra, 10);
-        if (!isNaN(parsed) && parsed > 0) {
-          retryAfterSeconds = parsed;
-        }
-      }
+    // Extract retry-after header if present. `!== undefined`, never truthiness:
+    // a stated `0` (or an HTTP-date already past) means "retry now" and is a
+    // DIFFERENT fact from "no wait stated" — the latter selects the much longer
+    // statistical cooldown below. Always sanitize numeric values too so NaN /
+    // Infinity / negative values from a plugin caller can never poison downstream
+    // cooldown math.
+    let retryAfterSeconds: number | undefined =
+      error?.retryAfterSeconds !== undefined
+        ? parseRetryAfterSeconds(error.retryAfterSeconds)
+        : undefined;
+    if (retryAfterSeconds === undefined && error?.headers) {
+      const ra = extractRetryAfterHeader(error.headers);
+      if (ra !== undefined) retryAfterSeconds = parseRetryAfterSeconds(ra);
     }
 
     // -------------------------------------------------------------
@@ -210,8 +223,22 @@ export class ErrorClassifier {
       combinedText.includes('payment_required') ||
       combinedText.includes('credential_deactivated') ||
       combinedText.includes('insufficient balance') ||
+      combinedText.includes('balance is insufficient') ||
+      combinedText.includes('insufficient_balance') ||
       combinedText.includes('insufficient credit') ||
-      combinedText.includes('arrears') ||
+      // `arrear` covers arrears / arrearage (Alibaba DashScope answers a 400 with
+      // the bare code `Arrearage`): an account in arrears fails every model.
+      combinedText.includes('arrear') ||
+      // Credential-budget ceilings that name MONEY or a spend cap rather than a
+      // time window: the subject of the sentence is the account/key, so the blast
+      // radius is the credential (a key that ran out of money fails every model).
+      // OpenAI returns `billing_hard_limit_reached` on a 429 for an org spend cap,
+      // Anthropic returns "credit balance is too low" on a 400, and CN vendors
+      // answer 429 with Chinese "insufficient balance" wording — all three used
+      // to fall through to RATE_LIMITED/CLIENT_ERROR and cooled nothing at all.
+      combinedText.includes('billing_hard_limit_reached') ||
+      combinedText.includes('billing hard limit') ||
+      combinedText.includes('credit balance is too low') ||
       // Chinese quota-plan ceiling wording (CJK marker literals live in the
       // includes below as match data only — the classifier's combined text is
       // lowercased and CJK passes through unchanged). Deliberately broad: any
@@ -219,6 +246,8 @@ export class ErrorClassifier {
       // its failure text is a ceiling burn for THIS credential, and QUOTA routes
       // to another model rather than hard-cooling on the same key.
       combinedText.includes('额度') ||
+      combinedText.includes('余额不足') ||
+      combinedText.includes('欠费') ||
       combinedText.includes('会话频控');
 
     if (isQuotaPattern) {
@@ -258,7 +287,7 @@ export class ErrorClassifier {
       return {
         category: 'AUTHENTICATION_ERROR',
         networkCause: 'HARD_FAILURE',
-        statusCode: 401,
+        statusCode: statusCode || 401,
         isRetriable: true, // Retriable by failing over to another provider/model
         isInPlaceRetriable: false,
         shouldTripBreaker: true,
@@ -279,14 +308,36 @@ export class ErrorClassifier {
     // -------------------------------------------------------------
     // 3. RATE_LIMITED (HTTP 429 throttling)
     // -------------------------------------------------------------
+    // A transport-declared 5xx never enters this class by WORDING. The class is
+    // pair/credential-scoped and hard-trips on a stated wait, so an outage body
+    // that happens to say "too many requests" would cool ONE credential while the
+    // endpoint is down, and would bypass the operator's
+    // `counting.serverErrors.enabled` toggle that governs 5xx counting. An answer
+    // with no declared status at all (a plugin wire that never carried one) keeps
+    // the wording path, exactly as before.
+    // A transport-declared 5xx NEVER enters RATE_LIMITED by wording: 5xx is an
+    // outage, not a throttle. Likewise a declared non-429 4xx (e.g. HTTP 400
+    // mentioning "rate_limit_tier" or "HTTPMethod") stays a client error —
+    // wording never overrides a request fault. An answer with NO declared
+    // status keeps wording authority even if its body quotes `(status 503)`.
+    const declaredServerError =
+      declaredStatus !== undefined && declaredStatus >= 500 && declaredStatus < 600;
+    const declaredClientFault =
+      declaredStatus !== undefined &&
+      declaredStatus >= 400 &&
+      declaredStatus < 500 &&
+      declaredStatus !== 429;
+
     const isRateLimitPattern =
       statusCode === 429 ||
-      combinedText.includes('rate_limit') ||
-      combinedText.includes('too many requests') ||
-      combinedText.includes('tokens per minute') ||
-      combinedText.includes('requests per minute') ||
-      combinedText.includes('tpm') ||
-      combinedText.includes('rpm');
+      (!declaredServerError &&
+        !declaredClientFault &&
+        (combinedText.includes('rate_limit') ||
+          combinedText.includes('too many requests') ||
+          combinedText.includes('tokens per minute') ||
+          combinedText.includes('requests per minute') ||
+          /\btpm\b/.test(combinedText) ||
+          /\brpm\b/.test(combinedText)));
 
     if (isRateLimitPattern) {
       // Rule-agnostic defaults: the manager gate RE-DERIVES the hard/counted
@@ -294,7 +345,7 @@ export class ErrorClassifier {
       // — the prober calls classify() without config, so gating lives there).
       // The floors here read the same single-source constants as the resolver.
       const maxCooldownMs = circuitConfig?.maxCooldownMs || DEFAULT_CIRCUIT_BREAKER_CONFIG.maxCooldownMs;
-      const cooldownMs = retryAfterSeconds
+      const cooldownMs = retryAfterSeconds !== undefined
         ? Math.max(RATE_LIMIT_MIN_COOLDOWN_MS, Math.min(retryAfterSeconds * 1000, maxCooldownMs))
         : Math.min(RATE_LIMIT_NO_RETRY_AFTER_CAP_MS, defaultInitialCooldown);
 
@@ -309,26 +360,37 @@ export class ErrorClassifier {
       // of re-discovering the limit through the 3-strike threshold. 429
       // without Retry-After stays a soft statistical failure. shouldTripBreaker
       // stays unconditional: every 429 counts (countedness has no toggle).
-      const hardTrip = Boolean(retryAfterSeconds && !isShortBurst);
-      // "per day / weekly limit / usage allocation" wording = the credential's
-      // budget, not this model's RPM window -> credential. Plain 429/RPM/TPM stays
-      // pair; uncertain stays pair (Decision 6: under-cool over over-cool).
-      const isCredentialLimit = CREDENTIAL_LIMIT_MARKERS.some((m) => combinedText.includes(m));
+      const hardTrip = retryAfterSeconds !== undefined && !isShortBurst;
+      // Wording NEVER decides the blast radius. A time-window phrase ("daily
+      // limit", "per day") reads the same whether the upstream caps THIS MODEL's
+      // day or the whole key's, so trusting it widened a model-scoped cap into a
+      // credential hard-trip for the full stated wait (and only for the English
+      // phrasing — the same sentence in Chinese fell through to `pair`). Under-
+      // cool rather than over-cool: every plain 429 cools the pair it was
+      // observed on, and the CREDENTIAL radius is reached empirically by
+      // `considerThrottleEscalation` (several distinct models of one credential
+      // throttled inside the window — evidence, not vocabulary). A single-model
+      // credential loses nothing: credential and pair scope cover the same rows.
 
+      // The status the answer actually carried rides on the diagnosis instead of
+      // a hardcoded 429: when the WORDING (not the status) selected this class,
+      // the failure ledger / quota events must still record what the upstream
+      // said.
+      const effectiveStatus = statusCode ?? 429;
       return {
         category: 'RATE_LIMITED',
         networkCause,
-        statusCode: 429,
+        statusCode: effectiveStatus,
         isRetriable: true,
         isInPlaceRetriable: inPlaceAllowed,
         shouldTripBreaker: true,
         hardTrip,
         minCooldownMs: cooldownMs,
         retryAfterSeconds,
-        reason: `Rate limit (429) on model '${modelId}' (Retry-After: ${retryAfterSeconds ?? 'unknown'}s, InPlace: ${inPlaceAllowed}, HardTrip: ${hardTrip})`,
+        reason: `Rate limit (${effectiveStatus}) on model '${modelId}' (Retry-After: ${retryAfterSeconds ?? 'unknown'}s, InPlace: ${inPlaceAllowed}, HardTrip: ${hardTrip})`,
         reasonCode: 'breaker.rate_limit',
-        reasonParams: { model: modelId, retry_after: retryAfterSeconds ?? 'unknown' },
-        ...scoped(isCredentialLimit ? 'credential' : 'pair'),
+        reasonParams: { model: modelId, status: effectiveStatus, retry_after: retryAfterSeconds ?? 'unknown' },
+        ...scoped('pair'),
         rawError: error,
       };
     }
@@ -506,6 +568,13 @@ export class ErrorClassifier {
         shouldTripBreaker: true,
         hardTrip: false,
         minCooldownMs: defaultInitialCooldown,
+        // A stated wait keeps this class whatever status carried it — 503 is an
+        // unavailable endpoint, and the 408/425 that state one have the endpoint
+        // (or the client's own upload) as their radius, not one credential — but
+        // the number the provider gave must not evaporate: the in-place sleep
+        // reads `retryAfterSeconds` and waits what was asked, and the manager
+        // turns it into a cooldown floor instead of a class change.
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
         reason: `Upstream network jitter [${networkCause}, status ${statusCode || 'N/A'}]: ${rawMessage.slice(0, 150)}`,
         reasonCode: 'breaker.network',
         reasonParams: { cause: networkCause, status: statusCode || 'N/A', message: rawMessage.slice(0, 150) },

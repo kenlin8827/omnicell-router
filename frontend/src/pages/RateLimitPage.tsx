@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Gauge, ArrowDown, ArrowUp, Search, Inbox, Activity, Eraser, RotateCcw } from 'lucide-react';
 import {
   api,
+  COOLDOWN_ONLY_RULE,
   type RateLimitEvent,
   type RateLimitEventKind,
   type RateLimitNoteCode,
@@ -251,7 +252,7 @@ export const RateLimitPage: React.FC = () => {
 
   const filteredWindows = useMemo(() => windows.filter(winMatches), [windows, winMatches]);
   const atCapCount = useMemo(
-    () => filteredWindows.filter((w) => w.used >= w.limit).length,
+    () => filteredWindows.filter((w) => w.rule !== COOLDOWN_ONLY_RULE && w.limit > 0 && w.used >= w.limit).length,
     [filteredWindows]
   );
 
@@ -491,43 +492,57 @@ export const RateLimitPage: React.FC = () => {
               <tbody>
                 {filteredWindows.map((w, i) => {
                   const inbound = w.subject.startsWith('apikey:');
-                  const ratio = w.limit > 0 ? Math.min(1, w.used / w.limit) : 1;
-                  const full = w.used >= w.limit;
+                  const coolingOnly = w.rule === COOLDOWN_ONLY_RULE;
+                  const ratio = coolingOnly ? 0 : (w.limit > 0 ? Math.min(1, w.used / w.limit) : 1);
+                  const full = !coolingOnly && w.limit > 0 && w.used >= w.limit;
+                  const hasCooldown = !!w.cooldownMs && w.cooldownMs > 0;
                   return (
                     <tr key={`${w.subject}-${w.rule}-${i}`}>
                       <td style={TD}>{dirBadge(inbound ? 'inbound' : 'outbound')}</td>
                       <td style={{ ...TD, ...MONO }}>{subjectLabel(w.subject)}</td>
                       <td style={{ ...TD, ...MONO }}>
-                        {w.rule}
-                        {!!w.cooldownMs && w.cooldownMs > 0 && (
+                        {coolingOnly ? t('rateLimitPage.throttleBadge') : w.rule}
+                        {hasCooldown && (
                           <span
-                            title={t('rateLimitPage.upstream429Cooldown', { time: fmtMs(w.cooldownMs) })}
+                            title={t('rateLimitPage.upstreamThrottleCooldown', { time: fmtMs(w.cooldownMs!) })}
                             style={{
                               marginLeft: 6, fontSize: 'var(--text-2xs)', padding: '1px 6px', borderRadius: 999,
                               background: 'color-mix(in srgb, var(--accent-amber) 15%, transparent)',
                               color: 'var(--accent-amber)', fontWeight: 'var(--font-semibold)', whiteSpace: 'nowrap',
                             }}
                           >
-                            429 · {fmtMs(w.cooldownMs)}
+                            {t('rateLimitPage.throttleBadge')} · {fmtMs(w.cooldownMs!)}
                           </span>
                         )}
                       </td>
                       <td style={{ ...TD, ...MONO }}>
-                        {w.countable === 'costUsd' ? `$${w.used.toFixed(4)}/$${w.limit.toFixed(2)}` : `${Math.round(w.used)}/${Math.round(w.limit)}`}
+                        {coolingOnly
+                          ? '—'
+                          : w.countable === 'costUsd'
+                            ? `$${w.used.toFixed(4)}/$${w.limit.toFixed(2)}`
+                            : `${Math.round(w.used)}/${Math.round(w.limit)}`}
                       </td>
                       <td style={TD}>
-                        <div style={{ height: '6px', borderRadius: '3px', background: 'var(--chip-bg)', overflow: 'hidden' }}>
-                          <div
-                            style={{
-                              height: '100%',
-                              width: `${progressPercent(Math.round(ratio * 100)) ?? 0}%`,
-                              background: full ? '#ef4444' : ratio > 0.8 ? 'var(--accent-amber)' : 'var(--accent)',
-                            }}
-                          />
-                        </div>
+                        {coolingOnly ? (
+                          <span style={{ ...MONO, color: 'var(--text-dim)' }}>—</span>
+                        ) : (
+                          <div style={{ height: '6px', borderRadius: '3px', background: 'var(--chip-bg)', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                height: '100%',
+                                width: `${progressPercent(Math.round(ratio * 100)) ?? 0}%`,
+                                background: full ? '#ef4444' : ratio > 0.8 ? 'var(--accent-amber)' : 'var(--accent)',
+                              }}
+                            />
+                          </div>
+                        )}
                       </td>
-                      <td style={{ ...TD, ...MONO, color: full ? 'var(--accent-amber)' : 'var(--text-dim)' }}>
-                        {full && w.retryAfterMs > 0 ? fmtMs(w.retryAfterMs) : '—'}
+                      <td style={{ ...TD, ...MONO, color: full || hasCooldown ? 'var(--accent-amber)' : 'var(--text-dim)' }}>
+                        {hasCooldown
+                          ? fmtMs(w.cooldownMs!)
+                          : full && w.retryAfterMs > 0
+                            ? fmtMs(w.retryAfterMs)
+                            : '—'}
                       </td>
                       <td style={TD}>
                         <button

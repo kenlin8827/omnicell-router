@@ -37,18 +37,49 @@ export const DEFAULT_CIRCUIT_BREAKER_CONFIG: Required<Omit<CircuitBreakerConfig,
 };
 
 /**
- * Longest 429 Retry-After wait the in-place retry path may sleep out
- * (`retry.inplace.maxRateLimitWaitMs` default). The breaker's hard/counted
+ * Longest stated wait the in-place retry path may sleep out
+ * (`retry.inplace.maxRateLimitWaitMs` default), whoever stated it.
+ * The breaker's hard/counted
  * boundary borrows it (trip.rateLimit.hardTripAboveMs default); the classifier
  * reads the same constant so the two sides can never drift apart.
+ *
+ * 30 s, not a sub-second courtesy: a vendor that NAMES its wait has told us the
+ * request will succeed after it, and sleeping it out on the same credential and
+ * the same model keeps the prompt prefix warm. Failing over instead pays a cold
+ * prefill on another account for a wait we already knew the length of, and a
+ * 2 s ceiling made every ordinary queue (30 s is a common admission-queue
+ * interval) a user-visible error. The wait is bounded on purpose — past this
+ * budget the answer goes back to the client as 429 + `Retry-After` so ITS retry
+ * loop owns the delay, rather than pinning a gateway socket indefinitely
+ * (ADR-0023).
+ *
+ * This is the OUTBOUND budget only. The inbound grace wait
+ * (`DEFAULT_INBOUND_GRACE_MS` / `MAX_INBOUND_GRACE_MS`) stays sub-second: it
+ * absorbs a burst on our own admission gate, where the client is already
+ * holding a socket and the window reopen is ours to predict.
  */
-export const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 2000;
+export const DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 30_000;
 
-/** Floor of any Retry-After-derived 429 cooldown (a "retry now" header still costs 1s). */
+/** Floor of any Retry-After-derived rate-limit cooldown (a "retry now" header still costs 1s). */
 export const RATE_LIMIT_MIN_COOLDOWN_MS = 1000;
 
-/** Cap of the no-Retry-After 429 counted floor: min(this, initialCooldownMs). */
+/** Cap of the no-Retry-After rate-limit counted floor: min(this, initialCooldownMs). */
 export const RATE_LIMIT_NO_RETRY_AFTER_CAP_MS = 60 * 1000;
+
+/**
+ * Escalation defaults for a plain (pair-scoped) 429
+ * (`circuitBreaker.rules.trip.rateLimit.escalate`). A 429 names ONE model's
+ * admission window, so the default trip stays on that model × credential pair;
+ * when the SAME credential answers plain 429s on this many DISTINCT models
+ * inside the window, the throttle stops reading as one model's queue and starts
+ * reading as the credential's own ceiling — the trip then widens to every model
+ * that credential can serve, for a short cooldown that heals itself. Counting
+ * distinct MODELS (not raw 429s) is what keeps one busy model from tripping the
+ * whole credential.
+ */
+export const RATE_LIMIT_ESCALATION_DISTINCT_MODELS = 3;
+export const RATE_LIMIT_ESCALATION_WINDOW_MS = 120_000;
+export const RATE_LIMIT_ESCALATION_COOLDOWN_MS = 60_000;
 
 /**
  * Startup resolution of the `circuitBreaker.rules` tree into one effective,
@@ -139,6 +170,16 @@ export function resolveBreakerRules(
         hardTripAboveMs: ms(trip?.rateLimit?.hardTripAboveMs, retry?.inplace?.maxRateLimitWaitMs ?? DEFAULT_MAX_RATE_LIMIT_WAIT_MS),
         minCooldownMs: ms(trip?.rateLimit?.minCooldownMs, RATE_LIMIT_MIN_COOLDOWN_MS),
         scope: scope(trip?.rateLimit?.scope),
+        escalate: {
+          enabled: bool(trip?.rateLimit?.escalate?.enabled, true),
+          distinctModels: Math.max(1, int(trip?.rateLimit?.escalate?.distinctModels, RATE_LIMIT_ESCALATION_DISTINCT_MODELS)),
+          windowMs: Math.max(1, int(trip?.rateLimit?.escalate?.windowMs, RATE_LIMIT_ESCALATION_WINDOW_MS)),
+          // Same [1s, maxCooldownMs] clamp every other hard trip carries.
+          cooldownMs: Math.min(
+            maxCooldown,
+            Math.max(RATE_LIMIT_MIN_COOLDOWN_MS, ms(trip?.rateLimit?.escalate?.cooldownMs, RATE_LIMIT_ESCALATION_COOLDOWN_MS))
+          ),
+        },
       },
       consecutiveFailures: {
         enabled: bool(trip?.consecutiveFailures?.enabled, true),
@@ -643,11 +684,15 @@ export class CircuitBreaker {
     reasonCode?: BreakerReasonCode,
     reasonParams?: ReasonParams
   ): void {
+    const safeCooldownMs =
+      typeof cooldownMs === 'number' && Number.isFinite(cooldownMs) && cooldownMs >= 0
+        ? cooldownMs
+        : this.rules.trip.consecutiveFailures.initialCooldownMs;
     const now = this.nowFn();
     this.state = 'OPEN';
     this.trippedAt = now;
-    this.cooldownUntil = now + cooldownMs;
-    this.currentCooldownMs = cooldownMs;
+    this.cooldownUntil = now + safeCooldownMs;
+    this.currentCooldownMs = safeCooldownMs;
     this.reason = reason;
     this.reasonCode = reasonCode;
     this.reasonParams = reasonParams;
