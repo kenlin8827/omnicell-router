@@ -2,18 +2,19 @@
 
 ## 状态
 
-已实现 — 2026-10-15（事实面语料重写）。范围：请求 `model:` 字段允许点名的种类及其解析方式；谁决定池成员资格；combo；变体；按 key 的模型策略；思考级别词汇。成员编辑对会话的后果 = ADR-0002；池执行语义 = ADR-0004/0005。
+已实现 — 2026-10-15（事实面语料重写），2026-12-29 修订（§1 决策面在一个模块内解析这套词汇，并接受 combo id；§1 被下架 id 的 404 归因——被刻意排除池的 id 绝不再静默落入 auto；§3 一条「绝不能花钱的读取」的不推进游标规则）。范围：请求 `model:` 字段允许点名的种类及其解析方式；谁决定池成员资格；combo；变体；按 key 的模型策略；思考级别词汇。成员编辑对会话的后果 = ADR-0002；池执行语义 = ADR-0004/0005。
 
 ## 决策
 
 ### 1. 寻址阶梯（一个名字，一个胜者）
 
-解析顺序，精确（chat 路径 `orchestrator.ts:739-1085`；决策面镜像同一顺序 `surfaces/decision-pipeline.ts:54-137`）：
+解析顺序，精确（chat 路径 `providers/model-resolution.ts`，由 `orchestrator.ts` 调用；决策面镜像同一顺序 `surfaces/decision-pipeline.ts`）。2026-12-29 修订：**决策面**（路由判官 `judge.model`、控制台的决策器选择、`GET /api/admin/decider/resolve`）现在在**一个**模块——`providers/decider-candidates.ts`——内解析同一套词汇，并且既接受裸梯队别名也接受 combo id，而上面那张请求 `model` 面对后者的解析仍然不同：在一个 **chat** 请求里点名一个 combo 是选一个候选池，把一个 combo 点名为决策器则是选出那串回答判据问题的模型链：
 
 1. trim 一次；`request.model` 原文上 wire（surface 契约——转发请求的 **model 字符串**永不改写；已文档化的唯一字节改写是工具关联 id，有字段预算的载体做确定性投影，见 ADR-0033）。
 2. 裸梯队别名 `lite|plus|pro|ultra` → `force_tier`（显式预路由，ADR-0001）。这些 id 是 RESERVED——模型与 combo 都不得注册（`RESERVED_IDS`，`member-match.ts`）。历史备注：这些别名最初带前缀（`auto-lite`…`auto-ultra`）；同一次清理中去掉了前缀，并退役了裸 `default` 别名（它是 `auto` 的同义词）——不存在遗留兼容层：旧 id 直接解析失败。
 3. 精确已注册 id → 透明直通：钉扎该模型并强制其梯队（`:364-373`）。
 4. 变体兄弟 `base-variant` / `base#variant` → 路由到 BASE，钉扎变体的 `reasoningEffort`、压过客户端所发思考级别（`ModelVariant = {id, reasoningEffort}`；`:375-387`）。真实注册 id 永远赢过兄弟名；combo 赢过变体引用；`#` 无匹配变体 → **响亮 404，绝不静默转 auto**（`:388-398`）。
+4a. **已知但被下架（withheld）的 id → 响亮 404，附归因**（2026-12-29 修订，`providers/withheld-models.ts`）。池构建器记录每一个它刻意留在池外的 id——provider 下架、模型在目录中被停用、无凭据、定义根本无法路由——注册表在每次应用池时安装这份记录，于是一个持续钉扎这种 id 的客户端会得到说明原因的 404，而不是像第 7 步那样被静默地换一个**不同**的模型服务（这正是第 4 步的 `#` 笔误分支与第 6 步的停用 combo 分支所要防范的同一类隐形漂移）。索引同时键入精确 id、两种变体兄弟形式与裸上游名；**活跃**的模型、变体、combo 或裸名命中永远赢过记录；瞬时存储故障（`db_unreadable`、`bind_failed`、`reconcile_push_failed`）绝不被记录——一次读取失败不能把每个钉扎请求变成 404。网关从未见过的 id 保留第 7 步的 `auto` 回退。
 5. 裸上游名（无 provider 前缀——客户端按其自家目录点名模型的方式）：全部命中返回，按输入价、id 定序（`getModelsByUpstreamName`）；MITM 传输额外按被拦截 host 收窄（`upstreamHost` 取自客户端请求 host——原生传输刻意不信 Host，防伪冒；`:106-124,415-418`）。裸命中**绝不**抢占某个仍是活跃 combo id 的名字（`:425`）——该名字的网关自释义是它公布的 combo；同名物理模型仍可用带 provider 前缀的完整 id 直达。
 6. combo id（在精确 id 与变体兄弟分支之后、`auto` 之前检查——且优先于裸名命中）：成员表**就是**候选池，梯队池/会话棘轮/结构断言升档全部旁路；成员全未注册的 combo **快速报错**——绝不静默降级成 `auto`（不可见的计费/模型漂移）（`:439-467`）。管线执行前的占位模型解析（思考档位机制）对 combo 与点名显式模型**不得**咨询梯队池——"无任何梯队规则认领模型"的 pool-less 部署下两条路径必须保持可调用（`:584-591, 705-722`——会话 resolver 与占位模型两处）。
 7. 其余未注册名 → `auto`，由梯队池裁定。这就是智能路由本身（例如 Claude Code 内切模型后送来的原生 `claude-opus-*` 名落到 `auto` 池链）。
@@ -48,7 +49,7 @@
 
 ### 3. Combo
 
-`ComboConfig = {id, disabled?, selection?, models:(string|ComboModelRef)[], note?}`（`ComboModelRef = {id, weight?, effortMap?}`）——`selection` 只决定 **leader**；failover 永远按配置序走；无跨梯升档（组合本身即契约）；尝试上限 = 链长（ADR-0005）。`priority` 取配置序链首；`weighted_round_robin` 与 `round_robin` 共用梯队池同一套 `WeightedRoundRobin` 内核（按 combo 作用域独立游标）：`weighted_round_robin` 把成员声明的权重当作轮转份额，`round_robin` 一律按 1——等权轮转、权重被忽略。任何其他值（含旧拼写 `weighted`）在读写两侧都归一化为 `priority`；已有 `weighted` 与 `round_robin`（旧加权随机 / 连续加权槽位）由 v6→v7 迁移在升级时统一改写为 `weighted_round_robin`，因此只有三种拼写会被持久化，新的等权 `round_robin` 是升级后的显式选择。梯队成员表可经 `combo:<id>` 规则引用 combo（§2）——组合保持自持，引用只在提交点镜像成员资格。`disabled: true` 是运维下线开关：combo 仍保持注册，好让请求路径区分「已禁用」与「未知名字」，但它从所有目录隐藏（`/v1/models` 列表与详情 404、控制台模型选择器），请求显式点名它则快速失败返回 404——与空成员场景同一条「绝不静默降级」契约，绝不回落池路由（`orchestrator.ts:866-896`）。`resolveCombo` 逐调用现场解析：配置序保留、未注册 id 丢弃、重复折叠到首次出现——迟到注册的模型自然加入（`registry.ts:1005-1020`）。id 命名空间冲突单向且响亮：combo 撞已存在模型 id → combo 被忽略 + 告警；模型后注册盖住 combo → 遮蔽（告警 + 从 `/v1/models` 隐藏）（`:961-972`、`:279-281`）。`combos` 列表顺序即控制台展示顺序——可在 UI 中重排，按原顺序写回配置。
+`ComboConfig = {id, disabled?, selection?, models:(string|ComboModelRef)[], note?}`（`ComboModelRef = {id, weight?, effortMap?}`）——`selection` 只决定 **leader**；failover 永远按配置序走；无跨梯升档（组合本身即契约）；尝试上限 = 链长（ADR-0005）。`priority` 取配置序链首；`weighted_round_robin` 与 `round_robin` 共用梯队池同一套 `WeightedRoundRobin` 内核（按 combo 作用域独立游标）：`weighted_round_robin` 把成员声明的权重当作轮转份额，`round_robin` 一律按 1——等权轮转、权重被忽略。任何其他值（含旧拼写 `weighted`）在读写两侧都归一化为 `priority`；已有 `weighted` 与 `round_robin`（旧加权随机 / 连续加权槽位）由 v6→v7 迁移在升级时统一改写为 `weighted_round_robin`，因此只有三种拼写会被持久化，新的等权 `round_robin` 是升级后的显式选择。梯队成员表可经 `combo:<id>` 规则引用 combo（§2）——组合保持自持，引用只在提交点镜像成员资格。`disabled: true` 是运维下线开关：combo 仍保持注册，好让请求路径区分「已禁用」与「未知名字」，但它从所有目录隐藏（`/v1/models` 列表与详情 404、控制台模型选择器），请求显式点名它则快速失败返回 404——与空成员场景同一条「绝不静默降级」契约，绝不回落池路由（`orchestrator.ts:866-896`）。`resolveCombo` 逐调用现场解析：配置序保留、未注册 id 丢弃、重复折叠到首次出现——迟到注册的模型自然加入（`registry.ts:1005-1020`）。**绝不能花钱的读取用 `resolveCombo`，绝不用 `pickComboLeader`**：选主会推进该 combo 的轮转游标（对一个 `*_round_robin` / `weighted_round_robin` combo，每次调用消耗一轮服务份额），所以任何预览、健康度读取或决策面链展开（`providers/decider-candidates.ts`，ADR-0001 §4）都改取配置序——也就是该 combo 的 failover 顺序。id 命名空间冲突单向且响亮：combo 撞已存在模型 id → combo 被忽略 + 告警；模型后注册盖住 combo → 遮蔽（告警 + 从 `/v1/models` 隐藏）（`:961-972`、`:279-281`）。`combos` 列表顺序即控制台展示顺序——可在 UI 中重排，按原顺序写回配置。
 控制台自动创建只是创建时默认值：**新建**组合按控制台的 provider 顺序写入成员（这是显式的控制台本地偏好，越靠前越先消耗），同一 provider 内按注册 id 升序；已有组合保留其保存的成员顺序，只追加新成员。该偏好绝不从连通性、defs 文件键序或梯队排名推断——临时掉线不得被冻结进保存的路由配置。保存后的顺序仍可由操作者编辑，并以其为准。把该偏好应用到**已有**组合是单独的显式卡片动作（一次一个组合），保留权重/effortMap，绝不作为自动创建的副作用。成员资格本身在控制台决定：物理模型按显示名称归集（只重复 id 的名称视为未命名，改用 id 末段），但当一个模型精确对应某个 `opencode-go` catalog 条目（归一化 id 末段或归一化显示名唯一命中，或该条目自带 `canonical_model_id`）时，它并入整个 catalog 家族，并以家族的代表 catalog 名为名——命中有歧义或 id/name 两侧冲突时回落到该模型自身的 canonical 家族，再回落到名称/id。决策模型重分组（`/api/admin/combos/suggest-groups`）是**预览输入**，策略相同：后端把回答校验为所供给 id 的完整划分（未知、重复、缺失的 id 一律拒绝），不持久化任何内容；控制台对返回的分组重新执行同一套 id/冲突规则。在操作者创建组合之前，两条路径都不是路由配置。
 
 `effortMap` 的解析随服务上下文而定，且**每个成员各带自己的表**。由梯队以 `combo:<id>` 引用时，以引用规则自身的整表覆盖每个展开成员（规则未声明时见 §2，每个成员回落到自己成员条目的表）。**直接**以组合 id 调用（无梯队）时，实际服务成员**自己的**表对其生效；仅当其缺省时，才回落到该成员的归属梯队翻译。两种情况都只决定发往上游的级别（能力钳制之前），绝不决定由哪个成员服务、其权重或 leader 选择。

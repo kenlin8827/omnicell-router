@@ -1,6 +1,7 @@
 import type { ModelRegistration, ModelVariant } from '../config/types.js';
 import { tierFromVirtualEntry } from '../auth/model-access.js';
 import type { ReasoningEffort, TierLevel } from '../types/router.js';
+import { withheldMessage, type WithheldModel } from './withheld-models.js';
 
 /**
  * The model-resolution ladder (ADR-0003's addressing ladder), extracted from
@@ -13,8 +14,8 @@ import type { ReasoningEffort, TierLevel } from '../types/router.js';
  * its own admission checks (API-key model policy) out of here.
  *
  * Order is the shipped contract and must not be rearranged:
- *   tier alias → registered id → variant sibling → `#` typo → bare upstream
- *   name → combo id → `auto` / unresolved.
+ *   tier alias → registered id → variant sibling → withheld id → `#` typo →
+ *   bare upstream name → combo id → `auto` / unresolved.
  */
 export interface ModelRegistryView {
   getModel(modelId: string): ModelRegistration | undefined;
@@ -23,6 +24,16 @@ export interface ModelRegistryView {
   isCombo(modelId: string): boolean;
   isComboDisabled(modelId: string): boolean;
   resolveCombo(comboId: string): ModelRegistration[];
+  /**
+   * The withheld entry a requested id names — an id the pool builder KNOWS and
+   * deliberately kept out of routing (provider takedown, model disabled in the
+   * catalog, provider with no credential, unroutable definition). Optional so a
+   * caller with a narrower registry view keeps compiling; an implementation that
+   * omits it simply never refuses on that axis. A live id / variant / combo /
+   * live bare name must always win over a withheld entry — that ordering is the
+   * implementation's job (see `ProviderRegistry.withheldModel`).
+   */
+  withheldModel?(modelId: string): WithheldModel | undefined;
 }
 
 export type ModelResolution =
@@ -67,6 +78,19 @@ export function resolveModel(
         variantId: variantRef.variant.id,
         effort: variantRef.variant.reasoningEffort,
       };
+    }
+
+    // Known-but-withheld ids refuse LOUDLY. A provider the operator disabled, a
+    // model disabled in the catalog, a provider with no credential and a
+    // definition that cannot be routed all leave the pool deterministically, so
+    // silently falling through to `auto` would serve a DIFFERENT model with no
+    // signal anywhere — the same invisible drift the `#variant` typo and
+    // disabled-combo branches below exist to prevent. An id the gateway has
+    // never seen keeps the documented `auto` fallback; transient exclusions are
+    // never recorded as withheld (providers/withheld-models.ts).
+    const withheld = registry.withheldModel?.(modelName);
+    if (withheld) {
+      return { kind: 'error', statusCode: 404, message: withheldMessage(modelName, withheld) };
     }
 
     if (modelName.includes('#')) {

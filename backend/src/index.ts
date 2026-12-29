@@ -381,6 +381,11 @@ async function main() {
     // createServer(mockMode)), never a production fallback.
     registry = new ProviderRegistry(config, false);
     registry.setCatalogFactsFromProviders(await catalogRepository.list());
+    // Ids this boot deliberately kept out of the pool (provider takedown, model
+    // disabled, no credential, unroutable definition) — a client that keeps
+    // naming one is refused by the addressing ladder instead of silently
+    // falling through to `auto`. Same record the hot pool sync installs.
+    registry.setWithheldModels(boot.withheld);
     registry.applyTierConfigNow();
     for (const inst of boot.instances) {
       // the credential chain rides straight into the

@@ -31,6 +31,7 @@ import type { CallCredential, RawCred, ResolvedCredential } from '../opencode/cr
 import { WireKind, wireFor, unroutableInfo, baseForWire } from './wire.js';
 import { normalizeProtocols, primaryProtocol } from './protocols-field.js';
 import { getProviderTakedownStore } from './provider-takedown.js';
+import type { WithheldModel, WithheldReasonCode } from './withheld-models.js';
 import { getModelServicePlugin, pluginDeclinesCredentials, pluginRunsCredentialless } from '../plugins/host.js';
 import { noteQuotaCoverageInputsChanged } from '../quota/coverage-generation.js';
 import {
@@ -77,6 +78,102 @@ export interface DirectBootResult {
    * takedowns — `operator_disabled`).
    */
   excluded: { provider: string; model?: string; reason: string; reasonCode?: string }[];
+  /**
+   * The ids this build KNOWS but deliberately kept out of `models` (a provider
+   * takedown, a model the operator disabled, a provider with no credential, a
+   * definition that cannot be routed). The registry installs them as the
+   * withheld index so the addressing ladder refuses a pinned id loudly instead
+   * of falling through to `auto` and serving a different model. Transient
+   * exclusions (`db_unreadable`, `bind_failed`, `reconcile_push_failed`) are
+   * never listed here — a store read that fails once must not turn every
+   * pinned request into a 404.
+   */
+  withheld: WithheldModel[];
+}
+
+/** Machine-readable exclusion code → withheld reason. Unknown or transient
+ *  codes return undefined on purpose: an id the gateway cannot attribute with
+ *  certainty stays unresolved and keeps the documented `auto` fallback. */
+function withheldCodeForReason(reasonCode: string | undefined): WithheldReasonCode | undefined {
+  switch (reasonCode) {
+    case 'operator_disabled':
+      return 'operator_disabled';
+    case 'no_credential':
+    case 'no_routable_credential':
+      return 'no_credential';
+    case 'legacy_shaped_node':
+      return 'legacy_shaped_node';
+    case 'self_loop':
+      return 'self_loop';
+    case 'non_text_model_type':
+    case 'unknown_model_type':
+      return 'model_not_routable';
+    default:
+      // `unroutable_<code>` is the wire axis; everything else (transient store
+      // codes, future codes) is left out.
+      return reasonCode?.startsWith('unroutable_') ? 'model_not_routable' : undefined;
+  }
+}
+
+/**
+ * The withheld index input, derived from the FINAL `excluded` list (after the
+ * store-status merge, which may replace a provider-level entry) plus the
+ * side-channel codes recorded at exclusion sites whose entry carries no
+ * `reasonCode`. A model universe is the provider's defs node (the same universe
+ * the model loop walks); an id that ended up registered is never withheld.
+ */
+export function withheldModelsFromExcluded(
+  excluded: DirectBootResult['excluded'],
+  directCodes: ReadonlyMap<string, WithheldReasonCode>,
+  catalog: readonly { id: string; models?: readonly { id: string; variants?: unknown }[] }[],
+  registeredIds: ReadonlySet<string>,
+): WithheldModel[] {
+  const out: WithheldModel[] = [];
+  const seen = new Set<string>();
+  const catalogById = new Map(catalog.map((rec) => [rec.id, rec]));
+  const emit = (provider: string, mid: string, reasonCode: WithheldReasonCode, defs: Record<string, unknown>): void => {
+    const id = `${provider}/${mid}`;
+    if (!mid || registeredIds.has(id) || seen.has(id)) return;
+    seen.add(id);
+    const def = defs[mid] as { modelID?: unknown; variants?: unknown } | undefined;
+    const catModel = catalogById.get(provider)?.models?.find((m) => m.id === mid);
+    const rawVariants = def?.variants ?? catModel?.variants;
+    const variantIds = Array.isArray(rawVariants)
+      ? rawVariants
+          .map((v) => (v && typeof v === 'object' && typeof (v as { id?: unknown }).id === 'string' ? (v as { id: string }).id : ''))
+          .filter((v): v is string => v.length > 0)
+      : [];
+    out.push({
+      id,
+      provider,
+      upstreamModel: def && typeof def.modelID === 'string' && def.modelID ? def.modelID : mid,
+      reasonCode,
+      ...(variantIds.length > 0 ? { variantIds } : {}),
+    });
+  };
+  for (const entry of excluded) {
+    // `bind_failed` and friends carry a wildcard provider — nothing to attribute.
+    if (!entry.provider || entry.provider === '*') continue;
+    // The side-channel map FIRST, then the reason-code mapping: the map is keyed
+    // per exclusion site and already typed as a withheld code, while an entry's
+    // `reasonCode` may be a finer diagnostic the mapper deliberately does not
+    // enumerate (an UpstreamUrlError variant like `invalid_upstream_scheme`).
+    // Reading reasonCode first would SKIP a provider whose URL guard fired — the
+    // silent `auto` drift this whole index exists to prevent. Transient codes are
+    // never in the map, so a store-level transient still withholds nothing.
+    const code =
+      directCodes.get(entry.model ?? entry.provider) ??
+      (entry.reasonCode ? withheldCodeForReason(entry.reasonCode) : undefined);
+    if (!code) continue;
+    const defs = (getProviderModelDefs(entry.provider) || {}) as Record<string, unknown>;
+    if (entry.model) {
+      const prefix = `${entry.provider}/`;
+      emit(entry.provider, entry.model.startsWith(prefix) ? entry.model.slice(prefix.length) : entry.model, code, defs);
+      continue;
+    }
+    for (const mid of Object.keys(defs)) emit(entry.provider, mid, code, defs);
+  }
+  return out;
 }
 
 /** Raw key + display identity → the per-call selectable credential (P3 step 1).
@@ -338,6 +435,11 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
   const instances: DirectBootResult['instances'] = [];
   const models: ModelRegistration[] = [];
   const excluded: DirectBootResult['excluded'] = [];
+  // Side-channel withheld codes for exclusion sites whose `excluded` entry has
+  // no `reasonCode` (the entry shape is asserted verbatim by tests). Keyed like
+  // `excluded`: the provider id for a provider-level exclusion, the full model
+  // id for a model-level one. See providers/withheld-models.ts.
+  const directCodes = new Map<string, WithheldReasonCode>();
 
   // Decision 11: a retired-shape node is dropped by the reader (its wire config
   // is unproven — the node parses, but a retired opencode-v1 `options` bag may be
@@ -426,6 +528,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     // may be stale project-scoped state.
     const baseURL = expandEnvTemplate(def?.options?.baseURL) || rec.api || rec.baseURL;
     if (!baseURL) {
+      directCodes.set(rec.id, 'base_url_undetermined');
       excluded.push({ provider: rec.id, reason: 'baseURL undetermined (no config definition and no catalog default api)' });
       continue;
     }
@@ -440,6 +543,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     try {
       assertAllowedUpstream(baseURL, loadConfig().port);
     } catch (err) {
+      directCodes.set(rec.id, err instanceof UpstreamUrlError && err.reasonCode === 'self_upstream_refused' ? 'self_loop' : 'invalid_upstream_url');
       if (err instanceof UpstreamUrlError && err.reasonCode === 'self_upstream_refused') {
         excluded.push({
           provider: rec.id,
@@ -481,6 +585,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // Read from the AGGREGATE so both write paths are honored by this one
       // check (overrides.json wins over a def-level flag).
       if (catModel?.disabled === true) {
+        directCodes.set(`${rec.id}/${mid}`, 'model_disabled');
         excluded.push({ provider: rec.id, model: `${rec.id}/${mid}`, reason: 'hidden from the client catalog (disabled)' });
         continue;
       }
@@ -506,6 +611,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
       // they are non-text).
       const outMods = catModel?.modalities?.output;
       if (Array.isArray(outMods) && outMods.length > 0 && !outMods.includes('text')) {
+        directCodes.set(`${rec.id}/${mid}`, 'model_not_routable');
         excluded.push({ provider: rec.id, model: `${rec.id}/${mid}`, reason: `non-text output model (modalities.output=${outMods.join('/')}), not in the text routing pool` });
         continue;
       }
@@ -645,6 +751,7 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     }
 
     if (wires.size === 0) {
+      directCodes.set(rec.id, 'model_not_routable');
       excluded.push({ provider: rec.id, reason: 'every model of this provider is not directly routable' });
       continue;
     }
@@ -809,7 +916,9 @@ export async function buildDirectPool(): Promise<DirectBootResult> {
     );
   }
 
-  return { instances, models, excluded };
+  const withheld = withheldModelsFromExcluded(excluded, directCodes, catalog, registeredIds);
+
+  return { instances, models, excluded, withheld };
 }
 
 /**
@@ -849,7 +958,8 @@ async function refreshDirectPoolNow(registry: ProviderRegistry): Promise<DirectB
       config: inst.config,
       credentialChain: inst.credentialChain,
     })),
-    boot.models
+    boot.models,
+    boot.withheld
   );
   // Quota coverage resolves provider ids to wires off the defs map (ADR-0009
   // §5), and this rebuild is the commit point for every def mutation — a plan

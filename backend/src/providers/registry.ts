@@ -52,6 +52,7 @@ import {
 } from './tier-auto-policy.js';
 import type { CatalogProviderRecord } from '../opencode/catalog/types.js';
 import { WeightedRoundRobin, normalizeSelectionStrategy, normalizeMemberWeight, type SelectionStrategy } from './selection.js';
+import { buildWithheldModelView, EMPTY_WITHHELD_MODEL_VIEW, type WithheldModel, type WithheldModelView } from './withheld-models.js';
 import { comparePriceBucket, comparePriceThenId, samePriceBucket } from './price-order.js';
 
 /**
@@ -168,6 +169,14 @@ export class ProviderRegistry {
    */
   private credentialChains = new Map<string, CallCredential[]>();
   private mockMode = false;
+  /**
+   * Ids the pool builder deliberately kept out of `models` (a provider takedown,
+   * a model the operator disabled, a provider with no credential, a definition
+   * that cannot be routed). Installed with every pool apply, so a client that
+   * keeps naming one is refused instead of silently falling through the
+   * addressing ladder to `auto`. See providers/withheld-models.ts.
+   */
+  private withheldModels: WithheldModelView = EMPTY_WITHHELD_MODEL_VIEW;
   private autoRefreshMembers = true;
   private lastMembersRefreshAt = 0;
   /** Live config object (the hot-reload target): read per call so a
@@ -394,8 +403,12 @@ export class ProviderRegistry {
       config: ProviderConfig;
       credentialChain?: CallCredential[];
     }[],
-    models: ModelRegistration[]
+    models: ModelRegistration[],
+    withheld?: readonly WithheldModel[]
   ): void {
+    // Installed BEFORE the mockMode early return: a mock registry must answer
+    // withheld lookups too, or a mock-mode request would fall through to `auto`.
+    this.setWithheldModels(withheld ?? []);
     if (this.mockMode) return;
     const keep = new Set(instances.map((i) => i.name));
     for (const name of Array.from(this.providers.keys())) {
@@ -473,6 +486,30 @@ export class ProviderRegistry {
 
   public getModel(modelId: string): ModelRegistration | undefined {
     return this.models.get(modelId);
+  }
+
+  /** Install the withheld record that accompanies a pool apply. */
+  public setWithheldModels(entries: readonly WithheldModel[]): void {
+    this.withheldModels = entries.length > 0 ? buildWithheldModelView(entries) : EMPTY_WITHHELD_MODEL_VIEW;
+  }
+
+  /**
+   * The withheld entry a requested id names, or undefined when the id is
+   * routable, unknown, or a name some LIVE model still claims.
+   *
+   * The live checks are the point: the withheld index also keys variant
+   * siblings (`<id>-<variant>`), `<id>#<variant>` and bare upstream names, and a
+   * live model / variant / combo / bare-name hit must ALWAYS win over a withheld
+   * one — withholding is a statement about the exact ids that left the pool,
+   * never a shadow over a name that is still served.
+   */
+  public withheldModel(modelId: string): WithheldModel | undefined {
+    if (!modelId) return undefined;
+    if (this.models.has(modelId)) return undefined;
+    if (this.variantIndex.has(modelId) || this.resolveVariantRef(modelId)) return undefined;
+    if (this.combos.has(modelId)) return undefined;
+    if (!modelId.includes('/') && this.getModelsByUpstreamName(modelId).length > 0) return undefined;
+    return this.withheldModels.lookup(modelId);
   }
 
   /**
