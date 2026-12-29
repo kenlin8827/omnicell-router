@@ -784,7 +784,7 @@ export const enUS: TranslationDict = {
     autoReadOnlyHint: 'Auto rungs: member lists are read-only. Selection can still be edited. Exclude still applies immediately. Switch a rung to manual to freeze its snapshot and edit members by hand.',
     autoRulesTitle: 'Auto rules',
     autoRuleLite: 'Lite: every admitted cloud chat model. Local models, the exclude list, tool_call false, deprecated, and System One stay out.',
-    autoRulePlus: 'Plus: undeclared window, or a declared window of at least 128K.',
+    autoRulePlus: 'Plus: undeclared window, or a declared window of at least 200K.',
     autoRulePro: 'Pro: known window of at least 400K, and reasoning or tool calling not declared false.',
     autoRuleUltra: 'Ultra: known window of at least 1M and a reasoning ladder.',
     autoRuleOrder: 'Lite chain order is price, then id; unknown price last. Plus, Pro, and Ultra order by window, then reasoning, then price. Preferred First serves that chain head.',

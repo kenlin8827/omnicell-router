@@ -9,6 +9,7 @@ import {
   lookupCatalogFacts,
   type AutoCatalogFacts,
 } from '../../src/providers/tier-auto-policy.js';
+import { VIRTUAL_CONTEXT_WINDOWS } from '../../src/providers/virtual-meta.js';
 
 /**
  * Declared auto membership policy (ADR-0003): admission, overlapping rungs,
@@ -39,7 +40,21 @@ describe('computeAutoTierMembership', () => {
     expect(decision.verdicts.find((v) => v.id === 'acme/unpriced')?.notes).toContain('price:unknown');
   });
 
-  it('keeps a known window below 128K in lite only; undeclared windows join plus', () => {
+  it('derives tier context floors from VIRTUAL_CONTEXT_WINDOWS and keeps 128K in lite only', () => {
+    expect(AUTO_PLUS_MIN_CONTEXT).toBe(VIRTUAL_CONTEXT_WINDOWS.plus);
+    expect(AUTO_PLUS_MIN_CONTEXT).toBe(200_000);
+    expect(AUTO_PRO_MIN_CONTEXT).toBe(VIRTUAL_CONTEXT_WINDOWS.pro);
+    expect(AUTO_ULTRA_MIN_CONTEXT).toBe(VIRTUAL_CONTEXT_WINDOWS.ultra);
+
+    const decision = computeAutoTierMembership(
+      [model('acme/lite-128k')],
+      factsOf({ 'acme/lite-128k': { context: VIRTUAL_CONTEXT_WINDOWS.lite } }),
+    );
+    expect(decision.members.lite).toEqual(['acme/lite-128k']);
+    expect(decision.members.plus).not.toContain('acme/lite-128k');
+  });
+
+  it('keeps a known window below the plus floor in lite only; undeclared windows join plus', () => {
     const models = [model('acme/small'), model('acme/wide'), model('acme/plain')];
     const decision = computeAutoTierMembership(
       models,

@@ -636,7 +636,7 @@ export const esES: TranslationDict = {
     autoReadOnlyHint: 'Niveles automáticos: las listas de miembros son de solo lectura. La estrategia de selección sigue siendo editable. La exclusión aplica de inmediato. Cambie un nivel a manual para congelar su instantánea y editar los miembros a mano.',
     autoRulesTitle: 'Reglas automáticas',
     autoRuleLite: 'Lite: cada modelo de chat en la nube admitido. Quedan fuera los modelos locales, la lista de exclusión, tool_call false, los obsoletos y System One.',
-    autoRulePlus: 'Plus: ventana no declarada, o una ventana declarada de al menos 128K.',
+    autoRulePlus: 'Plus: ventana no declarada, o una ventana declarada de al menos 200K.',
     autoRulePro: 'Pro: ventana conocida de al menos 400K, y razonamiento o llamadas a herramientas no declaradas como false.',
     autoRuleUltra: 'Ultra: ventana conocida de al menos 1M y una escalera de razonamiento.',
     autoRuleOrder: 'El orden de Lite es precio y luego id; precio desconocido al final. Plus, Pro y Ultra ordenan por ventana, luego razonamiento, luego precio. Preferido primero sirve la cabeza de esa cadena.',

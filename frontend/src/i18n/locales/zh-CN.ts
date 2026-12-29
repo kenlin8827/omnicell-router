@@ -630,7 +630,7 @@ export const zhCN: TranslationDict = {
     autoReadOnlyHint: '自动梯队：成员列表只读。主选策略仍可编辑。排除名单立即生效。把某个梯队切到手动会冻结该梯队快照后再手工编辑成员。',
     autoRulesTitle: '自动规则',
     autoRuleLite: 'Lite：每个准入的云端聊天模型。本地模型、排除名单、tool_call 为 false、已弃用、System One 不进入。',
-    autoRulePlus: 'Plus：窗口未声明，或已声明窗口至少 128K。',
+    autoRulePlus: 'Plus：窗口未声明，或已声明窗口至少 200K。',
     autoRulePro: 'Pro：已知窗口至少 400K，且具备推理，或未声明不支持工具调用。',
     autoRuleUltra: 'Ultra：已知窗口至少 1M，且具备推理梯子。',
     autoRuleOrder: 'Lite 链序是价格再 id，未知价格排最后。Plus、Pro、Ultra 先按窗口，再按推理，再按价格。首选优先服务这条链的链头。',

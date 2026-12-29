@@ -638,7 +638,7 @@ export const frFR: TranslationDict = {
     autoReadOnlyHint: 'Paliers auto : les listes de membres sont en lecture seule. La stratégie de sélection reste modifiable. L’exclusion s’applique immédiatement. Passez un palier en manuel pour figer son instantané et éditer les membres à la main.',
     autoRulesTitle: 'Règles auto',
     autoRuleLite: 'Lite : chaque modèle de chat cloud admis. Les modèles locaux, la liste d’exclusion, tool_call false, les modèles obsolètes et System One restent dehors.',
-    autoRulePlus: 'Plus : fenêtre non déclarée, ou fenêtre déclarée d’au moins 128K.',
+    autoRulePlus: 'Plus : fenêtre non déclarée, ou fenêtre déclarée d’au moins 200K.',
     autoRulePro: 'Pro : fenêtre connue d’au moins 400K, et raisonnement ou appels d’outils non déclarés false.',
     autoRuleUltra: 'Ultra : fenêtre connue d’au moins 1M et une échelle de raisonnement.',
     autoRuleOrder: 'L’ordre Lite est le prix, puis l’id ; prix inconnu en dernier. Plus, Pro et Ultra ordonnent par fenêtre, puis raisonnement, puis prix. Préféré d’abord sert la tête de cette chaîne.',

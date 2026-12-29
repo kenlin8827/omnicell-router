@@ -638,7 +638,7 @@ export const jaJP: TranslationDict = {
     autoReadOnlyHint: '自動ティア: メンバー一覧は読み取り専用です。選択戦略は引き続き編集できます。除外はすぐに効きます。あるティアを手動に切り替えると、そのスナップショットを固定してメンバーを編集できます。',
     autoRulesTitle: '自動ルール',
     autoRuleLite: 'Lite: 採用されたクラウドのチャットモデルすべて。ローカルモデル、除外リスト、tool_call false、非推奨、System One は入りません。',
-    autoRulePlus: 'Plus: ウィンドウ未宣言、または宣言済みウィンドウが 128K 以上。',
+    autoRulePlus: 'Plus: ウィンドウ未宣言、または宣言済みウィンドウが 200K 以上。',
     autoRulePro: 'Pro: 既知のウィンドウが 400K 以上で、推論があるか、ツール呼び出しが false と宣言されていない。',
     autoRuleUltra: 'Ultra: 既知のウィンドウが 1M 以上で、推論ラダーがある。',
     autoRuleOrder: 'Lite のチェーン順は価格、次に id。価格不明は最後。Plus、Pro、Ultra はウィンドウ、推論、価格の順。優先先頭はそのチェーン先頭を使います。',

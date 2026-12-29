@@ -638,7 +638,7 @@ export const deDE: TranslationDict = {
     autoReadOnlyHint: 'Auto-Tiers: Mitgliederlisten sind schreibgeschützt. Die Auswahlstrategie bleibt editierbar. Ausschlüsse wirken sofort. Schalten Sie ein Tier auf manuell, um seinen Schnappschuss einzufrieren und Mitglieder von Hand zu bearbeiten.',
     autoRulesTitle: 'Auto-Regeln',
     autoRuleLite: 'Lite: jedes zugelassene Cloud-Chatmodell. Lokale Modelle, die Ausschlussliste, tool_call false, veraltete Modelle und System One bleiben draußen.',
-    autoRulePlus: 'Plus: Fenster nicht deklariert, oder ein deklariertes Fenster von mindestens 128K.',
+    autoRulePlus: 'Plus: Fenster nicht deklariert, oder ein deklariertes Fenster von mindestens 200K.',
     autoRulePro: 'Pro: bekanntes Fenster von mindestens 400K, und Reasoning oder Tool-Aufrufe nicht als false deklariert.',
     autoRuleUltra: 'Ultra: bekanntes Fenster von mindestens 1M und eine Reasoning-Leiter.',
     autoRuleOrder: 'Die Lite-Kette sortiert nach Preis, dann ID; unbekannter Preis zuletzt. Plus, Pro und Ultra sortieren nach Fenster, dann Reasoning, dann Preis. Bevorzugt zuerst bedient den Kettenkopf.',

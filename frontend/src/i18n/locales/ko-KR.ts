@@ -638,7 +638,7 @@ export const koKR: TranslationDict = {
     autoReadOnlyHint: '자동 티어: 멤버 목록은 읽기 전용입니다. 선택 전략은 계속 편집할 수 있습니다. 제외는 즉시 적용됩니다. 한 티어를 수동으로 전환하면 그 스냅샷을 고정한 뒤 멤버를 직접 편집할 수 있습니다.',
     autoRulesTitle: '자동 규칙',
     autoRuleLite: 'Lite: 허용된 클라우드 채팅 모델 전부. 로컬 모델, 제외 목록, tool_call false, 지원 종료, System One은 들어가지 않습니다.',
-    autoRulePlus: 'Plus: 창이 선언되지 않았거나, 선언된 창이 128K 이상.',
+    autoRulePlus: 'Plus: 창이 선언되지 않았거나, 선언된 창이 200K 이상.',
     autoRulePro: 'Pro: 알려진 창이 400K 이상이고, 추론이 있거나 도구 호출이 false로 선언되지 않음.',
     autoRuleUltra: 'Ultra: 알려진 창이 1M 이상이고 추론 단계가 있음.',
     autoRuleOrder: 'Lite 체인 순서는 가격, 그다음 id입니다. 가격 없음은 마지막입니다. Plus, Pro, Ultra는 창, 추론, 가격 순입니다. 우선 선택은 그 체인 머리를 사용합니다.',

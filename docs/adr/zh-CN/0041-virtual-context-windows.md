@@ -6,6 +6,8 @@
 
 管辖：`backend/src/providers/virtual-meta.ts`（`VIRTUAL_CONTEXT_WINDOWS`、
 `AUTO_CONTEXT_WINDOW`、`virtualContextWindow`、`envelopeOf`）、
+`backend/src/providers/tier-auto-policy.ts`（`AUTO_PLUS_MIN_CONTEXT`、
+`AUTO_PRO_MIN_CONTEXT`、`AUTO_ULTRA_MIN_CONTEXT`）、
 `backend/src/surfaces/gateway-catalog.ts`（`virtualCapabilities`）、
 `backend/src/server.ts`（`/v1/models` 的 `metadata.limit.context`、
 `/v1/catalog.json`）、`backend/src/plugins/types.ts`

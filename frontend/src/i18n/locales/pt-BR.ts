@@ -638,7 +638,7 @@ export const ptBR: TranslationDict = {
     autoReadOnlyHint: 'Tiers automáticos: as listas de membros são somente leitura. A estratégia de seleção continua editável. A exclusão vale na hora. Mude um tier para manual para congelar o instantâneo dele e editar os membros à mão.',
     autoRulesTitle: 'Regras automáticas',
     autoRuleLite: 'Lite: todo modelo de chat na nuvem admitido. Modelos locais, a lista de exclusão, tool_call false, obsoletos e System One ficam de fora.',
-    autoRulePlus: 'Plus: janela não declarada, ou janela declarada de pelo menos 128K.',
+    autoRulePlus: 'Plus: janela não declarada, ou janela declarada de pelo menos 200K.',
     autoRulePro: 'Pro: janela conhecida de pelo menos 400K, e raciocínio ou chamadas de ferramenta não declaradas como false.',
     autoRuleUltra: 'Ultra: janela conhecida de pelo menos 1M e uma escada de raciocínio.',
     autoRuleOrder: 'A ordem de Lite é preço e depois id; preço desconhecido por último. Plus, Pro e Ultra ordenam por janela, depois raciocínio, depois preço. Preferido primeiro serve a cabeça dessa cadeia.',
