@@ -64,8 +64,8 @@ const NAV_GROUP_DEFS: NavGroupDef[] = [
   ] },
   { id: 'grp-access', headingKey: 'nav.grpAccess', shortKey: 'nav.shortAccess', icon: Cable, items: [
     { to: '/api-keys', labelKey: 'nav.apiKeys', icon: KeyRound },
-    { to: '/playground', labelKey: 'nav.playground', icon: MessagesSquare },
     { to: '/clients', labelKey: 'nav.clients', icon: MonitorSmartphone },
+    { to: '/playground', labelKey: 'nav.playground', icon: MessagesSquare },
   ] },
   { id: 'grp-upstream', headingKey: 'nav.grpUpstream', shortKey: 'nav.shortUpstream', icon: Server, items: [
     { to: '/providers', labelKey: 'nav.providers', icon: Plug },
