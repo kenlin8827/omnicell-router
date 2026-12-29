@@ -1,5 +1,7 @@
 import { defaultGatewayPort } from '../cli/clients/base.js';
 import { loadConfig } from '../config/index.js';
+import { SYSTEMONE_PROBE_GRACE_MS } from '../config/defaults.js';
+import { systemoneChainBudgetMs } from './decision-pipeline.js';
 import type { SystemoneResponse } from '../protocols/systemone/types.js';
 import { firstEnabledKey } from '../translation/index.js';
 
@@ -8,9 +10,15 @@ import { firstEnabledKey } from '../translation/index.js';
  *
  * The probe fires the REAL `/v1/systemone` fallback path over a one-question `noul` payload. The
  * surface's own admission gates deliver the verdicts verbatim (unset config → 400 model_required,
- * unknown id → 404 model_not_found). A probe is a REAL surface request — the capture ledger
- * records it like any client request when requestCapture is on, and it spends one upstream call.
- * An explicit click is the explicit consent to both.
+ * unknown id → 404 model_not_found, a chain out of candidates or budget → 503 no_healthy_model
+ * naming the tried chain). A probe is a REAL surface request — the capture ledger records it like
+ * any client request when requestCapture is on, and a chain spends one upstream call per candidate
+ * it walks. An explicit click is the explicit consent to both.
+ *
+ * The pick may name a combo or a tier alias, which the surface resolves into an ordered candidate
+ * chain (ADR-0008 §7): `model` therefore reports who ANSWERED, not necessarily the first name the
+ * setting expands to, and the probe's own deadline is that chain's budget plus a loopback grace —
+ * never a shorter number it invented, which would report a timeout the gateway never reached.
  *
  * `overrideModel` carries the PICKER'S PENDING value so the operator tests BEFORE saving: given →
  * the request rides `model: <pending>` (the same gate chain the fallback would meet after a save;
@@ -20,9 +28,10 @@ import { firstEnabledKey } from '../translation/index.js';
 
 export interface SystemoneProbe {
   ok: boolean;
-  /** The configured `systemone.defaultModel` — what an omitted model resolves to. */
+  /** The setting as read: `overrideModel` when given, else `systemone.defaultModel`. A combo or a
+   *  tier alias is a legal value — it names a chain, and `model` says which candidate answered it. */
   configured: string;
-  /** The registered model id the surface echoed back, when ok. */
+  /** The registered model id the surface echoed back (the chain's answering candidate), when ok. */
   model?: string;
   latencyMs: number;
   code?: 'not_configured' | 'no_api_key' | 'upstream';
@@ -31,6 +40,15 @@ export interface SystemoneProbe {
 
 /** One-question `noul` payload: the smallest legal decision request (answers are values, no prose). */
 const PROBE_BODY = { state: 'probe', questions: { probe: { type: 'noul' } } };
+
+/**
+ * The probe's fetch deadline: the chain budget the surface is about to walk, plus the grace for the
+ * loopback hop carrying its answer back. Derived, never declared — so a probe can no longer shadow
+ * a chain that would still have answered with a timeout of its own (ADR-0008 §7).
+ */
+export function probeDeadlineMs(): number {
+  return systemoneChainBudgetMs() + SYSTEMONE_PROBE_GRACE_MS;
+}
 
 export async function probeSystemoneDefault(overrideModel?: string): Promise<SystemoneProbe> {
   const configured =
@@ -65,7 +83,7 @@ export async function probeSystemoneDefault(overrideModel?: string): Promise<Sys
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(probeDeadlineMs()),
     });
   } catch (e) {
     return {

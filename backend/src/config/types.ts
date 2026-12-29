@@ -1010,8 +1010,16 @@ export interface IngressProxyConfig {
  */
 export interface JudgeConfig {
   enabled: boolean;
-  /** Registered model id, or 'auto' to fall back to `systemone.defaultModel`. */
+  /**
+   * The DECIDER name whose candidate chain answers the tier question (ADR-0001 §4,
+   * `providers/decider-candidates.ts`): a registered model id, a combo (its
+   * registered members in config order), a bare tier alias (that rung's
+   * decision-surface pool), or empty / `'auto'` to fall back to
+   * `systemone.defaultModel`. Health only ORDERs the chain — an unhealthy head is
+   * tried last, never dropped — and the whole chain shares `timeoutMs`.
+   */
   model?: string;
+  /** Total budget for the WHOLE candidate chain, not a per-model wait. */
   timeoutMs?: number;
   /**
    * Minimum self-reported confidence for the judge to serve its tier
@@ -1479,10 +1487,26 @@ export interface WebAuthConfig {
 /**
  * System One protocol surface (POST /v1/systemone). Every registered model
  * serves via chat-model conversion. `defaultModel` backs requests that omit
- * `model` (or send 'auto') — never routed through the tier cascade.
+ * `model` (or send 'auto') — never routed through the tier cascade, i.e. no
+ * router scoring and no session ratchet.
  */
 export interface SystemoneSurfaceConfig {
+  /**
+   * The chain a bare `auto` request falls onto. Same four spellings as
+   * `judge.model`: a registered model id, a combo id (members in config order),
+   * a bare tier alias (that rung's decision-surface pool) or `auto` (nothing
+   * routable — the request 404s). Health ORDERs the chain, never admits, and
+   * resolving it never advances a combo rotation cursor.
+   */
   defaultModel?: string;
+  /**
+   * Total wall-clock budget for the WHOLE candidate chain, in milliseconds —
+   * a candidate starts only while what remains can still deliver its answer, so
+   * a chain costs no more time than the single model it replaced. Unset or
+   * non-positive means the inbound request bound; the ceiling is the 15-minute
+   * operator sanity cap, and each dial keeps its own provider timeout inside it.
+   */
+  timeoutMs?: number;
 }
 
 /**

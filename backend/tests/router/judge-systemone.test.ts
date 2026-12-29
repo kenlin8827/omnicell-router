@@ -9,7 +9,7 @@ import { bootServer, makeConfig as seamMakeConfig } from '../helpers/systemone-s
 // config and enable it per case (never lean on shipped defaults).
 const makeConfig = (providers: any[], models: any[], systemone?: any): RouterConfig =>
   seamMakeConfig(providers, models, { systemone, disableJudge: true });
-import { ModelRegistration, RouterConfig } from '../../src/config/types.js';
+import { JudgeConfig, ModelRegistration, RouterConfig } from '../../src/config/types.js';
 import { RoutingJudge } from '../../src/router/judge.js';
 import { RouterEngine } from '../../src/router/index.js';
 import { CaptureRecorder } from '../../src/capture/recorder.js';
@@ -19,6 +19,7 @@ import { currentYaml } from '../helpers/current-config.js';
 import { getEnvPaths } from '../../src/config/env.js';
 import { flushRoutingLedgerForTests } from '../../src/router/routing-ledger.js';
 import { DEFAULT_JUDGE_EFFORT_FLOOR } from '../../src/config/defaults.js';
+import { credentialSubject, getRateLimiter } from '../../src/ratelimit/rate-limiter.js';
 import { ChatCompletionRequest, ChatCompletionResponse } from '../../src/types/openai.js';
 import { evaluateIR, toIR } from '../helpers/ir.js';
 
@@ -1471,5 +1472,135 @@ describe('routing judge criteria profiles (ADR-0001 §4a)', () => {
     } finally {
       upstream.stop(true);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The judge's decider is a CHAIN (ADR-0001 §4): one dead decision model is a
+// failed candidate, not the whole judge's verdict. These call RoutingJudge
+// .evaluate with a faked registry because the contract under test is the walk
+// itself — which candidates, in what order, inside what budget — and a live
+// registry would make that an accident of the boot config.
+// ---------------------------------------------------------------------------
+describe('routing judge candidate chain', () => {
+  const judgeModel = (id: string): ModelRegistration =>
+    ({ id, provider: id.split('/')[0], upstreamModel: id, wire: 'openai-chat' }) as ModelRegistration;
+
+  /** A registered physical model answering the tier question with `choice`. */
+  const chainRegistry = (
+    models: ModelRegistration[],
+    answer: (modelId: string, callIndex: number) => unknown,
+    credentialPrefix?: string
+  ) => {
+    const calls: string[] = [];
+    const byId = new Map(models.map((m) => [m.id, m]));
+    const registry = {
+      getModel: (id: string) => byId.get(id),
+      isCombo: (id: string) => id === 'combo:decide',
+      isComboDisabled: () => false,
+      resolveCombo: () => models,
+      pickComboLeader: () => {
+        throw new Error('a decider resolution must never consume a combo rotation slot');
+      },
+      getCandidateModelsForTier: () => models,
+      modelAvailable: (m: ModelRegistration) => ({ available: !m.id.endsWith('-down') }),
+      getCredentialChain: () => (credentialPrefix ? [{ keyHashPrefix: credentialPrefix }] : undefined),
+      execute: async (_request: unknown, model: ModelRegistration) => {
+        const callIndex = calls.length;
+        calls.push(model.id);
+        const outcome = answer(model.id, callIndex);
+        if (outcome instanceof Error) throw outcome;
+        return {
+          id: `resp_${calls.length}`,
+          model: model.upstreamModel,
+          status: 'completed',
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'text', text: JSON.stringify(outcome) }] }],
+          usage: { inputTokens: 120, outputTokens: 30 },
+        } as any;
+      },
+    } as any;
+    return { registry, calls };
+  };
+
+  const tierAnswer = (tier: string) => ({ answers: { tier: { choice: tier, confidence: 0.9 } } });
+  const judgeConfig = (over: Partial<JudgeConfig> = {}): JudgeConfig =>
+    ({ enabled: true, timeoutMs: 5000, decisionCache: { enabled: false }, ...over }) as JudgeConfig;
+  const ask = (prompt: string) => ({ model: 'auto', stream: false, messages: [{ role: 'user', content: prompt }] });
+
+  test('a failing head candidate is followed by the next one, and the trace counts the attempts', async () => {
+    RoutingJudge.clearDecisionCache();
+    const { registry, calls } = chainRegistry(
+      [judgeModel('head/one'), judgeModel('tail/two')],
+      (id) => (id === 'head/one' ? new Error('upstream 503') : tierAnswer('pro'))
+    );
+    const result = await evaluateIR(ask('does the chain walk?'), judgeConfig({ model: 'combo:decide' }), registry);
+    expect(calls).toEqual(['head/one', 'tail/two']);
+    expect(result?.targetTier).toBe('pro');
+    expect(result?.model).toBe('tail/two');
+    expect(result?.reasonParams).toEqual({ model: 'tail/two', tier: 'pro', judgeAttempts: 2 });
+    // The fallback answer is a real serve: the last-attempt record clears the failure.
+    expect(RoutingJudge.getLastOutcome()?.ok).toBe(true);
+  });
+
+  test('a single candidate keeps the pre-chain decision shape byte-identical', async () => {
+    RoutingJudge.clearDecisionCache();
+    const { registry, calls } = chainRegistry([judgeModel('solo/one')], () => tierAnswer('lite'));
+    const result = await evaluateIR(ask('one model, no fallback'), judgeConfig({ model: 'solo/one' }), registry);
+    expect(calls).toEqual(['solo/one']);
+    expect(result?.reasonParams).toEqual({ model: 'solo/one', tier: 'lite' });
+    expect('judgeAttempts' in (result?.reasonParams ?? {})).toBe(false);
+  });
+
+  test('a budget too short to answer never starts the next candidate', async () => {
+    RoutingJudge.clearDecisionCache();
+    const { registry, calls } = chainRegistry(
+      [judgeModel('head/one'), judgeModel('tail/two')],
+      () => new Error('instant failure')
+    );
+    // 500 ms of budget is below JUDGE_MIN_ATTEMPT_MS: the head fails inside it, and
+    // spending the rest on a candidate that cannot finish would only delay the
+    // caller's default tier. The chain stops on budget, not on a blown deadline.
+    const result = await evaluateIR(ask('short budget'), judgeConfig({ model: 'combo:decide', timeoutMs: 500 }), registry);
+    expect(calls).toEqual(['head/one']);
+    expect(result).toBeNull();
+  });
+
+  test('the whole chain shares one deadline', async () => {
+    RoutingJudge.clearDecisionCache();
+    const { registry, calls } = chainRegistry(
+      [judgeModel('head/one'), judgeModel('tail/two')],
+      (id) => (id === 'head/one' ? new Error('nope') : tierAnswer('ultra'))
+    );
+    // Both candidates answer instantly, so 5 s of shared budget is plenty.
+    const ok = await evaluateIR(ask('shared budget, plenty'), judgeConfig({ model: 'combo:decide', timeoutMs: 5000 }), registry);
+    expect(ok?.targetTier).toBe('ultra');
+    expect(calls.length).toBe(2);
+  });
+
+  test('judge dial usage lands on the credential plane, never on the caller key', async () => {
+    RoutingJudge.clearDecisionCache();
+    const { registry } = chainRegistry([judgeModel('solo/one')], () => tierAnswer('plus'), 'abcd1234');
+    const limiter = getRateLimiter();
+    const original = limiter.recordUsage;
+    const seen: { subject: string; usage: { tokens?: number; costUsd?: number | undefined } }[] = [];
+    (limiter as any).recordUsage = (subject: string, usage: any) => {
+      seen.push({ subject, usage });
+      return undefined as any;
+    };
+    try {
+      const result = await evaluateIR(ask('who pays for the decision'), judgeConfig({ model: 'solo/one' }), registry);
+      expect(result?.targetTier).toBe('plus');
+    } finally {
+      (limiter as any).recordUsage = original;
+    }
+    // Exactly one record, on the credential the dial actually used (chain head —
+    // the decision path calls `execute` with no selector).
+    expect(seen.length).toBe(1);
+    expect(seen[0].subject).toBe(credentialSubject('solo', 'abcd1234'));
+    expect(seen[0].usage.tokens).toBe(150);
+    // The caller's api-key subject (`key:<id>`) must never carry decision spend:
+    // a routing decision is gateway overhead, and charging it to the caller would
+    // let gateway machinery trip that caller's own limit.
+    expect(seen[0].subject.startsWith('credential:')).toBe(true);
   });
 });

@@ -145,9 +145,10 @@ $$\mathcal{H}_{\text{prompt}} = \text{SHA256}(\text{normalize}(\text{prompt}))[0
 
 ### 3.3 Routing Judge (ADR-0012)
 - Opt-in via `judge.enabled: true` (shipped default is false; on disk the node is `routing.judge`, schema v14).
-- Invokes a dedicated lightweight model (`judge.model`, falling back to `systemone.defaultModel`) via `runSystemoneDecision`.
+- Invokes a dedicated decider via `runSystemoneDecision`. `judge.model` names a CHAIN, not one model: a registered model id, a combo (its members, config order), a bare tier alias (that rung's decision-surface pool) or empty/`auto` (`systemone.defaultModel`) — expanded by `providers/decider-candidates.ts`, which the console decider probes share.
+- Candidates are tried serially inside ONE `judge.timeoutMs` budget (a candidate is started only while $\ge$ 1000 ms remain), and an unhealthy candidate is moved to the tail rather than dropped. A decision served off a later candidate carries `reasonParams.judgeAttempts`; the judge's own token spend is accounted on the credential plane, never on the caller's api key.
 - When enabled, the judge resolves both `{tier, effort}` in a single round-trip. Effort is injected only when the judge's tier was ADOPTED; the effort answer never overrides a client value and is bounded below by `judge.effortFloor` (default `low`).
-- Decisions are cached in an in-memory LRU+TTL store (`decisionCache`) keyed by model, prefix and prompt content.
+- Decisions are cached in an in-memory LRU+TTL store (`decisionCache`) keyed by model, prefix and prompt content — per candidate, so a fallback that once answered is replayed without re-dialling a dead head.
 - A judge answer is a HINT: below `judge.adoptThreshold` (default 0.65) it is traced but ignored, and the default plus tier answers.
 
 ### 3.4 Adaptive Auto Policy (ADR-0001 §2b)

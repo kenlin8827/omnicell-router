@@ -1,12 +1,15 @@
-import type { CanonicalRequest } from '../ir/types.js';
+import type { CanonicalRequest, Usage } from '../ir/types.js';
 import { EFFORT_LADDER, ReasoningEffort, TierLevel, ReasonParams, type CriteriaProfile } from '../types/router.js';
-import { JudgeConfig } from '../config/types.js';
-import { DEFAULT_JUDGE_TIMEOUT_MS } from '../config/defaults.js';
+import { JudgeConfig, ModelRegistration } from '../config/types.js';
+import { DEFAULT_JUDGE_TIMEOUT_MS, JUDGE_MIN_ATTEMPT_MS } from '../config/defaults.js';
 import { RoutingDecisionCache, type RoutingCacheStats } from './decision-cache.js';
 import { ProviderRegistry } from '../providers/registry.js';
+import { deciderCandidates } from '../providers/decider-candidates.js';
+import { credentialSubject, getRateLimiter } from '../ratelimit/rate-limiter.js';
+import { computeRequestCost } from '../metrics/request-cost.js';
 import { UpstreamEventContext } from '../observability/upstream-events.js';
 import { runSystemoneDecision } from '../protocols/systemone/decide.js';
-import { SystemoneRequest } from '../protocols/systemone/types.js';
+import { SystemoneRequest, SystemoneResponse } from '../protocols/systemone/types.js';
 import { captureDecision } from '../capture/decision-capture.js';
 import { ErrorClassifier } from '../resilience/index.js';
 import { recordFailureEvent } from '../observability/failure-events.js';
@@ -43,7 +46,8 @@ export interface JudgeDecisionResult {
 const TIERS: TierLevel[] = ['lite', 'plus', 'pro', 'ultra'];
 
 /**
- * Routing judge: a registered model that answers the tier question.
+ * Routing judge: a decider CHAIN (registered model | combo members | tier-pool
+ * head order | `systemone.defaultModel`) that answers the tier question.
  *
  * The judge speaks the gateway's OWN System One protocol —
  * there is no vendor SDK and no hand-rolled vendor wire here. One `choice`
@@ -190,10 +194,12 @@ export class RoutingJudge {
   }
 
   /**
-   * Evaluate request using the routing judge model over the System One
-   * protocol. Returns null on any miss — a disabled judge, an unresolvable
-   * model, an upstream failure or a blown deadline all degrade gracefully to
-   * the caller's default (plus default tier) rather than throwing.
+   * Evaluate request by walking the judge's decider candidates over the System
+   * One protocol, all inside ONE deadline. Returns null on any miss — a
+   * disabled judge, a name that resolves to no routable model, every candidate
+   * failing, or the budget running out. All of it degrades gracefully to the
+   * caller's default (plus default tier) rather than throwing; a single dead
+   * candidate no longer ends the attempt, only the chain does.
    *
    * `decisionCapture` is the OUTER request's capture identity (the orchestrator
    * hands it through routeAsync when the capture master is on; undefined
@@ -221,29 +227,23 @@ export class RoutingJudge {
   ): Promise<JudgeDecisionResult | null> {
     if (!config?.enabled) return null;
 
+    // One decider cascade for every decision-plane name (ADR-0001 §4,
+    // `providers/decider-candidates.ts`): a registered id, a combo (its members
+    // in config order), a bare tier alias (that rung's decision-surface pool)
+    // or empty/`auto` (→ `systemone.defaultModel`). An empty chain is the only
+    // configuration failure — say so ONCE instead of degrading silently forever,
+    // this is exactly the upgrade path where a legacy `model: 'typesafe/jev'`
+    // (never a registered id) leaves the routing judge permanently inert with no
+    // trace anywhere.
     const requested = (config.model || '').trim();
-    const modelId =
-      requested && requested !== 'auto' ? requested : (defaultModel || '').trim();
-    // An enabled judge that names nothing can never answer. Say so ONCE
-    // instead of degrading silently forever — this is exactly the upgrade
-    // path where a legacy `model: 'typesafe/jev'` (never a registered id)
-    // leaves routing judge permanently inert with no trace anywhere.
-    if (!modelId) {
+    const candidates = deciderCandidates(registry, requested, { defaultModel });
+    if (candidates.length === 0) {
       this.warnOnce(
-        'unconfigured',
-        '[RoutingJudge] enabled but no judge model resolves (judge.model and ' +
-          'systemone.defaultModel are both unset) — every judgment falls back to the plus default tier.'
-      );
-      return null;
-    }
-
-    const model = registry.getModel(modelId);
-    if (!model) {
-      this.warnOnce(
-        `missing:${modelId}`,
-        `[RoutingJudge] judge model '${modelId}' is not a registered model — every judgment ` +
-          'falls back to the plus default tier. Register it, or point judge.model at ' +
-          'systemone.defaultModel.'
+        requested ? `missing:${requested}` : 'unconfigured',
+        requested
+          ? `[RoutingJudge] judge model '${requested}' resolves to no routable model (unknown id, a combo with no registered member, or a tier whose pool is unconfigured) — every judgment falls back to the plus default tier.`
+          : '[RoutingJudge] enabled but no judge model resolves (judge.model and ' +
+            'systemone.defaultModel are both unset) — every judgment falls back to the plus default tier.'
       );
       return null;
     }
@@ -251,37 +251,7 @@ export class RoutingJudge {
     const askEffort = config.effortDecision === true && request.reasoning?.effort === undefined;
     const { state, cacheIdentity } = buildJudgeInput(request);
 
-    // Reuse a prior identical-context decision before calling out. The cache
-    // key is the rendered digest PLUS the raw current ask: two requests whose
-    // truncated digest collides must not share a decision when their actual
-    // current prompts differ. The namespace also carries the criteria variant,
-    // so an answer produced under one ladder is never served to a request that
-    // would have read another.
     const decisionCache = this.getDecisionCache(config);
-    const cacheKey = RoutingDecisionCache.buildCacheKey(
-      this.cacheSource(askEffort, criteriaProfile),
-      model.id,
-      cacheIdentity,
-    );
-    const cached = decisionCache.get(cacheKey);
-    if (cached) {
-      // Propagate the cached decision's code+params untouched; the cache hit
-      // itself is only a flag in params (no separate cache-hit code). Copy the
-      // params — never mutate the stored entry.
-      return {
-        targetTier: cached.targetTier as TierLevel,
-        confidence: cached.confidence,
-        reason: `[Decision Cache] ${cached.reason}`,
-        reasonCode: cached.reasonCode,
-        reasonParams: { ...cached.reasonParams, cached: true },
-        provider: model.provider,
-        model: model.id,
-        criteriaProfile,
-        effort: cached.effort as ReasoningEffort | undefined,
-        effortConfidence: cached.effortConfidence,
-      };
-    }
-
     const timeoutMs = config.timeoutMs || DEFAULT_JUDGE_TIMEOUT_MS;
     const startedAt = Date.now();
     // The judge's own deadline wins over the upstream's: System One is a fast
@@ -289,19 +259,13 @@ export class RoutingJudge {
     // Aborting at the deadline stops the work for real where the transport
     // allows it and at minimum suppresses the follow-up
     // repair call we would otherwise fire AFTER we stopped waiting.
+    // ONE deadline for the WHOLE candidate chain (ADR-0001 §4): a candidate is
+    // started only while the remaining budget can still deliver its answer, so
+    // a chain costs no more wall-clock than the single model it replaced.
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // An abandoned late result (the converted path cannot be cancelled
-    // mid-flight) must never reach the capture sink — the deadline flag is
-    // the only reliable "this answer was consumed" signal.
-    let timedOut = false;
-    // Wire-attempt failure reason (console /auto surface): cache hits never
-    // reach this path and never overwrite the record — a cached serve does
-    // not heal the underlying wire problem, so the warning must stay.
-    let failureReason: string | undefined;
     const deadline = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
-        timedOut = true;
         controller.abort();
         resolve(null);
       }, timeoutMs);
@@ -314,18 +278,162 @@ export class RoutingJudge {
       decisionCapture && decisionCapture.recorder.isEnabled()
         ? decisionCapture.withPurpose('judge')
         : undefined;
-    const pending = runSystemoneDecision(
+
+    try {
+      for (let index = 0; index < candidates.length; index++) {
+        const model = candidates[index].model;
+        // Reuse a prior identical-context decision before calling out. The key
+        // is checked per candidate, immediately ahead of that candidate's own
+        // dial, so a fallback that once answered is replayed without spending
+        // anything on the preferred model. The key is the rendered digest PLUS
+        // the raw current ask: two requests whose truncated digest collides
+        // must not share a decision when their actual current prompts differ.
+        // The namespace also carries the criteria variant, so an answer produced
+        // under one ladder is never served to a request that would have read
+        // another.
+        const cacheKey = RoutingDecisionCache.buildCacheKey(
+          this.cacheSource(askEffort, criteriaProfile),
+          model.id,
+          cacheIdentity,
+        );
+        const cached = decisionCache.get(cacheKey);
+        if (cached) {
+          // Propagate the cached decision's code+params untouched; the cache hit
+          // itself is only a flag in params (no separate cache-hit code). Copy the
+          // params — never mutate the stored entry.
+          return {
+            targetTier: cached.targetTier as TierLevel,
+            confidence: cached.confidence,
+            reason: `[Decision Cache] ${cached.reason}`,
+            reasonCode: cached.reasonCode,
+            reasonParams: { ...cached.reasonParams, cached: true },
+            provider: model.provider,
+            model: model.id,
+            criteriaProfile,
+            effort: cached.effort as ReasoningEffort | undefined,
+            effortConfidence: cached.effortConfidence,
+          };
+        }
+        if (index > 0 && startedAt + timeoutMs - Date.now() < JUDGE_MIN_ATTEMPT_MS) break;
+
+        const settled = await Promise.race([
+          this.attemptCandidate(registry, {
+            state,
+            model,
+            askEffort,
+            criteriaProfile,
+            startedAt,
+            sessionId,
+            cache: decisionCache,
+            cacheKey,
+            signal: controller.signal,
+            upstreamEventContext: decisionCaptureCtx,
+          }),
+          deadline,
+        ]);
+        if (!settled) {
+          // The shared deadline fired with no answer. An abandoned wire request
+          // has no error object to classify, so it records as TIMEOUT, and the
+          // abandoned attempt's own catch skips its row once the signal is
+          // aborted — one abandoned call, one row.
+          const error = `timeout after ${timeoutMs}ms`;
+          recordFailureEvent({
+            model: model.id,
+            provider: model.provider,
+            // Deadline rows carry no error object, hence no registry stamp: the
+            // credential is unknown, so this row stays model-scope (absent
+            // prefix) rather than guessing one.
+            errorClass: 'TIMEOUT',
+            message: error,
+            role: 'judge',
+            sessionId,
+          });
+          RoutingJudge.lastOutcome = { ts: Date.now(), modelId: model.id, ok: false, error };
+          // Throttled warn over the formerly silent failure modes: a dead
+          // judge used to produce nothing but a missing tier decision.
+          getWarnThrottle().warn(
+            `judge-wire:${model.id}`,
+            `[ocr] judge wire call failed on ${model.id}: ${error}`
+          );
+          return null;
+        }
+        if (!settled.result) {
+          // This candidate missed INSIDE the budget, so the chain still has
+          // room for its successor: a dead decision model is now one failed
+          // candidate, never the whole judge's verdict.
+          RoutingJudge.lastOutcome = {
+            ts: Date.now(),
+            modelId: model.id,
+            ok: false,
+            error: settled.error,
+          };
+          getWarnThrottle().warn(
+            `judge-wire:${model.id}`,
+            `[ocr] judge wire call failed on ${model.id}: ${settled.error}`
+          );
+          continue;
+        }
+        RoutingJudge.lastOutcome = {
+          ts: Date.now(),
+          modelId: model.id,
+          ok: true,
+          latencyMs: Date.now() - startedAt,
+        };
+        // A serve by any candidate other than the preferred one is an operator
+        // fact (the head of the chain is not answering), so it rides the trace:
+        // `judgeAttempts` is absent on the ordinary single-candidate path, which
+        // stays byte-identical, and the cached entry written inside the attempt
+        // carries no such marker (a cache replay is not a fallback event).
+        const result = settled.result;
+        return index === 0
+          ? result
+          : { ...result, reasonParams: { ...result.reasonParams, judgeAttempts: index + 1 } };
+      }
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * ONE judge dial against ONE candidate. The decision-cache write, the dataset
+   * sink, the credential-plane usage record and the failure-ledger row all live
+   * HERE so each wire attempt produces exactly one observation whoever consumes
+   * it; the caller owns the shared deadline, the last-attempt record and the
+   * choice of whether another candidate still fits the budget.
+   *
+   * An answer arriving after the caller aborted is still counted as spend (the
+   * tokens left the building) but is never cached, never sampled and never
+   * recorded as a failure — the deadline branch owns that observation.
+   */
+  private static async attemptCandidate(
+    registry: ProviderRegistry,
+    opts: {
+      state: string;
+      model: ModelRegistration;
+      askEffort: boolean;
+      criteriaProfile: CriteriaProfile;
+      startedAt: number;
+      sessionId?: string;
+      cache: RoutingDecisionCache;
+      cacheKey: string;
+      signal: AbortSignal;
+      upstreamEventContext?: UpstreamEventContext;
+    }
+  ): Promise<{ result: JudgeDecisionResult } | { result: null; error: string }> {
+    const { state, model, askEffort, criteriaProfile, startedAt, sessionId, cache, cacheKey, signal, upstreamEventContext } = opts;
+    const abandoned = () => signal.aborted;
+    return runSystemoneDecision(
       registry,
       this.buildRequest(state, model.id, askEffort, criteriaProfile),
       model,
-      { signal: controller.signal, upstreamEventContext: decisionCaptureCtx }
+      { signal, upstreamEventContext }
     )
       .then((decision) => {
         const answer = (decision.response as any)?.answers?.tier;
         const tier = this.toTier(answer);
         if (!tier) {
-          failureReason = 'unparseable decision payload';
-          return null;
+          return { result: null, error: 'unparseable decision payload' };
         }
         // Partial success (ADR-0012 §1): the effort answer parses
         // tolerantly — a garbled/missing one never sinks a good tier.
@@ -352,7 +460,8 @@ export class RoutingJudge {
         // a dedicated judge model. Recorded ONLY on the race-winner path — an
         // abandoned late result must not pollute the dataset with an answer
         // nobody consumed.
-        if (!timedOut) {
+        this.recordDecisionUsage(registry, model, decision.response.usage);
+        if (!abandoned()) {
           captureDecision({
             model: model.id,
             provider: model.provider,
@@ -364,7 +473,7 @@ export class RoutingJudge {
             latencyMs: Date.now() - startedAt,
           });
         }
-        return {
+        const result = {
           targetTier: tier,
           confidence,
           reason,
@@ -385,14 +494,28 @@ export class RoutingJudge {
           effortConfidence: effortAnswer?.confidence,
           rawResponse: decision.response,
         } satisfies JudgeDecisionResult;
+        if (!abandoned()) {
+          // Only an answer the caller can still use is worth replaying: a late
+          // result from an abandoned attempt must not become a cached decision.
+          cache.set(cacheKey, {
+            targetTier: result.targetTier,
+            confidence: result.confidence,
+            reason: result.reason,
+            reasonCode: result.reasonCode,
+            reasonParams: result.reasonParams,
+            effort: result.effort,
+            effortConfidence: result.effortConfidence,
+          });
+        }
+        return { result };
       })
       .catch((err: unknown) => {
-        failureReason = err instanceof Error ? err.message : String(err);
+        const error = err instanceof Error ? err.message : String(err);
         // Failure-ledger emission (judge role): the wire call itself failed.
         // A rejection landing after the deadline already fired the race is
         // skipped — the timeout branch owns that observation; recording both
         // would double-count one abandoned call.
-        if (!timedOut) {
+        if (!abandoned()) {
           const diagnosis = ErrorClassifier.classify(err, model.id, model.provider);
           recordFailureEvent({
             model: model.id,
@@ -400,72 +523,45 @@ export class RoutingJudge {
             keyHashPrefix: diagnosis.usedKeyHashPrefix,
             errorClass: diagnosis.category,
             status: diagnosis.statusCode,
-            message: failureReason,
-            role: 'judge',
-            sessionId,
-          });
-        }
-        return null;
-      });
-
-    try {
-      const outcome = await Promise.race([pending, deadline]);
-      if (!outcome) {
-        const error = timedOut ? `timeout after ${timeoutMs}ms` : failureReason || 'decision failed';
-        // Console-visible last-wire-attempt record (ADR-0011 observability):
-        // the /auto page shows the failure until a later attempt succeeds.
-        RoutingJudge.lastOutcome = {
-          ts: Date.now(),
-          modelId: model.id,
-          ok: false,
-          error,
-        };
-        // Failure-ledger emission for the deadline case: an abandoned wire
-        // request has no error object to classify, so it records as TIMEOUT
-        // (the catch handler skips its own row when this branch already
-        // fired — one abandoned call, one row).
-        if (timedOut) {
-          recordFailureEvent({
-            model: model.id,
-            provider: model.provider,
-            // Deadline rows carry no error object, hence no registry stamp: the
-            // credential is unknown, so this row stays model-scope (absent
-            // prefix) rather than guessing one.
-            errorClass: 'TIMEOUT',
             message: error,
             role: 'judge',
             sessionId,
           });
         }
-        // Throttled warn over the formerly silent failure modes: a dead
-        // judge used to produce nothing but a missing tier decision. One
-        // throttled line per failing model keeps the log honest without a
-        // QPS flood; the /auto last-outcome record above still carries the
-        // always-fresh single verdict.
-        getWarnThrottle().warn(
-          `judge-wire:${model.id}`,
-          `[ocr] judge wire call failed on ${model.id}: ${error}`
-        );
-        return null;
-      }
-      RoutingJudge.lastOutcome = {
-        ts: Date.now(),
-        modelId: model.id,
-        ok: true,
-        latencyMs: Date.now() - startedAt,
-      };
-      decisionCache.set(cacheKey, {
-        targetTier: outcome.targetTier,
-        confidence: outcome.confidence,
-        reason: outcome.reason,
-        reasonCode: outcome.reasonCode,
-        reasonParams: outcome.reasonParams,
-        effort: outcome.effort,
-        effortConfidence: outcome.effortConfidence,
+        return { result: null, error };
       });
-      return outcome;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+  }
+
+  /**
+   * The judge dial spent real upstream tokens, and the decision wire is the one
+   * accounting plane the gateway owns: `registry.execute` records nothing for
+   * these calls (the orchestrator's candidate pool is what feeds the sliding
+   * window), so an unrecorded judge silently burns a credential's budget while
+   * its owner watches an untouched window. CREDENTIAL plane only, never the
+   * client api-key subject — a routing decision is gateway overhead, and
+   * charging it to the caller would let gateway machinery trip that caller's own
+   * limit. `recordUsage` is a no-op for a subject with no rule, so an install
+   * that declared no credential budget behaves exactly as before.
+   *
+   * The prefix is the credential the dial actually used rather than a guess:
+   * the decision path calls `execute` with no selector, which resolves to the
+   * chain head (`providers/registry.ts`). An answer abandoned at the deadline is
+   * still recorded — the tokens left the building either way.
+   */
+  private static recordDecisionUsage(
+    registry: ProviderRegistry,
+    model: ModelRegistration,
+    usage: SystemoneResponse['usage']
+  ): void {
+    const inputTokens = usage?.input_tokens ?? 0;
+    const outputTokens = usage?.output_tokens ?? 0;
+    if (!inputTokens && !outputTokens) return;
+    const keyHashPrefix = registry.getCredentialChain(model.provider)?.[0]?.keyHashPrefix;
+    if (!keyHashPrefix) return;
+    getRateLimiter().recordUsage(credentialSubject(model.provider, keyHashPrefix), {
+      tokens: inputTokens + outputTokens,
+      costUsd: (usage?.vendorCostUsd as number | undefined) ??
+        computeRequestCost({ inputTokens, outputTokens } as Usage, model.pricing),
+    });
   }
 }

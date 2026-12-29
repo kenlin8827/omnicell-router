@@ -64,8 +64,13 @@ export async function nativeSystemoneDecision(
     ...(config.headers ?? {}),
   };
 
-  // Verbatim passthrough with the model id rewritten to the upstream id.
-  const payload: Record<string, unknown> = { ...body, model: model.upstreamModel };
+  // Verbatim passthrough with the model id rewritten to the upstream id, minus
+  // the gateway's own chain opt-in: `failover` decides what the GATEWAY dials
+  // next, and replaying it to a vendor asks it to answer a wire it has not
+  // implemented.
+  const vendorBody: Record<string, unknown> = { ...body };
+  delete vendorBody.failover;
+  const payload: Record<string, unknown> = { ...vendorBody, model: model.upstreamModel };
 
   const exchangeId = emitUpstreamRequestOnce(upstreamEventContext, {
     url,

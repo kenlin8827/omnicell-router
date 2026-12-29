@@ -104,6 +104,23 @@ export interface GatewayModelRow {
   comboHint?: { id: string; label: string; family: string; match: 'canonical' | 'id' | 'name' };
 }
 
+/** One candidate the judge walks, in attempt order — the chain a decider name
+ *  expands to (`providers/decider-candidates.ts`), so a combo or a tier alias
+ *  never reads as a single blind choice. `available` is the health read that
+ *  ORDERS the chain: an unavailable candidate is tried last, never dropped. */
+export interface DeciderCandidate {
+  id: string;
+  available: boolean;
+}
+
+/** `GET /api/admin/decider/resolve` — who a decider name actually answers with. */
+export interface DeciderResolution {
+  model: string;
+  /** Head of the chain: the model a single-shot console call uses. */
+  resolved: string;
+  candidates: DeciderCandidate[];
+}
+
 /** One client-owned model entry returned by a gateway plugin for mapping/picker UIs. */
 export interface ClientModelOption {
   id: string;
@@ -6499,15 +6516,26 @@ export const api = {
     return res.json();
   },
 
-  /** Which PHYSICAL model a decider pick actually answers with — the console's
-   *  decision-model cascade (tier alias → healthy decision-surface pool head,
-   *  `auto` → systemone.defaultModel). Costs nothing; the picker uses it to show
-   *  the resolution instead of making the operator guess. */
-  async resolveDecider(model: string): Promise<{ model: string; resolved: string } | null> {
+  /** Which PHYSICAL model a decider pick actually answers with, plus the WHOLE
+   *  ordered candidate chain a decision call walks (registered id / combo members
+   *  in config order / tier alias → decision-surface pool / `auto` →
+   *  systemone.defaultModel, which may itself name a combo or a tier). Costs nothing
+   *  (never advances a combo rotation
+   *  slot); the picker uses it to show the resolution instead of making the
+   *  operator guess. `available` is the breaker read that ORDERS the chain — a
+   *  false candidate is tried last, never dropped. */
+  async resolveDecider(model: string): Promise<DeciderResolution | null> {
     const res = await fetch(`/api/admin/decider/resolve?model=${encodeURIComponent(model)}`);
     if (!res.ok) return null;
     const json = await res.json().catch(() => null);
-    return json?.resolved ? { model: json.model, resolved: json.resolved } : null;
+    if (!json?.resolved) return null;
+    const candidates: DeciderCandidate[] = Array.isArray(json.candidates)
+      ? json.candidates.map((c: { id?: string; available?: boolean }) => ({
+          id: String(c?.id ?? ''),
+          available: c?.available !== false,
+        }))
+      : [{ id: json.resolved, available: true }];
+    return { model: json.model, resolved: json.resolved, candidates };
   },
 
   /** All models the gateway can route to: virtual (auto/lite/plus/pro/ultra), combos,
@@ -7874,7 +7902,9 @@ export const api = {
 
   /** Fire the real /v1/systemone fallback path — the System One picker's "test" button, testing
    *  the PICKER'S PENDING value (test before save; empty = unset). A real surface request:
-   *  captured like one, one upstream call per explicit click. */
+   *  captured like one, and a pick naming a combo or a tier walks the same candidate chain a
+   *  client request would, so one click can cost several upstream calls (the returned `model`
+   *  names whoever ANSWERED, not necessarily the first candidate). */
   async systemoneProbe(model?: string): Promise<{
     ok: boolean;
     configured: string;

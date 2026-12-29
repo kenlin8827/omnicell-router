@@ -268,6 +268,15 @@ export const DEFAULT_ROUTING_WORK_PROFILE: WorkProfile = 'auto';
  *  `DEFAULT_JUDGE_TIMEOUT_MS` (backend/src/config/defaults.ts). */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
 
+/** `systemone.timeoutMs` backend default (the whole decision chain's budget, =
+ *  the inbound request bound) — mirrors `DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS`
+ *  (backend/src/config/defaults.ts). */
+export const DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS = 300_000;
+/** Mirrors backend `SYSTEMONE_CHAIN_TIMEOUT_MIN_MS` / `SYSTEMONE_CHAIN_TIMEOUT_MAX_MS`:
+ *  the range the console offers and the surface clamps a typed value into. */
+export const SYSTEMONE_CHAIN_TIMEOUT_MIN_MS = 250;
+export const SYSTEMONE_CHAIN_TIMEOUT_MAX_MS = 900_000;
+
 /** Observation-plane retention (requestCapture / tracePersist / sessionSnapshots)
  *  backend factory default — mirrors `DEFAULT_RETENTION_DAYS`
  *  (backend/src/config/defaults.ts). Update both in the same commit. */

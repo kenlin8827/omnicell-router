@@ -7,6 +7,7 @@ import { clientActivitySnapshot } from '../cli/clients/activity.js';
 import { VIRTUAL_AUTO_IDS } from '../cli/types.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { MEMBER_TIER_ORDER } from '../providers/member-match.js';
+import { deciderCandidates, resolveDecider } from '../providers/decider-candidates.js';
 import {
   isAutoTier,
   materializeTiersForMutation,
@@ -2661,33 +2662,13 @@ export function registerConsoleRoutes(
   app.post('/api/admin/client/:client/setup', handleSetup);
   app.post('/api/admin/client/:client/teardown', handleTeardown);
 
-  /**
-   * Resolve a console decider PICK to the PHYSICAL model that answers it.
-   * Deliberately the SAME cascade the /v1/systemone surface applies (ADR-0008),
-   * so a name means one thing console-wide: a registered id, or a combo (its
-   * leader member answers — the same leader pick the routing path uses), is
-   * used as-is; a bare tier alias projects onto the leading model of its healthy
-   * DECISION-SURFACE pool (the read that keeps systemone-wire models in view);
-   * bare `auto` means `systemone.defaultModel`. Undefined = nothing routable
-   * behind the name (unknown id, combo without members, empty/all-unhealthy
-   * pool, unset default) — callers must refuse, never silently fall back.
-   */
-  const resolveDecider = (raw: string): ModelRegistration | undefined => {
-    const direct = registry.getModel(raw);
-    if (direct) return direct;
-    if (registry.isCombo(raw)) {
-      const members = registry.resolveCombo(raw);
-      return members.length > 0 ? registry.pickComboLeader(raw, members) : undefined;
-    }
-    if (raw === 'auto') {
-      const fallback = (loadConfig().systemone?.defaultModel || '').trim();
-      return fallback ? registry.getModel(fallback) : undefined;
-    }
-    if ((MEMBER_TIER_ORDER as readonly string[]).includes(raw)) {
-      return registry.getCandidateModelsForTier(raw as TierLevel, true, { decisionSurface: true })[0];
-    }
-    return undefined;
-  };
+  // Console decider picks resolve through the ONE decision-plane cascade
+  // (`providers/decider-candidates.ts`, shared with the routing judge): a
+  // registered id as-is, a combo's first member, a bare tier alias's healthy
+  // decision-surface pool head, `auto` → `systemone.defaultModel`. Undefined =
+  // nothing routable behind the name; callers refuse, never silently fall back.
+  // The combo head comes from config order rather than `pickComboLeader`, so
+  // resolving a decider never consumes a chat rotation slot.
 
   /** Compact context window: 200000 → '200k', 1_048_576 → '1M'. */
   const fmtContext = (n: number): string =>
@@ -2813,10 +2794,10 @@ export function registerConsoleRoutes(
     if (targets.length === 0) return reply.status(400).send({ success: false, message: 'targets must not be empty' });
     if (candidates.length === 0) return reply.status(400).send({ success: false, message: 'candidates must not be empty' });
 
-    // Resolve the pick to a PHYSICAL model through the SAME cascade the
-    // /v1/systemone surface applies (see resolveDecider): physical id / combo
-    // leader / tier-alias pool head / `auto` → systemone.defaultModel.
-    const model = resolveDecider(decider);
+    // Resolve the pick to a PHYSICAL model through the SAME cascade the routing
+    // judge walks (providers/decider-candidates.ts): physical id / combo head /
+    // tier-alias pool head / `auto` → systemone.defaultModel.
+    const model = resolveDecider(registry, decider);
     if (!model) {
       return reply.status(400).send({
         success: false,
@@ -2944,13 +2925,21 @@ export function registerConsoleRoutes(
   app.get('/api/admin/decider/resolve', async (req, reply) => {
     const raw = String((req.query as { model?: string })?.model || '').trim();
     if (!raw) return reply.status(400).send({ success: false, message: 'model is required' });
-    const model = resolveDecider(raw);
-    if (!model) {
+    const candidates = deciderCandidates(registry, raw);
+    if (candidates.length === 0) {
       return reply
         .status(404)
         .send({ success: false, message: `Decider '${raw}' does not resolve to a routable model` });
     }
-    return { success: true, model: raw, resolved: model.id };
+    // `resolved` stays the head the console already renders; `candidates` is the
+    // full ordered chain a decision call would walk, so a combo or a tier alias
+    // never reads as a single blind choice.
+    return {
+      success: true,
+      model: raw,
+      resolved: candidates[0].model.id,
+      candidates: candidates.map(c => ({ id: c.model.id, available: c.available })),
+    };
   });
 
   // 4a. OpenCode agent inventory (agent model-binding UI): live v2 service
@@ -3912,7 +3901,7 @@ export function registerConsoleRoutes(
     if (!parsed.ok) return reply.status(400).send({ success: false, message: parsed.error });
     const models = parsed.models;
 
-    const model = resolveDecider(decider);
+    const model = resolveDecider(registry, decider);
     if (!model) {
       return reply.status(400).send({
         success: false,

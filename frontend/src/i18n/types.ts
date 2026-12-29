@@ -3386,6 +3386,8 @@ export interface TranslationDict {
     sysoneModelLabel: string;
     sysoneModelUnset: string;
     sysoneModelHint: string;
+    sysoneTimeoutLabel: string;
+    sysoneTimeoutHint: string;
     sysoneProbeOk: string;
     sysoneProbeFail: string;
     navDefaults: string;
@@ -5192,6 +5194,15 @@ export interface TranslationDict {
     judgeModelHint: string;
     judgeModelEffective: string;
     judgeModelUnset: string;
+    /** The resolved candidate chain (backend `providers/decider-candidates.ts`):
+     *  shown because a combo or a tier alias is a LIST, never a single blind
+     *  pick. Health only reorders the chain — an unhealthy candidate is tried
+     *  last, so it appears here marked, never missing. */
+    judgeChain: string;
+    judgeChainDown: string;
+    /** Tail marker when the chain is longer than the strip names (a tier alias
+     *  can stand for forty-odd pool members). */
+    judgeChainMore: string;
     judgeTimeoutLabel: string;
     judgeTimeoutHint: string;
     decisionLastFail: string;

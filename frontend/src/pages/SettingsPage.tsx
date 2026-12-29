@@ -12,7 +12,13 @@ import { SegGroup } from '../components/SegGroup';
 import { InfoTip } from '../components/InfoTip';
 import { Dialog } from '../components/Dialog';
 import { SecretInput } from '../components/SecretInput';
-import { DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH, DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK, DEFAULT_RETENTION_DAYS } from '../lib/defaults';
+import {
+  DEFAULT_MAX_BODY_BYTES, DEFAULT_DIRECTIVE_PREFIX, DEFAULT_GATEWAY_PORT, DEFAULT_GATEWAY_MAX_BODY_BYTES, DEFAULT_ADMIN_MAX_BODY_BYTES, BODY_LIMIT_MIN_BYTES, BODY_LIMIT_MAX_BYTES, DEFAULT_AUTO_RESYNC_FOLLOW_CATALOGS, DEFAULT_ROUTING_EFFORT_FALLBACK, DEFAULT_ROUTING_CAPABILITY_PIN_SWITCH, DEFAULT_ROUTING_CAPABILITY_MEDIA_FALLBACK,
+  DEFAULT_RETENTION_DAYS,
+  DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS,
+  SYSTEMONE_CHAIN_TIMEOUT_MAX_MS,
+  SYSTEMONE_CHAIN_TIMEOUT_MIN_MS,
+} from '../lib/defaults';
 import { readNavPreference, writeNavPreference, type NavPreference, type NavStyleId } from '../lib/navStyle';
 import { GITHUB_MIRROR_PRESETS, GITHUB_MIRRORS_MAX, normalizeGithubMirrorInput } from '../lib/github-mirrors';
 import { ICON_SIZE } from '../lib/icon-size';
@@ -1006,10 +1012,13 @@ export const SettingsPage: React.FC = () => {
               </label>
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  {/* Registered physical models only (kind 'model') —
-                      systemone.defaultModel resolves through registry.getModel. */}
+                  {/* A model, a combo or a tier alias: the surface resolves the
+                      name through the same decider cascade the routing judge uses
+                      and walks the candidates until one answers, bounded by
+                      systemone.timeoutMs — the surface response always names the
+                      model that did. */}
                   <ModelPicker
-                    kinds={['model']}
+                    kinds={['model', 'combo', 'tier']}
                     value={config.systemone?.defaultModel ?? ''}
                     onChange={(v: string) => patchSystemoneSurface({ defaultModel: v || undefined })}
                     clearable
@@ -1026,6 +1035,23 @@ export const SettingsPage: React.FC = () => {
                   <span>{t('settings.probeBtn')}</span>
                 </button>
               </div>
+              {/* The budget belongs to the WHOLE chain, not to one dial: the surface
+                  starts a candidate only while what remains can still carry its answer,
+                  and the shipped default is the inbound request bound. Hot — no restart. */}
+              <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', margin: '10px 0 4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {t('settings.sysoneTimeoutLabel')}
+                <InfoTip text={t('settings.sysoneTimeoutHint')} />
+              </label>
+              <input
+                type="number"
+                min={SYSTEMONE_CHAIN_TIMEOUT_MIN_MS}
+                max={SYSTEMONE_CHAIN_TIMEOUT_MAX_MS}
+                step={250}
+                value={config.systemone?.timeoutMs ?? DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS}
+                onChange={(e) => patchSystemoneSurface({ timeoutMs: parseInt(e.target.value, 10) || undefined })}
+                className="input"
+                style={{ width: 140 }}
+              />
             </div>
             <div>
               <label style={{ fontSize: 'var(--text-xs)', color: 'var(--text-dim)', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1035,9 +1061,12 @@ export const SettingsPage: React.FC = () => {
               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>
                   {/* Tier aliases first (cheap → expensive; `auto` deliberately
-                      absent — an internal call must not escalate), then models. */}
+                      absent — an internal call must not escalate), then models,
+                      then combos: a pool here is availability, not a second
+                      routing decision — the gateway walks it until a healthy
+                      member answers. */}
                   <ModelPicker
-                    kinds={['tier', 'model']}
+                    kinds={['tier', 'model', 'combo']}
                     value={config.defaultModels?.translation ?? ''}
                     onChange={(v: string) => patchDefaultModels({ translation: v || undefined })}
                     clearable

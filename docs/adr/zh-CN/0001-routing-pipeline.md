@@ -2,7 +2,7 @@
 
 ## 状态
 
-已实现 —— 2026-10-21，2026-12-12 修订（移除数字决策层与本地微分类器；事实侧语料重写；§2b 为 plus 默认兜底梯队 + judge 采纳；schema v15 退役 starter 开关，schema v16 删除梯队选择学习层），2026-12-25 修订（§4a 判据变体——`routing.auto.workProfile` 选择判官读取哪一套判据；判据只存在于一个模块，控制台经 admin API 读取；习得的路由条目按学到的变体划域——每个「prompt × 变体」一行，人工行对所有变体生效）。范围：auto 请求如何选择梯队、昂贵一侧如何变便宜、路由判官的决策如何采样。请求 `model` 名称解析见 ADR-0003；会话策略见 ADR-0002；判官协议面见 ADR-0008。
+已实现 —— 2026-10-21，2026-12-12 修订（移除数字决策层与本地微分类器；事实侧语料重写；§2b 为 plus 默认兜底梯队 + judge 采纳；schema v15 退役 starter 开关，schema v16 删除梯队选择学习层），2026-12-25 修订（§4a 判据变体——`routing.auto.workProfile` 选择判官读取哪一套判据；判据只存在于一个模块，控制台经 admin API 读取；习得的路由条目按学到的变体划域——每个「prompt × 变体」一行，人工行对所有变体生效），2026-12-29 修订（§4 判官的决策器是一条链：`judge.model` 的取值域扩展到注册 id、combo、梯队别名或空/auto，整条链在同一个共享的 `timeoutMs` 预算内串行走完，健康度只排序、绝不准入，combo 解析绝不推进轮转游标，判官开销记录在凭据面，`reasonParams.judgeAttempts` 标示一次回退）。范围：auto 请求如何选择梯队、昂贵一侧如何变便宜、路由判官的决策如何采样。请求 `model` 名称解析见 ADR-0003；会话策略见 ADR-0002；判官协议面见 ADR-0008。
 
 ## 背景
 
@@ -42,7 +42,7 @@
 - `routing.auto` 只剩 `allowedTiers`，把某个梯队整体移出 judge 采纳（例如让 `ultra` 仅手动可用）；没有开关，因为「关闭」过去的意思就是这条默认兜底梯队。已保存的 `starter: false` 在 schema v15 迁移为 `judge.adoptThreshold: 0`——正是它当年实际产生的行为。
 - schema v16 移除梯队选择学习层（ADR-0016）：`routing.learning` 与 `routing.judge.priorWeight` 被删除，`data/routing.db` 永不再打开，也不存在 shadow/exploration 反事实。低于 plus 的档位只能由显式选择抵达（客户端梯队钉、经验表、指令、cost 模式）——自动策略永不抵达。
 
-梯队学习被删除，是因为它从未有一条值得其成本的 serving 路径：选择需要按桶结算的观测，出厂 `shadow` 模式什么都不服务，账本却为每个轮次写一行决策，而那个决策本来就是硬编码默认值确定性给出的。判官仍是唯一可选的「近似学习」组件，且是运营者显式开启的已注册模型调用。
+梯队学习被删除，是因为它从未有一条值得其成本的 serving 路径：选择需要按桶结算的观测，出厂 `shadow` 模式什么都不服务，账本却为每个轮次写一行决策，而那个决策本来就是硬编码默认值确定性给出的。判官仍是唯一可选的「近似学习」组件，且是运营者显式开启的一次决策器调用——一个名字可以代表一串模型（§4）。
 
 ### 3. 出厂默认质量优先
 
@@ -51,11 +51,19 @@
 ### 4. 路由判官——共享执行器、诚实契约、决策缓存
 
 - 判官经网关自身的 System One 协议调用一个已注册模型（`runSystemoneDecision`；与 `/v1/systemone` 面共享执行器，ADR-0008）。模型取 `judge.model`，缺省回落 `systemone.defaultModel`；超时 `timeoutMs` 默认 5000。
+- **2026-12-29 修订——判官的决策器是一条链，不是一个模型。** `judge.model` 保持单字符串形状，取值域扩展到 `providers/decider-candidates.ts` 会展开成有序候选列表的四种决策面拼写：一个注册模型 id（就只有该模型）、一个 combo id（其已注册成员，按配置序）、一个裸梯队别名 `lite|plus|pro|ultra`（该档位的**决策面**候选池，也就是把 `systemone` wire 的决策模型留在视野里的那次读取，ADR-0008 §7），以及空 / `auto`（`systemone.defaultModel`）。梯队别名是保留 id（`providers/member-match.ts` 的 `RESERVED_IDS`），因此一个名字绝不会在模型、combo 与档位之间产生歧义。没有新增配置键，schema 版本也没有推进：变的是键的取值域，不是它的存储。
+- **整条链共用一个 deadline。** `judge.timeoutMs` 现在是整条链的总预算，不再是逐个模型的等待时长。链首之后的候选只在剩余预算至少还有 `JUDGE_MIN_ATTEMPT_MS`（1000 ms，`config/defaults.ts`）时才被启动，因此一条链耗费的墙钟时间不会超过它所替换掉的那一个模型，请求为一个回退等待的时间也绝不超过它原先为一个已死模型等待的时间。预算耗尽而仍无答案时，判官和以前一样返回 `null`，由 plus 默认兜底梯队服务。
+- **健康度只排序，绝不准入。** 熔断/凭据读取为不可用的候选被移到链**尾**，绝不丢弃：路由仍必须硬退化到默认梯队而不是失败，而首选决策器上一次短暂故障，绝不能在一个可用模型只隔一个槽位时把自动路由变成默认梯队。判官咨询健康度只为了决定**先拨谁**——它绝不为了准入而咨询或写入熔断状态。
+- **combo 解析绝不推进轮转游标。** 这条链来自 `registry.resolveCombo`（配置序——即该 combo 的 failover 顺序，ADR-0003 §3），绝不来自 `pickComboLeader`：后者是 **chat** 的选主，每次调用消耗一个服务槽位。`GET /api/admin/decider/resolve` 曾承诺一次「不花钱」的解析，却在控制台每次刷新一个 `*_round_robin` combo 时悄悄偷走运营者自己流量的一轮；这个泄漏在此关闭，且该模块的头部把这条规则写给未来的调用方。
+- **判官开销记录在凭据面上。** 下面那条（「绝不经准入走候选池、熔断门或限流拒绝」）讲的是**准入**，依然成立；token 仍然是真实发生的。`registry.execute` 不会为一次决策调用写 usage，因此判官把 `usage.input_tokens + output_tokens` 与算出的成本记到 `credentialSubject(provider, keyHashPrefix)` 上——也就是链首，因为决策路径调用 `execute` 时不带 selector。它**绝不**记到调用方的 api-key 主体上：一次路由决策是网关自身的开销，把它算到调用方头上会让网关机制触发该调用方自己的限额。`recordUsage` 对一个没有声明规则的主体是空操作，因此一套没有凭据预算的安装与之前逐字节一致。
+- **回退可见。** 由非首选候选服务的决策携带 `reasonParams.judgeAttempts = <index + 1>`；普通的单候选答案不带这个键，因此关于决策形状的每条链前断言仍逐字节一致。决策缓存按候选分别建键，并在该候选自己拨号之前立刻检查，因此一个曾经答过一次的回退会被直接重放，而不会再去拨那个已死的链首。
+- **控制台显示设置所命名的那条链。** `/auto` 的决策器选择器接受 `model | combo | tier` 行，状态条按 `GET /api/admin/decider/resolve` 解析出的顺序从头渲染该链（`a → b → c`，被排到链尾的不健康候选会加上标注），而该接口如今返回整个 `candidates` 列表，不再只返回一个头部。那一行**最多只点名六个节点**，其余折成一个数量——一个梯队别名可能代表三十余个候选池成员，一堵 id 墙对运营者毫无意义。这个上限只在显示：`deciderCandidates` 返回完整候选链，判官会把整条走完。
+- **面向客户端的决策面走的是同一条链**（ADR-0008 §7，2026-12-29 修订）。`POST /v1/systemone` 用 `deciderCandidates` 解析请求里的 `model`——调用方发 `auto` 或不发时解析 `systemone.defaultModel`——所以那个设置里写 combo id 或梯队别名时，得到的是一条故障转移链而不是 404，答不上的候选把决策交给自己的后继。让这个调用方区别于路由判官的是两条规则：其一，这次行走受一个**网关欠客户端**的预算约束（`systemone.timeoutMs`，两侧唯一的新键——判官的预算属于 `judge.timeoutMs`，一个运维旋钮不得悄悄挪动另一个面）；其二，显式点名的模型不会被替换，除非请求用 `failover: true` 明确同意。第 4 种写法（`auto` → `systemone.defaultModel`）只向下一层解析：默认模型指向 combo 或梯队会被展开，而默认模型写成 `auto` 什么都不可路由——绝不自我引用。
 - 校准诚实：原生决策上游 → `judge.system_one`；聊天模型转换 → `judge.system_one_uncalibrated`，reason 中含「（未校准）」标注。
 - 显式模型诚实：显式命名注册模型（完整 id / 变体 / 裸名）不渲染为梯队判定——解析器注入的 force_tier 改写为 `explicit.model`（「路由到所指定模型，无梯队判定」），控制台不会给注册表推导出的梯队加徽章。
 - 判官**绝不**看到路由模式或梯队价格。`routingModeForceTier` 在咨询路由判官之前就把 `cost` → lite、`quality` → pro 解析掉，因此只有 `smart` 会抵达判官；请求载荷为 `{ model, state, questions: { tier: { type: 'choice', … }, effort?: { … } } }`——没有模式字段，也没有价格事实。梯队级最小/最大定价根本不存在（价格是按注册逐模型记录），而注入价格会使 `sha256(state + 原始当前提示词)` 决策缓存键失效——因此 cost/quality 是路由判官之前的策略，判官保持纯质量判断。
 - 判官输入是紧凑摘要，不是整段对话：头部（工具名列表 + system 提示词前 100 字符 + 图片标记）、**当前** user 提示词（预留约 1500 token，超限保留头+尾，永不丢弃）、再往前最多 3 个已完成轮次（最新优先，每条消息约 300 token 封顶，工具结果折叠为 `[tool_result <name>, N chars]`）。system/developer 只在头部摘要，绝不在历史里重复。总量约 3000 token（`judge-input.ts`）。
-- 判官是请求之下的内部调用：绝不经过候选池、熔断或限流拒绝——它自己的 HTTP 交换可并入外层 trace（`purpose:'judge'`，ADR-0008）。
+- 判官是请求之下的内部调用：绝不经准入走候选池、熔断门或限流拒绝（其开销仍照记，§4）——它自己的 HTTP 交换可并入外层 trace（`purpose:'judge'`，ADR-0008）。
 - 决策缓存（缓存决策，绝不缓存响应）：键 `systemone[+effort][+coding|+general]::<modelId>::sha256(state + "\n---\n" + 原始当前提示词)`——命名空间后缀是 effort 门（ADR-0012 §3）加上解析出的判据变体（§4a）；渲染后的 `state` 可能被截断，因此必须附加原始当前提示词——两个不同问题若折叠成同一摘要，绝不能共享决策。内存 LRU+TTL，默认 500 条 / 1800 秒 / 开启（`decision-cache.ts`，配置 `judge.decisionCache.*`）。只存成功决策；竞态胜者写入。命中标记：reason 前缀 `"[Decision Cache] "` + `reasonParams.cached=true`——不设独立 reasonCode，不加响应头。
 
 ### 4a. 判据变体——单一判据来源，三套变体
@@ -84,4 +92,4 @@
 - 零配置质量可预期；智能路由是自选动作，每次失手都有确定性降级。默认兜底梯队是弃权答案。
 - 判定成本由缓存复用封顶；内容纯净受保护（除决策外无任何缓存）。
 - 已退役飞轮的磁盘遗留（`data/flywheel.jsonl`、`models/layer1-classifier.json`）与已退役的学习账本（`data/routing.db`）都是惰性文件——没有任何代码读取，可随时删除。
-- 测试：`router*`、`price-order`、`decision-cache`、`judge-systemone`、`judge-criteria`、`work-profile`、`decision-capture`、`config-routing-work-profile`。
+- 测试：`router*`、`price-order`、`decision-cache`、`judge-systemone`、`judge-criteria`、`work-profile`、`decision-capture`、`config-routing-work-profile`、`decider-candidates`。

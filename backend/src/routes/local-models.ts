@@ -1566,9 +1566,29 @@ export function registerLocalModelRoutes(app: FastifyInstance): void {
           references.push({ kind: 'key', ref: `${key.name} (${key.id})` });
         }
       }
-      if (config.judge?.model === previousGatewayId) references.push({ kind: 'setting', ref: 'judge.model' });
-      if (config.systemone?.defaultModel === previousGatewayId) references.push({ kind: 'setting', ref: 'systemone.defaultModel' });
-      if (config.defaultModels?.translation === previousGatewayId) references.push({ kind: 'setting', ref: 'defaultModels.translation' });
+      // A decider pick may name this model directly or stand in for a CHAIN that
+      // contains it (a combo, ADR-0001 §4) — both are references the operator
+      // must move. A bare tier alias is deliberately not reported: it claims a
+      // pool the tier rows above already cover, and the alias itself survives
+      // the model's retirement.
+      const deciderRefs: { ref: string; picked?: string }[] = [
+        { ref: 'judge.model', picked: config.judge?.model },
+        { ref: 'systemone.defaultModel', picked: config.systemone?.defaultModel },
+        { ref: 'defaultModels.translation', picked: config.defaultModels?.translation },
+      ];
+      for (const { ref, picked } of deciderRefs) {
+        const name = (picked || '').trim();
+        if (!name) continue;
+        if (name === previousGatewayId) {
+          references.push({ kind: 'setting', ref });
+          continue;
+        }
+        const viaCombo = (config.combos ?? []).find(
+          (combo) => combo.id === name &&
+            combo.models.some((member) => (typeof member === 'string' ? member : member.id) === previousGatewayId)
+        );
+        if (viaCombo) references.push({ kind: 'setting', ref: `${ref} → combo ${viaCombo.id}` });
+      }
     }
     // The registration id changed: the pool must re-list this model under the
     // new `local/<name>` now, not at the next restart (ADR-0044 §6).

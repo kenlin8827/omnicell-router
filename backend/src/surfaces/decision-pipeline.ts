@@ -1,5 +1,13 @@
-import { isModelAllowed, tierFromVirtualEntry } from '../auth/model-access.js';
+import { isModelAllowed, isModelAllowedInTiers, tierFromVirtualEntry } from '../auth/model-access.js';
 import { loadConfig } from '../config/index.js';
+import {
+  DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS,
+  JUDGE_MIN_ATTEMPT_MS,
+  SYSTEMONE_CHAIN_TIMEOUT_MAX_MS,
+  SYSTEMONE_CHAIN_TIMEOUT_MIN_MS,
+  SYSTEMONE_MAX_ATTEMPTS,
+} from '../config/defaults.js';
+import type { ModelAccessConfig, ModelRegistration } from '../config/types.js';
 import type { PipelineOrchestrator } from '../pipeline/orchestrator.js';
 import { SessionManager } from '../session/session-manager.js';
 import { emitClientRequest, captureKeyIdentity, setClientExchangeContext } from '../observability/http-exchange.js';
@@ -8,7 +16,9 @@ import { NO_TURN } from '../capture/turn-boundary.js';
 import { resolveClientRequestId, mintRequestId } from '../observability/request-identity.js';
 import { runSystemoneDecision } from '../protocols/systemone/decide.js';
 import { buildDecisionRequest, validateSystemoneRequest } from '../protocols/systemone/convert.js';
+import { deciderCandidates } from '../providers/decider-candidates.js';
 import type { ProviderRegistry } from '../providers/registry.js';
+import { withheldMessage } from '../providers/withheld-models.js';
 import { computeRequestCost } from '../metrics/request-cost.js';
 import { getRateLimiter, credentialSubject, apiKeySubject } from '../ratelimit/rate-limiter.js';
 import { UpstreamError, ClientAbortedError } from '../resilience/error-classifier.js';
@@ -58,6 +68,10 @@ export async function runDecisionSurface(
   const virtualTier = tierFromVirtualEntry(rawModel);
 
   let effective: string;
+  // Ordered candidates for the walk below. One entry is the plain stateless
+  // contract the surface has always had; more than one is the chain that stops a
+  // dead decision model from silently costing the caller an error (ADR-0008 §7).
+  let chain: ModelRegistration[] = [];
   if (virtualTier) {
     const tier = virtualTier;
     // Pool projection per the transport gate: 'key' → the key's policy;
@@ -98,13 +112,16 @@ export async function runDecisionSurface(
       );
       return;
     }
-    // Chain head of the healthy allowed pool (weight/priority order from
-    // buildTierPoolEntries) — deterministic per pool state. The chat pool's
-    // rotation strategies (`weighted_round_robin` / `round_robin`) are a
-    // chat-surface nicety, not a decision-surface one.
+    // The healthy allowed pool, in chain order (weight/priority from
+    // buildTierPoolEntries) — deterministic per pool state, so the head is the
+    // same model the surface always picked. The chat pool's rotation strategies
+    // (`weighted_round_robin` / `round_robin`) are a chat-surface nicety, not a
+    // decision-surface one. A dead head is now one failed candidate instead of
+    // the tier's verdict, so the walk keeps the rest of the pool.
     const healthyAllowed = registry
       .getCandidateModelsForTier(tier, true, { decisionSurface: true })
-      .filter((m) => isModelAllowed(m.id, policy, tier));
+      .filter((m) => isModelAllowed(m.id, policy, tier))
+      .slice(0, SYSTEMONE_MAX_ATTEMPTS);
     if (healthyAllowed.length === 0) {
       t.sendJson(
         503,
@@ -116,19 +133,56 @@ export async function runDecisionSurface(
       );
       return;
     }
+    chain = healthyAllowed;
     effective = healthyAllowed[0].id;
   } else {
-    effective =
+    const named =
       rawModel && rawModel !== 'auto'
         ? rawModel
         : (loadConfig().systemone?.defaultModel || '').trim();
-    if (!effective) {
+    if (!named) {
       t.sendJson(
         400,
         systemoneSurface.errorBody(
           400,
           'Invalid request: "model" is required (or configure systemone.defaultModel).',
           'model_required'
+        )
+      );
+      return;
+    }
+    effective = named;
+    // The same four spellings the routing judge accepts (ADR-0001 §4), through
+    // the same resolver: a registered id is that model, a combo is its members in
+    // config order, a tier alias is that rung's decision-surface pool, and a
+    // `defaultModel` that itself names a combo or an alias resolves one level
+    // deeper. Health ORDERs the chain and never admits; resolving it never
+    // advances a combo rotation cursor, so a walk costs no serving slot.
+    const expanded = deciderCandidates(registry, named, { defaultModel: named })
+      .map((c) => c.model);
+    // A chain must never be a way around the double gate below: every candidate
+    // is admitted on its own multi-membership view, exactly as the chat pool
+    // filters, so a key can only ever dial a model it could dial directly.
+    const resolved = expanded.filter((m) => isModelAllowedInTiers(m.id, t.access.policy, registry.tiersOf(m)));
+    const head = resolved[0];
+    chain =
+      head && resolved.length === 1 && sysBody.failover === true
+        ? [head, ...failoverTail(registry, head, t.access.policy)].slice(0, SYSTEMONE_MAX_ATTEMPTS)
+        : resolved.slice(0, SYSTEMONE_MAX_ATTEMPTS);
+    // The denied verdict compares EXPANDED against FILTERED: `chain` is derived
+    // from `resolved` alone, so `chain.length === 0 && resolved.length > 0` would
+    // be unreachable and a fully denied name would fall through to the 404 below
+    // — a "not found" the operator chases in the catalog for a model that exists.
+    if (chain.length === 0 && expanded.length > 0) {
+      // The name resolves, but this key may dial none of it: that is a policy
+      // verdict, never a "not found" the operator would chase in the catalog.
+      const deniedPolicy = t.access.policy!;
+      t.sendJson(
+        403,
+        systemoneSurface.errorBody(
+          403,
+          `API key '${t.access.keyName}' is not allowed to use model '${named}' (model policy: ${deniedPolicy.mode} [${deniedPolicy.models.join(', ')}])`,
+          'model_not_allowed'
         )
       );
       return;
@@ -154,11 +208,21 @@ export async function runDecisionSurface(
     return;
   }
 
-  const model = registry.getModel(effective);
-  if (!model) {
+  if (chain.length === 0) {
+    // A known-but-withheld id (provider takedown, model disabled in the
+    // catalog, provider with no credential, unroutable definition) says WHY it
+    // is unavailable — the same attribution the chat addressing ladder gives,
+    // so an operator never reads "not found" for a model that exists but was
+    // deliberately taken out of routing. The error code stays `model_not_found`:
+    // it is the surface's existing contract for an id with no candidate at all.
+    const withheld = registry.withheldModel(effective);
     t.sendJson(
       404,
-      systemoneSurface.errorBody(404, `Model '${effective}' not found.`, 'model_not_found')
+      systemoneSurface.errorBody(
+        404,
+        withheld ? withheldMessage(effective, withheld) : `Model '${effective}' not found.`,
+        'model_not_found'
+      )
     );
     return;
   }
@@ -167,9 +231,9 @@ export async function runDecisionSurface(
   // nothing, like the chat path) and before execution. Skipped whole when the
   // gate is off: zero events, byte-identical to the pre-capture path. The
   // client-side covers the gateway's OWN inbound exchange; the SAME identity
-  // (requestId/sessionId) also seeds an UpstreamEventContext passed to the
-  // executor, so the provider call (the native vendor call or the synthesized
-  // conversion chat call, per the model's wire)
+  // (requestId/sessionId) also seeds one UpstreamEventContext PER DIAL, so every
+  // candidate's call (the native vendor call or the synthesized conversion chat
+  // call, per the model's wire)
   // emits its request/response pair too — the full chain is visible
   // on one turn. No `purpose`: within this surface's own turn the upstream
   // events are unambiguous (unlike the judge decision exchange inside a CHAT turn).
@@ -177,7 +241,7 @@ export async function runDecisionSurface(
   // once the client ctx is registered — the same lazy-ctx mechanism the chat
   // path uses on both transports.
   const recorder = orchestrator.getCaptureRecorder();
-  let upstreamEventContext: UpstreamEventContext | undefined;
+  let attemptCapture: ((modelId: string) => UpstreamEventContext) | undefined;
   if (recorder.isEnabled()) {
     // Fail-open by CONTRACT, not just by construction: a broken capture
     // must never 500 the decision itself. Any throw in this block (future
@@ -221,16 +285,22 @@ export async function runDecisionSurface(
     // Upstream half shares the client-side identity. Set only AFTER the client
     // event durably landed — a client-side failure keeps both sides silent
     // (consistent pairing, no orphan upstream events).
-    upstreamEventContext = new UpstreamEventContext({
-      recorder,
-      sessionId,
-      clientRequestId,
-      requestId,
-      model: effective,
-      apiKey: captureKeyIdentity(pctx.fastifyRequest),
-      conversationKey,
-      turn: NO_TURN,
-    });
+    // One identity, one context per dial: the recorder numbers upstream hops
+    // inside a request identity, so a candidate that fails and hands over reads as
+    // failover on ONE turn rather than as several requests, and each hop carries
+    // the model that was actually dialled.
+    const captureApiKey = captureKeyIdentity(pctx.fastifyRequest);
+    attemptCapture = (modelId: string) =>
+      new UpstreamEventContext({
+        recorder,
+        sessionId,
+        clientRequestId,
+        requestId,
+        model: modelId,
+        apiKey: captureApiKey,
+        conversationKey,
+        turn: NO_TURN,
+      });
     } catch (captureErr) {
       // Non-fatal: decision proceeds unrecorded on any capture failure.
       t.logError(captureErr, 'systemone client-side capture failed (non-fatal)');
@@ -244,60 +314,129 @@ export async function runDecisionSurface(
   // by policy). Serving identity: the default credential is the credential
   // registry.execute serves with when no selector is passed (registry
   // invariant), so no chain = nothing addressable = pure no-op degeneracy.
-  // ONE dispatch per admitted decision: the executor's effort/conversion
-  // repairs re-call the SAME candidate and must not re-consume the slot
-  // ("counts dispatch decisions, not HTTP attempts" — rate-limiter.ts).
-  const rlPrefix = registry.getCredentialChain(model.provider)?.[0]?.keyHashPrefix;
-  const rlSubject = rlPrefix ? credentialSubject(model.provider, rlPrefix) : undefined;
-  if (rlSubject) getRateLimiter().dispatch(rlSubject);
-
+  // ONE dispatch per candidate attempt: a successor is a DIFFERENT credential
+  // making a real call, while the executor's effort/conversion repairs re-call the
+  // SAME candidate and must not re-consume its slot ("counts dispatch decisions,
+  // not HTTP attempts" — rate-limiter.ts). The CALLER's api-key window is untouched
+  // by the walk — it was consumed once at admission (the `server.ts` preHandler),
+  // and one decision is one decision no matter how many models the gateway needed
+  // to answer it.
   const startedAt = Date.now();
+  const timeoutMs = systemoneChainBudgetMs();
+  // ONE deadline for the WHOLE chain (ADR-0008 §7): a candidate starts only while
+  // what remains can still deliver its answer, so opening the chain costs no more
+  // wall-clock than the single model it replaced. The controller also carries the
+  // client's own departure: the NATIVE path forwards the signal into the upstream
+  // dial (real connection teardown), the CONVERTED path uses it to suppress the
+  // post-abort repair retry — a second full chat call for a client that is already
+  // gone is pure wasted spend.
+  const controller = new AbortController();
+  const clientSignal = t.clientAbortSignal?.();
+  const onClientAbort = () => controller.abort();
+  if (clientSignal) {
+    if (clientSignal.aborted) controller.abort();
+    else clientSignal.addEventListener('abort', onClientAbort, { once: true });
+  }
+  let deadlineHit = false;
+  const timer = setTimeout(() => {
+    deadlineHit = true;
+    controller.abort();
+  }, timeoutMs);
+
   try {
-    const decision = await runSystemoneDecision(registry, sysBody, model, {
-      upstreamEventContext,
-      // Client abort (transport-owned controller): the NATIVE path forwards it
-      // into the upstream dial (real connection teardown), the CONVERTED path
-      // uses it to suppress the post-abort repair retry — a second full chat
-      // call for a client that is already gone is pure wasted spend.
-      ...(t.clientAbortSignal?.() ? { signal: t.clientAbortSignal!() } : {}),
-    });
+    const tried: string[] = [];
+    let lastError: unknown;
+    for (let index = 0; index < chain.length; index++) {
+      const candidate = chain[index];
+      // A candidate that cannot finish inside what is left is never started.
+      if (index > 0 && Date.now() - startedAt + JUDGE_MIN_ATTEMPT_MS > timeoutMs) break;
+      tried.push(candidate.id);
+      const rlPrefix = registry.getCredentialChain(candidate.provider)?.[0]?.keyHashPrefix;
+      const rlSubject = rlPrefix ? credentialSubject(candidate.provider, rlPrefix) : undefined;
+      if (rlSubject) getRateLimiter().dispatch(rlSubject);
 
-    // Terminal usage facts on BOTH subjects (mirrors the chat wire's block).
-    // Protocol usage: the converted path always maps prompt/completion into
-    // input/output_tokens (convert.ts); an upstream that publishes no usage
-    // records tokens/cost NOTHING for
-    // this decision (the request slot was already consumed; same honesty as
-    // failed chat turns). costUsd approximation: this wire has no cached/
-    // reasoning split, so input bills at FULL input price — a deliberate
-    // conservative over-count for budgets. A plugin that reported the vendor's
-    // own committed cost (`vendorCostUsd`, stamped on the IR usage) is the
-    // invoice, so it wins over that estimate here exactly as on the chat wire.
-    const rlUsage = decision.response.usage
-      ? {
-          tokens:
-            (decision.response.usage.input_tokens ?? 0) + (decision.response.usage.output_tokens ?? 0),
-          costUsd: (decision.response.usage.vendorCostUsd as number | undefined) ??
-            computeRequestCost(
-              {
-                inputTokens: decision.response.usage.input_tokens ?? 0,
-                outputTokens: decision.response.usage.output_tokens ?? 0,
-              },
-              model.pricing
-            ),
-        }
-      : undefined;
-    if (rlUsage) {
-      const rl = getRateLimiter();
-      if (rlSubject) rl.recordUsage(rlSubject, rlUsage);
-      const clientKeyId = captureKeyIdentity(t.captureProcessContext().fastifyRequest)?.id;
-      if (clientKeyId) rl.recordUsage(apiKeySubject(clientKeyId), rlUsage);
+      const attempt = await runSystemoneDecision(registry, sysBody, candidate, {
+        upstreamEventContext: attemptCapture?.(candidate.id),
+        signal: controller.signal,
+      }).then(
+        (result) => ({ ok: true as const, result }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
+      if (!attempt.ok) {
+        const err = attempt.error;
+        lastError = err;
+        // The client hanging up is never a reason to dial again.
+        if (!deadlineHit && (err instanceof ClientAbortedError || clientSignal?.aborted)) throw err;
+        // An IR refusal is a verdict about THIS request — a parameter or a context
+        // window the wire cannot carry — not about the model that reported it.
+        // Walking on until some target quietly ACCEPTS the request by dropping that
+        // parameter is the prompt-integrity breach AGENTS.md forbids, so it stays
+        // explicit and the chain stops here.
+        if (err instanceof IrUnsupportedError) throw err;
+        if (deadlineHit) break;
+        // One candidate is the contract the surface has always had: its failure
+        // maps through the existing policy verbatim, unwrapped and un-listed.
+        if (chain.length === 1) throw err;
+        t.logError(err, `System One decision candidate '${candidate.id}' failed`);
+        continue;
+      }
+      const decision = attempt.result;
+
+      // Terminal usage facts on BOTH subjects (mirrors the chat wire's block), on
+      // the credential that actually served: a failed candidate's spend was already
+      // charged by its own dispatch, and the caller pays once.
+      // Protocol usage: the converted path always maps prompt/completion into
+      // input/output_tokens (convert.ts); an upstream that publishes no usage
+      // records tokens/cost NOTHING for
+      // this decision (the request slot was already consumed; same honesty as
+      // failed chat turns). costUsd approximation: this wire has no cached/
+      // reasoning split, so input bills at FULL input price — a deliberate
+      // conservative over-count for budgets. A plugin that reported the vendor's
+      // own committed cost (`vendorCostUsd`, stamped on the IR usage) is the
+      // invoice, so it wins over that estimate here exactly as on the chat wire.
+      const rlUsage = decision.response.usage
+        ? {
+            tokens:
+              (decision.response.usage.input_tokens ?? 0) + (decision.response.usage.output_tokens ?? 0),
+            costUsd: (decision.response.usage.vendorCostUsd as number | undefined) ??
+              computeRequestCost(
+                {
+                  inputTokens: decision.response.usage.input_tokens ?? 0,
+                  outputTokens: decision.response.usage.output_tokens ?? 0,
+                },
+                candidate.pricing
+              ),
+          }
+        : undefined;
+      if (rlUsage) {
+        const rl = getRateLimiter();
+        if (rlSubject) rl.recordUsage(rlSubject, rlUsage);
+        const clientKeyId = captureKeyIdentity(t.captureProcessContext().fastifyRequest)?.id;
+        if (clientKeyId) rl.recordUsage(apiKeySubject(clientKeyId), rlUsage);
+      }
+
+      // Unified X-OCR decision-surface header set (surfaces/ocr-headers.ts) —
+      // exactly 3 keys, and the model they name is the one that ANSWERED, not the
+      // one the caller asked for; the latency is measured up to the moment the
+      // response is ready.
+      const ocrHeaders = buildSystemoneOcrHeaders(candidate.id, decision.upstreamKind, Date.now() - startedAt);
+      t.sendJson(200, decision.response, ocrHeaders);
+      return;
     }
-
-    // Unified X-OCR decision-surface header set (surfaces/ocr-headers.ts) —
-    // exactly 3 keys; the latency is measured up to the moment the response
-    // is ready.
-    const ocrHeaders = buildSystemoneOcrHeaders(model.id, decision.upstreamKind, Date.now() - startedAt);
-    t.sendJson(200, decision.response, ocrHeaders);
+    // Every candidate missed, or the budget ran out mid-chain. The caller asked for
+    // a decision, so the answer says which models were dialled rather than
+    // blaming one arbitrary hop.
+    const lastMessage = (lastError as { message?: string } | undefined)?.message;
+    t.sendJson(
+      503,
+      systemoneSurface.errorBody(
+        503,
+        `No model in the decision chain could serve this request (tried: ${tried.join(' → ')}) — ${
+          deadlineHit ? `chain budget ${timeoutMs}ms exhausted` : lastMessage || 'upstream failure'
+        }`,
+        'no_healthy_model'
+      )
+    );
   } catch (err) {
     // Error policy verbatim: integer statusCode in [400,600) passes through,
     // else UpstreamError.status likewise, else 502; the code prefers the
@@ -321,7 +460,49 @@ export async function runDecisionSurface(
           : err instanceof UpstreamError ? 'upstream_error' : 'api_error')
       )
     );
+  } finally {
+    clearTimeout(timer);
+    if (clientSignal) clientSignal.removeEventListener('abort', onClientAbort);
   }
+}
+
+/**
+ * Whole-chain budget for the decision surface: `systemone.timeoutMs`, or the
+ * inbound request bound when unset, clamped into the operator-sane range. Read
+ * here rather than sanitized in `config/index.ts` because the value writes nothing
+ * to disk: a typo must degrade to a bounded chain, never refuse a hot-apply.
+ * Exported because the console probe must not give up before this budget has
+ * produced the surface's own verdict (`surfaces/systemone-probe.ts`).
+ */
+export function systemoneChainBudgetMs(): number {
+  const raw = loadConfig().systemone?.timeoutMs;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
+    return DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS;
+  }
+  return Math.min(Math.max(Math.round(raw), SYSTEMONE_CHAIN_TIMEOUT_MIN_MS), SYSTEMONE_CHAIN_TIMEOUT_MAX_MS);
+}
+
+/**
+ * The tail a NAMED physical model may fall through to, and only when the request
+ * opted in (`failover: true`): that model's own home tier pools on the decision
+ * wire, healthy, access-filtered, the named model excluded. No invented climb
+ * beyond the pools a model belongs to — a substitute comes from where the named
+ * model lives.
+ */
+function failoverTail(
+  registry: ProviderRegistry,
+  head: ModelRegistration,
+  policy: ModelAccessConfig | undefined
+): ModelRegistration[] {
+  const tail: ModelRegistration[] = [];
+  for (const tier of registry.tiersOf(head)) {
+    for (const m of registry.getCandidateModelsForTier(tier, true, { decisionSurface: true })) {
+      if (m.id === head.id || tail.some((x) => x.id === m.id)) continue;
+      if (!isModelAllowed(m.id, policy, tier)) continue;
+      tail.push(m);
+    }
+  }
+  return tail;
 }
 
 function errorStatus(err: unknown): number {

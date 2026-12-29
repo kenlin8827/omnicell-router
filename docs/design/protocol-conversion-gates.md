@@ -234,6 +234,10 @@ Every fold, refusal and drop a gate allows is recorded on the trace with its cod
   [`multimodal-integrity.test.ts`](../../backend/tests/ir/multimodal-integrity.test.ts),
   [`capability-match.test.ts`](../../backend/tests/router/capability-match.test.ts),
   [`capability-routing.test.ts`](../../backend/tests/pipeline/capability-routing.test.ts)
+- **Decision chain (`/v1/systemone`)**:
+  [`systemone.test.ts`](../../backend/tests/providers/systemone.test.ts) (`System One: decision candidate chain` — a dead head hands the decision to its successor, a combo or tier alias walks in order, an explicitly named model stays single unless the request opts into `failover`, the chain budget stops the walk instead of hanging the caller, a model the key may not use is never dialled, and an IR refusal such as `context_length_exceeded` is returned instead of laundered through the rest of the chain),
+  [`systemone-native-wire.test.ts`](../../backend/tests/providers/systemone-native-wire.test.ts) (the gateway's own chain opt-in never reaches the vendor payload),
+  [`judge-systemone.test.ts`](../../backend/tests/router/judge-systemone.test.ts) (the routing judge's walk over the same resolver, one budget, per-candidate decision cache)
 
 ## Before touching protocol conversion
 

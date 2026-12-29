@@ -195,6 +195,29 @@ describe('native systemone passthrough', () => {
     expect(decision.response).toEqual(vendorResponse); // verbatim passthrough
   });
 
+  test('the gateway chain opt-in never rides the vendor wire', async () => {
+    let rawBody = '';
+    server = serve({
+      port: 0,
+      fetch: async (req) => {
+        rawBody = await req.text();
+        return Response.json(vendorResponse);
+      },
+    });
+    const registry = registryAgainst(`http://127.0.0.1:${server.port}/v1`);
+    await runSystemoneDecision(
+      registry,
+      { model: 'ts/d1', state: 'the state', questions: { q: { type: 'noul' } }, failover: true },
+      model
+    );
+    // `failover` says what the GATEWAY may dial NEXT; a vendor that never
+    // implemented it must not be asked to reason about it. Everything else is
+    // still verbatim passthrough.
+    expect(rawBody).not.toContain('failover');
+    expect(JSON.parse(rawBody).state).toBe('the state');
+    expect(JSON.parse(rawBody).model).toBe('d1');
+  });
+
   test('a non-2xx vendor head surfaces as an UpstreamError with the vendor status', async () => {
     server = serve({
       port: 0,

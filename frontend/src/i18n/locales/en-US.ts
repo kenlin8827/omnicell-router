@@ -3488,7 +3488,9 @@ export const enUS: TranslationDict = {
     autoResyncFollowCatalogsHint: 'When on (default), a key policy change or a pool rebuild rewrites every follow-mode client model list and every Follow-key plugin. Running apps wait until idle. Hot — no restart.',
     sysoneModelLabel: 'System One default model',
     sysoneModelUnset: 'not set',
-    sysoneModelHint: 'Answers /v1/systemone requests without a model; also the judge decision model when judge.model is empty.',
+    sysoneModelHint: 'Answers /v1/systemone requests without a model, and the routing judge when judge.model is empty. A model, a combo or a tier alias all work — candidates are dialled in order until one answers within systemone.timeoutMs, and the reply names the model that actually answered.',
+    sysoneTimeoutLabel: 'Decision chain budget (ms)',
+    sysoneTimeoutHint: 'Total time the gateway may spend walking candidate models for one /v1/systemone decision — not a per-model wait. At most 4 candidates are tried, and a new one starts only while the remaining budget can still carry its answer. Applies on save.',
     sysoneProbeOk: 'System One fallback works: {model} answered ({ms}ms)',
     sysoneProbeFail: 'System One fallback failed: {errors}',
     navDefaults: 'Model Settings',
@@ -3517,7 +3519,7 @@ export const enUS: TranslationDict = {
     capabilityMediaFallbackScope: 'Applies only when no model in allowed pools supports the requested media; tool_call and structured_output are never degraded.',
     translationModelLabel: 'Translation model',
     translationModelUnset: 'not set (lite)',
-    translationModelHint: 'Model for the console\'s internal translations (skill descriptions / READMEs). Unset = lite.',
+    translationModelHint: 'Model for the console\'s internal translations (skill descriptions / READMEs): a tier alias, a model, or a combo — whichever member is healthy answers. Unset = lite.',
     probeBtn: 'Test',
     probeOk: 'Translation chain works: {model} answered ({ms}ms)',
     probeFail: 'Translation chain failed: {errors}',
@@ -5301,11 +5303,20 @@ export const enUS: TranslationDict = {
     workProfileHint: 'Which criteria set the judge reads. Auto picks per request from the client family and request shape; changes criteria text only — never tiers, thresholds or cost caps.',
     judgeModelLabel: 'Judge model',
     judgeModelFollow: 'follow System One default model',
-    judgeModelHint: 'Model the judge calls. Empty = System One fallback model. Applies on save.',
+    judgeModelHint: 'Decider the judge calls: a model answers alone, a combo or a tier alias gives it a failover chain. Empty = the System One default model. Applies on save.',
     judgeModelEffective: 'Effective judge model: {model}',
     judgeModelUnset: 'No judge model resolves, so the judge is inert: every automatically routed request falls to the plus default tier. Pick one here or set the System One default.',
+    /** The resolved candidate chain (backend `providers/decider-candidates.ts`):
+     *  shown because a combo or a tier alias is a LIST, never a single blind
+     *  pick. Health only reorders the chain — an unhealthy candidate is tried
+     *  last, so it appears here marked, never missing. */
+    judgeChain: 'Failover chain, tried in order inside one timeout: {chain}',
+    judgeChainDown: '{model} (unhealthy)',
+    /** Tail marker when the chain is longer than the strip names (a tier alias
+     *  can stand for forty-odd pool members). */
+    judgeChainMore: ', +{count} more',
     judgeTimeoutLabel: 'Judge timeout (ms)',
-    judgeTimeoutHint: 'Max wait for the judge before falling back to the plus default tier. Default 5000 ms; applies on save.',
+    judgeTimeoutHint: 'Max wait for the whole failover chain before falling back to the plus default tier. A candidate whose remaining budget is too short to answer is not started. Default 5000 ms; applies on save.',
     decisionLastFail: 'Last judge call FAILED: {error} · {time} — automatically routed requests fall back to the plus default tier until a call succeeds.',
     judgeEffortDecision: 'The judge also decides thinking effort',
     judgeEffortDecisionHint: 'The judge call also returns an effort level when the request omits reasoning_effort; explicit client values always win.',

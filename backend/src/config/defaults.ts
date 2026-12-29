@@ -661,8 +661,21 @@ export const INGRESS_PROXY_START_RETRY_STEADY_MS = 60_000;
  */
 export const PORT_HOLDER_LOOKUP_TIMEOUT_MS = 10_000;
 
-/** Routing judge timeout when `judge.timeoutMs` is unset. */
+/**
+ * Routing judge timeout when `judge.timeoutMs` is unset. It is the WHOLE
+ * candidate chain's deadline, not a per-model wait (ADR-0001 §4): a slow
+ * candidate burns shared budget, so the chain can only cost what a single
+ * model already could.
+ */
 export const DEFAULT_JUDGE_TIMEOUT_MS = 5000;
+
+/**
+ * Remaining budget below which the routing judge stops trying further
+ * candidates (ADR-0001 §4). A dial that cannot answer inside this window is
+ * guaranteed to be abandoned at the deadline — it would spend upstream tokens
+ * for an outcome nobody consumes, and the outer request is already waiting.
+ */
+export const JUDGE_MIN_ATTEMPT_MS = 1000;
 
 /**
  * Judge adoption floor when `judge.adoptThreshold` is unset: a judge answer
@@ -702,6 +715,37 @@ export const DEFAULT_ROUTING_WORK_PROFILE: WorkProfile = 'auto';
 
 /** Native System One decision passthrough timeout when `provider.timeoutMs` is unset. */
 export const DEFAULT_SYSTEMONE_NATIVE_TIMEOUT_MS = 120_000;
+
+/**
+ * Candidate ceiling for the `POST /v1/systemone` chain (ADR-0008 §7). A tier
+ * alias can stand for forty-odd pool members and one converted decision dial may
+ * run minutes, so an unbounded walk would hunt a decision for hours on a client
+ * that wanted an answer. Past the fourth candidate nothing is being rescued.
+ */
+export const SYSTEMONE_MAX_ATTEMPTS = 4;
+
+/**
+ * Whole-chain budget for the decision surface when `systemone.timeoutMs` is unset.
+ * The gateway's own inbound request bound is the honest number: a chain longer
+ * than that is one the client socket would not have survived anyway, so the
+ * default neither adds a hang nor cuts a dial that could still answer.
+ */
+export const DEFAULT_SYSTEMONE_CHAIN_TIMEOUT_MS = SERVER_REQUEST_TIMEOUT_MS;
+
+/** Floor for `systemone.timeoutMs`: a budget under half a second cannot carry one
+ *  decision dial, so a typo'd single digit is read as the floor, not as abort. */
+export const SYSTEMONE_CHAIN_TIMEOUT_MIN_MS = 250;
+
+/** Ceiling for `systemone.timeoutMs`: past fifteen minutes a chain is a hang. */
+export const SYSTEMONE_CHAIN_TIMEOUT_MAX_MS = 15 * 60 * 1000;
+
+/**
+ * Extra room the console's System One probe adds on top of the chain budget it is
+ * probing: the surface answers its own verdict AT that deadline, and the probe is a
+ * loopback HTTP call that still has to read the answer. A bigger grace is the probe
+ * inventing a second, shorter deadline for a walk it does not own.
+ */
+export const SYSTEMONE_PROBE_GRACE_MS = 5_000;
 
 /** Console decider-call hard deadline (smart assign, combo regrouping)
  *  — a dead upstream must never hang an admin request. */

@@ -1,6 +1,6 @@
 # ADR-0016: Config Schema Evolution — Versioned Grouped Disk Format
 
-Date: 2026-10-28 (amended 2026-12-25)
+Date: 2026-10-28 (amended 2026-12-25, 2026-12-29)
 Status: Accepted
 Governs: `backend/src/config/schema.ts`, `backend/src/config/migrations/*`, the
 config read/write paths in `backend/src/config/index.ts`, boot upgrade in
@@ -100,7 +100,12 @@ the existing `routing.auto` row (added at v13), so the step is another pure
 identity (`migrate` returns the raw object — an absent key must stay absent so
 the step stays idempotent, and `loadConfig`'s sanitizer fills the default) and
 adds NO layout row: `SECTION_MOVES_V24` is the v23 table verbatim, exactly like
-v20 and v22. The current layout is `migrations/v23-to-v24.ts`.
+v20 and v22. Schema v25 (ADR-0008 §7) adds `protocol.systemone.timeoutMs` — the whole-chain
+budget of the decision surface — and records that `protocol.systemone.defaultModel` may now name
+a combo or a tier alias (the surface walks the candidates it expands to). Both keys ride the
+existing `['protocol.systemone', 'systemone']` row from v1, so this is another pure identity step
+with NO layout row: `SECTION_MOVES_V25` is the v24 table verbatim. The current layout is
+`migrations/v24-to-v25.ts`.
 
 The runtime `RouterConfig` object is UNCHANGED and stays flat: consumers
 keep reading `config.tiers`, `config.retry`, `config.fallback`. Grouping
