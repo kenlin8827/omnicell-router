@@ -70,6 +70,7 @@ export class ChatStreamDecoder {
   private terminalSent = false;
 
   public push(chunk: ChatCompletionChunk | ChatStreamErrorEnvelope): StreamEvent[] {
+    if (this.terminalSent) return [];
     const failure = chatStreamFailure(chunk);
     if (failure) {
       // An in-band error ends the turn: nothing after it may be replayed, and a

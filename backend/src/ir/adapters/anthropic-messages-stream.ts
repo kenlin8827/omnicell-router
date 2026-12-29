@@ -35,6 +35,7 @@ export class AnthropicMessagesStreamDecoder {
   }
 
   public push(raw: unknown): StreamEvent[] {
+    if (this.terminalSent) return [];
     const frame = record(raw);
     const type = String(frame.type ?? '');
     if (type === 'message_start') {

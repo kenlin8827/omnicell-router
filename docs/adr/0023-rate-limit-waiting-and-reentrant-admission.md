@@ -264,7 +264,12 @@ self-contradictory.
   time out. The breaker still records the failure independently; only the
   shaping cooldown is suppressed. If a floor is needed, it must share its source
   with `retry.inplace.maxRateLimitWaitMs` (the same waiting budget), never be a
-  second independent constant.
+  second independent constant. Plain pair-scoped 429s penalize the pair subject
+  (`credential:<provider>:<prefix>#<model>`); when breaker escalation or a rule
+  override widens the trip to `credential`, the shaping cooldown mirrors that
+  blast radius on the credential subject (`credential:<provider>:<prefix>`).
+  Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
+  tracked waits never emit a stale `Retry-After`.
 - **`committed` is terminal.** When bytes have reached the client, neither an
   in-place retry, a failover, nor a return to the admission function is legal:
   all would emit a second copy of a partly consumed request. The stream closes

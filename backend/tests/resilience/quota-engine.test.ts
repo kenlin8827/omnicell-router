@@ -1437,6 +1437,41 @@ describe('quota prober scheduling', () => {
       fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
     }
   });
+
+  it('propagates Retry-After > 5m base backoff through probePair on BOTH DSL and adapter paths, clamped at 3h', async () => {
+    const tmp = sandboxPaths('quota-ra-both-paths');
+    setQuotaStoreForTests(new QuotaSnapshotStore({ paths: tmp }));
+    try {
+      const headersByProvider: Record<string, string> = { deepseek: '600', minimax: '600' };
+      const prober = new QuotaProber({
+        registry: fakeRegistry({
+          deepseek: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+          minimax: [{ keyHashPrefix: 'K1', key: 'sk-1' }],
+        }),
+        config: () => baseCfg(),
+        fetchImpl: (async (input: RequestInfo | URL) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          const provider = url.includes('deepseek') ? 'deepseek' : 'minimax';
+          return new Response('', { status: 429, headers: { 'Retry-After': headersByProvider[provider] } });
+        }) as typeof fetch,
+        now: () => 10_000,
+      });
+      await prober.tick(10_000);
+      assert.equal(prober.getRateLimitedUntil('deepseek'), 10_000 + 600_000, 'DSL path honors Retry-After: 600');
+      assert.equal(prober.getRateLimitedUntil('minimax'), 10_000 + 600_000, 'adapter path honors Retry-After: 600');
+
+      // Ceiling clamp check (3 h = 10_800_000 ms).
+      prober.resetScheduling();
+      headersByProvider.deepseek = '99999';
+      headersByProvider.minimax = '99999';
+      await prober.tick(10_000);
+      assert.equal(prober.getRateLimitedUntil('deepseek'), 10_000 + 3 * 3_600_000, 'DSL Retry-After clamped to 3h');
+      assert.equal(prober.getRateLimitedUntil('minimax'), 10_000 + 3 * 3_600_000, 'adapter Retry-After clamped to 3h');
+    } finally {
+      setQuotaStoreForTests(undefined);
+      fs.rmSync(path.dirname(tmp.ocrHome), { recursive: true, force: true });
+    }
+  });
 });
 
 // ─── Linkage: QUOTA diagnosis -> quota_events (manager join point) ─────────

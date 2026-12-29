@@ -219,7 +219,11 @@ verdict），重入回路必须沿用；`RateLimit-Reset` 与 `Retry-After` 同�
   `penalize()` 会让 30 s 预算内的每一次探测都读到约 60 s 的可用时间，
   重入在数学上必然超时。断路器仍独立记录该失败，只抑制整形冷却；若确需
   下限，必须与 `retry.inplace.maxRateLimitWaitMs`（同一份等待预算）同源，
-  不得再立一个独立常量。
+  不得再立一个独立常量。普通 `pair` 级 429 仅惩罚配对 subject
+  （`credential:<provider>:<prefix>#<model>`）；当断路器升级或规则覆盖将跳闸范围
+  扩大到 `credential` 时，整形冷却同步作用于凭证 subject
+  （`credential:<provider>:<prefix>`）。链预算耗尽（`poolDeadlineHit` /
+  `deadlineHit`）及已过期的历史等待绝不回传陈旧的 `Retry-After`。
 - **`committed` 即终态。** 一旦字节已到客户端，原地重试、故障转移、返回
   准入函数都不合法：都会让客户端收到一份已消费过一半的重复输出。流按现行
   做法不带 `[DONE]` 关闭。

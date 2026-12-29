@@ -118,7 +118,15 @@ synthetic `response.created`; numeric error codes normalize to strings), and
 once a terminal failure frame was emitted the encoder emits nothing further — no
 synthesized `finish_reason: content_filter` or `finishReason: OTHER`, and no
 `[DONE]` (all three encoders check one `terminal` latch at the top of `encode()`,
-and `chatSurface.streamEnd` forwards `response.failed` directly).
+and `chatSurface.streamEnd` / `anthropicSurface.streamEnd` /
+`responsesSurface.streamEnd` forward `response.failed` with `error` intact). All
+four stream decoders (`ChatStreamDecoder`, `AnthropicMessagesStreamDecoder`,
+`OpenAIResponsesStreamDecoder`, `GoogleGeminiStreamDecoder`) drop every frame
+after `terminalSent` at the top of `push()`. An in-band `status === 'failed'`
+response never records breaker success, never binds session credential affinity
+or `lastServedDeployment`, and is never persisted to `RespStore`; instead, the
+orchestrator classifies `streamErrorHttpStatus(error.code)` and records the
+failure on the breaker and failure-events ledger.
 
 ## Prompt-integrity details
 

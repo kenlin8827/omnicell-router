@@ -70,6 +70,7 @@ export class OpenAIResponsesStreamDecoder {
   }
 
   public push(raw: unknown): StreamEvent[] {
+    if (this.terminalSent) return [];
     const frame = record(raw);
     const type = String(frame.type ?? '');
     const index = typeof frame.output_index === 'number' ? frame.output_index : 0;

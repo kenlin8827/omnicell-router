@@ -161,7 +161,11 @@ is the `networkCause` / retriable cause, not the classifier's `ErrorCategory`
 A no-RA 429 must not write a shaping cooldown: `evaluate()` consults
 `cooldowns` before window math, so a 60s `penalize()` would make every probe
 inside a 30s budget report roughly 60s-to-available and the re-entry would be
-mathematically guaranteed to time out.
+mathematically guaranteed to time out. When a shaping cooldown IS written, plain
+pair-scoped 429s penalize the pair subject while breaker-escalated or
+rule-overridden `credential`-scope 429s penalize the credential subject.
+Chain-budget expiry (`poolDeadlineHit` / `deadlineHit`) and already-expired
+tracked waits never emit a stale `Retry-After`.
 
 The entry node is a THROTTLE, and a declared 5xx is NOT one. A transport-declared
 5xx status is never folded into `RATE_LIMITED`, whatever its message or body says

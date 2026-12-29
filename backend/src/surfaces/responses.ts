@@ -301,6 +301,9 @@ export const responsesSurface: ChatSurface = {
   },
 
   afterResult(result: ExecutionResult, state: unknown): void {
+    // Never persist failed turns into RespStore — otherwise previous_response_id
+    // chains would inherit broken or incomplete output.
+    if (result.response?.status === 'failed') return;
     const s = state as ResponsesState;
     const node: RespNode = {
       v: 3,
@@ -360,7 +363,11 @@ export const responsesSurface: ChatSurface = {
     const s = state as ResponsesState;
     const response = stripForeignSignatureResponse(result.response!, 'openai-responses').response;
     const event: StreamEvent = response.status === 'failed'
-      ? { type: 'response.failed', reason: response.reason }
+      ? {
+          type: 'response.failed',
+          reason: response.reason,
+          ...(response.error ? { error: response.error } : {}),
+        }
       : response.status === 'incomplete'
         ? { type: 'response.incomplete', reason: response.reason }
         : { type: 'response.completed' };

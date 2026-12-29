@@ -373,16 +373,23 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     assert.equal(diagnosis.retryAfterSeconds, 30);
   });
 
-  it('403 carrying authentication wording stays AUTHENTICATION_ERROR with statusCode 403', () => {
-    const err = new UpstreamError({
-      message: 'Forbidden: invalid_api_key',
-      status: 403,
-      provider: 'openai',
-      modelId: 'gpt-4o',
-    });
-    const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
-    assert.equal(diagnosis.category, 'AUTHENTICATION_ERROR');
-    assert.equal(diagnosis.statusCode, 403);
+  it('403/400 carrying standard auth wording stays AUTHENTICATION_ERROR preserving declared statusCode', () => {
+    for (const [status, phrase] of [
+      [403, 'invalid_api_key'],
+      [403, 'invalid api key'],
+      [403, 'invalid x-api-key'],
+      [400, 'API key not valid. Please pass a valid API key.'],
+    ] as const) {
+      const err = new UpstreamError({
+        message: phrase,
+        status,
+        provider: 'openai',
+        modelId: 'gpt-4o',
+      });
+      const diagnosis = ErrorClassifier.classify(err, 'gpt-4o', 'openai');
+      assert.equal(diagnosis.category, 'AUTHENTICATION_ERROR', `${status}: ${phrase}`);
+      assert.equal(diagnosis.statusCode, status, `${status}: ${phrase}`);
+    }
   });
 
   it('sanitizes NaN/Infinity retryAfterSeconds, maxCooldownMs and manualCooldownMs so cooldownUntil never wedges', () => {

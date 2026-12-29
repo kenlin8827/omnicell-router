@@ -8,7 +8,7 @@ import { getRouteEntryStore, promptHashOf } from '../../src/router/route-entries
 import { createServer } from '../../src/server.js';
 import { DEFAULT_MAX_RATE_LIMIT_WAIT_MS, ErrorClassifier, UpstreamError } from '../../src/resilience/index.js';
 import { loadConfig } from '../../src/config/index.js';
-import { credentialModelSubject, getRateLimiter, setRateLimiterForTests, RateLimiter } from '../../src/ratelimit/rate-limiter.js';
+import { credentialModelSubject, credentialSubject, getRateLimiter, setRateLimiterForTests, RateLimiter } from '../../src/ratelimit/rate-limiter.js';
 import { processIR, responseIR } from '../helpers/ir.js';
 import { retryAfterHeaders } from '../../src/surfaces/retry-after-headers.js';
 
@@ -1207,6 +1207,158 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
         return true;
       },
     );
+  });
+
+  it('poolDeadlineHit suppresses stale Retry-After and expired earliestWaitUntilMs never emits Retry-After: 1', async () => {
+    // Case 1: poolDeadlineAt cuts off the second candidate after the first returned RA: 60.
+    const deadlineCfg: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'd-1',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        totalBudgetMs: 40,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'd-1', provider: 'p-d1', upstreamModel: 'd1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'd-2', provider: 'p-d2', upstreamModel: 'd2', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const reg1 = new ProviderRegistry(deadlineCfg, false);
+    reg1.registerProvider('p-d1', {
+      name: 'p-d1',
+      async createCompletion() {
+        await new Promise((r) => setTimeout(r, 70));
+        throw new UpstreamError({ message: 'slow 429', status: 429, retryAfterSeconds: 60, provider: 'p-d1', modelId: 'd-1' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    reg1.registerProvider('p-d2', {
+      name: 'p-d2',
+      async createCompletion() {
+        throw new Error('d-2 must not be dialed after totalBudgetMs elapsed');
+      },
+    } as never, [{ keyHashPrefix: 'cc33dd44', label: 'k2', key: 'sk-k2' }]);
+    const orch1 = new PipelineOrchestrator(deadlineCfg, reg1, new FinOpsTracker());
+    await assert.rejects(
+      () => processIR(orch1, { model: 'plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => {
+        assert.equal(err.retryAfterSeconds, undefined, 'poolDeadlineHit must suppress stale Retry-After');
+        assert.equal(retryAfterHeaders(err, err.statusCode), undefined);
+        return true;
+      },
+    );
+
+    // Case 2: first candidate stated RA 0.05s, second candidate took 100ms — earliest wait already expired.
+    const expCfg: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'e-1',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+      circuitBreaker: { enabled: true, failureThreshold: 5 },
+      retry: {
+        enabled: true,
+        totalBudgetMs: 5000,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'e-1', provider: 'p-e1', upstreamModel: 'e1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'e-2', provider: 'p-e2', upstreamModel: 'e2', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const reg2 = new ProviderRegistry(expCfg, false);
+    reg2.registerProvider('p-e1', {
+      name: 'p-e1',
+      async createCompletion() {
+        throw new UpstreamError({ message: 'short 429', status: 429, retryAfterSeconds: 0.05, provider: 'p-e1', modelId: 'e-1' });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    reg2.registerProvider('p-e2', {
+      name: 'p-e2',
+      async createCompletion() {
+        await new Promise((r) => setTimeout(r, 120));
+        throw new UpstreamError({ message: 'late 503', status: 503, retryAfterSeconds: 60, provider: 'p-e2', modelId: 'e-2' });
+      },
+    } as never, [{ keyHashPrefix: 'cc33dd44', label: 'k2', key: 'sk-k2' }]);
+    const orch2 = new PipelineOrchestrator(expCfg, reg2, new FinOpsTracker());
+    await assert.rejects(
+      () => processIR(orch2, { model: 'plus', messages: [{ role: 'user', content: 'ping' }] }),
+      (err: any) => {
+        assert.equal(err.retryAfterSeconds, undefined, 'expired wait must not round up to Retry-After: 1');
+        assert.equal(retryAfterHeaders(err, err.statusCode), undefined);
+        return true;
+      },
+    );
+  });
+
+  it('penalizes credentialSubject when 429 escalates to credential scope, and pairLimitSubject for a single-model 429', async () => {
+    const rl = new RateLimiter();
+    setRateLimiterForTests(rl);
+    const config: RouterConfig = {
+      port: 3000,
+      host: '127.0.0.1',
+      baselineModel: 'esc/m1',
+      fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+      circuitBreaker: {
+        enabled: true,
+        failureThreshold: 5,
+        rules: { trip: { rateLimit: { enabled: true, scope: 'auto', escalate: { enabled: true, distinctModels: 3, windowMs: 60_000, cooldownMs: 60_000 } } } },
+      },
+      retry: {
+        enabled: true,
+        inplace: { enabled: false, maxAttempts: 0 },
+        failover: { enabled: true, maxAttempts: 3, tierCrossPolicy: 'same_tier_only' },
+      },
+      models: [
+        { id: 'esc/m1', provider: 'p-esc', upstreamModel: 'm1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'esc/m2', provider: 'p-esc', upstreamModel: 'm2', tier: 'plus', priority: 2, pricing: { input: 1, cacheRead: 0, output: 1 } },
+        { id: 'esc/m3', provider: 'p-esc', upstreamModel: 'm3', tier: 'plus', priority: 3, pricing: { input: 1, cacheRead: 0, output: 1 } },
+      ],
+    };
+    const registry = new ProviderRegistry(config, false);
+    registry.registerProvider('p-esc', {
+      name: 'p-esc',
+      async createCompletion(_req: unknown, model: { id: string }) {
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 45, provider: 'p-esc', modelId: model.id });
+      },
+    } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
+    const orch = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+
+    // Single model 429 -> pair only, credential subject stays open.
+    await assert.rejects(() => processIR(orch, { model: 'esc/m1', messages: [{ role: 'user', content: '1' }] }));
+    assert.equal(rl.peek(credentialModelSubject('p-esc', 'aa11bb22', 'esc/m1')).allowed, false);
+    assert.equal(rl.peek(credentialSubject('p-esc', 'aa11bb22')).allowed, true);
+
+    // Second and third distinct models -> breaker escalates to credential scope, penalize mirrors credentialSubject.
+    await assert.rejects(() => processIR(orch, { model: 'esc/m2', messages: [{ role: 'user', content: '2' }] }));
+    await assert.rejects(() => processIR(orch, { model: 'esc/m3', messages: [{ role: 'user', content: '3' }] }));
+    assert.equal(rl.peek(credentialSubject('p-esc', 'aa11bb22')).allowed, false);
+
+    // Explicit rule override scope: 'credential' also penalizes credentialSubject on first 429.
+    const rl2 = new RateLimiter();
+    setRateLimiterForTests(rl2);
+    const ruleCfg: RouterConfig = {
+      ...config,
+      circuitBreaker: {
+        enabled: true,
+        failureThreshold: 5,
+        rules: { trip: { rateLimit: { enabled: true, scope: 'credential' } } },
+      },
+    };
+    const regRule = new ProviderRegistry(ruleCfg, false);
+    regRule.registerProvider('p-esc', {
+      name: 'p-esc',
+      async createCompletion(_req: unknown, model: { id: string }) {
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 45, provider: 'p-esc', modelId: model.id });
+      },
+    } as never, [{ keyHashPrefix: 'bb22cc33', label: 'k2', key: 'sk-k2' }]);
+    const orchRule = new PipelineOrchestrator(ruleCfg, regRule, new FinOpsTracker());
+    await assert.rejects(() => processIR(orchRule, { model: 'esc/m1', messages: [{ role: 'user', content: '1' }] }));
+    assert.equal(rl2.peek(credentialSubject('p-esc', 'bb22cc33')).allowed, false);
   });
 });
 

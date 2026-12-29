@@ -1,6 +1,7 @@
 import type { LastProbeCapture, QuotaCodeAdapter, QuotaAdapterContext, QuotaProbeOutcome, QuotaWindow } from '../types.js';
 import { LAST_BODY_MAX_CHARS, LAST_BODY_MAX_JSON_CHARS, classifyThrownFailure, failureCause } from '../engine.js';
 import { DEFAULT_QUOTA_PROBE_TIMEOUT_MS } from '../../config/defaults.js';
+import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
 
 /**
  * MiniMax quota — built-in code adapter (L-c).
@@ -235,7 +236,13 @@ export const MINIMAX_ADAPTER: QuotaCodeAdapter = {
           // the one whose status the badge has to explain.
           lastFailure = { ok: false, reason: 'status', http };
           if ((res.status === 404 || res.status === 405 || res.status >= 500) && canFallback) continue;
-          return { ...lastFailure, http };
+          const retryAfterSeconds =
+            res.status === 429 ? parseRetryAfterSeconds(res.headers.get('retry-after')) : undefined;
+          return {
+            ...lastFailure,
+            ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+            http,
+          };
         }
 
         const raw = await res.text().catch(() => '');

@@ -6,13 +6,22 @@ import {
   type ChatStreamErrorEnvelope,
 } from '../../src/ir/adapters/openai-chat-stream.js';
 import { AnthropicMessagesEventEncoder } from '../../src/ir/adapters/anthropic-messages.js';
+import { AnthropicMessagesStreamDecoder } from '../../src/ir/adapters/anthropic-messages-stream.js';
 import { GoogleGeminiEventEncoder } from '../../src/ir/adapters/google-gemini-compat.js';
 import { GoogleGeminiStreamDecoder } from '../../src/ir/adapters/google-gemini-stream.js';
 import { OpenAIResponsesEventEncoder, newResponseStreamSequence } from '../../src/ir/adapters/openai-responses-output.js';
+import { OpenAIResponsesStreamDecoder } from '../../src/ir/adapters/openai-responses-stream.js';
 import { OpenAIChatProvider } from '../../src/providers/executors/openai-chat.js';
+import { ProviderRegistry } from '../../src/providers/registry.js';
+import { FinOpsTracker } from '../../src/metrics/finops-tracker.js';
+import { PipelineOrchestrator } from '../../src/pipeline/orchestrator.js';
+import { FailureEventLog, getFailureEventLog, setFailureEventLogForTests } from '../../src/observability/failure-events.js';
 import { chatSurface } from '../../src/surfaces/chat.js';
+import { anthropicSurface } from '../../src/surfaces/anthropic.js';
+import { responsesSurface, __resetResponsesSurfaceForTests, hasResponseChainForSession } from '../../src/surfaces/responses.js';
 import { canonicalResponseToEvents } from '../../src/ir/stream.js';
 import type { CanonicalResponse, StreamEvent } from '../../src/ir/types.js';
+import type { RouterConfig } from '../../src/config/types.js';
 
 /**
  * A mid-stream failure crosses every wire with an upstream error CODE, and the
@@ -275,6 +284,135 @@ describe('stream error fidelity — canonical error code survives every wire', (
       const respEnc = new OpenAIResponsesEventEncoder('resp_1', 'msg_1', newResponseStreamSequence(), false);
       expect(respEnc.encode({ type: 'error', code: 'rate_limit_exceeded', message: 'slow' }, 'gpt-5')).toHaveLength(1);
       expect(respEnc.encode({ type: 'response.output_text.delta', index: 0, partIndex: 0, text: 'late' }, 'gpt-5')).toEqual([]);
+    });
+
+    test('all stream decoders drop trailing frames after terminalSent', () => {
+      const chatDec = new ChatStreamDecoder();
+      expect(chatDec.push({ error: { code: 'rate_limit_exceeded', message: 'stop' } })).toHaveLength(1);
+      expect(chatDec.push({
+        id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'gpt-5',
+        choices: [{ index: 0, delta: { content: 'late' }, finish_reason: null }],
+      })).toEqual([]);
+
+      const antDec = new AnthropicMessagesStreamDecoder();
+      expect(antDec.push({ type: 'error', error: { type: 'overloaded_error', message: 'stop' } })).toHaveLength(1);
+      expect(antDec.push({ type: 'not_a_real_event' })).toEqual([]);
+      expect(antDec.push({ type: 'message_stop' })).toEqual([]);
+
+      const respDec = new OpenAIResponsesStreamDecoder();
+      expect(respDec.push({ type: 'error', code: 'rate_limit_exceeded', message: 'stop' })).toHaveLength(1);
+      expect(respDec.push({ type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'late' })).toEqual([]);
+      expect(respDec.push({ type: 'response.completed', response: { status: 'completed' } })).toEqual([]);
+    });
+
+    test('anthropicSurface.streamEnd and responsesSurface.streamEnd preserve response.error.code', () => {
+      const antParsed = anthropicSurface.parse({ model: 'm1', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] });
+      if ('error' in antParsed) throw new Error(antParsed.error);
+      const antFrames = anthropicSurface.streamEnd!(
+        {
+          modelUsed: 'm1',
+          provider: 'p',
+          tierUsed: 'plus',
+          latencyMs: 1,
+          failoverOccurred: false,
+          failoverAttempts: 1,
+          inplaceRetries: 0,
+          response: { status: 'failed', output: [], reason: 'busy', error: { code: 'overloaded_error', message: 'overloaded' } },
+        } as any,
+        antParsed.state,
+      ).join('');
+      expect(antFrames).toContain('"type":"overloaded_error"');
+
+      const respParsed = responsesSurface.parse({ model: 'm1', input: 'hi' });
+      if ('error' in respParsed) throw new Error(respParsed.error);
+      const respFrames = responsesSurface.streamEnd!(
+        {
+          modelUsed: 'm1',
+          provider: 'p',
+          tierUsed: 'plus',
+          latencyMs: 1,
+          failoverOccurred: false,
+          failoverAttempts: 1,
+          inplaceRetries: 0,
+          response: { status: 'failed', output: [], reason: 'slow', error: { code: 'rate_limit_exceeded', message: 'slow down' } },
+        } as any,
+        respParsed.state,
+      ).join('');
+      expect(respFrames).toContain('"code":"rate_limit_exceeded"');
+    });
+
+    test('responsesSurface.afterResult does not persist failed responses into RespStore', () => {
+      __resetResponsesSurfaceForTests();
+      const parsed = responsesSurface.parse({ model: 'm1', input: 'hi', store: true });
+      if ('error' in parsed) throw new Error(parsed.error);
+      responsesSurface.afterResult!(
+        {
+          sessionId: 'sess-failed-resp',
+          modelUsed: 'm1',
+          provider: 'p',
+          tierUsed: 'plus',
+          latencyMs: 1,
+          failoverOccurred: false,
+          failoverAttempts: 1,
+          inplaceRetries: 0,
+          response: { status: 'failed', output: [], error: { code: 'overloaded_error', message: 'failed' } },
+        } as any,
+        parsed.state,
+      );
+      expect(hasResponseChainForSession('sess-failed-resp')).toBe(false);
+    });
+
+    test('orchestrator records failure (never success or affinity bind) for in-band failed SSE response', async () => {
+      const prevLog = setFailureEventLogForTests(new FailureEventLog());
+      try {
+        const config: RouterConfig = {
+          port: 3000,
+          host: '127.0.0.1',
+          baselineModel: 'sse-p/m1',
+          fallback: { enabled: false, maxRetries: 1, escalateTier: 'plus', injectErrorContext: false },
+          circuitBreaker: { enabled: true, failureThreshold: 5 },
+          models: [
+            { id: 'sse-p/m1', provider: 'sse-p', upstreamModel: 'm1', tier: 'plus', priority: 1, isDefaultInTier: true, pricing: { input: 0, output: 0, cacheRead: 0 } },
+          ],
+        };
+        const registry = new ProviderRegistry(config, false);
+        registry.registerProvider(
+          'sse-p',
+          {
+            name: 'sse-p',
+            async createCompletion() {
+              return { status: 'failed', output: [], error: { code: 'rate_limit_exceeded', message: 'in-band limit' } };
+            },
+            async createStream() {
+              return {
+                async *[Symbol.asyncIterator]() {
+                  yield { type: 'error', code: 'rate_limit_exceeded', message: 'in-band limit' } satisfies StreamEvent;
+                },
+              };
+            },
+          } as never,
+          [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }],
+        );
+        const orchestrator = new PipelineOrchestrator(config, registry, new FinOpsTracker());
+        const res = await orchestrator.process(
+          { model: 'sse-p/m1', stream: true, input: [{ type: 'message', role: 'user', content: [{ type: 'text', text: 'hi' }] }] },
+          { headers: { 'x-session-id': 'sess-inband-fail' } },
+          { stageRouting: () => {}, onChunk: () => {}, get committed() { return true; } },
+        );
+        expect(res.response?.status).toBe('failed');
+        const snap = registry.getCircuitBreakerManager().getPairBreaker('sse-p/m1', 'aa11bb22')?.getSnapshot();
+        expect(snap?.totalSuccesses ?? 0).toBe(0);
+        expect(snap?.totalFailures).toBe(1);
+        const session = orchestrator.getSessionManager().getSession('sess-inband-fail');
+        expect(session?.boundKeyHashPrefix).toBeUndefined();
+        expect(session?.lastServedDeployment).toBeUndefined();
+        const rows = getFailureEventLog().list().filter((r) => r.model === 'sse-p/m1');
+        expect(rows.length).toBe(1);
+        expect(rows[0].errorClass).toBe('RATE_LIMITED');
+        expect(rows[0].status).toBe(429);
+      } finally {
+        setFailureEventLogForTests(prevLog);
+      }
     });
   });
 });

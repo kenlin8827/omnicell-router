@@ -442,9 +442,9 @@ export async function runDecisionSurface(
     const lastMessage = (lastError as { message?: string } | undefined)?.message;
     const lastStatus = errorStatus(lastError);
     const chainRetryAfter =
-      !deadlineHit && earliestWaitUntilMs !== undefined
-        ? retryAfterHeaders({ retryAfterSeconds: Math.max(0, (earliestWaitUntilMs - Date.now()) / 1000) }, 503)
-        : !deadlineHit && (lastStatus === 429 || lastStatus === 503)
+      !deadlineHit && earliestWaitUntilMs !== undefined && earliestWaitUntilMs > Date.now()
+        ? retryAfterHeaders({ retryAfterSeconds: (earliestWaitUntilMs - Date.now()) / 1000 }, 503)
+        : !deadlineHit && earliestWaitUntilMs === undefined && (lastStatus === 429 || lastStatus === 503)
           ? retryAfterHeaders(lastError, lastStatus)
           : undefined;
     t.sendJson(

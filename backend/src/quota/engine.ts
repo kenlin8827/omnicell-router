@@ -494,6 +494,7 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
   let outcome: QuotaProbeOutcome;
   let http: LastProbeCapture | undefined;
   let rateLimited = false;
+  let retryAfterSeconds: number | undefined;
   let entryId: string;
   let source: QuotaSnapshot['source'];
   // The effective entry, when the DSL executed it — its `refusalIf` is the
@@ -547,7 +548,12 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
     // A 429 from either probe path (DSL or adapter) is reported as its own
     // flag so the scheduler can gate that provider — adapters report it as a
     // plain status failure, so lift it here.
-    if (http?.status === 429) rateLimited = true;
+    if (http?.status === 429) {
+      rateLimited = true;
+      if (!outcome.ok && outcome.retryAfterSeconds !== undefined) {
+        retryAfterSeconds = outcome.retryAfterSeconds;
+      }
+    }
   } else {
     const entry = target.entry;
     probedEntry = entry;
@@ -556,6 +562,7 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
     const run = await runDslProbe(entry, opts);
     outcome = run.outcome;
     rateLimited = run.rateLimited;
+    retryAfterSeconds = run.retryAfterSeconds;
     http = run.http;
   }
 
@@ -587,5 +594,9 @@ export async function probePair(target: QuotaTarget, opts: RunProbeOpts): Promis
   // The raw last exchange rides MEMORY-ONLY (never into the snapshot file) —
   // the console's "inspect last probe" surface reads it back here.
   if (http) store.recordHttp(`${opts.providerId}#${opts.prefix}`, http);
-  return { outcome, rateLimited };
+  return {
+    outcome,
+    rateLimited,
+    ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+  };
 }

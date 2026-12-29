@@ -279,6 +279,9 @@ export class ErrorClassifier {
     const isAuthPattern =
       statusCode === 401 ||
       combinedText.includes('invalid_api_key') ||
+      combinedText.includes('invalid api key') ||
+      combinedText.includes('invalid x-api-key') ||
+      combinedText.includes('api key not valid') ||
       combinedText.includes('incorrect api key') ||
       combinedText.includes('unauthorized') ||
       combinedText.includes('authentication_error');

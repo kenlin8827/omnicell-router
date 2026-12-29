@@ -58,6 +58,7 @@ import { planSystemPlacement, systemPlacementFor } from '../ir/system-placement.
 import { planCacheMarkers } from '../ir/cache-markers.js';
 import { degradedToolResultParts } from '../ir/adapters/tool-error.js';
 import { stripSignedResponseForChat, droppedPortableChatTools, foldedReasoningSummaries } from '../ir/portable-chat-compat.js';
+import { streamErrorHttpStatus } from '../ir/stream-error-classification.js';
 import { stripForeignSignatureResponse } from '../ir/signature-issuer.js';
 import { stripResponsesControlsForNonResponses } from '../ir/responses-controls.js';
 import { stripForeignOpaqueState } from '../ir/opaque-state.js';
@@ -317,7 +318,8 @@ function routeExhaustedError(
   failoverPath: string[],
   lastErr: unknown,
   remaining: ModelRegistration[],
-  earliestWaitSeconds?: number
+  earliestWaitSeconds?: number,
+  suppressRetryAfter = false
 ): Error {
   const attemptedPath = failoverPath.join(' → ') || 'none attempted';
   const lastMsg = lastErr instanceof Error ? lastErr.message : 'unknown';
@@ -332,7 +334,7 @@ function routeExhaustedError(
     );
   }
   const status = statusCodeOf(lastErr) ?? 502;
-  const statedWait = earliestWaitSeconds ?? retryAfterSecondsOf(lastErr);
+  const statedWait = suppressRetryAfter ? undefined : (earliestWaitSeconds ?? retryAfterSecondsOf(lastErr));
   return Object.assign(
     new Error(
       `No model on ${routeLabel} could serve this request (tried: ${attemptedPath}) — last upstream error: ${lastMsg}. If models are cooling down, clear the cooldowns in the console breaker panel or add credentials; otherwise check the upstream error above.`
@@ -2578,7 +2580,14 @@ export class PipelineOrchestrator {
                 !plusResult.structuralSkips?.some((skip) => skip.model === m.id) &&
                 (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
             );
-          throw routeExhaustedError(`escalation tier '${escalateTier}'`, plusResult.failoverPath, escErr, escRemaining, plusResult.earliestRetryAfterSeconds);
+          throw routeExhaustedError(
+            `escalation tier '${escalateTier}'`,
+            plusResult.failoverPath,
+            escErr,
+            escRemaining,
+            plusResult.earliestRetryAfterSeconds,
+            plusResult.poolDeadlineHit === true || plusResult.earliestWaitExpired === true
+          );
         }
 
         finalResponse = plusResult.response;
@@ -2860,7 +2869,10 @@ export class PipelineOrchestrator {
           // without the gateway pinning a socket (same rule as the exhausted
           // pool message below).
           const namedStatus = statusCodeOf(lastErr) ?? 502;
-          const namedWait = execResult.earliestRetryAfterSeconds ?? retryAfterSecondsOf(lastErr);
+          const namedWait =
+            execResult.poolDeadlineHit === true || execResult.earliestWaitExpired === true
+              ? undefined
+              : (execResult.earliestRetryAfterSeconds ?? retryAfterSecondsOf(lastErr));
           throw Object.assign(new Error(message), {
             statusCode: namedStatus,
             ...(namedWait !== undefined && (namedStatus === 429 || namedStatus === 503)
@@ -2896,7 +2908,14 @@ export class PipelineOrchestrator {
             this.getCircuitBreakerManager().isAvailable(m.id) &&
             (!accessPolicy || isModelAllowedInTiers(m.id, accessPolicy, this.registry.tiersOf(m))),
         );
-        throw routeExhaustedError(comboId ? `combo '${comboId}'` : `tier '${actualTier}'`, execResult.failoverPath, lastErr, remaining, execResult.earliestRetryAfterSeconds);
+        throw routeExhaustedError(
+          comboId ? `combo '${comboId}'` : `tier '${actualTier}'`,
+          execResult.failoverPath,
+          lastErr,
+          remaining,
+          execResult.earliestRetryAfterSeconds,
+          execResult.poolDeadlineHit === true || execResult.earliestWaitExpired === true
+        );
       }
 
       finalResponse = execResult.response;
@@ -3754,6 +3773,10 @@ export class PipelineOrchestrator {
     lastError?: any;
     /** Minimum remaining wait (seconds) across exhausted 429/503 candidates that stated Retry-After. */
     earliestRetryAfterSeconds?: number;
+    /** True when the candidate loop stopped because `poolDeadlineAt` elapsed. */
+    poolDeadlineHit?: boolean;
+    /** True when the earliest tracked 429/503 wait already expired before exhaustion. */
+    earliestWaitExpired?: boolean;
     /** True when the key's model policy left zero admissible candidates. */
     policyDenied?: boolean;
     /**
@@ -3909,6 +3932,7 @@ export class PipelineOrchestrator {
     // track the earliest recovery deadline across waitable 429/503 failures.
     let lastUpstreamError: any = null;
     let earliestWaitUntilMs: number | undefined;
+    let poolDeadlineHit = false;
     const recordPoolWait = (err: unknown, status: number | undefined, statedSeconds: number | undefined): void => {
       if (err) lastUpstreamError = err;
       if (statedSeconds !== undefined && (status === 429 || status === 503)) {
@@ -3918,10 +3942,14 @@ export class PipelineOrchestrator {
         }
       }
     };
-    const earliestWaitSeconds = (): number | undefined =>
-      earliestWaitUntilMs !== undefined
-        ? Math.max(0, (earliestWaitUntilMs - Date.now()) / 1000)
-        : undefined;
+    const earliestWaitSeconds = (): { seconds: number | undefined; expired: boolean } => {
+      if (poolDeadlineHit || earliestWaitUntilMs === undefined) {
+        return { seconds: undefined, expired: false };
+      }
+      const remainingMs = earliestWaitUntilMs - Date.now();
+      if (remainingMs <= 0) return { seconds: undefined, expired: true };
+      return { seconds: remainingMs / 1000, expired: false };
+    };
     let failoverAttempts = 0;
     let totalInplaceRetries = 0;
     const failoverPath: string[] = [];
@@ -4016,6 +4044,7 @@ export class PipelineOrchestrator {
       // dial would land past the ceiling the operator set. `failoverAttempts
       // === 0` is the one attempt that never needs permission.
       if (failoverAttempts > 0 && Date.now() >= poolDeadlineAt) {
+        poolDeadlineHit = true;
         break;
       }
 
@@ -4591,9 +4620,55 @@ export class PipelineOrchestrator {
             opts.signal,
           );
           if (firstChunkAt !== undefined) streamEndAt = Date.now();
-          // Scope-aware success: undefined prefix degenerates to the exact
-          // model recordSuccess of the pre-P3 path.
-          cbManager.recordSuccessScoped(candidate.id, credentialPrefix, candidate.provider);
+          if (candidateResponse.status === 'failed') {
+            // In-band stream failure (HTTP 200 SSE carrying error/response.failed):
+            // never record breaker success or bind session affinity for a failed turn.
+            const streamErr = new UpstreamError({
+              message: candidateResponse.error?.message || candidateResponse.reason || 'Upstream stream failed.',
+              status: streamErrorHttpStatus(candidateResponse.error?.code),
+              provider: candidate.provider,
+              modelId: candidate.id,
+            });
+            if (credentialPrefix) {
+              (streamErr as { usedCredentialKeyHashPrefix?: string }).usedCredentialKeyHashPrefix = credentialPrefix;
+            }
+            const diagnosis = ErrorClassifier.classify(
+              streamErr,
+              candidate.id,
+              candidate.provider,
+              this.config.circuitBreaker,
+              this.config.retry
+            );
+            const attribution = cbManager.recordFailureScoped(
+              candidate.id,
+              diagnosis,
+              candidate.provider,
+              credentialPrefix,
+              this.registry.getCredentialChain(candidate.provider)?.map((c) => c.keyHashPrefix)
+            );
+            if (diagnosis.category === 'RATE_LIMITED' && limitSubject && pairLimitSubject) {
+              const target = attribution?.scope === 'credential' ? limitSubject : pairLimitSubject;
+              getRateLimiter().penalize(target, UPSTREAM_THROTTLE_DEFAULT_COOLDOWN_MS);
+            }
+            recordFailureEvent({
+              model: candidate.id,
+              provider: candidate.provider,
+              keyHashPrefix: credentialPrefix ?? diagnosis.usedKeyHashPrefix,
+              errorClass: diagnosis.category,
+              status: diagnosis.statusCode,
+              message: redactUpstreamBody(streamErr.message, {
+                maxChars: DIAGNOSTIC_ERROR_BODY_MAX_CHARS,
+              }),
+              role: 'serving',
+              sessionId: opts.sessionId,
+              tripScope: attribution?.scope,
+              tripBasis: attribution?.basis,
+            });
+          } else {
+            // Scope-aware success: undefined prefix degenerates to the exact
+            // model recordSuccess of the pre-P3 path.
+            cbManager.recordSuccessScoped(candidate.id, credentialPrefix, candidate.provider);
+          }
           candidateSucceeded = true;
           break; // successfully executed on this candidate!
         } catch (err: any) {
@@ -4728,15 +4803,10 @@ export class PipelineOrchestrator {
             // shaping cooldown on the pair. A stated-RA 429 retried in place
             // still feeds shaping with the provider's own wait.
             if (!(willRetryInPlace && bareRateLimitLastHope) && diagnosis.category === 'RATE_LIMITED' && limitSubject && pairLimitSubject) {
-              // EVERY 429 names one model's window and cools only that pair: the
-              // credential radius is reached by breaker escalation
-              // (`trip.rateLimit.escalate`, evidence of several distinct models
-              // throttled inside the window), never by wording, so this shaping
-              // subject is always the pair and the credential's other models stay
-              // admissible. Do not penalize an attempt that is retrying in place —
-              // a bare-429 retry that succeeds 200ms later must not leave a 60s
-              // shaping cooldown on the pair.
-              const target = pairLimitSubject;
+              // Plain pair 429s cool only the pair subject; when breaker
+              // escalation or a rule override widens the trip to `credential`,
+              // mirror that blast radius on the credential shaping subject.
+              const target = attribution?.scope === 'credential' ? limitSubject : pairLimitSubject;
               getRateLimiter().penalize(
                 target,
                 // `!== undefined`: a stated `0` is "retry now", not "no wait
@@ -4866,29 +4936,31 @@ export class PipelineOrchestrator {
       }
 
       if (candidateSucceeded && candidateResponse) {
-        if (opts.sessionId) {
-          const sess = this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId);
-          if (sess) sess.lastServedDeployment = nativeScope.scopeId;
-        }
-        // Decision 7 persistence point — the affinity mutation is written ONLY
-        // after the chosen credential actually served (a speculative bind/rebind
-        // would strand the session on an credential that never answered):
-        //   forced=false -> first-write-wins bind of a fresh session
-        //   forced=true  -> rebind after a FORCED failover move (bound pair breaker
-        //                   OPEN/SUSPECT, expired window, or stale prefix).
-        if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
-          if (selection.bind.forced) {
-            this.sessionManager.rebindCredential(
-              opts.sessionId,
-              selection.bind.keyHashPrefix,
-              opts.sessionKeyId
-            );
-          } else {
-            this.sessionManager.bindCredential(
-              opts.sessionId,
-              selection.bind.keyHashPrefix,
-              opts.sessionKeyId
-            );
+        if (candidateResponse.status !== 'failed') {
+          if (opts.sessionId) {
+            const sess = this.sessionManager.getSession(opts.sessionId, opts.sessionKeyId);
+            if (sess) sess.lastServedDeployment = nativeScope.scopeId;
+          }
+          // Decision 7 persistence point — the affinity mutation is written ONLY
+          // after the chosen credential actually served (a speculative bind/rebind
+          // would strand the session on an credential that never answered):
+          //   forced=false -> first-write-wins bind of a fresh session
+          //   forced=true  -> rebind after a FORCED failover move (bound pair breaker
+          //                   OPEN/SUSPECT, expired window, or stale prefix).
+          if (opts.sessionId && opts.bindAffinity !== false && selection.bind) {
+            if (selection.bind.forced) {
+              this.sessionManager.rebindCredential(
+                opts.sessionId,
+                selection.bind.keyHashPrefix,
+                opts.sessionKeyId
+              );
+            } else {
+              this.sessionManager.bindCredential(
+                opts.sessionId,
+                selection.bind.keyHashPrefix,
+                opts.sessionKeyId
+              );
+            }
           }
         }
         // The provider published its real wire body through the capture sink
@@ -4942,7 +5014,9 @@ export class PipelineOrchestrator {
       inplaceRetries: totalInplaceRetries,
       structuralSkips,
       lastError: finalError,
-      ...(earliestWait !== undefined ? { earliestRetryAfterSeconds: earliestWait } : {}),
+      ...(earliestWait.seconds !== undefined ? { earliestRetryAfterSeconds: earliestWait.seconds } : {}),
+      ...(poolDeadlineHit ? { poolDeadlineHit: true } : {}),
+      ...(earliestWait.expired ? { earliestWaitExpired: true } : {}),
     };
   }
 }

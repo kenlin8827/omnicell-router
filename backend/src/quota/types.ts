@@ -356,6 +356,8 @@ export type QuotaProbeOutcome =
        *  structured field it read itself (MiniMax `base_resp`); the DSL path
        *  leaves it absent and `resolveVerdict` derives it. */
       verdict?: QuotaFailureVerdict;
+      /** Parsed `Retry-After` header (seconds) from a 429 response, if stated. */
+      retryAfterSeconds?: number;
       http?: LastProbeCapture;
     };
 

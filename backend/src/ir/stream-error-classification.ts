@@ -101,3 +101,28 @@ export function geminiWireErrorStatus(code: unknown): { code: number; status: st
       return { code: 500, status: 'INTERNAL' };
   }
 }
+
+/** Map a canonical stream error code to its representative HTTP status for breaker/ledger accounting. */
+export function streamErrorHttpStatus(code: unknown): number {
+  switch (classifyStreamErrorCode(code)) {
+    case 'rate_limit':
+      return 429;
+    case 'overloaded':
+      return 503;
+    case 'authentication':
+      return 401;
+    case 'permission':
+      return 403;
+    case 'not_found':
+      return 404;
+    case 'request_too_large':
+      return 413;
+    case 'failed_precondition':
+    case 'invalid_request':
+      return 400;
+    case 'timeout':
+      return 504;
+    default:
+      return 500;
+  }
+}
