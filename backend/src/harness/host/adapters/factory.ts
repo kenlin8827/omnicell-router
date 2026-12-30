@@ -10,7 +10,6 @@ import type { PluginSpec } from './types.js';
 export class FactoryAdapter extends BaseHostAdapter {
   readonly id = 'factory' as const;
   readonly extensionDir = '.factory-plugin';
-  readonly presence = { command: 'droid' };
 
   protected readonly extSpec: PluginSpec = {
     marketplace: {

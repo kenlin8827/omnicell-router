@@ -1,8 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { HarnessHostId, HarnessScope } from '../../types.js';
 import type { AdapterContext, HostAdapter } from './types.js';
-import { ampAdapter } from './amp.js';
 import { antigravityAdapter } from './antigravity.js';
 import { claudeAdapter } from './claude.js';
 import { clineAdapter } from './cline.js';
@@ -18,7 +16,6 @@ import { opencodeAdapter } from './opencode.js';
 import { openclawAdapter } from './openclaw.js';
 import { piAdapter } from './pi.js';
 import { universalAdapter } from './universal.js';
-import { windsurfAdapter } from './windsurf.js';
 import { zedAdapter } from './zed.js';
 import { isMcpHost, isSkillsHost } from './types.js';
 
@@ -31,7 +28,6 @@ export type {
   PluginWriteTarget,
   ExtSource,
   HostAdapter,
-  HostPresence,
   McpHost,
   SkillsHost,
   SkillsSpec,
@@ -58,8 +54,6 @@ export const HOST_ADAPTERS: readonly HostAdapter[] = [
   factoryAdapter,
   kimiAdapter,
   clineAdapter,
-  ampAdapter,
-  windsurfAdapter,
   zedAdapter,
   grokAdapter,
   openclawAdapter,
@@ -82,7 +76,7 @@ export function adapterFor(id: HarnessHostId | string): HostAdapter | undefined 
 /**
  * Every physical skills directory the adapters resolve, deduplicated.
  *
- * One directory is ONE copy: fifteen hosts share `.agents/skills`, so the FIRST adapter in registry
+ * One directory is ONE copy: the hosts that read `.agents/skills` share it, so the FIRST adapter in registry
  * order is the owner and every other host is an alias — installation, the inventory scan and the
  * console all use this rule, otherwise the same directory gets labeled two different ways.
  */
@@ -150,48 +144,3 @@ export function skillReaders(
   return out;
 }
 
-/**
- * Is this runtime present on THIS machine? Measured, never configured: the adapter's `presence`
- * markers (executable on PATH, config directory on disk), plus — for a skills host — the existence
- * of any of its global skills roots, so a runtime that left its skills tree behind stays visible
- * and its rows stay manageable. `universal` is always present: it is the bootstrap entry, the
- * place a first install lands when no runtime is installed yet.
- */
-export function hostDetected(adapter: HostAdapter, ctx: AdapterContext = { projectRoot: process.cwd() }): boolean {
-  if (adapter.id === 'universal') return true;
-  const command = adapter.presence?.command;
-  if (command && executableOnPath(command)) return true;
-  const dir = adapter.presence?.dir;
-  if (dir && fs.existsSync(dir)) return true;
-  if (isSkillsHost(adapter)) {
-    return adapter.skillRoots(ctx, 'global').some((resolved) => fs.existsSync(resolved.root));
-  }
-  return false;
-}
-
-/**
- * Probe for an extensionless executable name; Windows suffixes are tried when the name has none.
- * An absolute path (a resolved bundled launcher) is checked directly, never joined onto PATH.
- */
-function executableOnPath(command: string): boolean {
-  const exts = process.platform === 'win32' && !path.extname(command) ? ['.exe', '.cmd', '.bat', ''] : [''];
-  const bases = path.isAbsolute(command)
-    ? [command]
-    : (process.env.PATH ?? '').split(path.delimiter).map((dir) => (dir ? path.join(dir, command) : ''));
-  for (const base of bases) {
-    if (!base) continue;
-    for (const ext of exts) {
-      const full = base + ext;
-      try {
-        // X_OK degrades to mere existence on Windows, and on POSIX a
-        // directory with the execute bit also passes; require a real file.
-        if (!fs.statSync(full).isFile()) continue;
-        fs.accessSync(full, fs.constants.X_OK);
-        return true;
-      } catch {
-        // not this candidate — keep probing
-      }
-    }
-  }
-  return false;
-}

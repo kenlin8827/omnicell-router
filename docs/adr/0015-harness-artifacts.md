@@ -135,7 +135,7 @@ Two files share the table, with a hard split:
   (`BaseHostAdapter` + the `SkillsHost` / `McpHost` / `PluginHost` specs), so a wrong path is one
   small file's data bug and a wrong rule is one implementation bug.
 
-Capabilities are **separate interfaces**, not nine methods on every host: sixteen hosts have a skills
+Capabilities are **separate interfaces**, not nine methods on every host: fourteen hosts have a skills
 location, eight have a verified MCP landing (four file-merge, four CLI-materialized), twelve have a verified plugin landing (any declared write
 path — local config, subprocess, or marketplace chain; see the host table). A host that cannot do
 MCP never implements `McpHost`, so absence is a type fact instead of a runtime `unsupported` throw.
@@ -165,9 +165,7 @@ resolve time rather than guessed.
 | kimi | `~/.kimi-code/skills` (relocated by `KIMI_CODE_HOME`) / `.kimi-code/skills` | FILE MERGE: `~/.kimi-code/mcp.json` (`KIMI_CODE_HOME`) · project `.kimi-code/mcp.json` · `mcpServers` (§D8.13, literalEnv) | root `kimi.plugin.json` (canonical; the `.kimi-plugin/` directory is the fallback); install via the local web API (`kimi web`, §D9 amendment 2026-11-01) |
 | gemini-cli | `~/.gemini/skills` / `.gemini/skills` — plus the shared tree, `readsUniversal` | — | — |
 | cline | `~/.cline/skills` / `.cline/skills` — plus the shared tree, `readsUniversal` | — | — |
-| amp | `$XDG/agents/skills` / `.agents/skills` | — | — |
 | grok | `~/.grok/skills` / `.grok/skills` | CLI (§D8.13): `grok mcp add <name> [-e K=V] [-s user\|project] -- <cmd>` / `--transport http <url> [--header "K: V"] [-s …]` → `~/.grok/config.toml` / project `.grok/config.toml` · `mcp_servers` (TOML, read-only) | `grok plugin install <url> --trust` (subprocess; `--trust` is the vendor's required non-interactive grammar, not a confirmation bypass — gate 3 confirms first); record `~/.grok/plugins/` (§D9); marketplace sources persist in `~/.grok/settings.json` `extraKnownMarketplaces` (the `config.toml` TOML form is not read — no TOML reader in this repo) |
-| windsurf | `~/.codeium/windsurf/skills` / `.windsurf/skills` | — | — |
 | zed | `~/.agents/skills` / `.agents/skills` | — | — |
 | antigravity | — | — | `.antigravity-plugin/plugin.json` (`agy plugin install <url>`) |
 | factory | — | — | `.factory-plugin/` (`marketplace.json` + `plugin.json`; `droid plugin marketplace add <url>`) |
@@ -213,28 +211,70 @@ resolve time rather than guessed.
   same roots, and `DSH_HOME` relocates the user root. Discovery is one level deep (`<name>/SKILL.md`
   or a flat `<name>.md`), which is exactly what the skill writer materializes; removal is the
   ordinary move-to-trash, and the provider skips its own `.system` child. No verified MCP surface.
-- **Most hosts read, few hosts own.** Fifteen hosts read the project `.agents/skills`; one directory is
+- **Most hosts read, few hosts own.** Thirteen hosts read the project `.agents/skills`; one directory is
   one copy, so `skillOwner()` (first adapter in registry order resolving to that path) decides the
   recorded host and every other host is an alias. Install, inventory and the console all use that rule.
 - **Ownership and readership are two answers, and the console asks both.** `skillOwner()` answers "who
   owns this copy" (install target, claims, removal); `skillReaders()` answers "who can LOAD it"
-  (`CopyView.readers`, owner first). The skills page's harness rail lists EVERY axis host in ONE
-  order — a pure function of the host catalog, so no interaction can reshuffle it: `universal`
-  pinned first, then detected hosts ahead of undetected ones, then the SAME popularity rank that
-  orders the Clients page's adapter roster (`utils/popularity.ts`; host-catalog order breaking
-  ties; the rank is a curated, dated table of gradually.ai + JetBrains/npm/GitHub signals, never
-  a live fetch). A long catalog earns a filter; nothing is held behind a "load more" click —
-  reachable install targets stay one glance away. Writes stay owner-only
-  (`KIND_META.skill.installAxis = 'skills-owner'`): the rail is a lens, never a fan-out permission.
-- **Presence is measured, and ranks + dims the rail — it does not gate membership.** Each adapter
-  declares `presence` markers — an executable name probed on PATH and/or its config directory —
-  and `hostDetected()` answers from those markers plus the existence of any of the host's global
-  skills roots (a runtime that left its skills tree behind still sorts as detected, or its copies
-  would become hard to find). The console rail shows every axis host; detection moves a host above
-  the undetected ones and leaves undetected rows at half opacity (the active row keeps full weight).
-  Install dialogs still refuse undetected targets. `universal` is always detected, so a machine with
-  no runtime installed still has a landing spot. The catalog itself stays static — presence is a
-  per-machine measurement on the hosts endpoint, never a membership change in `HOSTS`.
+  (`CopyView.readers`, owner first). The skills page's harness rail lists EVERY axis host plus
+  every client runtime from `CLIENT_RUNTIME_ORDER` in ONE order — metadata-only client runtimes
+  without a skills adapter stay visible as read-only rows (zero count, never an install target) —
+  a pure function of the host catalog, so no interaction can reshuffle it: `universal`
+  pinned first, then the SAME catalog rank that orders the Clients page's roster
+  (`utils/popularity.ts`, derived from `runtime/metadata.ts` `RUNTIME_ORDER`; host-catalog order
+  breaking ties). A long catalog earns a filter;
+  nothing is held behind a "load more" click — reachable install targets stay one glance away.
+  Writes stay owner-only (`KIND_META.skill.installAxis = 'skills-owner'`): the rail is a lens,
+  never a fan-out permission.
+- **Install detection is program existence from one global runtime table, and splits + dims the
+  rail — it does not gate membership.** `runtime/metadata.ts` (`RUNTIME_METADATA`) is the ONE
+  table: every runtime declares its product label and up to three install forms — `cli`
+  (executable names on PATH plus installer/package-manager dirs), `desktop` (standalone app
+  executable/bundle) and `ide` (IDE executable/bundle) — each a `ProgramMarker`. Detection
+  (`runtimeInstallState()`) is program existence only: a config dir (`~/.factory`) or a shared
+  skills tree (`~/.agents/skills`) NEVER marks a runtime installed, so leftovers from an
+  uninstalled product do not sort as installed. The same table serves the Clients roster's
+  version probes (`resolveRuntimeCliCommand` resolves a bare command through the same markers, so
+  a desktop-bundled CLI such as Cline's `cline-cli` is probed instead of reported `missing`) and
+  CLI spawn paths (`dshCliPath()`, Antigravity's marketplace command). The console rail shows every
+  axis host in two fixed sections — installed first, then not installed, divided by a rule — and
+  leaves undetected rows at half opacity (the active row keeps full weight). The same split
+  applies on all three harness rails (`HarnessRail`). `/api/admin/harness/hosts` reports both
+  `detected` and the `installed: { cli, desktop, ide }` breakdown. Install dialogs still refuse
+  undetected targets. `universal` is always detected (it is the shared skills tree, not a
+  program), so a machine with no runtime installed still has a landing spot. The catalog itself
+  stays static — presence is a per-machine measurement on the hosts endpoint, never a membership
+  change in `HOSTS`. `CLIENT_RUNTIME_ORDER` is the 23-runtime client product list in exact order
+  (Claude Code, Pi, Kilo Code, Codex, DeepSeek Harness, OMP, ZCode, Cursor, Zed Editor, Goose,
+  Free Code, Grok Build, Crush, Factory AI Droid, Roo Code, Mimocode, Qwen Code, OpenCode, Cline,
+  Gemini CLI, Openclaw, Kimi Code, MiniMax Code); `RUNTIME_ORDER` is that list followed by the
+  kept extras (`antigravity`, `hermes`, `vscode`, `workbuddy`, `browserkitten`), then `universal`
+  last. The Clients roster (`/api/admin/clients`) is built from `CLIENT_RUNTIME_ORDER` — labels
+  and config metadata come from `RUNTIME_METADATA`, and runtimes without a hook adapter render as
+  read-only metadata-only rows — while rail ranking (`utils/popularity.ts`) derives from
+  `RUNTIME_ORDER`. Each row also declares `config` — its global config files/dirs for the current
+  platform — as catalog metadata only: detection reads `install` exclusively, so config existence
+  never marks a runtime installed. The runtimes added as catalog-only (Kilo Code, ZCode, Goose,
+  Free Code, Crush, Roo Code, Mimocode, Qwen Code, MiniMax Code) add no harness adapter; the
+  Skills rail still lists them as read-only metadata-only rows (`GET /api/admin/harness/hosts`
+  marks them `clientRuntime` + `metadataOnly`, with no landing, roots, owner or kind scopes).
+  MiniMax Code's CLI markers cover the official installer home (`~/.minimax-code/bin`); its
+  default config is `~/.minimax/config.yaml`, and its desktop paths are per platform (Windows
+  Program Files / per-user Programs, macOS Applications); Linux and WSL use the CLI installer.
+  Metadata-only roster rows probe their declared `versionCmd`
+  (`mcode --version` for MiniMax Code) and omit a missing probe instead of reporting an installed
+  desktop app as uninstalled. ZCode's Windows NSIS installer can live on any drive, so
+  `/api/admin/harness/hosts` consults its uninstall registry entry (`detectZCodeVersion()`) when
+  the metadata roots miss and reports `detected: true, desktop: true`.
+- **Client config hooks cover the client roster (amended 2026-12-30).** `CORE_ADAPTERS` now ships
+  `hookKind: 'config'` hooks for Kilo Code, Mimocode, Crush, Goose, Free Code, Zed Editor,
+  Factory AI Droid, Qwen Code, Gemini CLI and MiniMax Code. Only Roo Code (the vendor CLI exposes
+  no custom OpenAI-compatible endpoint setting, so no hook can route it) and Cursor (hooked by the
+  `cursor-gateway` package) remain read-only metadata-only rows; those rows carry a `details`
+  reason that the detail card shows under the read-only note. "Catalog-only" above now describes
+  the harness skills/MCP adapters only — those runtimes still have no harness adapter. The
+  console then floats live activity above that catalog order with the two-factor sort (latest
+  traffic `lastActiveAt`, then latest hook `lastSetupAt`, catalog order as the stable tie-break).
 - **Roots are measured through this process.** `adapter.skillRoots(ctx, scope)` answers candidate roots
   with `origin: 'default' | 'env-override'` and a precedence index; `OPENCODE_CONFIG_DIR` relocates
   opencode's root and `PI_CONFIG_DIR` relocates omp's (`DSH_HOME` relocates dsh's user skills
@@ -244,7 +284,7 @@ resolve time rather than guessed.
 **Amended 2026-11-22:** the bullet below says "`host ≠ SupportedClient`"; that type no longer exists. The distinction itself is unchanged — a host id (`cursor`, `opencode`, …) is a harness artifact target, a client id (`cursor-proxy`, `opencode-gateway`) is a traffic hook contributed by a package at runtime. Nothing about the split moved; only the closed union did.
 - **`host ≠ SupportedClient`.** Cursor is both an artifact host and a proxy-access traffic client
   (`cursor-proxy`); the host id stays `cursor` because the harness domain reads artifacts, not traffic.
-  VS Code/Zed/Windsurf are artifact hosts only; the traffic enum is not widened for them.
+  VS Code/Zed are artifact hosts only; the traffic enum is not widened for them.
 - **Scope — global and project.** The accept list is one constant, `ENABLED_SCOPES`
   (`harness/scopes.ts`), and it holds `['global', 'project']`. Everything product-facing reads it:
   the install/edit routes refuse anything else (`unsupported_scope`), `scanInventory` reads the
@@ -278,7 +318,7 @@ resolve time rather than guessed.
   write.
 - **The shared set has exactly one exclusion, and it is ON by default.** A pinned skills page shows
   every row its runtime can LOAD, so the rows owned by `universal` (the shared `.agents` tree, read by
-  fifteen runtimes) repeat under every rail entry and crowd out the rows that ARE private to the pinned
+  the shared-tree runtimes) repeat under every rail entry and crowd out the rows that ARE private to the pinned
   runtime. A `hideShared` switch narrows them out by copy ownership (`row.hosts` contains the shared
   host). It is a facet, not a mode — it narrows the same list the source chips count from, so every
   chip number stays honest — and it is absent where it would mean nothing: on MCP/plugin pages (no

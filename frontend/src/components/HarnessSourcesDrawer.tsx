@@ -575,7 +575,7 @@ export const HarnessSourcesDrawer: React.FC<{
   const headerActionsNode = (
     <button
       type="button"
-      className="btn btn-secondary btn-sm"
+      className="btn btn-secondary"
       onClick={() => void syncHost()}
       disabled={busy !== null}
       title={t('harness.srcMgmt.syncMarketplaces')}

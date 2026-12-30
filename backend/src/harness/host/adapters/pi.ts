@@ -1,7 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
 import { BaseHostAdapter, type HostMcpSpec } from './base.js';
-import { home } from './skills-paths.js';
 import type { HarnessScope } from '../../types.js';
 import type { PluginSpec, SkillsSpec } from './types.js';
 
@@ -16,8 +15,6 @@ const AGENT_DIR = path.join(os.homedir(), '.pi', 'agent');
 export class PiAdapter extends BaseHostAdapter {
   readonly id = 'pi' as const;
   readonly extensionDir = 'pi-extension';
-  readonly presence = { command: 'pi', dir: path.join(home(), '.pi') };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: path.join(AGENT_DIR, 'skills'),
     project: path.join('.pi', 'skills'),

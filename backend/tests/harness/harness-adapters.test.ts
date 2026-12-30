@@ -4,7 +4,6 @@ import path from 'node:path';
 import {
   HOST_ADAPTERS,
   adapterFor,
-  hostDetected,
   isPluginHost,
   isMcpHost,
   isSkillsHost,
@@ -13,6 +12,7 @@ import {
 } from '../../src/harness/host/adapters/index.js';
 import { opencodeAdapter } from '../../src/harness/host/adapters/opencode.js';
 import { HOSTS } from '../../src/harness/host/hosts.js';
+import { RUNTIME_METADATA, probeProgramMarker, runtimeInstallState } from '../../src/runtime/metadata.js';
 import { getAllClientAdapters } from '../../src/cli/clients/index.js';
 import { POPULARITY_UNRANKED, popularityRank } from '../../src/utils/popularity.js';
 
@@ -33,7 +33,7 @@ describe('capability matrix — who can do what', () => {
     expect(HOST_ADAPTERS.map((a) => a.id)).toEqual(HOSTS.map((h) => h.id));
   });
 
-  it('sixteen hosts land skills; every host with a declared MCP write path lands MCP; every host with a declared plugin write path lands plugins', () => {
+  it('fourteen hosts land skills; every host with a declared MCP write path lands MCP; every host with a declared plugin write path lands plugins', () => {
     expect(ids((a) => isSkillsHost(a as never))).toEqual([
       'universal',
       'opencode',
@@ -46,8 +46,6 @@ describe('capability matrix — who can do what', () => {
       'gemini-cli',
       'kimi',
       'cline',
-      'amp',
-      'windsurf',
       'zed',
       'grok',
       'openclaw',
@@ -131,8 +129,6 @@ describe('shared skills directories — one owner, many readers', () => {
     // gemini-cli owns its project tree (`.gemini/skills`) while its global stays vendor-private
     // (`~/.gemini/skills`).
     expect(skillOwner(path.resolve(process.cwd(), '.gemini', 'skills'), 'project')).toBe('gemini-cli');
-    // Windsurf is one of the hosts with its OWN project directory (cursor reads `.agents`).
-    expect(skillOwner(path.resolve(process.cwd(), '.windsurf', 'skills'), 'project')).toBe('windsurf');
     expect(skillOwner(path.resolve(process.cwd(), '.omp', 'skills'), 'project')).toBe('omp');
     expect(skillOwner(path.resolve(process.cwd(), '.cursor', 'skills'), 'project')).toBeNull();
   });
@@ -140,7 +136,7 @@ describe('shared skills directories — one owner, many readers', () => {
     const roots = skillLocationRoots(process.cwd());
     const paths = roots.map((r) => r.root);
     expect(new Set(paths).size).toBe(paths.length);
-    // Sixteen hosts × two scopes collapses to far fewer rows because `.agents/skills` is shared.
+    // Every skills host × two scopes collapses to far fewer rows because `.agents/skills` is shared.
     expect(roots.filter((r) => r.root === path.join(os.homedir(), '.agents', 'skills'))).toHaveLength(1);
   });
 });
@@ -159,25 +155,33 @@ describe('skills target — the refusal rules still bind', () => {
   });
 });
 
-describe('install presence — the rail hides hosts that are not on this machine', () => {
-  it('every non-universal host declares at least one presence marker', () => {
-    for (const adapter of HOST_ADAPTERS) {
-      if (adapter.id === 'universal') continue;
-      expect(adapter.presence?.command || adapter.presence?.dir, adapter.id).toBeTruthy();
+describe('install detection — program existence from the shared runtime table', () => {
+  it('every non-universal host declares at least one program marker (cli, desktop or ide)', () => {
+    for (const host of HOSTS) {
+      if (host.id === 'universal') continue;
+      const install = RUNTIME_METADATA[host.id].install;
+      expect(Boolean(install.cli || install.desktop || install.ide), host.id).toBe(true);
     }
   });
 
-  it('universal is always detected; a skills host is detected once its global root exists', () => {
-    expect(hostDetected(adapterFor('universal')!)).toBe(true);
+  it('universal is always detected; every host reports the three channels as booleans', () => {
+    expect(runtimeInstallState('universal')).toEqual({ detected: true, cli: false, desktop: false, ide: false });
     // This dev machine may or may not carry a given runtime — the assertion that must hold
     // everywhere is: detection is a pure measurement, never a throw.
-    for (const adapter of HOST_ADAPTERS) {
-      expect(typeof hostDetected(adapter)).toBe('boolean');
+    for (const host of HOSTS) {
+      if (host.id === 'universal') continue;
+      const state = runtimeInstallState(host.id);
+      expect(typeof state.cli).toBe('boolean');
+      expect(typeof state.desktop).toBe('boolean');
+      expect(typeof state.ide).toBe('boolean');
+      expect(state.detected).toBe(state.cli || state.desktop || state.ide);
     }
   });
 
-  it('a made-up runtime with no markers and no skills is not detected', () => {
-    expect(hostDetected({ id: 'dsh', presence: { command: 'definitely-not-a-real-binary-xyz' } })).toBe(false);
+  it('a missing program marker never counts — no config dir or skills root fallback exists', () => {
+    expect(probeProgramMarker(undefined)).toBe(false);
+    expect(probeProgramMarker({ commands: ['definitely-not-a-real-binary-xyz'] })).toBe(false);
+    expect(probeProgramMarker({ paths: [path.join(os.tmpdir(), 'ocr-no-such-program-xyz')] })).toBe(false);
   });
 });
 

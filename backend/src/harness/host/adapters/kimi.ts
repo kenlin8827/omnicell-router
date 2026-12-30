@@ -35,8 +35,6 @@ export class KimiAdapter extends BaseHostAdapter {
   readonly id = 'kimi' as const;
   readonly configRootEnv = 'KIMI_CODE_HOME';
   readonly extensionDir = '.kimi-plugin';
-  readonly presence = { command: 'kimi', dir: path.join(home(), '.kimi-code') };
-
   protected readonly mcpSpec: HostMcpSpec = {
     configGlobal: path.join(kimiHome(), 'mcp.json'),
     configProject: path.join('.kimi-code', 'mcp.json'),

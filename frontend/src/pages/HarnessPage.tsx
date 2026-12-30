@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Boxes, ChevronDown, Compass, FolderGit2, Database, Download, ExternalLink, FolderTree, Globe, Inbox, Info, LayoutGrid, List, Maximize2, Minimize2, Pencil, Plus, RefreshCw, Save, Search, Settings2, ShieldAlert, SquareCheck, Star, Terminal, Trash2, X } from 'lucide-react';
+import { Boxes, ChevronDown, Compass, FolderGit2, Database, Download, ExternalLink, FolderTree, Globe, Inbox, Info, Layers, LayoutGrid, List, Maximize2, Minimize2, Pencil, Plus, RefreshCw, Save, Search, Settings2, ShieldAlert, SquareCheck, Star, Terminal, Trash2, X } from 'lucide-react';
 import {
   api,
   type HarnessArtifactView,
@@ -27,6 +27,15 @@ import { RadioGroup, type RadioGroupOption } from '../components/RadioGroup';
 import { Field, FormSection } from '../components/Form';
 import { Switch } from '../components/Switch';
 import { Combobox, type ComboboxOption } from '../components/Combobox';
+import {
+  HarnessRail,
+  HARNESS_RAIL_DEFAULT_WIDTH,
+  HARNESS_RAIL_MAX_WIDTH,
+  HARNESS_RAIL_MIN_WIDTH,
+  HARNESS_RAIL_WIDTH_KEY,
+  type RailHostOption,
+} from '../components/HarnessRail';
+import { useSplitterWidth, VSplitter } from '../components/Splitter';
 import { SuggestInput } from '../components/SuggestInput';
 import { InfoTip } from '../components/InfoTip';
 import { ScrollTable, type ScrollTableColumn } from '../components/ScrollTable';
@@ -63,8 +72,8 @@ import { ICON_SIZE } from '../lib/icon-size';
  *
  * The third axis is the HARNESS, and it exists for all three kinds — but it answers a different
  * question per kind, and that difference is the whole point of the rail copy:
- *   · skills     — one `.agents/skills` tree is loaded by up to fifteen runtimes, but the rail lists
- *                  only runtimes whose CLI is installed on this machine — WRITES stay owner-only
+ *   · skills     — one `.agents/skills` tree is loaded by up to fifteen runtimes; the rail lists
+ *                  every axis host in installed / not-installed sections — WRITES stay owner-only
  *                  (`KIND_META.skill.installAxis`): materializing the same directory once per
  *                  reader would be fifteen writes of one tree.
  *   · mcp        — an MCP server is one payload written into ONE OR MORE clients' config files, so
@@ -392,30 +401,6 @@ const NameCell: React.FC<{ row: Row; onOpen?: (row: Row) => void; disabledLabel?
   </span>
 );
 
-const TH: React.CSSProperties = {
-  padding: '6px 10px',
-  textAlign: 'left',
-  fontSize: 'var(--text-xs)',
-  color: 'var(--text-dim)',
-  textTransform: 'uppercase',
-  letterSpacing: 'var(--tracking-label)',
-  borderBottom: '1px solid var(--divider)',
-  // Wrap rather than force one line: a nowrap label wider than its column
-  // overflows or gets clipped, which on narrow columns is what read as "…".
-  whiteSpace: 'normal',
-  overflowWrap: 'break-word',
-};
-
-const TD: React.CSSProperties = {
-  padding: '7px 10px',
-  borderBottom: '1px solid var(--divider)',
-  verticalAlign: 'middle',
-};
-
-/** Value columns (source / host / state / action) center: they hold short tokens, not prose. */
-const TH_CENTER: React.CSSProperties = { ...TH, textAlign: 'center' };
-const TD_CENTER: React.CSSProperties = { ...TD, textAlign: 'center' };
-
 /** Parameter table cells: the shared ScrollTable owns the head, borders and vertical centering. */
 const MCP_TABLE_CELL: React.CSSProperties = { padding: '8px 10px' };
 
@@ -439,36 +424,17 @@ const HOSTS_PREVIEW = 3;
  *  (GitHub/npm answer 50 at most), and a catalog no longer needs a bigger page now that "next" exists. */
 const MARKET_PAGE_SIZE = 24;
 
-/** host id → vendored brand asset (frontend/src/assets/brands/<name>.svg) */
-const HOST_BRAND: Record<string, string> = {
-  opencode: 'opencode',
-  claude: 'claude',
-  codex: 'codex',
-  pi: 'pi',
-  dsh: 'dsh',
-  omp: 'omp',
-  grok: 'grok',
-  kimi: 'kimi',
-  openclaw: 'openclaw',
-  amp: 'amp',
-  cursor: 'cursor',
-  cline: 'cline',
-  zed: 'zed',
-  windsurf: 'windsurf',
-  antigravity: 'antigravity',
-  factory: 'factory',
-  'gemini-cli': 'gemini-cli',
-};
-
-/** Brand mark when one is vendored, otherwise a neutral glyph. `box` is the layout slot, `ink` the
- *  OPTICAL longer side of the artwork inside it — see `BrandIcon.optical`. Without `ink` a
- *  full-bleed app tile renders ~20% larger than an inset glyph in the same slot. */
-const HostIcon: React.FC<{ host: string; box?: number; ink?: number }> = ({ host, box = 13, ink }) => {
-  const brand = HOST_BRAND[host];
-  if (brand) return <BrandIcon name={brand} size={box} optical={ink} />;
-  // A lucide glyph keeps its own ~2/24 margin, so the slot size already IS its optical size.
-  return <Terminal size={box} aria-hidden style={{ flexShrink: 0 }} />;
-};
+/** Host ids are the brand asset keys (`frontend/src/assets/brands/<id>.svg` or `.color.svg`);
+ *  BrandIcon falls back to the neutral Terminal glyph for a host with no vendored mark. */
+const HostIcon: React.FC<{ host: string; box?: number; ink?: number }> = ({ host, box = 13, ink }) => (
+  <BrandIcon
+    name={host}
+    size={box}
+    optical={ink}
+    // A lucide glyph keeps its own ~2/24 margin, so the slot size already IS its optical size.
+    fallback={<Terminal size={box} aria-hidden style={{ flexShrink: 0 }} />}
+  />
+);
 
 /**
  * Runtime marks in the three harness contexts. Every vendored mark is a square canvas, so what a
@@ -1028,126 +994,6 @@ const needsAttention = (row: Row): boolean =>
     ? artifactNeedsAttention(row.artifact)
     : row.copies.some((c) => c.state === 'missing' || c.state === 'foreign'));
 
-/** One host as a rail row — ComboboxOption plus presence, so undetected hosts can dim without
- *  stretching the shared picker type. */
-type RailHostOption = ComboboxOption & { detected: boolean };
-
-/**
- * The harness rail: the page's first axis, as a vertical picker left of the content column.
- * Kind-agnostic on purpose — which hosts have an axis and what a click does are the caller's
- * decisions (`KIND_META`), so all three kinds share one implementation.
- *
- *    ┌ HARNESS ────────┐   ← `harness.railTitle`, the same word on every page (CSS uppercases it)
- *    │ [filter…      ] │   ← whenever there is more than one host to narrow
- *    │ ▪ opencode   3  │   ← HostIcon + label + landed count (+ health dot when not clean)
- *    │ ▫ cursor     0  │   ← undetected hosts stay listed, but dimmed
- *
- * Every axis host is listed; order alone ranks them (universal → detected → popularity). The
- * selected row is the scope — restating it as a foot caption would only repeat the highlight.
- */
-const HarnessRail: React.FC<{
-  hosts: RailHostOption[];
-  counts: Record<string, { count: number; warn: boolean }>;
-  activeId: string;
-  onSelect: (id: string) => void;
-  emptyKey: string;
-  /** The host catalog + inventory arrive from one slow scan; until they do the rail would read as
-   *  "no harness on this machine", which is a claim — show the spinner instead of the empty line. */
-  loading: boolean;
-}> = ({ hosts, counts, activeId, onSelect, emptyKey, loading }) => {
-  const { t } = useI18n();
-  const [filter, setFilter] = useState('');
-  // Show as soon as there is more than one host to choose among. The old `> 8` threshold matched
-  // Combobox's own filter gate, but MCP-capable landings are often fewer than that — the control
-  // then never appeared on the page that most needs a quick name lookup.
-  const canFilter = hosts.length > 1;
-  const needle = filter.trim().toLowerCase();
-  // The ACTIVE host is never filtered away: the rail must always answer "where am I", even while the
-  // operator is typing a name that excludes it.
-  const visible = hosts.filter(
-    (option) =>
-      option.value === activeId || !needle || `${option.label} ${option.value}`.toLowerCase().includes(needle)
-  );
-  return (
-    <nav className="harness-rail" aria-label={t('harness.railTitle')}>
-      {/* The nav stretches to the frame's full height (the border has to reach the bottom of the
-          content column); the inner list pins sticky so the picker stays in view while the page
-          scrolls. */}
-      <div className="harness-rail-inner">
-        <div className="harness-rail-title">{t('harness.railTitle')}</div>
-        {canFilter && (
-          <div className="harness-rail-filter">
-            <Search size={ICON_SIZE['xs']} aria-hidden />
-            <input
-              type="search"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-              placeholder={t('harness.railFilter')}
-              aria-label={t('harness.railFilter')}
-              spellCheck={false}
-            />
-            {filter && (
-              <button
-                type="button"
-                className="harness-rail-filter-clear"
-                onClick={() => setFilter('')}
-                aria-label={t('common.clear')}
-                title={t('common.clear')}
-              >
-                <X size={ICON_SIZE['xs']} aria-hidden />
-              </button>
-            )}
-          </div>
-        )}
-        {hosts.length === 0 ? (
-          loading ? (
-            <span className="harness-rail-empty" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <RefreshCw size={ICON_SIZE['xs']} style={{ animation: 'ocr-spin 0.8s linear infinite' }} aria-hidden />
-              {t('harness.scanning')}
-            </span>
-          ) : (
-            <span className="harness-rail-empty">{t(emptyKey)}</span>
-          )
-        ) : visible.length === 0 ? (
-          // Filtered to nothing: say so, and keep the field usable — an empty rail with no explanation
-          // reads as "this machine has no runtimes".
-          <span className="harness-rail-empty">{t('harness.railNoMatch')}</span>
-        ) : (
-          visible.map((option) => {
-            const active = option.value === activeId;
-            const cell = counts[option.value] ?? { count: 0, warn: false };
-            const countLabel = t('harness.railCount').replace('{n}', String(cell.count));
-            const aria = t('harness.railAria')
-              .replace('{name}', option.label)
-              .replace('{count}', String(cell.count));
-            return (
-              <button
-                key={option.value}
-                type="button"
-                className={`harness-rail-row${option.detected ? '' : ' is-undetected'}`}
-                // Selected state, not a toggle: the row IS the scope of the page beside it.
-                aria-current={active ? 'true' : undefined}
-                aria-label={option.detected ? aria : `${aria}. ${t('harness.railUndetected')}`}
-                title={option.detected ? countLabel : t('harness.railUndetected')}
-                // The row hands the pick to `onSelect`; what a pick RESETS is the page's business
-                // (it lives with the URL effect so Back/Forward replays the same chain).
-                onClick={() => onSelect(option.value)}
-              >
-                {option.icon}
-                <span className="harness-rail-label">{option.label}</span>
-                {cell.warn && <span className="harness-rail-dot" aria-hidden />}
-                <span className="harness-rail-count" aria-hidden>
-                  {cell.count}
-                </span>
-              </button>
-            );
-          })
-        )}
-      </div>
-    </nav>
-  );
-};
-
 export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
   const { t, lang } = useI18n();
   const confirmDialog = useConfirm();
@@ -1159,6 +1005,12 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
   /** Everything kind-specific sits in this one table — the branches below read fields, never kinds. */
   const meta = KIND_META[kind];
   const { landing, discovery, installMode, route, rail: railCopy, emptyNoteKey } = meta;
+  const railSize = useSplitterWidth({
+    storageKey: HARNESS_RAIL_WIDTH_KEY,
+    initial: HARNESS_RAIL_DEFAULT_WIDTH,
+    min: HARNESS_RAIL_MIN_WIDTH,
+    max: HARNESS_RAIL_MAX_WIDTH,
+  });
 
   /** The raw `:harness` segment — read early: the page-tab gate below consults the picked host's
    *  capability before `harness` itself is validated against the rail catalog. */
@@ -1654,9 +1506,13 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     return artifact ? runtimeFor(artifact.name) : undefined;
   };
 
-  /** Every host the kind has an axis for. The rail lists them all; order ranks usefulness. */
+  /** Every host the kind has an axis for. The rail lists them all; order ranks usefulness.
+   *  Skills also lists every client runtime, even metadata-only ones without a skills adapter. */
   const landingHosts = useMemo(
-    () => (landing ? hosts.filter((h) => h[landing]) : []),
+    () =>
+      landing
+        ? hosts.filter((h) => h[landing] || (landing === 'hasSkills' && h.clientRuntime === true))
+        : [],
     [hosts, landing]
   );
 
@@ -1688,10 +1544,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     [landingHosts, requestedHarness]
   );
 
-  /** Rail order: `universal` pinned first, then detected hosts ahead of undetected ones, then the
-   *  backend's popularity rank (same as the Clients page roster, ADR-0015). Catalog index breaks
-   *  ties. Pure function of the host catalog — a pick never reshuffles the list. Undetected hosts
-   *  stay listed (dimmed in the rail); only install targets still require presence. */
+  /** Within-section order: `universal` pinned first, then the backend's popularity rank (same as
+   *  the Clients page roster, ADR-0015), catalog index breaking ties. The rail itself splits
+   *  detected from undetected hosts into two sections, so this comparator only ranks inside one
+   *  section. Pure function of the host catalog — a pick never reshuffles the list. Undetected
+   *  hosts stay listed (dimmed in the second section); only install targets still require presence. */
   const harnessOptions = useMemo((): RailHostOption[] => {
     const catIndex = new Map(landingHosts.map((h, i) => [h.id, i]));
     return [...landingHosts]
@@ -3624,10 +3481,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         width={880}
         footerRight={
           <>
-            <button className="btn btn-sm" onClick={closeMcpArgsEditor}>
+            <button className="btn" onClick={closeMcpArgsEditor}>
               {t('common.cancel')}
             </button>
-            <button className="btn btn-sm" onClick={applyMcpArgsEditor}>
+            <button className="btn" onClick={applyMcpArgsEditor}>
               {t('harness.mcpArgsEditorApply')}
             </button>
           </>
@@ -3657,11 +3514,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                 }}
               />
               <button
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => void detectMcpParams()}
                 disabled={mcpDetecting || installBusy || !mcpDetectQ.trim()}
               >
-                <Search size={ICON_SIZE['xs']} aria-hidden />
+                <Search size={ICON_SIZE['sm']} aria-hidden />
                 <span>{mcpDetecting ? t('harness.mcpDetecting') : t('harness.mcpDetectAction')}</span>
               </button>
             </div>
@@ -3690,14 +3547,14 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
             </div>
             {renderMcpParamTable(mcpArgsEditor, t('harness.mcpArgFlag'), 'transport', updateMcpArgRow, removeMcpArgRow)}
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <button className="btn btn-sm" onClick={addMcpArgRow}>
-                <Plus size={ICON_SIZE['xs']} aria-hidden />
+              <button className="btn" onClick={addMcpArgRow}>
+                <Plus size={ICON_SIZE['sm']} aria-hidden />
                 <span>{t('harness.mcpArgAdd')}</span>
               </button>
               {/* Drops only the unchecked candidates: a selected or required row survives. */}
               {mcpArgsEditor.some((row) => row.selected !== true && !row.required) && (
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() =>
                     setMcpArgsEditor((rows) => rows?.filter((row) => row.selected === true || row.required) ?? rows)
                   }
@@ -3726,10 +3583,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         closeLabel={t('combobox.close')}
         footerRight={
           <>
-            <button className="btn btn-sm" onClick={() => setMcpValueEditor(null)}>
+            <button className="btn" onClick={() => setMcpValueEditor(null)}>
               {t('common.cancel')}
             </button>
-            <button className="btn btn-sm" onClick={applyMcpValueEditor}>
+            <button className="btn" onClick={applyMcpValueEditor}>
               {t('harness.mcpValueEditorSave')}
             </button>
           </>
@@ -3828,7 +3685,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
       {/* One sub-tab per source: the market answers "what can I get from WHERE", so the source is a
           view switch, not a filter. EVERY source that serves this axis is rendered — one that cannot
           serve stays visible with its reason, because a missing chip reads as "no such source". */}
-      <div className="chip-row" style={{ alignItems: 'center', gap: '8px' }}>
+      <div className="chip-row" style={{ alignItems: 'center', gap: '8px', marginBottom: marketNote ? '8px' : '16px' }}>
         {marketCatalogs.map((cat) => {
           const label = formatCatalog(cat);
           // Exact 0 when no source belongs to the catalog; unvisited catalogs with sources stay
@@ -4047,6 +3904,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
           )}
           <div
             ref={marketScrollRef}
+            className="harness-list-scroll"
             style={{
               overflow: 'auto',
               flex: '1 1 auto',
@@ -4057,27 +3915,25 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
             }}
           >
           {layout === 'list' ? (
-            <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: 'var(--text-md)' }}>
-              <colgroup>
-                <col style={{ width: '26%' }} />
-                <col />
-                <col style={{ width: '26%' }} />
-                <col style={{ width: '76px' }} />
-                <col style={{ width: '92px' }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th style={TH}>{t('harness.name')}</th>
-                  <th style={TH}>{t('harness.description')}</th>
-                  <th style={TH}>{t('harness.repository')}</th>
-                  <th style={TH_CENTER} title={t('harness.starsHint')}>{t('harness.stars')}</th>
-                  <th style={TH_CENTER} />
-                </tr>
-              </thead>
-              <tbody>
-                {marketItems.map((item) => (
-                  <tr key={item.id}>
-                    <td style={{ ...TD, fontWeight: 'var(--font-semibold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <div
+              role="table"
+              className="harness-list"
+              style={
+                {
+                  '--harness-list-cols-wide': 'minmax(0, 1fr) minmax(0, 26%) 76px 92px',
+                } as React.CSSProperties
+              }
+            >
+              <div role="row" className="harness-list-head">
+                <div role="columnheader" className="harness-list-cell harness-list-cell--head">{t('harness.name')} / {t('harness.description')}</div>
+                <div role="columnheader" className="harness-list-cell harness-list-cell--head">{t('harness.repository')}</div>
+                <div role="columnheader" className="harness-list-cell harness-list-cell--head harness-list-cell--center" title={t('harness.starsHint')}>{t('harness.stars')}</div>
+                <div role="columnheader" className="harness-list-cell harness-list-cell--head harness-list-cell--center" />
+              </div>
+              {marketItems.map((item) => (
+                <div role="row" key={item.id} className="harness-list-row">
+                  <div role="cell" className="harness-list-cell harness-list-cell--name">
+                    <div className="harness-list-name-stack">
                       <button
                         type="button"
                         className="harness-detail-link"
@@ -4086,17 +3942,21 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                       >
                         {item.name}
                       </button>
-                    </td>
-                    <td style={TD}>{descCell({ key: item.id, description: item.description })}</td>
-                    <td style={{ ...TD, ...MONO, color: 'var(--text-dim)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {item.repo ?? item.key}
-                    </td>
-                    <td style={TD_CENTER}>{starControl(item, 'list')}</td>
-                    <td style={TD_CENTER}>{marketInstallButton(item)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      {descCell({ key: item.id, description: item.description })}
+                    </div>
+                  </div>
+                  <div className="harness-list-meta">
+                    <div role="cell" className="harness-list-cell" style={{ ...MONO, color: 'var(--text-dim)' }}>
+                      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={item.repo ?? item.key}>
+                        {item.repo ?? item.key}
+                      </span>
+                    </div>
+                    <div role="cell" className="harness-list-cell harness-list-cell--center">{starControl(item, 'list')}</div>
+                  </div>
+                  <div role="cell" className="harness-list-cell harness-list-cell--center harness-list-actions">{marketInstallButton(item)}</div>
+                </div>
+              ))}
+            </div>
           ) : (
           <div
             style={{
@@ -4107,19 +3967,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
             }}
           >
             {marketItems.map((item) => (
-              <div
-                key={item.id}
-                style={{
-                  border: '1px solid var(--divider)',
-                  borderRadius: '8px',
-                  padding: '10px 12px',
-                  background: 'var(--chip-bg)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px',
-                  fontSize: 'var(--text-md)',
-                }}
-              >
+              <div key={item.id} className="harness-card">
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   {/* The card's ONLY detail opener: the title, as a button (keyboard focus stop).
                       No card-level onClick — every control inside would need stopPropagation
@@ -4140,18 +3988,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, marginTop: 'auto' }}>
                   <span
                     title={item.repo ?? item.key}
-                    style={{
-                      ...MONO,
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--text-dim)',
-                      flex: '1 1 auto',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0, flex: '1 1 auto' }}
                   >
-                    <span style={{ color: 'var(--text-muted)' }}>{t('harness.detailChannel')}:</span>{' '}
-                    {item.channel ?? (item.sourceId?.startsWith('mp-') ? item.sourceId.slice(3) : item.sourceId)}
+                    {channelChip(
+                      item.channel ?? (item.sourceId?.startsWith('mp-') ? item.sourceId.slice(3) : item.sourceId)
+                    )}
                   </span>
                   <span style={{ flex: '0 0 auto' }}>{marketInstallButton(item)}</span>
                 </div>
@@ -4394,6 +4235,19 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     return row.sourceId ?? 'direct';
   };
 
+  /** Provenance as an inert chip — the same chip the list's Source column renders, so the fact
+   *  reads the same in both layouts. Text-only: channels span registries, the runtime's own
+   *  package manager and local files, so one glyph cannot name them. The label shrinks with an
+   *  ellipsis when a card footer is tight. */
+  const channelChip = (label: string) => (
+    <span
+      className="chip chip--inert"
+      style={{ fontSize: 'var(--text-xs)', padding: '1px 7px', minWidth: 0, flex: '0 1 auto' }}
+    >
+      <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+    </span>
+  );
+
 
   /** The catalog's word for a host (`Universal`, `OpenCode`); the raw id is only the fallback. The
    *  rail and this chip name the same host, so they must not spell it two ways. */
@@ -4471,7 +4325,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
   const hostChips = (row: Row, limit: number = HOSTS_PREVIEW) => {
     const shown = kind === 'mcp' ? row.hosts.filter((host) => host === harness) : row.hosts;
     return (
-    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+    <>
       {shown.slice(0, limit).map((host) => {
         const paths = row.copies
           .filter((copy) => copy.host === host)
@@ -4491,12 +4345,14 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
       {shown.length > limit && (
         <span className="chip" style={{ fontSize: 'var(--text-xs)', padding: '1px 7px' }}>+{shown.length - limit}</span>
       )}
-    </div>
+    </>
     );
   };
 
   /** DSH plugin profile pills. The host chip names the runtime; these name the profiles it landed in.
-   *  Legacy unprofiled copies meant `web`, so they still read correctly. */
+   *  Legacy unprofiled copies meant `web`, so they still read correctly. Each pill carries the
+   *  same `Layers` mark (a profile is a layer stack, `dsh.profile.bundles`), so beside the host's
+   *  brand mark the two chips read as two axes instead of two bare labels. */
   const profileChips = (row: Row) => {
     if (kind !== 'plugin') return null;
     const profiles = new Set<string>();
@@ -4505,18 +4361,19 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     }
     if (profiles.size === 0) return null;
     return (
-      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+      <>
         {[...profiles].sort().map((profile) => (
           <span
             key={profile}
             className="chip"
             title={`${t('harness.installProfile')}: ${profile}`}
-            style={{ fontSize: 'var(--text-xs)', padding: '1px 7px' }}
+            style={{ fontSize: 'var(--text-xs)', padding: '1px 7px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
           >
+            <Layers size={ICON_SIZE['xs']} aria-hidden />
             {profile}
           </span>
         ))}
-      </div>
+      </>
     );
   };
   /**
@@ -4852,7 +4709,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
             something are rendered: a facet with nothing behind it can only ever empty the table, and
             the market tab is where the full registry (including a source that cannot serve) stays
             visible. */}
-        <div className="chip-row" style={{ alignItems: 'center', gap: '8px' }}>
+        <div className="chip-row" style={{ alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
           {installedCatalogs.length > 0 && (
             <>
               {installedCatalogs.length > 1 && (
@@ -5016,6 +4873,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </div>
             )}
             <div
+              className="harness-list-scroll"
               style={{
                 overflow: 'auto',
                 flex: '1 1 auto',
@@ -5026,61 +4884,62 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               }}
             >
             {layout === 'list' ? (
-              <table style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'collapse', fontSize: 'var(--text-md)' }}>
-                <colgroup>
-                  <col style={{ width: '18%' }} />
-                  <col />
-                  <col style={{ width: '86px' }} />
+              <div
+                role="table"
+                className="harness-list"
+                style={
+                  {
+                    '--harness-list-cols-wide': `minmax(0, 1fr) minmax(86px, max-content) 205px ${showStarColumn ? '76px ' : ''}${showStateColumn ? '76px ' : ''}92px`,
+                  } as React.CSSProperties
+                }
+              >
+                <div role="row" className="harness-list-head">
+                  <div role="columnheader" className="harness-list-cell harness-list-cell--head">{t('harness.name')} / {t('harness.description')}</div>
+                  <div role="columnheader" className="harness-list-cell harness-list-cell--head harness-list-cell--center">{t('harness.source')}</div>
                   {/* The host column is NOT dropped on a pinned page: "this runtime can load it"
                       and "this runtime owns it" are different facts (see `hostChips`). */}
-                  <col style={{ width: '205px' }} />
-                  {showStarColumn && <col style={{ width: '76px' }} />}
-                  {showStateColumn && <col style={{ width: '76px' }} />}
-                  <col style={{ width: '92px' }} />
-                </colgroup>
-                <thead>
-                  <tr>
-                    <th style={TH}>{t('harness.name')}</th>
-                    <th style={TH}>{t('harness.description')}</th>
-                    <th style={TH_CENTER}>{t('harness.source')}</th>
-                    <th style={TH}>{t('harness.host')}</th>
-                    {showStarColumn && <th style={TH_CENTER} title={t('harness.starsHint')}>{t('harness.stars')}</th>}
-                    {showStateColumn && <th style={TH_CENTER}>{t('harness.state')}</th>}
-                    <th style={TH_CENTER} />
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageRows.map((row) => (
-                    <tr key={row.key}>
-                      <td style={{ ...TD, fontWeight: 'var(--font-semibold)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <div role="columnheader" className="harness-list-cell harness-list-cell--head">{t('harness.host')}</div>
+                  {showStarColumn && <div role="columnheader" className="harness-list-cell harness-list-cell--head harness-list-cell--center" title={t('harness.starsHint')}>{t('harness.stars')}</div>}
+                  {showStateColumn && <div role="columnheader" className="harness-list-cell harness-list-cell--head harness-list-cell--center">{t('harness.state')}</div>}
+                  <div role="columnheader" className="harness-list-cell harness-list-cell--head harness-list-cell--center" />
+                </div>
+                {pageRows.map((row) => (
+                  <div role="row" key={row.key} className="harness-list-row">
+                    <div role="cell" className="harness-list-cell harness-list-cell--name">
+                      <div className="harness-list-name-stack">
                         <NameCell row={row} onOpen={(r) => openDetail(subjectFromRow(r))} disabledLabel={t('harness.pluginDisabled')} />
-                      </td>
-                      <td style={TD}>{descCell(row)}</td>
-                      <td
-                        style={{ ...TD_CENTER, color: 'var(--text-dim)' }}
+                        {descCell(row)}
+                      </div>
+                    </div>
+                    <div className="harness-list-meta">
+                      <div
+                        role="cell"
+                        className="harness-list-cell harness-list-cell--center"
                         title={row.canonicalKey ?? (row.tracked ? undefined : t('harness.localHint'))}
                       >
-                        {channelLabel(row)}
-                      </td>
-                      <td style={TD}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {/* Provenance is a fact, not a control: the inert chip matches the host chips
+                            beside it without advertising a click target. */}
+                        {channelChip(channelLabel(row))}
+                      </div>
+                      <div role="cell" className="harness-list-cell">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
                           {hostChips(row)}
                           {profileChips(row)}
                         </div>
-                      </td>
-                      {showStarColumn && <td style={TD_CENTER}>{installedStar(row)}</td>}
-                      {showStateColumn && <td style={TD_CENTER}>{stateBadge(row)}</td>}
-                      <td style={TD_CENTER}>
-                        <div style={{ display: 'inline-flex', gap: '6px' }}>
-                          {inspectMcpButton(row)}
-                          {editMcpButton(row)}
-                          {removeButton(row)}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      </div>
+                      {showStarColumn && <div role="cell" className="harness-list-cell harness-list-cell--center">{installedStar(row)}</div>}
+                      {showStateColumn && <div role="cell" className="harness-list-cell harness-list-cell--center">{stateBadge(row)}</div>}
+                    </div>
+                    <div role="cell" className="harness-list-cell harness-list-cell--center harness-list-actions">
+                      <div style={{ display: 'inline-flex', gap: '6px' }}>
+                        {inspectMcpButton(row)}
+                        {editMcpButton(row)}
+                        {removeButton(row)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
             ) : (
               <div
                 style={{
@@ -5091,19 +4950,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                 }}
               >
                 {pageRows.map((row) => (
-                  <div
-                    key={row.key}
-                    style={{
-                      border: '1px solid var(--divider)',
-                      borderRadius: '8px',
-                      padding: '10px 12px',
-                      background: 'var(--chip-bg)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '6px',
-                      fontSize: 'var(--text-md)',
-                    }}
-                  >
+                  <div key={row.key} className="harness-card">
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <NameCell row={row} onOpen={(r) => openDetail(subjectFromRow(r))} disabledLabel={t('harness.pluginDisabled')} />
                       <span style={{ flex: 1 }} />
@@ -5111,21 +4958,16 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                       {stateBadge(row)}
                     </div>
                     {descCell(row, true)}
-                    {hostChips(row, row.hosts.length)}
-                    {profileChips(row)}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+                      {hostChips(row, row.hosts.length)}
+                      {profileChips(row)}
+                    </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, marginTop: 'auto' }}>
                       <span
-                        style={{
-                          fontSize: 'var(--text-sm)',
-                          color: 'var(--text-dim)',
-                          flex: '1 1 auto',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
+                        style={{ display: 'inline-flex', alignItems: 'center', minWidth: 0, flex: '1 1 auto' }}
                         title={row.sourceId ? row.canonicalKey ?? undefined : t('harness.localHint')}
                       >
-                        <span style={{ color: 'var(--text-muted)' }}>{t('harness.detailChannel')}:</span> {channelLabel(row)}
+                        {channelChip(channelLabel(row))}
                       </span>
                       {inspectMcpButton(row)}
                       {editMcpButton(row)}
@@ -5195,11 +5037,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
           }
           footerRight={
             <>
-              <button className="btn btn-sm" onClick={() => setPicker(null)} disabled={busy}>
+              <button className="btn" onClick={() => setPicker(null)} disabled={busy}>
                 {t('common.cancel')}
               </button>
               <button
-                className="btn btn-sm btn-danger"
+                className="btn btn-danger"
                 onClick={() => void removePicked()}
                 disabled={busy || picker.picked.size === 0}
               >
@@ -5327,12 +5169,12 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
           footerRight={
             installGate ? (
               <>
-                <button className="btn btn-sm" onClick={() => setInstallGate(null)} disabled={installBusy}>
+                <button className="btn" onClick={() => setInstallGate(null)} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 {/* The only click that actually runs the echoed command. */}
                 <button
-                  className="btn btn-sm btn-danger"
+                  className="btn btn-danger"
                   onClick={() => void confirmInstallGate()}
                   disabled={installBusy}
                 >
@@ -5342,7 +5184,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </>
             ) : installSuccess ? (
               <button
-                className="btn btn-sm btn-primary"
+                className="btn btn-primary"
                 disabled={installBusy}
                 onClick={closeInstall}
               >
@@ -5350,11 +5192,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </button>
             ) : (
               <>
-                <button className="btn btn-sm" onClick={closeInstall} disabled={installBusy}>
+                <button className="btn" onClick={closeInstall} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() => void doInstall()}
                   disabled={installBusy || installTargetHosts().length === 0 || (sheetScope === 'project' && !installProjectId) || !profileSelectionValid}
                 >
@@ -5401,7 +5243,12 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                               : false;
                             return {
                               value: profile.name,
-                              label: profile.name,
+                              label: (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                  <Layers size={ICON_SIZE['xs']} aria-hidden />
+                                  {profile.name}
+                                </span>
+                              ),
                               ...(installed
                                 ? { description: t('harness.profileInstalled') }
                                 : profile.exists
@@ -5427,6 +5274,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                             return {
                               value: profile.name,
                               label: profile.name,
+                              icon: <Layers size={ICON_SIZE['xs']} aria-hidden />,
                               ...(installed
                                 ? { meta: t('harness.profileInstalled') }
                                 : profile.exists
@@ -5618,11 +5466,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
           width={460}
           footerRight={
             <>
-              <button className="btn btn-sm" onClick={() => setSkillPick(null)} disabled={installBusy}>
+              <button className="btn" onClick={() => setSkillPick(null)} disabled={installBusy}>
                 {t('common.cancel')}
               </button>
               <button
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => {
                   const dir = skillPick.value;
                   setSkillPick(null);
@@ -5674,11 +5522,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
           footerRight={
             mcpEditGate ? (
               <>
-                <button className="btn btn-sm" onClick={() => setMcpEditGate(null)} disabled={installBusy}>
+                <button className="btn" onClick={() => setMcpEditGate(null)} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm btn-danger"
+                  className="btn btn-danger"
                   onClick={() => void confirmMcpEditGate()}
                   disabled={installBusy}
                 >
@@ -5688,11 +5536,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </>
             ) : mcpGate ? (
               <>
-                <button className="btn btn-sm" onClick={() => setMcpGate(null)} disabled={installBusy}>
+                <button className="btn" onClick={() => setMcpGate(null)} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm btn-danger"
+                  className="btn btn-danger"
                   onClick={() => void confirmMcpGate()}
                   disabled={installBusy}
                 >
@@ -5702,11 +5550,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </>
             ) : mcpMarketGate ? (
               <>
-                <button className="btn btn-sm" onClick={() => setMcpMarketGate(null)} disabled={installBusy}>
+                <button className="btn" onClick={() => setMcpMarketGate(null)} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm btn-danger"
+                  className="btn btn-danger"
                   onClick={() => void confirmMcpMarketGate()}
                   disabled={installBusy}
                 >
@@ -5716,11 +5564,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </>
             ) : mcpEdit ? (
               <>
-                <button className="btn btn-sm" onClick={closeMcpSheet} disabled={installBusy}>
+                <button className="btn" onClick={closeMcpSheet} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() => void submitMcpEdit(mcpDraft)}
                   disabled={installBusy || !mcpDraftLaunchReady(mcpDraft)}
                 >
@@ -5730,11 +5578,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </>
             ) : mcpMarket ? (
               <>
-                <button className="btn btn-sm" onClick={closeMcpSheet} disabled={installBusy}>
+                <button className="btn" onClick={closeMcpSheet} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() =>
                     void submitMarketMcp(mcpDraft, mcpMarket.item, mcpMarket.defaultLaunch)
                   }
@@ -5750,11 +5598,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               </>
             ) : (
               <>
-                <button className="btn btn-sm" onClick={closeMcpSheet} disabled={installBusy}>
+                <button className="btn" onClick={closeMcpSheet} disabled={installBusy}>
                   {t('common.cancel')}
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className="btn"
                   onClick={() =>
                     void submitManualMcp({
                       name: mcpDraft.name.trim(),
@@ -5999,13 +5847,13 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                             )}
                             <button
                               type="button"
-                              className="btn btn-xs btn-icon"
+                              className="btn btn-icon-md"
                               style={{ flex: '0 0 auto' }}
                               title={t('common.delete')}
                               aria-label={t('common.delete')}
                               onClick={() => removeMcpHeaderRow(row.id)}
                             >
-                              <Trash2 size={ICON_SIZE['xs']} aria-hidden />
+                              <Trash2 size={ICON_SIZE['sm']} aria-hidden />
                             </button>
                           </div>
                         );
@@ -6014,8 +5862,8 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
                         <span style={{ fontSize: 'var(--text-sm)', color: 'var(--text-dim)' }}>{t('harness.mcpHeadersEmpty')}</span>
                       )}
                       <div>
-                        <button className="btn btn-sm" onClick={addMcpHeaderRow}>
-                          <Plus size={ICON_SIZE['xs']} aria-hidden />
+                        <button className="btn" onClick={addMcpHeaderRow}>
+                          <Plus size={ICON_SIZE['sm']} aria-hidden />
                           <span>{t('harness.mcpHeaderAdd')}</span>
                         </button>
                       </div>
@@ -6056,7 +5904,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               {!detailReadmeLocalized && (
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn"
                   disabled={!detail?.readme || detailTrBusy}
                   title={detailTranslateLabel}
                   onClick={() => void translateDetail(detailTranslated)}
@@ -6067,12 +5915,11 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
               )}
               <button
                 type="button"
-                className="btn btn-xs"
+                className="btn btn-secondary btn-icon-md"
                 onClick={() => setDetailFull((v) => !v)}
                 title={detailFull ? t('harness.detailCollapse') : t('harness.detailExpand')}
                 aria-label={detailFull ? t('harness.detailCollapse') : t('harness.detailExpand')}
                 aria-pressed={detailFull}
-                style={{ display: 'inline-flex', alignItems: 'center' }}
               >
                 {detailFull ? <Minimize2 size={ICON_SIZE['sm']} /> : <Maximize2 size={ICON_SIZE['sm']} />}
               </button>
@@ -6082,7 +5929,7 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
             <>
               {detailSubject.url && (
                 <a
-                  className="btn btn-sm"
+                  className="btn"
                   href={detailSubject.url}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -6199,7 +6046,10 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
     navigate(`/harness/${route}/${id}${location.search}`);
   };
   return (
-    <div className="harness-frame">
+    <div
+      className="harness-frame"
+      style={{ '--harness-rail-width': `${railSize.width}px` } as React.CSSProperties}
+    >
       <HarnessRail
         hosts={harnessOptions}
         counts={railCounts}
@@ -6207,6 +6057,17 @@ export const HarnessPage: React.FC<{ kind: Kind }> = ({ kind }) => {
         onSelect={pickHarness}
         emptyKey={railCopy.emptyKey}
         loading={!inventory}
+      />
+      <VSplitter
+        hot={railSize.hot}
+        onResizeStart={railSize.onResizeStart}
+        onHotChange={railSize.setHot}
+        onReset={railSize.reset}
+        onNudge={railSize.nudge}
+        label={t('harness.railTitle')}
+        width={railSize.width}
+        min={HARNESS_RAIL_MIN_WIDTH}
+        max={HARNESS_RAIL_MAX_WIDTH}
       />
       <div className="harness-body">{content}</div>
     </div>

@@ -38,16 +38,33 @@ pick (an unknown or missing segment is replaced, never pushed, so a stale bookma
 valid). The rail's TITLE is fixed — one column header, `HARNESS`, on all three pages, because it is the
 same control everywhere. What the pick MEANS differs, and the hint under the rail says which: on
 Plugins the runtime is the artifact's identity; on MCP it is the config landing the install fans out
-from; on Skills it is a READER — fifteen runtimes load one `.agents/skills` tree, so the rail narrows to
+from; on Skills it is a READER — the shared-tree runtimes load one `.agents/skills` tree, so the rail narrows to
 "what this runtime can load" while writes stay owner-only (`skillReaders()` / `skillOwner()`,
 ADR-0015 §D2).
 
-The rail is a picker over the 18-row catalog, but its ENTRIES are the hosts detected on this
-machine (executable on PATH, config dir, or an existing skills root — measured by the backend, never
-configured), plus any host whose rows are already landed there; `universal` is always an entry, so a
-fresh machine still has a landing spot. It filters by name once the list is longer than a glance (>8
-entries, the same threshold the shared `Combobox` uses). The ACTIVE host is never filtered away: the
-rail must still answer "where am I" while the operator types a name that excludes it.
+The rail is a picker over the host catalog returned by `/api/admin/harness/hosts`: EVERY axis host
+gets a row (nothing is hidden, so a runtime not yet noted on this machine still has a landing spot
+to install into), and the Skills rail also lists every client runtime in `CLIENT_RUNTIME_ORDER` —
+client runtimes without a skills adapter appear as read-only metadata-only rows (count 0, never an
+install target), so all 23 clients remain visible there. Rows split into two fixed sections —
+Installed first, then Not installed, divided by a rule. Detection is measured by the
+backend from the global runtime metadata table (`runtime/metadata.ts`, `RUNTIME_METADATA`): program
+existence across three forms — CLI executable (`cli`), standalone desktop app (`desktop`) and IDE
+(`ide`); a config dir or an existing skills root never counts. `CLIENT_RUNTIME_ORDER` is the
+23-runtime client product list; `RUNTIME_ORDER` is that list followed by the kept extras, then
+`universal` last — the Clients roster is built from `CLIENT_RUNTIME_ORDER` (labels/config metadata
+from the table, with read-only metadata-only rows for runtimes without hooks) and rail ranking
+(`utils/popularity.ts`) derives from `RUNTIME_ORDER`. Each row also lists
+default global config files/dirs (`config`) as metadata only; detection never reads `config`. The
+same table resolves version-probe commands for the Clients roster (`resolveRuntimeCliCommand`).
+Metadata-only roster rows probe their declared `versionCmd`; a missing probe is omitted rather than
+reported as absent.
+Undetected rows stay at half opacity
+while the active row keeps full weight (`HarnessRail`). `universal` is always detected. It filters
+by name once the list is longer than a glance (>8 entries, the same threshold the shared `Combobox`
+uses).
+The ACTIVE host is never filtered away: the rail must still answer "where am I" while the operator
+types a name that excludes it.
 
 A rail pick changes the SCOPE, never the view: the `?tab=` query rides along with the URL, so an
 operator reading the market catalog keeps the market catalog for the next runtime, and one reading
@@ -153,7 +170,7 @@ source adapter ──raw──► normalizer ──► ArtifactSummary / Artifac
   badges in the header; nothing is card-only or list-only, so a bug reproduces in both.
 - The **host tag is a row field, not page chrome.** A pinned page shows every row the selected
   runtime can *load*, while ownership stays per copy: one skill sits in the shared `.agents/skills`
-  tree (`Universal`, read by fifteen runtimes) and another in the runtime's own directory (that runtime
+  tree (`Universal`, read by the shared-tree runtimes) and another in the runtime's own directory (that runtime
   only). Dropping the tag because "the page is already pinned" makes a reader-scoped row look
   runtime-scoped, so it renders in both layouts, labelled with the host catalog's own name and
   tooltipped with the copy's real path.
@@ -166,7 +183,7 @@ source adapter ──raw──► normalizer ──► ArtifactSummary / Artifac
 ## 4. Host × kind matrix
 
 `√` supported · `(CLI)` the landing is materialized by the runtime's own command, its config is
-read-only observation · `—` not applicable. Counts: 18 hosts in the catalog, 16 with a skills
+read-only observation · `—` not applicable. Counts: 16 hosts in the catalog, 14 with a skills
 location, 8 with an MCP landing (4 file merges, 4 CLI-materialized), 12 with a plugin landing.
 
 | host | skills | mcp | plugins | notes |
@@ -184,8 +201,6 @@ location, 8 with an MCP landing (4 file merges, 4 CLI-materialized), 12 with a p
 | factory | — | — | √ | `.factory-plugin/` (`marketplace.json` + `plugin.json`) |
 | kimi | √ | √ | √ | FILE MERGE: `~/.kimi-code/mcp.json` + project `.kimi-code/mcp.json` (`literalEnv`); root `kimi.plugin.json`, install via the local web API |
 | cline | √ | — | — | `~/.cline/skills` / `.cline/skills` — plus the shared tree |
-| amp | √ | — | — | `$XDG/agents/skills` (distinct from `~/.agents`) |
-| windsurf | √ | — | — | `~/.codeium/windsurf/skills` / `.windsurf/skills` |
 | zed | √ | — | — | `.agents/skills` only |
 | grok | √ | √ (CLI) | √ | `grok mcp add … [-s user\|project]` → `~/.grok/config.toml` / project `.grok/config.toml` (TOML, read-only); `grok plugin install {url} --trust` |
 | openclaw | √ | √ (CLI) | √ | `openclaw mcp add …` → `~/.openclaw/openclaw.json` (JSON5, read-only, global-only); `openclaw plugins install <spec> --force` |
@@ -194,11 +209,11 @@ location, 8 with an MCP landing (4 file merges, 4 CLI-materialized), 12 with a p
 
 `opencode-gateway` never appears: proxy mode is a hook mode of `opencode`, not a separate host. The same
 holds for `cursor-proxy` — its harness host is `cursor`, the artifact landing, not the traffic hook
-(Qoder has no harness host yet). Hosts are **not** traffic client ids: VS Code/Zed/Windsurf remain
+(Qoder has no harness host yet). Hosts are **not** traffic client ids: VS Code/Zed remain
 artifact hosts only, and welding the two vocabularies would pollute the traffic domain (ADR-0015 §D2).
 
-**A host is a reader, not a location.** Fifteen hosts read the project `.agents/skills` tree and
-fifteen read the global one (claude is the only skills host outside that shared set), so one
+**A host is a reader, not a location.** Thirteen hosts read the project `.agents/skills` tree and
+thirteen read the global one (claude is the only skills host outside that shared set), so one
 directory has many readers and exactly one owner: the first adapter in registry
 order that resolves to that path (`skillOwner()` in `adapters/index.ts`). Installation, the inventory
 scan and the console all apply that rule. Without it the same directory is recorded as `codex` by an
@@ -284,7 +299,7 @@ The hub therefore maps one author-declared npm tag per runtime — `pi` → `pi-
 `dsh` → `dsh-plugin` (10 048), `opencode` → `opencode-plugin` (2 684), `claude` →
 `claude-code-plugin` (656), `codex` → `codex-plugin` (118), `gemini-cli` →
 `gemini-cli-plugin` (18) — so a page pinned to one harness never opens on another runtime's
-catalog. The remaining hosts (`cursor`, `windsurf`, `zed`, `cline`, `amp`) are
+catalog. The remaining hosts (`cursor`, `zed`, `cline`) are
 deliberately ABSENT: their tags answer 0–25 packages dominated by one cross-tagging publisher, so a
 tag default would render an empty market and call it a catalog. Those pages open on the relevance
 phrase `coding agent plugin` and say so (`noteCode: 'npm-default'`) instead of implying membership.
@@ -367,7 +382,7 @@ All under the existing `/api/admin/*` auth + CSRF gate. Reads are cheap; every w
 | Method & path | Purpose | Notes |
 | :--- | :--- | :--- |
 | `GET /sources` | source registry + health | kind, trust, auth, `browsable`, `unavailableReason`, `hosts` |
-| `GET /hosts` | host catalog as the console sees it | `hasSkills` / `hasMcp` / `hasExt`, the accepted `scopes`, roots + owner for each of them |
+| `GET /hosts` | host catalog as the console sees it | `hasSkills` / `hasMcp` / `hasExt`, the accepted `scopes`, roots + owner for each of them; `clientRuntime` / `metadataOnly` mark the read-only client rows the Skills rail keeps visible |
 | `GET /applies` | last 100 ledger rows | `harness.json` mirror; no paging |
 | `GET /inventory` | manifest + disk reconciliation | per-copy `state` + `removal` descriptors on discovered rows |
 | `GET /mcp/runtime` | live MCP status from every host that exposes one | read-only daemon call (`opencode v2` `GET /api/mcp`); per-server `connected` / `pending` / `disabled` / `needs_auth` / `failed` + error text; an absent or unreachable service contributes no rows (no live claim, never a health verdict) |

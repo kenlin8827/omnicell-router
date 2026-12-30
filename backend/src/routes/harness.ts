@@ -3,10 +3,11 @@ import path from 'node:path';
 import { getProject } from '../projects/store.js';
 import type { FastifyInstance } from 'fastify';
 import { HOSTS } from '../harness/host/hosts.js';
+import { CLIENT_RUNTIME_ORDER, RUNTIME_METADATA, runtimeInstallState } from '../runtime/metadata.js';
+import { detectZCodeVersion } from '../cli/clients/zcode.js';
 import { popularityRank } from '../utils/popularity.js';
 import {
   adapterFor,
-  hostDetected,
   isPluginHost,
   isMcpHost,
   isSkillsHost,
@@ -660,50 +661,89 @@ export function registerHarnessRoutes(app: FastifyInstance, opts: { marketplaceF
   });
 
   // Host catalog + resolved roots. `origin` explains why a path is what it is.
-  app.get('/api/admin/harness/hosts', async () => ({
+  app.get('/api/admin/harness/hosts', async () => {
+    // ZCode's Windows NSIS installer can live on any drive, so the uninstall registry is part of
+    // the install fact; runtimeInstallState checks only the known roots.
+    const zcodeInstalled = (await detectZCodeVersion()) !== null;
+    const runtimeInstall = (id: string) => {
+      const state = runtimeInstallState(id);
+      return id === 'zcode' && zcodeInstalled && !state.detected
+        ? { ...state, detected: true, desktop: true }
+        : state;
+    };
+    return {
     status: 'ok',
     // The scopes this build accepts (ADR-0015 §D2 "Scope") — the build-wide accept list. What a
     // given host can actually land per kind is narrower: `kindScopes` below is the per-host
     // answer, and the writers refuse a scope absent from it.
     scopes: [...ENABLED_SCOPES],
-    hosts: HOSTS.map((host) => {
-      const adapter = adapterFor(host.id)!;
-      const roots = {
-        global: skillRootsFor(host.id, 'global'),
-      };
-      // `owner` names the host a copy would be recorded under in that scope. A host that is not its
-      // own owner is an alias: it reads a directory another host already owns.
-      return {
-        id: host.id,
-        label: host.label,
-        /** Popularity order shared with the Clients page (1 = most popular; unranked = last).
-         *  `universal` is unranked by design — the rail pins it first by id. */
-        rank: popularityRank(host.id),
-        /** Present on this machine (executable, config dir, or an existing skills root). The
-         *  console rail hides undetected hosts — but never one whose rows are already landed. */
-        detected: hostDetected(adapter),
-        hasSkills: isSkillsHost(adapter),
-        /** MCP-capable host: its adapter implements the MCP landing capability. */
-        hasMcp: isMcpHost(adapter),
-        /** Plugin-capable host: its adapter implements the plugin landing capability. */
-        hasExt: isPluginHost(adapter),
-        /** Per-profile plugin store (DSH): the targets the console may pick. */
-        ...(isPluginHost(adapter) && adapter.installProfiles ? { profiles: adapter.installProfiles() } : {}),
-        /** Per-kind scope capability (ADR-0015 §D2): the scopes an install may target for each
-         *  kind. The console greys out a scope absent from the kind's list instead of letting
-         *  the operator aim an install at a landing the runtime has no write grammar for. */
-        kindScopes: {
-          skill: [...adapter.supportedScopes('skill')],
-          mcp: [...adapter.supportedScopes('mcp')],
-          plugin: [...adapter.supportedScopes('plugin')],
-        },
-        roots,
-        owner: {
-          global: roots.global[0] ? skillOwner(roots.global[0].root, 'global') : null,
-        },
-      };
-    }),
-  }));
+    hosts: [
+      ...HOSTS.map((host) => {
+        const adapter = adapterFor(host.id)!;
+        const install = runtimeInstall(host.id);
+        const roots = {
+          global: skillRootsFor(host.id, 'global'),
+        };
+        // `owner` names the host a copy would be recorded under in that scope. A host that is not its
+        // own owner is an alias: it reads a directory another host already owns.
+        return {
+          id: host.id,
+          label: host.label,
+          /** True for the 23 client runtimes from the global metadata table. The Skills rail lists
+           *  every client runtime, even when it has no skills adapter yet. */
+          clientRuntime: (CLIENT_RUNTIME_ORDER as readonly string[]).includes(host.id),
+          /** Popularity order shared with the Clients page (1 = most popular; unranked = last).
+           *  `universal` is unranked by design — the rail pins it first by id. */
+          rank: popularityRank(host.id),
+          /** Present on this machine through any installed program form (cli, desktop, or ide — see
+           *  runtime/metadata.ts). The console rail splits detected from undetected into two sections. */
+          detected: install.detected,
+          /** Which program forms were found on this machine (program existence only). */
+          installed: { cli: install.cli, desktop: install.desktop, ide: install.ide },
+          hasSkills: isSkillsHost(adapter),
+          /** MCP-capable host: its adapter implements the MCP landing capability. */
+          hasMcp: isMcpHost(adapter),
+          /** Plugin-capable host: its adapter implements the plugin landing capability. */
+          hasExt: isPluginHost(adapter),
+          /** Per-profile plugin store (DSH): the targets the console may pick. */
+          ...(isPluginHost(adapter) && adapter.installProfiles ? { profiles: adapter.installProfiles() } : {}),
+          /** Per-kind scope capability (ADR-0015 §D2): the scopes an install may target for each
+           *  kind. The console greys out a scope absent from the kind's list instead of letting
+           *  the operator aim an install at a landing the runtime has no write grammar for. */
+          kindScopes: {
+            skill: [...adapter.supportedScopes('skill')],
+            mcp: [...adapter.supportedScopes('mcp')],
+            plugin: [...adapter.supportedScopes('plugin')],
+          },
+          roots,
+          owner: {
+            global: roots.global[0] ? skillOwner(roots.global[0].root, 'global') : null,
+          },
+        };
+      }),
+      // Metadata-only client runtimes have no harness adapter yet, but the Skills rail still needs
+      // every client runtime visible. They are read-only rows: no landing, no install target.
+      ...CLIENT_RUNTIME_ORDER.filter((id) => !HOSTS.some((host) => host.id === id)).map((id) => {
+        const install = runtimeInstall(id);
+        return {
+          id,
+          label: RUNTIME_METADATA[id].label,
+          clientRuntime: true,
+          metadataOnly: true,
+          rank: popularityRank(id),
+          detected: install.detected,
+          installed: { cli: install.cli, desktop: install.desktop, ide: install.ide },
+          hasSkills: false,
+          hasMcp: false,
+          hasExt: false,
+          kindScopes: { skill: [], mcp: [], plugin: [] },
+          roots: { global: [] },
+          owner: { global: null },
+        };
+      }),
+    ],
+    };
+  });
 
   // Apply ledger — the audit trail behind every install/remove (ADR-0015 apply ledger).
   app.get('/api/admin/harness/applies', async () => ({ status: 'ok', applies: recentApplies(100) }));

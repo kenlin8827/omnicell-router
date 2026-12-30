@@ -12,8 +12,6 @@ import type { SkillsSpec } from './types.js';
 export class ClineAdapter extends BaseHostAdapter {
   readonly id = 'cline' as const;
   readonly extensionDir = '.clinerules';
-  readonly presence = { command: 'code', dir: path.join(home(), '.cline') };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: path.join(home(), '.cline', 'skills'),
     project: path.join('.cline', 'skills'),

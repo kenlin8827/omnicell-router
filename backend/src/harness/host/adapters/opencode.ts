@@ -18,8 +18,6 @@ export class OpencodeAdapter extends BaseHostAdapter {
   readonly id = 'opencode' as const;
   readonly configRootEnv = 'OPENCODE_CONFIG_DIR';
   readonly extensionDir = '.opencode';
-  readonly presence = { command: 'opencode', dir: CONFIG_DIR };
-
   protected readonly skillsSpec: SkillsSpec = {
     global: path.join(xdgConfig(), 'opencode', 'skills'),
     project: UNIVERSAL_SKILLS.project,
