@@ -27,6 +27,7 @@ export interface SessionRowActions {
   onViewUsage: (s: SessionRecord) => void;
   onJumpCapture: (s: SessionRecord) => void;
   onOpenMessages: (s: SessionRecord) => void;
+  onOpenContext: (s: SessionRecord) => void;
   onDelete: (s: SessionRecord) => void;
 }
 
@@ -42,7 +43,22 @@ export interface SessionListProps extends SessionRowActions {
    *  locate). Applied after the page containing it has loaded; cleared by the
    *  page after a short flash. */
   highlightSessionId?: string | null;
+  /** Session selected in either pane; the matching row/card carries the
+   *  persistent selection style. */
+  selectedSessionId: string | null;
+  /** Select a row/card from the paged list (the right-pane half of the
+   *  chronology-rail ↔ list selection linkage). */
+  onSelectSession: (sessionId: string) => void;
 }
+
+/** Nested controls inside a session row/card own their click; selecting the
+ *  session would fire as an unwanted side effect of copying, folding or an
+ *  action button. */
+const SELECTION_IGNORE_SELECTOR =
+  'button, a, input, select, textarea, summary, [role="button"], [contenteditable="true"]';
+
+export const isSelectionIgnoredClick = (target: EventTarget | null): boolean =>
+  target instanceof Element && target.closest(SELECTION_IGNORE_SELECTOR) !== null;
 
 export type { SessionRowModel };
 
@@ -67,5 +83,6 @@ export const pickRowActions = (src: SessionRowActions): SessionRowActions => ({
   onViewUsage: src.onViewUsage,
   onJumpCapture: src.onJumpCapture,
   onOpenMessages: src.onOpenMessages,
+  onOpenContext: src.onOpenContext,
   onDelete: src.onDelete,
 });

@@ -211,6 +211,40 @@ path absent from the layout table is silently dropped in both directions, so the
 row is what makes the knob persist; the bump is what makes a saved file declare
 its layout. Hot-applied on config save like `requestCapture`.
 
+### 8. Context breakdown — a read-time projection (amended 2026-12-30)
+
+The console's context dialog reads ONE stored record and projects it into
+structural sections: system prompt (`instructions` + system messages),
+user / developer messages, assistant messages, reasoning, tool calls, tool
+results (grouped by the matching `tool_call`'s tool name), tool definitions
+(grouped by `ToolDef.type`), and everything else (`compaction`,
+`item_reference`, `extension`). `GET /api/admin/sessions/:id/context`
+(optional `?requestId=`, default latest stored request) serves it; 404 when
+the session has no snapshot transcript.
+
+- Sections are estimated from UTF-8 BYTES with `PROMPT_BYTES_PER_TOKEN`
+  (≈ 3.6 bytes/token), never a tokenizer the gateway does not have; the UI
+  marks them `≈`. Media parts are counted, never byte-estimated.
+- The TOTAL (`usedTokens` / `windowTokens` / `usedPercent` / `freeTokens`) is
+  a different fact: provider-reported prompt tokens from the trace (falling
+  back to the stored response usage) against the SERVED request's model
+  (`trace.execution.modelUsed ?? turn.servedModel`) declared
+  `contextWindow`. An undeclared window stays null rather than guessed.
+- The snapshot is pre-compression while usage is post-gateway-compression;
+  a compressed request carries `compressed: true` and the UI says the
+  sections show what the client sent while the total is reported usage.
+- The payload also carries session-level counts read from the trace ring:
+  `compactionCount` (traces whose turn decision is `compaction_handover` or
+  `ambiguous_compaction` — client context compactions) and
+  `gatewayCompression` (`compressedTurns` = requests with at least one applied
+  gateway stage, per-stage `rtkTurns` / `headroomTurns` / `cavemanTurns`, and
+  `skippedTurns`). The console renders both as stat tiles beside the section
+  table; per-row columns show estimated tokens, share of the estimated prompt,
+  and share of the declared window (the last column disappears when the model
+  declares no window, while the share column always remains).
+- Client-side concepts the gateway cannot observe (instruction files, skills,
+  auto-compact buffers, client threshold percentages) are NOT fabricated.
+
 ## Consequences
 
 - A conversation can be exported from one instance and imported into another as

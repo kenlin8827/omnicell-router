@@ -1826,6 +1826,78 @@ export interface TranslationDict {
     compressionSkipped: string;
     /** Per-request tooltip: caveman prompt level injected. */
     compressionCaveman: string;
+    /** Session row/card action: context breakdown dialog (structural sections of the latest stored request). */
+    openContext: string;
+    /** Dialog title of the context breakdown. */
+    contextTitle: string;
+    /** Hover tip on `model · #turnIndex`: which conversation turn the shown request belongs to. */
+    contextTurnTip: string;
+    /** Hover tip when the request carries no user prompt (turnIndex is null). */
+    contextTurnNoneTip: string;
+    /** Headline: provider-reported prompt tokens against the served model's window. */
+    contextUsedOf: string;
+    /** Headline when the model declares no context window: usage only. */
+    contextUsedOnly: string;
+    /** Headline when no provider usage was recorded for the request. */
+    contextNoUsage: string;
+    /** Remaining tokens before the declared window is full. */
+    contextFree: string;
+    /** Breakdown row label: system prompt (instructions + system messages). */
+    contextCategorySystem: string;
+    /** Breakdown row label: user and developer messages. */
+    contextCategoryUserMessages: string;
+    /** Breakdown row label: assistant messages. */
+    contextCategoryAssistantMessages: string;
+    /** Breakdown row label: reasoning / thinking items. */
+    contextCategoryThinking: string;
+    /** Breakdown row label: tool call items. */
+    contextCategoryToolCalls: string;
+    /** Breakdown row label: tool result items. */
+    contextCategoryToolResults: string;
+    /** Breakdown row label: tool definitions. */
+    contextCategoryTools: string;
+    /** Breakdown row label: other canonical items (compaction, references). */
+    contextCategoryOther: string;
+    /** Tool-result child label when the result names no observed tool call. */
+    contextToolUnknown: string;
+    /** Tool-definition child label: function tools. */
+    contextToolTypeFunction: string;
+    /** Tool-definition child label: custom tools. */
+    contextToolTypeCustom: string;
+    /** Tool-definition child label: built-in tools. */
+    contextToolTypeBuiltin: string;
+    /** Tool-definition child label: extension tools. */
+    contextToolTypeExtension: string;
+    /** Footnote: total estimated section size. */
+    contextEstimatedTotal: string;
+    /** Footnote: how section estimates are derived. */
+    contextEstimatedNote: string;
+    /** Footnote: the request was compressed by the gateway, so usage and sections differ in basis. */
+    contextCompressedNotice: string;
+    /** Footnote: media parts excluded from the text estimate. */
+    contextMediaNote: string;
+    /** Dialog state: the session has no snapshot transcript. */
+    contextNoTranscript: string;
+    /** Dialog state: loading context breakdown failed. */
+    contextLoadFailed: string;
+    /** Table column: structural section name. */
+    contextColSection: string;
+    /** Table column: estimated tokens for the section. */
+    contextColTokens: string;
+    /** Table column: share of the estimated prompt total. */
+    contextColShare: string;
+    /** Table column: share of the served model's context window. */
+    contextColWindow: string;
+    /** Stat tile label: client context compactions observed in the session. */
+    contextCompactions: string;
+    /** Stat tile tooltip: what the compaction count means. */
+    contextCompactionsTip: string;
+    /** Stat tile label: gateway compression stages applied across the session. */
+    contextCompressions: string;
+    /** Stat tile tooltip: what the gateway compression count means. */
+    contextCompressionsTip: string;
+    /** Stat tile detail: per-stage hit counts. */
+    contextCompressionStages: string;
     thTokensTotal: string;
     tokensTotalTip: string;
     thCost: string;

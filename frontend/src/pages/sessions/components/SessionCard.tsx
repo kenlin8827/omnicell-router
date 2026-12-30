@@ -8,7 +8,7 @@ import { NO_VALUE } from '../constants';
 import { fixedPrefixAdvisory, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useScrollHighlight } from '../hooks/useScrollHighlight';
-import type { SessionRowActions } from '../types';
+import { isSelectionIgnoredClick, type SessionRowActions } from '../types';
 import { AdvisoryMark, IdSourceBadge, LastActiveCell, ModelRefInline, TierBadge, speedSubLine, speedTip, tokensTip } from './cells';
 import { SessionActions } from './SessionActions';
 import {
@@ -95,7 +95,9 @@ export const SessionCard: React.FC<{
   children?: React.ReactNode;
   /** Chronology-rail locate target — scroll into view + flash. */
   highlight?: boolean;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, children, highlight }) => {
+  selected?: boolean;
+  onSelect: () => void;
+}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, children, highlight, selected, onSelect }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
@@ -103,9 +105,21 @@ export const SessionCard: React.FC<{
   const hasOrigin = Boolean((s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0));
   const nestedChildren = React.Children.count(children) > 0 ? children : null;
   const cardRef = useScrollHighlight<HTMLDivElement>(!!highlight);
+  const handleSelectClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isSelectionIgnoredClick(e.target)) return;
+    const nested = e.target instanceof Element ? e.target.closest('.session-card') : null;
+    if (nested && nested !== e.currentTarget) return;
+    onSelect();
+  };
 
   return (
-    <div className="session-card" ref={cardRef} data-session-id={s.id}>
+    <div
+      className="session-card"
+      ref={cardRef}
+      data-session-id={s.id}
+      data-selected={selected ? 'true' : undefined}
+      onClick={handleSelectClick}
+    >
       {/* Title band: the conversation's subject leads the card at title weight
           and main-text colour, so stacked cards are told apart by what was
           asked rather than by their machine id. Click copies the full prompt

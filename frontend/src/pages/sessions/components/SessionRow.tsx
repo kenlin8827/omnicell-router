@@ -9,7 +9,7 @@ import { BRANCH_INDENT, BRANCH_RAIL_BASE, NO_VALUE, STALL_RATIO_WARN } from '../
 import { fmtStallRatio, tokenDisplay, type SessionRowModel } from '../domain';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useScrollHighlight } from '../hooks/useScrollHighlight';
-import type { SessionRowActions } from '../types';
+import { isSelectionIgnoredClick, type SessionRowActions } from '../types';
 import {
   AdvisoryMark,
   IdSourceBadge,
@@ -45,15 +45,27 @@ export const SessionRow: React.FC<{
   captureOn: boolean;
   actions: SessionRowActions;
   highlight?: boolean;
-}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, highlight }) => {
+  selected?: boolean;
+  onSelect: () => void;
+}> = ({ row, collapsedBranches, onToggleBranch, captureOn, actions, highlight, selected, onSelect }) => {
   const { t } = useI18n();
   const copy = useCopyFeedback();
   const { session: s, depth, childCount } = row;
   const hasOrigin = Boolean((s.apiKeys && s.apiKeys.length > 0) || (s.clientFamilies && s.clientFamilies.length > 0));
   const rowRef = useScrollHighlight<HTMLTableRowElement>(!!highlight);
+  const handleSelectClick = (e: React.MouseEvent<HTMLTableRowElement>) => {
+    if (isSelectionIgnoredClick(e.target)) return;
+    onSelect();
+  };
 
   return (
-    <tr ref={rowRef} data-session-id={s.id} style={{ borderBottom: '1px solid var(--divider)' }}>
+    <tr
+      ref={rowRef}
+      data-session-id={s.id}
+      data-selected={selected ? 'true' : undefined}
+      onClick={handleSelectClick}
+      style={{ borderBottom: '1px solid var(--divider)' }}
+    >
       <td
         className="session-tree-cell"
         style={{
@@ -321,7 +333,13 @@ export const SessionRow: React.FC<{
       <td style={{ padding: '10px 8px', color: 'var(--text-dim)', textAlign: 'center' }}>
         <LastActiveCell at={s.lastActiveAt} />
       </td>
-      <td style={{ ...stickyBodyCell, padding: '10px 12px' }}>
+      <td
+        style={{
+          ...stickyBodyCell,
+          background: 'var(--session-selected-bg, var(--card-bg))',
+          padding: '10px 12px',
+        }}
+      >
         <SessionActions session={s} captureOn={captureOn} actions={actions} />
       </td>
     </tr>

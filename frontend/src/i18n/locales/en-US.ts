@@ -1907,6 +1907,78 @@ export const enUS: TranslationDict = {
     compressionSkipped: 'Headroom skipped: {reason}',
     /** Per-request tooltip: caveman prompt level injected. */
     compressionCaveman: 'Caveman level: {level}',
+    /** Session row/card action: context breakdown dialog (structural sections of the latest stored request). */
+    openContext: 'Context breakdown',
+    /** Dialog title of the context breakdown. */
+    contextTitle: 'Context',
+    /** Hover tip on `model · #turnIndex`: which conversation turn the shown request belongs to. */
+    contextTurnTip: 'Turn {n}: the {n}th user prompt in this session. Requests continuing the same prompt (tool loops) share this turn.',
+    /** Hover tip when the request carries no user prompt (turnIndex is null). */
+    contextTurnNoneTip: 'This request has no user prompt, so it belongs to no turn.',
+    /** Headline: provider-reported prompt tokens against the served model's window. */
+    contextUsedOf: '{used} of {window} tokens',
+    /** Headline when the model declares no context window: usage only. */
+    contextUsedOnly: '{used} tokens · window unknown',
+    /** Headline when no provider usage was recorded for the request. */
+    contextNoUsage: 'Provider usage not recorded for this request.',
+    /** Remaining tokens before the declared window is full. */
+    contextFree: '{free} free',
+    /** Breakdown row label: system prompt (instructions + system messages). */
+    contextCategorySystem: 'System prompt',
+    /** Breakdown row label: user and developer messages. */
+    contextCategoryUserMessages: 'User / Developer messages',
+    /** Breakdown row label: assistant messages. */
+    contextCategoryAssistantMessages: 'Assistant messages',
+    /** Breakdown row label: reasoning / thinking items. */
+    contextCategoryThinking: 'Assistant thinking',
+    /** Breakdown row label: tool call items. */
+    contextCategoryToolCalls: 'Tool calls',
+    /** Breakdown row label: tool result items. */
+    contextCategoryToolResults: 'Tool results',
+    /** Breakdown row label: tool definitions. */
+    contextCategoryTools: 'Tool definitions',
+    /** Breakdown row label: other canonical items (compaction, references). */
+    contextCategoryOther: 'Other',
+    /** Tool-result child label when the result names no observed tool call. */
+    contextToolUnknown: 'unknown',
+    /** Tool-definition child label: function tools. */
+    contextToolTypeFunction: 'Function tools',
+    /** Tool-definition child label: custom tools. */
+    contextToolTypeCustom: 'Custom tools',
+    /** Tool-definition child label: built-in tools. */
+    contextToolTypeBuiltin: 'Built-in tools',
+    /** Tool-definition child label: extension tools. */
+    contextToolTypeExtension: 'Extension tools',
+    /** Footnote: total estimated section size. */
+    contextEstimatedTotal: 'Estimated sections total ≈ {tokens} tokens',
+    /** Footnote: how section estimates are derived. */
+    contextEstimatedNote: 'Section sizes are estimated from request bytes (≈ {ratio} bytes/token), not from the model tokenizer.',
+    /** Footnote: the request was compressed by the gateway, so usage and sections differ in basis. */
+    contextCompressedNotice: 'This request was compressed by the gateway: the total is post-compression usage, while the sections show the request the client sent.',
+    /** Footnote: media parts excluded from the text estimate. */
+    contextMediaNote: '{count} media part(s) are not included in the text estimate.',
+    /** Dialog state: the session has no snapshot transcript. */
+    contextNoTranscript: 'No snapshot transcript for this session, so the context breakdown is unavailable.',
+    /** Dialog state: loading context breakdown failed. */
+    contextLoadFailed: 'Failed to load the context breakdown.',
+    /** Table column: structural section name. */
+    contextColSection: 'Section',
+    /** Table column: estimated tokens for the section. */
+    contextColTokens: 'Tokens',
+    /** Table column: share of the estimated prompt total. */
+    contextColShare: 'Share',
+    /** Table column: share of the served model's context window. */
+    contextColWindow: 'Of window',
+    /** Stat tile label: client context compactions observed in the session. */
+    contextCompactions: 'Context compactions',
+    /** Stat tile tooltip: what the compaction count means. */
+    contextCompactionsTip: 'Requests whose conversation history was replaced by client-side compaction',
+    /** Stat tile label: gateway compression stages applied across the session. */
+    contextCompressions: 'Gateway compressions',
+    /** Stat tile tooltip: what the gateway compression count means. */
+    contextCompressionsTip: 'Requests compressed by at least one gateway stage (RTK, headroom, caveman)',
+    /** Stat tile detail: per-stage hit counts. */
+    contextCompressionStages: 'RTK {rtk} · Headroom {headroom} · Caveman {caveman}',
     thTokensTotal: 'Total Tokens',
     tokensTotalTip: 'Total = input + output; cached tokens are a subset of input and are not double-counted.',
     thCost: 'Cost',

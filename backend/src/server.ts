@@ -72,6 +72,7 @@ import type { TripScope } from './resilience/types.js';
 import type { CaptureKeyIdentity } from './capture/recorder.js';
 import { buildSessionBundle, parseSessionBundle, sessionBundleName, SessionBundleError } from './snapshot/bundle.js';
 import { buildMessageTree } from './snapshot/tree.js';
+import { sessionContextBreakdownOf, sessionContextCountsOf } from './snapshot/context-breakdown.js';
 import { HANDOFF_MODES, HANDOFF_TARGETS, HandoffError, exportJsonlSession, migrateSession, type HandoffMode, type HandoffTarget } from './snapshot/handoff/index.js';
 import { summarizeHandoff } from './snapshot/handoff/summarize.js';
 import { IMPORT_BODY_LIMIT_BYTES } from './config/env-archive.js';
@@ -2185,6 +2186,53 @@ export function createServer(
       });
     }
     return { object: 'session_snapshot', ...snap };
+  });
+
+  /**
+   * Context breakdown of one stored snapshot request (ADR-0038): section
+   * sizes estimated from the pre-compression request plus the
+   * provider-reported prompt tokens and the served model's context window.
+   * Defaults to the session's latest stored request; `requestId` picks one.
+   */
+  app.get('/api/admin/sessions/:id/context', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const query = req.query as { requestId?: string | string[] };
+    const requestId = typeof query.requestId === 'string'
+      ? query.requestId
+      : Array.isArray(query.requestId) && typeof query.requestId[0] === 'string'
+        ? query.requestId[0]
+        : undefined;
+    const snap = orchestrator.getSnapshotStore().read(id);
+    if (!snap || snap.turns.length === 0) {
+      return reply.status(404).send({
+        error: { message: `No snapshot transcript for session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    const turn = requestId ? snap.turns.find((t) => t.requestId === requestId) : snap.turns[snap.turns.length - 1];
+    if (!turn) {
+      return reply.status(404).send({
+        error: { message: `No snapshot request '${requestId}' in session '${id}'`, type: 'invalid_request_error' },
+      });
+    }
+    const trace = orchestrator.getTraceTracker().getTrace(turn.requestId);
+    const model = trace?.execution.modelUsed ?? turn.servedModel;
+    const counts = sessionContextCountsOf(orchestrator.getTraceTracker().getTracesBySession(id));
+    return {
+      object: 'session_context',
+      sessionId: id,
+      ...sessionContextBreakdownOf({
+        requestId: turn.requestId,
+        turnIndex: turn.turnIndex,
+        timestamp: turn.ts,
+        model,
+        request: turn.request,
+        usedTokens: trace?.finops.inputTokens ?? turn.response.usage?.inputTokens ?? null,
+        windowTokens: orchestrator.getRegistry().getModel(model)?.contextWindow ?? null,
+        compressed: Boolean(trace?.request.compression),
+        compactionCount: counts.compactionCount,
+        gatewayCompression: counts.gatewayCompression,
+      }),
+    };
   });
 
   app.get('/api/admin/sessions/:id/resume', async (req, reply) => {

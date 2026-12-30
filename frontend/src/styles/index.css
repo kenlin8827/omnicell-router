@@ -445,7 +445,25 @@ td, th {
 /* While the pointer is on a card, its title takes the accent so the hovered
    card is told apart from its neighbours at a glance (the border lift alone
    is too faint across a wall of stacked cards). */
-.session-card:hover .session-card-title {
+ .session-card:hover .session-card-title {
+  color: var(--accent);
+}
+/* Bidirectional session selection (chronology rail ↔ paged list): the
+   selected row/card keeps a quiet accent wash after the transient locate flash
+   ends. `--session-selected-bg` is also read by the sticky action cell, whose
+   inline style otherwise paints an opaque card background over the row tint. */
+.scroll-table-body tr[data-selected='true'],
+.session-card[data-selected='true'] {
+  --session-selected-bg: color-mix(in srgb, var(--accent) 8%, var(--card-bg));
+  background: var(--session-selected-bg);
+}
+.scroll-table-body tr[data-selected='true'] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.session-card[data-selected='true'] {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--card-border));
+}
+.session-card[data-selected='true'] .session-card-title {
   color: var(--accent);
 }
 /* Chronology-rail locate: the target row/card briefly gets a soft accent halo

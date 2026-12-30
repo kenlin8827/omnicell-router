@@ -20,6 +20,7 @@ export { SessionCardList } from './components/SessionCardList';
 export { SessionsChronologyRail } from './components/SessionsChronologyRail';
 export { TimelineDialog } from './dialogs/timeline/TimelineDialog';
 export { MessagesDialog } from './dialogs/messages/MessagesDialog';
+export { ContextDialog } from './dialogs/context/ContextDialog';
 
 export { AUTO_REFRESH_KEY, RAIL_WIDTH_KEY, TIMELINE_COLLAPSED_KEY, readFilterPref, writeFilterPref } from './prefs';
 export type { SessionsViewMode } from './prefs';

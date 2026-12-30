@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useI18n } from '../../../i18n/I18nContext';
 import { FONT_MONO } from '../../../lib/fonts';
@@ -16,7 +16,9 @@ import { ClientFamilyIcon } from './ClientFamilyIcon';
  * narrow-viewport drawer, where the panel needs its own title and close control. Clicking a node locates that
  * session (the page computes the target's page index from the rail's order and
  * navigates). A subtle row tint identifies sessions on the current page; the
- * most recently located session has a stronger persistent selection.
+ * selected session has a stronger persistent selection, mirrored by the
+ * paged list on the right. Selecting from either side reveals the node here —
+ * unfolding its day bucket and raising the progressive render cap when needed.
  *
  * The rail is a navigation aid, not a live monitor: its data is fetched once
  * per filter/mutation (see {@link useSessionSummaries}), not polled. Bucket
@@ -35,9 +37,13 @@ export interface SessionsChronologyRailProps {
   loading: boolean;
   /** Sessions rendered on the current table page (for the accented node). */
   currentPageIds: Set<string>;
-  /** Session most recently located from the rail. Persistently styled until
-   *  another node is located, so the operator sees what they jumped to. */
-  activeSessionId?: string | null;
+  /** Session selected in either pane. Persistently styled until another
+   *  session is selected, so both sides agree on the target. */
+  selectedSessionId?: string | null;
+  /** Increments on every selection request, including re-selecting the same
+   *  session, so the rail re-reveals a node hidden by a folded bucket or the
+   *  render cap. */
+  selectionSeq?: number;
   onLocate: (sessionId: string) => void;
   /** Collapse the rail back to a thin bar. */
   onCollapse?: () => void;
@@ -67,7 +73,8 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
   total,
   loading,
   currentPageIds,
-  activeSessionId,
+  selectedSessionId,
+  selectionSeq = 0,
   onLocate,
   onCollapse,
   width = RAIL_DEFAULT_WIDTH,
@@ -99,6 +106,50 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
     setPrevSummaries(summaries);
     setRenderCap(INITIAL_CAP);
   }
+
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const pendingScrollIdRef = useRef<string | null>(null);
+
+  // Reveal the selected node: the rail is the left half of the bidirectional
+  // selection, so a row/card selected on the right must unfold its day bucket
+  // and raise the progressive render cap when the node sits past the mounted
+  // batch. `selectionSeq` makes a repeat click on the same session re-reveal.
+  useEffect(() => {
+    if (!selectedSessionId) {
+      pendingScrollIdRef.current = null;
+      return;
+    }
+    const flatIndex = summaries.findIndex((s) => s.id === selectedSessionId);
+    if (flatIndex < 0) return;
+    const target = summaries[flatIndex];
+    pendingScrollIdRef.current = selectedSessionId;
+    const key = dayKey(target.lastActiveAt);
+    setCollapsedBuckets((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
+    // The cap counts expanded nodes in bucket order. The flat index over the
+    // full summary order overestimates when earlier buckets are folded, which
+    // is harmless: folded buckets consume no cap and render no nodes.
+    setRenderCap((prev) => (prev >= flatIndex + 1 ? prev : flatIndex + 1));
+  }, [selectedSessionId, selectionSeq, summaries]);
+
+  // Scroll the rail viewport to the selected node once the reveal effect has
+  // mounted it. Only runs for an explicit selection request (pending id), so
+  // manually folding a bucket afterwards does not drag the viewport back.
+  useEffect(() => {
+    const id = pendingScrollIdRef.current;
+    const scroller = scrollerRef.current;
+    if (!id || !scroller) return;
+    const node = Array.from(scroller.querySelectorAll<HTMLElement>('[data-session-node]')).find(
+      (el) => el.dataset.sessionNode === id,
+    );
+    if (!node) return;
+    pendingScrollIdRef.current = null;
+    node.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+  }, [selectedSessionId, selectionSeq, summaries, collapsedBuckets, renderCap]);
 
   const bucketLabel = (key: string, sampleMs: number): string => {
     if (sameCalendarDay(sampleMs, today)) return t('sessions.chronologyToday');
@@ -171,10 +222,10 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
         {!collapsed &&
           items.slice(0, Math.max(0, renderCap - placed)).map((s) => {
             const visible = currentPageIds.has(s.id);
-            const active = !!activeSessionId && s.id === activeSessionId;
+            const selected = !!selectedSessionId && s.id === selectedSessionId;
             const clients = s.clientFamilies ?? [];
             const clientNames = clients.map((f) => f.id === 'unknown' ? t('sessions.clientOther') : f.label).join(', ');
-            const rowBg = active
+            const rowBg = selected
               ? 'color-mix(in srgb, var(--accent) 10%, var(--card-bg))'
               : visible
                 ? 'color-mix(in srgb, var(--accent) 4%, var(--card-bg))'
@@ -185,9 +236,9 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                 type="button"
                 className="sessions-rail-row"
                 data-session-node={s.id}
-                data-rail-active={active ? 'true' : undefined}
+                data-rail-active={selected ? 'true' : undefined}
                 data-rail-visible={visible ? 'true' : undefined}
-                aria-current={active ? 'true' : undefined}
+                aria-current={selected ? 'true' : undefined}
                 onClick={() => onLocate(s.id)}
                 title={[s.firstUserMessage, s.id, clientNames].filter(Boolean).join(' · ')}
                 style={{
@@ -198,7 +249,7 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                   padding: '9px 10px',
                   border: 'none',
                   borderRadius: 8,
-                  boxShadow: active ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)' : 'none',
+                  boxShadow: selected ? 'inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent)' : 'none',
                   background: rowBg,
                   cursor: 'pointer',
                   textAlign: 'left',
@@ -223,8 +274,8 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
                     whiteSpace: 'nowrap',
                     fontSize: 'var(--text-sm)',
                     lineHeight: 'var(--leading-tight)',
-                    color: active || visible ? 'var(--text-main)' : 'var(--text-muted)',
-                    fontWeight: active ? 'var(--font-medium)' : 'var(--font-regular)',
+                    color: selected || visible ? 'var(--text-main)' : 'var(--text-muted)',
+                    fontWeight: selected ? 'var(--font-medium)' : 'var(--font-regular)',
                   }}
                 >
                   {s.firstUserMessage || formatSessionId(s.id)}
@@ -315,7 +366,7 @@ export const SessionsChronologyRail: React.FC<SessionsChronologyRailProps> = ({
           </span>
         </div>
       )}
-      <div style={{ flex: 1, overflowY: 'auto', scrollbarWidth: 'thin', padding: '0 8px 8px 0' }}>
+      <div ref={scrollerRef} style={{ flex: 1, overflowY: 'auto', scrollbarWidth: 'thin', padding: '0 8px 8px 0' }}>
         {loading && summaries.length === 0 ? (
           <div style={{ padding: '12px 8px 12px 0', fontSize: 'var(--text-xs)', color: 'var(--text-dim)' }}>
             {t('common.loading')}

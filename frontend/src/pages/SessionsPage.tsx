@@ -8,6 +8,7 @@ import { Pagination } from '../components/Pagination';
 import { useSplitterWidth, VSplitter } from '../components/Splitter';
 import {
   AUTO_REFRESH_KEY,
+  ContextDialog,
   MessagesDialog,
   PAGE_SIZES,
   RAIL_DEFAULT_WIDTH,
@@ -158,6 +159,8 @@ export const SessionsPage: React.FC = () => {
    * and stacking them produced a scroller inside a scroller.
    */
   const [messagesFor, setMessagesFor] = useState<SessionRecord | null>(null);
+  /** Context breakdown dialog target: the structural sections of the latest stored request. */
+  const [contextFor, setContextFor] = useState<SessionRecord | null>(null);
   // Branches the operator folded in the current page. Keyed by parent id;
   // a parent that scrolls off the page simply leaves a harmless stale entry.
   const [collapsedBranches, setCollapsedBranches] = useState<Set<string>>(new Set());
@@ -165,10 +168,19 @@ export const SessionsPage: React.FC = () => {
   // view and flashed. Cleared after a short window so a later re-locate of the
   // same id re-triggers the effect.
   const [highlightSessionId, setHighlightSessionId] = useState<string | null>(null);
-  // The session most recently located from the rail. Persists (until another
-  // locate) so the rail can mark it active — distinct from the table flash,
-  // which is transient. Cleared implicitly only by locating a different node.
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // Selected session — one id shared by the chronology rail and the paged
+  // list, so selection is bidirectional: a rail node selected on the left
+  // locates its row/card on the right, and a row/card clicked on the right
+  // selects and reveals its node in the rail. `seq` increments on every
+  // selection request (including re-clicking the same session) so the rail
+  // re-reveals even when the id itself does not change. Distinct from the
+  // transient `highlightSessionId` flash.
+  const [selection, setSelection] = useState<{ id: string; seq: number } | null>(null);
+  const selectedSessionId = selection?.id ?? null;
+  const selectionSeq = selection?.seq ?? 0;
+  const selectSession = useCallback((sessionId: string) => {
+    setSelection((prev) => ({ id: sessionId, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   // Refresh both the paged table and the rail's summary set. Used as the
   // mutation hook's changed/cleared callback so a delete or clear keeps the
@@ -224,14 +236,15 @@ export const SessionsPage: React.FC = () => {
   // Chronology-rail locate: compute the target's page from its index in the
   // summary order (which shares the table's lastActiveAt-desc sort and the flat
   // sorted-all page boundaries — forest folding does not move it), jump there,
-  // unfold any collapsed ancestor so the row is visible, and arm the flash.
+  // unfold any collapsed ancestor so the row is visible, select the session on
+  // both sides, and arm the flash.
   const onLocate = useCallback(
     (sessionId: string) => {
       const index = summaries.findIndex((s) => s.id === sessionId);
       if (index < 0) return;
       setPage(pageForIndex(index, pageSize));
       setHighlightSessionId(sessionId);
-      setActiveSessionId(sessionId);
+      selectSession(sessionId);
       // Walk the ancestor chain (parent → grandparent …) and expand every
       // folded one. A collapsed parent hides its children; the target itself
       // need not be expanded (folding a parent hides its children, not it).
@@ -244,7 +257,7 @@ export const SessionsPage: React.FC = () => {
         return next.size === prev.size ? prev : next;
       });
     },
-    [summaries, pageSize, setPage, parentIndex],
+    [summaries, pageSize, setPage, parentIndex, selectSession],
   );
 
   // Sessions on the current page — the rail rings these so the operator sees
@@ -263,8 +276,10 @@ export const SessionsPage: React.FC = () => {
     [navigate],
   );
   const openMessages = useCallback((s: SessionRecord) => setMessagesFor(s), []);
+  const openContext = useCallback((s: SessionRecord) => setContextFor(s), []);
   const closeTimeline = useCallback(() => setTimeline(null), []);
   const closeMessages = useCallback(() => setMessagesFor(null), []);
+  const closeContext = useCallback(() => setContextFor(null), []);
 
   const empty = filter
     ? t('sessions.filterEmpty')
@@ -283,11 +298,14 @@ export const SessionsPage: React.FC = () => {
     captureOn,
     empty,
     highlightSessionId,
+    selectedSessionId,
+    onSelectSession: selectSession,
     onViewDetail: openDetail,
     onViewSwitches: openSwitches,
     onViewUsage: openUsage,
     onJumpCapture: jumpCapture,
     onOpenMessages: openMessages,
+    onOpenContext: openContext,
     onDelete: deleteOne,
   };
 
@@ -320,7 +338,8 @@ export const SessionsPage: React.FC = () => {
               total={summaryTotal}
               loading={summariesLoading}
               currentPageIds={currentPageIds}
-              activeSessionId={activeSessionId}
+              selectedSessionId={selectedSessionId}
+              selectionSeq={selectionSeq}
               onLocate={onLocate}
               width={railSize.width}
             />
@@ -355,7 +374,8 @@ export const SessionsPage: React.FC = () => {
                   total={summaryTotal}
                   loading={summariesLoading}
                   currentPageIds={currentPageIds}
-                  activeSessionId={activeSessionId}
+                  selectedSessionId={selectedSessionId}
+                  selectionSeq={selectionSeq}
                   onLocate={(id) => {
                     onLocate(id);
                     closeRailDrawer();
@@ -401,6 +421,9 @@ export const SessionsPage: React.FC = () => {
       )}
       {messagesFor && (
         <MessagesDialog key={messagesFor.id} session={messagesFor} onClose={closeMessages} />
+      )}
+      {contextFor && (
+        <ContextDialog key={contextFor.id} session={contextFor} onClose={closeContext} />
       )}
     </div>
   );

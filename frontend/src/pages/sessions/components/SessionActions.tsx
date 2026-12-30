@@ -1,5 +1,5 @@
 import React from 'react';
-import { Archive, BarChart3, Eye, MessagesSquare, Trash2 } from 'lucide-react';
+import { Archive, BarChart3, Eye, Gauge, MessagesSquare, Trash2 } from 'lucide-react';
 import type { SessionRecord } from '../../../lib/api';
 import { useI18n } from '../../../i18n/I18nContext';
 import type { SessionRowActions } from '../types';
@@ -39,6 +39,15 @@ export const SessionActions: React.FC<{
         onClick={() => actions.onViewUsage(s)}
       >
         <BarChart3 size={size} />
+      </button>
+      <button
+        type="button"
+        className="session-row-action"
+        aria-label={t('sessions.openContext')}
+        title={t('sessions.openContext')}
+        onClick={() => actions.onOpenContext(s)}
+      >
+        <Gauge size={size} />
       </button>
       <button
         type="button"

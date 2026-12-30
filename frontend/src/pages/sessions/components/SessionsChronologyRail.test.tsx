@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionSummary } from '../../../lib/api';
 import { I18nProvider } from '../../../i18n/testing';
@@ -130,7 +130,7 @@ describe('SessionsChronologyRail', () => {
       total: 2,
       loading: false,
       currentPageIds: new Set<string>(),
-      activeSessionId: 'located',
+      selectedSessionId: 'located',
       onLocate: () => {},
     });
     const located = container.querySelector('[data-session-node="located"]') as HTMLElement;
@@ -161,7 +161,7 @@ describe('SessionsChronologyRail', () => {
       total: 547,
       loading: false,
       currentPageIds: new Set<string>(),
-      activeSessionId: undefined,
+      selectedSessionId: undefined,
       onLocate: () => {},
       onCollapse,
     });
@@ -178,7 +178,7 @@ describe('SessionsChronologyRail', () => {
       total: 2,
       loading: false,
       currentPageIds: new Set<string>(['located', 'onpage']),
-      activeSessionId: 'located',
+      selectedSessionId: 'located',
       onLocate: () => {},
     });
     const located = container.querySelector('[data-session-node="located"]') as HTMLElement;
@@ -214,5 +214,64 @@ describe('SessionsChronologyRail', () => {
       e.textContent?.includes('bottom') ?? false,
     );
     expect(reached).toBeTruthy();
+  });
+
+  it('reveals and scrolls the selected node past the render cap', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const summaries = Array.from({ length: 65 }, (_, i) =>
+      mk({ id: `n${i}`, lastActiveAt: now }),
+    );
+    const { container } = renderRail({
+      summaries,
+      total: 65,
+      loading: false,
+      currentPageIds: new Set<string>(),
+      selectedSessionId: 'n64',
+      selectionSeq: 1,
+      onLocate: () => {},
+    });
+    await waitFor(() => expect(container.querySelector('[data-session-node="n64"]')).not.toBeNull());
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.instances).toContain(container.querySelector('[data-session-node="n64"]'));
+  });
+
+  it('unfolds the selected day bucket on a repeated selection request', async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const summaries = [
+      mk({ id: 'today', lastActiveAt: now }),
+      mk({ id: 'older', lastActiveAt: now - 2 * DAY }),
+    ];
+    const view = renderRail({
+      summaries,
+      total: 2,
+      loading: false,
+      currentPageIds: new Set<string>(),
+      selectedSessionId: 'older',
+      selectionSeq: 1,
+      onLocate: () => {},
+    });
+    await waitFor(() => expect(view.container.querySelector('[data-session-node="older"]')).not.toBeNull());
+
+    const dayButtons = view.container.querySelectorAll('.sessions-rail-day');
+    expect(dayButtons).toHaveLength(2);
+    fireEvent.click(dayButtons[1]);
+    expect(view.container.querySelector('[data-session-node="older"]')).toBeNull();
+
+    view.rerender(
+      <I18nProvider>
+        <SessionsChronologyRail
+          summaries={summaries}
+          total={2}
+          loading={false}
+          currentPageIds={new Set<string>()}
+          selectedSessionId="older"
+          selectionSeq={2}
+          onLocate={() => {}}
+        />
+      </I18nProvider>,
+    );
+    await waitFor(() => expect(view.container.querySelector('[data-session-node="older"]')).not.toBeNull());
   });
 });

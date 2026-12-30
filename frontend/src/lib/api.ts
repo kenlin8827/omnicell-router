@@ -1929,6 +1929,70 @@ export interface SessionMessageTree {
   media: Record<string, { sha256: string; ext: string; mediaType: string; bytes: number }>;
 }
 
+/** Structural sections of ONE stored request's context (mirrors backend
+ *  `ContextCategoryKey`, backend/src/snapshot/context-breakdown.ts). */
+export type ContextCategoryKey =
+  | 'system'
+  | 'userMessages'
+  | 'assistantMessages'
+  | 'thinking'
+  | 'toolCalls'
+  | 'toolResults'
+  | 'tools'
+  | 'other';
+
+export interface ContextBreakdownRow {
+  /** Category key, tool name (toolResults children) or ToolDef.type (tools children). */
+  key: string;
+  bytes: number;
+  /** Estimated from UTF-8 bytes (≈ PROMPT_BYTES_PER_TOKEN), never a real tokenizer. */
+  tokens: number;
+  items: number;
+}
+
+export interface ContextBreakdownCategory extends ContextBreakdownRow {
+  key: ContextCategoryKey;
+  children?: ContextBreakdownRow[];
+}
+
+/** Session-level gateway compression counts over the trace ring. */
+export interface SessionCompressionStats {
+  /** Requests compressed by at least one gateway stage. */
+  compressedTurns: number;
+  rtkTurns: number;
+  headroomTurns: number;
+  cavemanTurns: number;
+  /** Requests where the optional headroom stage failed open. */
+  skippedTurns: number;
+}
+
+/** One stored request's context breakdown (`GET /api/admin/sessions/:id/context`). */
+export interface SessionContextBreakdown {
+  object: 'session_context';
+  sessionId: string;
+  requestId: string;
+  turnIndex: number | null;
+  timestamp: number;
+  model: string;
+  /** Provider-reported prompt tokens of this request (post-gateway-compression). */
+  usedTokens: number | null;
+  /** Served model's declared context window; null when unknown. */
+  windowTokens: number | null;
+  usedPercent: number | null;
+  freeTokens: number | null;
+  estimatedTokens: number;
+  mediaParts: number;
+  compressed: boolean;
+  /**
+   * Client context compactions observed in the session's traces: requests whose
+   * turn decision is `compaction_handover` or `ambiguous_compaction`.
+   */
+  compactionCount: number;
+  /** Gateway compression counts over the session's traces. */
+  gatewayCompression: SessionCompressionStats;
+  categories: ContextBreakdownCategory[];
+}
+
 /** Clients a stored session can be migrated into (ADR-0039). */
 export type SessionHandoffTarget = 'pi' | 'omp' | 'opencode';
 
@@ -6925,6 +6989,29 @@ export const api = {
       throw new Error(detail);
     }
     return (await res.json()) as SessionMessageTree;
+  },
+
+  /**
+   * Context breakdown of one stored request (`requestId` picks one; omitted =
+   * the session's latest stored request). `null` means the session has no
+   * snapshot transcript (404) — a NORMAL state when the plane is off or the
+   * session predates it. Other failures are rethrown.
+   */
+  async getSessionContext(sessionId: string, requestId?: string): Promise<SessionContextBreakdown | null> {
+    const qs = requestId ? `?requestId=${encodeURIComponent(requestId)}` : '';
+    const res = await fetch(`/api/admin/sessions/${encodeURIComponent(sessionId)}/context${qs}`);
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = (await res.json()) as { error?: { message?: string } };
+        if (body?.error?.message) detail = body.error.message;
+      } catch {
+        /* non-JSON error body — keep the status */
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as SessionContextBreakdown;
   },
 
   /** Preview a conversation handoff to another client (ADR-0039). */
