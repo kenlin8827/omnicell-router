@@ -156,6 +156,26 @@ describe('CaptureRecorder', () => {
     assert.equal(records[2].error, 'boom');
   });
 
+  it('keeps request-scoped helper archives out of sessions and date session counts', async () => {
+    const dir = makeTmpDir();
+    const rec = new CaptureRecorder({ enabled: true, dir, maxBodyBytes: 1024 });
+    try {
+      await writeRequest(rec, { sessionId: 'sess_demo_chat' });
+      await writeRequest(rec, { sessionId: 'sess_util_req_helper' });
+      const dates = rec.listDates();
+      assert.equal(dates.length, 1);
+      assert.equal(dates[0].sessions, 1, 'a helper archive is not a session');
+      assert.ok(dates[0].bytes > 0, 'its bytes still count toward retention');
+      assert.deepEqual(rec.listSessions(dates[0].date).map(s => s.sessionId), ['sess_demo_chat']);
+      // The raw archive stays on disk and readable by its file name.
+      const raw = rec.readRecords(dates[0].date, 'sess_util_req_helper.jsonl');
+      assert.equal(raw.totalLines, 1);
+    } finally {
+      rec.stop();
+      rmrf(dir);
+    }
+  });
+
   it('sanitizes client-controlled session ids (path traversal safe)', async () => {
     const evil = '../../etc/passwd';
     const file = CaptureRecorder.sessionFileName(evil);

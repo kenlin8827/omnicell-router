@@ -184,6 +184,37 @@ const TEMPLATES: readonly PurposeTemplate[] = [
     purpose: 'title',
     match: /you name coding-agent sessions|write a 3-6 word title/i,
   },
+  // omp localizes that title template: the zh-CN call opens with
+  // `# 会话标题生成` and asks for a short Chinese session title.
+  {
+    family: 'omp',
+    purpose: 'title',
+    match: /会话标题生成|用中文生成一个简短的会话标题/,
+  },
+  // omp labels delegated subagent work in the same `<title>` format; the
+  // assignment rides the next user message, so the call is no conversation
+  // turn (measured: three calls stamped with only the subagent's label id).
+  {
+    family: 'omp',
+    purpose: 'title',
+    match: /label the delegated work in the next user message/i,
+  },
+  // omp's background-job helpers: the shell-command explainer and the live
+  // status widget designer. Both call a fresh request-scoped id (never the
+  // conversation's), so a missing template made each one a phantom session;
+  // the widget call declares a `respond` tool, hence `allowTools` — a tools
+  // veto left all twelve of a day's widget calls stateful.
+  {
+    family: 'omp',
+    purpose: 'other',
+    match: /you explain one background shell command to a person glancing at a list of running jobs/i,
+  },
+  {
+    family: 'omp',
+    purpose: 'other',
+    match: /you design the live status widget of a coding agent['’]s background job/i,
+    allowTools: true,
+  },
   // The console's own Playground auto-title call (`TITLE_SYSTEM` in
   // frontend/src/pages/PlaygroundPage.tsx): no tools, no session id. A served
   // copy of the console that predates its `x-ocr-purpose` claim still names a
