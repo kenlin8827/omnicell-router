@@ -33,6 +33,7 @@ import { allowedFollowLists, buildKeyModelsView } from '../../auth/key-models.js
 import type { ProviderRegistry } from '../../providers/registry.js';
 import { AUTO_CONTEXT_WINDOW } from '../../providers/virtual-meta.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
+import { parseModelMappings, stripOcrPrefix } from '../../plugins/model-mappings.js';
 import { getClientAdapter, getAllClientAdapters, setupClient } from './index.js';
 import { resolveClientModelMeta } from './model-meta.js';
 
@@ -161,13 +162,67 @@ async function configFingerprint(input: {
   });
 }
 
-async function gatewayModelsFingerprint(models: string[]): Promise<string> {
-  const ids = [...new Set(models)].sort();
+function normalizedModelId(raw: unknown): string {
+  return typeof raw === 'string' ? stripOcrPrefix(raw.trim()) : '';
+}
+
+/** Model ids a gateway's materialized surface can expose in the current mode. */
+function gatewaySurfaceModelIds(values: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  const add = (raw: unknown): void => {
+    if (typeof raw === 'string') {
+      for (const line of raw.split(/\r?\n/)) {
+        const id = normalizedModelId(line);
+        if (id) ids.push(id);
+      }
+    } else if (Array.isArray(raw)) {
+      for (const item of raw) add(item);
+    }
+  };
+  const mode = values.modelListMode;
+  // Default mode renders the tier block; custom lists are explicit.
+  if (mode !== 'custom' && mode !== 'follow') ids.push(...VIRTUAL_AUTO_IDS);
+  add(values.models);
+  add(values.advertisedModels);
+  add(values.model);
+  return [...new Set(ids)];
+}
+
+async function gatewayModelsFingerprint(models: string[], extraIds: string[] = []): Promise<string> {
+  const surface = models.map(normalizedModelId).filter(Boolean);
+  const extra = [...new Set(extraIds.map(normalizedModelId).filter(Boolean))].sort();
+  const ids = [...new Set([...surface, ...extra])].sort();
   const meta = await resolveClientModelMeta(ids);
   return canonicalJson({
-    models,
+    models: surface,
+    extraIds: extra,
     metadata: ids.map((id) => [id, meta[id] ?? null]),
   });
+}
+
+function gatewayBoundKeyId(cfg: {
+  schema: ReadonlyArray<{ control?: string; key: string }>;
+  values: Record<string, unknown>;
+}): string | undefined {
+  const field = cfg.schema.find((f) => f.control === 'apiKey')?.key;
+  const value = field ? cfg.values[field] : undefined;
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+async function refreshGatewayModelSurfaces(pluginId: string): Promise<string[]> {
+  const failures: string[] = [];
+  for (const adapter of getAllClientAdapters()) {
+    if (adapter.catalogPlugin !== pluginId || !adapter.refreshModelSurface) continue;
+    try {
+      const result = await adapter.refreshModelSurface();
+      if (!result.success) failures.push(result.message || `${adapter.name}: refresh_failed`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[follow-catalog] refreshModelSurface ${adapter.name}:`, message);
+      failures.push(message);
+    }
+  }
+  return failures;
 }
 
 function issueKey(kind: TargetKind, id: string): string {
@@ -336,7 +391,13 @@ async function runFollowCatalogSyncInner(opts: RunOpts): Promise<FollowCatalogSy
       if (entry.kind === 'client') {
         await syncConfigClient(entry.id, entry.apiKeyId, registry, run, opts.acknowledgeRunning === true);
       } else {
-        await syncGatewayPlugin(entry.id, entry.apiKeyId, registry, run);
+        const host = await import('../../plugins/host.js');
+        const cfg = host.getPluginConfig(entry.id);
+        if (cfg?.values.modelListMode === 'follow') {
+          await syncGatewayPlugin(entry.id, entry.apiKeyId, registry, run);
+        } else {
+          await syncGatewaySurfaceMetadata(entry.id, entry.apiKeyId, run);
+        }
       }
     }
     lastRun = run;
@@ -353,7 +414,7 @@ async function runFollowCatalogSyncInner(opts: RunOpts): Promise<FollowCatalogSy
     await syncConfigClient(name, entry.apiKeyId, registry, run, false);
   }
 
-  await syncAllGatewayFollow(opts, registry, run);
+  await syncAllGateways(opts, registry, run);
 
   lastRun = run;
   return run;
@@ -543,7 +604,7 @@ async function syncConfigClient(
   run.synced += 1;
 }
 
-async function syncAllGatewayFollow(
+async function syncAllGateways(
   opts: RunOpts,
   registry: ProviderRegistry,
   run: FollowCatalogSyncRun,
@@ -556,7 +617,12 @@ async function syncAllGatewayFollow(
     const cfg = host.getPluginConfig(view.id);
     if (!cfg) continue;
     const mode = cfg.values.modelListMode;
-    if (mode !== 'follow') continue;
+    if (mode !== 'follow') {
+      if (opts.reason === 'pool') {
+        await syncGatewaySurfaceMetadata(view.id, gatewayBoundKeyId(cfg), run);
+      }
+      continue;
+    }
     const keyField = cfg.schema.find((f) => f.control === 'apiKey')?.key;
     if (!keyField) continue;
     const bound = cfg.values[keyField];
@@ -572,10 +638,74 @@ async function syncAllGatewayFollow(
     const cfg = host.getPluginConfig(issue.id);
     const stillFollow =
       !!row && !row.disabled && !!cfg && cfg.values.modelListMode === 'follow';
-    if (!stillFollow) {
+    const stillSurface =
+      !!row && !row.disabled && !!cfg &&
+      getAllClientAdapters().some((a) => a.catalogPlugin === issue.id && a.refreshModelSurface);
+    if (!stillFollow && !stillSurface) {
       clearIssue('gateway', issue.id);
       fingerprints.delete(issueKey('gateway', issue.id));
     }
+  }
+}
+
+async function syncGatewaySurfaceMetadata(
+  pluginId: string,
+  apiKeyId: string | undefined,
+  run: FollowCatalogSyncRun,
+): Promise<void> {
+  const host = await import('../../plugins/host.js');
+  const cfg = host.getPluginConfig(pluginId);
+  if (!cfg || cfg.values.modelListMode === 'follow') {
+    run.skipped += 1;
+    return;
+  }
+  const linkedAdapters = getAllClientAdapters().filter(
+    (a) => a.catalogPlugin === pluginId && a.refreshModelSurface,
+  );
+  if (linkedAdapters.length === 0) return;
+  let anyHooked = false;
+  let statusErr: string | undefined;
+  for (const adapter of linkedAdapters) {
+    try {
+      if ((await adapter.getStatus()).hooked) {
+        anyHooked = true;
+        break;
+      }
+    } catch (err) {
+      statusErr ??= err instanceof Error ? err.message : String(err);
+    }
+  }
+  const boundKey = apiKeyId ?? gatewayBoundKeyId(cfg);
+  if (!anyHooked) {
+    if (statusErr !== undefined) {
+      run.failed += 1;
+      run.errors.push({ target: pluginId, reason: statusErr });
+      noteIssue('gateway', pluginId, 'failed', statusErr, boundKey);
+      return;
+    }
+    clearIssue('gateway', pluginId);
+    fingerprints.delete(issueKey('gateway', pluginId));
+    run.skipped += 1;
+    return;
+  }
+  const mappingTargets = parseModelMappings(cfg.values.modelMappings).map((m) => m.target);
+  const fp = await gatewayModelsFingerprint(gatewaySurfaceModelIds(cfg.values), mappingTargets);
+  if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
+    clearIssue('gateway', pluginId);
+    run.skipped += 1;
+    return;
+  }
+  try {
+    const failures = await refreshGatewayModelSurfaces(pluginId);
+    if (failures.length > 0) throw new Error(failures.join('; '));
+    fingerprints.set(issueKey('gateway', pluginId), fp);
+    clearIssue('gateway', pluginId);
+    run.synced += 1;
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    run.failed += 1;
+    run.errors.push({ target: pluginId, reason });
+    noteIssue('gateway', pluginId, 'failed', reason, boundKey);
   }
 }
 
@@ -638,7 +768,8 @@ async function syncGatewayPlugin(
     return;
   }
   const models = view.models.filter((m) => m.allowed).map((m) => m.id);
-  const fp = await gatewayModelsFingerprint(models);
+  const mappingTargets = parseModelMappings(cfg.values.modelMappings).map((m) => m.target);
+  const fp = await gatewayModelsFingerprint(models, mappingTargets);
   if (fingerprints.get(issueKey('gateway', pluginId)) === fp) {
     clearIssue('gateway', pluginId);
     run.skipped += 1;
@@ -650,17 +781,8 @@ async function syncGatewayPlugin(
   // metadata-inclusive fingerprint.
   try {
     await host.applyPluginConfig(pluginId, { ...cfg.values, models });
-    for (const adapter of getAllClientAdapters()) {
-      if (adapter.catalogPlugin !== pluginId || !adapter.refreshModelSurface) continue;
-      try {
-        await adapter.refreshModelSurface();
-      } catch (err) {
-        console.warn(
-          `[follow-catalog] refreshModelSurface ${adapter.name}:`,
-          err instanceof Error ? err.message : err,
-        );
-      }
-    }
+    const failures = await refreshGatewayModelSurfaces(pluginId);
+    if (failures.length > 0) throw new Error(failures.join('; '));
     fingerprints.set(issueKey('gateway', pluginId), fp);
     clearIssue('gateway', pluginId);
     run.synced += 1;

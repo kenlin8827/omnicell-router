@@ -16,6 +16,7 @@ import {
   installPluginPackage,
   loadInstalledPlugins,
   applyPluginConfig,
+  getPluginConfig,
   pluginsRoot,
 } from '../../src/plugins/host.js';
 import { SUPPORTED_PLUGIN_API } from '../../src/plugins/manifest.js';
@@ -68,7 +69,7 @@ function metadataRegistry(): ProviderRegistry {
   } as unknown as ProviderRegistry;
 }
 
-function metadataCatalog(context: number) {
+function metadataCatalog(context: number, extraModels: Array<{ id: string; context: number }> = []) {
   return [
     {
       id: 'test-provider',
@@ -80,9 +81,83 @@ function metadataCatalog(context: number) {
           limit: { context, output: 100 },
           modalities: { input: ['text'] },
         },
+        ...extraModels.map((model) => ({
+          id: model.id,
+          name: model.id,
+          limit: { context: model.context, output: 100 },
+          modalities: { input: ['text'] },
+        })),
       ],
     },
   ] as any;
+}
+
+function installRefreshableGatewayPlugin(
+  pluginId: string,
+  refreshFile: string,
+  hookFile?: string,
+): void {
+  installPluginPackage(
+    zipSync({
+      'plugin.json': strToU8(
+        JSON.stringify({
+          id: pluginId,
+          name: pluginId,
+          version: '1.0.0',
+          apiVersion: SUPPORTED_PLUGIN_API,
+          type: 'client-adapter',
+          configSchema: [
+            {
+              key: 'modelListMode',
+              type: 'enum',
+              values: ['default', 'custom', 'follow'],
+              default: 'custom',
+              title: 'Mode',
+            },
+            {
+              key: 'models',
+              type: 'string[]',
+              default: [],
+              title: 'Models',
+            },
+            {
+              key: 'modelMappings',
+              type: 'string[]',
+              control: 'mappings',
+              default: [],
+              title: 'Mappings',
+            },
+          ],
+        }),
+      ),
+      'index.js': strToU8(
+        [
+          "import fs from 'node:fs';",
+          `const hookFile = ${JSON.stringify(hookFile ?? null)};`,
+          'export function createPlugin() {',
+          '  return {',
+          '    clientAdapter: {',
+          `      name: '${pluginId}-client',`,
+          `      displayName: 'Test GW Surface Client',`,
+          `      catalogPlugin: '${pluginId}',`,
+          '      getConfigPath() { return ""; },',
+          '      async getStatus() {',
+          `        const hooked = hookFile ? fs.existsSync(hookFile) : true;`,
+          `        return { name: '${pluginId}-client', displayName: 'Test GW Surface Client', configPath: '', exists: hooked, hooked, backupExists: false, details: '' };`,
+          '      },',
+          '      async setup() { return { success: true, message: "ok" }; },',
+          '      async teardown() { return { success: true, message: "ok" }; },',
+          '      async refreshModelSurface() {',
+          `        fs.appendFileSync(${JSON.stringify(refreshFile)}, '1');`,
+          '        return { success: true, message: "refreshed" };',
+          '      },',
+          '    },',
+          '  };',
+          '}',
+        ].join('\n'),
+      ),
+    }),
+  );
 }
 
 afterAll(() => {
@@ -404,6 +479,134 @@ describe('follow-catalog-sync module', () => {
       deleteApiKey(key.id);
       saveConfig({ autoResyncFollowCatalogs: prevAuto });
       fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
+    }
+  });
+
+  it('refreshes a custom gateway surface when an explicit model metadata changes without rewriting config', async () => {
+    const pluginId = 'test-gw-custom-meta';
+    const refreshFile = path.join(sandbox, 'gw-custom-meta-refresh.txt');
+    fs.rmSync(refreshFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    installRefreshableGatewayPlugin(pluginId, refreshFile);
+    const registry = metadataRegistry();
+    let context = 1000;
+    setGatewayMetaDeps(() => ({
+      registry,
+      catalogList: async () =>
+        metadataCatalog(context, [{ id: 'pin-model', context: 5000 }]),
+    }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      await loadInstalledPlugins();
+      await applyPluginConfig(pluginId, {
+        modelListMode: 'custom',
+        models: ['test-model'],
+        modelMappings: ['gemini-3=pin-model#Gemini'],
+      });
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(1);
+
+      context = 1234;
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(2);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(0);
+      expect(getPluginConfig(pluginId)?.values.models).toEqual(['test-model']);
+      expect(getPluginConfig(pluginId)?.values.modelMappings).toEqual([
+        'gemini-3=pin-model#Gemini',
+      ]);
+    } finally {
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
+    }
+  });
+
+  it('refreshes a default gateway surface when a mapping target model metadata changes', async () => {
+    const pluginId = 'test-gw-map-meta';
+    const refreshFile = path.join(sandbox, 'gw-map-meta-refresh.txt');
+    fs.rmSync(refreshFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    installRefreshableGatewayPlugin(pluginId, refreshFile);
+    const registry = metadataRegistry();
+    let pinContext = 5000;
+    setGatewayMetaDeps(() => ({
+      registry,
+      catalogList: async () =>
+        metadataCatalog(1000, [{ id: 'pin-model', context: pinContext }]),
+    }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      await loadInstalledPlugins();
+      await applyPluginConfig(pluginId, {
+        modelListMode: 'default',
+        modelMappings: ['gemini-3=pin-model#Gemini'],
+      });
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(1);
+
+      pinContext = 900;
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(2);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(0);
+      expect(getPluginConfig(pluginId)?.values.modelMappings).toEqual([
+        'gemini-3=pin-model#Gemini',
+      ]);
+    } finally {
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
+    }
+  });
+
+  it('does not refresh a default/custom gateway surface when the linked adapter is unhooked', async () => {
+    const pluginId = 'test-gw-unhooked-meta';
+    const refreshFile = path.join(sandbox, 'gw-unhooked-meta-refresh.txt');
+    const hookFile = path.join(sandbox, 'gw-unhooked-meta-hook.txt');
+    fs.rmSync(refreshFile, { force: true });
+    fs.rmSync(hookFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    installRefreshableGatewayPlugin(pluginId, refreshFile, hookFile);
+    const registry = metadataRegistry();
+    setGatewayMetaDeps(() => ({ registry, catalogList: async () => metadataCatalog(1000) }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      await loadInstalledPlugins();
+      await applyPluginConfig(pluginId, {
+        modelListMode: 'custom',
+        models: ['test-model'],
+      });
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.existsSync(refreshFile)).toBe(false);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(0);
+      expect(getPluginConfig(pluginId)?.values.models).toEqual(['test-model']);
+    } finally {
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(hookFile, { force: true });
       fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
       fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
       await loadInstalledPlugins();
