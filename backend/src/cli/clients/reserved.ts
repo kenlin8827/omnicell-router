@@ -33,6 +33,16 @@ export const CORE_ADAPTER_IDS = {
   cline: true,
   vscode: true,
   browserkitten: true,
+  'kilo-code': true,
+  mimocode: true,
+  crush: true,
+  goose: true,
+  'free-code': true,
+  zed: true,
+  factory: true,
+  'qwen-code': true,
+  'gemini-cli': true,
+  'minimax-code': true,
 } as const satisfies Record<string, true>;
 
 /** The ids of the hooks that ship IN CORE (as opposed to package hooks). */

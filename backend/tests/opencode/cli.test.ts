@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import { KimiClientAdapter } from '../../src/cli/clients/kimi.js';
-import { getAllClientAdapters } from '../../src/cli/clients/index.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -28,6 +27,7 @@ import TOML from '@iarna/toml';
 import { GrokClientAdapter } from '../../src/cli/clients/grok.js';
 import { setGatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';
+import { CLIENT_RUNTIME_ORDER, RUNTIME_METADATA, type RuntimeId } from '../../src/runtime/metadata.js';
 
 describe('CLI Client Setup & Teardown Adapters', () => {
   let tmpDir: string;
@@ -1895,11 +1895,30 @@ describe('Embedded UI & Management API Endpoints', () => {
     expect(res.statusCode).toBe(200);
     const json = JSON.parse(res.body);
     expect(json.status).toBe('ok');
-    // The roster is core hooks + installed package hooks (ADR-0027/0030), so a
-    // frozen count would re-break whenever a hook moves or a package loads:
-    // the endpoint's contract is "every registered adapter is reported".
-    expect(Array.isArray(json.clients)).toBe(true);
-    expect(json.clients.length).toBe(getAllClientAdapters().length);
+    // The roster is the 23-runtime client product list from the global metadata
+    // table: exact order, metadata labels, and metadata-only rows for runtimes
+    // without a registered hook adapter.
+    const clients = json.clients as Array<{ name: string; displayName: string; metadataOnly?: boolean }>;
+    expect(Array.isArray(clients)).toBe(true);
+    // The client product list leads the roster in order; every other registered hook adapter
+    // (extras such as VS Code/WorkBuddy/Hermes/BrowserKitten and package hooks) rides after it
+    // so an existing hook can never disappear from the Clients page.
+    expect(clients.slice(0, CLIENT_RUNTIME_ORDER.length).map((c) => c.name)).toEqual([...CLIENT_RUNTIME_ORDER]);
+    expect(clients.slice(0, CLIENT_RUNTIME_ORDER.length).map((c) => c.displayName)).toEqual(
+      CLIENT_RUNTIME_ORDER.map((id) => RUNTIME_METADATA[id].label)
+    );
+    const rosterNames = clients.map((c) => c.name);
+    for (const extra of ['vscode', 'workbuddy', 'hermes', 'browserkitten']) {
+      expect(rosterNames, extra).toContain(extra);
+      expect(rosterNames.indexOf(extra), extra).toBeGreaterThanOrEqual(CLIENT_RUNTIME_ORDER.length);
+    }
+    // Only runtimes without a hook adapter are read-only metadata rows.
+    expect(
+      clients
+        .filter((c) => c.metadataOnly)
+        .map((c) => c.name)
+        .sort()
+    ).toEqual(['cursor', 'roo-code']);
   });
 
   it('should support reading and validating raw YAML config on /api/admin/config/raw', async () => {

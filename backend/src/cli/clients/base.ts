@@ -8,6 +8,7 @@ import { caCertPath } from '../../ingress-proxy/ca.js';
 import { liveIngressListenPorts } from '../../ingress-proxy/ports.js';
 import type { RouterConfig } from '../../config/types.js';
 import { probePathDirs, runCommand } from '../../utils/run-command.js';
+import { resolveRuntimeCliCommand } from '../../runtime/metadata.js';
 import { getOcrHomeDir } from '../paths.js';
 import type { ClientLaunchVerb } from './launcher.js';
 /** Last-resort fallback URL when config is unreadable; mirrors the config default. */
@@ -373,8 +374,16 @@ function runVersionProbe(cmd: string[]): Promise<ClientVersionProbe> {
     // POSIX probe PATH: a gateway launched by the desktop shell or a daemon
     // inherits a minimal GUI PATH, so the CLI dirs (`~/.local/bin`, Homebrew,
     // nvm…) the operator's CLIs actually live in are searched explicitly.
-    const { ok, stdout, notFound } = await runCommand(cmd[0], cmd.slice(1), 5000, { pathDirs: probePathDirs() });
-    const version = ok ? stdout.match(/\d+(?:\.\d+)+/)?.[0] ?? null : null;
+    // The shared runtime table resolves a bare command to its installed executable
+    // (PATH, package-manager/installer homes, desktop-bundled launchers) so a CLI that
+    // lives off PATH is probed instead of answered `missing`.
+    const executable = resolveRuntimeCliCommand(cmd[0]) ?? cmd[0];
+    const { ok, stdout, notFound } = await runCommand(executable, cmd.slice(1), 5000, { pathDirs: probePathDirs() });
+    // Keep a prerelease/build suffix (`1.0.0-preview.1`) — dropping it turns a distinct
+    // preview install into a fabricated release version.
+    const version = ok
+      ? stdout.match(/\d+(?:\.\d+)+(?:[-+][0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?/)?.[0] ?? null
+      : null;
     // A command that is simply not there is the ONLY thing that may be called
     // "not installed"; a broken install (a shim whose package is gone), a
     // deadline or a non-zero exit all leave the question open.

@@ -328,11 +328,12 @@ export function useClientsCore(tab: ClientsTab, clientId: string | null) {
       const [roster, data] = await Promise.all([api.getClients(refresh), api.getStatus()]);
       const list = roster.clients || [];
       // Dynamic roster order (render-time, once per roster load): most
-      // recently active client first, then most recently hooked, then the
-      // backend's registry order (Array.sort is stable). Only this load
-      // sorts — the 3s status poll never reorders, so cards can't jump
-      // mid-edit. lastActiveAt/lastSetupAt are display-only backend ledger
-      // fields; a gateway predating them sorts purely by registry order.
+      // recently active client first, then most recently hooked (the setup-time
+      // fallback), then the backend's registry order as the stable tie-break
+      // (CLIENT_RUNTIME_ORDER product list, then remaining registered hooks).
+      // Only this load sorts — the 3s status poll never reorders, so cards
+      // can't jump mid-edit. lastActiveAt/lastSetupAt are display-only backend
+      // ledger fields; a gateway predating them sorts purely by registry order.
       const sorted = [...list].sort(
         (a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0) || (b.lastSetupAt ?? 0) - (a.lastSetupAt ?? 0)
       );

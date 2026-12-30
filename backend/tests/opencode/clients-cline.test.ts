@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ClineClientAdapter, clineDesktopCliCandidates } from '../../src/cli/clients/cline.js';
+import { ClineClientAdapter } from '../../src/cli/clients/cline.js';
 const USER_PROVIDERS = JSON.stringify({
   version: 1,
   lastUsedProvider: 'anthropic',
@@ -303,25 +303,6 @@ describe('Cline client adapter', () => {
 
   it('a machine with no extension install carries NO version fact', async () => {
     expect((await adapter().getStatus()).version).toBeUndefined();
-  });
-
-  it('well-known desktop CLI candidates follow the vendor layouts per platform', () => {
-    const home = '/home/u';
-    expect(clineDesktopCliCandidates('win32', home)).toEqual([
-      path.join(home, 'AppData', 'Local', 'Cline', 'cline-cli.exe'),
-    ]);
-    expect(clineDesktopCliCandidates('win32', home, 'D:\\Local')).toEqual([
-      'D:\\Local\\Cline\\cline-cli.exe',
-    ]);
-    // A blank LOCALAPPDATA falls back to the default location.
-    expect(clineDesktopCliCandidates('win32', home, '   ')).toEqual([
-      path.join(home, 'AppData', 'Local', 'Cline', 'cline-cli.exe'),
-    ]);
-    expect(clineDesktopCliCandidates('darwin', home)).toEqual([
-      '/Applications/Cline.app/Contents/MacOS/cline-cli',
-    ]);
-    // No Linux desktop app exists: the npm CLI is reached via PATH instead.
-    expect(clineDesktopCliCandidates('linux', home)).toEqual([]);
   });
 
   it('a desktop-app install self-reports through the CLI banner', async () => {

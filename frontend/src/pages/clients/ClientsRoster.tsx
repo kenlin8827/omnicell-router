@@ -284,6 +284,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
 
   /** Primary takeover/teardown button; `stretched` fills the form's action row. */
   const renderActionButtons = (c: ClientStatus, stretched: boolean) => {
+    if (c.metadataOnly) return null;
     // A proxy client's launcher only exists to feed its gateway plugin.
     // Hooking without a loaded plugin would proxy every request transparently
     // while the UI claims OCR is active — block the setup, never the teardown.
@@ -593,7 +594,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                   // Pinned to the card's bottom edge: teardown/rehook are the
                   // card's primary and destructive actions, and a form long
                   // enough to scroll must never park them out of sight.
-                  const actions = (
+                  const actions = c.metadataOnly ? null : (
                 <div style={{ display: 'flex', gap: '8px' }}>
                   {/* Family cards act per PRODUCT (nested panels) — a family-wide
                       setup/teardown button would claim a state that does not exist. */}
@@ -889,6 +890,11 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                             </div>
                           )}
                         </div>
+                        {c.metadataOnly && (
+                          <div className="client-note">
+                            {t('clients.metadataOnlyNote')}{c.details ? ` ${c.details}` : ''}
+                          </div>
+                        )}
                         {adapter?.configNoteKey && (
                           <div className="client-note">{t(adapter.configNoteKey)}</div>
                         )}
@@ -906,6 +912,7 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                       </div>
                     )}
 
+                    {!c.metadataOnly && (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
                 {(c.hookKind === 'config') && (
                   <div style={{ gridColumn: '1 / -1' }}>
@@ -1070,9 +1077,10 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                     ));
                 })()}
                     </div>
+                    )}
 
                 {(() => {
-                  const Extras = adapter?.DetailExtras;
+                  const Extras = c.metadataOnly ? undefined : adapter?.DetailExtras;
                   if (!Extras) return null;
                   return (
                     <div style={{ gridColumn: '1 / -1' }}>
@@ -1095,9 +1103,11 @@ export const ClientsRoster: React.FC<{ core: ClientsCore; mode: 'config' | 'prox
                 })()}
 
                   </div>
+                      {!c.metadataOnly && (
                       <div className="client-detail__actions">
                         {actions}
                       </div>
+                      )}
                     </>
                   );
                 })()}

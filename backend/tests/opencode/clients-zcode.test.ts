@@ -9,8 +9,8 @@ import {
   parseAppImageFilenameVersion,
   parseZCodeRegistryEntry,
   readAsarPackageVersion,
-  zcodeInstallRoots,
 } from '../../src/cli/clients/zcode.js';
+import { zcodeInstallRoots } from '../../src/runtime/metadata.js';
 import { defaultGatewayPort } from '../../src/cli/clients/base.js';
 import { setGatewayMetaDeps, type GatewayMetaDeps } from '../../src/cli/clients/model-meta.js';
 import type { ProviderRegistry } from '../../src/providers/registry.js';

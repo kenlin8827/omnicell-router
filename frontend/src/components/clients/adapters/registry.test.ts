@@ -6,6 +6,11 @@ describe('client UI adapter registry', () => {
   it('declares client capabilities through adapter modules, not the page', () => {
     expect(supportsExtraModels('grok')).toBe(true);
     expect(supportsExtraModels('claude')).toBe(false);
+    for (const id of ['kilo-code', 'mimocode', 'crush', 'goose', 'qwen-code', 'zed', 'factory', 'minimax-code']) {
+      expect(supportsExtraModels(id)).toBe(true);
+    }
+    expect(supportsExtraModels('gemini-cli')).toBe(false);
+    expect(supportsExtraModels('free-code')).toBe(false);
     expect(virtualDefaultFor('grok')).toEqual([]);
     expect(virtualDefaultFor('opencode')).toEqual(['auto', 'lite', 'plus', 'pro', 'ultra']);
     expect(getClientUiAdapter('pi')?.roleTable).toBe(true);

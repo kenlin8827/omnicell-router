@@ -1,8 +1,10 @@
+import fs from 'node:fs';
 import { ClientAdapter, ClientActionResult, probeClientVersionState } from './base.js';
 import { CORE_ADAPTERS } from './core-adapters.js';
 import { retiredClientHint } from './reserved.js';
 import { ClientHookStatus, ClientUpdateInfo } from '../types.js';
 import { popularityRank } from '../../utils/popularity.js';
+import { CLIENT_RUNTIME_ORDER, RUNTIME_METADATA, type RuntimeId } from '../../runtime/metadata.js';
 import { compareVersions } from '../../utils/semver.js';
 import { getClientUpdateChecker } from './update-check.js';
 import { getPluginClientAdapter, listPluginClientAdapters, pluginClientRank, pluginIdForClient } from './plugin-adapters.js';
@@ -95,10 +97,70 @@ export function getAllClientAdapters(): ClientAdapter[] {
 const rosterCache: { at: number; rows: ClientHookStatus[]; rebuild?: Promise<ClientHookStatus[]> } = { at: 0, rows: [] };
 const ROSTER_FRESH_MS = 15_000;
 
+/** Why a runtime in `CLIENT_RUNTIME_ORDER` still has no hook adapter. */
+const METADATA_ONLY_REASONS: Partial<Record<RuntimeId, string>> = {
+  'roo-code':
+    'Roo Code CLI exposes no custom OpenAI-compatible endpoint setting, so no config hook can route it through OmniCellRouter.',
+  cursor: 'Cursor traffic is hooked by the cursor-gateway package — install it from Plugins to enable routing.',
+};
+
+/** A client runtime with no hook adapter: its Clients roster row is read from
+ *  the global metadata table's config paths (existence only, never hooked). */
+async function metadataOnlyRow(id: RuntimeId): Promise<ClientHookStatus> {
+  const meta = RUNTIME_METADATA[id];
+  const candidates = meta.config ?? [];
+  const existing = candidates.find((p) => fs.existsSync(p));
+  const configPath = existing ?? candidates[0] ?? '';
+  const artifacts = candidates
+    .filter((p) => p !== configPath)
+    .map((p) => ({ path: p, exists: fs.existsSync(p) }));
+  let version: ClientHookStatus['version'];
+  if (meta.versionCmd?.length) {
+    const probe = await probeClientVersionState([...meta.versionCmd]);
+    // A missing command is not an install verdict for a metadata-only row: the runtime may be
+    // present through a desktop/IDE form whose CLI is not on PATH. Keep the badge absent instead
+    // of printing "not installed"; `ok`/`unknown` are the probes that actually ran.
+    if (probe.state !== 'missing') {
+      version = {
+        current: probe.version ?? null,
+        state: probe.state,
+        meetsMin: probe.state === 'ok' && !!probe.version,
+      };
+    }
+  }
+  return {
+    name: id,
+    displayName: meta.label,
+    metadataOnly: true,
+    hookKind: 'config',
+    configPath,
+    exists: !!existing,
+    hooked: false,
+    backupExists: false,
+    details: METADATA_ONLY_REASONS[id] ?? '',
+    modelSlots: [],
+    ...(version ? { version } : {}),
+    ...(artifacts.length > 0 ? { artifacts } : {}),
+  };
+}
+
 async function buildRoster(): Promise<ClientHookStatus[]> {
   await ensurePluginClientAdapters();
+  // The client product list leads the roster with metadata rows, but a registered hook
+  // adapter can NEVER be dropped by that list: hooks outside `CLIENT_RUNTIME_ORDER` (kept
+  // extras such as VS Code, WorkBuddy, Hermes, BrowserKitten, and package-contributed hooks)
+  // ride AFTER it in their registry order.
+  const productIds = new Set<string>(CLIENT_RUNTIME_ORDER);
+  const entries: Array<{ id: string; adapter: ClientAdapter | null }> = [
+    ...CLIENT_RUNTIME_ORDER.map((id) => ({ id: id as string, adapter: getClientAdapter(id) })),
+    ...getAllClientAdapters()
+      .filter((adapter) => !productIds.has(adapter.name))
+      .map((adapter) => ({ id: adapter.name, adapter })),
+  ];
   const rows = await Promise.all(
-    getAllClientAdapters().map(async adapter => {
+    entries.map(async ({ id, adapter }) => {
+      if (!adapter) return { row: await metadataOnlyRow(id as RuntimeId), request: undefined };
+      const meta = id in RUNTIME_METADATA ? RUNTIME_METADATA[id as RuntimeId] : undefined;
       const status = await adapter.getStatus();
       if (status.version) {
         // A hook that reported its OWN version fact KEEPS it. Packages detect
@@ -143,6 +205,7 @@ async function buildRoster(): Promise<ClientHookStatus[]> {
         status,
         row: {
           ...status,
+          displayName: meta?.label ?? status.displayName,
           hookKind: adapter.hookKind,
           ...(adapter.icon ? { icon: adapter.icon } : {}),
           ...(adapter.shortName ? { shortName: adapter.shortName } : {}),

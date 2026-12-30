@@ -16,6 +16,7 @@ import { ClientArtifact, ClientHookStatus, VIRTUAL_AUTO_IDS } from '../types.js'
 import { compareVersions, parseVersion } from '../../utils/semver.js';
 import { probePathDirs, runCommand } from '../../utils/run-command.js';
 import { composeHookModelIds, resolveClientModelMeta } from './model-meta.js';
+import { runtimeCliPath } from '../../runtime/metadata.js';
 /**
  * Hook target: Cline (VS Code extension 4.x / CLI 3.x, `cline/cline`). Since
  * the file-backed store migration, VSCode, CLI and JetBrains share ONE storage
@@ -82,28 +83,6 @@ const EXTENSION_PREFIX = 'saoudrizwan.claude-dev-';
  * the EXE/registry ProductVersion tokens 0.0.51 / 1.4.2 are installer noise).
  * One floor cannot compare across lines, so no version gate is declared.
  */
-/**
- * Well-known desktop-app CLI locations per platform (vendor build script:
- * the Tauri externalBin is named `cline-cli`): the Windows NSIS install
- * (`%LOCALAPPDATA%\Cline`, verified 2026-12) and the macOS bundle the
- * Homebrew cask `cline-app` installs. Linux has no desktop app — the empty
- * list is the honest answer there, the npm CLI is reached via PATH.
- */
-export function clineDesktopCliCandidates(
-  platform: NodeJS.Platform,
-  home: string,
-  localAppData?: string
-): string[] {
-  if (platform === 'win32') {
-    return [
-      path.join(localAppData?.trim() || path.join(home, 'AppData', 'Local'), 'Cline', 'cline-cli.exe'),
-    ];
-  }
-  if (platform === 'darwin') {
-    return ['/Applications/Cline.app/Contents/MacOS/cline-cli'];
-  }
-  return [];
-}
 /**
  * Highest Cline version installed across the VS Code-family extension roots,
  * or null. The folder's `package.json` carries the authoritative version; the
@@ -179,24 +158,17 @@ export class ClineClientAdapter implements ClientAdapter {
 
   /**
    * The desktop app / CLI probe: the vendor's own `--version` banner, through
-   * the shared tri-state probe (10-min cache). PATH first — that covers the
-   * `npm i -g cline` install, the ONLY CLI path on Linux (there is no Linux
-   * desktop app) — then the two desktop layouts (vendor build script: the
-   * externalBin is named `cline-cli`): the Windows install we verified and
-   * the macOS bundle the Homebrew cask installs. null = no desktop CLI on
+   * the shared tri-state probe (10-min cache). The version probe resolves
+   * `cline` through the global runtime table — PATH / package-manager dirs
+   * (the npm CLI, the only path on Linux) and the desktop app's bundled
+   * `cline-cli` (Windows NSIS and the macOS bundle). null = no CLI found on
    * this machine — the row carries NO version fact, never a "not installed"
    * verdict (the hook's store may still be live under a host this probe
    * does not know).
    */
   async desktopCliProbe(): Promise<ClientVersionProbe | null> {
     const probe = await probeClientVersionState(['cline', '--version']);
-    if (probe.state !== 'missing') return probe;
-    for (const exe of clineDesktopCliCandidates(process.platform, os.homedir(), process.env.LOCALAPPDATA)) {
-      if (!fs.existsSync(exe)) continue;
-      const local = await probeClientVersionState([exe, '--version']);
-      if (local.state !== 'missing') return local;
-    }
-    return null;
+    return probe.state === 'missing' ? null : probe;
   }
 
   /**
@@ -208,10 +180,7 @@ export class ClineClientAdapter implements ClientAdapter {
    * is non-fatal (the next app start picks the files up anyway).
    */
   async refreshClineHub(): Promise<void> {
-    const exe =
-      clineDesktopCliCandidates(process.platform, os.homedir(), process.env.LOCALAPPDATA).find(p =>
-        fs.existsSync(p)
-      ) ?? 'cline';
+    const exe = runtimeCliPath('cline') ?? 'cline';
     const opts = { pathDirs: probePathDirs() };
     const status = await runCommand(exe, ['hub', 'status'], 5000, opts);
     if (!status.ok || !/"running"\s*:\s*true/.test(status.stdout)) return;
