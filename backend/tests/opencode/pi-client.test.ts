@@ -145,6 +145,8 @@ describe('Pi client adapter — model metadata', () => {
     const models = overrides.models ?? {};
     const stub = {
       getModel: (id: string) => models[id],
+      getModelsByUpstreamName: (id: string) =>
+        Object.values(models).filter((m: any) => m.upstreamModel === id || m.id === id),
       getCombos: () => (overrides.combos ?? []).map((c) => typeof c === 'string' ? { id: c, models: [] } : c),
       getVariantExposures: () => (overrides.variants ?? []).map((id) => ({
         id, base: models[id.split('-').slice(0, -1).join('-')] ?? Object.values(models)[0], variant: { id: 'xhigh', reasoningEffort: 'xhigh' },
@@ -205,6 +207,72 @@ describe('Pi client adapter — model metadata', () => {
       },
       input: ['text', 'image'],
       cost: { input: 2, output: 8, cacheRead: 0.5, cacheWrite: 1.25 },
+    });
+  });
+
+  it('catalog-only models carry price and attachment:true declares image input', async () => {
+    injectDeps({
+      catalog: [rec('prov', {
+        id: 'local', name: 'Local Vision', attachment: true,
+        cost: { input: 1.5, output: 6, cache_read: 0.15, cache_write: 0.75 },
+        limit: { context: 64000, output: 8000 },
+      })],
+    });
+    await adapter.setup({ port: 4000, models: { main: 'auto' }, extraModels: ['prov/local'] });
+    const e = entryOf(readJson(configPath), 'prov/local');
+    expect(e.name).toBe('Local Vision');
+    expect(e.contextWindow).toBe(64000);
+    expect(e.maxTokens).toBe(8000);
+    expect(e.input).toEqual(['text', 'image']);
+    expect(e.cost).toEqual({ input: 1.5, output: 6, cacheRead: 0.15, cacheWrite: 0.75 });
+  });
+
+  it('local registration limits and modalities fill metadata when no catalog row exists', async () => {
+    injectDeps({
+      models: {
+        'prov/local': {
+          id: 'prov/local', provider: 'prov', upstreamModel: 'local', tier: 'pro',
+          contextWindow: 32000, maxOutputTokens: 4096,
+          modalities: { input: ['text', 'image'], output: ['text'] },
+          supportedReasoningEfforts: ['low', 'high'],
+        },
+      },
+    });
+    await adapter.setup({ port: 4000, models: { main: 'auto' }, extraModels: ['prov/local'] });
+    const e = entryOf(readJson(configPath), 'prov/local');
+    expect(e.contextWindow).toBe(32000);
+    expect(e.maxTokens).toBe(4096);
+    expect(e.input).toEqual(['text', 'image']);
+    expect(e.reasoning).toBe(true);
+  });
+
+  it('variant entries inherit base display metadata while pinning reasoning off', async () => {
+    injectDeps({
+      models: {
+        'prov/base': {
+          id: 'prov/base', provider: 'prov', upstreamModel: 'base', tier: 'pro',
+          pricing: { input: 2, output: 8, cacheRead: 0.5 },
+          supportedReasoningEfforts: ['low', 'high'],
+        },
+      },
+      variants: ['prov/base-high'],
+      catalog: [rec('prov', {
+        id: 'base', name: 'Base 5',
+        cost: { input: 2, output: 8, cache_read: 0.5 },
+        limit: { context: 128000, output: 16000 },
+        modalities: { input: ['text', 'image'], output: ['text'] },
+      })],
+    });
+    await adapter.setup({ port: 4000, models: { main: 'auto' }, extraModels: ['prov/base-high'] });
+    const e = entryOf(readJson(configPath), 'prov/base-high');
+    expect(e).toEqual({
+      id: 'prov/base-high',
+      name: 'Base 5',
+      contextWindow: 128000,
+      maxTokens: 16000,
+      reasoning: false,
+      input: ['text', 'image'],
+      cost: { input: 2, output: 8, cacheRead: 0.5, cacheWrite: 0 },
     });
   });
 

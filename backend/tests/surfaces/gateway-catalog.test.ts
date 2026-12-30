@@ -79,6 +79,69 @@ describe('gateway catalog capabilities', () => {
     expect(caps?.['p/text-only']).toEqual({ contextWindow: 200_000 });
   });
 
+  it('falls back to registration context and modalities when no catalog row exists', async () => {
+    const reg = registry([
+      model({
+        id: 'q/local',
+        provider: 'q',
+        upstreamModel: 'local',
+        tier: 'pro',
+        contextWindow: 32_000,
+        modalities: { input: ['text', 'image'], output: ['text'] } as never,
+      }),
+    ]);
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    expect(proj.get().capabilities?.['q/local']).toEqual({
+      contextWindow: 32_000,
+      vision: true,
+    });
+  });
+
+  it('ensureFresh waits for the current snapshot and catalog revision invalidates it', async () => {
+    let context = 100_000;
+    let revision = 0;
+    const dynamicCatalog: CatalogProviderRecord[] = [{
+      id: 'p', custom: false, connected: true, sources: ['config'],
+      models: [{ id: 'm', source: 'config', limit: { context } }],
+    }];
+    const reg = {
+      getAllModels: () => [model({ id: 'p/m', tier: 'pro' })],
+      getVariantExposures: () => [],
+      getCombos: () => [],
+      getCatalogFactsRevision: () => revision,
+      getCandidateModelsForTier: () => [],
+    } as unknown as ProviderRegistry;
+    const proj = new GatewayCatalogProjection(reg, async () => dynamicCatalog);
+    await proj.ensureFresh();
+    expect(proj.get().capabilities?.['p/m']?.contextWindow).toBe(100_000);
+    context = 200_000;
+    (dynamicCatalog[0].models[0].limit as { context: number }).context = context;
+    revision += 1;
+    await proj.ensureFresh();
+    expect(proj.get().capabilities?.['p/m']?.contextWindow).toBe(200_000);
+  });
+
+  it('rebuilds when a variant effort changes', async () => {
+    const m = model({
+      id: 'p/m',
+      tier: 'pro',
+      variants: [{ id: 'high', reasoningEffort: 'high' }] as never,
+    });
+    const reg = {
+      getAllModels: () => [m],
+      getVariantExposures: () => [],
+      getCombos: () => [],
+      getCandidateModelsForTier: () => [],
+    } as unknown as ProviderRegistry;
+    const proj = new GatewayCatalogProjection(reg, listCatalog);
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.variants).toEqual([{ id: 'p/m-high', effort: 'high' }]);
+    (m.variants![0] as { reasoningEffort?: string }).reasoningEffort = 'low';
+    await settle(proj);
+    expect(proj.get().capabilities?.['p/m']?.variants).toEqual([{ id: 'p/m-high', effort: 'low' }]);
+  });
+
   it('publishes the registration output cap ahead of the catalog limit and rebuilds when it changes', async () => {
     const m = model({ id: 'p/m', tier: 'pro', maxOutputTokens: 65_536 });
     const reg = registry([m]);

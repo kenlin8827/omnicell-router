@@ -35,7 +35,8 @@ import { AUTO_CONTEXT_WINDOW } from '../../providers/virtual-meta.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 import { parseModelMappings, stripOcrPrefix } from '../../plugins/model-mappings.js';
 import { getClientAdapter, getAllClientAdapters, setupClient } from './index.js';
-import { resolveClientModelMeta } from './model-meta.js';
+import { getGatewayMetaDeps, resolveClientModelMeta } from './model-meta.js';
+import { projectGatewayCatalog } from '../../surfaces/gateway-catalog.js';
 
 export type FollowCatalogSyncReason = 'key' | 'pool';
 
@@ -134,6 +135,9 @@ async function configFingerprint(input: {
   agentModels?: Record<string, string>;
   contextWindow?: number;
 }): Promise<string> {
+  // Hook model lists materialize an implicit `auto` when no main slot was
+  // recorded; it must be fingerprinted even if the recorded list is empty.
+  const implicitMain = !((input.models?.main ?? '').trim()) ? 'auto' : undefined;
   const ids = [
     ...new Set(
       [
@@ -141,6 +145,7 @@ async function configFingerprint(input: {
         ...(input.extraIds ?? []),
         ...Object.values(input.models ?? {}),
         ...Object.values(input.agentModels ?? {}),
+        ...(implicitMain ? [implicitMain] : []),
       ]
         .map((id) => (id || '').trim())
         .filter(Boolean)
@@ -188,15 +193,52 @@ function gatewaySurfaceModelIds(values: Record<string, unknown>): string[] {
   return [...new Set(ids)];
 }
 
+async function gatewayCapabilityFingerprint(
+  ids: string[]
+): Promise<{
+  capabilities: Array<[string, unknown]>;
+  labels: Array<[string, unknown]>;
+  variants: Array<[string, unknown]>;
+} | undefined> {
+  const deps = getGatewayMetaDeps();
+  if (!deps) return undefined;
+  try {
+    const projected = await projectGatewayCatalog(deps.registry, deps.catalogList, new Set(ids));
+    const labels = new Map(projected.catalog.models.map((m) => [m.id, m.label ?? null]));
+    const variantFacts = new Map(
+      deps.registry
+        .getVariantExposures()
+        .filter((v) => ids.includes(v.id))
+        .map((v) => [v.id, { base: v.base?.id ?? null, effort: v.variant?.reasoningEffort ?? null }])
+    );
+    return {
+      capabilities: ids.map((id) => [id, projected.catalog.capabilities?.[id] ?? null]),
+      labels: ids.map((id) => [id, labels.get(id) ?? null]),
+      variants: ids.map((id) => [id, variantFacts.get(id) ?? null]),
+    };
+  } catch {
+    // Best effort: projection failures must not make a gateway unrefreshable.
+    return undefined;
+  }
+}
+
 async function gatewayModelsFingerprint(models: string[], extraIds: string[] = []): Promise<string> {
   const surface = models.map(normalizedModelId).filter(Boolean);
   const extra = [...new Set(extraIds.map(normalizedModelId).filter(Boolean))].sort();
   const ids = [...new Set([...surface, ...extra])].sort();
   const meta = await resolveClientModelMeta(ids);
+  const capabilityFacts = await gatewayCapabilityFingerprint(ids);
   return canonicalJson({
     models: surface,
     extraIds: extra,
     metadata: ids.map((id) => [id, meta[id] ?? null]),
+    ...(capabilityFacts
+      ? {
+          gatewayCapabilities: capabilityFacts.capabilities,
+          gatewayLabels: capabilityFacts.labels,
+          gatewayVariants: capabilityFacts.variants,
+        }
+      : {}),
   });
 }
 
@@ -211,6 +253,14 @@ function gatewayBoundKeyId(cfg: {
 
 async function refreshGatewayModelSurfaces(pluginId: string): Promise<string[]> {
   const failures: string[] = [];
+  // The plugin reads `host.catalog()` synchronously; wait for the projection
+  // to pick up the metadata change before asking it to write entries.
+  try {
+    const { getGatewayChatServices } = await import('../../surfaces/gateway-chat.js');
+    await getGatewayChatServices()?.refreshCatalog?.();
+  } catch {
+    // No live gateway chat seam (e.g. isolated tests) — adapters still refresh.
+  }
   for (const adapter of getAllClientAdapters()) {
     if (adapter.catalogPlugin !== pluginId || !adapter.refreshModelSurface) continue;
     try {

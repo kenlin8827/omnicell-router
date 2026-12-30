@@ -56,14 +56,22 @@ function concreteCapabilities(
   cat: CatalogModel | undefined,
   supported: readonly string[] | undefined,
   defaultEffort: string | undefined,
-  registrationMaxOutputTokens?: number
+  registrationMaxOutputTokens?: number,
+  registrationContextWindow?: number,
+  registrationVision?: boolean
 ): GatewayCatalogCapabilities {
   // The served model's effective output cap: registration declaration first,
   // catalog fallback (one rule shared with the virtual envelopes).
   const maxOutputTokens = resolvedOutputCap(registrationMaxOutputTokens, cat);
+  const contextWindow =
+    cat?.limit?.context ??
+    (typeof registrationContextWindow === 'number' && registrationContextWindow > 0
+      ? registrationContextWindow
+      : undefined);
   const vision =
     cat?.attachment === true ||
-    (Array.isArray(cat?.modalities?.input) && cat.modalities.input.includes('image'));
+    (Array.isArray(cat?.modalities?.input) && cat.modalities.input.includes('image')) ||
+    registrationVision === true;
   // Tri-state: a declared `reasoning: false` is the catalog SAYING it does not
   // reason; an absent field is "not stated" and must not be turned into a
   // claim either way. A resolved ladder implies reasoning.
@@ -74,7 +82,7 @@ function concreteCapabilities(
   // level the request never sends. Publish it only where it survives.
   const pinned = defaultEffort && supported?.includes(defaultEffort) ? defaultEffort : undefined;
   return {
-    ...(cat?.limit?.context ? { contextWindow: cat.limit.context } : {}),
+    ...(contextWindow ? { contextWindow } : {}),
     ...(maxOutputTokens ? { maxOutputTokens } : {}),
     ...(vision ? { vision: true } : {}),
     ...(thinks !== undefined ? { thinking: thinks } : {}),
@@ -85,21 +93,27 @@ function concreteCapabilities(
 
 /**
  * Registry identity for the projection: every input that can change the
- * result without a source sync (model ids, home tiers, resolved effort
- * tables, the always-think fact, variant siblings, combo compositions).
- * Catalog-side drift is picked up on the next rebuild regardless — a catalog
- * sync lands far less often than a console save.
+ * result (model ids, home tiers, resolved effort tables, the always-think
+ * fact, variant siblings, combo compositions, registration limits/modalities
+ * and the catalog-facts revision bumped by every pool rebuild).
  */
 function registrySignature(registry: ProviderRegistry): string {
   const parts: string[] = [];
+  const catalogRevision =
+    (registry as { getCatalogFactsRevision?: () => number }).getCatalogFactsRevision?.() ?? 0;
   for (const model of registry.getAllModels()) {
     parts.push(
       `${model.id}\u0001${model.tier ?? ''}\u0001${(model.supportedReasoningEfforts ?? []).join(',')}` +
         `\u0001${model.supportsReasoningEffort === true ? '1' : ''}\u0001${model.reasoningDisableable === false ? '0' : ''}` +
-        `\u0001${model.defaultEffort ?? ''}\u0001${model.maxOutputTokens ?? ''}`
+        `\u0001${model.defaultEffort ?? ''}\u0001${model.maxOutputTokens ?? ''}` +
+        `\u0001${model.upstreamModel ?? ''}\u0001${model.contextWindow ?? ''}` +
+        `\u0001${JSON.stringify(model.modalities ?? null)}` +
+        `\u0001${(model.variants ?? []).map((v) => `${v.id}:${v.reasoningEffort ?? ''}`).join(',')}`
     );
   }
-  for (const variant of registry.getVariantExposures()) parts.push(`v:${variant.id}`);
+  for (const variant of registry.getVariantExposures()) {
+    parts.push(`v:${variant.id}\u0001${variant.base.id}\u0001${variant.variant.reasoningEffort ?? ''}`);
+  }
   for (const combo of registry.getCombos()) {
     parts.push(
       `c:${combo.id}\u0001${combo.disabled === true ? 'off' : 'on'}\u0001${combo.models
@@ -107,6 +121,7 @@ function registrySignature(registry: ProviderRegistry): string {
         .join(',')}`
     );
   }
+  parts.push(`cat:${catalogRevision}`);
   return parts.join('\u0002');
 }
 
@@ -118,12 +133,21 @@ function baseCatalog(registry: ProviderRegistry): GatewayCatalog {
   };
 }
 
-/** Build the capability map against one catalog snapshot. */
-async function project(
+export interface ProjectedGatewayCatalog {
+  catalog: GatewayCatalog;
+  names: Map<string, string>;
+}
+
+/** Build the capability map against one catalog snapshot. `onlyIds` is used
+ *  by follow-catalog fingerprinting to project just the ids a surface exposes
+ *  through the SAME capability rules (never a second copy of the matrix). */
+export async function projectGatewayCatalog(
   registry: ProviderRegistry,
-  listCatalog: () => Promise<CatalogProviderRecord[]>
-): Promise<{ catalog: GatewayCatalog; names: Map<string, string> }> {
+  listCatalog: () => Promise<CatalogProviderRecord[]>,
+  onlyIds?: ReadonlySet<string>
+): Promise<ProjectedGatewayCatalog> {
   const catalog = baseCatalog(registry);
+  if (onlyIds) catalog.models = catalog.models.filter((m) => onlyIds.has(m.id));
   const capabilities: Record<string, GatewayCatalogCapabilities> = {};
 
   // Memoize the catalog list for this build: every envelope / lookup call
@@ -140,7 +164,7 @@ async function project(
     return providers;
   };
 
-  const models = registry.getAllModels();
+  const models = registry.getAllModels().filter((m) => !onlyIds || onlyIds.has(m.id));
   const { byId } = await findMemberCatalogRecords(
     models.map((m) => m.id),
     listOnce
@@ -163,19 +187,30 @@ async function project(
       id: `${model.id}-${v.id}`,
       effort: v.reasoningEffort,
     }));
+    const registrationVision =
+      Array.isArray(model.modalities?.input) && model.modalities.input.includes('image');
     capabilities[model.id] = {
-      ...concreteCapabilities(byId.get(model.id), supported, model.defaultEffort, model.maxOutputTokens),
+      ...concreteCapabilities(
+        byId.get(model.id),
+        supported,
+        model.defaultEffort,
+        model.maxOutputTokens,
+        model.contextWindow,
+        registrationVision
+      ),
       ...(variants.length > 0 ? { variants } : {}),
     };
   }
 
   // Virtual refs (auto + tier aliases) and combos: member-set envelope.
   for (const alias of ['auto', ...TIER_LADDER]) {
+    if (onlyIds && !onlyIds.has(alias)) continue;
     const env = await tierAliasEnvelope(registry, listOnce, alias);
     if (env.memberCount === 0) continue;
     capabilities[alias] = virtualCapabilities(env);
   }
   for (const combo of registry.getCombos()) {
+    if (onlyIds && !onlyIds.has(combo.id)) continue;
     if (combo.disabled === true) continue;
     const env = await comboEnvelope(registry, listOnce, combo);
     if (env.memberCount === 0) continue;
@@ -196,33 +231,50 @@ export class GatewayCatalogProjection {
   private names: Map<string, string> | undefined;
   private builtSignature = '';
   private inFlight: string | undefined;
+  private inFlightPromise: Promise<void> | undefined;
 
   constructor(
     private readonly registry: ProviderRegistry,
     private readonly listCatalog: () => Promise<CatalogProviderRecord[]>
   ) {}
 
+  private kickRebuild(signature: string): Promise<void> {
+    if (this.inFlight === signature && this.inFlightPromise) return this.inFlightPromise;
+    this.inFlight = signature;
+    const promise = projectGatewayCatalog(this.registry, this.listCatalog)
+      .then((next) => {
+        // A rebuild for a stale signature must not overwrite a newer one.
+        if (this.inFlight !== signature) return;
+        this.snapshot = next.catalog;
+        this.names = next.names;
+        this.builtSignature = signature;
+      })
+      .catch(() => {
+        // best effort — the ids-only shape keeps serving
+      })
+      .finally(() => {
+        if (this.inFlight === signature) {
+          this.inFlight = undefined;
+          this.inFlightPromise = undefined;
+        }
+      });
+    this.inFlightPromise = promise;
+    return promise;
+  }
+
   get(): GatewayCatalog {
     const signature = registrySignature(this.registry);
     if (this.snapshot && this.builtSignature === signature) return this.snapshot;
-    if (this.inFlight !== signature) {
-      this.inFlight = signature;
-      void project(this.registry, this.listCatalog)
-        .then((next) => {
-          // A rebuild for a stale signature must not overwrite a newer one.
-          if (this.inFlight !== signature) return;
-          this.snapshot = next.catalog;
-          this.names = next.names;
-          this.builtSignature = signature;
-        })
-        .catch(() => {
-          // best effort — the ids-only shape keeps serving
-        })
-        .finally(() => {
-          if (this.inFlight === signature) this.inFlight = undefined;
-        });
-    }
+    if (this.inFlight !== signature) void this.kickRebuild(signature);
     return this.snapshot ?? baseCatalog(this.registry);
+  }
+
+  /** Wait for the current snapshot to match the live registry/catalog. Used
+   *  by metadata writes that must not snapshot a pre-rebuild capability map. */
+  async ensureFresh(): Promise<void> {
+    const signature = registrySignature(this.registry);
+    if (this.snapshot && this.builtSignature === signature) return;
+    await this.kickRebuild(signature);
   }
 
   /**

@@ -532,6 +532,45 @@ describe('follow-catalog-sync module', () => {
     }
   });
 
+  it('refreshes a custom gateway surface when a gateway capability changes with identical ids', async () => {
+    const pluginId = 'test-gw-capability-meta';
+    const refreshFile = path.join(sandbox, 'gw-capability-meta-refresh.txt');
+    fs.rmSync(refreshFile, { force: true });
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    installRefreshableGatewayPlugin(pluginId, refreshFile);
+    const registry = metadataRegistry();
+    const model = registry.getModel('test-model') as { defaultEffort?: string };
+    model.defaultEffort = 'low';
+    setGatewayMetaDeps(() => ({ registry, catalogList: async () => metadataCatalog(1000) }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      await loadInstalledPlugins();
+      await applyPluginConfig(pluginId, {
+        modelListMode: 'custom',
+        models: ['test-model'],
+      });
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(1);
+
+      model.defaultEffort = 'high';
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(fs.readFileSync(refreshFile, 'utf8').length).toBe(2);
+      expect(getFollowCatalogSyncState().lastRun?.failed).toBe(0);
+    } finally {
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(refreshFile, { force: true });
+      fs.rmSync(path.join(pluginsRoot(), `${pluginId}.zip`), { force: true });
+      fs.rmSync(path.join(pluginsRoot(), 'unpacked', pluginId), { recursive: true, force: true });
+      await loadInstalledPlugins();
+    }
+  });
+
   it('refreshes a default gateway surface when a mapping target model metadata changes', async () => {
     const pluginId = 'test-gw-map-meta';
     const refreshFile = path.join(sandbox, 'gw-map-meta-refresh.txt');
@@ -710,6 +749,74 @@ describe('follow-catalog-sync module', () => {
       clearClientProfileMemory('opencode');
       deleteApiKey(key.id);
       saveConfig({ autoResyncFollowCatalogs: prevAuto });
+    }
+  });
+
+  it('fingerprints implicit auto when a custom hook has an empty recorded model list', async () => {
+    const prevAuto = loadConfig().autoResyncFollowCatalogs;
+    saveConfig({ autoResyncFollowCatalogs: true });
+    const pi = getClientAdapter('pi')!;
+    const piDir = path.join(sandbox, 'pi-implicit-auto');
+    fs.mkdirSync(piDir, { recursive: true });
+    const configPath = path.join(piDir, 'models.json');
+    const originalConfigPath = pi.getConfigPath;
+    const originalGetStatus = pi.getStatus;
+    pi.getConfigPath = () => configPath;
+    pi.getStatus = (async () => ({
+      name: 'pi',
+      displayName: 'Pi',
+      configPath,
+      exists: true,
+      hooked: true,
+      backupExists: false,
+      details: '',
+      modelSlots: [],
+    })) as typeof pi.getStatus;
+    const created = createApiKey({ name: 'implicit-auto' });
+    expect(created.success).toBe(true);
+    const key = created.data!;
+    const registry = metadataRegistry();
+    const model = registry.getModel('test-model') as { maxOutputTokens?: number };
+    setGatewayMetaDeps(() => ({ registry, catalogList: async () => metadataCatalog(1000) }));
+    setFollowCatalogSyncRegistry(registry);
+    try {
+      const setup = await setupClient('pi', {
+        apiKey: key.key,
+        models: {},
+        extraModels: [],
+        virtualModels: [],
+      });
+      expect(setup.success).toBe(true);
+      stampClientProfileMemory('pi', {
+        modelMode: 'custom',
+        apiKeyId: key.id,
+        models: {},
+        extraModels: [],
+        virtualModels: [],
+      });
+      const autoEntry = () =>
+        JSON.parse(fs.readFileSync(configPath, 'utf8')).providers['omnicell-router'].models
+          .find((m: any) => m.id === 'auto');
+      expect(autoEntry().maxTokens).toBe(100);
+
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(autoEntry().maxTokens).toBe(100);
+
+      model.maxOutputTokens = 200;
+      requestFollowCatalogSync({ reason: 'pool' });
+      await Bun.sleep(FOLLOW_CATALOG_POOL_DEBOUNCE_MS + 150);
+      expect(autoEntry().maxTokens).toBe(200);
+      expect(getFollowCatalogSyncState().lastRun?.synced).toBe(1);
+    } finally {
+      pi.getConfigPath = originalConfigPath;
+      pi.getStatus = originalGetStatus;
+      setGatewayMetaDeps(undefined);
+      setFollowCatalogSyncRegistry(undefined);
+      clearClientProfileMemory('pi');
+      deleteApiKey(key.id);
+      saveConfig({ autoResyncFollowCatalogs: prevAuto });
+      fs.rmSync(piDir, { recursive: true, force: true });
     }
   });
 

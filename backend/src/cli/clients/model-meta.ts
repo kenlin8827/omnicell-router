@@ -1,7 +1,8 @@
 import type { ProviderRegistry } from '../../providers/registry.js';
+import type { ModelRegistration } from '../../config/types.js';
 import type { CatalogModel, CatalogProviderRecord } from '../../opencode/catalog/types.js';
 import { modelSupportsEfforts, type ReasoningEffort } from '../../types/router.js';
-import { comboEnvelope, tierAliasEnvelope, virtualContextWindow } from '../../providers/virtual-meta.js';
+import { comboEnvelope, pricingFromCost, tierAliasEnvelope, virtualContextWindow } from '../../providers/virtual-meta.js';
 import { resolveModel } from '../../providers/model-resolution.js';
 import { VIRTUAL_AUTO_IDS } from '../types.js';
 
@@ -49,6 +50,11 @@ export function setGatewayMetaDeps(fn: (() => GatewayMetaDeps | undefined) | und
 /** True when the server injected its live registry + catalog (the hook runs inside the gateway). */
 export function hasGatewayModelRegistry(): boolean {
   return !!metaDepsSource?.();
+}
+
+/** Live registry + catalog seam for callers that also fingerprint gateway capabilities. */
+export function getGatewayMetaDeps(): GatewayMetaDeps | undefined {
+  return metaDepsSource?.();
 }
 
 /**
@@ -149,10 +155,26 @@ function piCost(pricing: { input?: number; output?: number; cacheRead?: number; 
   };
 }
 
+/** Catalog price block in the client-cost shape (cacheWrite defaults to 0). */
+function catalogCost(cat: CatalogModel): ClientModelMeta['cost'] {
+  return piCost(pricingFromCost(cat.cost));
+}
+
 /** Display fields shared by registry-hit and catalog-only resolution. */
 function displayMeta(cat: CatalogModel): Omit<ClientModelMeta, 'reasoning'> {
   const declaredInput = Array.isArray(cat.modalities?.input) ? cat.modalities!.input! : undefined;
-  const hasImage = declaredInput ? declaredInput.includes('image') : undefined;
+  // Same image-input rule as the gateway catalog envelopes: `attachment`
+  // and an image modality are OR-ed; an explicit false/absent observation is
+  // preserved as the tri-state (no false claim from a missing field).
+  const hasImage =
+    cat.attachment === true
+      ? true
+      : declaredInput !== undefined
+        ? declaredInput.includes('image')
+        : cat.attachment === false
+          ? false
+          : undefined;
+  const cost = catalogCost(cat);
   return {
     ...(cat.name ? { name: cat.name } : {}),
     ...(cat.tool_call !== undefined ? { toolCall: cat.tool_call } : {}),
@@ -160,7 +182,50 @@ function displayMeta(cat: CatalogModel): Omit<ClientModelMeta, 'reasoning'> {
     ...(cat.limit?.output ? { maxTokens: cat.limit.output } : {}),
     ...(hasImage ? { input: ['text', 'image'] } : {}),
     ...(hasImage !== undefined ? { imageInput: hasImage } : {}),
+    ...(cost ? { cost } : {}),
   };
+}
+
+function positive(value: unknown): number | undefined {
+  return typeof value === 'number' && value > 0 ? value : undefined;
+}
+
+/** Registration facts fill anything the catalog leaves undeclared; catalog
+ *  display fields remain the shared fallback (local models may have no catalog row). */
+async function registrationMeta(
+  reg: ModelRegistration,
+  catalogList: () => Promise<CatalogProviderRecord[]>
+): Promise<ClientModelMeta> {
+  const cat = await findCatalogModel(reg.id, catalogList);
+  const base = cat ? displayMeta(cat) : {};
+  const supported = modelSupportsEfforts(
+    reg.supportedReasoningEfforts,
+    reg.supportsReasoningEffort,
+    reg.reasoningDisableable
+  );
+  const regImage = Array.isArray(reg.modalities?.input)
+    ? reg.modalities!.input!.includes('image')
+    : undefined;
+  const imageInput = regImage !== undefined ? regImage : base.imageInput;
+  const cost = piCost(reg.pricing) ?? base.cost;
+  const contextWindow = positive(reg.contextWindow) ?? base.contextWindow;
+  const maxTokens = positive(reg.maxOutputTokens) ?? base.maxTokens;
+  const toolCall = reg.toolCall !== undefined ? reg.toolCall : base.toolCall;
+  const meta: ClientModelMeta = {
+    ...base,
+    reasoning: !!supported,
+    ...(supported ? { thinkingLevelMap: piThinkingLevelMap(supported) } : {}),
+  };
+  if (contextWindow !== undefined) meta.contextWindow = contextWindow;
+  if (maxTokens !== undefined) meta.maxTokens = maxTokens;
+  if (toolCall !== undefined) meta.toolCall = toolCall;
+  if (imageInput !== undefined) {
+    meta.imageInput = imageInput;
+    if (imageInput) meta.input = ['text', 'image'];
+    else delete meta.input;
+  }
+  if (cost) meta.cost = cost;
+  return meta;
 }
 
 /** Catalog lookup: full registered form `${provider}/${model}` first, then bare model id. */
@@ -210,7 +275,8 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
 
   const registry = deps.registry;
   const combos = new Set(registry.getCombos().map((c) => c.id));
-  const variants = new Set(registry.getVariantExposures().map((v) => v.id));
+  const variantExposures = registry.getVariantExposures();
+  const variants = new Set(variantExposures.map((v) => v.id));
   const catalogList = deps.catalogList;
 
   for (const id of unique) {
@@ -234,19 +300,22 @@ export async function resolveClientModelMeta(ids: string[]): Promise<Record<stri
         continue;
       }
       if (variants.has(id)) {
+        const exposure = variantExposures.find((v) => v.id === id);
+        if (exposure?.base) {
+          // A variant id pins its effort: the client must not draw a thinking
+          // picker for it, but it still shows the base model's name, limits,
+          // modalities, tool flag and price (same block `/v1/models` emits).
+          const baseMeta = await registrationMeta(exposure.base, catalogList);
+          delete baseMeta.thinkingLevelMap;
+          out[id] = { ...baseMeta, reasoning: false };
+          continue;
+        }
         out[id] = { reasoning: false };
         continue;
       }
       const reg = registry.getModel(id) ?? registry.getModelsByUpstreamName(id)[0];
       if (reg) {
-        const supported = modelSupportsEfforts(reg.supportedReasoningEfforts, reg.supportsReasoningEffort, reg.reasoningDisableable);
-        const cat = await findCatalogModel(reg.id, catalogList);
-        out[id] = {
-          ...(cat ? displayMeta(cat) : {}),
-          reasoning: !!supported,
-          ...(supported ? { thinkingLevelMap: piThinkingLevelMap(supported) } : {}),
-          cost: piCost(reg.pricing),
-        };
+        out[id] = await registrationMeta(reg, catalogList);
         continue;
       }
       // Unregistered but catalogued (registry reloaded between UI and setup):

@@ -135,6 +135,10 @@ export class ProviderRegistry {
   private committedMembers: Record<TierLevel, TierMemberRule[]> = { lite: [], plus: [], pro: [], ultra: [] };
   /** Catalog facts used by auto membership (window / tools / status / reasoning). */
   private catalogFacts = new Map<string, AutoCatalogFacts>();
+  /** Monotonic revision bumped on every catalog-facts replacement; gateway
+   *  catalog projections include it so a catalog-only metadata change cannot
+   *  leave their snapshot stale. */
+  private catalogFactsRevision = 0;
   /** Last auto-policy projection, including per-model reasons for the console. */
   private lastAutoDecision: AutoTierDecision | null = null;
   /** Fingerprint of the last committed membership view — skip no-op recommits. */
@@ -846,6 +850,11 @@ export class ProviderRegistry {
   /** Replace the catalog-facts cache auto membership reads. */
   public setCatalogFactsFromProviders(providers: CatalogProviderRecord[]): void {
     this.catalogFacts = catalogFactsFromRecords(providers);
+    this.catalogFactsRevision += 1;
+  }
+
+  public getCatalogFactsRevision(): number {
+    return this.catalogFactsRevision;
   }
 
   public getAutoDecision(): AutoTierDecision | null {

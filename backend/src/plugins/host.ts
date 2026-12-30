@@ -2876,6 +2876,13 @@ export async function applyPluginConfig(
   }
   const target = gateway ?? [...registry.values()].find((r) => r.view.id === id)?.plugin;
   try {
+    // A hook that materializes a model surface reads `host.catalog()`
+    // synchronously; make sure the capability snapshot matches the live pool.
+    await getGatewayChatServices()?.refreshCatalog?.();
+  } catch {
+    // Best effort — catalog projection failures must not fail a save.
+  }
+  try {
     await target?.onConfigChange?.(result.values);
   } catch (err) {
     // A failing hot-apply hook must not roll back a persisted save.

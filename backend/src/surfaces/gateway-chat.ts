@@ -86,6 +86,8 @@ export interface GatewayChatServices {
   ): Promise<void>;
   /** Current routing surface (+ capability map) for AvailableModels-style fabrication. */
   catalog(): GatewayCatalog;
+  /** Wait for the catalog capability snapshot to reflect the live registry/catalog. */
+  refreshCatalog?(): Promise<void>;
   /** Draw-free description of what an id addresses (see resolveModel). */
   resolveModel?(modelId: string): GatewayModelResolution;
 }
@@ -148,6 +150,7 @@ export function buildGatewayChatServices(
   );
   return {
     catalog: () => catalog.get(),
+    refreshCatalog: () => catalog.ensureFresh(),
     // Registry ladder plus the catalog name snapshot — no session, no
     // selection, no cursor advance. This is the same ladder the chat dispatch
     // will walk, so an explicit ref's physical model (and therefore its prompt
