@@ -1393,6 +1393,7 @@ export const zhCN: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · 以及任何无法归类的错误',
     clsHostNote: '主机级连接故障 → {scope}',
     clsProviderCredentialNote: '同一服务商凭证的多个模型在窗口内同被限流 → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: '仅当开启客户端错误计数时才计入',
     clsToggle: '有计数开关',
     escalateToggle: '并升级到整条凭证',

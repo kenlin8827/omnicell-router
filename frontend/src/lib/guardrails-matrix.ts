@@ -15,11 +15,9 @@ export const STATE_ORDER: Record<BreakerInfo['state'], number> = { OPEN: 0, HALF
  *
  * `snap` resolves the tuple's own breaker state:
  *   model_credential — the tuple's state machine (scope label explains the
- *                      blast radius: 'model_credential' | 'provider_credential' | 'model' | 'provider')
- *   sentinel         — a single-credential chain routes through the '' tuple,
- *                      which IS this credential's breaker
- *   model fold       — single-credential chains fall back to the derived model
- *                      fold when the sentinel has no state yet
+ *                      blast radius: 'model_credential' | 'provider_credential' | 'model' | 'provider');
+ *                      single-credential chains key this tuple by the real prefix
+ *   model fold       — display fallback when this tuple has no breaker yet
  *   undefined        — never failed on this model × credential, no breaker yet
  */
 export interface ModelCredentialCard {
@@ -40,9 +38,9 @@ export interface ModelCredentialCard {
   disabled: boolean;
   disabledReason?: string;
   snap?: BreakerInfo;
-  /** The snapshot's OWN tuple key — where recovery must aim. Differs from
-   *  `prefix` only for the sentinel ('') single-credential fallback: the card
-   *  represents the store credential, but the trip lives on the sentinel tuple. */
+  /** The snapshot's OWN tuple key — where recovery must aim. Set when the
+   *  card joins a real-prefix model-credential snapshot; absent for the
+   *  model-mirror fallback (a single-credential chain with no tuple breaker). */
   snapPrefix?: string;
   snapSource: 'model_credential' | 'model-mirror';
   /** The DERIVED model fold (worst tuple state) — display/button context only,
@@ -149,9 +147,6 @@ export function buildModelCredentialCards(
     for (const a of accts) {
       const prefix = a.keyHashPrefix!;
       const modelCredentialSnap = breakerBy.get(`${b.modelId}#${prefix}`);
-      // A single-credential chain routes through the SENTINEL '' tuple (the
-      // config-baked key); fall back to it before degenerating to the fold.
-      const sentinelSnap = accts.length === 1 ? breakerBy.get(`${b.modelId}#`) : undefined;
       covered.add(`${b.modelId}#${prefix}`);
       items.push({
         key: `${b.modelId}#${prefix}`,
@@ -168,9 +163,9 @@ export function buildModelCredentialCards(
         suspect: a.suspect,
         disabled: a.disabled,
         disabledReason: a.disabledReason,
-        snap: modelCredentialSnap ?? sentinelSnap ?? (accts.length === 1 ? b : undefined),
-        snapPrefix: modelCredentialSnap ? prefix : sentinelSnap ? '' : undefined,
-        snapSource: modelCredentialSnap || sentinelSnap ? 'model_credential' : 'model-mirror',
+        snap: modelCredentialSnap ?? (accts.length === 1 ? b : undefined),
+        snapPrefix: modelCredentialSnap ? prefix : undefined,
+        snapSource: modelCredentialSnap ? 'model_credential' : 'model-mirror',
         modelSnap: b,
         chainLen: accts.length,
       });

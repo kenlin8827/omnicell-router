@@ -1584,9 +1584,10 @@ export interface TranslationDict {
     clsTriggerClient: string;
     clsTriggerServer: string;
     clsTriggerUnknown: string;
-    /** Variant notes; clsHostNote/clsProviderCredentialNote interpolate a {scope} label. */
+    /** Variant notes; clsHostNote/clsProviderCredentialNote/clsModelScopeNote interpolate a {scope} label. */
     clsHostNote: string;
     clsProviderCredentialNote: string;
+    clsModelScopeNote: string;
     clsClientNote: string;
     clsToggle: string;
     /** Escalation: a plain 429 cools the model×credential subject; the

@@ -2,7 +2,7 @@
 
 ## 状态
 
-已实现 — 2026-10-15（事实面语料重写；2026-12-29 修订）。范围：什么算失败、断路器如何跳闸与恢复、什么能熬过重启、健康向上如何用**词**、限流与熔断的分野。执行时序 = ADR-0005；健康视图的驱逐消费 = ADR-0002。
+已实现 — 2026-10-15（事实面语料重写；2026-12-29、2026-12-30 修订）。范围：什么算失败、断路器如何跳闸与恢复、什么能熬过重启、健康向上如何用**词**、限流与熔断的分野。执行时序 = ADR-0005；健康视图的驱逐消费 = ADR-0002。
 
 ## 决策
 
@@ -64,7 +64,7 @@ schema v27（`migrations/v26-to-v27.ts`）把断路器跳闸作用域 token `'pa
 
 ### 5. 断路器记忆——状态分环境，标记属全局
 
-断路器状态机持久化到 `<home>/breaker-state.<env>.json`（按**环境账本**）：完整状态机 + 滑窗结果熬过重启；HALF_OPEN 恢复时探针计数清零、`enteredAt` 重锚 now（快照期在飞的 canary 不得被饿死）；`cooldownUntil` 带时钟回拨护栏；写入去抖（`persistence.debounceMs`，不参与热应用）、原子 temp+rename 0600、损坏文件旁存 `.corrupt.<ts>`；SIGINT/SIGTERM/SIGBREAK/exit 钩子刷盘。行政标记持久化**全局**（`suspect-credentials.json`——SUSPECT 与 DISABLED 两类）：它们附着在凭证上，不属于账本。加载跳过永久禁规则的记录。只有元组记录承载状态。写盘为 v2 形状 `{ version: 2, savedAt, breakers: [...] }`；旧版 v1 的 `pairs[]` 仍只读加载并规范化，元组前的 `models[]` 层既不读取也不写入。
+断路器状态机持久化到 `<home>/breaker-state.<env>.json`（按**环境账本**）：完整状态机 + 滑窗结果熬过重启；HALF_OPEN 恢复时探针计数清零、`enteredAt` 重锚 now（快照期在飞的 canary 不得被饿死）；`cooldownUntil` 带时钟回拨护栏；写入去抖（`persistence.debounceMs`，不参与热应用）、原子 temp+rename 0600、损坏文件旁存 `.corrupt.<ts>`；SIGINT/SIGTERM/SIGBREAK/exit 钩子刷盘。行政标记持久化**全局**（`suspect-credentials.json`——SUSPECT 与 DISABLED 两类）：它们附着在凭证上，不属于账本。加载跳过永久禁规则的记录。只有元组记录承载状态。写盘为 v3 形状 `{ version: 3, savedAt, breakers: [...], throttleObservations: [...] }`；v2 `breakers[]` 与旧版 v1 的 `pairs[]` 仍会读取并在加载时规范化，元组前的 `models[]` 层既不读取也不写入。
 
 ### 6. 主动健康探测（opt-in）
 
@@ -82,7 +82,20 @@ schema v27（`migrations/v26-to-v27.ts`）把断路器跳闸作用域 token `'pa
 
 `X-OCR-*` 头单点归属 `surfaces/ocr-headers.ts`（默认值是冻结契约；传输层决定**送达方式**而非内容）：chat 交换 13 基头（`Tier`、`Tier-Escalated`、`Model`、`Failover`、`Failover-Attempts`、`Failover-Path`、`InPlace-Retries`、`Breaker-State`、`Session-ID`、`Session-Ratchet`、`Session-Lookup`、`Request-ID`、`Latency-MS`）+ 条件 `TTFT-MS`/`Gen-MS`（仅当落定尝试真正流式时——网关实测的首 token 等待与解码窗口，两者相除即控制台的输出速度（output speed，OTel `time_per_output_token` 的倒数）；缓冲轮次两首都缺席）、`Thinking-Requested/Actual/Degraded` 与 `Variant`；决策面恰 3 头（ADR-0008）。断路器管理 API：`GET /api/admin/health/circuit-breakers`（模型 + model-credential 快照 + 规则横幅）、`POST .../reset?scope=model|credential|model_credential|provider&credential=<keyHashPrefix>&provider=<id>`（清冷却/失败计数/滑窗/阶梯位——**从不**清 SUSPECT）、`POST .../trip`（手动，默认 1h，钳 [1s, 7d]；同款四级作用域——`provider` 必须带 provider id，model/provider 下架经注册表贯通该 provider 的完整凭证链；落在零个元组上的跳闸回 400 且带 `affected:0`，绝不假成功）、`POST /api/admin/health/suspect-credentials/clear`。重复的配置告警一律过 `WarnThrottle`（每进程去重一次 + 60s ≤ 50 条折叠）。`/api/admin/status` 的 `circuitBreakers` 块还额外携带静态 `classifier` 参考映射（§1），供熔断规则只读参考弹窗渲染；它是增量字段，旧网关省略时头部按钮不渲染。
 
+### 9. 断路器 v2 修订（2026-12-30）
+
+**分类器优先级。** 传输层声明的 5xx/408/425 优先于正文措辞（配额措辞不能软化已声明的故障），按端点/模型作用域归类为 `SERVICE_UNAVAILABLE`；出口拒绝（`outbound_egress_refused` / 出口代理消息）先行归为非惩罚性的 `CLIENT_ERROR`（状态码 502）。无声明状态时正文措辞仍具权威：正文中的 `(status NNN)` 只记录 `statusCode`，不满足声明状态门，因此限流措辞仍归类为 `RATE_LIMITED`。`Retry-After` 在 Fetch `Headers` 之外还解析普通数值与数组首元素取值；配额措辞识别通用及中文标记（`会话频控` 属于限流）。404/410 归模型作用域，403 归 `model_credential`。
+
+**纯读与结构化闸门。** `getState`/`peekExecute`/`getSnapshot`/`toRecord` 为纯读：绝不物化到期转换。消费型闸门（`canExecute*`、`acquireProbeTrial`）与写入路径才物化转换。`canExecuteScoped` 返回结构化 `BreakerGate`，其中 `deniedBy` 为 `disabled | suspect | open | half_open_quota` 之一。最后候选兜底只对 `open` 放行；`disabled`、`suspect` 与耗尽半开配额的凭据绝不绕过，`all-disabled`/`all-unhealthy` 选择只取真实链上前缀。
+
+**单凭据规范元组。** 单凭据链使用真实前缀作为键；空串哨兵（`''`）仅保留给无链提供商。运行时注册链会清理幽灵元组/观测，并把唯一的 `''` 元组/观测迁移到真实前缀；恢复时同样处理，并过滤已移除的模型、规则与前缀。状态文件 v3 在断路器记录之外持久化限流观测（`throttleObservations`）；v1 `pairs[]` 与 v2 `breakers[]` 仍可读取。
+
+**窗口、退避与限流升级。** `applyConfig` 立即把断路器活动结果环裁剪到新的 `windowSize`；金丝雀退避上限由所属规则的 `consecutiveFailures.maxCooldownMs` 决定。不同模型上的计入普通 429 会驱动提供商级升级；长 `Retry-After` 硬跳闸、OPEN 吸收的失败以及 basis 规则失败不计入证据。升级投递跳过已 OPEN 的元组，并保留更长冷却/梯级位置与作用域；观测在重置、配置或链变更时清空。失败事件合并时，重复事件省略的字段保留先前 `status`/`tripScope`/`tripBasis`。
+
+**影子与统一准入。** `shadow` 下自动 401 的 SUSPECT 标记被抑制，而人工处置（MANUAL 跳闸、DISABLED、SUSPECT）仍拒绝。编排器、无状态请求（以请求 id 在真实链上选址，绝不绑定会话）、注册表准入（`admitExecution`/`assertCredentialAdmissible`）、转换后的 System One judge 与原生 System One 共享同一个消费型凭据准入闸门与一次逻辑成功/失败记账；pin 修复重试复用已准入凭据。路由 judge 与决策面的限流调度/记账按准入闸门放行的凭证（由准入观察者回传）计费，绝不猜测链头。准入拒绝携带状态 503 与 `breakerExempt`。
+
 **探针隔离与配置/操作面。** 探针解析器接收 `AbortSignal`；每次探测由 `withTimeout` 限时，超时中止交换、抛出类型化 `ProbeTimeoutError`（合成超时）并吞掉迟到拒绝。合成探针超时只记账给探针前缀与到期前缀（不扇出）。`rules.byProvider` 是叠加在全局规则之上的稀疏按提供商覆写（可热应用）；配置保留稀疏性、规范化旧作用域别名，并钳制半开 `successThreshold <= maxProbes`。管理面 `GET /api/admin/health/circuit-breakers` 暴露 `modelCredentials` 与 `rules`（含生效的 `byProvider`）；作用域重置零匹配返回 404；跳闸先校验模型/提供商存在性，未知目标返回 400 `affected:0` 且不创建幽灵元组。护栏矩阵使用真实前缀的模型凭据快照（无哨兵回退）。护栏控制台以显示名称（`credentialDisplayName`：运营者标签、固定的本机登录名或未命名占位词）标示每把凭证，名称左侧配钥匙微标；指纹前缀与掩码密钥只放在悬停提示以及凭证筛选选项的 value/tip 中，不进入可见行文本，重置确认与成功提示也引用名称；凭证库中已不存在的孤儿前缀仍回退为 `#prefix`；卡片的 tier 使用共享的彩色 tier 微标（`TIER_BADGE`/`TIER_LABEL`，沿用会话页徽标约定），模型头部采用两列：左列为垂直居中的共享模型微标（`modelMark`），右列分两行显示模型名（def 名称或模型段，不带 provider 前缀）与无边框 `ProviderChip` 显示的 provider id，完整引用放在悬停提示中。
+
 ## 后果
 
 - 硬/软响应由类别决定、规则树可覆写、热应用——每族 OFF 语义被成文而非默认猜想。

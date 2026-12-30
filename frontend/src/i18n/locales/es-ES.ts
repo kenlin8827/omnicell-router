@@ -1399,6 +1399,7 @@ export const esES: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · cualquier cosa no clasificada',
     clsHostNote: 'fallo de conexión a nivel de host → {scope}',
     clsProviderCredentialNote: 'varios modelos distintos de una credencial del proveedor limitados en la ventana → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'contado solo si el conteo de errores de cliente está ACTIVADO',
     clsToggle: 'interruptor de conteo',
     escalateToggle: 'y escalar a toda la credencial',

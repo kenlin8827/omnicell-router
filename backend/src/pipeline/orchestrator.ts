@@ -628,7 +628,23 @@ export class PipelineOrchestrator {
     if (config.circuitBreaker?.activeProbing?.enabled) {
       this.healthProber = new ActiveHealthProber(
         this.registry.getCircuitBreakerManager(),
-        this.registry,
+        {
+          getModel: (modelId) => this.registry.getModel(modelId),
+          getCredentialChain: (name) => this.registry.getCredentialChain(name),
+          // Registry.execute's 5th positional argument is `relay`; the prober
+          // contract's 5th is the probe AbortSignal. Forward explicitly.
+          execute: (request, model, upstreamEventContext, credentialKeyHashPrefix, signal) =>
+            this.registry.execute(
+              request,
+              model,
+              upstreamEventContext as UpstreamEventContext | undefined,
+              credentialKeyHashPrefix,
+              undefined,
+              undefined,
+              undefined,
+              signal
+            ),
+        },
         config.circuitBreaker.activeProbing.intervalMs
       );
     }
@@ -2453,6 +2469,7 @@ export class PipelineOrchestrator {
           requestedEffort,
           sessionId,
           sessionKeyId,
+          requestId,
           bindAffinity: sessionMode !== 'stateless',
           nativeChain: {
             clientInput: nativeClientInput,
@@ -2588,6 +2605,7 @@ export class PipelineOrchestrator {
             requestedEffort,
             sessionId,
             sessionKeyId,
+            requestId,
             bindAffinity: sessionMode !== 'stateless',
             nativeChain: {
               clientInput: nativeClientInput,
@@ -2859,6 +2877,7 @@ export class PipelineOrchestrator {
           requestedEffort,
           sessionId,
           sessionKeyId,
+          requestId,
           bindAffinity: sessionMode !== 'stateless',
           nativeChain: {
             clientInput: nativeClientInput,
@@ -3715,8 +3734,9 @@ export class PipelineOrchestrator {
    * each candidate is served through
    * the session's bound credential (keep while healthy), a FORCED failover
    * move (rebind persisted only after the new credential serves), or the
-   * deterministic new-session spread. Chain-less / single-credential
-   * providers run the exact pre-P3 no-prefix path.
+   * deterministic new-session spread. Only chain-less providers (no credential
+   * chain registered) keep the baked-key no-prefix path; a single-credential
+   * chain selects its real credential/prefix like any other chain.
    */
   private async executeCandidatePool(
     request: CanonicalRequest,
@@ -3778,12 +3798,17 @@ export class PipelineOrchestrator {
       requestedEffort?: ReasoningEffort;
       /**
        * Conversation session for credential affinity. Every
-       * orchestrator request path passes it; absent = no selection at all (the
-       * pre-P3 execution path, kept for non-conversational callers).
+       * orchestrator request path passes it; absent or `bindAffinity: false`
+       * still selects deterministically from the real credential chain.
        */
       sessionId?: string;
       /** API-key scope of `sessionId`; absent for gateway-minted global ids. */
       sessionKeyId?: string;
+      /**
+       * Gateway request id — deterministic seed for stateless/no-bind
+       * credential selection (never persisted to session affinity).
+       */
+      requestId?: string;
       /** False for helper calls: trace under the session, bind nothing. */
       bindAffinity?: boolean;
       /**
@@ -4241,20 +4266,27 @@ export class PipelineOrchestrator {
       const pinnedPrefix = compactionOrigin?.credentialPrefix;
       const credentialChain = this.registry.getCredentialChain(candidate.provider);
       const pinnedCredential = pinnedPrefix ? credentialChain?.find(key => key.keyHashPrefix === pinnedPrefix) : undefined;
-      if (pinnedPrefix && (!pinnedCredential || cbManager.isDisabled(candidate.id, pinnedPrefix))) {
+      if (pinnedPrefix && (
+        !pinnedCredential ||
+        cbManager.isDisabled(candidate.id, pinnedPrefix) ||
+        cbManager.isSuspect(candidate.id, pinnedPrefix)
+      )) {
         lastError ??= new IrUnsupportedError('compaction_origin', 'The original compaction credential is unavailable. Resend readable history to switch credentials.', dialWire);
         continue;
       }
       const selection: CredentialSelection = pinnedCredential
         ? { credential: pinnedCredential, forcedMove: false }
-        : opts.sessionId && opts.bindAffinity !== false
-        ? selectCredential(
+        : selectCredential(
           affinitySession,
           candidate,
-          this.registry.getCredentialChain(candidate.provider),
+          credentialChain,
           cbManager,
           {
-            sessionId: opts.sessionId,
+            // Stateless / no-bind requests still select through the real chain
+            // (never the baked-key sentinel); the request id seeds the spread.
+            sessionId: opts.sessionId && opts.bindAffinity !== false
+              ? opts.sessionId
+              : (opts.requestId ?? 'stateless'),
             affinityWindowMs,
             spreadCapped: (prefix) =>
               !getRateLimiter().peek(credentialSubject(candidate.provider, prefix)).allowed ||
@@ -4283,15 +4315,32 @@ export class PipelineOrchestrator {
               });
             },
           }
-        )
-        : { forcedMove: false, reason: 'no-chain' };
-      const credentialPrefix = selection.credential?.keyHashPrefix;
+        );
+      let credentialPrefix = selection.credential?.keyHashPrefix;
 
       if (selection.reason === 'all-disabled') {
         lastError = new Error(
           `Every credential of provider '${candidate.provider}' is disabled — taking one down requires re-enabling it in the console`
         );
         continue;
+      }
+      if (selection.reason === 'all-unhealthy') {
+        // Every credential is breaker-out / SUSPECT. Stay on a REAL prefix so
+        // attribution and the gate stay honest; the gate below decides whether
+        // the last-resort OPEN bypass applies (never for disabled/SUSPECT or
+        // exhausted half-open quota).
+        const fallback = credentialChain?.find(
+          (c) =>
+            !cbManager.isDisabled(candidate.id, c.keyHashPrefix) &&
+            !cbManager.isSuspect(candidate.id, c.keyHashPrefix)
+        );
+        if (!fallback) {
+          lastError = new Error(
+            `Every credential of provider '${candidate.provider}' is disabled or suspect — no last-resort credential is available`
+          );
+          continue;
+        }
+        credentialPrefix = fallback.keyHashPrefix;
       }
 
       const limitPrefix =
@@ -4550,10 +4599,16 @@ export class PipelineOrchestrator {
       }
 
       // Execution gate — drop an unavailable candidate while an untried one
-      // remains after it; the last candidate is always attempted.
+      // remains after it. Last-resort bypass is structured: only a breaker
+      // deniedBy 'open' may be forced on the last candidate; operator
+      // disabled / automatic suspect / exhausted half-open quota never run.
       const check = cbManager.canExecuteScoped(candidate.id, credentialPrefix);
-      if (!check.allowed && ci < passList.length - 1) {
-        continue;
+      if (!check.allowed) {
+        lastError ??= new Error(
+          `Model '${candidate.id}' is unavailable (${check.deniedBy ?? 'breaker'}${check.reasonCode ? `: ${check.reasonCode}` : ''})`
+        );
+        const isLastCandidate = ci >= passList.length - 1;
+        if (!isLastCandidate || check.deniedBy !== 'open') continue;
       }
 
       failoverAttempts++;

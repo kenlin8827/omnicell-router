@@ -1661,9 +1661,10 @@ export const enUS: TranslationDict = {
       'Request-fault 4xx by status: every 400–499 except 403/404/408/410/425 (401/402/429 are their own classes) — e.g. 400, 413, 415, 422',
     clsTriggerServer: '5xx · 408 · 425 · network jitter (timeout / reset / DNS / TLS)',
     clsTriggerUnknown: '403 · 404 · 410 · anything unclassified',
-    /** Variant notes; clsHostNote/clsProviderCredentialNote interpolate a {scope} label. */
+    /** Variant notes; clsHostNote/clsProviderCredentialNote/clsModelScopeNote interpolate a {scope} label. */
     clsHostNote: 'host-level connection failure → {scope}',
     clsProviderCredentialNote: 'several distinct models of one provider credential throttled in the window → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'counted only when client-error counting is ON',
     clsToggle: 'counting toggle',
     /** Escalation: a plain 429 cools the model×credential subject; the

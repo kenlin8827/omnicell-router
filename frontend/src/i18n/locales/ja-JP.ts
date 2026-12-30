@@ -1401,6 +1401,7 @@ export const jaJP: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · その他分類不能なもの',
     clsHostNote: 'ホストレベルの接続障害 → {scope}',
     clsProviderCredentialNote: '同一プロバイダー認証情報の複数モデルがウィンドウ内で制限 → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'クライアントエラーのカウントが ON のときのみカウント',
     clsToggle: 'カウントスイッチあり',
     escalateToggle: '認証情報全体に昇格する',

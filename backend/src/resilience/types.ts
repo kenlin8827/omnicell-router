@@ -216,10 +216,15 @@ export interface BreakerRecoveryConfig {
   halfOpen?: BreakerHalfOpenRecoveryConfig;
 }
 
-export interface BreakerRulesConfig {
+export interface BreakerProviderRulesConfig {
   counting?: BreakerCountingConfig;
   trip?: BreakerTripConfig;
   recovery?: BreakerRecoveryConfig;
+}
+
+export interface BreakerRulesConfig extends BreakerProviderRulesConfig {
+  /** Sparse per-provider overrides; absent fields fall back to the global rules/knobs. */
+  byProvider?: Record<string, BreakerProviderRulesConfig>;
 }
 
 /** Fully-resolved effective ruleset (startup resolution per spec invariant 5): every parameter carries a concrete value. */
@@ -273,6 +278,8 @@ export interface BreakerRulesStatus {
   automatic: AutomaticTrippingStatus;
   shadow: boolean;
   rules: ResolvedBreakerRules;
+  /** Effective rulesets for providers carrying a `rules.byProvider` entry. */
+  byProvider?: Record<string, ResolvedBreakerRules>;
 }
 
 /** Intrinsic disposition the classifier assigns a class, before any rule override. */
@@ -311,6 +318,8 @@ export interface ClassifierTaxonomyEntry {
   conditionalHardTrip?: boolean;
   /** Flags the credential SUSPECT (AUTHENTICATION_ERROR). */
   marksSuspect?: boolean;
+  /** Statuses of this category whose attributed radius is the MODEL, not model_credential. */
+  modelScopeStatuses?: number[];
 }
 
 export interface CircuitBreakerPersistenceConfig {
@@ -424,12 +433,22 @@ export interface BreakerRecord {
   category?: ErrorCategory;
 }
 
-/** `<OCR_HOME>/breaker-state.<env>.json` payload shape (version 2). */
+/** One plain-429 throttle observation feeding provider-credential escalation. */
+export interface ThrottleObservationRecord {
+  provider: string;
+  keyHashPrefix: string;
+  modelId: string;
+  atMs: number;
+}
+
+/** `<OCR_HOME>/breaker-state.<env>.json` payload shape (version 3). */
 export interface BreakerStateFile {
-  version: 2;
+  version: 3;
   savedAt: number;
   /** Model × credential tuple breakers (including '' sentinel for chain-less providers). */
   breakers: BreakerRecord[];
+  /** Recent plain-429 observations per credential (short window, survives restart). */
+  throttleObservations?: ThrottleObservationRecord[];
 }
 
 export type TierCrossPolicy = 'same_tier_only' | 'allow_escalate';

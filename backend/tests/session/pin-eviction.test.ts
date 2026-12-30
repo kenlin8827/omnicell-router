@@ -287,7 +287,7 @@ describe('health eviction: in the pool, nothing to serve it', () => {
   });
 
   it('a recovering trial model is NEVER evicted (busy canary ≠ gone — the pin survives the trial)', async () => {
-    const { orchestrator, registry, m1 } = makeFixture();
+    const { orchestrator, registry, m1, m2 } = makeFixture();
     const sessionId = 'sess-ev-halfopen';
     await processIR(orchestrator, turn('first hello'), sessCtx(sessionId));
 
@@ -307,12 +307,11 @@ describe('health eviction: in the pool, nothing to serve it', () => {
 
     const r2 = await processIR(orchestrator, turn('second hello'), sessCtx(sessionId));
     // The pin is the contract: no eviction fired ('recovering' ≠
-    // 'unavailable'), so the session rides the trial. Where the turn's
-    // request itself lands is EXISTING gate semantics — model breaker CLOSED
-    // while model-credentials are mid-trial takes the legacy no-prefix force on the
-    // head (pre-P3 behavior, not this seam's business) — the one thing this
-    // assertion must prove is that no switch-away was persisted.
-    expect(r2.modelUsed).toBe(m1.id);
+    // 'unavailable'), so the pinned model is kept while the turn itself fails
+    // over to the healthy sibling — exhausted half-open quota is never
+    // bypassed (ADR-0004 §9). The pin stays on the trial model and rides it
+    // once the probe closes; no switch-away was persisted.
+    expect(r2.modelUsed).toBe(m2.id);
     expect(orchestrator.getSessionManager().getSession(sessionId)!.pinnedModel).toBe(m1.id);
   });
 
@@ -331,7 +330,9 @@ describe('health eviction: in the pool, nothing to serve it', () => {
     const r2 = await processIR(orchestrator, turn('second hello'), sessCtx(sessionId));
     expect(r2.modelUsed).toBe(m1.id); // served via the last-candidate force
     expect(orchestrator.getSessionManager().getSession(sessionId)!.pinnedModel).toBe(m1.id);
-    expect(stub1.seen[1]).toBeUndefined(); // no credential selector on the forced call
+    // The forced call still selects a REAL credential from the chain (the
+    // non-disabled fallback head) — never the pre-P3 baked-key no-prefix path.
+    expect(stub1.seen[1]?.keyHashPrefix).toBe(chainP1[0]!.keyHashPrefix);
   });
 });
 

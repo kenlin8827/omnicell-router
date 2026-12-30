@@ -231,7 +231,7 @@ describe('BreakerStateStore — restart continuity', () => {
     expect(fs.existsSync(m.store.filePath)).toBe(false);
     m.store.flush();
     const file = JSON.parse(fs.readFileSync(m.store.filePath, 'utf8'));
-    expect(file.version).toBe(2);
+    expect(file.version).toBe(3);
     expect(file.breakers.map((r: { modelId: string }) => r.modelId).sort()).toEqual([X, Y]);
   });
 
@@ -407,7 +407,7 @@ describe('BreakerStateStore — restart continuity', () => {
       'utf8',
     );
     const loaded = store.load()!;
-    expect(loaded.version).toBe(2);
+    expect(loaded.version).toBe(3);
     expect(loaded.breakers).toHaveLength(1);
     expect(loaded.breakers[0]!.scope).toBe('model_credential');
     expect(loaded.breakers[0]!.keyHashPrefix).toBe('k1');
@@ -445,7 +445,7 @@ describe('BreakerStateStore — restart continuity', () => {
       'utf8',
     );
     const loaded = store.load()!;
-    expect(loaded.version).toBe(2);
+    expect(loaded.version).toBe(3);
     expect(loaded.breakers).toHaveLength(1);
     expect(loaded.breakers[0]!.scope).toBe('provider_credential');
   });
@@ -497,5 +497,121 @@ describe('OPEN absorbs evidence (ADR-0004 §2 accounting contract)', () => {
     manager.recordFailureScoped(X, longRa, 'anthropic', 'k1');
     const after = manager.getModelCredentialBreaker(X, 'k1')!.getSnapshot();
     expect(after.currentCooldownMs).toBe(before.currentCooldownMs);
+  });
+});
+
+describe('v3 breaker memory — throttle observations, ghost pruning, sentinel migration', () => {
+  const Z = 'anthropic/claude-z';
+  const plain429: ErrorDiagnosis = {
+    category: 'RATE_LIMITED',
+    isRetriable: true,
+    isInPlaceRetriable: false,
+    shouldTripBreaker: true,
+    hardTrip: false,
+    reason: '429 rate limit',
+    reasonCode: 'breaker.rate_limit',
+    tripScope: 'model_credential',
+  };
+
+  it('persists throttle observations and restores them so escalation survives a restart', () => {
+    const paths = sandboxPaths('v3-obs');
+    const clock = makeClock();
+    const first = bootManager(clock, paths, [model(X), model(Y), model(Z)]);
+    first.manager.recordFailureScoped(X, plain429, 'anthropic', 'k1');
+    first.manager.recordFailureScoped(Y, plain429, 'anthropic', 'k1');
+    first.store.flush();
+
+    const raw = JSON.parse(fs.readFileSync(first.store.filePath, 'utf8'));
+    expect(raw.version).toBe(3);
+    expect(raw.throttleObservations).toHaveLength(2);
+
+    const second = bootManager(clock, paths, [model(X), model(Y), model(Z)]);
+    second.manager.restoreState();
+    expect(second.manager.recordFailureScoped(Z, plain429, 'anthropic', 'k1')).toEqual({
+      scope: 'provider_credential',
+      basis: 'escalation',
+    });
+  });
+
+  it('registerCredentialChain prunes ghost tuples and migrates a sole sentinel to the real prefix', () => {
+    const paths = sandboxPaths('ghost-runtime');
+    const clock = makeClock();
+    const first = bootManager(clock, paths, [model(X)]);
+    first.manager.tripModelCredential(X, 'ghost', { cooldownMs: 60_000 }, 'anthropic');
+    first.manager.registerCredentialChain('anthropic', ['k1', 'k2']);
+    expect(first.manager.getModelCredentialBreaker(X, 'ghost')).toBeUndefined();
+
+    first.manager.tripModelCredential(X, 'k2', { cooldownMs: 60_000 }, 'anthropic');
+    first.manager.registerCredentialChain('anthropic', ['k1']);
+    expect(first.manager.getModelCredentialBreaker(X, 'k2')).toBeUndefined();
+
+    const sPaths = sandboxPaths('sentinel-migrate');
+    const sClock = makeClock();
+    const m = bootManager(sClock, sPaths, [model(X)]);
+    m.manager.recordFailure(X, quotaDiag({ tripScope: 'model' }), 'anthropic'); // sentinel ''
+    expect(m.manager.getModelCredentialBreaker(X, '')?.getState()).toBe('OPEN');
+    m.manager.registerCredentialChain('anthropic', ['k1']);
+    expect(m.manager.getModelCredentialBreaker(X, '')).toBeUndefined();
+    expect(m.manager.getModelCredentialBreaker(X, 'k1')?.getState()).toBe('OPEN');
+  });
+
+  it('restoreState drops ghost prefixes and migrates a legacy sole sentinel to the real prefix', () => {
+    const record = (keyHashPrefix: string) => ({
+      modelId: X,
+      provider: 'anthropic',
+      keyHashPrefix,
+      state: 'OPEN',
+      consecutiveFailures: 3,
+      totalRequests: 3,
+      totalSuccesses: 0,
+      totalFailures: 3,
+      lastFailureTime: 10,
+      lastSuccessTime: 0,
+      trippedAt: 10,
+      cooldownUntil: 9_999_999_999,
+      currentCooldownMs: 60_000,
+      halfOpenProbes: 0,
+      halfOpenSuccesses: 0,
+      halfOpenEnteredAt: 0,
+      outcomeWindow: [],
+      reason: 'manual trip',
+      reasonCode: 'breaker.manual',
+    });
+
+    const ghostPaths = sandboxPaths('ghost-restore');
+    const ghostClock = makeClock();
+    const ghost = bootManager(ghostClock, ghostPaths, [model(X)]);
+    ghost.manager.registerCredentialChain('anthropic', ['K1']);
+    fs.mkdirSync(ghostPaths.ocrHome, { recursive: true });
+    fs.writeFileSync(
+      ghost.store.filePath,
+      JSON.stringify({
+        version: 3,
+        savedAt: 1,
+        breakers: [record('ghost'), record('K1')],
+        throttleObservations: [],
+      })
+    );
+    expect(ghost.manager.restoreState()).toEqual({ breakers: 1 });
+    expect(ghost.manager.getModelCredentialBreaker(X, 'ghost')).toBeUndefined();
+    expect(ghost.manager.getModelCredentialBreaker(X, 'K1')?.getState()).toBe('OPEN');
+
+    const sentinelPaths = sandboxPaths('sentinel-restore');
+    const sentinelClock = makeClock();
+    const sentinel = bootManager(sentinelClock, sentinelPaths, [model(X)]);
+    sentinel.manager.registerCredentialChain('anthropic', ['K1']);
+    fs.mkdirSync(sentinelPaths.ocrHome, { recursive: true });
+    fs.writeFileSync(
+      sentinel.store.filePath,
+      JSON.stringify({
+        version: 3,
+        savedAt: 1,
+        breakers: [record('')],
+        throttleObservations: [],
+      })
+    );
+    expect(sentinel.manager.restoreState()).toEqual({ breakers: 1 });
+    expect(sentinel.manager.getModelCredentialBreaker(X, '')).toBeUndefined();
+    expect(sentinel.manager.getModelCredentialBreaker(X, 'K1')?.getState()).toBe('OPEN');
   });
 });

@@ -99,15 +99,16 @@ describe('FailureEventLog — ring, coalescing, filters', () => {
     expect(coalesced.status).toBe(429);
   });
 
-  test('the brake verdict (tripScope/tripBasis) is latest-wins and cleared when a repeat has none', () => {
+  test('the brake verdict (tripScope/tripBasis) is preserved when omitted and latest-wins when supplied', () => {
     const log = new FailureEventLog();
     const base = { model: 'm1', provider: 'p', keyHashPrefix: 'aaaa', errorClass: 'RATE_LIMITED' as const, status: 429, message: 'rate', role: 'serving' as const };
-    // A rung that retried in place never consulted the breaker → no verdict.
     log.record({ ...base, tripScope: 'model_credential', tripBasis: 'classifier' }, 1000);
-    log.record({ ...base }, 2000);
-    expect(log.list()[0].tripScope).toBeUndefined();
-    expect(log.list()[0].tripBasis).toBeUndefined();
-    // The escalation write lands on the same coalesced row.
+    // A later repeat without a breaker verdict must not erase the prior one.
+    log.record({ ...base, status: undefined, tripScope: undefined, tripBasis: undefined }, 2000);
+    expect(log.list()[0].status).toBe(429);
+    expect(log.list()[0].tripScope).toBe('model_credential');
+    expect(log.list()[0].tripBasis).toBe('classifier');
+    // A provided verdict still lands on the same coalesced row.
     log.record({ ...base, tripScope: 'provider_credential', tripBasis: 'escalation' }, 3000);
     expect(log.list().length).toBe(1);
     expect(log.list()[0].tripScope).toBe('provider_credential');

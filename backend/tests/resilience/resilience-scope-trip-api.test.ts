@@ -373,3 +373,43 @@ describe('POST /api/admin/health/suspect-credentials/clear', () => {
     expect(fs.readFileSync(file, 'utf8')).not.toMatch(/kC/);
   });
 });
+
+describe('GET breaker observability and reset/trip target validation', () => {
+  it('GET /api/admin/health/circuit-breakers exposes modelCredentials and rules.byProvider', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/admin/health/circuit-breakers' });
+    expect(res.statusCode).toBe(200);
+    const data = res.json();
+    expect(data.modelCredentials).toBeDefined();
+    expect(Array.isArray(data.modelCredentials.breakers)).toBe(true);
+    expect(data.rules).toBeDefined();
+    expect(data.rules.rules).toBeDefined();
+    expect(data.rules.byProvider === undefined || typeof data.rules.byProvider === 'object').toBe(true);
+  });
+
+  it('scoped reset returns 404 on zero matches; trip rejects unknown targets without creating tuples', async () => {
+    cb().reset();
+    const reset = await post('/api/admin/health/circuit-breakers/reset', {
+      scope: 'model_credential',
+      model: 'plus-1',
+      credential: 'no-such-prefix',
+    });
+    expect(reset.statusCode).toBe(404);
+    expect(reset.json().resetCount).toBe(0);
+
+    const badModel = await post('/api/admin/health/circuit-breakers/trip', {
+      scope: 'model_credential',
+      model: 'ghost-model',
+      credential: 'k1',
+    });
+    expect(badModel.statusCode).toBe(400);
+    expect(badModel.json().affected).toBe(0);
+    expect(cb().getModelCredentialBreaker('ghost-model', 'k1')).toBeUndefined();
+
+    const badProvider = await post('/api/admin/health/circuit-breakers/trip', {
+      scope: 'provider',
+      provider: 'ghost-provider',
+    });
+    expect(badProvider.statusCode).toBe(400);
+    expect(badProvider.json().affected).toBe(0);
+  });
+});

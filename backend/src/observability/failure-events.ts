@@ -167,12 +167,12 @@ export class FailureEventLog {
       // errors) and troubleshooting wants the most recent one. The row's
       // identity (`ts`, `id`, `sessionId`) stays anchored to the first hit.
       last.message = truncateEventMessage(input.message, FAILURE_EVENT_MESSAGE_MAX_CHARS);
-      if (input.status === undefined) delete last.status;
-      else last.status = input.status;
-      if (input.tripScope === undefined) delete last.tripScope;
-      else last.tripScope = input.tripScope;
-      if (input.tripBasis === undefined) delete last.tripBasis;
-      else last.tripBasis = input.tripBasis;
+      // Optional breaker facts are preserved when a repeat omits them: a
+      // retried-in-place attempt has no verdict, but the row already carries
+      // the verdict from the attempt that did consult the breaker.
+      if (input.status !== undefined) last.status = input.status;
+      if (input.tripScope !== undefined) last.tripScope = input.tripScope;
+      if (input.tripBasis !== undefined) last.tripBasis = input.tripBasis;
       this.ring.touchCoalesced(last);
       return;
     }

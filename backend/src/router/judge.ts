@@ -460,7 +460,7 @@ export class RoutingJudge {
         // a dedicated judge model. Recorded ONLY on the race-winner path — an
         // abandoned late result must not pollute the dataset with an answer
         // nobody consumed.
-        this.recordDecisionUsage(registry, model, decision.response.usage);
+        this.recordDecisionUsage(model, decision.response.usage, decision.credentialKeyHashPrefix);
         if (!abandoned()) {
           captureDecision({
             model: model.id,
@@ -543,20 +543,19 @@ export class RoutingJudge {
    * limit. `recordUsage` is a no-op for a subject with no rule, so an install
    * that declared no credential budget behaves exactly as before.
    *
-   * The prefix is the credential the dial actually used rather than a guess:
-   * the decision path calls `execute` with no selector, which resolves to the
-   * chain head (`providers/registry.ts`). An answer abandoned at the deadline is
-   * still recorded — the tokens left the building either way.
+   * The prefix is the credential the admission gate actually admitted for the
+   * dial (`decision.credentialKeyHashPrefix`), never a chain-head guess: a
+   * multi-credential chain spreads its selection. An answer abandoned at the
+   * deadline is still recorded — the tokens left the building either way.
    */
   private static recordDecisionUsage(
-    registry: ProviderRegistry,
     model: ModelRegistration,
-    usage: SystemoneResponse['usage']
+    usage: SystemoneResponse['usage'],
+    keyHashPrefix: string | undefined
   ): void {
     const inputTokens = usage?.input_tokens ?? 0;
     const outputTokens = usage?.output_tokens ?? 0;
     if (!inputTokens && !outputTokens) return;
-    const keyHashPrefix = registry.getCredentialChain(model.provider)?.[0]?.keyHashPrefix;
     if (!keyHashPrefix) return;
     getRateLimiter().recordUsage(credentialSubject(model.provider, keyHashPrefix), {
       tokens: inputTokens + outputTokens,

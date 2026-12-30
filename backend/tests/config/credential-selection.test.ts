@@ -77,14 +77,14 @@ function trip(cb: CircuitBreakerManager, prefix: string): void {
   cb.tripModelCredential(MODEL.id, prefix, { cooldownMs: 600000 }, PROVIDER);
 }
 
-describe('chain degeneracy (byte-identical legacy path)', () => {
-  it('single-credential chain -> undefined + reason, never a prefix', () => {
+describe('chain degeneracy', () => {
+  it('single-credential chain -> real credential, no new bind', () => {
     const cb = makeManager();
     const sel = selectCredential(session('s1', { boundKeyHashPrefix: chain[0].keyHashPrefix }), MODEL, chain.slice(0, 1), cb, {
       sessionId: 's1',
     });
-    expect(sel.credential).toBeUndefined();
-    expect(sel.reason).toBe('single-credential');
+    expect(sel.credential).toBe(chain[0]);
+    expect(sel.reason).toBeUndefined();
     expect(sel.bind).toBeUndefined();
   });
 
@@ -311,5 +311,15 @@ describe('weighted new-session spread', () => {
     );
     expect(sel.credential?.keyHashPrefix).toBe(heavyBad[0].keyHashPrefix);
     expect(sel.forcedMove).toBe(true);
+  });
+
+  it('request-id seed spreads deterministically over real prefixes with no session', () => {
+    const cb = makeManager();
+    const a = selectCredential(undefined, MODEL, chain, cb, { sessionId: 'req_7f3a' });
+    const b = selectCredential(undefined, MODEL, chain, cb, { sessionId: 'req_7f3a' });
+    expect(a.credential?.keyHashPrefix).toBe(chain[credentialSpreadIndex('req_7f3a', chain.length)].keyHashPrefix);
+    expect(chain.some((c) => c.keyHashPrefix === a.credential?.keyHashPrefix)).toBe(true);
+    expect(b.credential).toBe(a.credential);
+    expect(cb.getModelCredentialBreaker(MODEL.id, a.credential!.keyHashPrefix)).toBeUndefined();
   });
 });

@@ -67,6 +67,24 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥', machineLogin: 
   check('healthy sibling has no snap but keeps modelSnap', c2.snap === undefined && c2.modelSnap === model);
   check('healthy sibling stays CLOSED (fold never paints)', effectiveState(c2) === 'CLOSED');
 }
+// --- single-account real-prefix tuple joins the card -------------------------
+{
+  const model = snap({ modelId: 'p/y', provider: 'p' });
+  const mc = snap({ modelId: 'p/y', provider: 'p', state: 'OPEN', remainingCooldownMs: 5000, keyHashPrefix: 'k1' });
+  const cards = buildModelCredentialCards(
+    [model],
+    [mc],
+    [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1' })],
+    [],
+    LABELS
+  );
+  check('single-account real-prefix tuple joins its card', cards.length === 1);
+  check(
+    'single-account card owns its tuple (snapSource=model_credential, snapPrefix=k1)',
+    cards[0].snap === mc && cards[0].snapSource === 'model_credential' && cards[0].snapPrefix === 'k1'
+  );
+  check('single-account card state reads the tuple directly', effectiveState(cards[0]) === 'OPEN');
+}
 // --- model fold is CONTEXT, never painted onto cards -------------------------
 {
   const model = snap({ modelId: 'p/x', provider: 'p', state: 'OPEN', remainingCooldownMs: 9000 });
@@ -91,6 +109,24 @@ const LABELS = { unnamed: '未命名', configKey: '配置密钥', machineLogin: 
   const cards = buildModelCredentialCards([model], [], [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1' })], [], LABELS);
   check('chain of 1 mirrors the model breaker', cards[0].snap === model && cards[0].snapSource === 'model-mirror');
   check('mirror state reads through to the card', effectiveState(cards[0]) === 'HALF_OPEN');
+}
+
+// --- sentinel '' tuple never joins a real-prefix card -----------------------
+{
+  const model = snap({ modelId: 'p/s', provider: 'p', state: 'OPEN' });
+  const sentinel = snap({ modelId: 'p/s', provider: 'p', state: 'OPEN', keyHashPrefix: '' });
+  const cards = buildModelCredentialCards(
+    [model],
+    [sentinel],
+    [acct({ id: 'a1', providerId: 'p', keyHashPrefix: 'k1' })],
+    [],
+    LABELS
+  );
+  const k1 = cards.find((c) => c.prefix === 'k1')!;
+  check(
+    'sentinel tuple does not join the real-prefix card',
+    k1.snapSource === 'model-mirror' && k1.snapPrefix === undefined && k1.snap === model
+  );
 }
 
 // --- chainless provider: synthetic config-key column -------------------------

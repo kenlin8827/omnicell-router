@@ -164,9 +164,10 @@ describe('selectCredential — takedown is absolute, failover is not', () => {
     expect(sel.bind).toEqual({ keyHashPrefix: 'k2', forced: true });
   });
 
-  it('single-credential degeneracy does NOT bypass the takedown', () => {
-    // That path serves the boot-baked key with no selector: returning
-    // 'single-credential' here would route traffic the operator just parked.
+  it('a single-credential chain still honors the takedown', () => {
+    // A single-credential chain selects its real credential like any other
+    // chain; an operator-DISABLED credential must yield 'all-disabled', never a
+    // baked-key fallback that would route traffic the operator just parked.
     const store = new CredentialStateStore({ paths: tmpPaths('sel-single'), now: () => 1 });
     store.disable('anthropic', 'only', '');
     const cb = managerWith(store);

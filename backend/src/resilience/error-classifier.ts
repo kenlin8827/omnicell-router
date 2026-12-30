@@ -225,11 +225,60 @@ export class ErrorClassifier {
     const rawBody = (error?.errorBody || error?.body || error?.responseBody || '').toString();
     const combinedText = `${rawMessage} ${rawBody}`.toLowerCase();
 
-    // If status code not directly on error object, try parsing from status pattern in message
+    // Transport facts live on code/cause/name as well as prose: Bun surfaces
+    // `ConnectionRefused`, Node wraps DNS/TLS codes on `cause`. Normalize them
+    // once so transport mapping never depends on one runtime's error shape.
+    const errorCode = typeof error?.code === 'string' ? error.code : '';
+    const causeCode = typeof error?.cause?.code === 'string' ? error.cause.code : '';
+    const errorName = typeof error?.name === 'string' ? error.name : '';
+    const causeMessage = typeof error?.cause?.message === 'string' ? error.cause.message : '';
+    const signalText = `${errorCode} ${causeCode} ${errorName} ${causeMessage} ${combinedText}`.toLowerCase();
+    const hasSignal = (needle: string): boolean => signalText.includes(needle);
+    const resetSignal =
+      hasSignal('econnreset') ||
+      hasSignal('econnaborted') ||
+      hasSignal('socket hang up') ||
+      hasSignal('epipe') ||
+      hasSignal('und_err_socket');
+    const timeoutSignal =
+      hasSignal('etimedout') ||
+      hasSignal('esockettimedout') ||
+      hasSignal('timed out') ||
+      hasSignal('timeouterror') ||
+      hasSignal('aborterror') ||
+      hasSignal('aborted') ||
+      (hasSignal('timeout') && !hasSignal('rate'));
+    const dnsSignal = hasSignal('eai_again') || hasSignal('enotfound');
+    const refusedSignal = hasSignal('econnrefused') || hasSignal('connectionrefused');
+    const tlsSignal =
+      hasSignal('err_tls') ||
+      hasSignal('ssl routines') ||
+      hasSignal('self-signed') ||
+      hasSignal('self signed') ||
+      hasSignal('depth_zero_self_signed_cert') ||
+      hasSignal('self_signed_cert_in_chain') ||
+      hasSignal('cert_has_expired') ||
+      hasSignal('unable to verify') ||
+      hasSignal('certificate');
+    const hostLevelSignal = dnsSignal || refusedSignal || tlsSignal;
+    const networkSignal =
+      resetSignal ||
+      timeoutSignal ||
+      hostLevelSignal ||
+      hasSignal('fetch failed') ||
+      hasSignal('network error') ||
+      hasSignal('service unavailable') ||
+      hasSignal('bad gateway') ||
+      hasSignal('gateway timeout') ||
+      hasSignal('overloaded') ||
+      hasSignal('cloudflare') ||
+      hasSignal('internal server error');
+
+    // If status code not directly on error object, try parsing from a status
+    // phrase in the message. Body `"code": 500` is NOT a status declaration.
     if (!statusCode) {
       const match = combinedText.match(/\bstatus\s*[:=]?\s*(\d{3})\b/) ||
-                    combinedText.match(/\b\[\s*(\d{3})\s*\]/) ||
-                    combinedText.match(/\bcode\s*[:=]?\s*(\d{3})\b/);
+                    combinedText.match(/\b\[\s*(\d{3})\s*\]/);
       if (match) {
         statusCode = parseInt(match[1], 10);
       }
@@ -250,6 +299,81 @@ export class ErrorClassifier {
       if (ra !== undefined) retryAfterSeconds = parseRetryAfterSeconds(ra);
     }
 
+    const serviceDiagnosis = (declared: boolean): ErrorDiagnosis => {
+      let networkCause: NetworkFailureCause = 'GATEWAY_ERROR';
+      let causeKey: RetriableCauseConfig = 'gateway_error';
+      if (resetSignal) {
+        networkCause = 'CONNECTION_RESET';
+        causeKey = 'connection_reset';
+      } else if (
+        statusCode === 504 ||
+        statusCode === 408 ||
+        timeoutSignal ||
+        hasSignal('gateway timeout')
+      ) {
+        networkCause = 'NETWORK_TIMEOUT';
+        causeKey = 'network_timeout';
+      } else if (dnsSignal) {
+        networkCause = 'DNS_ERROR';
+        causeKey = 'dns_error';
+      } else if (statusCode === 500 || hasSignal('internal server error')) {
+        networkCause = 'SERVER_INTERNAL_ERROR';
+        causeKey = 'server_internal_error';
+      }
+      const inPlaceAllowed =
+        isCauseInPlaceRetriable(causeKey) &&
+        !(statusCode !== undefined && PERMANENT_SERVER_STATUSES.has(statusCode));
+      const hostLevelFailure = !declared && hostLevelSignal;
+      return {
+        category: 'SERVICE_UNAVAILABLE',
+        networkCause,
+        statusCode,
+        isRetriable: true,
+        isInPlaceRetriable: inPlaceAllowed,
+        shouldTripBreaker: true,
+        hardTrip: false,
+        minCooldownMs: defaultInitialCooldown,
+        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+        reason: `Upstream network jitter [${networkCause}, status ${statusCode ?? 'N/A'}]: ${rawMessage.slice(0, 150)}`,
+        reasonCode: 'breaker.network',
+        reasonParams: { cause: networkCause, status: statusCode ?? 'N/A', message: rawMessage.slice(0, 150) },
+        ...(hostLevelFailure ? hostScoped() : scoped('model')),
+        rawError: error,
+      };
+    };
+
+    // Gateway-side egress refusal: not an upstream fact at all. It carries a
+    // 502 for the ledger, so it must be recognized BEFORE the declared-5xx
+    // outage gate below, or a mistyped proxy config would cool a healthy model.
+    const egressRefusal =
+      error?.code === 'outbound_egress_refused' ||
+      /Outbound proxy: this provider is routed through the proxy/i.test(rawMessage);
+    if (egressRefusal) {
+      return {
+        category: 'CLIENT_ERROR',
+        networkCause: 'HARD_FAILURE',
+        statusCode: 502,
+        isRetriable: true,
+        isInPlaceRetriable: false,
+        shouldTripBreaker: false,
+        hardTrip: false,
+        reason: `Outbound egress refused (gateway config, not upstream): ${rawMessage.slice(0, 200)}`,
+        rawError: error,
+      };
+    }
+
+    // A TRANSPORT-DECLARED 5xx/408/425 is ALWAYS an outage: an endpoint that
+    // answered 503 is unavailable regardless of quota/auth/rate wording in the
+    // body (RFC 9110 §15.6.4) and must not cool one credential. A status merely
+    // synthesized from body text participates in the diagnosis status but never
+    // satisfies this gate.
+    if (
+      declaredStatus !== undefined &&
+      ((declaredStatus >= 500 && declaredStatus < 600) || declaredStatus === 408 || declaredStatus === 425)
+    ) {
+      return serviceDiagnosis(true);
+    }
+
     // -------------------------------------------------------------
     // 1. QUOTA_EXHAUSTED (out of balance / quota burned down / suspended for non-payment)
     // -------------------------------------------------------------
@@ -258,6 +382,8 @@ export class ErrorClassifier {
       combinedText.includes('insufficient_quota') ||
       combinedText.includes('quota_exceeded') ||
       combinedText.includes('exceeded_current_quota') ||
+      combinedText.includes('exceeded your current quota') ||
+      combinedText.includes('exceeded the quota') ||
       combinedText.includes('allocated quota exceeded') ||
       combinedText.includes('credit_expired') ||
       combinedText.includes('billing_not_active') ||
@@ -291,8 +417,7 @@ export class ErrorClassifier {
       // to another model rather than hard-cooling on the same key.
       combinedText.includes('额度') ||
       combinedText.includes('余额不足') ||
-      combinedText.includes('欠费') ||
-      combinedText.includes('会话频控');
+      combinedText.includes('欠费');
 
     if (isQuotaPattern) {
       return {
@@ -355,20 +480,12 @@ export class ErrorClassifier {
     // -------------------------------------------------------------
     // 3. RATE_LIMITED (HTTP 429 throttling)
     // -------------------------------------------------------------
-    // A transport-declared 5xx never enters this class by WORDING. The class is
-    // model_credential/provider_credential-scoped and hard-trips on a stated wait, so an outage body
-    // that happens to say "too many requests" would cool ONE credential while the
-    // endpoint is down, and would bypass the operator's
-    // `counting.serverErrors.enabled` toggle that governs 5xx counting. An answer
-    // with no declared status at all (a plugin wire that never carried one) keeps
-    // the wording path, exactly as before.
-    // A transport-declared 5xx NEVER enters RATE_LIMITED by wording: 5xx is an
-    // outage, not a throttle. Likewise a declared non-429 4xx (e.g. HTTP 400
-    // mentioning "rate_limit_tier" or "HTTPMethod") stays a client error —
-    // wording never overrides a request fault. An answer with NO declared
-    // status keeps wording authority even if its body quotes `(status 503)`.
-    const declaredServerError =
-      declaredStatus !== undefined && declaredStatus >= 500 && declaredStatus < 600;
+    // A transport-declared 5xx/408/425 never reaches here (the outage gate
+    // above returned SERVICE_UNAVAILABLE), so wording cannot pull one into
+    // RATE_LIMITED. A declared non-429 4xx (e.g. HTTP 400 mentioning
+    // "rate_limit_tier" or "HTTPMethod") stays a client error — wording never
+    // overrides a request fault. An answer with NO declared status keeps
+    // wording authority even if its body quotes `(status 503)`.
     const declaredClientFault =
       declaredStatus !== undefined &&
       declaredStatus >= 400 &&
@@ -377,14 +494,14 @@ export class ErrorClassifier {
 
     const isRateLimitPattern =
       statusCode === 429 ||
-      (!declaredServerError &&
-        !declaredClientFault &&
+      (!declaredClientFault &&
         (combinedText.includes('rate_limit') ||
           combinedText.includes('too many requests') ||
           combinedText.includes('tokens per minute') ||
           combinedText.includes('requests per minute') ||
           /\btpm\b/.test(combinedText) ||
-          /\brpm\b/.test(combinedText)));
+          /\brpm\b/.test(combinedText) ||
+          combinedText.includes('会话频控')));
 
     if (isRateLimitPattern) {
       // Rule-agnostic defaults: the manager gate RE-DERIVES the hard/counted
@@ -443,37 +560,6 @@ export class ErrorClassifier {
     }
 
     // -------------------------------------------------------------
-    // 3b. GATEWAY-SIDE EGRESS REFUSAL (provider demanded the proxy, none usable)
-    // Not an upstream fact at all: no socket was opened, the operator's
-    // `proxy.includes` matched this provider and the machine has no endpoint to
-    // dial. Counting it would cool a HEALTHY model — and every credential on it —
-    // because someone mistyped `proxy.url`; retrying in place is pointless too
-    // (the verdict is resolved from config, not from the exchange). Failover to
-    // another candidate stays allowed: the include is provider/model-scoped, so a
-    // sibling may legitimately go direct or use a different route.
-    //
-    // Recognized by CLASS, not by wording: `OutboundEgressRefusedError` is
-    // constructed by the provider axle itself, so a message edit can never turn
-    // this into a counted upstream failure (or a silent reclassification).
-    // -------------------------------------------------------------
-    const egressRefusal =
-      error?.code === 'outbound_egress_refused' ||
-      /Outbound proxy: this provider is routed through the proxy/i.test(rawMessage);
-    if (egressRefusal) {
-      return {
-        category: 'CLIENT_ERROR',
-        networkCause: 'HARD_FAILURE',
-        statusCode: 502,
-        isRetriable: true,
-        isInPlaceRetriable: false,
-        shouldTripBreaker: false,
-        hardTrip: false,
-        reason: `Outbound egress refused (gateway config, not upstream): ${rawMessage.slice(0, 200)}`,
-        rawError: error,
-      };
-    }
-
-    // -------------------------------------------------------------
     // 4. CLIENT_ERROR (request-fault 4xx — never penalizes upstream health!)
     // The STATUS is the signal, no wording allowlist: 400 bad params, 415
     // unsupported media type, 413 payload too large, 422 unprocessable
@@ -511,130 +597,12 @@ export class ErrorClassifier {
     }
 
     // -------------------------------------------------------------
-    // 5. SERVICE_UNAVAILABLE (upstream outage / 5xx / network timeout / ETIMEDOUT)
-    // 408/425 are transient server-side waits (not request faults); TLS
-    // handshake failures are host-level connection failures.
+    // 5. SERVICE_UNAVAILABLE (network/transport evidence with no HTTP status)
+    // Declared 5xx/408/425 already returned above; 403/404/410 and request-fault
+    // 4xx keep their status-derived classes, never widened by body wording.
     // -------------------------------------------------------------
-    const isServerUnavailable =
-      (statusCode !== undefined && statusCode >= 500 && statusCode < 600) ||
-      statusCode === 408 ||
-      statusCode === 425 ||
-      combinedText.includes('etimedout') ||
-      combinedText.includes('esockettimedout') ||
-      // Bun surfaces a fetch deadline/abort as a TimeoutError whose message is
-      // "The operation timed out." — the word "timeout" never appears (the 'd '
-      // breaks the substring), so it must be matched by its own phrase.
-      combinedText.includes('timed out') ||
-      combinedText.includes('econnrefused') ||
-      combinedText.includes('econnreset') ||
-      combinedText.includes('econnaborted') ||
-      combinedText.includes('socket hang up') ||
-      combinedText.includes('epipe') ||
-      combinedText.includes('fetch failed') ||
-      combinedText.includes('aborted') ||
-      combinedText.includes('aborterror') ||
-      combinedText.includes('network error') ||
-      combinedText.includes('service unavailable') ||
-      combinedText.includes('bad gateway') ||
-      combinedText.includes('gateway timeout') ||
-      combinedText.includes('overloaded') ||
-      combinedText.includes('cloudflare') ||
-      combinedText.includes('certificate') ||
-      combinedText.includes('err_tls') ||
-      combinedText.includes('ssl routines') ||
-      combinedText.includes('self-signed') ||
-      combinedText.includes('self signed') ||
-      combinedText.includes('eai_again') ||
-      combinedText.includes('enotfound');
-
-    if (isServerUnavailable) {
-      let networkCause: NetworkFailureCause = 'GATEWAY_ERROR';
-      let causeKey: RetriableCauseConfig = 'gateway_error';
-
-      // Dissect specific network failure cause:
-      if (
-        combinedText.includes('econnreset') ||
-        combinedText.includes('econnaborted') ||
-        combinedText.includes('socket hang up') ||
-        combinedText.includes('epipe') ||
-        combinedText.includes('und_err_socket')
-      ) {
-        networkCause = 'CONNECTION_RESET';
-        causeKey = 'connection_reset';
-      } else if (
-        statusCode === 504 ||
-        statusCode === 408 ||
-        combinedText.includes('etimedout') ||
-        combinedText.includes('esockettimedout') ||
-        combinedText.includes('timed out') || // Bun TimeoutError wording (see isServerUnavailable)
-        combinedText.includes('aborterror') ||
-        combinedText.includes('gateway timeout') ||
-        (combinedText.includes('timeout') && !combinedText.includes('rate'))
-      ) {
-        networkCause = 'NETWORK_TIMEOUT';
-        causeKey = 'network_timeout';
-      } else if (
-        combinedText.includes('eai_again') ||
-        combinedText.includes('enotfound')
-      ) {
-        networkCause = 'DNS_ERROR';
-        causeKey = 'dns_error';
-      } else if (
-        statusCode === 500 ||
-        combinedText.includes('internal server error')
-      ) {
-        networkCause = 'SERVER_INTERNAL_ERROR';
-        causeKey = 'server_internal_error';
-      } else {
-        networkCause = 'GATEWAY_ERROR';
-        causeKey = 'gateway_error';
-      }
-
-      // Permanent 5xx (501/505/.../511) are deterministic on this candidate:
-      // they may fail over, but never burn the in-place ladder on a re-dial.
-      const inPlaceAllowed =
-        isCauseInPlaceRetriable(causeKey) &&
-        !(statusCode !== undefined && PERMANENT_SERVER_STATUSES.has(statusCode));
-
-      // Host-level connection failure: the provider's baseUrl itself is
-      // unreachable (DNS / TCP refused / TLS handshake), so EVERY model behind
-      // it is equally down, on every credential. Wider than model, but still
-      // only statistical evidence — one DNS blip must never hard-trip a whole
-      // provider (the ladder's threshold absorbs single blips).
-      const hostLevelFailure =
-        networkCause === 'DNS_ERROR' ||
-        combinedText.includes('econnrefused') ||
-        combinedText.includes('certificate') ||
-        combinedText.includes('err_tls') ||
-        combinedText.includes('ssl routines') ||
-        combinedText.includes('self-signed') ||
-        combinedText.includes('self signed');
-
-      return {
-        category: 'SERVICE_UNAVAILABLE',
-        networkCause,
-        statusCode: statusCode || 503,
-        isRetriable: true,
-        isInPlaceRetriable: inPlaceAllowed,
-        shouldTripBreaker: true,
-        hardTrip: false,
-        minCooldownMs: defaultInitialCooldown,
-        // A stated wait keeps this class whatever status carried it — 503 is an
-        // unavailable endpoint, and the 408/425 that state one have the endpoint
-        // (or the client's own upload) as their radius, not one credential — but
-        // the number the provider gave must not evaporate: the in-place sleep
-        // reads `retryAfterSeconds` and waits what was asked, and the manager
-        // turns it into a cooldown floor instead of a class change.
-        ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
-        reason: `Upstream network jitter [${networkCause}, status ${statusCode || 'N/A'}]: ${rawMessage.slice(0, 150)}`,
-        reasonCode: 'breaker.network',
-        reasonParams: { cause: networkCause, status: statusCode || 'N/A', message: rawMessage.slice(0, 150) },
-        // Key-independent: the upstream itself is failing. Model-endpoint
-        // evidence (5xx / timeout / reset) cools this model on every credential;
-        // host-level evidence cools the whole provider.
-        ...(hostLevelFailure ? hostScoped() : scoped('model')),
-        rawError: error,
-      };
+    if (declaredStatus === undefined && networkSignal) {
+      return serviceDiagnosis(false);
     }
 
     // -------------------------------------------------------------
@@ -663,11 +631,10 @@ export class ErrorClassifier {
       reason,
       reasonCode: 'breaker.unknown',
       reasonParams: { message: rawMessage.slice(0, 150) },
-      // Decision 6 last bullet: an UNCLASSIFIED failure cools only its own
-      // model × credential tuple ("under-cool rather than over-cool; retry naturally validates
-      // siblings"). A real outage still reaches every tuple of the model
-      // through SERVICE_UNAVAILABLE above, which is where network causes land.
-      ...scoped('model_credential'),
+      // 404/410 are a dead MODEL address: every credential serving it is dead,
+      // so the radius is the model. 403 and unclassifiable failures stay on
+      // their model × credential tuple — another model may serve fine on the key.
+      ...(addressFault ? scoped('model') : scoped('model_credential')),
       rawError: error,
     };
   }
@@ -732,6 +699,7 @@ export const CLASSIFIER_TAXONOMY: readonly ClassifierTaxonomyEntry[] = [
     disposition: 'counted',
     countingToggle: true,
     governedBy: 'counting.unknownErrors',
+    modelScopeStatuses: [404, 410],
   },
 ];
 

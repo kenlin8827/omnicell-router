@@ -1401,6 +1401,7 @@ export const frFR: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · tout ce qui est non classé',
     clsHostNote: "échec de connexion au niveau de l\'hôte → {scope}",
     clsProviderCredentialNote: "plusieurs modèles distincts d\'un identifiant fournisseur bridés dans la fenêtre → {scope}",
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'compté uniquement si le comptage des erreurs client est ACTIVÉ',
     clsToggle: 'interrupteur de comptage',
     escalateToggle: 'et étendre à tout l\'identifiant',

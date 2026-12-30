@@ -1068,7 +1068,12 @@ export function createServer(
 
   // 1B. Circuit Breakers Inspection Endpoint
   app.get('/api/admin/health/circuit-breakers', async () => {
-    return registry.getCircuitBreakerManager().getSummary();
+    const cbManager = registry.getCircuitBreakerManager();
+    return {
+      ...cbManager.getSummary(),
+      modelCredentials: cbManager.getModelCredentialSummary(),
+      rules: cbManager.getRulesStatus(),
+    };
   });
 
   // 1B'. Rate-Limiter Snapshot — every active window with its live sum, so an
@@ -1237,6 +1242,16 @@ export function createServer(
       keyHashPrefix: credential,
       providerId: provider ?? (targetModel ? registry.getModel(targetModel)?.provider : undefined),
     });
+    if (result.resetCount === 0) {
+      return reply.status(404).send({
+        status: 'error',
+        scope,
+        model: targetModel,
+        credential,
+        provider,
+        ...result,
+      });
+    }
     return { status: 'ok', scope, model: targetModel, credential, provider, ...result };
   });
 
@@ -1289,6 +1304,38 @@ export function createServer(
 
     const scope = scopeNorm as TripScope;
     const providerId = provider ?? (targetModel ? registry.getModel(targetModel)?.provider : undefined);
+    // Validate existence before the manager creates any tuple: a manual trip
+    // on an unknown model/provider must not create a ghost breaker tuple.
+    if ((scope === 'model' || scope === 'model_credential') &&
+        (!targetModel || registry.getModel(targetModel) === undefined)) {
+      return reply.status(400).send({
+        status: 'error',
+        scope,
+        model: targetModel,
+        credential,
+        provider,
+        affected: 0,
+        message: `Model '${targetModel ?? ''}' not found.`,
+      });
+    }
+    const providerKnown = (id: string | undefined): boolean =>
+      id !== undefined && (
+        registry.getAllModels().some((m) => m.provider === id) ||
+        registry.getCredentialChain(id) !== undefined ||
+        registry.getProviderConfig(id) !== undefined
+      );
+    if ((scope === 'provider' || scope === 'provider_credential') &&
+        provider !== undefined && !providerKnown(provider)) {
+      return reply.status(400).send({
+        status: 'error',
+        scope,
+        model: targetModel,
+        credential,
+        provider,
+        affected: 0,
+        message: `Provider '${provider}' not found.`,
+      });
+    }
     // A manual trip is a temporary takedown with a cooldown; it NEVER marks
     // SUSPECT (that is the administrative state an auth failure earns).
     const result = cbManager.tripByScope(

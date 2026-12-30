@@ -14,6 +14,7 @@ import { createServer } from '../../src/server.js';
 import { ChatCompletionRequest } from '../../src/types/openai.js';
 import { loadConfig } from '../../src/config/index.js';
 import { processIR } from '../helpers/ir.js';
+import { extractRetryAfterHeader } from '../../src/utils/retry-after.js';
 
 /**
  * Auth mirror of server.ts preHandler key resolution: when the local
@@ -253,7 +254,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
     }
   });
 
-  it('should keep 403/404/410 counted but MODEL_CREDENTIAL-scoped (real model-credential faults, never widened)', () => {
+  it('should keep 403 counted MODEL_CREDENTIAL and 404/410 counted MODEL (never widened to provider)', () => {
     const forbidden = ErrorClassifier.classify(
       Object.assign(new UpstreamError({ message: 'Forbidden', status: 403, provider: 'openai', modelId: 'gpt-4o' }), { usedCredentialKeyHashPrefix: 'k1' }),
       'gpt-4o',
@@ -273,7 +274,7 @@ describe('Resilience: Error Taxonomy & Diagnostic Classification', () => {
       );
       assert.equal(gone.category, 'UNKNOWN', `status ${status}`);
       assert.equal(gone.shouldTripBreaker, true, `status ${status}`);
-      assert.equal(gone.tripScope, 'model_credential', `status ${status}`);
+      assert.equal(gone.tripScope, 'model', `status ${status}`);
       assert.match(gone.reason ?? '', /Model address not found/, `status ${status}`);
     }
 
@@ -992,5 +993,66 @@ describe('Resilience: REST Observability & Administrative API Endpoints', () => 
     assert.equal(res.headers['x-ocr-failover'], 'false');
     assert.equal(res.headers['x-ocr-failover-attempts'], '1');
     assert.equal(res.headers['x-ocr-breaker-state'], 'CLOSED');
+  });
+});
+
+describe('classifier precedence: declared status, wording authority, transport signals', () => {
+  it('a DECLARED 5xx beats quota wording and stays an outage on the model scope', () => {
+    const quotaShaped = new UpstreamError({
+      message: 'insufficient_quota: billing limit reached',
+      status: 503,
+      provider: 'p',
+      modelId: 'p/x',
+    });
+    const d = ErrorClassifier.classify(quotaShaped, 'p/x', 'p');
+    assert.equal(d.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(d.tripScope, undefined); // chain-less 5xx degenerates to the model sentinel
+    assert.equal(d.hardTrip, false);
+
+    const attributed = Object.assign(
+      new UpstreamError({ message: '429 too many requests', status: 503, provider: 'p', modelId: 'p/x' }),
+      { usedCredentialKeyHashPrefix: 'k1' }
+    );
+    const a = ErrorClassifier.classify(attributed, 'p/x', 'p');
+    assert.equal(a.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(a.tripScope, 'model'); // endpoint evidence, never the credential
+  });
+
+  it('a statusless body quoting (status 503) still lets throttle wording choose RATE_LIMITED', () => {
+    const err = new Error('Too many requests (status 503)');
+    const d = ErrorClassifier.classify(err, 'p/x', 'p');
+    assert.equal(d.category, 'RATE_LIMITED');
+    assert.equal(d.statusCode, 503); // quotes the status without overriding wording authority
+  });
+
+  it('transport signals classify as SERVICE_UNAVAILABLE; DNS is provider-scoped', () => {
+    const reset = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+    const r = ErrorClassifier.classify(reset, 'p/x', 'p');
+    assert.equal(r.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(r.networkCause, 'CONNECTION_RESET');
+
+    const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+    const ab = ErrorClassifier.classify(aborted, 'p/x', 'p');
+    assert.equal(ab.category, 'SERVICE_UNAVAILABLE');
+
+    const dns = Object.assign(new Error('getaddrinfo ENOTFOUND api.example'), { code: 'ENOTFOUND' });
+    const d = ErrorClassifier.classify(dns, 'p/x', 'p');
+    assert.equal(d.category, 'SERVICE_UNAVAILABLE');
+    assert.equal(d.networkCause, 'DNS_ERROR');
+    assert.equal(d.tripScope, 'provider');
+    assert.equal(d.hardTrip, false);
+  });
+
+  it('extracts Retry-After from plain numeric and array-first header carriers', () => {
+    assert.equal(extractRetryAfterHeader({ 'Retry-After': 12 }), 12);
+    assert.equal(extractRetryAfterHeader({ 'retry-after': ['7', '9'] }), '7');
+    assert.equal(extractRetryAfterHeader({ 'Retry-After': [5] }), 5);
+    assert.equal(extractRetryAfterHeader(new Headers({ 'Retry-After': '4' })), '4');
+
+    const err = Object.assign(
+      new UpstreamError({ message: 'Too many requests', status: 429, provider: 'p', modelId: 'p/x' }),
+      { headers: { 'Retry-After': [3, 9] } }
+    );
+    assert.equal(ErrorClassifier.classify(err, 'p/x', 'p').retryAfterSeconds, 3);
   });
 });

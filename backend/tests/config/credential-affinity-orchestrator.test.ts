@@ -60,14 +60,18 @@ function makeStub(name: string) {
   return { provider: provider as unknown as import('../../src/providers/base.js').LLMProvider, seen };
 }
 
-function makeFixture(combos?: { id: string; models: string[] }[], mode: 'both' | 'm1only' = 'both') {
+function makeFixture(
+  combos?: { id: string; models: string[] }[],
+  mode: 'both' | 'm1only' = 'both',
+  strategy: 'monotonic' | 'stateless' = 'monotonic'
+) {
   const base = loadConfig();
   const config = {
     ...base,
     models: [],
     tiers: base.tiers ?? {},
     combos,
-    session: { enabled: true, strategy: 'monotonic', ttlSeconds: 3600, maxSessions: 100 },
+    session: { enabled: true, strategy, ttlSeconds: 3600, maxSessions: 100 },
     circuitBreaker: {
       ...base.circuitBreaker,
       enabled: true,
@@ -139,23 +143,59 @@ describe('affinity bind + persistence across turns', () => {
     expect(r3.servedCredentialPrefix).toBe(other.keyHashPrefix);
   });
 
-  it('all-unhealthy force keeps legacy semantics: no prefix, no attribution, binding frozen', async () => {
+  it('all-unhealthy last resort runs a real fallback prefix with attribution, binding frozen', async () => {
     const { orchestrator, registry, stub1 } = makeFixture(undefined, 'm1only');
     const sessionId = 'sess-aff-nospec';
     await processIR(orchestrator, turn('hello', 'p1/alpha'), sessCtx(sessionId));
     const bound = orchestrator.getSessionManager().getSession(sessionId)!.boundKeyHashPrefix!;
 
     // Trip BOTH p1 credentials: selection says all-unhealthy (no bind decided).
-    // m1 is the pool's only candidate -> today's last-candidate FORCE runs the
-    // legacy no-prefix execute; the binding must not move without a verified
-    // alternative, and the model breaker (not a model-credential) records the outcome.
+    // m1 is the pool's only candidate -> the structured last-candidate bypass
+    // runs the first non-disabled/non-suspect chain credential; the binding must
+    // not move without a verified alternative.
     const cb = registry.getCircuitBreakerManager();
     for (const c of chainP1) cb.tripModelCredential(m1.id, c.keyHashPrefix, { cooldownMs: 600000 }, 'p1');
     const r2 = await processIR(orchestrator, turn('hello again', 'p1/alpha'), sessCtx(sessionId));
     expect(r2.modelUsed).toBe(m1.id); // served via the last-candidate force
-    expect(stub1.seen[1]).toBeUndefined(); // no credential selector on the forced call
-    expect(r2.servedCredentialPrefix).toBeUndefined();
+    expect(stub1.seen[1]).toBe(chainP1[0]); // real fallback prefix, never undefined
+    expect(r2.servedCredentialPrefix).toBe(chainP1[0]!.keyHashPrefix);
     expect(orchestrator.getSessionManager().getSession(sessionId)!.boundKeyHashPrefix).toBe(bound);
+  });
+
+  it('stateless requests select a real chain prefix with no session binding', async () => {
+    const { orchestrator, stub1 } = makeFixture(undefined, 'm1only', 'stateless');
+    const r = await processIR(orchestrator, turn('hello', 'p1/alpha'), sessCtx('sess-stateless'));
+    expect(stub1.seen[0]).toBeDefined();
+    expect(chainP1.some((c) => c.keyHashPrefix === stub1.seen[0]!.keyHashPrefix)).toBe(true);
+    expect(r.servedCredentialPrefix).toBe(stub1.seen[0]!.keyHashPrefix);
+    const s = orchestrator.getSessionManager().getSession('sess-stateless');
+    expect(s?.boundKeyHashPrefix).toBeUndefined();
+  });
+
+  it('all-disabled and all-suspect chains never bypass the gate on the last candidate', async () => {
+    const disabled = makeFixture(undefined, 'm1only');
+    const disableStore = disabled.registry.getCircuitBreakerManager().getCredentialStateStore();
+    try {
+      for (const c of chainP1) disableStore.disable('p1', c.keyHashPrefix, 'test disabled');
+      await expect(
+        processIR(disabled.orchestrator, turn('hello', 'p1/alpha'), sessCtx('sess-disabled'))
+      ).rejects.toThrow(/disabled/i);
+      expect(disabled.stub1.seen).toHaveLength(0);
+    } finally {
+      for (const c of chainP1) disableStore.enable('p1', c.keyHashPrefix);
+    }
+
+    const suspect = makeFixture(undefined, 'm1only');
+    const suspectStore = suspect.registry.getCircuitBreakerManager().getCredentialStateStore();
+    try {
+      for (const c of chainP1) suspectStore.mark('p1', c.keyHashPrefix, 'test suspect');
+      await expect(
+        processIR(suspect.orchestrator, turn('hello', 'p1/alpha'), sessCtx('sess-suspect'))
+      ).rejects.toThrow(/disabled or suspect/i);
+      expect(suspect.stub1.seen).toHaveLength(0);
+    } finally {
+      for (const c of chainP1) suspectStore.clear('p1', c.keyHashPrefix);
+    }
   });
 });
 

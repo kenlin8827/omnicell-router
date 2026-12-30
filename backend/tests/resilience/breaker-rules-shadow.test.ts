@@ -215,3 +215,26 @@ describe('shadow keeps the ActiveHealthProber faithful', () => {
     expect(manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('CLOSED'); // and a probe can close the breaker
   });
 });
+
+describe('shadow and administrative takedowns', () => {
+  it('automatic 401 SUSPECT marking is suppressed while shadowed; manual takedowns still deny', () => {
+    const auth401: ErrorDiagnosis = {
+      category: 'AUTHENTICATION_ERROR', isRetriable: true, isInPlaceRetriable: false,
+      shouldTripBreaker: true, hardTrip: true, tripScope: 'provider_credential',
+      credentialSuspect: true, reason: '401 invalid api key', reasonCode: 'breaker.auth',
+    };
+    const shadowed = makeShadowManager();
+    shadowed.manager.recordFailureScoped('p/x', auth401, 'p', 'K1');
+    expect(shadowed.manager.getModelCredentialBreaker('p/x', 'K1')?.getState()).toBe('OPEN');
+    expect(shadowed.credentialState.isSuspect('p', 'K1')).toBe(false); // automatic mark suppressed under shadow
+
+    shadowed.credentialState.mark('p', 'K2', 'operator-visible suspect');
+    expect(shadowed.manager.canExecuteScoped('p/x', 'K2').deniedBy).toBe('suspect');
+    shadowed.manager.tripModelCredential('p/x', 'K3', { cooldownMs: 60_000 }, 'p');
+    expect(shadowed.manager.canExecuteScoped('p/x', 'K3')).toMatchObject({ allowed: false, deniedBy: 'open' });
+
+    const enforcing = makeShadowManager(undefined, { shadow: false });
+    enforcing.manager.recordFailureScoped('p/x', auth401, 'p', 'K1');
+    expect(enforcing.credentialState.isSuspect('p', 'K1')).toBe(true);
+  });
+});

@@ -448,10 +448,15 @@ export interface BreakerRecoveryConfig {
   halfOpen?: BreakerHalfOpenRecoveryConfig;
 }
 
-export interface BreakerRulesConfig {
+export interface BreakerProviderRulesConfig {
   counting?: BreakerCountingConfig;
   trip?: BreakerTripConfig;
   recovery?: BreakerRecoveryConfig;
+}
+
+export interface BreakerRulesConfig extends BreakerProviderRulesConfig {
+  /** Sparse per-provider overrides; absent fields fall back to global rules/knobs. */
+  byProvider?: Record<string, BreakerProviderRulesConfig>;
 }
 
 /** Fully-resolved effective ruleset (resolved at startup + on every hot-apply, spec invariant 5): every parameter carries a concrete value. */
@@ -505,6 +510,8 @@ export interface BreakerRulesStatus {
   automatic: AutomaticTrippingStatus;
   shadow: boolean;
   rules: ResolvedBreakerRules;
+  /** Effective rulesets for providers carrying a `rules.byProvider` entry. */
+  byProvider?: Record<string, ResolvedBreakerRules>;
 }
 
 /** The classifier's intrinsic, PRE-OVERRIDE disposition for a class (backend
@@ -530,6 +537,8 @@ export interface ClassifierTaxonomyEntry {
   providerCredentialScope?: BreakerTripScope;
   conditionalHardTrip?: boolean;
   marksSuspect?: boolean;
+  /** HTTP statuses classified UNKNOWN with model scope (404/410). */
+  modelScopeStatuses?: number[];
 }
 
 export interface CircuitBreakerPersistenceConfig {
@@ -2649,14 +2658,22 @@ async function throwEnvFor(res: Response): Promise<never> {
 }
 
 /** Shared POST for the P3 scope-aware trip/reset routes (both 400 with {message}). */
-async function postBreakerScope(path: string, body: Record<string, unknown>): Promise<BreakerScopeResponse> {
+async function postBreakerScope(
+  path: string,
+  body: Record<string, unknown>,
+  opts: { allowNotFound?: boolean } = {}
+): Promise<BreakerScopeResponse> {
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
   const json: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+  // Scoped reset answers 404 when nothing matched; the console's
+  // "no breakers to reset" branch reads `resetCount: 0` from that body.
+  if (!res.ok && !(opts.allowNotFound === true && res.status === 404)) {
+    throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+  }
   return json;
 }
 
@@ -6592,13 +6609,20 @@ export const api = {
     });
   },
 
-  async resetBreakers(model?: string): Promise<{ status: string; message?: string }> {
+  async resetBreakers(model?: string): Promise<{ status: string; message?: string; resetCount?: number }> {
     const res = await fetch('/api/admin/health/circuit-breakers/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(model ? { model } : {}),
     });
-    return res.json();
+    const json: any = await res.json().catch(() => ({}));
+    // A model-scope reset with zero matching tuples answers 404 (same contract
+    // as the scoped route); surface `resetCount: 0` instead of throwing so the
+    // caller keeps its "nothing to reset" branch.
+    if (!res.ok && res.status !== 404) {
+      throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+    }
+    return json;
   },
 
   async tripBreaker(
@@ -6635,7 +6659,7 @@ export const api = {
     scope: Exclude<BreakerTripScope, 'model'>,
     target: { model?: string; credential?: string; provider?: string }
   ): Promise<BreakerScopeResponse> {
-    return postBreakerScope('/api/admin/health/circuit-breakers/reset', { scope, ...target });
+    return postBreakerScope('/api/admin/health/circuit-breakers/reset', { scope, ...target }, { allowNotFound: true });
   },
 
   /**

@@ -166,16 +166,15 @@ describe('(a) classifier tripScope + credentialSuspect table', () => {
       expect(d.category).toBe('QUOTA_EXHAUSTED');
       expect(d.tripScope).toBe('provider_credential');
     }
-    // A generic "exceeded your current quota" without a money/credit token stays
-    // a throttle on the model-credential: Gemini's free-tier daily cap speaks the same words
-    // as a project quota, so wording alone must not reach the credential.
+    // "exceeded your current quota" names a burned quota budget, so it reaches
+    // the provider credential as QUOTA_EXHAUSTED.
     const generic = ErrorClassifier.classify(
       stamped(429, 'You exceeded your current quota, please check your plan and billing details.', K),
       'p/m1',
       'p',
     );
-    expect(generic.category).toBe('RATE_LIMITED');
-    expect(generic.tripScope).toBe('model_credential');
+    expect(generic.category).toBe('QUOTA_EXHAUSTED');
+    expect(generic.tripScope).toBe('provider_credential');
   });
 
   it('5xx / network jitter -> model', () => {

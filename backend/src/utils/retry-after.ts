@@ -150,7 +150,7 @@ export function parseRetryAfterSeconds(
 }
 
 /** Read a `Retry-After` header value case-insensitively from Fetch `Headers` or a plain object. */
-export function extractRetryAfterHeader(headers: unknown): string | undefined {
+export function extractRetryAfterHeader(headers: unknown): string | number | undefined {
   if (!headers || typeof headers !== 'object') return undefined;
   const h = headers as { get?: (name: string) => string | null } & Record<string, unknown>;
   if (typeof h.get === 'function') {
@@ -160,7 +160,12 @@ export function extractRetryAfterHeader(headers: unknown): string | undefined {
   for (const [key, val] of Object.entries(h)) {
     if (key.toLowerCase() !== 'retry-after') continue;
     if (typeof val === 'string') return val;
-    if (Array.isArray(val) && typeof val[0] === 'string') return val[0];
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (Array.isArray(val)) {
+      const first = val[0];
+      if (typeof first === 'string') return first;
+      if (typeof first === 'number' && Number.isFinite(first)) return first;
+    }
   }
   return undefined;
 }

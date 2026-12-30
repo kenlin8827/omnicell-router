@@ -510,11 +510,11 @@ describe('quota snapshot store', () => {
 // ─── Error classifier: CN ceiling markers (linkage) ─────────────────────────
 
 describe('error classifier quota markers', () => {
-  it('CN quota / session-cap wording classifies as QUOTA_EXHAUSTED', () => {
+  it('CN quota wording is QUOTA_EXHAUSTED; session throttle wording is RATE_LIMITED', () => {
     const a = ErrorClassifier.classify({ message: '您的额度已用完' }, 'p/m', 'p');
     assert.equal(a.category, 'QUOTA_EXHAUSTED');
     const b = ErrorClassifier.classify({ message: '触发会话频控，请稍后再试' }, 'p/m', 'p');
-    assert.equal(b.category, 'QUOTA_EXHAUSTED');
+    assert.equal(b.category, 'RATE_LIMITED');
     const c = ErrorClassifier.classify({ message: 'Allocated quota exceeded' }, 'p/m', 'p');
     assert.equal(c.category, 'QUOTA_EXHAUSTED');
   });

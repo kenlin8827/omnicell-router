@@ -1401,6 +1401,7 @@ export const koKR: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · 분류되지 않은 모든 것',
     clsHostNote: '호스트 수준 연결 실패 → {scope}',
     clsProviderCredentialNote: '같은 공급자 자격 증명의 여러 모델이 창 안에서 제한됨 → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: '클라이언트 오류 카운트가 ON일 때만 카운트',
     clsToggle: '카운트 스위치 있음',
     escalateToggle: '자격 증명 전체로 승격',

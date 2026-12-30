@@ -320,8 +320,9 @@ export const GuardrailsPage: React.FC = () => {
   const handleResetOne = async (modelId: string) => {
     setResettingModel(modelId);
     try {
-      await api.resetBreakers(modelId);
-      toast.success(t('guardrails.resetOneSuccess', { model: modelId }));
+      const res = await api.resetBreakers(modelId);
+      if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetOneSuccess', { model: modelId }));
+      else toast.info(t('guardrails.resetScopeNone'));
       loadStoreCredentials(true); // takedown badges / roster refresh
       void refreshStatus?.();
     } catch (err: any) {
@@ -423,16 +424,19 @@ export const GuardrailsPage: React.FC = () => {
     const scope = c.snap?.scope;
     try {
       if (c.snapSource === 'model-mirror' || scope === 'model') {
-        await api.resetBreakers(c.modelId);
-        toast.success(t('guardrails.resetModelScopeSuccess', { model: c.modelId }));
+        const res = await api.resetBreakers(c.modelId);
+        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetModelScopeSuccess', { model: c.modelId }));
+        else toast.info(t('guardrails.resetScopeNone'));
       } else if (scope === 'provider') {
         const res = await api.resetBreakersScoped('provider', { provider: c.provider });
-        toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
+        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
+        else toast.info(t('guardrails.resetScopeNone'));
       } else if (scope === 'provider_credential') {
-        // Aim at the SNAP's own tuple key — a sentinel-backed single-credential
-        // card carries the store prefix, but the trip lives on the '' tuple.
+        // Aim at the SNAP's own tuple key (the real prefix for a chained
+        // provider; '' only for a chain-less sentinel trip).
         const res = await api.resetBreakersScoped('provider_credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
-        toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
+        if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetScopeSuccess', { n: res.resetCount ?? 0 }));
+        else toast.info(t('guardrails.resetScopeNone'));
       } else {
         const res = await api.resetBreakersScoped('model_credential', { model: c.modelId, credential: c.snapPrefix ?? c.prefix });
         if ((res.resetCount ?? 0) > 0) toast.success(t('guardrails.resetModelCredentialSuccess', { model: c.modelId, credential: c.label }));

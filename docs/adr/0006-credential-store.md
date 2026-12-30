@@ -181,6 +181,8 @@ Rule: a plugin that accepts stored credentials resolves its key as `credential?.
 
 Why not fix it core-side instead: making core pass a credential for a one-member chain would create model-credential breakers none of the pre-P3 degeneracy rules were written for (`credential-selection.ts` documents that the no-prefix path is byte-identical to the old behavior). The plugin-side fallback keeps single-credential providers on exactly that path while still honoring the key they stored.
 
+> Superseded (2026-12-30): ADR-0004 §9 removed the one-member degeneracy. Every provider with a credential chain selects and passes its real credential now; the empty-string sentinel tuple is reserved for chain-less providers. The plugin rule above stays — `credential?.key ?? config.apiKey` remains the contract for plugins.
+
 ## Amendment — the machine login is a credential row marked "no auth payload" (2026-11-30)
 
 A plugin that declares `none` beside `key` has two doors, but only one could be open at a time. The plugin reads a NON-EMPTY credential as "use this key", so as soon as an operator stored one, the plugin's own login became unreachable — and the only way back was deleting every stored credential.

@@ -232,13 +232,21 @@ describe('CLASSIFIER_TAXONOMY: each entry pinned to classify() behavior', () => 
     }
   });
 
-  it('UNKNOWN — 403/404/410 and unclassified errors count the model-credential, never widen', () => {
+  it('UNKNOWN — 403/unclassified count the model-credential; 404/410 count the model address', () => {
     const e = byCategory('UNKNOWN');
     assert.equal(e.disposition, 'counted');
-    for (const err of [statusErr(403), statusErr(404), statusErr(410), new Error('something unclassifiable')]) {
+    assert.deepEqual(e.modelScopeStatuses, [404, 410]);
+    for (const err of [statusErr(403), new Error('something unclassifiable')]) {
       const d = classifyA(err);
       assert.equal(d.category, e.category);
       assert.equal(d.tripScope, e.defaultScope);
+      assert.equal(dispositionOf(d), 'counted');
+      assert.equal(d.hardTrip, false);
+    }
+    for (const err of [statusErr(404), statusErr(410)]) {
+      const d = classifyA(err);
+      assert.equal(d.category, e.category);
+      assert.equal(d.tripScope, 'model');
       assert.equal(dispositionOf(d), 'counted');
       assert.equal(d.hardTrip, false);
     }

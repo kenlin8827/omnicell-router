@@ -354,13 +354,19 @@ export async function runDecisionSurface(
       // A candidate that cannot finish inside what is left is never started.
       if (index > 0 && Date.now() - startedAt + JUDGE_MIN_ATTEMPT_MS > timeoutMs) break;
       tried.push(candidate.id);
-      const rlPrefix = registry.getCredentialChain(candidate.provider)?.[0]?.keyHashPrefix;
-      const rlSubject = rlPrefix ? credentialSubject(candidate.provider, rlPrefix) : undefined;
-      if (rlSubject) getRateLimiter().dispatch(rlSubject);
-
+      // The dispatch subject is the credential the admission gate admits,
+      // surfaced through `onAdmitted` before the dial (a multi-credential chain
+      // spreads its selection, so the chain head is not a safe guess). A
+      // breaker-exempt admission refusal never dials and never dispatches.
+      let rlSubject: string | undefined;
       const attempt = await runSystemoneDecision(registry, sysBody, candidate, {
         upstreamEventContext: attemptCapture?.(candidate.id),
         signal: controller.signal,
+        onAdmitted: (keyHashPrefix) => {
+          if (!keyHashPrefix) return;
+          rlSubject = credentialSubject(candidate.provider, keyHashPrefix);
+          getRateLimiter().dispatch(rlSubject);
+        },
       }).then(
         (result) => ({ ok: true as const, result }),
         (error: unknown) => ({ ok: false as const, error })

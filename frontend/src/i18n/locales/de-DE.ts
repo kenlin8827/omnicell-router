@@ -1401,6 +1401,7 @@ export const deDE: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · alles Nichtklassifizierte',
     clsHostNote: 'Verbindungsfehler auf Host-Ebene → {scope}',
     clsProviderCredentialNote: 'mehrere verschiedene Modelle eines Anbieter-Credentials im Fenster gedrosselt → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'nur gezählt, wenn Client-Fehler-Zählung AN ist',
     clsToggle: 'Zählschalter',
     escalateToggle: 'und auf das gesamte Credential hochstufen',

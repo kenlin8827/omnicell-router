@@ -1401,6 +1401,7 @@ export const ptBR: TranslationDict = {
     clsTriggerUnknown: '403 · 404 · 410 · qualquer coisa não classificada',
     clsHostNote: 'falha de conexão em nível de host → {scope}',
     clsProviderCredentialNote: 'vários modelos distintos de uma credencial do provedor limitados na janela → {scope}',
+    clsModelScopeNote: 'HTTP {statuses} → {scope}',
     clsClientNote: 'contado apenas quando a contagem de erros de cliente está ATIVADA',
     clsToggle: 'interruptor de contagem',
     escalateToggle: 'e escalar para toda a credencial',

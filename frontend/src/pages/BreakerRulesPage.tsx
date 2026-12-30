@@ -210,6 +210,9 @@ function hydrateCb(cb: CircuitBreakerConfig): CircuitBreakerConfig {
         cooldownMultiplier: rec.cooldownMultiplier,
         halfOpen: { maxProbes: rec.halfOpen?.maxProbes, successThreshold: rec.halfOpen?.successThreshold, maxWaitMs: rec.halfOpen?.maxWaitMs },
       },
+      // Per-provider overrides are sparse authored config — preserve them
+      // verbatim so a save round-trips every provider entry untouched.
+      ...(r.byProvider ? { byProvider: r.byProvider } : {}),
     },
   };
 }
@@ -730,11 +733,14 @@ const BreakerRulesSection: React.FC<BreakerRulesSectionProps> = ({ live, classif
               Notes are only shown on hover so rows stay compact. */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             {clsPill(t(SCOPE_R_KEY[e.defaultScope]), notCountedByDefault ? 'var(--text-dim)' : 'var(--accent)', notCountedByDefault)}
-            {(e.hostScope || e.providerCredentialScope || (notCountedByDefault && e.countingToggle)) ? (
+            {(e.hostScope || e.providerCredentialScope || e.modelScopeStatuses?.length || (notCountedByDefault && e.countingToggle)) ? (
               <InfoTip
                 text={[
                   e.hostScope ? t('breakerRules.clsHostNote', { scope: t(SCOPE_R_KEY[e.hostScope]) }) : '',
                   e.providerCredentialScope ? t('breakerRules.clsProviderCredentialNote', { scope: t(SCOPE_R_KEY[e.providerCredentialScope]) }) : '',
+                  e.modelScopeStatuses?.length
+                    ? t('breakerRules.clsModelScopeNote', { statuses: e.modelScopeStatuses.join('/'), scope: t(SCOPE_R_KEY['model']) })
+                    : '',
                   notCountedByDefault && e.countingToggle ? t('breakerRules.clsClientNote') : '',
                 ].filter(Boolean).join('\n')}
               />

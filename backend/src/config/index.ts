@@ -5,7 +5,7 @@ import type { BodyLimitsConfig, CircuitBreakerConfig, ComboConfig, ComboModelRef
 import { resolveIngressSocksPort } from '../ingress-proxy/ports.js';
 import { ingressUdpProxyEndpointFrom } from '../utils/proxy-endpoint.js';
 import { INTERCEPT_POSTURES, lintRules, normalizeRuleTable } from '../ingress-proxy/rules.js';
-import { DEFAULT_RETRIABLE_CAUSES, RETRIABLE_CAUSES, type RetriableCauseConfig, type TierCrossPolicy } from '../resilience/types.js';
+import { DEFAULT_RETRIABLE_CAUSES, RETRIABLE_CAUSES, type BreakerProviderRulesConfig, type RetriableCauseConfig, type TierCrossPolicy } from '../resilience/types.js';
 import { DEFAULT_CIRCUIT_BREAKER_CONFIG, DEFAULT_MAX_RATE_LIMIT_WAIT_MS } from '../resilience/circuit-breaker.js';
 import { EFFORT_LADDER, normalizeEffortFallback, WORK_PROFILES, type WorkProfile } from '../types/router.js';
 import { resolveDirectivePrefix } from '../pipeline/directives.js';
@@ -874,7 +874,13 @@ function canonicalizeCircuitBreakerNode(cbRaw: unknown): boolean {
   const rules = asBreakerRecord(cb?.rules);
   if (!cb || !rules) return false;
   let changed = false;
-  const canonicalizeTrip = (tripRaw: unknown): void => {
+  /**
+   * `sparse` marks a `rules.byProvider` entry: its load path drops an
+   * unrecognized scope so the provider inherits the global rule. Writing it as
+   * the `'auto'` fallback instead would materialize an override on the next
+   * save and silently change the provider's blast radius.
+   */
+  const canonicalizeTrip = (tripRaw: unknown, sparse: boolean): void => {
     const trip = asBreakerRecord(tripRaw);
     if (!trip) return;
     for (const rule of Object.values(trip)) {
@@ -887,19 +893,24 @@ function canonicalizeCircuitBreakerNode(cbRaw: unknown): boolean {
             ? 'provider_credential'
             : typeof rec.scope === 'string' && BREAKER_TRIP_SCOPE_VALUES[rec.scope] === true
               ? rec.scope
-              : 'auto';
-      if (rec.scope !== canonical) {
+              : sparse
+                ? undefined
+                : 'auto';
+      if (canonical === undefined) {
+        delete rec.scope;
+        changed = true;
+      } else if (rec.scope !== canonical) {
         rec.scope = canonical;
         changed = true;
       }
     }
   };
-  canonicalizeTrip(rules.trip);
+  canonicalizeTrip(rules.trip, false);
   const byProvider = asBreakerRecord(rules.byProvider);
   if (byProvider) {
     for (const provider of Object.values(byProvider)) {
       const provRules = asBreakerRecord(provider);
-      if (provRules) canonicalizeTrip(provRules.trip);
+      if (provRules) canonicalizeTrip(provRules.trip, true);
     }
   }
   return changed;
@@ -1073,6 +1084,154 @@ function resolveCircuitBreaker(parsed: any): CircuitBreakerConfig {
       },
     },
   };
+
+  // ── sparse per-provider overrides (`rules.byProvider.<providerId>`) ──
+  // Only fields actually authored are emitted here — unset fields inherit the
+  // global rules/knobs dynamically at each startup resolution. Cross-field
+  // clamps resolve against the global effective values when the provider entry
+  // does not override them.
+  const putBool = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    if (typeof value === 'boolean') out[key] = value;
+  };
+  const putMs = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    const n = ms(value);
+    if (n !== undefined) out[key] = n;
+  };
+  const putInt = (out: Record<string, unknown>, key: string, value: unknown, floor: number): void => {
+    const n = ms(value);
+    if (n !== undefined) out[key] = Math.max(floor, Math.floor(n));
+  };
+  const validScope = (
+    value: unknown
+  ): 'auto' | 'model_credential' | 'provider_credential' | 'model' | 'provider' | undefined => {
+    if (value === 'pair') return 'model_credential';
+    if (value === 'credential') return 'provider_credential';
+    return value === 'auto' || value === 'model_credential' || value === 'provider_credential' || value === 'model' || value === 'provider'
+      ? value
+      : undefined;
+  };
+  const putScope = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    const s = validScope(value);
+    if (s !== undefined) out[key] = s;
+  };
+  const putMode = (out: Record<string, unknown>, key: string, value: unknown): void => {
+    if (value === 'backoff' || value === 'initial' || value === 'close') out[key] = value;
+  };
+
+  const byProviderRawValue = rawRules.byProvider;
+  if (byProviderRawValue !== null && typeof byProviderRawValue === 'object' && !Array.isArray(byProviderRawValue)) {
+    const byProvider: Record<string, BreakerProviderRulesConfig> = {};
+    const fallbackProbes = maxProbes ?? globalProbes;
+    const fallbackWindow = windowSize ?? globalWindow;
+    for (const [providerId, rawProvider] of Object.entries(byProviderRawValue as Record<string, unknown>)) {
+      if (!providerId.trim()) continue;
+      const entry = (rawProvider ?? {}) as Record<string, unknown>;
+      const out: BreakerProviderRulesConfig = {};
+
+      const countingRaw = (entry.counting ?? {}) as Record<string, unknown>;
+      const countingOut: Record<string, unknown> = {};
+      for (const name of ['serverErrors', 'unknownErrors', 'rateLimitErrors', 'clientErrors'] as const) {
+        const src = (countingRaw[name] ?? {}) as Record<string, unknown>;
+        const dst: Record<string, unknown> = {};
+        if (name === 'clientErrors') {
+          putBool(dst, 'enabled', src.enabled);
+        } else if (name === 'rateLimitErrors') {
+          putMs(dst, 'minCooldownMs', src.minCooldownMs);
+        } else {
+          putBool(dst, 'enabled', src.enabled);
+          putMs(dst, 'minCooldownMs', src.minCooldownMs);
+        }
+        if (Object.keys(dst).length) countingOut[name] = dst;
+      }
+      if (Object.keys(countingOut).length) out.counting = countingOut as BreakerProviderRulesConfig['counting'];
+
+      const tripRaw = (entry.trip ?? {}) as Record<string, unknown>;
+      const tripOut: Record<string, unknown> = {};
+      const quotaRaw = (tripRaw.quota ?? {}) as Record<string, unknown>;
+      const quotaOut: Record<string, unknown> = {};
+      putBool(quotaOut, 'enabled', quotaRaw.enabled);
+      putMs(quotaOut, 'cooldownMs', quotaRaw.cooldownMs);
+      putScope(quotaOut, 'scope', quotaRaw.scope);
+      if (Object.keys(quotaOut).length) tripOut.quota = quotaOut;
+
+      const authRaw = (tripRaw.auth ?? {}) as Record<string, unknown>;
+      const authOut: Record<string, unknown> = {};
+      putBool(authOut, 'enabled', authRaw.enabled);
+      putMs(authOut, 'cooldownMs', authRaw.cooldownMs);
+      putBool(authOut, 'markSuspect', authRaw.markSuspect);
+      putScope(authOut, 'scope', authRaw.scope);
+      if (Object.keys(authOut).length) tripOut.auth = authOut;
+
+      const rateRaw = (tripRaw.rateLimit ?? {}) as Record<string, unknown>;
+      const rateOut: Record<string, unknown> = {};
+      putBool(rateOut, 'enabled', rateRaw.enabled);
+      putMs(rateOut, 'hardTripAboveMs', rateRaw.hardTripAboveMs);
+      putMs(rateOut, 'minCooldownMs', rateRaw.minCooldownMs);
+      putScope(rateOut, 'scope', rateRaw.scope);
+      const escRaw = (rateRaw.escalate ?? {}) as Record<string, unknown>;
+      const escOut: Record<string, unknown> = {};
+      putBool(escOut, 'enabled', escRaw.enabled);
+      putInt(escOut, 'distinctModels', escRaw.distinctModels, 1);
+      putInt(escOut, 'windowMs', escRaw.windowMs, 1);
+      putMs(escOut, 'cooldownMs', escRaw.cooldownMs);
+      if (Object.keys(escOut).length) rateOut.escalate = escOut;
+      if (Object.keys(rateOut).length) tripOut.rateLimit = rateOut;
+
+      const consecRaw = (tripRaw.consecutiveFailures ?? {}) as Record<string, unknown>;
+      const consecOut: Record<string, unknown> = {};
+      putBool(consecOut, 'enabled', consecRaw.enabled);
+      putInt(consecOut, 'threshold', consecRaw.threshold, 1);
+      putMs(consecOut, 'initialCooldownMs', consecRaw.initialCooldownMs);
+      putMs(consecOut, 'cooldownMultiplier', consecRaw.cooldownMultiplier);
+      putMs(consecOut, 'maxCooldownMs', consecRaw.maxCooldownMs);
+      putScope(consecOut, 'scope', consecRaw.scope);
+      if (Object.keys(consecOut).length) tripOut.consecutiveFailures = consecOut;
+
+      const failureRaw = (tripRaw.failureRate ?? {}) as Record<string, unknown>;
+      const failureOut: Record<string, unknown> = {};
+      putBool(failureOut, 'enabled', failureRaw.enabled);
+      let effectiveWindow = fallbackWindow;
+      const rawWindow = ms(failureRaw.windowSize);
+      if (rawWindow !== undefined) {
+        effectiveWindow = Math.max(1, Math.floor(rawWindow));
+        failureOut.windowSize = effectiveWindow;
+      }
+      if (typeof failureRaw.failureRate === 'number' && Number.isFinite(failureRaw.failureRate) && failureRaw.failureRate >= 0 && failureRaw.failureRate <= 1) {
+        failureOut.failureRate = failureRaw.failureRate;
+      }
+      const rawMinCalls = ms(failureRaw.minCalls);
+      if (rawMinCalls !== undefined) {
+        failureOut.minCalls = Math.min(Math.max(0, Math.floor(rawMinCalls)), effectiveWindow);
+      }
+      putMs(failureOut, 'cooldownMs', failureRaw.cooldownMs);
+      putScope(failureOut, 'scope', failureRaw.scope);
+      if (Object.keys(failureOut).length) tripOut.failureRate = failureOut;
+      if (Object.keys(tripOut).length) out.trip = tripOut as BreakerProviderRulesConfig['trip'];
+
+      const recRaw = (entry.recovery ?? {}) as Record<string, unknown>;
+      const recOut: Record<string, unknown> = {};
+      putMode(recOut, 'onCanaryFailure', recRaw.onCanaryFailure);
+      putMs(recOut, 'cooldownMultiplier', recRaw.cooldownMultiplier);
+      const hoRaw = (recRaw.halfOpen ?? {}) as Record<string, unknown>;
+      const hoOut: Record<string, unknown> = {};
+      let effectiveProbes = fallbackProbes;
+      const rawMaxProbes = ms(hoRaw.maxProbes);
+      if (rawMaxProbes !== undefined) {
+        effectiveProbes = Math.max(1, Math.floor(rawMaxProbes));
+        hoOut.maxProbes = effectiveProbes;
+      }
+      const rawThreshold = ms(hoRaw.successThreshold);
+      if (rawThreshold !== undefined) {
+        hoOut.successThreshold = Math.min(Math.max(1, Math.floor(rawThreshold)), effectiveProbes);
+      }
+      putMs(hoOut, 'maxWaitMs', hoRaw.maxWaitMs);
+      if (Object.keys(hoOut).length) recOut.halfOpen = hoOut;
+      if (Object.keys(recOut).length) out.recovery = recOut as BreakerProviderRulesConfig['recovery'];
+
+      if (Object.keys(out).length) byProvider[providerId] = out;
+    }
+    if (Object.keys(byProvider).length) merged.rules.byProvider = byProvider;
+  }
 
   merged.shadow = flag(raw.shadow, false);
   const rawPersistence = (raw.persistence ?? {}) as Record<string, unknown>;

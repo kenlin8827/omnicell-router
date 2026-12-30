@@ -291,3 +291,43 @@ describe('legacy config with NO rules key behaves byte-for-byte as today', () =>
     expect(manager.getSnapshot('p/x')?.state).toBe('CLOSED');
   });
 });
+
+describe('rules.byProvider — sparse per-provider rule resolution and hot-apply', () => {
+  it('a provider override resolves against the global rules and governs that provider only', () => {
+    const { manager } = makeManager(
+      { byProvider: { p: { trip: { consecutiveFailures: { threshold: 2 } } } } },
+      { failureThreshold: 3 }
+    );
+    manager.registerModel(model('q/x', 'q'));
+    expect(manager.getRulesStatus().byProvider?.p?.trip.consecutiveFailures.threshold).toBe(2);
+    expect(manager.getRulesStatus().byProvider?.q).toBeUndefined();
+
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+    expect(manager.getSnapshot('p/x')?.state).toBe('OPEN'); // p threshold 2
+
+    manager.recordFailureScoped('q/x', NET_503, 'q');
+    manager.recordFailureScoped('q/x', NET_503, 'q');
+    expect(manager.getSnapshot('q/x')?.state).toBe('CLOSED'); // q inherits global threshold 3
+    manager.recordFailureScoped('q/x', NET_503, 'q');
+    expect(manager.getSnapshot('q/x')?.state).toBe('OPEN');
+  });
+
+  it('applyConfig hot-swaps the per-provider override for the next decision', () => {
+    const { manager } = makeManager(
+      { byProvider: { p: { trip: { consecutiveFailures: { threshold: 2 } } } } },
+      { failureThreshold: 5 }
+    );
+    manager.applyConfig({
+      ...BASE,
+      failureThreshold: 5,
+      rules: { byProvider: { p: { trip: { consecutiveFailures: { threshold: 3 } } } } },
+    });
+    expect(manager.getRulesStatus().byProvider?.p?.trip.consecutiveFailures.threshold).toBe(3);
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+    expect(manager.getSnapshot('p/x')?.state).toBe('CLOSED');
+    manager.recordFailureScoped('p/x', NET_503, 'p');
+    expect(manager.getSnapshot('p/x')?.state).toBe('OPEN');
+  });
+});

@@ -18,8 +18,9 @@ export interface ProberTargetResolver {
     request: CanonicalRequest,
     model: ModelRegistration,
     upstreamEventContext?: unknown,
-    credentialKeyHashPrefix?: string
-  ): Promise<any>;
+    credentialKeyHashPrefix?: string,
+    signal?: AbortSignal
+  ): Promise<unknown>;
   /**
    * The provider's credential chain in selection order.
    * Absent (stub resolver) or empty (chain-less provider) => the prober probes
@@ -115,12 +116,12 @@ export class ActiveHealthProber {
 
       const chain = (this.resolver.getCredentialChain?.(model.provider) ?? []).map((c) => c.keyHashPrefix);
       // Model-credential mode = a chain is registered AND this model has per-credential state
-      // (or more than one credential to choose from). No chain => single-credential
-      // degeneracy => the bare model probe; that also keeps a stale tuple
+      // (or more than one credential to choose from). No chain => the chain-less
+      // baked-key path => the bare model probe; that also keeps a stale tuple
       // (chain removed after a disconnect) from starving the model probe, since
       // the representative pick needs a live chain entry.
       const multiCredentialMode = chain.length > 1 || (chain.length > 0 && group.modelCredentials.length > 0);
-      let budget = this.manager.getProbeBudget();
+      let budget = this.manager.getProbeBudget(model.provider);
       const prefixes: (string | undefined)[] = [];
 
       if (budget > 0 && group.model && ActiveHealthProber.isDue(group.model)) {
@@ -202,16 +203,29 @@ export class ActiveHealthProber {
       generation: { maxOutputTokens: 1 },
     };
 
+    const controller = new AbortController();
     try {
       // The call always goes through the probe-target credential; only the
       // OUTCOME routing differs (see acquireProbeTrial).
       await withTimeout(
-        this.resolver.execute(probeRequest, model, undefined, credentialKeyHashPrefix),
-        DEFAULT_PROBE_TIMEOUT_MS
+        this.resolver.execute(probeRequest, model, undefined, credentialKeyHashPrefix, controller.signal),
+        DEFAULT_PROBE_TIMEOUT_MS,
+        { onTimeout: () => controller.abort() }
       );
       // If successful, record success and close the breaker(s)!
       this.manager.recordSuccessScoped(model.id, recordPrefix, model.provider);
     } catch (err: any) {
+      // A breaker-exempt refusal (credential DISABLED/SUSPECT, admission gate
+      // denied before any wire exchange) is gateway state, not upstream
+      // evidence: no verdict, no ledger row — only release the trial slot this
+      // probe consumed so the tuple cannot stick in HALF_OPEN.
+      if (err && typeof err === 'object' && 'breakerExempt' in err && err.breakerExempt === true) {
+        this.manager
+          .getModelCredentialBreaker(model.id, recordPrefix ?? '')
+          ?.releaseProbeSlot();
+        return;
+      }
+      const syntheticTimeout = err instanceof ProbeTimeoutError;
       const diagnosis = ErrorClassifier.classify(err, model.id, model.provider);
       // Physical attribution: the stamp inside `diagnosis` names the credential
       // that actually served the ping, so the provider-credential blast radius, the
@@ -223,7 +237,8 @@ export class ActiveHealthProber {
         diagnosis,
         model.provider,
         recordPrefix,
-        credentialKeyHashPrefix
+        credentialKeyHashPrefix,
+        { syntheticTimeout }
       );
       // Ledger attribution: probe rows carry role 'probe' so console views can
       // separate synthetic trials from serving traffic (the failure-events
@@ -246,33 +261,58 @@ export class ActiveHealthProber {
   }
 }
 
-/**
- * Race one probe call against a wall clock — resolver.execute has no
- * AbortSignal contract, so an overstaying ping is abandoned here. A timeout
- * counts as outage evidence (the tuple's accounting already moved on), the
- * late-settling outcome is simply dropped, and the late rejection is
- * swallowed so the settled race never surfaces an unhandled rejection.
- * Abandoning the WAIT does not cancel the exchange: a hung provider keeps one
- * orphaned call alive per cycle until its own provider timeout
- * (DEFAULT_PROVIDER_TIMEOUT_MS 30 min buffered / DEFAULT_STREAM_TIMEOUT_MS
- * 1 h streamed) expires, holding that credential's concurrency and quota for
- * the window. The next sweep cycle re-probes; trials are idempotent.
- */
-export async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
-  // No-op catch on the loser: once the race settles, the late branch must not
-  // surface as an unhandled rejection.
-  promise.catch(() => {});
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`health probe timed out after ${timeoutMs}ms`)), timeoutMs);
-        (timer as unknown as { unref?: () => void }).unref?.();
-      }),
-    ]);
-  } finally {
-    // Fast path: don't leave a dormant 30 s handle behind per probe.
-    if (timer) clearTimeout(timer);
+/** Typed marker: the local probe wall clock expired (not upstream evidence). */
+export class ProbeTimeoutError extends Error {
+  readonly syntheticTimeout = true;
+  constructor(timeoutMs: number) {
+    super(`health probe timed out after ${timeoutMs}ms`);
+    this.name = 'ProbeTimeoutError';
   }
+}
+
+export interface WithTimeoutOptions {
+  /** Invoked once when the wall clock wins so the caller can abort the exchange. */
+  onTimeout?: () => void;
+}
+
+/**
+ * Race one probe call against a wall clock, aborting the in-flight exchange
+ * through the supplied callback on expiry. The timeout rejects with a typed
+ * `ProbeTimeoutError`; the late-settling outcome is dropped and its rejection
+ * swallowed so no orphaned rejection escapes.
+ */
+export function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  options?: WithTimeoutOptions
+): Promise<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const out = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    options?.onTimeout?.();
+    reject(new ProbeTimeoutError(timeoutMs));
+  }, timeoutMs);
+  (timer as unknown as { unref?: () => void }).unref?.();
+  promise.then(
+    (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    },
+    (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    }
+  );
+  return out;
 }

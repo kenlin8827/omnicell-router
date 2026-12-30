@@ -1,6 +1,7 @@
 import {
   BreakerReasonCode,
   BreakerRecord,
+  BreakerRulesConfig,
   BreakerScopeOverride,
   CircuitBreakerConfig,
   CircuitBreakerSnapshot,
@@ -97,9 +98,36 @@ export const RATE_LIMIT_ESCALATION_COOLDOWN_MS = 60_000;
  *   successThreshold <= maxProbes (an unsatisfiable threshold pins HALF_OPEN),
  *   minCalls <= windowSize (otherwise the rate rule can never evaluate).
  */
+function mergeRuleOverride(base: unknown, override: unknown): unknown {
+  if (base === null || typeof base !== 'object' || Array.isArray(base)) return override;
+  if (override === null || typeof override !== 'object' || Array.isArray(override)) return base;
+  const baseRec = base as Record<string, unknown>;
+  const overrideRec = override as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...baseRec };
+  for (const [key, value] of Object.entries(overrideRec)) {
+    if (key === 'byProvider' || value === undefined) continue;
+    const baseValue = baseRec[key];
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] =
+        baseValue !== null && typeof baseValue === 'object' && !Array.isArray(baseValue)
+          ? mergeRuleOverride(baseValue, value)
+          : value;
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+/**
+ * Effective ruleset for `providerId` (or the global ruleset when omitted/its
+ * override is absent). Provider entries are sparse: absent fields inherit the
+ * global rules/knobs dynamically, then the same clamps apply.
+ */
 export function resolveBreakerRules(
   circuit?: CircuitBreakerConfig,
-  retry?: RetryConfig
+  retry?: RetryConfig,
+  providerId?: string
 ): ResolvedBreakerRules {
   const d = DEFAULT_CIRCUIT_BREAKER_CONFIG;
   // Boundary values keep today's hardcoded numbers where no knob existed.
@@ -127,7 +155,10 @@ export function resolveBreakerRules(
   const globalMultiplier = ms(circuit?.cooldownMultiplier, d.cooldownMultiplier);
   const globalWindow = Math.max(1, int(circuit?.slidingWindowSize, d.slidingWindowSize));
 
-  const rules = circuit?.rules;
+  const providerOverride = providerId ? circuit?.rules?.byProvider?.[providerId] : undefined;
+  const rules = (
+    providerOverride ? mergeRuleOverride(circuit?.rules, providerOverride) : circuit?.rules
+  ) as BreakerRulesConfig | undefined;
   const counting = rules?.counting;
   const trip = rules?.trip;
   const halfOpen = rules?.recovery?.halfOpen;
@@ -298,11 +329,11 @@ export class CircuitBreaker {
    * Hot-apply a new config + resolved ruleset (spec invariant 6, hot-apply).
    * The swap touches NO state machine fields: the new rules govern from the
    * next decision point — OPEN cooldown timers keep running at their original
-   * length, ladder positions, consecutive counts, HALF_OPEN trials and the
-   * sliding window are all preserved (a smaller `windowSize` clamps only as
-   * new outcomes push through `recordOutcome`, so nothing is re-evaluated
-   * retroactively). `rules` must be the manager's freshly-resolved object so
-   * breaker and gate share one ruleset reference.
+   * length, ladder positions, consecutive counts and HALF_OPEN trials are
+   * preserved. A smaller `windowSize` immediately trims the ring to its last
+   * N outcomes so stale samples cannot keep the rate rule alive. `rules` must
+   * be the manager's freshly-resolved object so breaker and gate share one
+   * ruleset reference.
    */
   public applyConfig(
     config: CircuitBreakerConfig | undefined,
@@ -310,11 +341,11 @@ export class CircuitBreaker {
   ): void {
     this.config = resolveBreakerConfig(config);
     this.rules = rules;
+    this.outcomeWindow = this.outcomeWindow.slice(-rules.trip.failureRate.windowSize);
   }
 
   public getState(): CircuitBreakerState {
-    this.checkCooldownTransition();
-    return this.state;
+    return this.effectiveView(this.nowFn()).state;
   }
 
   /**
@@ -325,27 +356,30 @@ export class CircuitBreaker {
    * Shadow mode never denies an AUTOMATIC trip (accounting keeps running fully);
    * MANUAL trips are operator intent and always enforce.
    */
-  public canExecute(): { allowed: boolean; reason?: string } {
+  public canExecute(): { allowed: boolean; reason?: string; transitioned?: boolean } {
     if (!this.config.enabled) {
-      return { allowed: true };
+      return { allowed: true, transitioned: false };
     }
 
-    this.checkCooldownTransition();
+    const transitioned = this.checkCooldownTransition();
 
     if (this.state === 'CLOSED') {
-      return { allowed: true };
+      return { allowed: true, transitioned };
     }
 
     if (this.state === 'HALF_OPEN') {
       const maxProbes = this.rules.recovery.halfOpen.maxProbes;
       if (this.halfOpenProbes < maxProbes) {
         this.halfOpenProbes++;
-        return this.verdict({ allowed: true });
+        return { ...this.verdict({ allowed: true }), transitioned };
       }
-      return this.verdict({
-        allowed: false,
-        reason: `Model '${this.modelId}' is in HALF_OPEN trial probe state; probe quota (${maxProbes}) reached.`,
-      });
+      return {
+        ...this.verdict({
+          allowed: false,
+          reason: `Model '${this.modelId}' is in HALF_OPEN trial probe state; probe quota (${maxProbes}) reached.`,
+        }),
+        transitioned,
+      };
     }
 
     // OPEN state: calculate remaining cooldown
@@ -354,10 +388,13 @@ export class CircuitBreaker {
     const remainingSec = Math.ceil(remainingMs / 1000);
     const remainingHours = (remainingMs / (3600 * 1000)).toFixed(1);
 
-    return this.verdict({
-      allowed: false,
-      reason: `Model '${this.modelId}' is OPEN (Tripped). Reason: ${this.reason || 'Service degradation'}. Cooldown remaining: ${remainingMs > 3600000 ? remainingHours + 'h' : remainingSec + 's'}.`,
-    });
+    return {
+      ...this.verdict({
+        allowed: false,
+        reason: `Model '${this.modelId}' is OPEN (Tripped). Reason: ${this.reason || 'Service degradation'}. Cooldown remaining: ${remainingMs > 3600000 ? remainingHours + 'h' : remainingSec + 's'}.`,
+      }),
+      transitioned,
+    };
   }
 
   /**
@@ -375,32 +412,30 @@ export class CircuitBreaker {
       return { allowed: true };
     }
 
-    this.checkCooldownTransition();
-
-    if (this.state === 'CLOSED') {
-      return { allowed: true };
+    const view = this.effectiveView(this.nowFn());
+    if (view.state === 'CLOSED') {
+      return this.verdict({ allowed: true }, view.category);
     }
 
-    if (this.state === 'HALF_OPEN') {
+    if (view.state === 'HALF_OPEN') {
       const maxProbes = this.rules.recovery.halfOpen.maxProbes;
-      if (this.halfOpenProbes < maxProbes) {
-        return this.verdict({ allowed: true });
+      if (view.halfOpenProbes < maxProbes) {
+        return this.verdict({ allowed: true }, view.category);
       }
       return this.verdict({
         allowed: false,
         reason: `Model '${this.modelId}' is in HALF_OPEN trial probe state; probe quota (${maxProbes}) reached.`,
-      });
+      }, view.category);
     }
 
-    const now = this.nowFn();
-    const remainingMs = Math.max(0, this.cooldownUntil - now);
+    const remainingMs = view.remainingCooldownMs;
     const remainingSec = Math.ceil(remainingMs / 1000);
     const remainingHours = (remainingMs / (3600 * 1000)).toFixed(1);
 
     return this.verdict({
       allowed: false,
-      reason: `Model '${this.modelId}' is OPEN (Tripped). Reason: ${this.reason || 'Service degradation'}. Cooldown remaining: ${remainingMs > 3600000 ? remainingHours + 'h' : remainingSec + 's'}.`,
-    });
+      reason: `Model '${this.modelId}' is OPEN (Tripped). Reason: ${view.reason || 'Service degradation'}. Cooldown remaining: ${remainingMs > 3600000 ? remainingHours + 'h' : remainingSec + 's'}.`,
+    }, view.category);
   }
 
   /**
@@ -409,8 +444,11 @@ export class CircuitBreaker {
    * the verdict flips. MANUAL trips are operator intent, never shadowed
    * (DISABLED/SUSPECT gating lives in the manager and is likewise exempt).
    */
-  private verdict(check: { allowed: boolean; reason?: string }): { allowed: boolean; reason?: string } {
-    if (this.rules.shadow && this.category !== 'MANUAL') {
+  private verdict(
+    check: { allowed: boolean; reason?: string },
+    category: ErrorCategory | undefined = this.category
+  ): { allowed: boolean; reason?: string } {
+    if (this.rules.shadow && category !== 'MANUAL') {
       return { allowed: true };
     }
     return check;
@@ -423,6 +461,11 @@ export class CircuitBreaker {
    * today's canary-closes-on-first-success).
    */
   public recordSuccess(): void {
+    // Only an elapsed OPEN cooldown materializes here: a success landing in
+    // HALF_OPEN is the trial's answer and must be credited before any due
+    // max-wait transition, or a slow probe that succeeded just past maxWaitMs
+    // would re-OPEN the breaker instead of closing it.
+    if (this.state === 'OPEN') this.checkCooldownTransition();
     const now = this.nowFn();
     this.totalRequests++;
     this.totalSuccesses++;
@@ -522,7 +565,7 @@ export class CircuitBreaker {
 
     // 2. Failure during HALF_OPEN canary trial: resolve through recovery.onCanaryFailure.
     if (this.state === 'HALF_OPEN') {
-      this.resolveHalfOpenFailure('probe_failure', diagnosis);
+      this.resolveHalfOpenFailure(diagnosis);
       return;
     }
 
@@ -626,13 +669,10 @@ export class CircuitBreaker {
 
   /**
    * Resolve a HALF_OPEN trial that did not reach successThreshold: a probe
-   * failure, a trial batch exhausted with successes below the threshold, or
-   * the maxWaitMs wait cap expiring. All three go through recovery.onCanaryFailure.
+   * failure or the maxWaitMs wait cap expiring. Both go through
+   * recovery.onCanaryFailure.
    */
-  private resolveHalfOpenFailure(
-    kind: 'probe_failure' | 'batch_short' | 'max_wait',
-    diagnosis?: ErrorDiagnosis
-  ): void {
+  private resolveHalfOpenFailure(diagnosis?: ErrorDiagnosis): void {
     const rec = this.rules.recovery;
     let mode = rec.onCanaryFailure;
     // Never defeat an operator takedown: MANUAL breakers ignore 'close'.
@@ -654,10 +694,11 @@ export class CircuitBreaker {
       this.category = undefined;
       return;
     }
+    const cf = this.rules.trip.consecutiveFailures;
     this.currentCooldownMs =
       mode === 'initial'
-        ? this.rules.trip.consecutiveFailures.initialCooldownMs // re-OPEN at the initial ladder rung
-        : Math.min(this.currentCooldownMs * rec.cooldownMultiplier, this.config.maxCooldownMs);
+        ? cf.initialCooldownMs // re-OPEN at the initial ladder rung
+        : Math.min(this.currentCooldownMs * rec.cooldownMultiplier, cf.maxCooldownMs);
 
     if (diagnosis) {
       this.trip(
@@ -669,10 +710,7 @@ export class CircuitBreaker {
       );
       return;
     }
-    const reason =
-      kind === 'max_wait'
-        ? `Half-open wait limit exceeded (${rec.halfOpen.maxWaitMs}ms in HALF_OPEN, ${this.halfOpenSuccesses}/${rec.halfOpen.successThreshold} successes)`
-        : `Half-open trial batch exhausted (${this.halfOpenSuccesses}/${rec.halfOpen.successThreshold} successes)`;
+    const reason = `Half-open wait limit exceeded (${rec.halfOpen.maxWaitMs}ms in HALF_OPEN, ${this.halfOpenSuccesses}/${rec.halfOpen.successThreshold} successes)`;
     this.trip(reason, this.category, this.currentCooldownMs, 'breaker.canary', {
       cause_code: this.reasonCode ?? '',
       detail: reason,
@@ -745,30 +783,30 @@ export class CircuitBreaker {
    * Return real-time observability snapshot
    */
   public getSnapshot(): CircuitBreakerSnapshot {
-    this.checkCooldownTransition();
     const now = this.nowFn();
+    const view = this.effectiveView(now);
     return {
       modelId: this.modelId,
       provider: this.provider,
       tier: this.tier,
-      state: this.state,
-      reason: this.reason,
-      reasonCode: this.reasonCode,
-      reasonParams: this.reasonParams,
-      category: this.category,
+      state: view.state,
+      reason: view.reason,
+      reasonCode: view.reasonCode,
+      reasonParams: view.reasonParams,
+      category: view.category,
       consecutiveFailures: this.consecutiveFailures,
       totalRequests: this.totalRequests,
       totalSuccesses: this.totalSuccesses,
       totalFailures: this.totalFailures,
       lastFailureTime: this.lastFailureTime || undefined,
       lastSuccessTime: this.lastSuccessTime || undefined,
-      trippedAt: this.trippedAt || undefined,
-      cooldownUntil: this.cooldownUntil || undefined,
-      remainingCooldownMs: Math.max(0, this.cooldownUntil - now),
-      currentCooldownMs: this.currentCooldownMs,
-      halfOpenProbes: this.halfOpenProbes,
-      halfOpenSuccesses: this.halfOpenSuccesses,
-      halfOpenEnteredAt: this.halfOpenEnteredAt || undefined,
+      trippedAt: view.trippedAt || undefined,
+      cooldownUntil: view.cooldownUntil || undefined,
+      remainingCooldownMs: view.remainingCooldownMs,
+      currentCooldownMs: view.currentCooldownMs,
+      halfOpenProbes: view.halfOpenProbes,
+      halfOpenSuccesses: view.halfOpenSuccesses,
+      halfOpenEnteredAt: view.halfOpenEnteredAt || undefined,
     };
   }
 
@@ -845,7 +883,99 @@ export class CircuitBreaker {
     this.category = rec.category;
   }
 
-  private checkCooldownTransition(): void {
+  /**
+   * Pure effective-state fold used by EVERY read path (`getState`,
+   * `peekExecute`, `getSnapshot`, `viewState`). An expired OPEN cooldown reads
+   * as HALF_OPEN and an expired HALF_OPEN maxWait resolves to its would-be
+   * state, but NOTHING mutates until a consuming gate or write materializes it.
+   */
+  private effectiveView(now: number): {
+    state: CircuitBreakerState;
+    halfOpenProbes: number;
+    halfOpenSuccesses: number;
+    halfOpenEnteredAt: number;
+    trippedAt: number;
+    cooldownUntil: number;
+    currentCooldownMs: number;
+    remainingCooldownMs: number;
+    reason?: string;
+    reasonCode?: BreakerReasonCode;
+    reasonParams?: ReasonParams;
+    category?: ErrorCategory;
+  } {
+    let state = this.state;
+    let halfOpenProbes = this.halfOpenProbes;
+    let halfOpenSuccesses = this.halfOpenSuccesses;
+    let halfOpenEnteredAt = this.halfOpenEnteredAt;
+    let trippedAt = this.trippedAt;
+    let cooldownUntil = this.cooldownUntil;
+    let currentCooldownMs = this.currentCooldownMs;
+    let reason = this.reason;
+    let reasonCode = this.reasonCode;
+    let reasonParams = this.reasonParams;
+    let category = this.category;
+
+    if (state === 'OPEN' && now >= cooldownUntil) {
+      state = 'HALF_OPEN';
+      halfOpenProbes = 0;
+      halfOpenSuccesses = 0;
+      halfOpenEnteredAt = now;
+    }
+    if (state === 'HALF_OPEN') {
+      const rec = this.rules.recovery;
+      const ho = rec.halfOpen;
+      if (ho.maxWaitMs > 0 && now - halfOpenEnteredAt >= ho.maxWaitMs) {
+        let mode = rec.onCanaryFailure;
+        if (mode === 'close' && category === 'MANUAL') mode = 'backoff';
+        if (mode === 'close') {
+          state = 'CLOSED';
+          halfOpenProbes = 0;
+          halfOpenSuccesses = 0;
+          halfOpenEnteredAt = 0;
+          cooldownUntil = 0;
+          trippedAt = 0;
+          reason = undefined;
+          reasonCode = undefined;
+          reasonParams = undefined;
+          category = undefined;
+        } else {
+          if (mode === 'initial') {
+            currentCooldownMs = this.rules.trip.consecutiveFailures.initialCooldownMs;
+          } else {
+            const cf = this.rules.trip.consecutiveFailures;
+            currentCooldownMs = Math.min(currentCooldownMs * rec.cooldownMultiplier, cf.maxCooldownMs);
+          }
+          const why = `Half-open wait limit exceeded (${ho.maxWaitMs}ms in HALF_OPEN, ${halfOpenSuccesses}/${ho.successThreshold} successes)`;
+          state = 'OPEN';
+          halfOpenProbes = 0;
+          halfOpenSuccesses = 0;
+          halfOpenEnteredAt = 0;
+          trippedAt = now;
+          cooldownUntil = now + currentCooldownMs;
+          reason = why;
+          reasonCode = 'breaker.canary';
+          reasonParams = { cause_code: this.reasonCode ?? '', detail: why };
+        }
+      }
+    }
+    return {
+      state,
+      halfOpenProbes,
+      halfOpenSuccesses,
+      halfOpenEnteredAt,
+      trippedAt,
+      cooldownUntil,
+      currentCooldownMs,
+      remainingCooldownMs: state === 'OPEN' ? Math.max(0, cooldownUntil - now) : 0,
+      reason,
+      reasonCode,
+      reasonParams,
+      category,
+    };
+  }
+
+  /** Materialize a due transition. Returns true when state/cooldown changed. */
+  private checkCooldownTransition(): boolean {
     const now = this.nowFn();
     if (this.state === 'OPEN') {
       if (now >= this.cooldownUntil) {
@@ -853,36 +983,25 @@ export class CircuitBreaker {
         this.halfOpenProbes = 0;
         this.halfOpenSuccesses = 0;
         this.halfOpenEnteredAt = now;
+        return true;
       }
-      return;
+      return false;
     }
     if (this.state === 'HALF_OPEN') {
       const ho = this.rules.recovery.halfOpen;
-      // maxWaitMs (0 = wait forever, today's shape): a trial that may not
-      // resolve on traffic resolves through onCanaryFailure instead.
+      // maxWaitMs (0 = wait forever): a trial that may not resolve on traffic
+      // resolves through onCanaryFailure when a consuming gate or write checks.
       if (ho.maxWaitMs > 0 && now - this.halfOpenEnteredAt >= ho.maxWaitMs) {
-        this.resolveHalfOpenFailure('max_wait');
-        return;
-      }
-      // Spec rule #10 "short batch": with a multi-probe trial (threshold > 1),
-      // every concurrent slot consumed while recorded successes are below the
-      // threshold resolves through onCanaryFailure. With the default
-      // threshold=1 this never fires — a stuck single canary lingers as today
-      // (bounded by maxWaitMs when configured), never re-tripping an
-      // in-flight probe's model prematurely.
-      if (
-        ho.successThreshold > 1 &&
-        this.halfOpenProbes >= ho.maxProbes &&
-        this.halfOpenSuccesses < ho.successThreshold
-      ) {
-        this.resolveHalfOpenFailure('batch_short');
+        this.resolveHalfOpenFailure();
+        return true;
       }
     }
+    return false;
   }
 
   private recordOutcome(success: boolean): void {
     this.outcomeWindow.push(success);
-    if (this.outcomeWindow.length > this.rules.trip.failureRate.windowSize) {
+    while (this.outcomeWindow.length > this.rules.trip.failureRate.windowSize) {
       this.outcomeWindow.shift();
     }
   }

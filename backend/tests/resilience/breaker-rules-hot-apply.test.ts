@@ -155,4 +155,30 @@ describe('breaker rules hot-apply (invariant 6, v3.2)', () => {
     manager.applyConfig({ ...BASE, shadow: false, enabled: false });
     expect(manager.canExecute('p/x').allowed).toBe(true); // master switch short-circuits the gate
   });
+
+  it('a smaller windowSize trims the live outcome ring immediately on applyConfig', () => {
+    const { manager } = makeManager({
+      trip: { consecutiveFailures: { threshold: 100 }, failureRate: { windowSize: 4, minCalls: 2, failureRate: 0.6 } },
+    });
+    const net: ErrorDiagnosis = { ...SERVICE_503, tripScope: 'model' };
+    manager.recordSuccessScoped('p/x', undefined, 'p');
+    manager.recordSuccessScoped('p/x', undefined, 'p');
+    manager.recordFailureScoped('p/x', net, 'p');
+    manager.recordFailureScoped('p/x', net, 'p');
+    expect(manager.getSnapshot('p/x')?.state).toBe('CLOSED'); // 2/4 = 0.5 < 0.6
+
+    manager.applyConfig({
+      ...BASE,
+      rules: {
+        trip: { consecutiveFailures: { threshold: 100 }, failureRate: { windowSize: 2, minCalls: 2, failureRate: 0.6 } },
+      },
+    });
+    // The last two outcomes are both failures; one more failure fills the
+    // trimmed ring with 2/2 and trips failureRate.
+    manager.recordFailureScoped('p/x', net, 'p');
+    const snap = manager.getSnapshot('p/x');
+    expect(snap?.state).toBe('OPEN');
+    expect(snap?.reasonCode).toBe('breaker.rate_window');
+    expect(snap?.totalRequests).toBe(5);
+  });
 });

@@ -129,10 +129,7 @@ describe('multi-probe trial budget', () => {
     expect(snap.currentCooldownMs).toBe(2000); // 1000 x 2 backoff
   });
 
-  it('short batch: slots all consumed with successes below the threshold resolves via onCanaryFailure', () => {
-    // Spec rule #10 "batch exhausted below successThreshold". The implementation
-    // treats ALL concurrent slots consumed (probes still in flight) as the
-    // exhaustion point — see QA report finding F2 for the alternative reading.
+  it('short batch never proactively re-OPENs: exhausted slots yield a plain denial', () => {
     const clock = makeClock();
     const b = makeBreaker({ recovery: { halfOpen: { maxProbes: 3, successThreshold: 2 } } }, clock.now);
     toHalfOpen(b, clock);
@@ -141,16 +138,14 @@ describe('multi-probe trial budget', () => {
     b.canExecute();
     b.canExecute();
     b.canExecute(); // 3 slots consumed, none answered yet
-    const fourth = b.canExecute(); // this poll sees the trial unable to reach the bar
+    const fourth = b.canExecute(); // slots exhausted -> plain denial, no synthetic trip
 
     expect(fourth.allowed).toBe(false);
+    expect(fourth.reason).toContain('probe quota');
     const snap = b.getSnapshot();
-    expect(snap.state).toBe('OPEN');
-    expect(snap.reasonCode).toBe('breaker.canary');
-    expect(snap.reason).toContain('batch exhausted');
-    expect(snap.totalFailures).toBe(0); // short-batch re-OPEN counts no NEW failure
+    expect(snap.state).toBe('HALF_OPEN');
+    expect(snap.totalFailures).toBe(0);
     expect(snap.totalRequests).toBe(requestsBefore);
-    expect(snap.currentCooldownMs).toBe(2000); // resolved through backoff
   });
 
   it('default maxProbes=1/successThreshold=1: a stuck single canary LINGERS, never batch_shorts', () => {
@@ -189,20 +184,39 @@ describe('maxWaitMs (R4J maxWaitDurationInHalfOpenState)', () => {
     );
     b.trip('outage', 'SERVICE_UNAVAILABLE', 1000, 'breaker.network');
     clock.advance(1000);
-    expect(b.getState()).toBe('HALF_OPEN'); // enteredAt = now
+    expect(b.canExecute().allowed).toBe(true); // consuming gate materializes HALF_OPEN at now
+    b.releaseProbeSlot(); // return the canary slot; trial clock started at enteredAt
+    expect(b.getState()).toBe('HALF_OPEN');
 
     clock.advance(4999);
     expect(b.peekExecute().allowed).toBe(true); // wait budget not yet spent — and peek takes no slot
     expect(b.getState()).toBe('HALF_OPEN');
 
     clock.advance(1);
-    const verdict = b.peekExecute(); // 5000ms in HALF_OPEN, 0/2 successes
+    const verdict = b.peekExecute(); // pure view: 5000ms in HALF_OPEN, 0/2 successes
     expect(verdict.allowed).toBe(false);
     const snap = b.getSnapshot();
     expect(snap.state).toBe('OPEN');
     expect(snap.reasonCode).toBe('breaker.canary');
     expect(snap.reason).toContain('Half-open wait limit exceeded');
     expect(snap.currentCooldownMs).toBe(2000); // backoff rung
+    // Pure reads never materialize the expiry; the next consuming gate does.
+    expect(b.toRecord().state).toBe('HALF_OPEN');
+    const consumed = b.canExecute();
+    expect(consumed.allowed).toBe(false);
+    expect(consumed.transitioned).toBe(true);
+    expect(b.toRecord().state).toBe('OPEN');
+  });
+
+  it('a successful probe completing after maxWaitMs closes instead of re-OPENing', () => {
+    const clock = makeClock();
+    const b = makeBreaker({ recovery: { halfOpen: { maxProbes: 1, successThreshold: 1, maxWaitMs: 5000 } } }, clock.now);
+    toHalfOpen(b, clock);
+    expect(b.canExecute().allowed).toBe(true); // trial granted (in flight)
+    clock.advance(6000); // the probe is slow; the wait cap has already elapsed
+    b.recordSuccess();
+    expect(b.getSnapshot().state).toBe('CLOSED');
+    expect(b.canExecute().allowed).toBe(true);
   });
 
   it('expiry under close goes CLOSED; under MANUAL close coerces to re-OPEN', () => {
@@ -211,19 +225,24 @@ describe('maxWaitMs (R4J maxWaitDurationInHalfOpenState)', () => {
     const optimistic = makeBreaker({ recovery: { ...cfg.recovery, onCanaryFailure: 'close' } }, clock.now);
     optimistic.trip('outage', 'SERVICE_UNAVAILABLE', 1000, 'breaker.network');
     clock.advance(1000);
-    optimistic.getState(); // OPEN -> HALF_OPEN starts the wait clock HERE (enteredAt = now)
+    expect(optimistic.canExecute().allowed).toBe(true); // consuming gate starts the wait clock HERE
+    optimistic.releaseProbeSlot();
     clock.advance(5000);
-    optimistic.peekExecute(); // wait budget spent without any probe dispatched
-    expect(optimistic.getState()).toBe('CLOSED');
+    expect(optimistic.getState()).toBe('CLOSED'); // pure effective view
+    expect(optimistic.toRecord().state).toBe('HALF_OPEN');
+    expect(optimistic.canExecute().allowed).toBe(true); // materializes the close
+    expect(optimistic.toRecord().state).toBe('CLOSED');
 
     const manualClock = makeClock();
     const manual = makeBreaker({ recovery: { ...cfg.recovery, onCanaryFailure: 'close' } }, manualClock.now);
     manual.trip('operator takedown', 'MANUAL', 1000, 'breaker.manual');
     manualClock.advance(1000);
-    manual.getState(); // set HALF_OPEN
+    expect(manual.canExecute().allowed).toBe(true);
+    manual.releaseProbeSlot();
     manualClock.advance(5000);
-    manual.peekExecute();
-    expect(manual.getState()).toBe('OPEN'); // never defeat an operator takedown
+    expect(manual.getState()).toBe('OPEN'); // pure effective view: never defeat an operator takedown
+    expect(manual.toRecord().state).toBe('HALF_OPEN');
+    expect(manual.canExecute().allowed).toBe(false); // materializes re-OPEN
     expect(manual.getSnapshot().currentCooldownMs).toBe(2000);
   });
 

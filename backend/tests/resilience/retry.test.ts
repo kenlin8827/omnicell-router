@@ -944,14 +944,12 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     assert.equal(result.inplaceRetries, 1);
 
     // Contract 1 (breaker suppression): a retried-away attempt leaves NO
-    // ladder rung even though the diagnosis is counted — so thoroughly that
-    // no breaker tuple was ever materialized for the credential.
-    assert.equal(registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22'), undefined);
-    // The model-level gate materializes the sentinel tuple for its own
-    // bookkeeping — what matters is that its ladder stayed at zero.
-    const sentinel = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '')!.getSnapshot();
-    assert.equal(sentinel.consecutiveFailures, 0);
-    assert.equal(sentinel.totalFailures, 0);
+    // ladder rung even though the diagnosis is counted. The credential tuple
+    // exists after the eventual success, but its failure counters stay at zero.
+    const tuple = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22')!.getSnapshot();
+    assert.equal(tuple.state, 'CLOSED');
+    assert.equal(tuple.consecutiveFailures, 0);
+    assert.equal(tuple.totalFailures, 0);
 
     // Contract 2 (shaping fed): the provider-declared wait reached the local
     // shaper for THIS credential × model subject — subject and duration pinned. A
@@ -1328,7 +1326,8 @@ describe('Resilience: Fine-Grained Network Jitter Taxonomy & Cause Filtering ', 
     registry.registerProvider('p-esc', {
       name: 'p-esc',
       async createCompletion(_req: unknown, model: { id: string }) {
-        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 45, provider: 'p-esc', modelId: model.id });
+        // Short Retry-After = counted plain 429 (a long wait is excluded from escalation evidence).
+        throw new UpstreamError({ message: 'rate limited', status: 429, retryAfterSeconds: 1, provider: 'p-esc', modelId: model.id });
       },
     } as never, [{ keyHashPrefix: 'aa11bb22', label: 'k1', key: 'sk-k1' }]);
     const orch = new PipelineOrchestrator(config, registry, new FinOpsTracker());

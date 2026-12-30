@@ -1505,6 +1505,17 @@ describe('routing judge candidate chain', () => {
       getCandidateModelsForTier: () => models,
       modelAvailable: (m: ModelRegistration) => ({ available: !m.id.endsWith('-down') }),
       getCredentialChain: () => (credentialPrefix ? [{ keyHashPrefix: credentialPrefix }] : undefined),
+      // Mirrors ProviderRegistry.admitExecution's contract: one credential
+      // selection plus the consuming breaker gate, surfaced to the decision
+      // plane (which meters that credential).
+      admitExecution: () => ({
+        credential: credentialPrefix ? { keyHashPrefix: credentialPrefix, key: 'sk-test' } : undefined,
+        keyHashPrefix: credentialPrefix,
+      }),
+      getCircuitBreakerManager: () => ({
+        recordSuccessScoped: () => {},
+        recordFailureScoped: () => {},
+      }),
       execute: async (_request: unknown, model: ModelRegistration) => {
         const callIndex = calls.length;
         calls.push(model.id);
@@ -1593,8 +1604,8 @@ describe('routing judge candidate chain', () => {
     } finally {
       (limiter as any).recordUsage = original;
     }
-    // Exactly one record, on the credential the dial actually used (chain head —
-    // the decision path calls `execute` with no selector).
+    // Exactly one record, on the credential the admission gate admitted and the
+    // decision plane surfaced (the dialed credential).
     expect(seen.length).toBe(1);
     expect(seen[0].subject).toBe(credentialSubject('solo', 'abcd1234'));
     expect(seen[0].usage.tokens).toBe(150);
@@ -1602,5 +1613,37 @@ describe('routing judge candidate chain', () => {
     // a routing decision is gateway overhead, and charging it to the caller would
     // let gateway machinery trip that caller's own limit.
     expect(seen[0].subject.startsWith('credential:')).toBe(true);
+  });
+
+  test('a multi-credential chain bills the admitted credential, never the chain head', async () => {
+    RoutingJudge.clearDecisionCache();
+    const { registry } = chainRegistry([judgeModel('solo/one')], () => tierAnswer('plus'), 'head');
+    // Multi-credential provider: admission spreads to the second credential, so
+    // the chain head ('head') is NOT the credential that served the call.
+    Object.assign(registry, {
+      getCredentialChain: () => [
+        { keyHashPrefix: 'head', key: 'sk-head' },
+        { keyHashPrefix: 'tail', key: 'sk-tail' },
+      ],
+      admitExecution: () => ({
+        credential: { keyHashPrefix: 'tail', key: 'sk-tail' },
+        keyHashPrefix: 'tail',
+      }),
+    });
+    const limiter = getRateLimiter();
+    const original = limiter.recordUsage;
+    const seen: string[] = [];
+    Object.assign(limiter, {
+      recordUsage: (subject: string) => {
+        seen.push(subject);
+      },
+    });
+    try {
+      const result = await evaluateIR(ask('who pays for the spread decision'), judgeConfig({ model: 'solo/one' }), registry);
+      expect(result?.targetTier).toBe('plus');
+    } finally {
+      Object.assign(limiter, { recordUsage: original });
+    }
+    expect(seen).toEqual([credentialSubject('solo', 'tail')]);
   });
 });

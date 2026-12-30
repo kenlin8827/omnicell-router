@@ -20,7 +20,7 @@
  * UpstreamError on a non-2xx head.
  */
 import { ProviderRegistry } from '../../providers/registry.js';
-import type { UpstreamEventContext } from '../../providers/base.js';
+import type { CallCredential, UpstreamEventContext } from '../../providers/base.js';
 import { ModelRegistration } from '../../config/types.js';
 import { UpstreamError } from '../../resilience/error-classifier.js';
 import { parseRetryAfterSeconds } from '../../utils/retry-after.js';
@@ -42,7 +42,8 @@ export async function nativeSystemoneDecision(
   body: SystemoneRequest,
   model: ModelRegistration,
   upstreamEventContext?: UpstreamEventContext,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  credential?: CallCredential
 ): Promise<SystemoneResponse> {
   const config = registry.getProviderConfig(model.provider);
   if (!config || !config.baseUrl) {
@@ -51,13 +52,12 @@ export async function nativeSystemoneDecision(
     );
     err.systemoneCode = 'native_upstream_unconfigured';
     err.statusCode = 502;
+    err.breakerExempt = true;
     throw err;
   }
   const url = `${config.baseUrl.replace(/\/+$/, '')}/systemone`;
-  // No explicit selector on the decision surface → the leading model, which IS
-  // the boot-baked key (registry invariant) — the same default registry.execute
-  // uses when no credential is passed.
-  const credential = registry.getCredentialChain(model.provider)?.[0];
+  // The credential comes from the caller's centralized admission (`admitExecution`
+  // in decide.ts): chainless providers fall back to the boot-baked config key.
   const apiKey = credential?.key ?? config.apiKey;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',

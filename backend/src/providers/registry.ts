@@ -24,6 +24,7 @@ import { createPluginProvider } from './executors/plugin-adapter.js';
 import { isPluginWire } from './plugin-wires.js';
 import { canonicalProtocol } from './protocol.js';
 import { CircuitBreakerManager, ClientAbortedError, UpstreamError, type ModelAvailability, type ModelHealthView } from '../resilience/index.js';
+import { selectCredential } from '../pipeline/credential-selection.js';
 import { globMatchAny } from '../utils/glob.js';
 import { loadConfig } from '../config/index.js';
 import { DEFAULT_ROUTING_EFFORT_FALLBACK } from '../config/defaults.js';
@@ -319,6 +320,10 @@ export class ProviderRegistry {
   ): void {
     this.providers.set(name, provider);
     if (credentialChain?.length) this.credentialChains.set(name, credentialChain);
+    this.circuitBreakerManager.registerCredentialChain(
+      name,
+      this.credentialChains.get(name)?.map((c) => c.keyHashPrefix) ?? []
+    );
     if (config) {
       this.providerConfigs.set(name, config);
       this.providerHosts.set(name, hostOfBaseUrl(config.baseUrl));
@@ -340,6 +345,10 @@ export class ProviderRegistry {
   public refreshCredentialChain(name: string, chain: readonly CallCredential[]): void {
     if (chain.length) this.credentialChains.set(name, [...chain]);
     else this.credentialChains.delete(name);
+    this.circuitBreakerManager.registerCredentialChain(
+      name,
+      chain.map((c) => c.keyHashPrefix)
+    );
   }
 
   public registerModel(model: ModelRegistration, isDefault = false): void {
@@ -421,12 +430,16 @@ export class ProviderRegistry {
         this.credentialChains.delete(name);
         this.providerConfigs.delete(name);
         this.providerHosts.delete(name);
+        this.circuitBreakerManager.registerCredentialChain(name, []);
       }
     }
     for (const inst of instances) {
       // registerProvider only WRITES a chain when non-empty — a kept provider
       // whose fresh chain is empty must not keep its old (dead) keys routable.
-      if (!inst.credentialChain || inst.credentialChain.length === 0) this.credentialChains.delete(inst.name);
+      if (!inst.credentialChain || inst.credentialChain.length === 0) {
+        this.credentialChains.delete(inst.name);
+        this.circuitBreakerManager.registerCredentialChain(inst.name, []);
+      }
       this.registerProvider(inst.name, inst.provider, inst.credentialChain, inst.config);
     }
     const nextIds = new Set(models.map((m) => m.id));
@@ -1568,14 +1581,103 @@ export class ProviderRegistry {
   }
 
   /**
-   * Execute one completion. `credentialKeyHashPrefix` 
-   * selects one credential of the provider's registered chain by its Decision 5
-   * identity; omitted = the boot-baked default (executor `config.apiKey`).
-   * On failure the thrown error is re-raised UNCHANGED in class/shape with the
-   * used credential's display-safe prefix stamped on `usedCredentialKeyHashPrefix`
-   * when a chain is registered — the attribution seam for the P3 model-credential
-   * breaker work (no classification changes here).
+   * Central credential resolution for one execution. A registered chain always
+   * resolves to a REAL `CallCredential` (single-credential chains included);
+   * `undefined` is reserved for the chain-less baked-key path. All-disabled /
+   * all-suspect chains refuse with a breaker-exempt admission error.
    */
+  private resolveExecutionCredential(
+    model: ModelRegistration,
+    credentialKeyHashPrefix?: string,
+    sessionSeed = 'registry-default'
+  ): CallCredential | undefined {
+    const chain = this.credentialChains.get(model.provider);
+    if (credentialKeyHashPrefix !== undefined) {
+      const credential = chain?.find((entry) => entry.keyHashPrefix === credentialKeyHashPrefix);
+      if (!credential) {
+        throw new Error(`Unknown credential selector '${credentialKeyHashPrefix}' for provider '${model.provider}'`);
+      }
+      return credential;
+    }
+    if (!chain || chain.length === 0) return undefined;
+    const selection = selectCredential(undefined, model, chain, this.circuitBreakerManager, {
+      sessionId: sessionSeed,
+    });
+    if (selection.credential) return selection.credential;
+    if (selection.reason === 'all-disabled') {
+      throw this.admissionRefusal(
+        model,
+        `Every credential of provider '${model.provider}' is DISABLED — no credential admits model '${model.id}'.`
+      );
+    }
+    // 'all-unhealthy': keep the default chain-order last resort, but never a
+    // DISABLED/SUSPECT credential. Open/half-open quota is gate-decided by the
+    // caller (judge admission consumes canExecuteScoped; direct execute only
+    // applies the non-consuming hard defense below).
+    const fallback = chain.find(
+      (c) =>
+        !this.circuitBreakerManager.isDisabled(model.id, c.keyHashPrefix) &&
+        !this.circuitBreakerManager.isSuspect(model.id, c.keyHashPrefix)
+    );
+    if (!fallback) {
+      throw this.admissionRefusal(
+        model,
+        `Every credential of provider '${model.provider}' is DISABLED or SUSPECT — no credential admits model '${model.id}'.`
+      );
+    }
+    return fallback;
+  }
+
+  private admissionRefusal(model: ModelRegistration, message: string): UpstreamError {
+    const err = new UpstreamError({
+      message,
+      status: 503,
+      provider: model.provider,
+      modelId: model.id,
+    });
+    (err as { breakerExempt?: boolean }).breakerExempt = true;
+    return err;
+  }
+
+  private assertCredentialAdmissible(model: ModelRegistration, keyHashPrefix?: string): void {
+    const prefix = keyHashPrefix ?? '';
+    if (this.circuitBreakerManager.isDisabled(model.id, prefix)) {
+      throw this.admissionRefusal(
+        model,
+        `Credential '${prefix}' is DISABLED for model '${model.id}' (operator takedown).`
+      );
+    }
+    if (this.circuitBreakerManager.isSuspect(model.id, prefix)) {
+      throw this.admissionRefusal(
+        model,
+        `Credential '${prefix}' is SUSPECT for model '${model.id}' (confirmed-bad credential).`
+      );
+    }
+  }
+
+  /**
+   * Shared admission for non-orchestrator callers (routing judge / decision
+   * surface): central credential selection, non-consuming DISABLED/SUSPECT
+   * defense, then ONE consuming breaker gate. Throws a breaker-exempt
+   * admission refusal before any provider call when the gate denies.
+   */
+  public admitExecution(
+    model: ModelRegistration,
+    sessionSeed = 'registry-default'
+  ): { credential?: CallCredential; keyHashPrefix?: string } {
+    const credential = this.resolveExecutionCredential(model, undefined, sessionSeed);
+    const keyHashPrefix = credential?.keyHashPrefix;
+    this.assertCredentialAdmissible(model, keyHashPrefix);
+    const gate = this.circuitBreakerManager.canExecuteScoped(model.id, keyHashPrefix);
+    if (!gate.allowed) {
+      throw this.admissionRefusal(
+        model,
+        gate.reason ??
+          `Model '${model.id}' is unavailable (${gate.deniedBy ?? 'breaker'}${gate.reasonCode ? `: ${gate.reasonCode}` : ''}).`
+      );
+    }
+    return { credential, keyHashPrefix };
+  }
   public async execute(
     request: CanonicalRequest,
     model: ModelRegistration,
@@ -1615,13 +1717,8 @@ export class ProviderRegistry {
     const dialModel: ModelRegistration =
       dialWire === model.wire ? model : { ...model, wire: dialWire };
     const chain = this.credentialChains.get(model.provider);
-    let credential: CallCredential | undefined;
-    if (credentialKeyHashPrefix !== undefined) {
-      credential = chain?.find((entry) => entry.keyHashPrefix === credentialKeyHashPrefix);
-      if (!credential) {
-        throw new Error(`Unknown credential selector '${credentialKeyHashPrefix}' for provider '${model.provider}'`);
-      }
-    }
+    const credential = this.resolveExecutionCredential(model, credentialKeyHashPrefix, sessionId ?? 'registry-default');
+    this.assertCredentialAdmissible(model, credential?.keyHashPrefix);
     const prefixUsed = credential?.keyHashPrefix ?? chain?.[0]?.keyHashPrefix;
     const origin = dialWire === 'openai-responses' ? {
       model: model.id, provider: model.provider, upstreamModel: model.upstreamModel,

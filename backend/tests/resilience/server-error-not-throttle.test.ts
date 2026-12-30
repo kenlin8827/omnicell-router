@@ -117,13 +117,10 @@ describe('Server error with a stated wait — outage radius, never a throttle', 
     );
 
     // A retried-away attempt leaves no ladder rung even though the class counts.
-    assert.equal(
-      registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22'),
-      undefined
-    );
-    const sentinel = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', '')!.getSnapshot();
-    assert.equal(sentinel.consecutiveFailures, 0);
-    assert.equal(sentinel.totalFailures, 0);
+    const tuple = registry.getCircuitBreakerManager().getModelCredentialBreaker('primary-plus', 'aa11bb22')!.getSnapshot();
+    assert.equal(tuple.state, 'CLOSED');
+    assert.equal(tuple.consecutiveFailures, 0);
+    assert.equal(tuple.totalFailures, 0);
   });
 
   it('fails over a 503 whose stated wait exceeds the in-place budget', async () => {

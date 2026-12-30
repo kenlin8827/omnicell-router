@@ -668,6 +668,8 @@ describe('review proof: round-4 self-proved defects', () => {
           usage: { inputTokens: 20, outputTokens: 15 },
         };
       },
+      admitExecution: () => ({ credential: undefined, keyHashPrefix: undefined }),
+      getCircuitBreakerManager: () => ({ recordSuccessScoped: () => {}, recordFailureScoped: () => {} }),
     };
     const decision = await runSystemoneDecision(
       fakeRegistry as never,

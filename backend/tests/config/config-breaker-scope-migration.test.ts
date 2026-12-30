@@ -206,4 +206,61 @@ describe('schemaVersion 27: breaker trip scopes pair -> model_credential and cre
     expect(raw).not.toMatch(/scope:\s*['"]?pair\b/);
     expect(raw).not.toMatch(/scope:\s*['"]?credential\b/);
   });
+
+  it('loadConfig preserves sparse rules.byProvider overrides and canonicalizes their scopes/clamps', () => {
+    const c = load([
+      'resilience:',
+      '  circuitBreaker:',
+      '    enabled: true',
+      '    rules:',
+      '      byProvider:',
+      '        p:',
+      '          trip:',
+      '            quota:',
+      '              enabled: false',
+      '              scope: pair',
+      '          recovery:',
+      '            halfOpen:',
+      '              maxProbes: 2',
+      '              successThreshold: 5',
+      '',
+    ].join('\n'));
+    const rules = c.circuitBreaker?.rules;
+    expect(rules?.byProvider?.p?.trip?.quota?.enabled).toBe(false);
+    expect(rules?.byProvider?.p?.trip?.quota?.scope).toBe('model_credential');
+    expect(rules?.byProvider?.p?.trip?.auth).toBeUndefined();
+    expect(rules?.byProvider?.p?.recovery?.halfOpen?.maxProbes).toBe(2);
+    expect(rules?.byProvider?.p?.recovery?.halfOpen?.successThreshold).toBe(2);
+  });
+
+  it('saveConfig keeps rules.byProvider sparse and canonicalizes nested scope aliases', () => {
+    const cfgPath = getConfigPath();
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(cfgPath, currentYaml('resilience:\n  circuitBreaker:\n    enabled: true\n'), 'utf8');
+
+    const saved = saveConfig({
+      circuitBreaker: {
+        enabled: true,
+        rules: {
+          byProvider: {
+            p: {
+              trip: {
+                quota: { enabled: false, scope: 'pair' },
+                auth: { enabled: true, scope: 'credential' },
+              },
+            },
+          },
+        },
+      },
+    } as unknown as RouterConfig);
+
+    expect(saved.success).toBe(true);
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const disk = parse(raw);
+    expect(at(disk, 'resilience', 'circuitBreaker', 'rules', 'byProvider', 'p', 'trip', 'quota', 'enabled')).toBe(false);
+    expect(at(disk, 'resilience', 'circuitBreaker', 'rules', 'byProvider', 'p', 'trip', 'quota', 'scope')).toBe('model_credential');
+    expect(at(disk, 'resilience', 'circuitBreaker', 'rules', 'byProvider', 'p', 'trip', 'auth', 'scope')).toBe('provider_credential');
+    expect(raw).not.toMatch(/scope:\s*['"]?pair\b/);
+    expect(raw).not.toMatch(/scope:\s*['"]?credential\b/);
+  });
 });
